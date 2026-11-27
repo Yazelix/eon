@@ -393,9 +393,9 @@ fn sample(
     .map_err(error)?;
     let mut nested = None;
     let measured = drive(&mut launch, fixture, deadline, tools, &mut nested);
+    let stopped = launch.stop_eon();
     let _ = child::publish(&dir.join("finish"), "");
     let _ = child::publish(&dir.join("release"), "");
-    let stopped = launch.stop_eon();
     let graceful = nested
         .as_ref()
         .map_or(Ok(()), |nested| nested.stop(&mut launch));

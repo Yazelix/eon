@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- VEN-C8 and VEN-C18: A tab with no panes presents its selected popup. Venus
+  declines snapshots that would leave a blank tab (`eon-puvjb`).
+
 - VEN-C18 and VEN-C21: Activating the shown tab reveals its panes under a
   popup, and the session label is read-only with a shortcut tooltip
   (`eon-u788h`).

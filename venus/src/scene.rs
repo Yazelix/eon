@@ -1308,6 +1308,11 @@ pub enum DialogKind {
         detach: Option<String>,
         workspace: Option<String>,
     },
+    /// Closing the last pane may leave a popup running.
+    CloseLastPane {
+        detach: Option<String>,
+        workspace: Option<String>,
+    },
     /// The quit prompt (EON-C8): the window's live terminals when known, how many of them are
     /// still running something, and the detach chord unless a popup takes it.
     QuitWindow {
@@ -1340,6 +1345,7 @@ impl DialogKind {
             Self::WindowMenu => WorkspaceHeaderControl::WindowMenu.label(&[], false).into(),
             Self::QuitOtherWindow { .. } => "Quit this other window?".into(),
             Self::CloseLastTab { .. } => "Close the last tab?".into(),
+            Self::CloseLastPane { .. } => "Close the last pane?".into(),
             Self::QuitWindow { .. } => "Quit this window?".into(),
             Self::CloseStack {
                 end: CloseEnd::Column,
@@ -1378,6 +1384,11 @@ impl DialogKind {
                 if *terminals == 1 { "" } else { "s" }
             )
             .into(),
+            Self::CloseLastPane {
+                workspace: Some(workspace),
+                ..
+            } => format!("This may close session {workspace} if no popup stays open.").into(),
+            Self::CloseLastPane { .. } => "This may quit the window if no popup stays open.".into(),
             Self::QuitWindow {
                 terminals: None, ..
             } => "This stops every terminal of this window.".into(),
@@ -1421,6 +1432,21 @@ impl DialogKind {
         }
     }
 
+    pub(crate) fn enter_closes(&self) -> bool {
+        matches!(
+            self,
+            Self::CloseLastPane { .. }
+                | Self::CloseLastTab {
+                    workspace: Some(_),
+                    ..
+                }
+                | Self::CloseStack {
+                    end: CloseEnd::Column | CloseEnd::Session,
+                    ..
+                }
+        )
+    }
+
     #[must_use]
     pub(crate) fn footer(&self) -> Vec<String> {
         match self {
@@ -1441,31 +1467,14 @@ impl DialogKind {
                     .collect::<Vec<_>>()
                     .join(" · "),
             ],
-            Self::CloseLastTab { detach, .. } | Self::QuitWindow { detach, .. } => std::iter::once(
-                if matches!(
-                    self,
-                    Self::CloseLastTab {
-                        workspace: Some(_),
-                        ..
-                    }
-                ) {
+            Self::CloseLastTab { detach, .. }
+            | Self::CloseLastPane { detach, .. }
+            | Self::QuitWindow { detach, .. }
+            | Self::CloseStack { detach, .. } => std::iter::once(
+                if self.enter_closes() {
                     "Enter Close · Esc Cancel"
                 } else {
                     "Enter Quit · Esc Cancel"
-                }
-                .into(),
-            )
-            .chain(
-                detach
-                    .iter()
-                    .map(|chord| format!("{chord} keeps it running instead")),
-            )
-            .collect(),
-            Self::CloseStack { end, detach, .. } => std::iter::once(
-                if *end == CloseEnd::Window {
-                    "Enter Quit · Esc Cancel"
-                } else {
-                    "Enter Close · Esc Cancel"
                 }
                 .into(),
             )
@@ -2186,12 +2195,13 @@ impl DialogScene {
             .min()
     }
 
-    /// The final-close prompt for `tab`: its panes by header label, then its popups by
-    /// entry label. `workspace` names the workspace the close removes while others remain.
+    /// The final-close prompt for a tab or its last pane. A named pane with
+    /// popups has a conditional consequence and lists only that pane.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn close_last_tab(
         tab: &Tab,
+        pane: Option<&str>,
         entries: &[PopupEntry],
         detach: Option<String>,
         workspace: Option<String>,
@@ -2200,27 +2210,41 @@ impl DialogScene {
         scroll: f32,
         measure: &dyn DialogText,
     ) -> Self {
-        let rows = tab
-            .panes()
-            .map(|pane| ShortcutRow::new("Pane", pane.label.clone()))
-            .chain(tab.popups.iter().map(|popup| {
-                ShortcutRow::new(
-                    "Popup",
-                    entries
-                        .iter()
-                        .find(|entry| entry.id == popup.entry)
-                        .expect("EONW validates popup entries")
-                        .label
-                        .as_str(),
-                )
-            }))
-            .collect::<Vec<_>>();
+        let (kind, rows) = if let Some(pane) = pane
+            .filter(|_| !tab.popups.is_empty())
+            .and_then(|id| tab.panes().find(|pane| pane.id == id))
+        {
+            (
+                DialogKind::CloseLastPane { detach, workspace },
+                vec![ShortcutRow::new("Pane", pane.label.clone())],
+            )
+        } else {
+            let rows = tab
+                .panes()
+                .map(|pane| ShortcutRow::new("Pane", pane.label.clone()))
+                .chain(tab.popups.iter().map(|popup| {
+                    ShortcutRow::new(
+                        "Popup",
+                        entries
+                            .iter()
+                            .find(|entry| entry.id == popup.entry)
+                            .expect("EONW validates popup entries")
+                            .label
+                            .as_str(),
+                    )
+                }))
+                .collect::<Vec<_>>();
+            (
+                DialogKind::CloseLastTab {
+                    terminals: rows.len(),
+                    detach,
+                    workspace,
+                },
+                rows,
+            )
+        };
         Self::new(
-            DialogKind::CloseLastTab {
-                terminals: rows.len(),
-                detach,
-                workspace,
-            },
+            kind,
             vec![ShortcutGroup::new("", rows)],
             size,
             metrics,
@@ -3873,8 +3897,8 @@ impl WorkspaceScene {
         let tab_height = header_height(metrics, height, content_height, minimum_height);
         let gap = tab_gap(metrics, tab_height);
         let inset = tab_inset(metrics, tab_height);
-        // Every card shares this area; a popup or an empty tab uses all of it as one card. The
-        // area follows the tab's columns whether or not a popup covers them, so toggling a popup
+        // Every card shares this area; a popup uses all of it as one card. The area
+        // follows the tab's columns whether or not a popup covers them, so toggling a popup
         // keeps the outer card edges: each column needs one padded cell below its first header.
         // A visible sidebar narrows it to the content area at its right.
         let cards = |left: f32| {

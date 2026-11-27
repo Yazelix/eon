@@ -1732,7 +1732,11 @@ fn live_output_keeps_application_input_admitted_before_repaint() {
             };
             let root = self.listener.local_addr().unwrap();
             let root = root.as_pathname().unwrap().parent().unwrap();
-            let sockets = [root.join("tail-a.sock"), root.join("tail-b.sock")];
+            let sockets = [
+                root.join("tail-a.sock"),
+                root.join("tail-b.sock"),
+                root.join("tail-popup.sock"),
+            ];
             let listeners = sockets
                 .each_ref()
                 .map(|socket| UnixListener::bind(socket).unwrap());
@@ -1829,11 +1833,6 @@ fn live_output_keeps_application_input_admitted_before_repaint() {
                 !animation_active(app),
                 "a failed attachment must not seed a healthy handoff"
             );
-            drop(streams);
-            drop(listeners);
-            for socket in sockets {
-                std::fs::remove_file(socket).unwrap();
-            }
             app.set_orbit_attachment(Some(b"replacement".to_vec()), false);
             assert!(app.status().contains("selected Eon pane is offline"));
             assert_eq!(app.presented_revision(), None);
@@ -1843,12 +1842,15 @@ fn live_output_keeps_application_input_admitted_before_repaint() {
             );
             check_sidebar_wheel_bursts(app, event_loop, id);
             let mut attached = app.workspace_model.snapshot().unwrap().clone();
-            let mut empty = attached.clone();
-            empty.active_tab = empty.tabs[0].id.clone();
-            show_test_popup(&mut empty);
-            empty.tabs[0].columns.clear();
-            empty.tabs[0].selected_pane = None;
-            empty.tabs[0].selected_popup = None;
+            let mut popup_only = attached.clone();
+            popup_only.active_tab = popup_only.tabs[0].id.clone();
+            show_test_popup(&mut popup_only);
+            popup_only.tabs[0].columns.clear();
+            popup_only.tabs[0].selected_pane = None;
+            let popup_endpoint = sockets[2].clone().into_os_string().into_vec();
+            popup_only.tabs[0].popups[0]
+                .endpoint
+                .clone_from(&popup_endpoint);
             let snapshot_event =
                 |snapshot| WorkspaceEvent::Response(workspace::Response::Snapshot(snapshot));
             app.bar_items.clear();
@@ -1856,24 +1858,28 @@ fn live_output_keeps_application_input_admitted_before_repaint() {
             app.next_reading = None;
             app.next_disk = None;
             app.next_gpu = None;
-            app.handle_workspace(snapshot_event(empty.clone()));
-            assert!(app.terminal.transport.is_none());
+            app.handle_workspace(snapshot_event(popup_only.clone()));
+            streams.push(listeners[2].accept().unwrap().0);
+            assert!(app.terminal.transport.is_some());
             assert!(app.terminal.model.scene().is_none());
-            assert!(app.terminal_size().is_none());
-            assert_eq!(app.workspace_focus, WorkspaceFocus::Terminal);
-            assert!(
-                app.status().is_empty(),
-                "an empty body has no resize failure"
+            assert_eq!(
+                app.workspace_model.active_attachment(),
+                Some((popup_endpoint.as_slice(), true))
             );
+            assert_eq!(app.workspace_focus, WorkspaceFocus::Terminal);
             app.set_workspace_focus(WorkspaceFocus::Tabs);
             attached.active_tab.clone_from(&attached.tabs[1].id);
-            app.handle_workspace(snapshot_event(attached.clone()));
-            assert_eq!(app.workspace_focus, WorkspaceFocus::Tabs);
-            attached.active_tab.clone_from(&empty.active_tab);
-            app.handle_workspace(snapshot_event(empty));
             app.handle_workspace(snapshot_event(attached));
-            assert!(app.workspace_model.active_attachment().is_some());
+            streams.push(listeners[1].accept().unwrap().0);
+            assert_eq!(app.workspace_focus, WorkspaceFocus::Tabs);
+            app.handle_workspace(snapshot_event(popup_only));
+            streams.push(listeners[2].accept().unwrap().0);
             assert_eq!(app.workspace_focus, WorkspaceFocus::Terminal);
+            drop(streams);
+            drop(listeners);
+            for socket in sockets {
+                std::fs::remove_file(socket).unwrap();
+            }
             self.checked = true;
             let proxy = self.app.events.clone();
             self.idle_timer = Some(thread::spawn(move || {

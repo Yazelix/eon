@@ -2478,8 +2478,14 @@ impl Application {
                 .then(|| detach_chord(&snapshot.entries))
                 .flatten()
         };
-        let tab = match &prompt.target {
-            PromptTarget::CloseTab { tab, .. } => tab,
+        let (tab, pane) = match &prompt.target {
+            PromptTarget::CloseTab { tab, action } => (
+                tab,
+                match action {
+                    WorkspaceAction::ClosePane { pane } => Some(pane.as_str()),
+                    _ => None,
+                },
+            ),
             PromptTarget::QuitOtherWindow(action) => {
                 return Some(DialogScene::quit_other_window(
                     peer_window(snapshot, action)?,
@@ -2517,9 +2523,10 @@ impl Application {
             }
         };
         let tab = snapshot.tabs.iter().find(|live| live.id == *tab)?;
-        // Worded from the current snapshot, so an open prompt follows the workspace count.
+        // The open prompt follows the workspace count and which popups can survive.
         Some(DialogScene::close_last_tab(
             tab,
+            pane,
             &snapshot.entries,
             detach(),
             close_prompt_workspace(snapshot),
@@ -8314,11 +8321,7 @@ fn workspace_focus_lost(focus: WorkspaceFocus, before: &Snapshot, after: &Snapsh
     let switched_tab = switched_workspace || before.active_tab != after.active_tab;
     match focus {
         WorkspaceFocus::Tabs => {
-            switched_workspace
-                || !after.tabs.iter().any(|tab| tab.id == before.active_tab)
-                || !switched_tab
-                    && focused_terminal(before).is_none()
-                    && focused_terminal(after).is_some()
+            switched_workspace || !after.tabs.iter().any(|tab| tab.id == before.active_tab)
         }
         WorkspaceFocus::Panes => {
             switched_tab
@@ -8357,8 +8360,8 @@ fn held_heading_request(
 }
 
 /// The tab a final close names: the shown workspace's only tab, closed whole or through its
-/// last pane. That close ends the window, or with other workspaces removes just this one
-/// (EON-C33). Runtime refuses a pane close under a popup, so that close is not asked about.
+/// last pane. Without a surviving popup it removes the workspace or ends the window
+/// (EON-C33). Runtime refuses a native pane close under a shown popup.
 fn final_close_tab(
     snapshot: &eon_workspace_protocol::v51::Snapshot,
     action: &WorkspaceAction,

@@ -157,7 +157,7 @@ the session, by name or `sN`, and its footer reads `Enter Close`.
 | Alt+M | Create a pane in the selected column |
 | Ctrl+Alt+M | Create a column right of the selected one |
 | Alt+Shift+Z | Show the selected pane alone across the tab, or restore the columns |
-| Alt+W | Close the selected pane; the final tab's last pane quits the window, or closes the session while others remain |
+| Alt+W | Close the selected pane. If no popup survives, closing the final tab's last pane quits the window or closes the session while others remain. A busy popup can keep the tab open |
 | Alt+Shift+W | Close the active tab; closing the final tab quits the window, or closes the session while others remain |
 | Alt+Shift+N | Open an independent Eon window when supervised by Eon |
 | Alt+Shift+D | Detach: hide the window, keep terminals running |

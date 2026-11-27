@@ -11,7 +11,6 @@ use accesskit::{
     TextSelection, TreeId, TreeInfo, TreeUpdate,
 };
 use accesskit_winit::Adapter;
-use eon_workspace_protocol::v51::CloseEnd;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard},
@@ -331,21 +330,13 @@ impl Snapshot {
                     dialog
                 }
                 DialogKind::CloseLastTab { detach, .. }
+                | DialogKind::CloseLastPane { detach, .. }
                 | DialogKind::QuitWindow { detach, .. }
                 | DialogKind::CloseStack { detach, .. } => {
                     let mut dialog = Node::new(Role::AlertDialog);
                     dialog.set_label(viewer.kind.title());
                     let subtitle = viewer.kind.subtitle();
-                    let enter = if matches!(
-                        viewer.kind,
-                        DialogKind::CloseLastTab {
-                            workspace: Some(_),
-                            ..
-                        } | DialogKind::CloseStack {
-                            end: CloseEnd::Column | CloseEnd::Session,
-                            ..
-                        }
-                    ) {
+                    let enter = if viewer.kind.enter_closes() {
                         "close it"
                     } else {
                         "quit"
@@ -451,6 +442,7 @@ impl Snapshot {
                         }
                         DialogKind::QuitOtherWindow { .. }
                         | DialogKind::CloseLastTab { .. }
+                        | DialogKind::CloseLastPane { .. }
                         | DialogKind::QuitWindow { .. }
                         | DialogKind::CloseStack { .. } => {
                             format!("{} {}", row.shortcut, row.action)
@@ -793,13 +785,12 @@ impl Snapshot {
             let zoomed = workspace
                 .zoomed_pane()
                 .map(|pane| format!("Zoomed pane {}", pane.label()));
-            panel.set_label(workspace.popup_label().or(zoomed.as_deref()).unwrap_or(
-                if workspace.panes.is_empty() {
-                    "Empty tab"
-                } else {
-                    "Active tab panes"
-                },
-            ));
+            panel.set_label(
+                workspace
+                    .popup_label()
+                    .or(zoomed.as_deref())
+                    .unwrap_or("Active tab panes"),
+            );
             panel.set_orientation(Orientation::Vertical);
             panel.set_bounds(rect(workspace.pane_viewport));
             panel.set_clips_children();
@@ -840,8 +831,7 @@ impl Snapshot {
                 }
             }
             if !children.contains(&CONTENT) {
-                // AccessKit rejects a node without a parent. A tab without panes leaves CONTENT
-                // out only when it holds no terminal (so no rows or links) and no status.
+                // AccessKit needs a parent for CONTENT even during popup attachment.
                 nodes.retain(|(id, _)| *id != CONTENT);
             }
             panel.set_children(children);
@@ -5296,7 +5286,7 @@ mod tests {
     }
 
     #[test]
-    fn popup_and_empty_body_expose_only_visible_accessibility_targets() {
+    fn popup_and_pending_attachment_expose_only_visible_accessibility_targets() {
         let size = PhysicalSize::new(800, 600);
         let mut state = WorkspaceSnapshot {
             focus: None,
@@ -5434,28 +5424,28 @@ mod tests {
         snapshot.workspace_focus = WorkspaceFocus::Tabs;
         assert_eq!(snapshot.tree().focus, tab);
         state.tabs[0].pending = false;
-        state.tabs[0].selected_popup = None;
+        snapshot.size = tiny_size;
         snapshot.columns = None;
         snapshot.content = AccessibleText::default();
         snapshot.status.clear();
         snapshot.set_workspace(Some(&WorkspaceScene::from_snapshot(
             &state,
-            size,
+            tiny_size,
             CellMetrics::for_scale(1.0),
             0.0,
             0.0,
             |_, text| (text.into(), text.len() as f32 * 10.0),
         )));
         snapshot.workspace_focus = WorkspaceFocus::Terminal;
-        let empty = snapshot.tree();
+        let attaching = snapshot.tree();
         // AccessKit panics on a node that has no parent, both as the first tree and as an update.
-        accesskit_consumer::Tree::new(empty.clone(), true);
-        reader.update_and_process_changes(empty.clone(), &mut IgnoreChanges);
-        assert!(empty.nodes.iter().all(|(id, _)| *id != CONTENT));
-        assert!(node(&empty, PANE_PANEL).children().is_empty());
-        assert_eq!(node(&empty, PANE_PANEL).label(), Some("Empty tab"));
-        assert_eq!(empty.focus, tab);
-        assert!(node(&empty, tab).supports_action(Action::Click));
+        accesskit_consumer::Tree::new(attaching.clone(), true);
+        reader.update_and_process_changes(attaching.clone(), &mut IgnoreChanges);
+        assert!(attaching.nodes.iter().all(|(id, _)| *id != CONTENT));
+        assert!(node(&attaching, PANE_PANEL).children().is_empty());
+        assert_eq!(node(&attaching, PANE_PANEL).label(), Some("Files"));
+        assert_eq!(attaching.focus, tab);
+        assert!(node(&attaching, tab).supports_action(Action::Click));
         snapshot.workspace_focus = WorkspaceFocus::Panes;
         assert_eq!(snapshot.action_target(CONTENT, Action::Click), None);
         snapshot.status = "popup action rejected".into();
@@ -5471,6 +5461,7 @@ mod tests {
         snapshot.status.clear();
 
         state.tabs.push(workspace_tab("t2", &["p2"], "p2"));
+        snapshot.size = size;
         state.workspaces[0].tab_count = state.tabs.len();
         state.active_tab = "t2".into();
         let inactive_popup = WorkspaceScene::from_snapshot(

@@ -2538,9 +2538,8 @@ fn close_target_label(action: &Action) -> Option<String> {
 
 /// The question and cancel note a tab or pane close asks, from the latest
 /// inspection, or `None` when its terminals are known idle and no final
-/// warning applies. It fails as Runtime would for a target that is not live
-/// in the inspected workspace or that a covering popup protects; Runtime
-/// still enforces both after the question (EON-C10).
+/// warning applies. The snapshot can reject a missing target or a callerless
+/// close under a popup. Runtime checks admission after the question (EON-C10).
 fn close_question(
     snapshot: &Snapshot,
     action: &Action,
@@ -2582,29 +2581,18 @@ fn close_question(
                         .map(|pane| (tab, pane))
                 })
                 .ok_or_else(|| failure("unknown-pane", format!("pane {id} is not live")))?;
-            let last_pane = tab.panes().count() == 1;
-            if tab.selected_popup.is_some() {
-                if !has_caller {
-                    return Err(failure(
-                        "unavailable",
-                        "close the popup before closing a pane",
-                    ));
-                }
-                if last_pane {
-                    return Err(failure(
-                        "unavailable",
-                        "close the popup before closing the tab's last pane",
-                    ));
-                }
+            if tab.selected_popup.is_some() && !has_caller {
+                return Err(failure(
+                    "unavailable",
+                    "close the popup before closing a pane",
+                ));
             }
-            // The final tab's last pane closes as that tab does, popups included.
-            let is_final = snapshot.tabs.len() == 1 && last_pane;
-            let affected = if is_final {
-                tab_terminals(tab)
-            } else {
-                vec![(pane.session.clone(), pane.label.clone())]
-            };
-            (tab, affected, is_final)
+            let is_final = snapshot.tabs.len() == 1 && tab.panes().count() == 1;
+            (
+                tab,
+                vec![(pane.session.clone(), pane.label.clone())],
+                is_final,
+            )
         }
         _ => return Ok(None),
     };
@@ -2634,13 +2622,25 @@ fn close_question(
         )),
     };
     if is_final && (busy.is_some() || warn_final) {
-        // The close removes the workspace the reply projects while others remain (EON-C33).
         let workspace = snapshot
             .workspaces
             .iter()
             .find(|workspace| workspace.id == snapshot.workspace)
             .filter(|_| snapshot.workspaces.len() >= 2)
             .map(|workspace| workspace.name.as_deref().unwrap_or(&workspace.id));
+        if matches!(action, Action::ClosePane { .. }) && !tab.popups.is_empty() {
+            let ends = workspace.map_or_else(
+                || "quit the window".into(),
+                |name| format!("close session {}", prompt_text(name)),
+            );
+            let busy = busy.map_or_else(String::new, |busy| format!("; {busy}"));
+            return Ok(Some((
+                format!(
+                    "Close the last pane? This closes {target_label} and may {ends} if no popup stays open{busy}. [y/N] "
+                ),
+                format!("cancelled; {target_label} stays open\n"),
+            )));
+        }
         let terminals = tab
             .panes()
             .map(|pane| pane.label.clone())
@@ -6126,8 +6126,7 @@ mod tests {
             Err(failure("unknown-pane", "pane p9 is not live"))
         );
 
-        // A covering popup refuses a pane close without a caller, and the
-        // tab's last pane even with one, before any question.
+        // Only Runtime has the launch catalog to check a caller's cover.
         let mut snap = base_snapshot();
         snap.busy = None;
         snap.tabs[1].selected_popup = Some("u1".into());
@@ -6145,13 +6144,13 @@ mod tests {
                 "cancelled; pane p2 stays open\n".into(),
             )))
         );
-        snap.tabs[0].selected_popup = Some("u1".into());
+        snap.tabs[1].columns[0].panes.truncate(1);
         assert_eq!(
-            close_question(&snap, &Action::ClosePane { pane: "p1".into() }, true, false),
-            Err(failure(
-                "unavailable",
-                "close the popup before closing the tab's last pane"
-            ))
+            close_question(&snap, &close_p2, true, false),
+            Ok(Some((
+                "Close pane p2? This stops 1 terminal; busy state unknown: p2. [y/N] ".into(),
+                "cancelled; pane p2 stays open\n".into(),
+            )))
         );
         // A covered tab still closes by its ID.
         assert!(matches!(
@@ -6246,8 +6245,8 @@ mod tests {
         assert_eq!(close_question(&snap, &close_t1, true, false), Ok(None));
         assert_eq!(close_question(&snap, &close_p1, false, false), Ok(None));
 
-        // A busy final close asks once, with the final consequence, whether
-        // or not the warning applies; its last pane stops the tab's popups too.
+        // A busy final close asks once whether or not the warning applies.
+        // The last-pane prompt names only the directly stopped pane.
         snap.tabs[0].popups.push(Popup {
             id: "u1".into(),
             entry: "agent".into(),
@@ -6273,16 +6272,20 @@ mod tests {
                 .into(),
             "cancelled; the window stays open\n".into(),
         )));
-        for (action, warn_final) in [
-            (&close_t1, true),
-            (&close_t1, false),
-            (&close_p1, true),
-            (&close_p1, false),
-        ] {
+        let busy_last_pane = Ok(Some((
+            "Close the last pane? This closes pane p1 and may quit the window if no popup stays open; \
+             1 still running: p1. [y/N] "
+                .into(),
+            "cancelled; pane p1 stays open\n".into(),
+        )));
+        for warn_final in [false, true] {
             assert_eq!(
-                close_question(&snap, action, true, warn_final),
-                busy_final,
-                "{action:?} {warn_final}"
+                close_question(&snap, &close_t1, true, warn_final),
+                busy_final
+            );
+            assert_eq!(
+                close_question(&snap, &close_p1, true, warn_final),
+                busy_last_pane
             );
         }
 
@@ -6299,7 +6302,15 @@ mod tests {
             terminals: Vec::new(),
             omitted: 2,
         });
-        assert_eq!(close_question(&snap, &close_p1, true, true), unknown_final);
+        assert_eq!(
+            close_question(&snap, &close_p1, true, true),
+            Ok(Some((
+                "Close the last pane? This closes pane p1 and may quit the window if no popup stays open; \
+                 busy state unknown: p1. [y/N] "
+                    .into(),
+                "cancelled; pane p1 stays open\n".into(),
+            )))
+        );
 
         // While other workspaces remain, the question names the workspace it
         // closes, escaped, and its busy terminals.
@@ -6347,8 +6358,14 @@ mod tests {
         );
         assert_eq!(
             close_question(&snap, &close_p1, true, true),
-            workspace_final
+            Ok(Some((
+                "Close the last pane? This closes pane p1 and may close session my \\\"notes\\\" \
+                 if no popup stays open. [y/N] "
+                    .into(),
+                "cancelled; pane p1 stays open\n".into(),
+            )))
         );
+        assert_eq!(close_question(&snap, &close_p1, true, false), Ok(None));
         // An unnamed workspace is named by its ID.
         snap.workspaces[0].name = None;
         assert_eq!(
