@@ -60,8 +60,8 @@ For `eon-33cww.4.2` R3 over `7957b2c8`, `venus/Cargo.toml` adds
 `objc2-core-graphics = "=0.3.2"` (with `CGEvent` and `CGEventTypes`) and
 `objc2-app-kit`'s `"objc2-core-graphics"` feature strictly under
 `[target.'cfg(target_os = "macos")'.dev-dependencies]` so `configure-storm`
-constructs right-mouse `NSEvent`s via `CGEvent::new_mouse_event` +
-`NSEvent::eventWithCGEvent`. The workspace `Cargo.lock` gains only one edge
+constructs right-mouse `NSEvent`s via `NSEvent::mouseEventWithType` ->
+`.CGEvent()` -> `NSEvent::eventWithCGEvent`. The workspace `Cargo.lock` gains only one edge
 (`"objc2-core-graphics",` in `yazelix-venus`'s dependency list) and zero new
 packages, versions, checksums, sources, or target runtime/native selections on
 Linux. The four workspace producers that share `Cargo.lock` change context:

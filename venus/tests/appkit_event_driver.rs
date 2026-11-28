@@ -234,6 +234,15 @@ fn run_cell(
     idx: usize,
     cell_out: &Path,
 ) -> Result<(Value, Vec<String>), String> {
+    let stderr_path = cell_out.join("venus.stderr.log");
+    let metrics_path = cell_out.join("metrics.json");
+    for p in [&metrics_path, &cell_out.join("trace.log")] {
+        if let Err(e) = fs::remove_file(p)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            return Err(format!("remove {}: {e}", p.display()));
+        }
+    }
     let run_dir = match env::var_os("EON_APPKIT_RUN_ROOT").filter(|s| !s.is_empty()) {
         Some(root) => PathBuf::from(root).join(idx.to_string()),
         None => PathBuf::from(format!("/tmp/ev-{}-{idx}", std::process::id())),
@@ -278,12 +287,6 @@ fn run_cell(
     if !need_orbit {
         start_orbit(&mut guard)?;
     }
-    let (stderr_path, metrics_path) = (
-        cell_out.join("venus.stderr.log"),
-        cell_out.join("metrics.json"),
-    );
-    let _ = fs::remove_file(&metrics_path);
-    let _ = fs::remove_file(cell_out.join("trace.log"));
     let stderr_file = fs::File::create(&stderr_path).map_err(err("stderr"))?;
     let worker_idx = guard.children.len();
     let mut cmd = Command::new(exe);
