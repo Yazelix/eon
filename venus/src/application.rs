@@ -1300,11 +1300,12 @@ fn stack_close_admitted(presentation: &PresentationState, consent: Option<&Close
     consent.is_some() || presentation.has_presented_geometry()
 }
 
+/// A pending workspace close or Quit prompt.
 #[derive(Debug)]
 struct ClosePrompt {
     target: PromptTarget,
     scroll: f32,
-    shown: Option<Shown>,
+    shown: Option<Shown>, // First frame presenting this prompt.
 }
 
 #[derive(Debug)]
@@ -1357,6 +1358,7 @@ impl ClosePrompt {
         }
     }
 
+    /// Whether Enter can confirm the current prompt.
     fn accepts_enter(&self, now: Instant, turns: u64) -> bool {
         match &self.target {
             PromptTarget::CloseColumn { .. } => enter_approves(now, self.shown, turns),

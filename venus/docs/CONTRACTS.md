@@ -1047,16 +1047,15 @@ re-proved when that platform or feature is next touched.
     `running.this.generation`; Venus reads its reply: `Stopped` exits as
     `Ended` does (VEN-C14), and
     `Failure` shows as a refused action's notice.
-    A final-close (Alt+W, Alt+Shift+W) or current-window Quit (Alt+Shift+Q)
-    prompt accepts a fresh Enter only after its first successful present.
-    Earlier Enter presses are consumed without sending or deferring consent.
-    On the Rune candidate, keyboard confirmation awaits dialog presentation
-    (`eon-yp6vg.15`). Escape, detach and the CLI remain available.
-    Until the Stop is answered, Alt+Shift+Q does nothing. Venus consumes each
-    unmodified Enter press and matching release without forwarding either to
-    the selected terminal. When admitted, Alt+Shift+D still detaches. Venus consumes
-    each intercepted shortcut press and matching release. With no Eon binding
-    on them, Ctrl+T, Ctrl+Shift+W, and lowercase Ctrl+W remain terminal input.
+    Final-close (Alt+W, Alt+Shift+W) and current-window Quit (Alt+Shift+Q)
+    prompts consume early Enter and require a fresh Enter after the first
+    successful present. Rune confirmation awaits dialogs (`eon-yp6vg.15`).
+    Escape, detach and the CLI remain available.
+    Until the Stop is answered, Alt+Shift+Q does nothing, and Venus consumes
+    each unmodified Enter press and matching release without forwarding either
+    to the selected terminal. When admitted, Alt+Shift+D still detaches. Venus
+    consumes each intercepted shortcut press and matching release. Ctrl+T,
+    Ctrl+Shift+W, and lowercase Ctrl+W remain terminal input without an Eon binding.
   - Compatible terminal output does not withdraw tab/pane focus actions or
     presented header hit targets while a repaint is pending.
   - Hit testing, AccessKit node identity, and actions retain the exact `tN`.

@@ -5,8 +5,9 @@ installation, and proven contract changes.
 
 ## Unreleased
 
-- Workspace shortcuts work during redraw. Final-close and Quit prompts accept
-  a fresh Enter after their first frame (`eon-mpnuk`).
+- Snapshot-based workspace shortcuts work during redraw. `Ctrl+Alt+M`,
+  `Ctrl+Alt+H/L` and a fresh Sessions invocation need presented geometry.
+  Final-close and Quit require a fresh Enter after their first frame (`eon-mpnuk`).
 - After Esc closes a popup, the next popup shortcut works on the first press
   (`eon-tsrto`).
 - `eon session registry set-aside` moves an invalid session registry aside,

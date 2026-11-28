@@ -47,9 +47,23 @@ fn shortcut_key(app: &mut Application, code: KeyCode, state: ElementState, repea
     })
 }
 
+fn apply_first_answer(app: &mut Application, waits: &mpsc::Receiver<()>) {
+    loop {
+        waits.recv_timeout(super::PEER_TIMEOUT).unwrap();
+        let events = app.drain_workspace_events();
+        let answered = events
+            .iter()
+            .any(|event| matches!(event, WorkspaceEvent::Answered { ticket: 0, .. }));
+        app.apply_workspace_events(events);
+        if answered {
+            return;
+        }
+    }
+}
+
 #[test]
 fn workspace_shortcuts_dispatch_before_repaint() {
-    use super::chrome::stack_snapshot;
+    use super::chrome::{busy_p1, stack_snapshot};
     use ElementState::{Pressed, Released};
     use KeyCode::*;
     use ModifiersState as M;
@@ -84,17 +98,7 @@ fn workspace_shortcuts_dispatch_before_repaint() {
     let (mut opening, action) = eon.exchange();
     assert_eq!(action, toggle(None));
     write_response(&mut opening, &opened);
-    loop {
-        waits.recv_timeout(super::PEER_TIMEOUT).unwrap();
-        let events = app.drain_workspace_events();
-        let answered = events
-            .iter()
-            .any(|event| matches!(event, WorkspaceEvent::Answered { ticket: 0, .. }));
-        app.apply_workspace_events(events);
-        if answered {
-            break;
-        }
-    }
+    apply_first_answer(&mut app, &waits);
     app.window = Some(WindowState {
         renderer: super::noop_renderer(),
         scale_factor: 1.0,
@@ -111,16 +115,11 @@ fn workspace_shortcuts_dispatch_before_repaint() {
     let marker = common(CommonAction::Inspect);
     let mut check_actions = |app: &mut Application, expected: &[WorkspaceAction]| {
         assert!(app.queue_workspace(marker.clone()));
-        let mut actual = Vec::new();
-        loop {
+        for expected in expected.iter().chain([&marker]) {
             let (mut stream, action) = eon.exchange();
+            assert_eq!(&action, expected);
             write_response(&mut stream, &empty);
-            if action == marker {
-                break;
-            }
-            actual.push(action);
         }
-        assert_eq!(actual, expected);
     };
     check_actions(&mut app, &[toggle(Some("u1"))]);
 
@@ -131,14 +130,10 @@ fn workspace_shortcuts_dispatch_before_repaint() {
     }
     assert!(app.workspace_model.notice().is_none());
     press(&mut app, M::ALT, Digit1);
-    for (state, repeat) in [
-        (Pressed, false),
-        (Pressed, true),
-        (Pressed, true),
-        (Released, false),
-    ] {
-        assert!(shortcut_key(&mut app, KeyJ, state, repeat));
+    for repeat in [false, true, true] {
+        assert!(shortcut_key(&mut app, KeyJ, Pressed, repeat));
     }
+    assert!(shortcut_key(&mut app, KeyJ, Released, false));
     let focus = |direction| common(CommonAction::Focus(direction));
     let mut expected = vec![
         common(CommonAction::FocusId("t1".into())),
@@ -166,29 +161,12 @@ fn workspace_shortcuts_dispatch_before_repaint() {
     app.workspace_focus = WorkspaceFocus::Terminal;
     app.warning_close_last_tab = true;
     let mut dialogs = stack_snapshot(&[&["p1"]]);
-    dialogs.busy = Some(super::chrome::busy_p1());
-    apply(&mut app, &dialogs);
-    for (modifiers, code) in [
-        (M::ALT, KeyW),
-        (M::ALT | M::SHIFT, KeyW),
-        (M::ALT | M::SHIFT, KeyQ),
-    ] {
-        press(&mut app, modifiers, code);
-        assert!(app.close_prompt.is_some(), "{code:?} starts a prompt");
-        app.close_prompt
-            .as_mut()
-            .unwrap()
-            .presented(None, Instant::now(), 0);
-        press(&mut app, M::empty(), Enter);
-        assert!(app.close_prompt.is_some(), "early Enter keeps the prompt");
-        press(&mut app, M::empty(), Escape);
-    }
-    check_actions(&mut app, &[]);
-
+    dialogs.busy = Some(busy_p1());
+    let mut close = dialogs.clone();
     for (tab, code) in [("t1", Enter), ("t2", Space)] {
-        dialogs.tabs[0].id = tab.into();
-        dialogs.active_tab = tab.into();
-        apply(&mut app, &dialogs);
+        close.tabs[0].id = tab.into();
+        close.active_tab = tab.into();
+        apply(&mut app, &close);
         publish(&mut app);
         app.workspace_focus = WorkspaceFocus::Header(WorkspaceHeaderControl::CloseTab);
         assert!(shortcut_key(&mut app, code, Pressed, false));
@@ -198,6 +176,7 @@ fn workspace_shortcuts_dispatch_before_repaint() {
         let dialog = app.dialog_scene().unwrap();
         let prompt = app.close_prompt.as_mut().unwrap();
         prompt.presented(Some(dialog.kind()), Instant::now(), 0);
+        app.workspace_focus = WorkspaceFocus::Terminal;
         if code == Enter {
             assert!(shortcut_key(&mut app, Enter, Pressed, true));
         }
@@ -205,18 +184,15 @@ fn workspace_shortcuts_dispatch_before_repaint() {
         assert!(app.close_prompt.is_some());
         check_actions(&mut app, &[]);
         press(&mut app, M::empty(), Enter);
-        check_actions(
-            &mut app,
-            &[common(CommonAction::CloseTab { tab: tab.into() })],
-        );
+        let close = common(CommonAction::CloseTab { tab: tab.into() });
+        check_actions(&mut app, &[close]);
     }
-    app.workspace_focus = WorkspaceFocus::Terminal;
     app.presentation.invalidate();
-
-    let published_window = app.window.take().unwrap();
+    let window = app.window.take();
+    assert!(!app.workspace_key_admitted(false), "no window");
     press(&mut app, M::ALT, KeyJ);
-    app.window = Some(published_window);
-    for configure in [
+    app.window = window;
+    let guards: [fn(&mut Application); 6] = [
         |app: &mut Application| app.window_focused = false,
         |app: &mut Application| app.window_occluded = true,
         |app: &mut Application| app.initial_scale_pending = true,
@@ -225,8 +201,10 @@ fn workspace_shortcuts_dispatch_before_repaint() {
         },
         |app: &mut Application| app.render_notice = Some("failed".into()),
         |app: &mut Application| app.window.as_ref().unwrap().renderer.lose_device_for_test(),
-    ] {
+    ];
+    for (row, configure) in guards.into_iter().enumerate() {
         configure(&mut app);
+        assert!(!app.workspace_key_admitted(false), "admission row {row}");
         press(&mut app, M::ALT, KeyJ);
         app.workspace_focus = WorkspaceFocus::Tabs;
         press(&mut app, M::empty(), ArrowRight);
@@ -238,6 +216,30 @@ fn workspace_shortcuts_dispatch_before_repaint() {
         apply(&mut app, &columns);
     }
     check_actions(&mut app, &[]);
+
+    app.window.as_mut().unwrap().renderer = super::noop_renderer();
+    apply(&mut app, &dialogs);
+    for (modifiers, code) in [
+        (M::ALT, KeyW),
+        (M::ALT | M::SHIFT, KeyW),
+        (M::ALT | M::SHIFT, KeyQ),
+    ] {
+        press(&mut app, modifiers, code);
+        let dialog = app.dialog_scene().unwrap();
+        app.input.set_modifiers(M::empty());
+        assert!(shortcut_key(&mut app, Enter, Pressed, false));
+        let prompt = app.close_prompt.as_mut().unwrap();
+        prompt.presented(Some(dialog.kind()), Instant::now(), 0);
+        assert!(shortcut_key(&mut app, Enter, Pressed, true));
+        assert!(shortcut_key(&mut app, Enter, Released, false));
+        assert!(app.close_prompt.is_some(), "held Enter keeps the prompt");
+        check_actions(&mut app, &[]);
+        if code != KeyQ {
+            press(&mut app, M::empty(), Escape);
+        }
+    }
+    press(&mut app, M::empty(), Enter);
+    assert!(matches!(app.quit, QuitProgress::Stopping(_)));
 }
 
 #[test]
@@ -313,17 +315,7 @@ fn rapid_sessions_key_confirms_the_exact_picker_before_its_first_paint() {
                 })
             },
         );
-        loop {
-            waits.recv_timeout(super::PEER_TIMEOUT).unwrap();
-            let events = app.drain_workspace_events();
-            let answered = events
-                .iter()
-                .any(|event| matches!(event, WorkspaceEvent::Answered { ticket: 0, .. }));
-            app.apply_workspace_events(events);
-            if answered {
-                break;
-            }
-        }
+        apply_first_answer(&mut app, &waits);
         if !early {
             app.presentation.invalidate();
             press(&mut app);
