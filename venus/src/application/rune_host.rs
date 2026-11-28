@@ -27,9 +27,8 @@
 //! workspace chrome or dialogs (eon-yp6vg.8-.16) or a platform accessibility adapter
 //! (VEN-C1's Rune-hosted gap).
 //! The host admits input from completed frames and treats GPU device loss as terminal.
-//! Since dialogs are not drawn, closing a
-//! busy window opens a Quit prompt nobody can see or answer: that window then ends only through
-//! the `eon` CLI or the supervisor's EOF.
+//! Final-close and current-window Quit keyboard confirmation await dialog rendering
+//! (eon-yp6vg.15). Escape, detach and the CLI remain available.
 
 use super::*;
 use crate::rune_candidate::{
@@ -544,6 +543,7 @@ impl Host {
                 bench_trace("present_revision", format_args!("{g} {r:?}"));
                 if let Some(window) = self.rune_window() {
                     window.withdrawn.set(false);
+                    window.covered.set(false);
                 }
                 if let Some(revision) = candidate.revision {
                     let now = Instant::now();
@@ -558,6 +558,9 @@ impl Host {
             }
             Some(Completion::Drawn(None)) => self.withdraw_surface(),
             Some(Completion::Covered) => {
+                if let Some(window) = self.rune_window() {
+                    window.covered.set(true);
+                }
                 self.app.presentation.unpublish();
                 self.app.presentation.popup_close = None;
                 self.app.presentation.terminal_presented = false;

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Snapshot-based workspace shortcuts work during redraw. `Ctrl+Alt+M`,
+  `Ctrl+Alt+H/L` and a fresh Sessions invocation need presented geometry.
+  Final-close and Quit need a fresh Enter after first present (VEN-C8, `eon-mpnuk`).
 - VEN-C18 and VEN-C21: Activating the shown tab reveals its panes under a
   popup, and the session label is read-only with a shortcut tooltip
   (`eon-u788h`).

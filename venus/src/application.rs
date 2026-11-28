@@ -786,6 +786,8 @@ struct RuneWindow {
     output: Cell<bool>,
     #[cfg(feature = "candidate-rune")]
     withdrawn: Cell<bool>,
+    #[cfg(feature = "candidate-rune")]
+    covered: Cell<bool>,
     redraw: Cell<bool>,
     title: RefCell<Option<String>>,
     ime_area: Cell<Option<PhysicalCaretArea>>,
@@ -1298,11 +1300,12 @@ fn stack_close_admitted(presentation: &PresentationState, consent: Option<&Close
     consent.is_some() || presentation.has_presented_geometry()
 }
 
-/// A final close, a quit, or a Stack close that the prompt holds until Enter sends it.
+/// A pending workspace close or Quit prompt.
 #[derive(Debug)]
 struct ClosePrompt {
     target: PromptTarget,
     scroll: f32,
+    shown: Option<Shown>, // First frame presenting this prompt.
 }
 
 #[derive(Debug)]
@@ -1315,37 +1318,52 @@ enum PromptTarget {
     QuitWindow,
     QuitOtherWindow(WindowMenuAction),
     /// A Stack close Runtime answered: Enter consents to exactly `scope` (EON-C8). `changed`
-    /// says the answer replaces one Enter already consented to; `shown` is when its list was
-    /// first presented.
+    /// says the answer replaces one Enter already consented to.
     CloseColumn {
         scope: CloseScope,
         changed: bool,
-        shown: Option<Shown>,
     },
 }
 
 impl ClosePrompt {
-    /// Records the first presented frame that drew this prompt's list; never moves it. Only a
-    /// Stack close keeps it, and only a frame whose dialog was that prompt counts: the window
-    /// menu and the attention inbox draw ahead of it.
+    fn new(target: PromptTarget) -> Self {
+        Self {
+            target,
+            scroll: 0.0,
+            shown: None,
+        }
+    }
+
+    /// Only a frame drawing this prompt counts. The window menu and inbox draw ahead of it.
     fn presented(&mut self, drawn: Option<&DialogKind>, now: Instant, turns: u64) {
-        if let PromptTarget::CloseColumn { shown, .. } = &mut self.target
-            && shown.is_none()
-            && matches!(drawn, Some(DialogKind::CloseStack { .. }))
+        if self.shown.is_none()
+            && matches!(
+                (&self.target, drawn),
+                (
+                    PromptTarget::CloseColumn { .. },
+                    Some(DialogKind::CloseStack { .. })
+                ) | (
+                    PromptTarget::CloseTab { .. },
+                    Some(DialogKind::CloseLastTab { .. })
+                ) | (
+                    PromptTarget::QuitWindow,
+                    Some(DialogKind::QuitWindow { .. })
+                )
+            )
         {
-            *shown = Some(Shown {
+            self.shown = Some(Shown {
                 at: now,
                 turn: turns,
             });
         }
     }
 
-    /// Whether Enter is taken as the answer now. Only a Stack close waits; a refused Enter
-    /// changes nothing, so it is neither held nor restarts the delay.
+    /// Whether Enter can confirm the current prompt.
     fn accepts_enter(&self, now: Instant, turns: u64) -> bool {
         match &self.target {
-            PromptTarget::CloseColumn { shown, .. } => enter_approves(now, *shown, turns),
-            _ => true,
+            PromptTarget::CloseColumn { .. } => enter_approves(now, self.shown, turns),
+            PromptTarget::CloseTab { .. } | PromptTarget::QuitWindow => self.shown.is_some(),
+            PromptTarget::QuitOtherWindow(_) => true,
         }
     }
 
@@ -2698,10 +2716,8 @@ impl Application {
                 }
                 self.change_dialog(|app| {
                     app.window_menu.open = false;
-                    app.close_prompt = Some(ClosePrompt {
-                        target: PromptTarget::QuitOtherWindow(action),
-                        scroll: 0.0,
-                    });
+                    app.close_prompt =
+                        Some(ClosePrompt::new(PromptTarget::QuitOtherWindow(action)));
                 });
             }
         }
@@ -2970,10 +2986,7 @@ impl Application {
         true
     }
 
-    /// While the close prompt is open, Enter sends its close, Escape dismisses it, the
-    /// viewer's navigation keys scroll it, and other keys reach nothing. An Enter inside a
-    /// Stack close's confirmation delay is discarded: the prompt stays, and nothing is sent
-    /// then or later.
+    /// Escape dismisses the prompt. Enter before admission is consumed without confirming.
     fn handle_close_prompt_key(&mut self, event: &ShortcutKey) -> bool {
         if self.close_prompt.is_none()
             || !self
@@ -3070,14 +3083,10 @@ impl Application {
             return;
         }
         self.change_dialog(|app| {
-            app.close_prompt = Some(ClosePrompt {
-                target: PromptTarget::CloseColumn {
-                    scope,
-                    changed,
-                    shown: None,
-                },
-                scroll: 0.0,
-            })
+            app.close_prompt = Some(ClosePrompt::new(PromptTarget::CloseColumn {
+                scope,
+                changed,
+            }))
         });
     }
 
@@ -3102,10 +3111,7 @@ impl Application {
                 app.shortcut_viewer.open = false;
                 app.window_menu.open = false;
                 app.shortcut_viewer.scroll = 0.0;
-                app.close_prompt = Some(ClosePrompt {
-                    target: PromptTarget::QuitWindow,
-                    scroll: 0.0,
-                })
+                app.close_prompt = Some(ClosePrompt::new(PromptTarget::QuitWindow))
             }),
             Some(QuitStep::Stop(action)) => self.send_stop(action),
             _ => {}
@@ -4913,6 +4919,10 @@ impl Application {
             bench_trace("input_rejected", "unpublished-request-geometry");
             return false;
         }
+        self.request_workspace_action(action)
+    }
+
+    fn request_workspace_action(&mut self, action: WorkspaceAction) -> bool {
         if self.warning_close_last_tab
             && let Some(tab) = self
                 .workspace_model
@@ -4920,10 +4930,7 @@ impl Application {
                 .and_then(|snapshot| final_close_tab(snapshot, &action))
         {
             self.change_dialog(|app| {
-                app.close_prompt = Some(ClosePrompt {
-                    target: PromptTarget::CloseTab { tab, action },
-                    scroll: 0.0,
-                })
+                app.close_prompt = Some(ClosePrompt::new(PromptTarget::CloseTab { tab, action }))
             });
             return false;
         }
@@ -5110,7 +5117,7 @@ impl Application {
                 return;
             }
         }
-        if !closed && !self.presentation.has_presented_geometry() {
+        if !closed && !self.workspace_key_admitted(picker) {
             return;
         }
         let pending = picker.then(|| PendingPicker {
@@ -5167,6 +5174,25 @@ impl Application {
             pending.instance = Some(target.instance);
             self.pending_picker = Some(pending);
         }
+    }
+
+    fn workspace_key_admitted(&self, needs_geometry: bool) -> bool {
+        self.presentation.has_presented_geometry()
+            || !needs_geometry
+                && self.window_focused
+                && !self.window_occluded
+                && !self.initial_scale_pending
+                && !self.workspace_model.unavailable()
+                && self.render_notice.is_none()
+                && self.window.as_ref().is_some_and(|state| {
+                    #[cfg(feature = "candidate-rune")]
+                    if let NativeWindow::Rune(window) = &state.native
+                        && (!window.has_output() || window.withdrawn.get() || window.covered.get())
+                    {
+                        return false;
+                    }
+                    !state.renderer.device_lost()
+                })
     }
 
     fn handle_workspace_key(
@@ -5267,7 +5293,7 @@ impl Application {
                 if opens_window && !event.repeat {
                     self.open_new_window();
                 } else if quits && !event.repeat {
-                    if self.presentation.has_presented_geometry() {
+                    if self.workspace_key_admitted(false) {
                         self.begin_quit();
                     }
                 } else if toggles_hints && !event.repeat {
@@ -5302,7 +5328,10 @@ impl Application {
                         }
                         return true;
                     }
-                    if !self.presentation.has_presented_geometry() {
+                    if !self.workspace_key_admitted(matches!(
+                        action,
+                        WorkspaceAction::CreateColumn | WorkspaceAction::MovePaneSideways(_)
+                    )) {
                         return true;
                     }
                     if opens_column && !self.fits_another_column() {
@@ -5314,7 +5343,7 @@ impl Application {
                         }
                         return true;
                     }
-                    self.request_workspace(action);
+                    self.request_workspace_action(action);
                 }
             }
             return true;
@@ -5395,6 +5424,15 @@ impl Application {
                 && matches!(code, KeyCode::Enter | KeyCode::Space)
                 && modifiers == session::Modifiers::empty()
             {
+                if matches!(
+                    focus,
+                    WorkspaceFocus::PaneAction(PaneHeaderAction::Close)
+                        | WorkspaceFocus::Header(WorkspaceHeaderControl::CloseTab)
+                ) {
+                    let _ =
+                        self.input
+                            .consumes_shortcut(event.physical_key, event.state, false, true);
+                }
                 if let WorkspaceFocus::PaneAction(action) = focus {
                     if let Some(id) = self.workspace_scene().and_then(|scene| {
                         scene
@@ -5474,9 +5512,10 @@ impl Application {
                 ) {
                     self.set_workspace_focus(WorkspaceFocus::Panes);
                 }
-                self.send_workspace(CommonAction::Focus(shortcuts::workspace_direction(
-                    direction,
-                )));
+                if self.workspace_key_admitted(false) {
+                    let action = CommonAction::Focus(shortcuts::workspace_direction(direction));
+                    self.request_workspace_action(WorkspaceAction::Workspace(action));
+                }
             }
         }
         true

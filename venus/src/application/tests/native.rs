@@ -2856,6 +2856,10 @@ fn quit_prompt_refreshes_and_a_stop_in_flight_holds_enter() {
         assert!(quit_prompt_open(app));
         let asked = described(app);
         assert_eq!(asked.as_ref(), app.dialog_scene().as_deref());
+        assert!(press_shortcut(app, event_loop, KeyCode::Enter));
+        assert!(release_shortcut(app, event_loop, KeyCode::Enter));
+        assert!(quit_prompt_open(app));
+        assert_eq!(app.quit, QuitProgress::Idle);
 
         // p1's command ends: only `busy` changes, and the prompt is drawn and described again.
         let generation = app.presentation.generation;
@@ -2878,7 +2882,9 @@ fn quit_prompt_refreshes_and_a_stop_in_flight_holds_enter() {
             "AccessKit reads the new prompt"
         );
 
-        // Enter sends one Stop for this generation.
+        // A fresh Enter after the dialog actually draws sends one Stop.
+        app.render();
+        assert!(app.close_prompt.as_ref().unwrap().shown.is_some());
         assert!(press_shortcut(app, event_loop, KeyCode::Enter));
         assert!(release_shortcut(app, event_loop, KeyCode::Enter));
         assert!(app.close_prompt.is_none());

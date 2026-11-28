@@ -254,12 +254,11 @@ fn close_prompt_asks_for_a_final_close() {
 
     // The prompt keeps its close while the named tab and pane live, even when a tab appears
     // and becomes active.
-    let prompt = |action| ClosePrompt {
-        target: PromptTarget::CloseTab {
+    let prompt = |action| {
+        ClosePrompt::new(PromptTarget::CloseTab {
             tab: "t1".into(),
             action,
-        },
-        scroll: 0.0,
+        })
     };
     let tab_prompt = prompt(close_tab("t1"));
     assert_eq!(two.active_tab, "t2");
@@ -1318,10 +1317,8 @@ fn window_menu_navigation_keeps_peer_identity_and_rejects_ended_targets() {
     peer.generation = "g1-11111111111111111111111111111111".into();
     let action = WindowMenuAction::peer(&peer);
     snapshot.running.as_mut().unwrap().others = Some(vec![peer]);
-    let prompt = ClosePrompt {
-        target: PromptTarget::QuitOtherWindow(action.clone()),
-        scroll: 0.0,
-    };
+    let prompt = ClosePrompt::new(PromptTarget::QuitOtherWindow(action.clone()));
+    assert!(prompt.accepts_enter(Instant::now(), 0));
     assert!(prompt.names_live_target(&snapshot));
     let actions = [
         WindowMenuAction::Detach,
@@ -1401,10 +1398,7 @@ fn quit_asks_only_while_busy() {
     next.active_tab = "t2".into();
     assert!(!quit_prompt_changed(&snapshot, &next));
 
-    let prompt = ClosePrompt {
-        target: PromptTarget::QuitWindow,
-        scroll: 0.0,
-    };
+    let prompt = ClosePrompt::new(PromptTarget::QuitWindow);
     assert!(prompt.names_live_target(&snapshot));
     // eonbase has no running-windows summary, so nothing quits and an open prompt closes.
     snapshot.running = None;
@@ -1770,14 +1764,11 @@ fn a_consented_stack_close_survives_resize_before_repaint() {
 
     let at = Instant::now();
     let scope = close_scope("p3");
-    let prompt = ClosePrompt {
-        target: PromptTarget::CloseColumn {
-            scope: scope.clone(),
-            changed: false,
-            shown: Some(Shown { at, turn: 5 }),
-        },
-        scroll: 0.0,
-    };
+    let mut prompt = ClosePrompt::new(PromptTarget::CloseColumn {
+        scope: scope.clone(),
+        changed: false,
+    });
+    prompt.shown = Some(Shown { at, turn: 5 });
     // Resize invalidates targets, then Enter arrives before a replacement frame.
     presentation.invalidate();
     assert!(!stack_close_admitted(&presentation, None));
@@ -1791,78 +1782,59 @@ fn a_consented_stack_close_survives_resize_before_repaint() {
 #[test]
 fn a_stack_close_prompt_waits_for_its_own_frame_and_discards_early_enters() {
     let ms = Duration::from_millis;
-    let prompt = |pane: &str, changed| ClosePrompt {
-        target: PromptTarget::CloseColumn {
-            scope: close_scope(pane),
-            changed,
-            shown: None,
+    let stack = |changed| PromptTarget::CloseColumn {
+        scope: close_scope("p3"),
+        changed,
+    };
+    let kinds = [
+        DialogKind::CloseStack {
+            stack: Some(1),
+            terminals: 1,
+            running: 0,
+            end: CloseEnd::Column,
+            session: "s1".into(),
+            detach: None,
+            changed: false,
         },
-        scroll: 0.0,
-    };
-    let shown = |prompt: &ClosePrompt| match &prompt.target {
-        PromptTarget::CloseColumn { shown, .. } => *shown,
-        _ => None,
-    };
-    let list = DialogKind::CloseStack {
-        stack: Some(1),
-        terminals: 1,
-        running: 0,
-        end: CloseEnd::Column,
-        session: "s1".into(),
-        detach: None,
-        changed: false,
+        DialogKind::CloseLastTab {
+            terminals: 1,
+            detach: None,
+            workspace: None,
+        },
+        DialogKind::QuitWindow {
+            terminals: Some(1),
+            running: 0,
+            detach: None,
+        },
+        DialogKind::WindowMenu,
+    ];
+    let tab = "t1".to_string();
+    let close = PromptTarget::CloseTab {
+        tab: tab.clone(),
+        action: WorkspaceAction::Workspace(CommonAction::CloseTab { tab }),
     };
     let t0 = Instant::now();
-
-    // Until a frame showing its list is presented, no Enter counts, however late.
-    let mut first = prompt("p3", false);
-    assert!(!first.accepts_enter(t0 + ms(5_000), 100));
-    // A presented frame that drew nothing, or another dialog ahead of it, is not that frame.
-    first.presented(None, t0, 5);
-    first.presented(Some(&DialogKind::WindowMenu), t0, 5);
-    assert_eq!(shown(&first), None);
-    assert!(!first.accepts_enter(t0 + ms(5_000), 100));
-    // The first frame that drew the list starts the delay, and later frames never move it.
-    first.presented(Some(&list), t0, 5);
-    let started = Some(Shown { at: t0, turn: 5 });
-    assert_eq!(shown(&first), started);
-    first.presented(Some(&list), t0 + ms(300), 9);
-    assert_eq!(shown(&first), started);
-    // An early Enter is refused and leaves nothing behind: the delay neither restarts nor
-    // holds the key, so the same prompt accepts a later Enter on its original schedule.
-    assert!(!first.accepts_enter(t0 + ms(10), 7));
-    assert_eq!(shown(&first), started);
-    assert!(first.accepts_enter(t0 + ms(400), 7));
-
-    // A prompt for a second answer starts with nothing shown: an Enter queued behind the
-    // first cannot approve its list, whenever it arrives, until that list's own frame.
-    let mut second = prompt("p3", true);
-    assert_eq!(shown(&second), None);
+    let targets = [stack(false), close, PromptTarget::QuitWindow];
+    for (expected, target) in targets.into_iter().enumerate() {
+        let mut prompt = ClosePrompt::new(target);
+        assert!(!prompt.accepts_enter(t0 + ms(5_000), 100));
+        prompt.presented(None, t0, 5);
+        let matching = &kinds[expected];
+        for kind in kinds.iter().filter(|kind| *kind != matching) {
+            prompt.presented(Some(kind), t0, 5);
+            assert_eq!(prompt.shown, None, "prompt {expected}, frame {kind:?}");
+        }
+        prompt.presented(Some(matching), t0, 5);
+        prompt.presented(Some(matching), t0 + ms(300), 9);
+        assert_eq!(prompt.shown, Some(Shown { at: t0, turn: 5 }));
+        assert_eq!(prompt.accepts_enter(t0, 5), expected != 0);
+        assert!(prompt.accepts_enter(t0 + CONFIRM_DELAY, 7));
+    }
+    let mut second = ClosePrompt::new(stack(true));
     assert!(!second.accepts_enter(t0 + ms(5_000), 100));
-    second.presented(Some(&list), t0 + ms(500), 20);
+    second.presented(Some(&kinds[0]), t0 + ms(500), 20);
     assert!(!second.accepts_enter(t0 + ms(899), 30));
     assert!(second.accepts_enter(t0 + ms(900), 22));
-
-    // The tab, pane and quit prompts keep answering at once, and keep no shown time.
-    for target in [
-        PromptTarget::CloseTab {
-            tab: "t1".into(),
-            action: WorkspaceAction::Workspace(CommonAction::CloseTab { tab: "t1".into() }),
-        },
-        PromptTarget::CloseTab {
-            tab: "t1".into(),
-            action: WorkspaceAction::ClosePane { pane: "p1".into() },
-        },
-        PromptTarget::QuitWindow,
-    ] {
-        let mut prompt = ClosePrompt {
-            target,
-            scroll: 0.0,
-        };
-        assert!(prompt.accepts_enter(t0, 0));
-        prompt.presented(Some(&list), t0, 0);
-        assert_eq!(shown(&prompt), None);
-    }
 }
 
 #[test]
@@ -1898,14 +1870,10 @@ fn a_stack_close_consent_repeats_exactly_what_was_listed() {
     );
 
     // The prompt lives while the answer's pane is a pane of any tab, the active one or not.
-    let prompt = ClosePrompt {
-        target: PromptTarget::CloseColumn {
-            scope,
-            changed: false,
-            shown: None,
-        },
-        scroll: 0.0,
-    };
+    let prompt = ClosePrompt::new(PromptTarget::CloseColumn {
+        scope,
+        changed: false,
+    });
     let mut snapshot = stack_snapshot(&[&["p1"], &["p2", "p3"]]);
     assert!(prompt.names_live_target(&snapshot));
     snapshot.active_tab = "t9".into();

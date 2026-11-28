@@ -807,6 +807,8 @@ fn present_in(
 fn skips_withdraw_only_the_input_their_reason_requires() {
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
     host.apply_geometry(NATIVE);
+    host.app.window_focused = true;
+    host.app.initial_scale_pending = false;
     let receipt = host.app.presentation.candidate(Some(1));
     present(&mut host, receipt);
     host.app.presentation.popup_close = Some(PopupClose::Ready);
@@ -833,6 +835,7 @@ fn skips_withdraw_only_the_input_their_reason_requires() {
     );
     host.receive_frame(&mut Tx::default());
     assert!(!host.app.presentation.has_presented_geometry());
+    assert!(!host.app.workspace_key_admitted(false));
     assert!(host.app.presentation.popup_close.is_none());
     assert!(!host.app.presentation.terminal_presented);
     assert_eq!(host.app.terminal.deferred_selection.len(), 1);
@@ -877,9 +880,27 @@ fn skips_withdraw_only_the_input_their_reason_requires() {
         !host.app.presentation.has_presented_geometry(),
         "late old receipt"
     );
+    assert!(!host.app.workspace_key_admitted(false));
+    host.app.take_quit_step(Some(QuitStep::Ask));
     let fresh = host.app.presentation.candidate(Some(1));
     present(&mut host, fresh);
     assert!(host.app.presentation.is_current(fresh));
+    assert!(
+        !host
+            .app
+            .close_prompt
+            .as_ref()
+            .unwrap()
+            .accepts_enter(Instant::now(), 0)
+    );
+    host.app.presentation.unpublish();
+    assert!(host.app.workspace_key_admitted(false));
+    host.rune_window().unwrap().output.set(false);
+    assert!(!host.app.workspace_key_admitted(false));
+    host.rune_window().unwrap().output.set(true);
+    assert!(host.app.workspace_key_admitted(false));
+    host.withdraw_surface();
+    assert!(!host.app.workspace_key_admitted(false));
 }
 
 #[test]

@@ -144,9 +144,13 @@ For the configured Sessions key, Venus uses the opening request's ticket and
 its delivered snapshot to bind one early confirmation to the selected popup
 instance. That exact key target also works before the next redraw. Runtime
 checks the instance and decides how the popup handles the key.
-A final close shows the close prompt
-whatever the session count; while other sessions remain, it says it closes
-the session, by name or `sN`, and its footer reads `Enter Close`.
+Snapshot-based workspace shortcuts work during redraw. `Ctrl+Alt+M`,
+`Ctrl+Alt+H/L` and a fresh Sessions invocation are consumed and ignored until
+the next frame presents (`eon-e8wgd`).
+A final close reads `Enter Close` and identifies the session by name or `sN`
+when others remain. Final-close and current-window Quit require a fresh Enter
+after the first draw. Rune confirmation awaits dialogs (`eon-yp6vg.15`).
+Escape, detach and the CLI work there.
 
 | Keys | Action |
 |---|---|
@@ -371,11 +375,9 @@ headers without scrolling the terminal; over another column it does nothing. In 
 
 ### Scrolling and selection
 
-Compatible terminal output keeps scrolling, selection, and tab/pane focus usable
-between repaints. Venus retains the last presented input geometry while
-refreshing content; Orbit continues parsing output and owns the anchored
-history viewport. Resize, screen, workspace, and attachment changes still
-require fresh presentation.
+Compatible terminal output keeps presented input geometry usable. After resize,
+screen, workspace or attachment changes, pointer and header hits, scrolling
+and selection need fresh geometry. Orbit owns the anchored history viewport.
 
 While scrolled, the clickable `↓ N rows` pill shows the last committed viewport's
 wrapped display-row distance above live output (`↓ 1 row` for one). Its whole

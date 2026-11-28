@@ -726,6 +726,7 @@ re-proved when that platform or feature is next touched.
   by eon-overseer under Lucca's auto-decide mandate on 2026-11-11.
   Amended on 2026-11-23 by `eon-ici95.1` (approved by Lucca, relayed by
   eon-lead): EONW v48 and terminal routing for released shortcuts.
+  `eon-mpnuk` clarified prompt confirmation on 2026-11-28 (delegated Eon Desk).
 - **Consumer:** One Venus surface controlled by an Eon workspace.
 - **Trigger:** Outside visible `VEN-C18` popup presentation, Eon supplies
   durable topology, a workspace action changes tab, pane, focus, order,
@@ -1051,6 +1052,10 @@ re-proved when that platform or feature is next touched.
     terminal. When admitted, Alt+Shift+D still detaches. Venus consumes
     each intercepted shortcut press and matching release. With no Eon binding
     on them, Ctrl+T, Ctrl+Shift+W, and lowercase Ctrl+W remain terminal input.
+    Final-close (Alt+W, Alt+Shift+W) and current-window Quit (Alt+Shift+Q)
+    prompts consume early Enter and require a fresh Enter after the first
+    successful present. Rune confirmation awaits dialogs (`eon-yp6vg.15`).
+    Escape, detach and the CLI remain available.
   - Compatible terminal output does not withdraw tab/pane focus actions or
     presented header hit targets while a repaint is pending.
   - Hit testing, AccessKit node identity, and actions retain the exact `tN`.
