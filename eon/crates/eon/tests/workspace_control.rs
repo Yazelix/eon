@@ -4372,11 +4372,18 @@ while [ ! -e "$EON_TEST_STOP" ]; do sleep 0.01; done
     }
 
     fn invoke_popup(&self, id: &str, entry: &str, expected: Option<&str>) -> Response {
+        let tab = self.inspect(&format!("{id}-tab")).active_tab;
+        self.toggle_popup(id, &tab, entry, expected)
+    }
+
+    /// Toggles `entry` on `tab` in one exchange with no Inspect before it, as
+    /// Venus sends a key from the snapshot it holds.
+    fn toggle_popup(&self, id: &str, tab: &str, entry: &str, expected: Option<&str>) -> Response {
         protocol_action(
             &self.control(),
             id,
             ProtocolAction::InvokePopup {
-                tab: self.inspect(&format!("{id}-tab")).active_tab,
+                tab: tab.into(),
                 entry: entry.into(),
                 expected_instance: expected.map(Into::into),
                 intent: InvokeIntent::Toggle,
@@ -5478,6 +5485,23 @@ fn hotkeys_switch_the_pair_screens_or_hide_it() {
     window.assert_quick_dispatches(&[id, id]);
     thread::sleep(Duration::from_millis(300));
     assert_eq!(dispatches(), 2);
+    // That quick search is still starting: Alt+Z sent at once keeps the pair
+    // shown and asks for nothing more; once quick search is up, Alt+Z hides it.
+    assert!(shown(&window.toggle_popup(
+        "z-starting",
+        "t1",
+        "project",
+        Some("u1")
+    )));
+    window.assert_quick_dispatches(&[id, id]);
+    let up = QuickSearch::up(&window, "terminal-2");
+    assert!(!shown(&window.toggle_popup(
+        "z-up-hide",
+        "t1",
+        "project",
+        Some("u1")
+    )));
+    drop(up);
 
     // Both keys work on a pending tab; its own screen's key dismisses it. A
     // new tab starts on quick search, which counts as shown while its fzf is
@@ -9545,7 +9569,17 @@ fn pane_rename_cli_sets_clears_and_reports_the_runtime_label() {
         );
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
     };
-    let before = read(&["session", "--json"]);
+    // A label stays "connecting" until the pane's metadata observer gives up on
+    // the fake Orbit, so later replies and reads compare a settled label.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let before = loop {
+        let before = read(&["session", "--json"]);
+        if before["tabs"][0]["panes"][0]["label"] != "p1  connecting" {
+            break before;
+        }
+        assert!(Instant::now() < deadline, "p1 stayed connecting: {before}");
+        thread::sleep(Duration::from_millis(10));
+    };
     assert_eq!(
         before["tabs"][0]["panes"][0].get("tag"),
         Some(&serde_json::Value::Null)

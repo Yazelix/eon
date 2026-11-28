@@ -20,6 +20,9 @@ installation, and proven contract changes.
   (`eon-h69sg`).
 - Orbit publishes its presentation socket once it is listening. Standalone
   presentation socket names beginning with `~` are reserved (`eon-fsxwy`).
+- A fast second Alt+Z no longer hides a quick search that is still starting,
+  or dismisses a pending tab, and shortcuts no longer wait up to 25 ms for
+  the window's idle turn (`eon-quick-search-parity-23y9.11`).
 - Pressing the Sessions shortcut twice confirms the picker even when the
   second key arrives before the opening reply or its first redraw
   (`eon-qx62f`).

@@ -1,4 +1,5 @@
 use super::{
+    diagnostics::DiagnosticLog,
     sessions::bound_io,
     subscriptions::Subscriber,
     supervisor::{LaunchMode, effective_uid, request_id},
@@ -789,6 +790,30 @@ impl ControlListener {
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(Accepted::None),
             Err(error) => Err(format!("cannot accept Eon control client: {error}")),
+        }
+    }
+
+    /// Waits up to `cap` for a client, returning as soon as one connects, so a
+    /// request written during an idle turn is served without waiting out the
+    /// cap. This is `poll(2)` on the listener, as the start pump waits. A
+    /// signal or a broken listener ends the wait too; the next `accept` reports
+    /// the broken listener. Any other `poll` failure is noted once and waits out
+    /// `cap`, so a failing `poll` never spins.
+    pub(super) fn wait_for_client(&self, cap: Duration, log: &DiagnosticLog) {
+        let mut listening = [rustix::event::PollFd::new(
+            self.0.listener(),
+            rustix::event::PollFlags::IN,
+        )];
+        let timeout = rustix::event::Timespec {
+            tv_sec: cap.as_secs() as i64,
+            tv_nsec: i64::from(cap.subsec_nanos()),
+        };
+        match rustix::event::poll(&mut listening, Some(&timeout)) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(error) => {
+                log.note_once(&format!("cannot poll Eon control socket: {error}"));
+                std::thread::sleep(cap);
+            }
         }
     }
 }
@@ -1785,6 +1810,44 @@ mod tests {
         assert_eq!(socket_identity(&path).unwrap(), Some(observed));
 
         drop(datagram);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_idle_wait_lasts_its_cap_unless_a_client_connects() {
+        let root = temporary_directory();
+        let socket = root.join("eon.sock");
+        let control = std::sync::Arc::new(ControlListener::bind(&socket).unwrap());
+        let log = crate::diagnostics::DiagnosticLog::open_in(
+            Ok(root.join("logs")),
+            "g1-00000000000000000000000000000001",
+            "eonbase",
+        );
+        // (cap, when a client connects). With none the wait lasts its cap, less
+        // timer rounding, and never returns at once (I4); a client 100 ms into a
+        // 60 s wait ends it (I3). A wait that sleeps out its cap fails the second.
+        for (cap, client) in [
+            (Duration::from_millis(50), None),
+            (Duration::from_secs(60), Some(Duration::from_millis(100))),
+        ] {
+            let (done, waited) = std::sync::mpsc::channel();
+            let (control, log) = (control.clone(), log.clone());
+            thread::spawn(move || {
+                let started = Instant::now();
+                control.wait_for_client(cap, &log);
+                done.send(started.elapsed()).unwrap();
+            });
+            let _client = client.map(|delay| {
+                thread::sleep(delay);
+                UnixStream::connect(&socket).unwrap()
+            });
+            let elapsed = waited
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the idle wait outlived its client");
+            if client.is_none() {
+                assert!(elapsed >= Duration::from_millis(20), "{elapsed:?}");
+            }
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

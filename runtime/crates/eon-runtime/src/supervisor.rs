@@ -72,6 +72,18 @@ pub(super) use eon_workspace_protocol::{
 pub(super) const PANE_CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long an ending supervisor waits to close its detach notice (EON-C8).
 const NOTICE_CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
+/// How long a control loop turn with no client waits for one before it turns
+/// again for reconcile, tend and the pair drive.
+const IDLE: Duration = Duration::from_millis(25);
+
+/// `IDLE`, or a test thread's own cap.
+fn idle() -> Duration {
+    #[cfg(test)]
+    if let Some(idle) = tests::IDLE_CAP.with(std::cell::Cell::get) {
+        return idle;
+    }
+    IDLE
+}
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn request_id() -> String {
@@ -1861,7 +1873,13 @@ fn service(
                 }?;
                 state.end_turn(Instant::now());
                 match accepted {
-                    Accepted::None => thread::sleep(Duration::from_millis(25)),
+                    // A client that connects during the wait is served at once,
+                    // so a key is decided on the screen it was sent for.
+                    Accepted::None => {
+                        #[cfg(test)]
+                        tests::idle_entered();
+                        control_listener.wait_for_client(idle(), log);
+                    }
                     Accepted::Replied { shutdown: true } => {
                         return Ok(state.initial_status.unwrap_or(0));
                     }
@@ -5487,6 +5505,21 @@ mod tests {
     thread_local! {
         /// Pending pairs this thread settled through `MarkPair { pending: false }`.
         pub(super) static SETTLED_PAIRS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// The idle cap of this thread's control loop, instead of `IDLE`.
+        pub(super) static IDLE_CAP: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+        /// Holds this thread's control loop once, at its first idle entry, when its
+        /// listener is bound and the loop owns `accept`: it signals, then waits for
+        /// the release.
+        static IDLE_ENTRY: std::cell::RefCell<Option<IdleEntry>> = const { std::cell::RefCell::new(None) };
+    }
+
+    type IdleEntry = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
+    pub(super) fn idle_entered() {
+        if let Some((entered, release)) = IDLE_ENTRY.with(|entry| entry.borrow_mut().take()) {
+            entered.send(()).unwrap();
+            release.recv().unwrap();
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -5712,39 +5745,7 @@ mod tests {
                 gate.display(),
             ),
         );
-        let worker_root = root.clone();
-        let worker_runtime = runtime.clone();
-        let supervisor = std::thread::spawn(move || {
-            let mut inputs = crate::fixtures::inputs();
-            inputs.orbit = launcher;
-            let log = DiagnosticLog::open_in(Ok(worker_root.join("logs")), GENERATION, "eonbase");
-            let lock =
-                super::lock_supervisor_lifecycle(&worker_root.join("lifecycle.lock")).unwrap();
-            let settings = super::WindowSettings::read(
-                worker_root.clone(),
-                LaunchMode::Terminal,
-                &inputs,
-                &super::LaunchOptions::default(),
-                Some(&log),
-            )
-            .unwrap();
-            super::supervise(
-                &inputs,
-                settings,
-                lock,
-                None,
-                &worker_runtime,
-                None,
-                &[],
-                Some(worker_root.clone()),
-                GENERATION,
-                LaunchMode::Terminal,
-                "",
-                false,
-                &log,
-                Duration::from_millis(250),
-            )
-        });
+        let supervisor = spawn_terminal_supervisor(&root, GENERATION, launcher, || {});
         let deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT;
         let pid = loop {
             if let Some(pid) = fs::read_to_string(&pid_file)
@@ -5787,6 +5788,127 @@ mod tests {
         assert_eq!(supervisor.join().unwrap().unwrap(), 1);
         assert!(crate::platform::process(pid).unwrap().is_none());
         assert!(!socket.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Runs a Terminal-mode supervisor of `generation` under `root` on its own
+    /// thread, with `launcher` as its Orbit and a 250 ms start timeout; `setup`
+    /// runs first on that thread.
+    fn spawn_terminal_supervisor(
+        root: &Path,
+        generation: &'static str,
+        launcher: PathBuf,
+        setup: impl FnOnce() + Send + 'static,
+    ) -> std::thread::JoinHandle<Result<i32, String>> {
+        let root = root.to_path_buf();
+        std::thread::spawn(move || {
+            setup();
+            let runtime = root.join("generations").join(generation);
+            let mut inputs = crate::fixtures::inputs();
+            inputs.orbit = launcher;
+            let log = DiagnosticLog::open_in(Ok(root.join("logs")), generation, "eonbase");
+            let lock = super::lock_supervisor_lifecycle(&root.join("lifecycle.lock")).unwrap();
+            let settings = super::WindowSettings::read(
+                root.clone(),
+                LaunchMode::Terminal,
+                &inputs,
+                &super::LaunchOptions::default(),
+                Some(&log),
+            )
+            .unwrap();
+            super::supervise(
+                &inputs,
+                settings,
+                lock,
+                None,
+                &runtime,
+                None,
+                &[],
+                Some(root.clone()),
+                generation,
+                LaunchMode::Terminal,
+                "",
+                false,
+                &log,
+                Duration::from_millis(250),
+            )
+        })
+    }
+
+    #[test]
+    fn a_request_written_during_the_idle_wait_is_served_without_waiting_it_out() {
+        use eon_workspace_protocol::v51::{
+            LifecycleResponse, Request, decode_lifecycle_response, encode_request,
+        };
+        use std::io::Write;
+        const GENERATION: &str = "g1-00000000000000000000000000000001";
+        let root = temporary_directory();
+        let runtime = root.join("generations").join(GENERATION);
+        prepare_runtime(&runtime).unwrap();
+        let gate = root.join("child-exit");
+        let launcher = root.join("marked-orbit");
+        script(
+            &launcher,
+            &format!(
+                "#!/bin/sh\nprintf 1 > \"$2.record\"\ncount=0\nwhile [ ! -e '{}' ] && [ \"$count\" -lt 3000 ]; do count=$((count+1)); sleep 0.01; done\n",
+                gate.display(),
+            ),
+        );
+        // A 5 s idle cap, and the loop held at its first idle entry, which comes
+        // after the loop's own `accept` found no client on its bound listener.
+        let (entered, idle_entry) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let supervisor = spawn_terminal_supervisor(&root, GENERATION, launcher, move || {
+            IDLE_CAP.with(|idle| idle.set(Some(Duration::from_secs(5))));
+            IDLE_ENTRY.with(|entry| *entry.borrow_mut() = Some((entered, released)));
+        });
+        let socket = runtime.join("eon.sock");
+        let inspect = || Action::Workspace(WorkspaceAction::InspectRuntime);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        idle_entry.recv_timeout(Duration::from_secs(10)).unwrap();
+
+        // The request is whole in the listen backlog before the loop starts its idle
+        // wait, and the clock starts before the release: only a wait that ends on
+        // a waiting client answers within 2 s of a 5 s cap, however threads run.
+        let mut client = UnixStream::connect(&socket).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let request = encode_request(&Request {
+            id: super::request_id(),
+            caller: None,
+            action: inspect(),
+        })
+        .unwrap();
+        client.write_all(&request).unwrap();
+        let started = Instant::now();
+        release.send(()).unwrap();
+        let mut reply = Vec::new();
+        client.read_to_end(&mut reply).unwrap();
+        let elapsed = started.elapsed();
+        assert!(matches!(
+            decode_lifecycle_response(&reply),
+            Ok(LifecycleResponse::Runtime(_))
+        ));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "answered after {elapsed:?}"
+        );
+
+        fs::remove_file(runtime.join("orbit.sock.record")).unwrap();
+        fs::write(gate, "exit").unwrap();
+        // Each request wakes the loop to notice the reaped Orbit.
+        while !supervisor.is_finished() {
+            assert!(Instant::now() < deadline, "the supervisor did not exit");
+            let _ = crate::control::send_action_from_until(
+                &socket,
+                None,
+                inspect(),
+                Instant::now() + Duration::from_secs(1),
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(supervisor.join().unwrap().unwrap(), 1);
         fs::remove_dir_all(root).unwrap();
     }
 
