@@ -4,11 +4,11 @@ use rune::{
     Align, El, Family, TextStyle,
     color::srgb_decode,
     effect, el,
-    render::{Instance, KIND_EFFECT, KIND_TRIANGLE},
+    render::{Instance, KIND_TRIANGLE},
 };
 use std::{io::Read, sync::Arc};
 
-const OUTLINE: u32 = 2;
+pub(super) const OUTLINE: u32 = 2;
 pub(crate) const TITLE: u32 = 3;
 
 pub(crate) fn fonts(
@@ -139,42 +139,29 @@ pub(super) fn marker() -> El {
     effect(OUTLINE).absolute(0.0, 0.0).w_full().h_full()
 }
 
-pub(crate) fn splice<S: 'static>(
-    rt: &rune::Runtime<S>,
-    paint: Option<&HeaderPaint>,
+pub(super) fn push_band(
     out: &mut Vec<Instance>,
-) -> bool {
-    out.clear();
-    if rt.marks.len() != rt.instances.len() {
-        return false;
-    }
-    for (instance, &mark) in rt.instances.iter().zip(&rt.marks) {
-        if instance.params[1] == KIND_EFFECT && instance.border[..2] == [OUTLINE as f32, 0.0] {
-            if let Some(paint) = paint {
-                for &(rect, color, alpha) in &paint.outline {
-                    let (x, y, r, b) = (rect.left, rect.top, rect.right(), rect.bottom());
-                    let triangle = |radii, uv| Instance {
-                        rect: [x, y, rect.width, rect.height],
-                        radii,
-                        uv,
-                        fill: linear(color).premul(alpha),
-                        border: [0.0; 4],
-                        params: [0.0, KIND_TRIANGLE, 0.0, 1.0],
-                        clip: instance.clip,
-                        fade: [0; 4],
-                    };
-                    out.push(triangle([x, y, x, b], [r, b, 0.0, 0.0]));
-                    out.push(triangle([x, y, r, b], [r, y, 0.0, 0.0]));
-                }
-            }
-        } else if mark != TITLE || paint.and_then(|paint| paint.title.as_ref()).is_some() {
-            out.push(*instance);
-        }
-    }
-    true
+    rect: SceneRect,
+    color: Color,
+    alpha: f32,
+    clip: [f32; 4],
+) {
+    let (x, y, r, b) = (rect.left, rect.top, rect.right(), rect.bottom());
+    let triangle = |radii, uv| Instance {
+        rect: [x, y, rect.width, rect.height],
+        radii,
+        uv,
+        fill: linear(color).premul(alpha),
+        border: [0.0; 4],
+        params: [0.0, KIND_TRIANGLE, 0.0, 1.0],
+        clip,
+        fade: [0; 4],
+    };
+    out.push(triangle([x, y, x, b], [r, b, 0.0, 0.0]));
+    out.push(triangle([x, y, r, b], [r, y, 0.0, 0.0]));
 }
 
-fn linear(color: Color) -> rune::Color {
+pub(super) fn linear(color: Color) -> rune::Color {
     let [r, g, b] = [color.r, color.g, color.b].map(|byte| srgb_decode(f32::from(byte) / 255.0));
     rune::Color { r, g, b, a: 1.0 }
 }

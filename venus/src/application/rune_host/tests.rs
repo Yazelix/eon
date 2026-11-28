@@ -129,6 +129,7 @@ fn host(arguments: &[&str], admission: &str, quit: impl Fn() + Send + Sync + 'st
         failed: false,
         frames: Rc::default(),
         fonts: None,
+        dialog_font: None,
         early: Early::default(),
         geometry: None,
         raw: None,
@@ -1305,6 +1306,186 @@ fn left(host: &mut Host, state: ElementState) {
         state,
         button: MouseButton::Left,
     });
+}
+
+#[test]
+fn shortcut_viewer_dismissal_requires_a_draw_even_without_a_terminal_slot() {
+    let mut host = busy_host(|| panic!("dialog must keep the preview alive"));
+    host.apply_geometry(FULL);
+    let (_, font) = dialog::test_font();
+    host.rune_window().unwrap().dialog_font.replace(Some(font));
+    host.app
+        .activate_workspace_header(WorkspaceHeaderControl::Shortcuts);
+    let scene = host.app.dialog.clone().unwrap();
+    assert_eq!(
+        scene.max_scroll, 0.0,
+        "the default catalog fits at 1280×800"
+    );
+    DIALOG_BUILDS.with(|calls| calls.set(0));
+    host.finish(&mut Tx::default());
+    assert_eq!(DIALOG_BUILDS.with(|calls| calls.get()), 0);
+    host.app.cursor = PhysicalPosition::new(0.0, 0.0);
+    left(&mut host, ElementState::Pressed);
+    left(&mut host, ElementState::Released);
+    assert!(
+        host.app.rune_shortcuts_open(),
+        "prepared geometry cannot dismiss"
+    );
+
+    let generation = host.rune_window().unwrap().dialog_generation.get();
+    let receipt = (generation, scene.bounds);
+    for (outcome, skip) in [
+        (FrameOutcome::Skipped, Some(FrameSkip::Timeout)),
+        (FrameOutcome::Skipped, Some(FrameSkip::Covered)),
+    ] {
+        host.frames.dialog_staged.set(Some(receipt));
+        host.frames.report(outcome, skip);
+        host.receive_frame(&mut Tx::default());
+        assert!(!host.app.pointer_outside_viewer());
+    }
+    host.frames.dialog_staged.set(Some(receipt));
+    assert!(host.frames.report(FrameOutcome::Drawn, None));
+    host.receive_frame(&mut Tx::default());
+    assert!(host.app.pointer_outside_viewer());
+    assert!(!host.app.presentation.has_presented_geometry());
+    left(&mut host, ElementState::Pressed);
+    assert!(!host.app.rune_shortcuts_open());
+    assert_eq!(host.app.shortcut_viewer.dismissal, Some(MouseButton::Left));
+    left(&mut host, ElementState::Released);
+    assert_eq!(host.app.shortcut_viewer.dismissal, None);
+
+    let slash = |app: &mut Application, state, repeat| {
+        app.handle_shortcut_key(&ShortcutKey {
+            physical_key: PhysicalKey::Code(KeyCode::Slash),
+            state,
+            repeat,
+        })
+    };
+    host.app.input.set_modifiers(ModifiersState::ALT);
+    assert!(slash(&mut host.app, ElementState::Pressed, false));
+    host.app.input.set_modifiers(ModifiersState::empty());
+    assert!(slash(&mut host.app, ElementState::Pressed, true));
+    assert!(slash(&mut host.app, ElementState::Released, false));
+    assert_eq!(host.app.dialog.as_ref().unwrap().bounds, scene.bounds);
+
+    let mut locked = host.app.workspace_model.snapshot().unwrap().clone();
+    locked.input_locked = true;
+    host.app
+        .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(locked)));
+    assert!(matches!(
+        host.app.dialog.as_ref().unwrap().kind(),
+        DialogKind::Shortcuts { locked: true }
+    ));
+    escape(&mut host.app);
+    host.app.input.set_modifiers(ModifiersState::ALT);
+    slash(&mut host.app, ElementState::Pressed, false);
+    slash(&mut host.app, ElementState::Released, false);
+    assert!(!host.app.rune_shortcuts_open());
+    host.app
+        .activate_workspace_header(WorkspaceHeaderControl::Shortcuts);
+    assert!(host.app.rune_shortcuts_open());
+}
+
+#[test]
+fn a_refused_dialog_splice_keeps_the_live_grid_and_captures_the_press() {
+    let mut host = busy_host(|| panic!("paint failure must stay local"));
+    let size = NATIVE.size;
+    let (device, queue) = wgpu::Device::noop(&Default::default());
+    let format = rune::render::OFFSCREEN_FORMAT;
+    let (fonts, font) = dialog::test_font();
+    host.app.window.as_mut().unwrap().renderer =
+        Renderer::hosted(device.clone(), queue.clone(), format, size, 1.0, fonts).unwrap();
+    host.rune_window().unwrap().dialog_font.replace(Some(font));
+    host.apply_geometry(NATIVE);
+    let peer = Peer::new(&mut host, "dialog-splice");
+    let stream = peer.orbit.accept();
+    host.app.prepare_workspace();
+    let renderer = &host.app.window.as_ref().unwrap().renderer;
+    let screen = terminal_screen(host.app.workspace_scene().as_deref(), renderer.size());
+    let grid = surface_size(screen, renderer.metrics()).unwrap();
+    peer.send(&stream, &mut host, grid_fixture(0, grid), |host| {
+        host.app.terminal_scene_for_presentation().is_some()
+    });
+    host.app
+        .activate_workspace_header(WorkspaceHeaderControl::Shortcuts);
+
+    let mut rt = rune::Runtime::new(
+        host,
+        view,
+        (size.0 as f32, size.1 as f32),
+        rune::Env::new(true, 1.0),
+    );
+    rt.set_srgb_blend(false);
+    rt.track_marks = true;
+    rt.window_focus(true);
+    rt.frame(0.0);
+    assert!(rt.presented("eon-dialog").is_some());
+    let tree = rt.accessibility_tree();
+    assert_eq!(rt.presented_focus_key(), Some("eon-dialog"));
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(id, node)| { *id == tree.focus && node.role() == accesskit::Role::Dialog })
+    );
+    let mut ui = rune::render::Renderer::new(&device, format);
+    ui.set_srgb_blend(false);
+    let target = rune::render::Offscreen::with_format(&device, size.0, size.1, format);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut compositor = HostCompositor::default();
+    let mut frame = Frame {
+        device: &device,
+        queue: &queue,
+        encoder: &mut encoder,
+        target: &target.view,
+        format,
+        size,
+        dt: 0.0,
+        update_ms: 0.0,
+        rt: &mut rt,
+        ui: &mut ui,
+    };
+    frame.rt.state.identity = Some((frame.device_key(), format));
+    compositor.render(&mut frame);
+    assert!(frame.rt.state.frames.dialog_staged.get().is_some());
+    assert!(frame.rt.marks.pop().is_some());
+    compositor.render(&mut frame);
+
+    let host = &mut rt.state;
+    assert!(!host.failed);
+    assert!(host.frames.dialog_staged.get().is_none());
+    assert!(host.frames.staged.get().is_some());
+    assert!(host.frames.report(FrameOutcome::Drawn, None));
+    host.receive_frame(&mut Tx::default());
+    let _ = actions_until_marker(host, &stream);
+    move_to_terminal(host);
+    left(host, ElementState::Pressed);
+    left(host, ElementState::Released);
+    assert!(host.app.rune_shortcuts_open());
+    assert!(actions_until_marker(host, &stream).is_empty());
+    host.rune_window()
+        .unwrap()
+        .dialog_font
+        .borrow_mut()
+        .as_mut()
+        .unwrap()
+        .reject_face_for_test();
+    host.finish(&mut Tx::default());
+    assert!(host.rune_window().unwrap().dialog_bounds.get().is_none());
+    assert!(host.app.dialog.as_ref().unwrap().groups.is_empty());
+    escape(&mut host.app);
+    assert!(!host.app.rune_shortcuts_open());
+    left(host, ElementState::Pressed);
+    assert!(actions_until_marker(host, &stream).iter().any(|message| {
+        matches!(
+            message,
+            ClientMessage::Selection(SelectionAction::Begin { .. })
+        )
+    }));
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.presented_focus_key().is_none());
+    let tree = rt.accessibility_tree();
+    assert_eq!(tree.focus, tree.tree.unwrap().root);
 }
 
 #[test]
