@@ -48,6 +48,199 @@ fn shortcut_key(app: &mut Application, code: KeyCode, state: ElementState, repea
 }
 
 #[test]
+fn workspace_shortcuts_dispatch_before_repaint() {
+    use super::chrome::stack_snapshot;
+    use ElementState::{Pressed, Released};
+    use KeyCode::*;
+    use ModifiersState as M;
+
+    let (_socket, mut eon, mut app, waits) = shortcut_workspace();
+    let mut opened = workspace_snapshot();
+    show_test_popup(&mut opened);
+    let mut empty = opened.clone();
+    empty.tabs[0].selected_popup = None;
+    empty.tabs[0].popups.clear();
+    let apply = |app: &mut Application, snapshot: &Snapshot| {
+        app.workspace_model
+            .apply(workspace::Response::Snapshot(snapshot.clone()));
+    };
+    let press = |app: &mut Application, modifiers, code| {
+        app.input.set_modifiers(modifiers);
+        assert!(shortcut_key(app, code, Pressed, false), "{code:?} press");
+        assert!(shortcut_key(app, code, Released, false), "{code:?} release");
+    };
+    let publish =
+        |app: &mut Application| app.presentation.publish(app.presentation.candidate(None));
+    let toggle = |instance: Option<&str>| WorkspaceAction::InvokePopup {
+        tab: "t1".into(),
+        entry: "project".into(),
+        expected_instance: instance.map(str::to_owned),
+        intent: InvokeIntent::Toggle,
+    };
+    eon.answer_refresh(&empty);
+    apply(&mut app, &empty);
+    publish(&mut app);
+    press(&mut app, M::ALT, KeyZ);
+    let (mut opening, action) = eon.exchange();
+    assert_eq!(action, toggle(None));
+    write_response(&mut opening, &opened);
+    loop {
+        waits.recv_timeout(super::PEER_TIMEOUT).unwrap();
+        let events = app.drain_workspace_events();
+        let answered = events
+            .iter()
+            .any(|event| matches!(event, WorkspaceEvent::Answered { ticket: 0, .. }));
+        app.apply_workspace_events(events);
+        if answered {
+            break;
+        }
+    }
+    app.window = Some(WindowState {
+        renderer: super::noop_renderer(),
+        scale_factor: 1.0,
+        native: NativeWindow::Rune(RuneWindow {
+            output: Cell::new(true),
+            ..RuneWindow::default()
+        }),
+        effects: NativeEffects::default(),
+    });
+    press(&mut app, M::ALT | M::SHIFT, KeyB);
+    assert!(!app.presentation.has_presented_geometry());
+    press(&mut app, M::ALT, KeyZ);
+    let common = WorkspaceAction::Workspace;
+    let marker = common(CommonAction::Inspect);
+    let mut check_actions = |app: &mut Application, expected: &[WorkspaceAction]| {
+        assert!(app.queue_workspace(marker.clone()));
+        let mut actual = Vec::new();
+        loop {
+            let (mut stream, action) = eon.exchange();
+            write_response(&mut stream, &empty);
+            if action == marker {
+                break;
+            }
+            actual.push(action);
+        }
+        assert_eq!(actual, expected);
+    };
+    check_actions(&mut app, &[toggle(Some("u1"))]);
+
+    let columns = stack_snapshot(&[&["p1", "p2"], &["p3"]]);
+    apply(&mut app, &columns);
+    for code in [KeyM, KeyH, KeyL] {
+        press(&mut app, M::CONTROL | M::ALT, code);
+    }
+    assert!(app.workspace_model.notice().is_none());
+    press(&mut app, M::ALT, Digit1);
+    for (state, repeat) in [
+        (Pressed, false),
+        (Pressed, true),
+        (Pressed, true),
+        (Released, false),
+    ] {
+        assert!(shortcut_key(&mut app, KeyJ, state, repeat));
+    }
+    let focus = |direction| common(CommonAction::Focus(direction));
+    let mut expected = vec![
+        common(CommonAction::FocusId("t1".into())),
+        focus(WorkspaceDirection::Down),
+    ];
+    for (region, key, direction) in [
+        (WorkspaceFocus::Tabs, ArrowRight, WorkspaceDirection::Right),
+        (WorkspaceFocus::Panes, ArrowUp, WorkspaceDirection::Up),
+        (
+            WorkspaceFocus::PaneAction(PaneHeaderAction::Close),
+            ArrowDown,
+            WorkspaceDirection::Down,
+        ),
+        (
+            WorkspaceFocus::HeadingAction(HeadingAction::CloseStack(0)),
+            ArrowUp,
+            WorkspaceDirection::Up,
+        ),
+    ] {
+        app.workspace_focus = region;
+        press(&mut app, M::empty(), key);
+        expected.push(focus(direction));
+    }
+    check_actions(&mut app, &expected);
+    app.workspace_focus = WorkspaceFocus::Terminal;
+    app.warning_close_last_tab = true;
+    let mut dialogs = stack_snapshot(&[&["p1"]]);
+    dialogs.busy = Some(super::chrome::busy_p1());
+    apply(&mut app, &dialogs);
+    for (modifiers, code) in [
+        (M::ALT, KeyW),
+        (M::ALT | M::SHIFT, KeyW),
+        (M::ALT | M::SHIFT, KeyQ),
+    ] {
+        press(&mut app, modifiers, code);
+        assert!(app.close_prompt.is_some(), "{code:?} starts a prompt");
+        app.close_prompt
+            .as_mut()
+            .unwrap()
+            .presented(None, Instant::now(), 0);
+        press(&mut app, M::empty(), Enter);
+        assert!(app.close_prompt.is_some(), "early Enter keeps the prompt");
+        press(&mut app, M::empty(), Escape);
+    }
+    check_actions(&mut app, &[]);
+
+    for (tab, code) in [("t1", Enter), ("t2", Space)] {
+        dialogs.tabs[0].id = tab.into();
+        dialogs.active_tab = tab.into();
+        apply(&mut app, &dialogs);
+        publish(&mut app);
+        app.workspace_focus = WorkspaceFocus::Header(WorkspaceHeaderControl::CloseTab);
+        assert!(shortcut_key(&mut app, code, Pressed, false));
+        if code == Space {
+            press(&mut app, M::empty(), Enter);
+        }
+        let dialog = app.dialog_scene().unwrap();
+        let prompt = app.close_prompt.as_mut().unwrap();
+        prompt.presented(Some(dialog.kind()), Instant::now(), 0);
+        if code == Enter {
+            assert!(shortcut_key(&mut app, Enter, Pressed, true));
+        }
+        assert!(shortcut_key(&mut app, code, Released, false));
+        assert!(app.close_prompt.is_some());
+        check_actions(&mut app, &[]);
+        press(&mut app, M::empty(), Enter);
+        check_actions(
+            &mut app,
+            &[common(CommonAction::CloseTab { tab: tab.into() })],
+        );
+    }
+    app.workspace_focus = WorkspaceFocus::Terminal;
+    app.presentation.invalidate();
+
+    let published_window = app.window.take().unwrap();
+    press(&mut app, M::ALT, KeyJ);
+    app.window = Some(published_window);
+    for configure in [
+        |app: &mut Application| app.window_focused = false,
+        |app: &mut Application| app.window_occluded = true,
+        |app: &mut Application| app.initial_scale_pending = true,
+        |app: &mut Application| {
+            app.workspace_model.mark_unavailable("offline", false);
+        },
+        |app: &mut Application| app.render_notice = Some("failed".into()),
+        |app: &mut Application| app.window.as_ref().unwrap().renderer.lose_device_for_test(),
+    ] {
+        configure(&mut app);
+        press(&mut app, M::ALT, KeyJ);
+        app.workspace_focus = WorkspaceFocus::Tabs;
+        press(&mut app, M::empty(), ArrowRight);
+        app.workspace_focus = WorkspaceFocus::Terminal;
+        app.window_focused = true;
+        app.window_occluded = false;
+        app.initial_scale_pending = false;
+        app.render_notice = None;
+        apply(&mut app, &columns);
+    }
+    check_actions(&mut app, &[]);
+}
+
+#[test]
 fn rapid_sessions_key_confirms_the_exact_picker_before_its_first_paint() {
     for (early, opens, already_shown, between) in [
         (true, true, false, None),

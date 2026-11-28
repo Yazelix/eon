@@ -544,6 +544,7 @@ impl Host {
                 bench_trace("present_revision", format_args!("{g} {r:?}"));
                 if let Some(window) = self.rune_window() {
                     window.withdrawn.set(false);
+                    window.covered.set(false);
                 }
                 if let Some(revision) = candidate.revision {
                     let now = Instant::now();
@@ -558,6 +559,9 @@ impl Host {
             }
             Some(Completion::Drawn(None)) => self.withdraw_surface(),
             Some(Completion::Covered) => {
+                if let Some(window) = self.rune_window() {
+                    window.covered.set(true);
+                }
                 self.app.presentation.unpublish();
                 self.app.presentation.popup_close = None;
                 self.app.presentation.terminal_presented = false;

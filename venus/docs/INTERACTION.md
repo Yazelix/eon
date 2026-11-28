@@ -144,9 +144,13 @@ For the configured Sessions key, Venus uses the opening request's ticket and
 its delivered snapshot to bind one early confirmation to the selected popup
 instance. That exact key target also works before the next redraw. Runtime
 checks the instance and decides how the popup handles the key.
-A final close shows the close prompt
-whatever the session count; while other sessions remain, it says it closes
-the session, by name or `sN`, and its footer reads `Enter Close`.
+Quick search and tab keys use the current workspace snapshot during redraw.
+Column creation, sideways pane moves and hit targets use presented geometry.
+A final close always shows a prompt. While other sessions remain, it names
+the session by name or `sN` and reads `Enter Close`. Press Enter after the
+final-close or current-window Quit prompt first draws. On the Rune candidate,
+keyboard confirmation awaits dialogs (`eon-yp6vg.15`). Escape, detach and
+the CLI work there.
 
 | Keys | Action |
 |---|---|

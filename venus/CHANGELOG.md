@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- VEN-C8: Final-close and current-window Quit require a presented prompt
+  before Enter (`eon-mpnuk`, Rule 1 approved).
 - VEN-C18 and VEN-C21: Activating the shown tab reveals its panes under a
   popup, and the session label is read-only with a shortcut tooltip
   (`eon-u788h`).

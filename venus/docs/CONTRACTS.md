@@ -726,6 +726,7 @@ re-proved when that platform or feature is next touched.
   by eon-overseer under Lucca's auto-decide mandate on 2026-11-11.
   Amended on 2026-11-23 by `eon-ici95.1` (approved by Lucca, relayed by
   eon-lead): EONW v48 and terminal routing for released shortcuts.
+  `eon-mpnuk` clarified prompt confirmation on 2026-11-28 (delegated Eon Desk).
 - **Consumer:** One Venus surface controlled by an Eon workspace.
 - **Trigger:** Outside visible `VEN-C18` popup presentation, Eon supplies
   durable topology, a workspace action changes tab, pane, focus, order,
@@ -1045,10 +1046,15 @@ re-proved when that platform or feature is next touched.
     next snapshot. Enter sends EON-C11's Reserved Stop for
     `running.this.generation`; Venus reads its reply: `Stopped` exits as
     `Ended` does (VEN-C14), and
-    `Failure` shows as a refused action's notice. Until the Stop is answered,
-    Alt+Shift+Q does nothing, and Venus consumes each unmodified Enter press
-    and its matching release without forwarding either to the selected
-    terminal. When admitted, Alt+Shift+D still detaches. Venus consumes
+    `Failure` shows as a refused action's notice.
+    A final-close (Alt+W, Alt+Shift+W) or current-window Quit (Alt+Shift+Q)
+    prompt accepts a fresh Enter only after its first successful present.
+    Earlier Enter presses are consumed without sending or deferring consent.
+    On the Rune candidate, keyboard confirmation awaits dialog presentation
+    (`eon-yp6vg.15`). Escape, detach and the CLI remain available.
+    Until the Stop is answered, Alt+Shift+Q does nothing. Venus consumes each
+    unmodified Enter press and matching release without forwarding either to
+    the selected terminal. When admitted, Alt+Shift+D still detaches. Venus consumes
     each intercepted shortcut press and matching release. With no Eon binding
     on them, Ctrl+T, Ctrl+Shift+W, and lowercase Ctrl+W remain terminal input.
   - Compatible terminal output does not withdraw tab/pane focus actions or
