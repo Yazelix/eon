@@ -86,6 +86,27 @@ pub struct FontSetup {
 }
 
 impl FontSetup {
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn register_popup_face(&self) -> Option<(fontdb::ID, std::sync::Arc<[u8]>)> {
+        let db = self.font_system.db();
+        let id = db.query(&fontdb::Query {
+            families: &[Family::SansSerif],
+            ..Default::default()
+        })?;
+        let face = db.face(id)?;
+        let path = match &face.source {
+            fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => path,
+            fontdb::Source::Binary(_) => return None,
+        };
+        if face.post_script_name != "DejaVuSans" || face.index != 0 || !packaged_font(path) {
+            return None;
+        }
+        let bytes = db.with_face_data(id, |bytes, _| std::sync::Arc::<[u8]>::from(bytes))?;
+        rune::text::add_font(bytes.clone())
+            .iter()
+            .any(|name| name == "DejaVu Sans")
+            .then_some((id, bytes))
+    }
     pub fn new(settings: &FontSettings) -> Result<Self, RenderError> {
         Self::with_directories(settings, None)
     }
@@ -324,6 +345,29 @@ impl FontSetup {
     pub fn measure_header_text(&mut self, metrics: CellMetrics, text: &str) -> f32 {
         crate::contour::fit_header_text(&mut self.font_system, metrics, text, f32::INFINITY).1
     }
+}
+
+#[cfg(feature = "candidate-rune")]
+fn packaged_font(path: &std::path::Path) -> bool {
+    if let Some(dirs) = std::env::var_os("EON_VENUS_FONT_DIRS") {
+        return std::env::split_paths(&dirs).any(|dir| path.starts_with(dir));
+    }
+    let Some(config) = std::env::var_os("FONTCONFIG_FILE").map(std::path::PathBuf::from) else {
+        return false;
+    };
+    let Ok(rules) = std::fs::read_to_string(&config) else {
+        return false;
+    };
+    rules.lines().any(|line| {
+        let line = line.trim();
+        line.strip_prefix("<dir prefix=\"relative\">")
+            .and_then(|line| line.strip_suffix("</dir>"))
+            .is_some_and(|dir| {
+                config
+                    .parent()
+                    .is_some_and(|parent| path.starts_with(parent.join(dir)))
+            })
+    })
 }
 
 fn load_directories(

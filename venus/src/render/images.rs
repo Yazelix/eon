@@ -460,15 +460,20 @@ pub(super) enum DrawStep {
 
 /// Interleaves the static rectangles with image draws and dynamic cursors, which draw
 /// after the vertex `cursor` and after any image at that vertex.
-pub(super) fn draw_steps(
-    total: u32,
+pub(super) fn draw_steps(total: u32, cursor: Option<u32>, images: &[ImageDraw]) -> Vec<DrawStep> {
+    draw_steps_in(0..total, cursor, images, 0)
+}
+
+pub(super) fn draw_steps_in(
+    vertices: Range<u32>,
     mut cursor: Option<u32>,
     images: &[ImageDraw],
+    first_image: usize,
 ) -> Vec<DrawStep> {
     let mut steps = Vec::new();
-    let mut drawn = 0;
+    let mut drawn = vertices.start;
     let mut flush = |steps: &mut Vec<DrawStep>, to: u32| {
-        let to = to.min(total);
+        let to = to.min(vertices.end);
         if to > drawn {
             steps.push(DrawStep::Rectangles(drawn..to));
             drawn = to;
@@ -480,13 +485,13 @@ pub(super) fn draw_steps(
             steps.push(DrawStep::Cursor);
         }
         flush(&mut steps, image.after);
-        steps.push(DrawStep::Image(index));
+        steps.push(DrawStep::Image(first_image + index));
     }
     if let Some(at) = cursor {
         flush(&mut steps, at);
         steps.push(DrawStep::Cursor);
     }
-    flush(&mut steps, total);
+    flush(&mut steps, vertices.end);
     steps
 }
 

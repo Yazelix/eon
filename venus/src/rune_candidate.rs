@@ -14,6 +14,10 @@
 pub(crate) mod fixtures;
 pub(crate) mod header_pilot;
 
+pub(crate) fn popup_outline_marker() -> rune::El {
+    header_pilot::marker()
+}
+
 #[cfg(test)]
 pub(crate) use fixtures::messages as fixture_messages;
 
@@ -233,16 +237,6 @@ impl Entry {
     }
 }
 
-/// How close to where it was prepared a slot must draw for the prepared grid to draw in it.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Fit {
-    /// Exactly there: the fixtures' window never resizes, so any move is a fault.
-    Exact,
-    /// Within a device pixel ([`SlotGeometry::same_slot`]): the Venus host, whose window the
-    /// compositor resizes.
-    Near,
-}
-
 /// A slot's device-pixel rectangle and scale, compared after rounding: Rune snaps slot rects
 /// to the pixel grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,51 +261,23 @@ impl SlotGeometry {
         f32::from_bits(self.scale_bits)
     }
 
-    /// Whether a slot drawn at `self` is the one prepared at `prepared`: the same scale, and
-    /// each edge within one device pixel, since the layout rect in points and the drawn rect in
-    /// device pixels round separately.
-    pub(crate) fn same_slot(self, prepared: SlotGeometry) -> bool {
-        self.scale_bits == prepared.scale_bits
-            && self
-                .rect
-                .iter()
-                .zip(prepared.rect)
-                .all(|(at, prepared)| at.abs_diff(prepared) <= 1)
-    }
-
-    /// Where a grid prepared at `self` draws in a slot that drew at `at`, as a viewport in a
-    /// pass whose top-left is `origin` and whose size is `target`. It keeps the prepared size,
-    /// so cells stay pixel-exact; a slot within a pixel of it leaves at most a strip of clear.
-    /// Under `Fit::Near` a grid a pixel past the target's far edge shifts back inside. None when
-    /// the slot has moved further than `fit` allows, or the prepared grid would leave the target.
+    /// Use the prepared viewport only if the fixture still occupies that exact slot.
     pub(crate) fn viewport(
         self,
         at: SlotGeometry,
-        fit: Fit,
         origin: [f32; 2],
         target: [u32; 2],
     ) -> Option<[f32; 4]> {
-        let near = match fit {
-            Fit::Exact => at == self,
-            Fit::Near => at.same_slot(self),
-        };
         let (width, height) = self.size();
-        let size = [width as f32, height as f32];
-        let mut corner = [at.rect[0] as f32 - origin[0], at.rect[1] as f32 - origin[1]];
-        if let Fit::Near = fit {
-            // The prepared size and the drawn rect round separately, so a grid at the pass's far
-            // edge can come out a pixel past it on every frame; it shifts back by that pixel
-            // instead of counting as a move. A real resize still leaves it outside.
-            for ((corner, size), end) in corner.iter_mut().zip(size).zip(target) {
-                *corner = corner.min(end as f32 - size).max(*corner - 1.0);
-            }
-        }
-        let [left, top] = corner;
-        let inside = left >= 0.0
+        let (width, height) = (width as f32, height as f32);
+        let left = at.rect[0] as f32 - origin[0];
+        let top = at.rect[1] as f32 - origin[1];
+        (at == self
+            && left >= 0.0
             && top >= 0.0
-            && left + size[0] <= target[0] as f32
-            && top + size[1] <= target[1] as f32;
-        (near && inside).then_some([left, top, size[0], size[1]])
+            && left + width <= target[0] as f32
+            && top + height <= target[1] as f32)
+            .then_some([left, top, width, height])
     }
 
     /// The refusal a slot that keeps drawing away from where it was prepared ends with.
@@ -602,7 +568,7 @@ pub(crate) mod rune_host {
                 None
             };
             let mut renderer = f.rt.state.renderer.take();
-            let drawn = draw_instances(f, renderer.as_ref().zip(prepared), Fit::Exact, submission);
+            let drawn = draw_instances(f, renderer.as_ref().zip(prepared), submission);
             self.hook_calls = drawn.hook_calls;
             self.drew = drawn.slot.is_some();
             // The fixtures' window never resizes, so a moved slot stays a refusal here.
@@ -634,8 +600,7 @@ pub(crate) mod rune_host {
         }
     }
 
-    /// The grid slot's view: one effect slot filling the window. Shared with the supervised
-    /// candidate host (eon-yp6vg.7.9).
+    /// The fixed fixture grid slot fills the window.
     pub(crate) fn grid_view() -> El {
         // The grid follows the drawable immediately, including in animated commits.
         el().w_full()
@@ -649,6 +614,19 @@ pub(crate) mod rune_host {
         f: &Frame<'_, S>,
         admitted: Option<FrameTarget>,
     ) -> std::result::Result<(SlotGeometry, FrameTarget), String> {
+        let target = frame_target(f, admitted)?;
+        let Some((rect, _)) = f.rt.presented(GRID_KEY) else {
+            return Err("the grid slot is not in the frame".into());
+        };
+        let scale = f.rt.env.scale;
+        let geometry = SlotGeometry::new(rect.map(|value| value * scale), scale);
+        Ok((geometry, target))
+    }
+
+    pub(crate) fn frame_target<S: 'static>(
+        f: &Frame<'_, S>,
+        admitted: Option<FrameTarget>,
+    ) -> std::result::Result<FrameTarget, String> {
         let target = (f.device_key(), f.format);
         if admitted.is_some_and(|admitted| admitted != target) {
             return Err(format!(
@@ -659,12 +637,7 @@ pub(crate) mod rune_host {
         if f.srgb_blend() || f.rt.srgb_blend() {
             return Err("the Venus grid requires a linear-blended frame".into());
         }
-        let Some((rect, _)) = f.rt.presented(GRID_KEY) else {
-            return Err("the grid slot is not in the frame".into());
-        };
-        let scale = f.rt.env.scale;
-        let geometry = SlotGeometry::new(rect.map(|value| value * scale), scale);
-        Ok((geometry, target))
+        Ok(target)
     }
 
     /// A hosted renderer on the frame's device and format, at the slot's geometry.
@@ -702,28 +675,24 @@ pub(crate) mod rune_host {
         pub(crate) slot: Option<SlotGeometry>,
         /// Why the prepared grid could not draw.
         pub(crate) refusal: Option<String>,
-        /// Where the slot drew when it had moved since it was prepared further than the pass's
-        /// `Fit` allows (a resize landing between the two); the grid did not draw.
+        /// Where the slot moved after preparation, causing the grid to be skipped.
         pub(crate) moved: Option<SlotGeometry>,
         #[cfg(test)]
         pub(crate) clip: Option<[f32; 4]>,
     }
 
-    /// Runs Rune's frame pass, drawing `prepared`'s renderer at the grid slot when the slot
-    /// sits where it was prepared, within `fit`, in the prepared target. With nothing prepared
-    /// the frame still draws Rune's clear, so the surface is committed.
+    /// Draw the renderer at its prepared slot in isolated renderer tests.
+    #[cfg(test)]
     pub(crate) fn draw_slot<S: 'static>(
         f: &mut Frame<'_, S>,
         prepared: Option<(&Renderer, SlotGeometry)>,
-        fit: Fit,
     ) -> Drawn {
-        draw_instances(f, prepared, fit, None)
+        draw_instances(f, prepared, None)
     }
 
     fn draw_instances<S: 'static>(
         f: &mut Frame<'_, S>,
         prepared: Option<(&Renderer, SlotGeometry)>,
-        fit: Fit,
         submission: Option<(&[rune::render::Instance], [f32; 4])>,
     ) -> Drawn {
         let (instances, clear) = submission.unwrap_or((&f.rt.instances, RUNE_CLEAR));
@@ -756,7 +725,7 @@ pub(crate) mod rune_host {
                     return;
                 }
                 let Some([left, top, width, height]) =
-                    prepared.viewport(at, fit, site.origin, site.size)
+                    prepared.viewport(at, site.origin, site.size)
                 else {
                     moved = Some(at);
                     return;

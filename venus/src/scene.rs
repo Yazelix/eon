@@ -5081,6 +5081,25 @@ impl WorkspaceScene {
 
     #[must_use]
     pub fn hit_test(&self, x: f32, y: f32) -> Option<WorkspaceHit<'_>> {
+        if let Some(chrome) = self.chrome_hit(x, y) {
+            return Some(chrome);
+        }
+        for column in &self.other_columns {
+            if column
+                .terminal
+                .intersection(self.header_viewport)
+                .is_some_and(|rect| rect.contains(x, y))
+                && let Some(pane) = column.panes.iter().find(|pane| pane.selected)
+            {
+                return Some(WorkspaceHit::ColumnTerminal(&pane.id));
+            }
+        }
+        self.visible_terminal()
+            .filter(|rect| rect.contains(x, y))
+            .map(|_| WorkspaceHit::Terminal)
+    }
+
+    pub(crate) fn chrome_hit(&self, x: f32, y: f32) -> Option<WorkspaceHit<'_>> {
         if let Some(control) = &self.window_menu
             && control.rect.contains(x, y)
         {
@@ -5188,19 +5207,7 @@ impl WorkspaceScene {
                 }
             }
         }
-        for column in &self.other_columns {
-            if column
-                .terminal
-                .intersection(self.header_viewport)
-                .is_some_and(|rect| rect.contains(x, y))
-                && let Some(pane) = column.panes.iter().find(|pane| pane.selected)
-            {
-                return Some(WorkspaceHit::ColumnTerminal(&pane.id));
-            }
-        }
-        self.visible_terminal()
-            .filter(|rect| rect.contains(x, y))
-            .map(|_| WorkspaceHit::Terminal)
+        None
     }
 
     /// Whether `kind` shows and takes input.

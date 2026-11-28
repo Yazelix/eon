@@ -15,7 +15,7 @@ thread_local! {
 }
 
 /// The single outer shape shared by a card's backdrop and terminal paint.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CardFill {
     pub bounds: SceneRect,
     pub radius: f32,

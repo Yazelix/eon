@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::rune_candidate::{
-    Entry, Failure, Fit, STEP_COUNT, SlotGeometry, fixtures, header_pilot, rune_host,
+    Entry, Failure, STEP_COUNT, SlotGeometry, fixtures, header_pilot, rune_host,
 };
 use images::DrawStep;
 use rune::{Compositor, render::KIND_TRIANGLE};
@@ -838,7 +838,7 @@ fn disallow_incompatible_passes(gpu: &rune::render::Gpu) {
                 points.0
             };
             let geometry = SlotGeometry::new([0.0, 0.0, width, points.1], 1.0);
-            let drawn = rune_host::draw_slot(f, Some((&renderer, geometry)), Fit::Exact);
+            let drawn = rune_host::draw_slot(f, Some((&renderer, geometry)));
             assert_eq!(drawn.hook_calls, 1);
             assert!(
                 drawn.moved.is_none(),

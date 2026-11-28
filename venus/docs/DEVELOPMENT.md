@@ -126,6 +126,42 @@ default. On Apple Silicon the command uses the native C tools. The candidate
 ships in the Darwin package with a `mac-proof` `rune-preview` lifecycle and
 capture step (eon-yp6vg.71, native run pending post-landing `mac-proof`).
 
+### Resolved workspace geometry
+
+The supervised preview mounts the actual workspace as an instant-changing
+Rune tree. Each visible expanded pane, or the covering popup, gets a keyed
+terminal effect. The shared Venus scene supplies snapped physical edges for
+each slot. The applied native size and scale determine its full viewport
+before an Orbit resize, including during native occlusion. The compositor
+verifies the exact viewport, clip, origin, scale, and attachment against the
+effect drawn by Rune at pin `7d7bd5e4555a5a7aee4cadbd9f94b9de2bda21e2`.
+Pointer and caret geometry become eligible after the matching frame.
+Zoom-hidden columns keep their attachments and last sizes. A covering popup
+releases the covered Venus views.
+
+One renderer prepares held chrome, terminal, and overlay ranges using its
+shared atlas and image store. Dialogs use Venus's existing paint and input
+policy. The popup heading uses the existing header pilot when the packaged
+face, target, and overlay conditions qualify. A translucent window requests a
+premultiplied surface and uses a transparent clear. A surface that cannot
+provide premultiplied transparency returns the same startup error as Winit.
+
+The live host uses the applied physical target for the standalone root as
+well. The full-window `GRID_MARK` route serves fixture probes. The .54
+cutover can remove the Winit branches of workspace sizing, terminal hit and
+input routing, and the monolithic workspace painter once their replacement
+proofs cover the same behavior. Keep the standalone backdrop and the popup
+heading bridge while their callers use them.
+
+The optional frame-timing stream uses Venus's v2 format. Rune reports update
+and encode-through-submit intervals with a separate Venus preparation
+interval. The stock hook includes submit in encode and supplies no
+independent acquisition interval. For Decision 41, retain all slow frames
+and compare the paired Winit phase split on the same window, grid and refresh
+rate.
+
+### Fixed fixture mode
+
 Each line on stdin advances one fixture step. After the last step, the first
 step comes back as a fresh attachment. After a step's first presentation, the
 entry prints `drawn <cycle> <step> <name>`. That line means the client

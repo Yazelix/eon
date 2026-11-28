@@ -4,8 +4,8 @@
 const RENDER: &str = include_str!("../../render.rs");
 const GATE: &str = "#[cfg(feature = \"candidate-rune\")]";
 
-/// The `mod` line, the field, its initializer, and the two calls.
-const SITES: usize = 5;
+/// The `mod` line, the field, its initializer, and the four calls.
+const SITES: usize = 7;
 
 #[test]
 fn hosted_backdrop_state_exists_only_with_the_candidate_feature() {
