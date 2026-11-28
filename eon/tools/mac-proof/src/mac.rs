@@ -95,7 +95,7 @@ mod native {
         ffi::{CStr, c_char, c_void},
         io::{self, Write},
         ptr, thread,
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     // SAFETY: libdispatch's C ABI, from <dispatch/queue.h> and <dispatch/object.h>:
@@ -384,22 +384,9 @@ mod native {
         Ok(())
     }
 
-    fn post_key(
-        pid: i32,
-        code: u16,
-        flags: u64,
-        down: bool,
-        autorepeat: bool,
-    ) -> Result<(), String> {
+    fn post_key(pid: i32, code: u16, flags: u64, down: bool) -> Result<(), String> {
         let event = CGEvent::new_keyboard_event(None, code, down)
             .ok_or_else(|| format!("no key event for key code {code}"))?;
-        if autorepeat {
-            CGEvent::set_integer_value_field(
-                Some(&event),
-                CGEventField::KeyboardEventAutorepeat,
-                1,
-            );
-        }
         CGEvent::set_flags(Some(&event), CGEventFlags::from_bits_retain(flags));
         CGEvent::post_to_pid(pid, Some(&event));
         Ok(())
@@ -412,7 +399,7 @@ mod native {
         thread::sleep(Duration::from_millis(500));
         for &(code, flags) in keys {
             for down in [true, false] {
-                post_key(pid, code, flags, down, false)?;
+                post_key(pid, code, flags, down)?;
                 thread::sleep(Duration::from_millis(50));
             }
         }
@@ -420,23 +407,38 @@ mod native {
         Ok(())
     }
 
-    /// Posts a finite autorepeat burst to `pid`, stopping early if `cancel` flips and always
-    /// posting a final `keyUp`.
+    /// Activates `pid`, waits for it to own focus, and posts a finite autorepeat burst via
+    /// `HIDEventTap` while `pid` stays active; stops on `cancel` or focus loss and always
+    /// posts a final `keyUp`.
     pub fn repeat(
         pid: u32,
         r: super::Repeat,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<u32, String> {
-        let _ = activate_pid(pid)?;
-        thread::sleep(Duration::from_millis(250));
-        let src = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
+        let raw_pid = activate_pid(pid)?;
+        let is_active = || {
+            NSRunningApplication::runningApplicationWithProcessIdentifier(raw_pid)
+                .is_some_and(|a| a.isActive())
+        };
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !is_active() {
+            if Instant::now() >= deadline {
+                return Err(format!("pid {raw_pid} did not become active"));
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let src = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+            .ok_or("no HID event source")?;
         let flags = CGEventFlags::from_bits_retain(r.flags) | CGEventFlags::MaskNonCoalesced;
         let rep_f = CGEventField::KeyboardEventAutorepeat;
         super::drive_repeat(
             r,
             cancel,
             |down, rep| {
-                let ev = CGEvent::new_keyboard_event(src.as_deref(), r.code, down)
+                if down && !is_active() {
+                    return Err("target lost focus during repeat burst".into());
+                }
+                let ev = CGEvent::new_keyboard_event(Some(&src), r.code, down)
                     .ok_or_else(|| format!("no key event for key code {}", r.code))?;
                 if rep {
                     CGEvent::set_integer_value_field(Some(&ev), rep_f, 1);

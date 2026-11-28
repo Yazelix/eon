@@ -282,6 +282,8 @@ fn run_cell(
         cell_out.join("venus.stderr.log"),
         cell_out.join("metrics.json"),
     );
+    let _ = fs::remove_file(&metrics_path);
+    let _ = fs::remove_file(cell_out.join("trace.log"));
     let stderr_file = fs::File::create(&stderr_path).map_err(err("stderr"))?;
     let worker_idx = guard.children.len();
     let mut cmd = Command::new(exe);
@@ -476,9 +478,9 @@ mod appkit {
     };
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSEvent,
-        NSResponder, NSRunningApplication, NSView, NSWindow,
+        NSEventModifierFlags, NSEventType, NSResponder, NSRunningApplication, NSView, NSWindow,
     };
-    use objc2_core_graphics::{CGEvent, CGEventType, CGMouseButton};
+    use objc2_core_graphics::{CGEvent, CGEventField};
     use objc2_foundation::{
         NSNotFound, NSNotificationCenter, NSPoint, NSProcessInfo, NSRange, NSRect, NSSize, NSString,
     };
@@ -533,7 +535,9 @@ mod appkit {
                 NSApplicationActivationOptions::ActivateAllWindows
                     | NSApplicationActivationOptions::ActivateIgnoringOtherApps,
             );
-            app.activate();
+            if app.respondsToSelector(sel!(activate)) {
+                app.activate();
+            }
             win.orderFrontRegardless();
             win.makeKeyAndOrderFront(None);
             let _ = win.makeFirstResponder(Some(&client.0));
@@ -661,30 +665,14 @@ mod appkit {
         );
         let host = env::var("EON_APPKIT_HOST").unwrap_or_else(|_| "venus".into());
         thread::spawn(move || {
-            let pid = std::process::id().to_string();
-            let (start, mut last_act, mut last_ext) = (Instant::now(), None, None);
+            let (pid, mut last_act) = (std::process::id().to_string(), None);
             let ready = wait_until(sec(15), ms(25), || {
                 let want = last_act.is_none_or(|t: Instant| t.elapsed() >= ms(400));
-                match on_main(|m| focus_window(m, want)) {
-                    Ok(true) => true,
-                    Ok(false) => {
-                        if want {
-                            last_act = Some(Instant::now());
-                        }
-                        if start.elapsed() >= ms(1500)
-                            && last_ext.is_none_or(|t: Instant| t.elapsed() >= sec(2))
-                        {
-                            last_ext = Some(Instant::now());
-                            let _ = Command::new(&mac_proof).args(["activate", &pid]).status();
-                            if matches!(on_main(|m| focus_window(m, true)), Ok(true)) {
-                                return true;
-                            }
-                            last_act = Some(Instant::now());
-                        }
-                        false
-                    }
-                    Err(_) => false,
+                let ok = on_main(|m| focus_window(m, want));
+                if want && matches!(ok, Ok(false)) {
+                    last_act = Some(Instant::now());
                 }
+                matches!(ok, Ok(true))
             });
             let metrics = if ready {
                 let res = match fixture.as_str() {
@@ -906,21 +894,33 @@ mod appkit {
                     let (pw, ph) = ((960.0 * scale).round() as u32, (h * scale).round() as u32);
                     yazelix_venus::bench_trace("driver_probe", format_args!("{i} {pw}x{ph}"));
                     resize_content_no_display(&w, NSSize::new(960.0, h));
-                    let ts = (NSProcessInfo::processInfo().systemUptime() * 1e9) as u64;
-                    let pt = NSPoint::new(100.0, 100.0);
-                    for down in [true, false] {
-                        let ty = if down {
-                            CGEventType::RightMouseDown
-                        } else {
-                            CGEventType::RightMouseUp
-                        };
-                        let cg = CGEvent::new_mouse_event(None, ty, pt, CGMouseButton::Right)
-                            .ok_or("no RightMouse CGEvent")?;
-                        CGEvent::set_timestamp(Some(&cg), ts);
+                    let view = w.contentView().ok_or("no contentView")?;
+                    let win_pt = view.convertPoint_toView(NSPoint::new(100.0, 100.0), None);
+                    let ts = NSProcessInfo::processInfo().systemUptime();
+                    let wnum = w.windowNumber();
+                    let pairs = [
+                        (true, NSEventType::RightMouseDown),
+                        (false, NSEventType::RightMouseUp),
+                    ];
+                    for (down, ty) in pairs {
+                        let base = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                            ty, win_pt, NSEventModifierFlags::empty(), ts, wnum, None, 0, 1, 1.0,
+                        )
+                        .ok_or("no RightMouse base NSEvent")?;
+                        let cg = base.CGEvent().ok_or("no RightMouse CGEvent")?;
+                        let bf = CGEventField::MouseEventButtonNumber;
+                        CGEvent::set_integer_value_field(Some(&cg), bf, 1);
                         let ev = NSEvent::eventWithCGEvent(&cg).ok_or("no RightMouse NSEvent")?;
-                        let b = ev.buttonNumber();
-                        if b != 1 {
-                            return Err(format!("RightMouse NSEvent had buttonNumber {b}"));
+                        if ev.buttonNumber() != 1 {
+                            return Err(format!("RightMouse buttonNumber {}", ev.buttonNumber()));
+                        }
+                        let loc = view.convertPoint_fromView(ev.locationInWindow(), None);
+                        let r = view.bounds();
+                        let inside = (r.origin.x..r.origin.x + r.size.width).contains(&loc.x)
+                            && (r.origin.y..r.origin.y + r.size.height).contains(&loc.y);
+                        if !inside {
+                            let ew = ev.windowNumber();
+                            return Err(format!("RightMouse out: {loc:?} !in {r:?} win={ew}"));
                         }
                         if down {
                             c.0.rightMouseDown(&ev);
