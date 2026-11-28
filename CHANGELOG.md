@@ -5,6 +5,8 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- `eon window stop` no longer fails when a terminal ends on its own during the
+  Stop (`eon-wx1uc`).
 - The Agents sidebar heading adapts to light and dark terminal backgrounds
   (`eon-h69sg`).
 - Orbit publishes its presentation socket once it is listening. Standalone

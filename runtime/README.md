@@ -60,6 +60,13 @@ process and original Live record before retiring its exact residue. Healthy
 terminals remain usable; owner loss is a local failure, not a successful Stop
 or a fabricated terminal outcome.
 
+A run that ends on its own while Stop holds it publishes its own `NaturalExit`
+tombstone and closes its lease without a reply (ORB-C13).
+`sessions::stop_managed_sessions` reconciles such a run as an exit and leaves
+it out of the stopped IDs (EON-C15, EON-C8), but only when the lease closed
+before the reply's first byte. A reply cut short, malformed or refused is not
+such a close.
+
 New terminals share a fifteen-second spawn, Ready and lease deadline. A failed
 start gets a fresh five-second rollback deadline. Marked or published runs
 remain management-only: unconfirmed cleanup retains the Child for reaping

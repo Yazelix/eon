@@ -4025,6 +4025,8 @@ popup or automatic tutorial launch.
     and discovers untracked runs through the same bounded generation record
     and lease validation used for recovery, including late-Ready pickers.
     It succeeds only after matching tombstones and cleanup.
+    A run that ended on its own during the Stop is reconciled as an exit,
+    omitted from Stopped's stopped terminal IDs, and does not fail the Stop.
   - Eon removes exact owned dead residue only after the recorded process is
     absent or dead.
   - When an acquired Orbit dies without publishing a

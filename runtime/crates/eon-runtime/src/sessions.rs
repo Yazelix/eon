@@ -18,6 +18,7 @@ use orbit_protocol::management::{
     Record as ManagementRecord, Refusal, ServerMessage as ManagementServerMessage,
     TerminationReason, Tombstone, VisibleText,
 };
+use std::io::ErrorKind::{BrokenPipe, ConnectionReset};
 use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
@@ -428,23 +429,29 @@ fn read_management_response(
     stream: &mut UnixStream,
     deadline: Instant,
     operation: &str,
-) -> Result<ManagementServerMessage, String> {
-    let mut read_exact = |mut bytes: &mut [u8], context: &str| -> Result<(), String> {
+) -> Result<Option<ManagementServerMessage>, String> {
+    let mut started = false;
+    let mut read_exact = |mut bytes: &mut [u8], context: &str| -> Result<bool, String> {
         while !bytes.is_empty() {
             let timeout = operation_timeout(deadline, operation)?;
             bound_io(stream, stream.set_read_timeout(Some(timeout)))
                 .map_err(|error| format!("cannot bound {operation}: {error}"))?;
             match stream.read(bytes) {
+                // The peer closed first: `None`. Linux resets a lease whose request went unread.
+                Ok(0) if !started => return Ok(false),
+                Err(error) if !started && error.kind() == ConnectionReset => return Ok(false),
                 Ok(0) => return Err(format!("{context}: unexpected end of file")),
-                Ok(read) => bytes = &mut bytes[read..],
+                Ok(read) => (bytes, started) = (&mut bytes[read..], true),
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(format!("{context}: {error}")),
             }
         }
-        Ok(())
+        Ok(true)
     };
     let mut bytes = vec![0; management::HEADER_BYTES];
-    read_exact(&mut bytes, "cannot read terminal management result")?;
+    if !read_exact(&mut bytes, "cannot read terminal management result")? {
+        return Ok(None);
+    }
     let length = management::server_message_len(&bytes)
         .map_err(|error| format!("invalid terminal management result: {error}"))?
         .ok_or("incomplete terminal management header")?;
@@ -454,6 +461,7 @@ fn read_management_response(
         "cannot read complete terminal management result",
     )?;
     management::decode_server_message(&bytes)
+        .map(Some)
         .map_err(|error| format!("invalid terminal management result: {error}"))
 }
 
@@ -507,11 +515,11 @@ fn acquire_management_lease(
     };
     // Busy can precede peer validation or Acquire: Darwin loses LOCAL_PEERPID on close.
     let reply = read_management_response(stream, deadline, "terminal lease acquisition");
-    if matches!(&reply, Ok(ManagementServerMessage::Busy)) {
+    if matches!(&reply, Ok(Some(ManagementServerMessage::Busy))) {
         return Ok(LeaseAcquisition::Busy);
     }
     sent?;
-    match reply? {
+    match reply?.ok_or("cannot read terminal management result: unexpected end of file")? {
         ManagementServerMessage::Lease(identity) if &identity == expected => {}
         ManagementServerMessage::Failure(failure) => {
             return Err(format!(
@@ -1401,20 +1409,25 @@ fn decode_program_status(reply: &[u8]) -> Result<ProgramStatusRead, String> {
 /// Advances the in-flight request without blocking and discards its reply
 /// once whole, so a request written next is never pipelined behind it and its
 /// answer is never read as the reply. Returns whether nothing remains in
-/// flight.
-fn drain_request(session: &mut RunningSession) -> Result<bool, String> {
+/// flight. A failure says whether the lease closed before any reply byte.
+fn drain_request(session: &mut RunningSession) -> Result<bool, (String, bool)> {
     let Some(request) = &mut session.request else {
         return Ok(true);
     };
     match advance_request(&mut session.lease, request) {
+        ReplyProgress::Complete if management::server_message_len(&request.reply).is_err() => {
+            session.request = None;
+            Err(("terminal sent an invalid reply".into(), false))
+        }
         ReplyProgress::Complete => {
             session.request = None;
             Ok(true)
         }
         ReplyProgress::WouldBlock => Ok(false),
-        ReplyProgress::Closed | ReplyProgress::DrainerFailed => {
-            Err("terminal ended before answering its request".into())
-        }
+        progress @ (ReplyProgress::Closed | ReplyProgress::DrainerFailed) => Err((
+            "terminal ended before answering its request".into(),
+            matches!(progress, ReplyProgress::Closed) && request.reply.is_empty(),
+        )),
     }
 }
 
@@ -2815,10 +2828,12 @@ pub(super) fn stop_managed_sessions(
             })
             .map_err(|error| format!("cannot bound terminal stop: {error}"))?;
         session.stop_sent = true;
-        session
-            .lease
-            .write_all(&request)
-            .map_err(|error| format!("cannot send terminal stop: {error}"))
+        match session.lease.write_all(&request) {
+            // The reply read sees a peer that closed the lease; XNU can say so with EPROTOTYPE.
+            Err(error) if matches!(error.kind(), BrokenPipe | ConnectionReset) => Ok(()),
+            Err(error) if error.raw_os_error() == Some(libc::EPROTOTYPE) => Ok(()),
+            written => written.map_err(|error| format!("cannot send terminal stop: {error}")),
+        }
     };
     // Each lease gets Stop once its in-flight reply is drained, so a silent
     // terminal delays only its own Stop.
@@ -2835,9 +2850,9 @@ pub(super) fn stop_managed_sessions(
             .filter(|(_, write)| write.is_none())
         {
             *write = match drain_request(session) {
-                Ok(true) => Some(write_stop(session)),
+                Ok(true) | Err((_, true)) => Some(write_stop(session)),
                 Ok(false) => continue,
-                Err(error) => Some(Err(error)),
+                Err((error, false)) => Some(Err(error)),
             };
         }
         if writes.iter().all(Option::is_some) {
@@ -2859,19 +2874,24 @@ pub(super) fn stop_managed_sessions(
         .filter(|session| !session.is_finished())
         .zip(writes)
     {
+        let mut closed = false;
         let response = if write.is_ok() {
             match read_management_response(&mut session.lease, deadline, "terminal stop response") {
-                Ok(ManagementServerMessage::Stopped(tombstone))
+                Ok(Some(ManagementServerMessage::Stopped(tombstone)))
                     if tombstone.identity == session.identity
                         && tombstone.reason == TerminationReason::ExplicitStop =>
                 {
                     Some(Ok(tombstone))
                 }
-                Ok(ManagementServerMessage::Failure(failure)) => Some(Err(format!(
+                Ok(Some(ManagementServerMessage::Failure(failure))) => Some(Err(format!(
                     "terminal rejected stop for {}: {}",
                     session.id, failure.detail
                 ))),
-                Ok(_) => Some(Err(format!(
+                Ok(None) => {
+                    closed = true;
+                    None
+                }
+                Ok(Some(_)) => Some(Err(format!(
                     "terminal returned the wrong stop result for {}",
                     session.id
                 ))),
@@ -2910,6 +2930,10 @@ pub(super) fn stop_managed_sessions(
                     "{}: cannot reconcile natural exit: {cleanup}",
                     session.id
                 ));
+            } else if closed
+                && let Some(SessionEnd::Managed(TerminationReason::NaturalExit, _)) = session.end()
+            {
+                continue; // Ended on its own, lease closed with no reply: an exit (EON-C15, EON-C8).
             }
             errors.push(format!("{}: {error}", session.id));
         }
@@ -4603,6 +4627,129 @@ pub(crate) mod tests {
             !super::send_program_status(&mut sessions[0], Instant::now()).unwrap(),
             "polled a lease with a Stop pending"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_stop_reports_a_terminal_that_ended_on_its_own_as_an_exit() {
+        // How Orbit's end of the lease acts before Stop runs: its bytes and a
+        // half-close, or a drop. A run that ended on its own and closed its
+        // lease with no reply is an exit (EON-C15); any reply byte, or a run
+        // that is not its own, still fails.
+        let root = temporary_directory();
+        let natural = TerminationReason::NaturalExit;
+        let (_, _, other) = tombstoned_session(&root, 99, natural);
+        let wrong =
+            management::encode_server_message(&ManagementServerMessage::Stopped(other.clone()));
+        let half = vec![0; management::HEADER_BYTES / 2];
+        let invalid = vec![0xff; management::HEADER_BYTES];
+        let rows = [
+            ("closed, write fails", false, None, None),
+            ("closed, read at EOF", false, Some(Vec::new()), None),
+            (
+                "replaced run",
+                false,
+                None,
+                Some("does not match the acquired run"),
+            ),
+            (
+                "wrong reply",
+                false,
+                Some(wrong.unwrap()),
+                Some("wrong stop result"),
+            ),
+            (
+                "truncated reply",
+                false,
+                Some(half.clone()),
+                Some("does not match the acquired run"),
+            ),
+            (
+                "closed, cleanup fails",
+                false,
+                None,
+                Some("cannot reconcile natural exit"),
+            ),
+            ("closed during a drain", true, Some(Vec::new()), None),
+            // Linux resets the lease: the peer left the request unread.
+            ("reset during a drain", true, None, None),
+            (
+                "earlier reply cut short",
+                true,
+                Some(half),
+                Some("does not match the acquired run"),
+            ),
+            (
+                "invalid earlier reply",
+                true,
+                Some(invalid),
+                Some("does not match the acquired run"),
+            ),
+        ];
+        for (number, (row, status, peer, failure)) in rows.into_iter().enumerate() {
+            let (mut session, mut orbit, tombstone) =
+                tombstoned_session(&root, number + 1, natural);
+            if row == "replaced run" {
+                let replaced = ManagementRecord::Tombstone(Tombstone {
+                    identity: other.identity.clone(),
+                    ..tombstone
+                });
+                fs::write(
+                    &session.record,
+                    management::encode_record(&replaced).unwrap(),
+                )
+                .unwrap();
+            }
+            if row == "closed, cleanup fails" {
+                fs::write(&session.endpoint, "replacement").unwrap();
+            }
+            if status {
+                assert!(
+                    super::send_program_status(&mut session, Instant::now()).unwrap(),
+                    "{row}"
+                );
+            }
+            let orbit = peer.map(|bytes| {
+                orbit.write_all(&bytes).unwrap();
+                close_writes(&orbit);
+                orbit
+            });
+            let result =
+                stop_managed_sessions(std::slice::from_mut(&mut session), Duration::from_secs(30));
+            match failure {
+                None => {
+                    assert_eq!(result, Ok(Vec::new()), "{row}");
+                    assert_eq!(
+                        session.end(),
+                        Some(super::SessionEnd::Managed(
+                            natural,
+                            ProcessOutcome::ExitCode(0)
+                        )),
+                        "{row}"
+                    );
+                    assert!(!session.record.exists(), "{row}");
+                }
+                Some(failure) => {
+                    let error = result.unwrap_err();
+                    assert!(error.contains(failure), "{row}: {error}");
+                }
+            }
+            if row == "replaced run" {
+                assert!(!session.is_finished(), "{row}");
+                assert!(session.record.exists(), "{row}");
+            }
+            drop(orbit);
+        }
+        // Linux resets a lease whose peer closed with a request unread; the
+        // reply read counts that as closed before any reply, as end of file.
+        let (mut lease, orbit) = UnixStream::pair().unwrap();
+        lease.write_all(b"unread").unwrap();
+        drop(orbit);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        assert!(matches!(
+            read_management_response(&mut lease, deadline, "stop"),
+            Ok(None)
+        ));
         fs::remove_dir_all(root).unwrap();
     }
 
