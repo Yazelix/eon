@@ -11,6 +11,8 @@ installation, and proven contract changes.
   unchanged, so new sessions and windows start again with a fresh registry;
   registry failures now name the damaged file and this command, and a file
   from a later Eon build says so (`eon-bq146`, EON-C38, EON-C10).
+- `eon window stop` no longer fails when a terminal ends on its own during the
+  Stop (`eon-wx1uc`).
 - The Agents sidebar heading adapts to light and dark terminal backgrounds
   (`eon-h69sg`).
 - Orbit publishes its presentation socket once it is listening. Standalone
