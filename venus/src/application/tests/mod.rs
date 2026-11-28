@@ -240,10 +240,10 @@ pub(super) fn install_noop_window(app: &mut Application) {
     app.window = Some(WindowState {
         renderer: noop_renderer(),
         scale_factor: 1.0,
-        native: NativeWindow::Rune(RuneWindow {
+        native: NativeWindow::Rune(Box::new(RuneWindow {
             output: Cell::new(true),
             ..RuneWindow::default()
-        }),
+        })),
         effects: NativeEffects::default(),
     });
     app.initial_scale_pending = false;

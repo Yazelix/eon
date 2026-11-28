@@ -102,10 +102,10 @@ fn workspace_shortcuts_dispatch_before_repaint() {
     app.window = Some(WindowState {
         renderer: super::noop_renderer(),
         scale_factor: 1.0,
-        native: NativeWindow::Rune(RuneWindow {
+        native: NativeWindow::Rune(Box::new(RuneWindow {
             output: Cell::new(true),
             ..RuneWindow::default()
-        }),
+        })),
         effects: NativeEffects::default(),
     });
     press(&mut app, M::ALT | M::SHIFT, KeyB);

@@ -11,8 +11,10 @@
 //! - no Rune accessibility tree for the terminal (the VEN-C1 Rune-hosted gap);
 //! - the fixture cursor stays visible and uses a static cursor.
 
+pub(crate) mod dialog;
 pub(crate) mod fixtures;
 pub(crate) mod header_pilot;
+mod shortcuts_viewer;
 
 #[cfg(test)]
 pub(crate) use fixtures::messages as fixture_messages;
@@ -49,7 +51,7 @@ pub(crate) const STEP_COUNT: usize = fixtures::STEPS.len();
 const GRID_MARK: u32 = 1;
 const GRID_KEY: &str = "grid";
 /// Rune's frame clear, outside the slot. The slot paints its own backdrop.
-const RUNE_CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+pub(crate) const RUNE_CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 /// Runs `host` until its window closes. Errors are render, GPU, geometry or admission
 /// failures.
@@ -595,9 +597,10 @@ pub(crate) mod rune_host {
                 if let Some(paint) = paint.filter(|paint| &paint.title != mounted) {
                     follow_up = Some(paint.title.clone());
                 }
-                if !header_pilot::splice(
+                if !compose_chrome_instances(
                     f.rt,
                     paint.filter(|_| follow_up.is_none()),
+                    None,
                     &mut self.instances,
                 ) {
                     (self.hook_calls, self.drew) = (0, false);
@@ -727,7 +730,7 @@ pub(crate) mod rune_host {
         draw_instances(f, prepared, fit, None)
     }
 
-    fn draw_instances<S: 'static>(
+    pub(crate) fn draw_instances<S: 'static>(
         f: &mut Frame<'_, S>,
         prepared: Option<(&Renderer, SlotGeometry)>,
         fit: Fit,
@@ -787,6 +790,54 @@ pub(crate) mod rune_host {
             #[cfg(test)]
             clip,
         }
+    }
+
+    pub(crate) fn compose_chrome_instances<S: 'static>(
+        rt: &rune::Runtime<S>,
+        header: Option<&header_pilot::HeaderPaint>,
+        dialog: Option<&dialog::Paint>,
+        out: &mut Vec<rune::render::Instance>,
+    ) -> bool {
+        out.clear();
+        if rt.marks.len() != rt.instances.len() {
+            return false;
+        }
+        for (instance, &mark) in rt.instances.iter().zip(&rt.marks) {
+            if chrome_effect(instance, header_pilot::OUTLINE) {
+                if let Some(header) = header {
+                    for &(rect, color, alpha) in &header.outline {
+                        header_pilot::push_band(out, rect, color, alpha, instance.clip);
+                    }
+                }
+            } else if chrome_effect(instance, dialog::FRAME) {
+                if let Some(dialog) = dialog {
+                    dialog.append_frame(out, instance.clip);
+                }
+            } else if (mark != header_pilot::TITLE
+                || header.is_some_and(|paint| paint.title.is_some()))
+                && (mark != dialog::PAINT || dialog.is_some())
+            {
+                out.push(*instance);
+            }
+        }
+        true
+    }
+
+    pub(crate) fn chrome_effect(instance: &rune::render::Instance, tag: u32) -> bool {
+        instance.params[1] == rune::render::KIND_EFFECT && instance.border[..2] == [tag as f32, 0.0]
+    }
+
+    pub(crate) fn without_chrome(
+        instances: &[rune::render::Instance],
+    ) -> &[rune::render::Instance] {
+        let end = instances
+            .iter()
+            .position(|instance| {
+                chrome_effect(instance, header_pilot::OUTLINE)
+                    || chrome_effect(instance, dialog::FRAME)
+            })
+            .unwrap_or(instances.len());
+        &instances[..end]
     }
 }
 

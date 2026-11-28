@@ -1290,6 +1290,20 @@ fn shortcuts_close(locked: bool) -> String {
     )
 }
 
+pub(crate) fn shortcuts_description(locked: bool) -> String {
+    if locked {
+        "Input locked. Shortcuts resume after unlock. Use arrows or Page Up and Page Down to scroll. Press Escape to close.".into()
+    } else {
+        use eon_workspace_protocol::shortcuts::{Action, Platform, shortcut};
+        let toggle = shortcut(Action::ToggleViewer)
+            .trigger
+            .display_label_for(Platform::CURRENT);
+        format!(
+            "Native Eon surface shortcuts. Use arrows or Page Up and Page Down to scroll; press Escape or {toggle} to close."
+        )
+    }
+}
+
 /// What the one native dialog shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialogKind {
@@ -1485,6 +1499,11 @@ pub trait DialogText {
     fn width(&self, text: &str) -> f32;
     /// The lines `text` takes wrapped to `width`, as a row draws it.
     fn lines(&self, text: &str, width: f32) -> usize;
+}
+
+#[cfg(all(test, feature = "candidate-rune"))]
+thread_local! {
+    pub(crate) static DIALOG_PLACEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Dialog text estimated from the terminal cell width, for texts the renderer has not measured.
@@ -1776,6 +1795,8 @@ impl DialogScene {
             f32,
         );
         let place = |descs: &[f32], assigned: Option<&[usize]>| -> Placement {
+            #[cfg(all(test, feature = "candidate-rune"))]
+            DIALOG_PLACEMENTS.set(DIALOG_PLACEMENTS.get() + 1);
             let columns = descs.len();
             let total = groups.iter().fold(0.0, |sum, group| {
                 sum + heading_for(group)

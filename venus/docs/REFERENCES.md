@@ -34,6 +34,18 @@ on every call, so Venus keeps one memo per window in front of its host
 (VEN-C2; the feedback table is in `INTERACTION.md`). Elm's virtual-tree diff
 and Salsa's tracked graph were rejected (eon-33cww.1).
 
+## Rune Shortcuts dialog
+
+At `7d7bd5e4555a5a7aee4cadbd9f94b9de2bda21e2`, Rune's
+`TextSystem::layout_rich_with` supplies the shaped lines and title clusters.
+Venus reuses `DialogScene` fitting, the registered UI sans and the existing
+contour geometry. Rune's `El::modal_trap` supplies native focus containment
+and accessibility. Venus retains dismissal, scroll and input pairing.
+Clipped semantic row bounds come from the scene's body intersections.
+Rune's frame completion publishes dialog bounds independently of Orbit's grid.
+Stock modal dismissal and list scrolling would change the existing capture
+and scroll rules, so the preview uses only Rune's element and drawing APIs.
+
 ## Generated chrome palettes
 
 `eon-eon-themes-or3q.2` inspects Ramps at

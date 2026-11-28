@@ -305,20 +305,7 @@ impl Snapshot {
                 DialogKind::Shortcuts { locked } => {
                     let mut dialog = Node::new(Role::Dialog);
                     dialog.set_label("Eon shortcuts");
-                    let toggle = eon_workspace_protocol::shortcuts::shortcut(
-                        eon_workspace_protocol::shortcuts::Action::ToggleViewer,
-                    )
-                    .trigger
-                    .display_label_for(eon_workspace_protocol::shortcuts::Platform::CURRENT);
-                    if *locked {
-                        dialog.set_description(
-                            "Input locked. Shortcuts resume after unlock. Use arrows or Page Up and Page Down to scroll. Press Escape to close.",
-                        );
-                    } else {
-                        dialog.set_description(format!(
-                            "Native Eon surface shortcuts. Use arrows or Page Up and Page Down to scroll; press Escape or {toggle} to close.",
-                        ));
-                    }
+                    dialog.set_description(crate::scene::shortcuts_description(*locked));
                     dialog
                 }
                 DialogKind::QuitOtherWindow { .. } => {

@@ -254,7 +254,12 @@ fn hint_popup_layout<'a>(
     }
 }
 
-fn scroll_thumb(track: SceneRect, viewport: f32, scroll: f32, max_scroll: f32) -> SceneRect {
+pub(crate) fn scroll_thumb(
+    track: SceneRect,
+    viewport: f32,
+    scroll: f32,
+    max_scroll: f32,
+) -> SceneRect {
     let height = (track.height * viewport / (viewport + max_scroll))
         .max(track.width * 2.0)
         .min(track.height);

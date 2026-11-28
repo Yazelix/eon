@@ -797,6 +797,14 @@ struct RuneWindow {
     paste_target: Cell<Option<(u64, u64)>>,
     #[cfg(feature = "candidate-rune")]
     clipboard_writes: Cell<usize>,
+    #[cfg(feature = "candidate-rune")]
+    dialog_font: RefCell<Option<crate::rune_candidate::dialog::Font>>,
+    #[cfg(feature = "candidate-rune")]
+    dialog_paint: RefCell<Option<crate::rune_candidate::dialog::Paint>>,
+    #[cfg(feature = "candidate-rune")]
+    dialog_generation: Cell<u64>,
+    #[cfg(feature = "candidate-rune")]
+    dialog_bounds: Cell<Option<(u64, SceneRect)>>,
 }
 
 #[cfg(any(test, feature = "candidate-rune"))]
@@ -843,7 +851,7 @@ enum NativeWindow {
         ime: WaylandIme,
     },
     #[cfg(any(test, feature = "candidate-rune"))]
-    Rune(RuneWindow),
+    Rune(Box<RuneWindow>),
 }
 
 impl NativeWindow {
@@ -2389,12 +2397,30 @@ impl Application {
 
     /// The open dialog: the close prompt, else the shortcut viewer.
     fn dialog_scene(&self) -> Option<Rc<DialogScene>> {
+        #[cfg(feature = "candidate-rune")]
+        if self.rune_shortcuts_open()
+            && self
+                .window
+                .as_ref()
+                .is_some_and(|window| window.native.is_rune())
+        {
+            return self.dialog.clone();
+        }
         self.dialog
             .clone()
             .or_else(|| self.dialog_scene_with(&self.dialog_text()?).map(Rc::new))
     }
 
     fn prepare_dialog(&mut self) -> Option<Rc<DialogScene>> {
+        #[cfg(feature = "candidate-rune")]
+        if self
+            .window
+            .as_ref()
+            .is_some_and(|window| window.native.is_rune())
+        {
+            self.prepare_rune_shortcuts();
+            return self.dialog.clone();
+        }
         if self.dialog.is_none() && self.dialog_open() {
             self.dialog = self.measure_dialog_texts().map(Rc::new);
             if let Some(dialog) = &self.dialog
@@ -2638,6 +2664,22 @@ impl Application {
     /// Whether the shortcut viewer is the dialog shown and the pointer is outside it.
     /// The inbox and the close prompt draw over it, as in `dialog_scene`.
     fn pointer_outside_viewer(&self) -> bool {
+        #[cfg(feature = "candidate-rune")]
+        if let Some(WindowState {
+            native: NativeWindow::Rune(window),
+            ..
+        }) = &self.window
+        {
+            return self.rune_shortcuts_open()
+                && self.dialog.is_some()
+                && window
+                    .dialog_bounds
+                    .get()
+                    .is_some_and(|(generation, bounds)| {
+                        generation == window.dialog_generation.get()
+                            && !bounds.contains(self.cursor.x as f32, self.cursor.y as f32)
+                    });
+        }
         self.shortcut_viewer.open
             && self.dialog_scene().is_some_and(|dialog| {
                 matches!(dialog.kind(), DialogKind::Shortcuts { .. })
@@ -2645,6 +2687,75 @@ impl Application {
                         .bounds
                         .contains(self.cursor.x as f32, self.cursor.y as f32)
             })
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    fn rune_shortcuts_open(&self) -> bool {
+        self.shortcut_viewer.open
+            && !self.window_menu.open
+            && !self.attention_inbox.open
+            && self.close_prompt.is_none()
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    fn prepare_rune_shortcuts(&mut self) -> bool {
+        use crate::rune_candidate::dialog::Paint;
+        let Some(WindowState {
+            native: NativeWindow::Rune(window),
+            renderer,
+            ..
+        }) = &self.window
+        else {
+            return false;
+        };
+        if !self.rune_shortcuts_open() {
+            window.dialog_paint.take();
+            window.dialog_bounds.set(None);
+            return false;
+        }
+        let mut font = window.dialog_font.borrow_mut();
+        let Some(font) = font.as_mut() else {
+            return false;
+        };
+        let before = font.epoch;
+        let valid = font.validate();
+        if self.dialog.is_some() && font.epoch == before {
+            return false;
+        }
+        let metrics = renderer.metrics();
+        let size = renderer.size();
+        bench_trace("dialog_layout_begin", "");
+        let scene = if valid {
+            self.dialog_scene_with(&font.measure(metrics))
+        } else {
+            Some(DialogScene::new(
+                DialogKind::Shortcuts {
+                    locked: self.input_locked(),
+                },
+                Vec::new(),
+                size,
+                metrics,
+                0.0,
+                &CellText(metrics),
+            ))
+        };
+        let generation = window.dialog_generation.get().wrapping_add(1);
+        window.dialog_generation.set(generation);
+        window.dialog_bounds.set(None);
+        window.dialog_paint.replace(scene.as_ref().map(|scene| {
+            Paint::new(
+                format!("dialog-frame-{generation}"),
+                (size.width, size.height),
+                scene,
+                metrics,
+                valid.then_some(&*font),
+                self.panel_heading,
+                self.border_width,
+            )
+        }));
+        self.dialog = scene.map(Rc::new);
+        bench_trace("dialog_layout_end", generation);
+        true
     }
 
     fn set_shortcut_viewer(&mut self, open: bool) {
@@ -6287,7 +6398,12 @@ impl Application {
             self.terminal.pending_return_to_live = true;
             return true;
         }
-        bench_trace("terminal_queue", "attempt");
+        let trace_kind = if matches!(message, ClientMessage::Focus(_)) {
+            "focus"
+        } else {
+            "attempt"
+        };
+        bench_trace("terminal_queue", trace_kind);
         if let Err(error) = transport.send(message) {
             bench_trace("input_rejected", error);
             let detail = error.to_string();
