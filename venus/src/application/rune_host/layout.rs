@@ -4,6 +4,9 @@ pub(crate) const BACKDROP: u32 = 0;
 pub(crate) const SELECTED: u32 = 1;
 pub(crate) const FIRST_PEER: u32 = 2;
 pub(crate) const OVERLAY: u32 = 5;
+pub(crate) const PARTS: usize = OVERLAY as usize + 1;
+const _: () =
+    assert!(FIRST_PEER as usize + eon_workspace_protocol::v51::MAX_COLUMNS - 1 == OVERLAY as usize);
 pub(super) const EFFECT_BASE: u32 = 0x100;
 
 /// The snapped physical grid and its visible portion, shared by resize, paint and input.

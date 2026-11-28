@@ -939,7 +939,11 @@ impl NativeWindow {
         workspace.hit_test(x, y)
     }
 
-    fn terminal_pointer(&self, at: PhysicalPosition<f64>, screen: PhysicalSize<u32>) -> bool {
+    fn terminal_pointer(
+        &self,
+        at: PhysicalPosition<f64>,
+        screen: Option<PhysicalSize<u32>>,
+    ) -> bool {
         #[cfg(feature = "candidate-rune")]
         if let Self::Rune(window) = self {
             return window
@@ -948,7 +952,7 @@ impl NativeWindow {
                 .selected()
                 .is_some_and(|slot| window.slot_contains(slot, at.x as f32, at.y as f32));
         }
-        !self.is_rune() || within_screen(at, screen)
+        !self.is_rune() || screen.is_some_and(|screen| within_screen(at, screen))
     }
 
     fn sync_ime(&mut self, allowed: bool, area: Option<PhysicalCaretArea>) {
@@ -2480,10 +2484,7 @@ impl Application {
     /// asks for, so a few passes settle it; the measurements last while the dialog stays open
     /// at the same metrics.
     fn measure_dialog_texts(&mut self) -> Option<DialogScene> {
-        let state = self
-            .window
-            .as_ref()
-            .filter(|state| state.native.id().is_some())?;
+        let state = self.window.as_ref()?;
         if self.attention_inbox.open && !self.window_menu.open {
             return self.dialog_scene_with(&self.dialog_text()?);
         }
@@ -2822,7 +2823,6 @@ impl Application {
             if open && let Some(snapshot) = app.workspace_model.snapshot() {
                 app.attention_inbox.select(snapshot, 0);
             }
-            app.presentation.invalidate();
         });
     }
 
@@ -2926,8 +2926,18 @@ impl Application {
         if !self.dialog_open() {
             self.dialog_texts = DialogTexts::default();
         }
-        if inbox != self.attention_inbox.open {
+        let inbox_changed = inbox != self.attention_inbox.open;
+        if inbox_changed {
             self.workspace_update |= LAYOUT_WORKSPACE;
+        }
+        if inbox_changed
+            || cfg!(feature = "candidate-rune")
+                && self
+                    .window
+                    .as_ref()
+                    .is_some_and(|state| state.native.is_rune())
+        {
+            self.presentation.invalidate();
         }
         let is_terminal_focused =
             terminal_focused(self.window_focused, self.workspace_focus) && !self.dialog_open();
@@ -3338,10 +3348,7 @@ impl Application {
     fn scrollback_label(&self, workspace: Option<&WorkspaceScene>) -> Option<String> {
         let state = self.window.as_ref()?;
         let scene = self.terminal.model.scene()?;
-        let size = surface_size(
-            terminal_screen(workspace, state.renderer.size()),
-            state.renderer.metrics(),
-        )?;
+        let size = surface_size(state.grid_screen(workspace)?, state.renderer.metrics())?;
         if !Self::scene_matches_grid(scene, size) {
             return None;
         }
@@ -5963,7 +5970,12 @@ impl Application {
                 &self.terminal,
             ));
         }
-        let dialog = self.prepare_dialog();
+        let hosted = self
+            .window
+            .as_ref()
+            .is_some_and(|state| state.native.is_rune());
+        // Rune has no Winit accessibility adapter. Its compositor measures dialogs at draw.
+        let dialog = (!hosted).then(|| self.prepare_dialog()).flatten();
         let workspace = self.workspace_scene();
         let candidate = self.presentation_candidate(workspace.as_deref());
         if !self.link_surface_available(self.links.unshifted) {
@@ -5992,7 +6004,10 @@ impl Application {
         let ime_allowed = self.terminal_ime_allowed();
         #[cfg(feature = "candidate-rune")]
         let retire_paste = !ime_allowed || self.input_locked();
-        let pointer_icon = self.pointer_icon(dialog.is_some(), scrollback_rect);
+        let pointer_icon = self.pointer_icon(
+            dialog.is_some() || hosted && self.dialog_open(),
+            scrollback_rect,
+        );
         let Some(state) = &mut self.window else {
             return;
         };
@@ -6931,8 +6946,11 @@ impl Application {
             .as_ref()
             .is_some_and(|state| state.native.chrome_drawn());
         if let WindowEvent::MouseInput { state, button, .. } = &event {
-            let window_menu_scene = self.window_menu.open.then(|| self.dialog_scene()).flatten();
-            let outside_menu = chrome_drawn
+            let menu_drawn = chrome_drawn && (!hosted || presentation_current);
+            let window_menu_scene = (self.window_menu.open && (!hosted || menu_drawn))
+                .then(|| self.dialog_scene())
+                .flatten();
+            let outside_menu = menu_drawn
                 && window_menu_scene.as_ref().is_some_and(|dialog| {
                     !dialog
                         .bounds
@@ -7142,7 +7160,7 @@ impl Application {
                 let workspace = self.workspace_scene();
                 let scrollback_rect = self.scrollback_rect(workspace.as_deref());
                 let state = self.window.as_ref().expect("native event has a window");
-                let screen = terminal_screen(workspace.as_deref(), state.renderer.size());
+                let screen = state.grid_screen(workspace.as_deref());
                 let header_at = |position: PhysicalPosition<f64>| {
                     workspace.as_deref().and_then(|scene| {
                         match state.native.workspace_hit(
@@ -7206,7 +7224,8 @@ impl Application {
                 }
                 let motion = move_terminal_pointer(&mut self.input, position, workspace.as_deref());
                 if self.input.is_selecting() {
-                    let size = surface_size(screen, state.renderer.metrics());
+                    let size =
+                        screen.and_then(|screen| surface_size(screen, state.renderer.metrics()));
                     if let Some(message) = size.and_then(|size| self.input.selection_motion(size)) {
                         self.send_or_defer_selection(message, presentation_current);
                     }
@@ -7308,7 +7327,7 @@ impl Application {
                 let candidate = self.presentation_candidate(workspace.as_deref());
                 let scrollback_rect = self.scrollback_rect(workspace.as_deref());
                 let state = self.window.as_mut().expect("native event has a window");
-                let screen = terminal_screen(workspace.as_deref(), state.renderer.size());
+                let screen = state.grid_screen(workspace.as_deref());
                 if button_state == ElementState::Pressed {
                     let scrolling = self
                         .terminal
@@ -7526,7 +7545,7 @@ impl Application {
                     return;
                 }
                 let _ = move_terminal_pointer(&mut self.input, self.cursor, workspace.as_deref());
-                let size = surface_size(screen, metrics);
+                let size = screen.and_then(|screen| surface_size(screen, metrics));
                 let selection = size.and_then(|size| {
                     self.input.selection_button(
                         button_state,
@@ -7561,7 +7580,7 @@ impl Application {
                 self.terminal.scrollback_press = None;
                 let workspace = self.workspace_scene();
                 let state = self.window.as_mut().expect("native event has a window");
-                let screen = terminal_screen(workspace.as_deref(), state.renderer.size());
+                let screen = state.grid_screen(workspace.as_deref());
                 let metrics = state.renderer.metrics();
                 let hit = workspace.as_deref().and_then(|workspace| {
                     state.native.workspace_hit(

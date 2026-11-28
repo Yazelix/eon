@@ -350,7 +350,8 @@ impl FontSetup {
 #[cfg(feature = "candidate-rune")]
 fn packaged_font(path: &std::path::Path) -> bool {
     if let Some(dirs) = std::env::var_os("EON_VENUS_FONT_DIRS") {
-        return std::env::split_paths(&dirs).any(|dir| path.starts_with(dir));
+        return std::env::split_paths(&dirs)
+            .any(|dir| !dir.as_os_str().is_empty() && dir.is_absolute() && path.starts_with(dir));
     }
     let Some(config) = std::env::var_os("FONTCONFIG_FILE").map(std::path::PathBuf::from) else {
         return false;

@@ -30,7 +30,7 @@
 use super::*;
 use crate::render::RenderTimings;
 use crate::rune_candidate::{
-    Failure, SlotGeometry, header_pilot, popup_outline_marker,
+    Failure, SlotGeometry, header_pilot,
     rune_host::{FrameTarget, frame_target, hosted_renderer},
 };
 use NativeClipboard::{Both, Standard};
@@ -51,7 +51,7 @@ use std::{
 };
 
 pub(crate) mod layout;
-use layout::{BACKDROP, EFFECT_BASE, Layout, OVERLAY, SELECTED};
+use layout::{BACKDROP, EFFECT_BASE, Layout, OVERLAY, PARTS, SELECTED};
 
 /// Rune delivers only its own window's events; Venus's handlers take a window ID.
 fn window_id() -> WindowId {
@@ -318,6 +318,7 @@ struct Receipt {
     drawn: u8,
 }
 
+#[derive(Default)]
 struct FrameWork {
     revision: Option<u64>,
     received: Option<u64>,
@@ -487,7 +488,7 @@ pub(super) struct Host {
     /// applies them: no frame re-admits input meanwhile.
     raw: Option<Geometry>,
     identity: Option<FrameTarget>,
-    mismatches: [Option<(String, bool)>; 6],
+    mismatches: [Option<(String, bool)>; PARTS],
     popup_header: Option<PopupHeader>,
     /// Rune is closing the window: an exit needs no second close.
     closing: bool,
@@ -997,7 +998,7 @@ impl Host {
                             .is_some_and(|(bound, scene)| Rc::ptr_eq(bound, scene))
                 }),
         );
-        let mut clips = [None; 6];
+        let mut clips = [None; PARTS];
         if let NativeWindow::Rune(native) = &window.native {
             for slot in &native.layout.borrow().slots {
                 clips[slot.mark as usize] = slot.clip.map(|clip| (clip, slot.card));
@@ -1022,22 +1023,18 @@ impl Host {
             shown,
         }));
         if started.is_some() {
-            let revision = candidate.revision;
-            let received = revision
+            let mut work = self.frames.work.take().unwrap_or_default();
+            work.revision = candidate.revision;
+            work.received = work
+                .revision
                 .and_then(|revision| app.terminal.transport.as_ref()?.frame_received_ns(revision));
-            self.frames.work.replace(Some(FrameWork {
-                revision,
-                received,
-                scene: scene_ns + take_scene_build_ns(&mut app.terminal, &mut app.column_views),
-                scene_in_encode: scene_ns,
-                render: RenderTimings {
-                    rebuild_ns,
-                    prepare_ns,
-                    full_rebuild,
-                    ..RenderTimings::default()
-                },
-                venus: crate::frame_elapsed(started),
-            }));
+            work.scene += scene_ns + take_scene_build_ns(&mut app.terminal, &mut app.column_views);
+            work.scene_in_encode += scene_ns;
+            work.render.rebuild_ns += rebuild_ns;
+            work.render.prepare_ns += prepare_ns;
+            work.render.full_rebuild |= full_rebuild;
+            work.venus += crate::frame_elapsed(started);
+            self.frames.work.replace(Some(work));
         }
         Ok(candidate)
     }
@@ -1061,7 +1058,10 @@ impl Host {
         let candidate = self.app.presentation_candidate(Some(&workspace));
         let workspace = (!overlay
             && !dialog_open
-            && self.app.status_for(true, candidate).is_empty()
+            && self
+                .app
+                .status_for(self.app.terminal_scroll_offset() == 0.0, candidate)
+                .is_empty()
             && self.identity.is_some_and(|(_, format)| format.is_srgb()))
         .then_some(workspace);
         if header
@@ -1139,8 +1139,8 @@ impl Host {
         self.app.trace_presented(candidate);
     }
 
-    fn slot_models(&self, layout: &Layout) -> [Option<&SessionModel>; 6] {
-        let mut models = [None; 6];
+    fn slot_models(&self, layout: &Layout) -> [Option<&SessionModel>; PARTS] {
+        let mut models = [None; PARTS];
         models[SELECTED as usize] = Some(&self.app.terminal.model);
         for (index, endpoint, _) in self.app.workspace_model.column_attachments() {
             if let Some(slot) = layout.peer(index) {
@@ -1155,7 +1155,7 @@ impl Host {
         models
     }
 
-    fn attachments(&self, layout: &Layout) -> [u64; 6] {
+    fn attachments(&self, layout: &Layout) -> [u64; PARTS] {
         self.slot_models(layout).map(|model| {
             model
                 .and_then(SessionModel::image_attachment)
@@ -1176,7 +1176,7 @@ impl Host {
             .and_then(|header| header.title.as_ref())
         {
             root = root
-                .child(popup_outline_marker())
+                .child(header_pilot::marker())
                 .child(title.view("DejaVu Sans"));
         }
         let caret = window
@@ -1283,9 +1283,10 @@ impl HostCompositor {
         {
             header.title = None;
         }
+        host.frames.work.take();
         let mut candidate = host.prepare_workspace_frame()?;
         let paint = &host.app.window.as_ref().unwrap().renderer.header_paint;
-        if paint.title.is_some()
+        if (paint.title.is_some() || !paint.outline.is_empty())
             && let Some(header) = &mut host.popup_header
             && (paint.overlap || paint.title != header.title)
         {
@@ -1298,7 +1299,7 @@ impl HostCompositor {
         let mut drawn = 0_u8;
         let mut unknown = false;
         let mut failure = None;
-        let mut wrong: [Option<String>; 6] = Default::default();
+        let mut wrong: [Option<String>; PARTS] = Default::default();
         let (size, format) = (f.size, f.format);
         let instances = if f.rt.state.popup_header.is_some() {
             let paint = &f

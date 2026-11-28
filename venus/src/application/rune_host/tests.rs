@@ -1228,47 +1228,156 @@ fn left(host: &mut Host, state: ElementState) {
 }
 
 #[test]
-fn undrawn_dialogs_capture_pointer_without_activating_targets() {
+fn an_undrawn_inbox_captures_pointer_without_activating_a_filter() {
     let mut host = busy_host(|| {});
     host.apply_geometry(NATIVE);
-    let target = |host: &mut Host, rect: SceneRect| {
-        let frame = host.app.presentation.candidate(Some(1));
-        present(host, frame);
-        host.window_event(WindowEvent::CursorMoved {
-            device_id: DeviceId::dummy(),
-            position: PhysicalPosition::new(
-                f64::from(rect.left + rect.width / 2.0),
-                f64::from(rect.top + rect.height / 2.0),
-            ),
-        });
-    };
-
-    host.app.set_window_menu(true);
-    let dialog = host.app.dialog_scene().unwrap();
-    let quit = dialog
-        .menu_rows()
-        .find(|row| row.menu_action == Some(WindowMenuAction::Quit))
-        .unwrap();
-    target(&mut host, quit.rect.intersection(dialog.content).unwrap());
-    left(&mut host, ElementState::Pressed);
-    left(&mut host, ElementState::Released);
-    assert!(host.app.window_menu.open);
-    assert_eq!(
-        host.app.window_menu.highlighted,
-        Some(WindowMenuAction::Detach)
-    );
-    assert!(!quit_prompt_open(&host.app));
-
-    host.app.set_window_menu(false);
     host.app.set_attention_inbox(true);
     let dialog = host.app.dialog_scene().unwrap();
-    let chip = dialog.filters.iter().find(|chip| !chip.selected).unwrap();
-    target(&mut host, chip.rect);
+    let rect = dialog
+        .filters
+        .iter()
+        .find(|chip| !chip.selected)
+        .unwrap()
+        .rect;
+    let frame = host.app.presentation.candidate(Some(1));
+    present(&mut host, frame);
+    host.window_event(WindowEvent::CursorMoved {
+        device_id: DeviceId::dummy(),
+        position: PhysicalPosition::new(
+            f64::from(rect.left + rect.width / 2.0),
+            f64::from(rect.top + rect.height / 2.0),
+        ),
+    });
     left(&mut host, ElementState::Pressed);
     left(&mut host, ElementState::Released);
     assert!(host.app.attention_inbox.open);
     assert_eq!(host.app.attention_inbox.filter, AttentionFilter::All);
     assert!(!host.app.input.is_selecting());
+}
+
+fn compose_test_workspace(mut host: Host, setup: impl FnOnce(&mut Host)) -> Host {
+    let (size, format) = (NATIVE.size, rune::render::OFFSCREEN_FORMAT);
+    let (device, queue) = wgpu::Device::noop(&Default::default());
+    let mut renderer = Renderer::hosted(
+        device.clone(),
+        queue.clone(),
+        format,
+        size,
+        NATIVE.scale,
+        FontSetup::with_directories(&FontSettings::default(), None).unwrap(),
+    )
+    .unwrap();
+    renderer.enable_workspace_slots(None);
+    host.app.window.as_mut().unwrap().renderer = renderer;
+    host.app.initial_scale_pending = false;
+    host.apply_geometry(NATIVE);
+    setup(&mut host);
+    let mut rt = rune::Runtime::new(
+        host,
+        |host, cx| host.view(cx.env().scale),
+        (size.0 as f32, size.1 as f32),
+        rune::Env::new(true, 1.0),
+    );
+    rt.track_marks = true;
+    rt.frame(0.0);
+    let target = rune::render::Offscreen::with_format(&device, size.0, size.1, format);
+    let mut ui = rune::render::Renderer::new(&device, format);
+    ui.set_srgb_blend(false);
+    let mut frame = rune::Frame {
+        device: &device,
+        queue: &queue,
+        target: &target.view,
+        encoder: &mut device.create_command_encoder(&Default::default()),
+        format,
+        ui: &mut ui,
+        rt: &mut rt,
+        size,
+        dt: 0.0,
+        update_ms: 0.0,
+    };
+    frame.rt.state.identity = Some((frame.device_key(), format));
+    HostCompositor::default().render(&mut frame);
+    rt.state
+}
+
+#[test]
+fn rune_draws_the_menu_and_admits_its_click_only_after_the_overlay_receipt() {
+    let mut host = compose_test_workspace(busy_host(|| {}), |host| {
+        let layout = host.rune_window().unwrap().layout.borrow().clone();
+        host.admit_drawn(&layout, host.app.presentation.candidate(None), 1 << OVERLAY);
+        assert!(host.frames.report(FrameOutcome::Drawn, None));
+        host.receive_frame(&mut Tx::default());
+        host.app.set_window_menu(true);
+    });
+    let dialog = host
+        .frames
+        .view
+        .borrow()
+        .as_ref()
+        .and_then(|view| view.dialog.clone())
+        .expect("drawn dialog");
+    let rect = dialog
+        .menu_rows()
+        .find(|row| row.menu_action == Some(WindowMenuAction::Quit))
+        .and_then(|row| row.rect.intersection(dialog.content))
+        .unwrap();
+    host.app.cursor = PhysicalPosition::new(
+        f64::from(rect.left + rect.width / 2.0),
+        f64::from(rect.top + rect.height / 2.0),
+    );
+    let click = |host: &mut Host| {
+        left(host, ElementState::Pressed);
+        left(host, ElementState::Released);
+    };
+    assert_ne!(host.frames.staged.get().unwrap().drawn & (1 << OVERLAY), 0);
+    click(&mut host);
+    assert!(host.app.window_menu.open);
+    assert!(host.frames.report(FrameOutcome::Drawn, None));
+    host.receive_frame(&mut Tx::default());
+    click(&mut host);
+    assert!(quit_prompt_open(&host.app));
+}
+
+#[test]
+fn live_popup_outline_overlap_uses_held_paint_without_quitting() {
+    let host = compose_test_workspace(busy_host(|| {}), |host| {
+        let mut snapshot = busy_window_snapshot(b"p1.sock".to_vec());
+        show_test_popup(&mut snapshot);
+        snapshot.sidebar = eon_workspace_protocol::v51::Sidebar::Closed;
+        host.app
+            .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snapshot)));
+        let workspace = host.app.workspace_scene().unwrap();
+        let renderer = &mut host.app.window.as_mut().unwrap().renderer;
+        renderer.enable_header_pilot(true);
+        // Cache the font decision so this fallback test needs no platform font catalog.
+        let title = header_pilot::Title {
+            source: "Files".into(),
+            origin: [32.0, 100.0],
+            clip: workspace.chrome,
+            scale: 1.0,
+            size: 16.0,
+            weight: 400.0,
+            line_height: 20.0,
+            color: Color::from(orbit_protocol::Rgb::default()),
+        };
+        host.popup_header = Some(PopupHeader {
+            face: glyphon::fontdb::ID::dummy(),
+            bytes: Arc::default(),
+            workspace: Some(workspace),
+            verified: Some(title.clone()),
+            title: Some(title),
+        });
+        prepare(host);
+        let paint = &mut host.app.window.as_mut().unwrap().renderer.header_paint;
+        assert!(!paint.outline.is_empty());
+        paint.title = None;
+        paint.overlap = true;
+    });
+    assert_eq!(host.failure.get(), None);
+    let paint = &host.app.window.as_ref().unwrap().renderer.header_paint;
+    assert!(paint.outline.is_empty() && !paint.overlap);
+    assert!(host.popup_header.unwrap().title.is_none());
+    assert_ne!(host.frames.staged.get().unwrap().drawn & (1 << OVERLAY), 0);
 }
 
 #[test]
@@ -2066,7 +2175,7 @@ fn partitioned_workspace_pixels_match_the_full_venus_painter() {
                 app.blink_visible,
                 "",
                 revision,
-                [None; 6],
+                [None; PARTS],
             )
             .unwrap();
         let expected = read(&mut |encoder, view| {

@@ -14,10 +14,6 @@
 pub(crate) mod fixtures;
 pub(crate) mod header_pilot;
 
-pub(crate) fn popup_outline_marker() -> rune::El {
-    header_pilot::marker()
-}
-
 #[cfg(test)]
 pub(crate) use fixtures::messages as fixture_messages;
 

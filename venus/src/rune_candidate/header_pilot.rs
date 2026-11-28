@@ -135,7 +135,7 @@ impl HeaderPaint {
     }
 }
 
-pub(super) fn marker() -> El {
+pub(crate) fn marker() -> El {
     effect(OUTLINE).absolute(0.0, 0.0).w_full().h_full()
 }
 

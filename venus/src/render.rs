@@ -1484,7 +1484,7 @@ pub(crate) const HOSTED_LOOK: HostedLook = HostedLook {
 };
 
 #[cfg(feature = "candidate-rune")]
-use crate::application::rune_host::layout::{BACKDROP, FIRST_PEER, OVERLAY, SELECTED};
+use crate::application::rune_host::layout::{BACKDROP, FIRST_PEER, OVERLAY, PARTS, SELECTED};
 
 #[cfg(feature = "candidate-rune")]
 #[derive(Clone, Copy, Default)]
@@ -1504,9 +1504,9 @@ struct PaintPart {
 
 #[cfg(feature = "candidate-rune")]
 struct HostedPaint {
-    parts: [PaintPart; 6],
-    text: [TextRenderer; 5],
-    clips: [Option<(SceneRect, Option<CardFill>)>; 6],
+    parts: [PaintPart; PARTS],
+    text: [TextRenderer; PARTS - 1],
+    clips: [Option<(SceneRect, Option<CardFill>)>; PARTS],
 }
 
 /// One shared GPU/text owner, optionally presenting to its own native window.
@@ -1882,7 +1882,7 @@ impl Renderer {
             true,
             "",
             generation,
-            [None; 6],
+            [None; PARTS],
         )
         .map(|_| ())
     }
@@ -1919,7 +1919,7 @@ impl Renderer {
         blink: bool,
         preedit: &str,
         generation: u64,
-        clips: [Option<(SceneRect, Option<CardFill>)>; 6],
+        clips: [Option<(SceneRect, Option<CardFill>)>; PARTS],
     ) -> Result<(bool, u64, u64), RenderError> {
         if let Some(paint) = &mut self.hosted_paint
             && paint.clips != clips
@@ -2268,9 +2268,12 @@ impl Renderer {
                         .any(|terminal| self.header_paint.overlaps(terminal, false))
                 }))
         {
-            return Err(RenderError(
-                "retained Venus paint overlaps the migrated popup title or outline".into(),
-            ));
+            if self.hosted_paint.is_none() {
+                return Err(RenderError(
+                    "retained Venus paint overlaps the migrated popup title or outline".into(),
+                ));
+            }
+            self.header_paint.overlap = true;
         }
         self.upload_dynamic_vertices(&cursors.bytes);
         if content_changed {
