@@ -192,6 +192,46 @@ policy/state. This includes direct Cargo and Nix package-test harnesses, whose
 OS account database is not remapped by this runner. The macOS runner is unchanged,
 and canonical slot-home resolution returns an explicit Unsupported error there.
 
+### Deterministic test helper (`eon-test-support`)
+
+For deterministic virtual-time and OS-boundary readiness waits, add
+`eon-test-support` under `[dev-dependencies]` only (never `[dependencies]` or
+`[build-dependencies]`; enforced by orbit-governance's dependency-direction
+test (`eon-test`), and forbidden for standalone crates `orbit-protocol`,
+`eon-workspace-protocol`, and `rota-cli`):
+
+```toml
+[dev-dependencies]
+eon-test-support = { path = "<relative>/eon/crates/eon-test-support" }
+```
+
+Import `eon_test_support::{FakeClock, poll_until, wait_unix_connect}`:
+
+- `FakeClock`: thread-safe virtual clock (`FakeClock::new(false)` parks
+  `sleep` waiters for lockstep `advance` / `advance_to` /
+  `advance_to_next_waiter` / `wait_for_waiters`; `FakeClock::new(true)`
+  advances virtual time immediately on `sleep` with zero wall-clock wait).
+  In lockstep `thread::scope` tests, place a tiny RAII `Drop` guard at the top
+  of the scope body whose `Drop` calls `clock.advance(Duration::MAX)` so any
+  assertion panic or `wait_for_waiters` timeout unblocks parked sleepers
+  instead of hanging `thread::scope`.
+- `poll_until(label, timeout, probe)`: adaptive backoff (`1, 2, 4, 8, 16,
+  25 ms`, clamped to remaining budget), passing `remaining: Duration` into
+  `probe` and guaranteeing one final probe with `remaining == Duration::ZERO`
+  at or after expiry. Blocking probes must recompute the remaining budget
+  before each blocking operation (`deadline.saturating_duration_since(Instant::now())`)
+  and either clamp `remaining.max(Duration::from_millis(1))` or perform no
+  blocking I/O on the final `remaining == Duration::ZERO` probe
+  (`set_read_timeout(Some(Duration::ZERO))` returns `InvalidInput`). Return
+  `Ok(Err(e))` from `probe` to abort early on fatal states.
+- `wait_unix_connect(path, timeout)` (`#[cfg(unix)]`): connects to a local
+  Unix socket via `poll_until`, retrying transient startup errors (`NotFound`,
+  `ConnectionRefused`, `Interrupted`, `WouldBlock`) and failing fast on
+  permanent errors (such as `PermissionDenied` or paths longer than the
+  platform's `sun_path`). `timeout` bounds retry/backoff polling (`NotFound`,
+  `ConnectionRefused`, etc.) and does not bound a single kernel-blocked
+  `UnixStream::connect` against a full Linux accept queue.
+
 ## macOS proof harness
 
 ### CI failure collection

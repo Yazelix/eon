@@ -987,6 +987,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "eon-test-support"
+version = "0.1.0"
+
+[[package]]
 name = "eon-workspace-protocol"
 version = "0.1.0"
 

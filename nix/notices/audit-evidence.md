@@ -54,6 +54,36 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Shared fake-clock and readiness test helper member (eon-o0a5j)
+
+For `eon-o0a5j` over `018c3e0d`, root `Cargo.toml` adds a `dev-dependency`-only
+workspace member `eon-test-support` (`eon/crates/eon-test-support`, pure Rust
+`std`, zero third-party dependencies, zero normal or build edges from any
+shipped binary). The workspace `Cargo.lock` gains only one local 3-line
+`[[package]]` stanza (`name = "eon-test-support"`, `version = "0.1.0"`) and
+zero external packages, versions, checksums, sources, or target runtime/native
+selections. The four workspace producers that share `Cargo.lock` change
+context: `eon`, `orbit`, `venus`, and `venus-rune-preview`. Deleting only those
+three normalized lines (`[[package]]`, `name = "eon-test-support"`,
+`version = "<local>"`) from each candidate canonical `graph.json` lock
+reproduces the accepted base graphs byte for byte: `be810d22` → `3bb67edb` for
+Eon, `f81749ba` → `e3718a2d` for Orbit, `5bc3a21c` → `b6b92d4e` for Venus, and
+`19197720` → `27786595` for `venus-rune-preview`. The other nine producers'
+graphs are unchanged. Each graph differs from its base solely in that local
+member stanza, so all producer runtime/native feature selections, ELF audit
+sets, exception identities, and host/unselected classes carry over unchanged:
+Eon 9 host / 2 unselected, Orbit 6 / 1, Venus 15 / 4, and `venus-rune-preview`
+20 / 9. All four `inspect-audit` replays against the actual binaries reproduce
+their saved `graph.json` and `observation.json` byte for byte. The strict
+`propose-audit-renewal` proposal changes only these eight `graph_sha256`
+fields, and parsed, equals the checked-in `nix/notices/audit-exceptions.json`.
+Zoxide's `prove-audit-omission` accepts the retained root under the root-only
+baseline and rejects omitted `anyhow 1.0.98` with both the base and renewed
+exception data.
+
+- Vendor at `/nix/store/nz1g7z84bjp4jq0kjc6dl5ln12iw9ina-cargo-vendor-dir`.
+- Proposal input at `/nix/store/ksq4lx8c1ylw4nacyrpgq4x83i1y2njb-eon-archive-notice-input.json` (candidate over `018c3e0d`, before this renewal).
+
 ### AppKit event-path driver dev-dep edge (eon-33cww.4.2)
 
 For `eon-33cww.4.2` over `a4b87f81`, `venus/Cargo.toml` adds a `harness = false`

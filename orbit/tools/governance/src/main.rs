@@ -771,6 +771,7 @@ mod dependency_direction {
         ("eon-runtime", PROTOCOLS),
         ("rota-cli", &[]),
         ("eon-boat", &["rota-cli"]),
+        ("eon-test-support", &[]),
         (
             "eon-manifest",
             &["eon-runtime", "orbit-protocol", "eon-workspace-protocol"],
@@ -806,6 +807,7 @@ mod dependency_direction {
     #[derive(Deserialize)]
     struct Dependency {
         name: String,
+        kind: Option<String>,
     }
 
     fn workspace_packages() -> Vec<Package> {
@@ -867,8 +869,13 @@ mod dependency_direction {
                         "forbidden dependency {edge}: only {TERMINAL_ENGINE_OWNER} may depend on {TERMINAL_ENGINE_FAMILY} crates"
                     ));
                 }
+                let test_support_dev = dependency.name == "eon-test-support"
+                    && dependency.kind.as_deref() == Some("dev")
+                    && !PROTOCOLS.contains(&package.name.as_str())
+                    && package.name != "rota-cli";
                 if members.contains(dependency.name.as_str())
                     && !allowed.contains(&dependency.name.as_str())
+                    && !test_support_dev
                 {
                     errors.insert(format!("forbidden workspace dependency {edge}"));
                 }
@@ -907,5 +914,22 @@ mod dependency_direction {
             "dependency direction violations:\n{}",
             errors.into_iter().collect::<Vec<_>>().join("\n")
         );
+    }
+
+    #[test]
+    fn test_support_dependency_rules() {
+        let m = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/protocol/Cargo.toml");
+        let run = |p, k: Option<&str>| {
+            violations(&serde_json::from_value::<Vec<Package>>(serde_json::json!([
+                {"name": "eon-test-support", "manifest_path": m, "dependencies": []},
+                {"name": p, "manifest_path": m, "dependencies": [{"name": "eon-test-support", "kind": k}]}
+            ])).unwrap())
+        };
+        let err = |p| format!("forbidden workspace dependency {p} -> eon-test-support");
+        assert!(run("eon", Some("dev")).is_empty());
+        assert!(run("eon", None).contains(&err("eon")));
+        assert!(run("eon", Some("build")).contains(&err("eon")));
+        assert!(run("rota-cli", Some("dev")).contains(&err("rota-cli")));
+        assert!(run("orbit-protocol", Some("dev")).contains(&err("orbit-protocol")));
     }
 }
