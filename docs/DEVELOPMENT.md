@@ -132,6 +132,13 @@ retries. Executable-test counts appear in nextest's
 belong to the separate doctest step. Executable test failures exit 100; build
 failures exit 101. Use the exit status to decide whether the run passed.
 
+Stress runs (`--stress-count`, `--stress-duration`) invoke the pinned patched
+`cargo-nextest` directly with `--no-fail-fast`, printing `Summary [...] ...
+stress run iterations: P passed[, F failed]` on stderr. They exit non-zero
+(`100` for test failures, `105` for setup-script failures) whenever any
+iteration fails—even if the final iteration passes—via
+`nix/cargo-nextest-stress-exit.patch` (eval assert forces removal at `0.9.148`).
+
 Arguments pass to nextest, for example `eon-test -p yazelix-venus`.
 `eon-test list --workspace --message-format json` lists tests and ignored status;
 `eon-test --doc -p eon-runtime` selects doctests separately. Focused executable
@@ -150,7 +157,7 @@ passes: one line on where its slow phase's time goes. Nextest discovers this
 config for the root workspace. Separate `--manifest-path` workspaces use their
 own nextest configuration; their tests have no shared lock groups.
 
-The runner provides cargo-nextest from the flake's nixpkgs pin. Its sandbox
+The runner invokes cargo-nextest directly from the flake's patched nixpkgs pin. Its sandbox
 environment, namespaces, sockets and writable paths are the same for nextest and
 doctests. It needs unprivileged user namespaces and supports
 x86_64 Linux only. It is proved on a non-NixOS host; on NixOS the hidden `/run`
