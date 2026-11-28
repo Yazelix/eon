@@ -1215,6 +1215,33 @@ mod tests {
     use crate::v51::fixture_input_lock;
 
     #[test]
+    fn released_shortcuts_preserve_membership_and_wire_order() {
+        let choices = [
+            ("Alt+M", Action::CreatePane, 1),
+            ("Alt+W", Action::ClosePane, 2),
+            ("Alt+Q", Action::ToggleInbox, 4),
+            ("Alt+G", Action::NextAttention, 8),
+        ];
+        for mask in 0..16 {
+            let mut released = ReleasedShortcuts::default();
+            for (name, _, bit) in choices {
+                if mask & bit != 0 {
+                    released.insert(name).unwrap();
+                    let before = released;
+                    assert!(released.insert(name).is_err());
+                    assert_eq!(released, before);
+                }
+            }
+            assert!(released.insert("Alt+Z").is_err());
+            assert_eq!(released.0, mask);
+            for (_, action, bit) in choices {
+                assert_eq!(released.includes(action), mask & bit != 0, "{action:?}");
+            }
+            assert!(!released.includes(Action::Copy));
+        }
+    }
+
+    #[test]
     fn input_lock_reserves_reverse_chrome_traversal() {
         let chord = ProtocolShortcut {
             modifiers: SHIFT,
