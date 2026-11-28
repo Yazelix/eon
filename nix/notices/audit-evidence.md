@@ -54,6 +54,37 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### AppKit event-path driver R3 `objc2-core-graphics` dev-dep edge (eon-33cww.4.2)
+
+For `eon-33cww.4.2` R3 over `7957b2c8`, `venus/Cargo.toml` adds
+`objc2-core-graphics = "=0.3.2"` (with `CGEvent` and `CGEventTypes`) and
+`objc2-app-kit`'s `"objc2-core-graphics"` feature strictly under
+`[target.'cfg(target_os = "macos")'.dev-dependencies]` so `configure-storm`
+constructs right-mouse `NSEvent`s via `CGEvent::new_mouse_event` +
+`NSEvent::eventWithCGEvent`. The workspace `Cargo.lock` gains only one edge
+(`"objc2-core-graphics",` in `yazelix-venus`'s dependency list) and zero new
+packages, versions, checksums, sources, or target runtime/native selections on
+Linux. The four workspace producers that share `Cargo.lock` change context:
+`eon`, `orbit`, `venus`, and `venus-rune-preview`. Deleting only that one
+` "objc2-core-graphics",` line from `yazelix-venus`'s stanza in each candidate's
+`Cargo.lock` and replaying `inspect-audit` reproduces the accepted base
+`graph.json` byte for byte: `e6398af7` → `3bb67edb` for Eon, `9d980d8a` →
+`e3718a2d` for Orbit, `832eb319` → `b6b92d4e` for Venus, and `1fc1ef98` →
+`27786595` for `venus-rune-preview`. The other nine producers' graphs are
+unchanged. All producer runtime/native feature selections, ELF audit sets,
+exception identities, and host/unselected classes carry over unchanged: Eon 9
+host / 2 unselected, Orbit 6 / 1, Venus 15 / 4, and `venus-rune-preview` 20 / 9.
+All four `inspect-audit` replays against the actual binaries reproduce their
+saved `graph.json` and `observation.json` byte for byte. The strict
+`propose-audit-renewal` proposal changes only these eight `graph_sha256` fields,
+and parsed, equals the checked-in `nix/notices/audit-exceptions.json`. Zoxide's
+`prove-audit-omission` accepts the retained root under the root-only baseline
+and rejects omitted `anyhow 1.0.98` with both the base and renewed exception
+data.
+
+- Vendor at `/nix/store/9qp4vbhsypkyisyr06szmxrz7ag15hc7-cargo-vendor-dir`.
+- Proposal input at `/nix/store/hvvv0vr3l1ixbsc1bz6cxqsk1rl9iqx9-eon-archive-notice-input.json` (R3 tree over `7957b2c8`, before this renewal).
+
 ### AppKit event-path driver dev-dep edge (eon-33cww.4.2)
 
 For `eon-33cww.4.2` over `a4b87f81`, `venus/Cargo.toml` adds a `harness = false`
@@ -703,6 +734,21 @@ tree; evidence does not depend on a report file claiming its own acceptance.
 
 ## eon
 
+Renewed on 2026-11-28 for `eon-33cww.4.2` R3 to context
+`e6398af794f6d918a243f3bee7757d75fbf67b7c92caa610921c68745875ef07`.
+Deleting `yazelix-venus`'s macOS dev-dep `objc2-core-graphics` lock edge
+reproduces `3bb67edb…` byte for byte. The 9 host and 2 unselected identities
+keep their classes.
+
+- Source at `/nix/store/lk0ndnjh8mfsz8dpq0l0rmnwhwvj6i3d-source` (R3 tree over `7957b2c8`, before this renewal's own edits).
+- Vendor at `/nix/store/9qp4vbhsypkyisyr06szmxrz7ag15hc7-cargo-vendor-dir`.
+- Observation at `/nix/store/lbmspyrbmy8kamy8akb07im73chwin1r-eon-cargo-notices-0.1.29/audit/observation.json`.
+- Binary at `/nix/store/fn7yc35dyqx721kgkkrsiyp7drycb7hw-eon-rust-0.1.29/bin/eon`
+  with SHA-256 `282ed0aba18a16dfa177518f99ae4d82ec63d1294dfe7f6c7fbbe41b9bef5c56`.
+- Observed build flags `--package eon`.
+
+Historical (`eon-33cww.4.2`, `7f7abbda`):
+
 Renewed on 2026-11-27 for `eon-33cww.4.2` to context
 `3bb67edb2bb2c2f43b6fce2bb96648baca93bface82d7ea94fe4a4b036c1c00b`.
 Deleting `yazelix-venus`'s macOS dev-dep `dispatch2` lock edge reproduces
@@ -1095,6 +1141,21 @@ binaries, inventory and independent artwork obligations.
 
 ## orbit
 
+Renewed on 2026-11-28 for `eon-33cww.4.2` R3 to context
+`9d980d8ace7b2d92dc0618ad85900320bab946212a7e1cebcd5ce69e3d826ea7`.
+Deleting `yazelix-venus`'s macOS dev-dep `objc2-core-graphics` lock edge
+reproduces `e3718a2d…` byte for byte. The 6 host and 1 unselected identities
+keep their classes.
+
+- Source at `/nix/store/lbkczk2sfywzz5ivnjdkz6byrlzjyr8m-source` (R3 tree over `7957b2c8`, before this renewal's own edits).
+- Vendor at `/nix/store/9qp4vbhsypkyisyr06szmxrz7ag15hc7-cargo-vendor-dir`.
+- Observation at `/nix/store/g7nxg1106iwm7pzahivbli5pl2rgchsh-orbit-cargo-notices-0.1.0/audit/observation.json`.
+- Binary at `/nix/store/sm2za9i058h0xpir7bf5rp445s9xckkd-yazelix-orbit-0.1.0/bin/yazelix-orbit`
+  with SHA-256 `a437f8a0180944c2a634b00df6979819793668eb970fdef40e5a0f31e583a3e1`.
+- Observed build flags `--package yazelix-orbit`.
+
+Historical (`eon-33cww.4.2`, `7f7abbda`):
+
 Renewed on 2026-11-27 for `eon-33cww.4.2` to context
 `e3718a2d73d6641037056c3fb74b38f06d08a3290f80acd04c1b9975234c9c76`.
 Deleting `yazelix-venus`'s macOS dev-dep `dispatch2` lock edge reproduces
@@ -1479,6 +1540,21 @@ Binary `/nix/store/pl9b7z1vyzcvb7yfydii994m9fh10ikj-yazelix-orbit-0.1.0/bin/yaze
 - Result: 6 exact host exceptions; 1 exact unselected exceptions; zero unselected identities compiled in the build phase.
 
 ## venus
+
+Renewed on 2026-11-28 for `eon-33cww.4.2` R3 to context
+`832eb319cf4df236fd9c013c59fa6807e4249fd17b41ffed756cf1c21a5b4822`.
+Deleting `yazelix-venus`'s macOS dev-dep `objc2-core-graphics` lock edge
+reproduces `b6b92d4e…` byte for byte. The 15 host and 4 unselected identities
+keep their classes.
+
+- Source at `/nix/store/fzd2vm3v0rrspx1kha1hxnx665vr77vb-source` (R3 tree over `7957b2c8`, before this renewal's own edits).
+- Vendor at `/nix/store/9qp4vbhsypkyisyr06szmxrz7ag15hc7-cargo-vendor-dir`.
+- Observation at `/nix/store/pbbpx3diakr4r0zcaf7zms98j8p393bn-venus-cargo-notices-0.1.0/audit/observation.json`.
+- Binary at `/nix/store/kn7pfvxzjbg01h1fznpvmwqjvkc7y42k-yazelix-venus-0.1.0/bin/.yazelix-venus-wrapped`
+  with SHA-256 `689949faa19bf7afc7d39951b716b896de903fa1400257467f331eea03b36064`.
+- Observed build flags `--package yazelix-venus`.
+
+Historical (`eon-33cww.4.2`, `7f7abbda`):
 
 Renewed on 2026-11-27 for `eon-33cww.4.2` to context
 `b6b92d4efb95d3e86a99ae4b71f7cdf19076dc874b5655a13dfa05ad4129901f`.
@@ -1881,6 +1957,21 @@ Binary `/nix/store/7sz2z1rbi2sgyk5w21bq8v7difbgnwnk-yazelix-venus-0.1.0/bin/.yaz
 - Result: 15 exact host exceptions; 4 exact unselected exceptions; zero unselected identities compiled in the build phase.
 
 ## venus-rune-preview
+
+Renewed on 2026-11-28 for `eon-33cww.4.2` R3 to context
+`1fc1ef98c56a461b70f2e66444637582ab4db121206d59df0efd6be6105d53c9`.
+Deleting `yazelix-venus`'s macOS dev-dep `objc2-core-graphics` lock edge
+reproduces `27786595…` byte for byte. The 20 host and 9 unselected identities
+keep their classes.
+
+- Source at `/nix/store/fzd2vm3v0rrspx1kha1hxnx665vr77vb-source` (R3 tree over `7957b2c8`, before this renewal's own edits).
+- Vendor at `/nix/store/9qp4vbhsypkyisyr06szmxrz7ag15hc7-cargo-vendor-dir`.
+- Observation at `/nix/store/vlndc1z4qzg5rxr1na4y3aljrfhkfpc2-venus-rune-preview-cargo-notices-0.1.0/audit/observation.json`.
+- Binary at `/nix/store/kwq2p2r2yhi5plc9gc7ypf1i5y5rynk6-venus-rune-preview-0.1.0/bin/.venus-rune-candidate-wrapped`
+  with SHA-256 `fa327e9efb823cbe8b867841e44cbeea9ab114e9d026e469aaf64501cab423a5`.
+- Observed build flags `--package yazelix-venus --bin venus-rune-candidate`.
+
+Historical (`eon-33cww.4.2`, `7f7abbda`):
 
 Renewed on 2026-11-27 for `eon-33cww.4.2` to context
 `277865958ad25eeac6b83d6df50b306b18c52ede98d11a641a2c9d232f7ee712`.

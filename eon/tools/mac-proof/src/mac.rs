@@ -83,12 +83,13 @@ mod native {
         CGConfigureDisplayMirrorOfDisplay, CGConfigureDisplayWithDisplayMode, CGConfigureOption,
         CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyAllDisplayModes, CGDisplayCopyDisplayMode,
         CGDisplayIsBuiltin, CGDisplayIsInMirrorSet, CGDisplayIsMain, CGDisplayMirrorsDisplay,
-        CGDisplayMode, CGError, CGEvent, CGEventField, CGEventFlags, CGEventType,
-        CGGetActiveDisplayList, CGMainDisplayID, CGPreflightPostEventAccess,
-        CGPreflightScreenCaptureAccess, CGRectMakeWithDictionaryRepresentation,
-        CGWindowLevelForKey, CGWindowLevelKey, CGWindowListCopyWindowInfo, CGWindowListOption,
-        kCGDisplayShowDuplicateLowResolutionModes, kCGNullDirectDisplay, kCGNullWindowID,
-        kCGWindowBounds, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
+        CGDisplayMode, CGError, CGEvent, CGEventField, CGEventFlags, CGEventSource,
+        CGEventSourceStateID, CGEventTapLocation, CGEventType, CGGetActiveDisplayList,
+        CGMainDisplayID, CGPreflightPostEventAccess, CGPreflightScreenCaptureAccess,
+        CGRectMakeWithDictionaryRepresentation, CGWindowLevelForKey, CGWindowLevelKey,
+        CGWindowListCopyWindowInfo, CGWindowListOption, kCGDisplayShowDuplicateLowResolutionModes,
+        kCGNullDirectDisplay, kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowNumber,
+        kCGWindowOwnerPID,
     };
     use std::{
         ffi::{CStr, c_char, c_void},
@@ -426,12 +427,24 @@ mod native {
         r: super::Repeat,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<u32, String> {
-        let pid = activate_pid(pid)?;
+        let _ = activate_pid(pid)?;
         thread::sleep(Duration::from_millis(250));
+        let src = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
+        let flags = CGEventFlags::from_bits_retain(r.flags) | CGEventFlags::MaskNonCoalesced;
+        let rep_f = CGEventField::KeyboardEventAutorepeat;
         super::drive_repeat(
             r,
             cancel,
-            |down, rep| post_key(pid, r.code, r.flags, down, rep),
+            |down, rep| {
+                let ev = CGEvent::new_keyboard_event(src.as_deref(), r.code, down)
+                    .ok_or_else(|| format!("no key event for key code {}", r.code))?;
+                if rep {
+                    CGEvent::set_integer_value_field(Some(&ev), rep_f, 1);
+                }
+                CGEvent::set_flags(Some(&ev), flags);
+                CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
+                Ok(())
+            },
             |ms| thread::sleep(Duration::from_millis(ms)),
         )
     }
