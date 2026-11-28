@@ -48,6 +48,8 @@ use winit::{dpi::PhysicalSize, event_loop::ActiveEventLoop, window::Window};
 
 mod cells;
 mod chrome;
+#[cfg(feature = "candidate-rune")]
+pub(crate) use chrome::scroll_thumb;
 mod cursor_trail;
 mod fonts;
 #[cfg(feature = "candidate-rune")]

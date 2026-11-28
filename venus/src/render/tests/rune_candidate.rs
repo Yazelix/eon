@@ -709,17 +709,26 @@ fn rune_header_pilot_checks_compact_and_surface_geometry() {
         let title_mark = header_pilot::TITLE;
         let marked = rt.marks.iter().filter(|&&mark| mark == title_mark).count();
         assert!(marked > 0);
-        assert!(header_pilot::splice(&rt, Some(paint), &mut out));
+        assert!(rune_host::compose_chrome_instances(
+            &rt,
+            Some(paint),
+            None,
+            &mut out
+        ));
         let triangles = 2 * paint.outline.len();
         let count = out.iter().filter(|i| i.params[1] == KIND_TRIANGLE).count();
         assert_eq!(count, triangles);
         let hidden = if visible { 0 } else { marked };
         assert_eq!(out.len() + hidden, rt.instances.len() - 1 + triangles);
-        assert!(header_pilot::splice(&rt, None, &mut out));
+        assert!(rune_host::compose_chrome_instances(
+            &rt, None, None, &mut out
+        ));
         assert_eq!(out.len(), rt.instances.len() - 1 - marked);
     }
     rt.marks.pop();
-    assert!(!header_pilot::splice(&rt, None, &mut out));
+    assert!(!rune_host::compose_chrome_instances(
+        &rt, None, None, &mut out
+    ));
     assert!(out.is_empty());
 
     let device = &renderer.device;

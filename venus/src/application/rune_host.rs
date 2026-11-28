@@ -24,17 +24,20 @@
 //!   request (eon-yp6vg.71 and .54 bring the candidate to macOS).
 //!
 //! Limits kept for later beads: the hosted renderer draws the active terminal only, without
-//! workspace chrome or dialogs (eon-yp6vg.8-.16) or a platform accessibility adapter
-//! (VEN-C1's Rune-hosted gap).
+//! terminal accessibility (VEN-C1's Rune-hosted gap). Rune supplies the Shortcuts dialog and
+//! its native accessible tree. The other dialogs follow in eon-yp6vg.15–.16.
 //! The host admits input from completed frames and treats GPU device loss as terminal.
-//! Since dialogs are not drawn, closing a
+//! Since the Quit dialog is not yet drawn, closing a
 //! busy window opens a Quit prompt nobody can see or answer: that window then ends only through
 //! the `eon` CLI or the supervisor's EOF.
 
 use super::*;
 use crate::rune_candidate::{
-    Failure, Fit, SlotGeometry,
-    rune_host::{Drawn, FrameTarget, draw_slot, grid_view, hosted_renderer, preflight, resize_to},
+    Failure, Fit, SlotGeometry, dialog,
+    rune_host::{
+        Drawn, FrameTarget, compose_chrome_instances, draw_instances, draw_slot, grid_view,
+        hosted_renderer, preflight, resize_to, without_chrome,
+    },
 };
 use NativeClipboard::{Both, Standard};
 use eon_workspace_protocol::SESSION_CLEANUP_TIMEOUT;
@@ -335,11 +338,14 @@ struct FrameHandoff {
     staged: Cell<Option<PresentationIdentity>>,
     completed: Cell<Option<Completion>>,
     queued: Cell<bool>,
+    dialog_staged: Cell<Option<(u64, SceneRect)>>,
+    dialog_completed: Cell<Option<(u64, SceneRect)>>,
 }
 
 impl FrameHandoff {
     fn report(&self, outcome: FrameOutcome, skip: Option<FrameSkip>) -> bool {
         let staged = self.staged.take();
+        let dialog = self.dialog_staged.take();
         let completion = match (outcome, skip) {
             (FrameOutcome::Drawn, _) => Completion::Drawn(staged),
             (FrameOutcome::Unchanged, _) | (FrameOutcome::Skipped, Some(FrameSkip::Timeout)) => {
@@ -351,6 +357,12 @@ impl FrameHandoff {
         // A less severe skip can arrive before a pending surface withdrawal is applied.
         if self.completed.get() != Some(Completion::Surface) {
             self.completed.set(Some(completion));
+            self.dialog_completed
+                .set(if outcome == FrameOutcome::Drawn {
+                    dialog
+                } else {
+                    None
+                });
         }
         !self.queued.replace(true)
     }
@@ -358,6 +370,8 @@ impl FrameHandoff {
     fn discard(&self) {
         self.staged.take();
         self.completed.take();
+        self.dialog_staged.take();
+        self.dialog_completed.take();
     }
 }
 
@@ -381,6 +395,7 @@ pub(super) struct Host {
     frames: Rc<FrameHandoff>,
     /// Consumed by the first frame's hosted renderer.
     fonts: Option<FontSetup>,
+    dialog_font: Option<dialog::Font>,
     early: Early,
     geometry: Option<Geometry>,
     /// Rune's raw size and scale while they differ from `geometry`, before the idle report
@@ -431,6 +446,9 @@ impl Host {
         if self.check_failure() {
             tx.quit();
             return false;
+        }
+        if self.app.rune_shortcuts_open() && self.app.prepare_rune_shortcuts() {
+            self.app.native_requests.redraw = true;
         }
         while let Some(request) = self.app.native_requests.take() {
             self.apply(request);
@@ -517,7 +535,25 @@ impl Host {
     }
 
     fn complete_frame(&mut self) {
-        match self.frames.completed.take() {
+        let completion = self.frames.completed.take();
+        if completion.is_some()
+            && let Some(window) = self.rune_window()
+        {
+            let same_frame = self
+                .frames
+                .dialog_completed
+                .take()
+                .filter(|(generation, _)| {
+                    self.app.dialog.is_some()
+                        && self.app.rune_shortcuts_open()
+                        && *generation == window.dialog_generation.get()
+                        && !self.app.window_occluded
+                        && self.raw.is_none()
+                        && self.geometry.is_some_and(|geometry| geometry.has_output)
+                });
+            window.dialog_bounds.set(same_frame);
+        }
+        match completion {
             Some(Completion::Drawn(Some(candidate))) => {
                 if self.app.window_occluded
                     || !self.geometry.is_some_and(|geometry| geometry.has_output)
@@ -536,7 +572,8 @@ impl Host {
                     self.app.native_requests.redraw |= self.app.advance_terminal_scroll(now);
                 }
             }
-            Some(Completion::Surface | Completion::Drawn(None)) => self.withdraw_surface(),
+            Some(Completion::Surface) => self.withdraw_surface(),
+            Some(Completion::Drawn(None)) => self.withdraw_terminal(),
             Some(Completion::Covered) => {
                 self.app.presentation.unpublish();
                 self.app.stop_covered_motion();
@@ -548,6 +585,13 @@ impl Host {
 
     fn withdraw_surface(&mut self) {
         self.frames.discard();
+        if let Some(window) = self.rune_window() {
+            window.dialog_bounds.set(None);
+        }
+        self.withdraw_terminal();
+    }
+
+    fn withdraw_terminal(&mut self) {
         if self
             .rune_window()
             .is_some_and(|window| !window.withdrawn.get())
@@ -576,6 +620,9 @@ impl Host {
         self.raw = None;
         if size_changed || scale_changed {
             self.frames.discard();
+            if let Some(window) = self.rune_window() {
+                window.dialog_bounds.set(None);
+            }
         } else if had_output && !geometry.has_output {
             self.withdraw_surface();
         } else {
@@ -684,7 +731,10 @@ impl Host {
         self.app.window = Some(WindowState {
             renderer,
             scale_factor,
-            native: NativeWindow::Rune(RuneWindow::default()),
+            native: NativeWindow::Rune(Box::new(RuneWindow {
+                dialog_font: RefCell::new(self.dialog_font.take()),
+                ..RuneWindow::default()
+            })),
             effects: NativeEffects::default(),
         });
         let early = std::mem::take(&mut self.early);
@@ -799,6 +849,10 @@ impl Host {
         {
             resize_to(renderer, geometry);
             app.workspace_update |= LAYOUT_WORKSPACE;
+            app.dialog = None;
+            if let NativeWindow::Rune(window) = &app.window.as_ref()?.native {
+                window.dialog_bounds.set(None);
+            }
         }
         app.sync_images();
         app.prepare_workspace();
@@ -873,7 +927,10 @@ impl Host {
 }
 
 /// Draws Venus's window in Rune's frame pass.
-struct HostCompositor;
+#[derive(Default)]
+struct HostCompositor {
+    instances: Vec<rune::render::Instance>,
+}
 
 /// Frames in a row a slot may draw away from where it was prepared before that is a fault.
 const MOVED_FRAMES: u32 = 3;
@@ -893,23 +950,106 @@ impl Compositor<Host> for HostCompositor {
         }
         // The renderer leaves the state while Rune's pass borrows the frame.
         let mut window = f.rt.state.app.window.take();
-        let drawn = draw_slot(
+        let mut receipt = None;
+        let mounted = f.rt.presented("eon-dialog").is_some();
+        let submission = if mounted || f.rt.marks.len() != f.rt.instances.len() {
+            let mut paint = None;
+            if let Some(WindowState {
+                native: NativeWindow::Rune(native),
+                ..
+            }) = &window
+            {
+                let current = native.dialog_paint.borrow();
+                let scale = f.rt.env.scale;
+                if let Some(current) = current.as_ref().filter(|paint| {
+                    paint.size == f.size
+                        && paint.metrics.scale == scale
+                        && f.rt.state.app.dialog.is_some()
+                        && f.rt.state.raw.is_none()
+                        && f.rt.state.geometry.is_some_and(|geo| {
+                            geo.has_output && geo.size == f.size && geo.scale as f32 == scale
+                        })
+                }) && let Some((rect, opacity)) = f.rt.presented(&current.key)
+                    && opacity > 0.0
+                    && f.rt.instances.iter().any(|instance| {
+                        instance.params[1] == rune::render::KIND_EFFECT
+                            && instance.border[..2] == [dialog::FRAME as f32, 0.0]
+                    })
+                {
+                    let [left, top, width, height] = rect.map(|value| value * scale);
+                    paint = Some(current);
+                    receipt = Some((
+                        native.dialog_generation.get(),
+                        SceneRect {
+                            left,
+                            top,
+                            width,
+                            height,
+                        },
+                    ));
+                }
+                if !compose_chrome_instances(f.rt, None, paint, &mut self.instances) {
+                    self.instances
+                        .extend_from_slice(without_chrome(&f.rt.instances));
+                    receipt = None;
+                }
+                if receipt.is_none() {
+                    native.dialog_bounds.set(None);
+                    f.rt.state.frames.dialog_completed.take();
+                }
+            } else {
+                self.instances.clear();
+                self.instances
+                    .extend_from_slice(without_chrome(&f.rt.instances));
+            }
+            Some((self.instances.as_slice(), crate::rune_candidate::RUNE_CLEAR))
+        } else {
+            None
+        };
+        let drawn = draw_instances(
             f,
             window
                 .as_ref()
                 .zip(prepared)
                 .map(|(window, (geometry, _))| (&window.renderer, geometry)),
             Fit::Near,
+            submission,
         );
         if let Some(window) = &mut window {
             window.renderer.end_frame_hosted();
         }
         let host = &mut f.rt.state;
         host.app.window = window;
-        if host.finish_slot(prepared, drawn) {
+        let valid = drawn.refusal.is_none();
+        let retry = host.finish_slot(prepared, drawn);
+        host.frames.dialog_staged.set(receipt.filter(|_| valid));
+        let reprepare = mounted
+            && host.app.rune_shortcuts_open()
+            && host.app.dialog.is_none()
+            && host.raw.is_none()
+            && host.app.prepare_rune_shortcuts();
+        if retry || reprepare {
             f.rt.invalidate();
         }
     }
+}
+
+fn view(host: &Host, cx: &mut rune::Cx<Host>) -> rune::El {
+    let Some(window) = host.rune_window() else {
+        return grid_view();
+    };
+    let caret = window.ime_area.get().map(|area| {
+        let [x, y, w, h] = ime_rect(area, cx.env().scale);
+        rune::el().absolute(x, y).w(w).h(h).ime_cursor()
+    });
+    let paint = window.dialog_paint.borrow();
+    let overlay = host
+        .app
+        .dialog
+        .as_deref()
+        .zip(paint.as_ref())
+        .map(|(scene, paint)| paint.view(scene));
+    grid_view().children(caret).children(overlay)
 }
 
 /// The native callback for Application's own drains: requests go to `requested`, never back
@@ -948,6 +1088,9 @@ fn on_visibility(host: &mut Host, visible: bool, tx: &mut Tx) {
     if !host.check_failure() {
         if !visible {
             host.frames.discard();
+            if let Some(window) = host.rune_window() {
+                window.dialog_bounds.set(None);
+            }
         } else {
             host.complete_frame();
         }
@@ -1033,10 +1176,15 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
         application.workspace_model.apply(response);
     }
     // VEN-C19: fonts and the initial grid are known before the window exists.
-    let fonts = FontSetup::with_directories(
+    let mut fonts = FontSetup::with_directories(
         &application.fonts,
         std::env::var_os("EON_VENUS_FONT_DIRS").as_deref(),
     )?;
+    let dialog_font = application
+        .workspace_socket
+        .is_some()
+        .then(|| fonts.rune_dialog_font())
+        .transpose()?;
     let initial = initial_window_size(
         application.columns,
         application.rows,
@@ -1048,13 +1196,7 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
         "Venus",
         (initial.width as f32, initial.height as f32),
         || unreachable!("App::init supplies the state"),
-        |host: &Host, cx| {
-            let area = host.rune_window().and_then(|window| window.ime_area.get());
-            grid_view().children(area.map(|area| {
-                let [x, y, w, h] = ime_rect(area, cx.env().scale);
-                rune::el().absolute(x, y).w(w).h(h).ime_cursor()
-            }))
-        },
+        view,
     );
     spec.poll = Some(poll);
     let mut app = App::new(spec)
@@ -1069,13 +1211,25 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
         .on_close_request(on_close_request)
         .on_quit_request(on_quit_request)
         .on_close(on_close)
-        .compositor(HostCompositor);
+        .compositor(HostCompositor::default());
     let _ = handle.set(app.handle());
     let frames = Rc::new(FrameHandoff::default());
     let receipt_handle = app.handle();
     app = app.on_frame_encoded({
         let frames = Rc::clone(&frames);
         move |frame| {
+            bench_trace(
+                "rune_frame",
+                format_args!(
+                    "{} {:?} {:?} update_ms={:?} encode_ms={:?} dialog={:?}",
+                    frame.seq(),
+                    frame.outcome(),
+                    frame.skipped(),
+                    frame.update_ms(),
+                    frame.encode_ms(),
+                    frames.dialog_staged.get(),
+                ),
+            );
             if frames.report(frame.outcome(), frame.skipped()) {
                 receipt_handle.update_if(Host::receive_frame);
             }
@@ -1114,6 +1268,7 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
         failed: false,
         frames,
         fonts: Some(fonts),
+        dialog_font,
         early: Early::default(),
         geometry: None,
         raw: None,

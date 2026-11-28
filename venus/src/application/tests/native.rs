@@ -2648,10 +2648,10 @@ fn gpu_loss_withdraws_terminal_text_from_a_live_attachment() {
     app.window = Some(WindowState {
         renderer: super::noop_renderer(),
         scale_factor: 1.0,
-        native: NativeWindow::Rune(RuneWindow {
+        native: NativeWindow::Rune(Box::new(RuneWindow {
             output: Cell::new(true),
             ..RuneWindow::default()
-        }),
+        })),
         effects: NativeEffects::default(),
     });
     app.initial_scale_pending = false;

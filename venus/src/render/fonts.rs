@@ -146,21 +146,7 @@ impl FontSetup {
             {
                 // Resolve UI text through the original platform fallback before
                 // terminal-only fallbacks can select a symbol face for ASCII.
-                let mut buffer =
-                    Buffer::new(&mut font_system, Metrics::new(settings.size, settings.size));
-                buffer.set_text(
-                    " ",
-                    &Attrs::new().family(Family::SansSerif),
-                    Shaping::Basic,
-                    None,
-                );
-                buffer.shape_until_scroll(&mut font_system, false);
-                if let Some(id) = buffer
-                    .layout_runs()
-                    .flat_map(|run| run.glyphs)
-                    .next()
-                    .map(|glyph| glyph.font_id)
-                {
+                if let Some(id) = platform_ui_face(&mut font_system, settings.size) {
                     let name = font_system.db().face(id).unwrap().families[0].0.clone();
                     font_system.db_mut().set_sans_serif_family(name);
                 }
@@ -251,6 +237,36 @@ impl FontSetup {
         self.logical.scaled(scale)
     }
 
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn rune_dialog_font(
+        &mut self,
+    ) -> Result<crate::rune_candidate::dialog::Font, RenderError> {
+        let id = self
+            .font_system
+            .db()
+            .query(&fontdb::Query {
+                families: &[Family::SansSerif],
+                ..Default::default()
+            })
+            .or_else(|| {
+                // The configured path already resolved the alias before installing its terminal fallbacks.
+                self.family
+                    .is_none()
+                    .then(|| platform_ui_face(&mut self.font_system, self.logical.font_size))
+                    .flatten()
+            });
+        let db = self.font_system.db();
+        let (family, bytes, index) = id
+            .and_then(|id| {
+                let family = db.face(id)?.families.first()?.0.clone();
+                db.with_face_data(id, |bytes, index| {
+                    (family, std::sync::Arc::<[u8]>::from(bytes), index)
+                })
+            })
+            .ok_or_else(|| RenderError("no usable UI sans font for the Rune dialog".into()))?;
+        crate::rune_candidate::dialog::Font::new(family, bytes, index).map_err(RenderError)
+    }
+
     /// Shape header text, such as tab labels and hints, in the font file at `path` alone instead
     /// of the platform's sans-serif choice. The database's other faces of that file's family
     /// leave it, so a layout check measures one known file whatever else is installed.
@@ -324,6 +340,22 @@ impl FontSetup {
     pub fn measure_header_text(&mut self, metrics: CellMetrics, text: &str) -> f32 {
         crate::contour::fit_header_text(&mut self.font_system, metrics, text, f32::INFINITY).1
     }
+}
+
+fn platform_ui_face(fonts: &mut FontSystem, size: f32) -> Option<fontdb::ID> {
+    let mut buffer = Buffer::new(fonts, Metrics::new(size, size));
+    buffer.set_text(
+        " ",
+        &Attrs::new().family(Family::SansSerif),
+        Shaping::Basic,
+        None,
+    );
+    buffer.shape_until_scroll(fonts, false);
+    buffer
+        .layout_runs()
+        .flat_map(|run| run.glyphs)
+        .next()
+        .map(|glyph| glyph.font_id)
 }
 
 fn load_directories(
@@ -442,31 +474,37 @@ mod tests {
         }
         // Model a platform generic name that is not installed, as with Open Sans.
         db.set_sans_serif_family("Unavailable UI Sans");
-        let settings = FontSettings {
+        let configured = FontSettings {
             family: Some("DejaVu Sans Mono".into()),
             fallbacks: vec![NERD_FONT_FAMILY.into()],
             ..FontSettings::default()
         };
-        let mut fonts = FontSetup::resolve(
-            &settings,
-            FontSystem::new_with_locale_and_db("en-US".into(), db),
-        )
-        .unwrap();
-        for text in ["Project", "+", "?"] {
-            let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(16.0, 18.0));
-            buffer.set_text(
-                text,
-                &Attrs::new().family(Family::SansSerif),
-                shaping(text),
-                None,
-            );
-            buffer.shape_until_scroll(&mut fonts.font_system, false);
-            let glyphs: Vec<_> = buffer.layout_runs().flat_map(|run| run.glyphs).collect();
-            assert_eq!(glyphs.len(), text.len());
-            assert!(
-                glyphs.iter().all(|glyph| glyph.glyph_id != 0),
-                "missing UI glyphs in {text:?}"
-            );
+        let mut platform = FontSystem::new_with_locale_and_db("en-US".into(), db.clone());
+        let expected = platform_ui_face(&mut platform, 16.0).unwrap();
+        for settings in [FontSettings::default(), configured] {
+            let mut fonts = FontSetup::resolve(
+                &settings,
+                FontSystem::new_with_locale_and_db("en-US".into(), db.clone()),
+            )
+            .unwrap();
+            for text in ["Project", "+", "?"] {
+                let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(16.0, 18.0));
+                buffer.set_text(
+                    text,
+                    &Attrs::new().family(Family::SansSerif),
+                    shaping(text),
+                    None,
+                );
+                buffer.shape_until_scroll(&mut fonts.font_system, false);
+                let glyphs: Vec<_> = buffer.layout_runs().flat_map(|run| run.glyphs).collect();
+                assert_eq!(glyphs.len(), text.len());
+                assert!(
+                    glyphs
+                        .iter()
+                        .all(|glyph| glyph.glyph_id != 0 && glyph.font_id == expected),
+                    "unexpected UI glyphs in {text:?} for {settings:?}"
+                );
+            }
         }
     }
 }
