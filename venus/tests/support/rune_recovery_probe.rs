@@ -5,6 +5,8 @@ pub(super) struct Probe {
     pub(super) mode: String,
     pub(super) last: Option<(FrameTarget, u64, usize)>,
     pub(super) device: Option<wgpu::Device>,
+    /// The fault's gates as last printed: revision drawn, window focused, IME, image resident.
+    pub(super) gates: Option<[bool; 4]>,
     #[cfg(target_os = "macos")]
     pub(super) activated: bool,
 }
@@ -18,13 +20,19 @@ pub(super) fn presented(host: &mut Host, target: FrameTarget, identity: Presenta
         lane.focus();
         probe.activated = true;
     }
-    if identity.revision.is_none() || !host.app.terminal_ime_allowed() {
+    let gates = [
+        identity.revision.is_some(),
+        host.app.window_focused,
+        host.app.terminal_ime_allowed(),
+        host.app.window.as_ref().unwrap().renderer.image_resident() > 0,
+    ];
+    if probe.gates.replace(gates) != Some(gates) {
+        eprintln!("rune-recovery-native: [revision, focused, ime, image] {gates:?}");
+    }
+    if gates != [true; 4] {
         return;
     }
     let attachment = host.app.terminal.model.image_attachment().unwrap();
-    if host.app.window.as_ref().unwrap().renderer.image_resident() == 0 {
-        return;
-    }
     let NativeWindow::Rune(window) = &host.app.window.as_ref().unwrap().native else {
         unreachable!();
     };
