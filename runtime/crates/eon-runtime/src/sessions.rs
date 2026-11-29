@@ -2185,6 +2185,21 @@ impl FailedStarts {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct StartFailure {
+    pub(super) detail: String,
+    pub(super) orbit_spawned: bool,
+}
+
+impl From<String> for StartFailure {
+    fn from(detail: String) -> Self {
+        Self {
+            detail,
+            orbit_spawned: false,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn start_orbit(
     inputs: &Inputs,
@@ -2199,7 +2214,7 @@ pub(super) fn start_orbit(
     deadline: Instant,
     failed_starts: &mut FailedStarts,
     wait: &mut dyn FnMut(Instant),
-) -> Result<RunningSession, String> {
+) -> Result<RunningSession, StartFailure> {
     let origin_build = super::generation::current_generation(inputs)?;
     let [_, orbs, orbf] = *inputs
         .presentation_protocols
@@ -2212,7 +2227,7 @@ pub(super) fn start_orbit(
         return Err(format!(
             "terminal socket {} is too long; set EON_RUNTIME_DIR to a shorter runtime root; command was not started",
             management.display()
-        ));
+        ).into());
     }
     let run_id = request_id();
     let record_path = artifact_path(socket, ".record");
@@ -2251,14 +2266,14 @@ pub(super) fn start_orbit(
     let mut orbit = match spawned {
         Ok(orbit) => orbit,
         Err(error) => {
-            return match claim.remove_empty() {
-                Ok(()) => Err(format!(
+            return Err(match claim.remove_empty() {
+                Ok(()) => format!(
                     "cannot launch terminal: {error}; command was not started; safe to retry after correcting the launch failure"
-                )),
-                Err(cleanup_error) => Err(format!(
+                ),
+                Err(cleanup_error) => format!(
                     "cannot launch terminal: {error}; cannot roll back terminal: {cleanup_error}; command was not started; resolve the launch record before retrying"
-                )),
-            };
+                ),
+            }.into());
         }
     };
     let spawned_at = started.elapsed();
@@ -2406,10 +2421,13 @@ pub(super) fn start_orbit(
                     )
                 }
             };
-            Err(format!(
-                "{error}{}",
-                diagnostics::orbit_log_suffix(orbit_log.as_deref())
-            ))
+            Err(StartFailure {
+                detail: format!(
+                    "{error}{}",
+                    diagnostics::orbit_log_suffix(orbit_log.as_deref())
+                ),
+                orbit_spawned: true,
+            })
         }
     }
 }
@@ -5076,7 +5094,8 @@ pub(crate) mod tests {
             &mut super::sleep_until,
         )
         .err()
-        .expect("an Orbit that exits before Ready started a terminal");
+        .expect("an Orbit that exits before Ready started a terminal")
+        .detail;
         assert!(
             error.contains("terminal exited before publishing Ready (status 9)"),
             "{error}"

@@ -1908,6 +1908,10 @@ Orbit startup before Eon acquires its management lease fails startup and exits
 initial terminal's end status if the initial terminal ended on its own after
 management acquisition (even when later terminals stayed open after it), or 0
 when the initial terminal was closed or stopped explicitly.
+With `eon run -- COMMAND`, the window exits 0 if the first tab is closed
+before the deferred command starts or if dismissing its Files pair fails to
+start a pane, and reports the normal shell's status if a later start opens
+the shell after an attempt that may have run the command.
 
 ### Agents in Eon
 

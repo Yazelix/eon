@@ -5,6 +5,11 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- `eon run -- COMMAND` stays bound to the window's first tab even when a later
+  tab picks its directory first. Closing the first tab before it starts
+  cancels the command and the window exits 0. If a startup attempt may have
+  run the command, a later start in that tab opens the normal shell
+  (`eon-quick-search-parity-23y9.8`).
 - Snapshot-based workspace shortcuts work during redraw. `Ctrl+Alt+M`,
   `Ctrl+Alt+H/L` and a fresh Sessions invocation need presented geometry.
   Final-close and Quit require a fresh Enter after their first frame (`eon-mpnuk`).

@@ -1600,7 +1600,7 @@ fn supervise(
                     &mut failed_starts,
                     &mut |until| start_pump.wait(until),
                 )
-                .map_err(&startup_error)?,
+                .map_err(|error| startup_error(error.detail))?,
             );
             initial_child.clear();
         }
@@ -2456,10 +2456,19 @@ impl SupervisorState {
         }
     }
 
+    fn settle_initial_reservation(&mut self) {
+        if let Some(set) = &mut self.workspaces
+            && !set.settle_initial_reservation()
+        {
+            self.initial_child.clear();
+        }
+    }
+
     /// The loop turn's work before its control request: follows the window's
     /// terminals, focus and attention. The turn publishes it to subscribers
     /// once, with its action's change (EON-C39).
     fn tend(&mut self, now: Instant, inherited: Option<AttachName>) {
+        self.settle_initial_reservation();
         self.failed_starts.reap(&self.log);
         managed_environment::note_desktop_locale(&self.log);
         self.pair_dispatches.reap();
@@ -3282,6 +3291,7 @@ fn reconcile(state: &mut SupervisorState, inputs: &Inputs, config: &Path) {
     if let Err(error) = reap_finished_sessions(state, inputs, config) {
         state.reconciliation.get_or_insert(error);
     }
+    state.settle_initial_reservation();
 }
 
 /// Reports the turn's reconciliation error, once, where a request path or
@@ -3477,6 +3487,7 @@ fn apply_session_operation(
     };
     let mut pending = false;
     let mut quick_start = None;
+    let initial_pane = matches!(command, LaunchCommand::Pane) && session.id == "terminal-1";
     let child = match command {
         LaunchCommand::Files {
             argv,
@@ -3499,7 +3510,6 @@ fn apply_session_operation(
             }
             command.argv
         }
-        LaunchCommand::Pane if session.id == "terminal-1" => initial_child.clone(),
         LaunchCommand::Pane => Vec::new(),
     };
     if let Some(marker) = &quick_start {
@@ -3520,13 +3530,21 @@ fn apply_session_operation(
         &session.id,
         component_generation,
         &directory,
-        &child,
+        if initial_pane { initial_child } else { &child },
         tab.as_deref(),
         log,
         Instant::now() + TERMINAL_START_TIMEOUT,
         failed_starts,
         &mut |until| start_pump.wait(until),
     );
+    if initial_pane
+        && started
+            .as_ref()
+            .err()
+            .is_none_or(|error| error.orbit_spawned)
+    {
+        initial_child.clear();
+    }
     let mut running = match started {
         Ok(running) => running,
         Err(error) => {
@@ -3543,7 +3561,7 @@ fn apply_session_operation(
                     log.record(&cleanup);
                 }
             }
-            return Err(error);
+            return Err(error.detail);
         }
     };
     if let Some(marker) = &quick_start {
@@ -3552,9 +3570,6 @@ fn apply_session_operation(
     // Before the reply that shows Venus the terminal (EON-C11).
     name_presentation(std::slice::from_mut(&mut running), venus, true, log);
     sessions.push(running);
-    if session.id == "terminal-1" {
-        initial_child.clear();
-    }
     Ok(())
 }
 
@@ -10176,6 +10191,22 @@ mod tests {
         assert!(state.sessions.is_empty(), "the turn records the exit");
         drop(state);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_start_after_pair_exit_retires_the_command_during_reconciliation() {
+        let source = crate::workspace::checkpoint::tests::source_b();
+        let reason = orbit_protocol::management::TerminationReason::NaturalExit;
+        let (pair, peer, _) = sessions::tests::tombstoned_session(&source.runtime, 2, reason);
+        drop(peer);
+        let mut state = admission_state(&source.runtime, Some(source.set), vec![pair]);
+        state.initial_child.push("initial-command".into());
+        let mut inputs = crate::fixtures::inputs();
+        inputs.presentation_protocols = Err("injected pre-spawn failure".into());
+        super::reconcile(&mut state, &inputs, &source.root);
+        assert!(state.sessions.is_empty());
+        assert!(state.initial_child.is_empty());
+        fs::remove_dir_all(source.root).unwrap();
     }
 
     #[test]

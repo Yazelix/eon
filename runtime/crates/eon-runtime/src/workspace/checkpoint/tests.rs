@@ -196,12 +196,16 @@ pub(crate) fn source_a() -> Source {
 /// Source B: a fresh window whose only tab is pending, its Files pair on
 /// terminal-2 while terminal-1 waits for the first pane.
 pub(crate) fn source_b() -> Source {
+    source_b_in_range(0)
+}
+
+pub(crate) fn source_b_in_range(range: usize) -> Source {
     let (root, runtime, registry) = empty_root();
     let registration = registry.create(None).unwrap();
     let set = WorkspaceSet::registered_pending(
         Some(registry.clone()),
         registration,
-        IdAllocator::new(runtime.clone(), 0).unwrap(),
+        IdAllocator::new(runtime.clone(), range).unwrap(),
         root.clone(),
         Some(root.clone()),
         catalog(),

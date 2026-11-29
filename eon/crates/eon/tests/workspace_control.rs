@@ -3230,8 +3230,9 @@ fn managed_orbit_helper() {
             .write_all(format!("{session_id}\n").as_bytes())
             .unwrap();
         let stop = std::env::var_os("EON_TEST_STOP").map(PathBuf::from);
+        let held_stop = artifact_path(&gate, ".stop");
         let released = poll_until("Orbit Ready gate", Duration::from_secs(60), |_| {
-            if stop.as_ref().is_some_and(|stop| stop.exists()) {
+            if held_stop.exists() || stop.as_ref().is_some_and(|stop| stop.exists()) {
                 return Ok(false);
             }
             (!gate.exists())
@@ -4648,49 +4649,6 @@ fn a_pick_commits_a_pending_tab_with_one_pane_and_keeps_its_pair() {
     let generation = window.generation();
     window.pair_launch("terminal-2");
 
-    let picked = window.eon(&["tab", "directory", "t1", "--", selected.to_str().unwrap()]);
-    assert!(picked.status.success(), "{picked:?}");
-    let snapshot = window.inspect("picked");
-    let tab = &snapshot.tabs[0];
-    assert!(!tab.pending);
-    assert_eq!(tab.directory, selected.as_os_str().as_bytes());
-    assert!(tab.selected_popup.is_none(), "the pick hides the pair");
-    let panes = tab.panes().collect::<Vec<_>>();
-    assert_eq!(panes.len(), 1);
-    assert_eq!(
-        (panes[0].id.as_str(), panes[0].session.as_str()),
-        ("p1", "terminal-1")
-    );
-    assert_eq!(
-        panes[0].endpoint,
-        generation.join("orbit.sock").as_os_str().as_bytes()
-    );
-    assert_eq!(tab.popups.len(), 1);
-    assert_eq!(
-        (tab.popups[0].entry.as_str(), tab.popups[0].session.as_str()),
-        ("files", "terminal-2")
-    );
-    assert!(
-        generation.join("terminal-2.sock").exists(),
-        "the pair stays as Files"
-    );
-    assert!(!artifact_path(&generation.join("terminal-2.sock"), ".pending").exists());
-    // Committed, the pair counts as its window's Files popup terminal.
-    let inventory = stdout(&window.eon(&["window", "ls", "--json"])).to_owned();
-    let listed: serde_json::Value = serde_json::from_str(&inventory).unwrap();
-    let terminals = listed["windows"][0]["terminals"].as_array().unwrap();
-    for session in ["terminal-1", "terminal-2"] {
-        assert!(terminals.contains(&session.into()), "{inventory}");
-    }
-    // t1's first pane runs `eon run -- CHILD`.
-    assert_eq!(
-        wait_for_lines(&child_log, 1),
-        [format!("terminal-1|{}", selected.display())]
-    );
-    assert!(log_lines(&window.panes_log).is_empty());
-    let first_visit = vec![format!("add -- {}", selected.display())];
-    assert_eq!(wait_for_lines(&window.zoxide_log, 1), first_visit);
-
     // Racing picks on a pending tab start one pane; the later one retargets.
     // The pending tab has no pane to name until then.
     let pending = window.eon(&["tab", "create", "--json"]);
@@ -4717,6 +4675,8 @@ fn a_pick_commits_a_pending_tab_with_one_pane_and_keeps_its_pair() {
     let snapshot = window.inspect("raced");
     assert!(!snapshot.tabs[1].pending);
     assert_eq!(snapshot.tabs[1].panes().count(), 1);
+    assert!(snapshot.tabs[0].pending && snapshot.tabs[0].panes().next().is_none());
+    assert!(!generation.join("orbit.sock").exists());
     let panes = wait_for_lines(&window.panes_log, 1);
     assert_eq!(panes.len(), 1, "{panes:?}");
     assert!(
@@ -4725,7 +4685,43 @@ fn a_pick_commits_a_pending_tab_with_one_pane_and_keeps_its_pair() {
             .any(|directory| panes[0] == format!("terminal-4|{}", directory.display())),
         "{panes:?}"
     );
-    assert_eq!(wait_for_lines(&window.zoxide_log, 3).len(), 3);
+    assert!(log_lines(&child_log).is_empty());
+
+    let picked = window.eon(&["tab", "directory", "t1", "--", selected.to_str().unwrap()]);
+    assert!(picked.status.success(), "{picked:?}");
+    wait_for_lines(&child_log, 1);
+    let snapshot = window.inspect("picked");
+    let tab = &snapshot.tabs[0];
+    assert!(!tab.pending);
+    assert_eq!(tab.directory, selected.as_os_str().as_bytes());
+    assert!(tab.selected_popup.is_none(), "the pick hides the pair");
+    let panes = tab.panes().collect::<Vec<_>>();
+    assert_eq!(panes.len(), 1);
+    assert_eq!(panes[0].session, "terminal-1");
+    assert_eq!(
+        panes[0].endpoint,
+        generation.join("orbit.sock").as_os_str().as_bytes()
+    );
+    assert_eq!(tab.popups.len(), 1);
+    assert_eq!(
+        (tab.popups[0].entry.as_str(), tab.popups[0].session.as_str()),
+        ("files", "terminal-2")
+    );
+    assert!(
+        generation.join("terminal-2.sock").exists(),
+        "the pair stays as Files"
+    );
+    assert!(!artifact_path(&generation.join("terminal-2.sock"), ".pending").exists());
+    // Committed, the pair counts as its window's Files popup terminal.
+    let inventory = stdout(&window.eon(&["window", "ls", "--json"])).to_owned();
+    let listed: serde_json::Value = serde_json::from_str(&inventory).unwrap();
+    let terminals = listed["windows"][0]["terminals"].as_array().unwrap();
+    for session in ["terminal-1", "terminal-2"] {
+        assert!(terminals.contains(&session.into()), "{inventory}");
+    }
+    let visits = wait_for_lines(&window.zoxide_log, 3);
+    assert_eq!(visits.len(), 3);
+    assert!(visits.contains(&format!("add -- {}", selected.display())));
 
     // A refused pick changes nothing and adds no visit.
     assert!(window.eon(&["tab", "create"]).status.success());
@@ -4748,6 +4744,10 @@ fn a_pick_commits_a_pending_tab_with_one_pane_and_keeps_its_pair() {
     observe_for(300, || assert_eq!(window.visits().len(), 3));
     // Stop reports the committed tabs' terminals but not t3's pending pair.
     let stopped = window.stop_generation(&mut supervisor);
+    assert_eq!(
+        log_lines(&child_log),
+        [format!("terminal-1|{}", selected.display())]
+    );
     for session in ["terminal-1", "terminal-2", "terminal-3", "terminal-4"] {
         assert!(stopped.contains(&format!("\"{session}\"")), "{stopped}");
     }
@@ -4859,6 +4859,90 @@ fn edit_from_files_runs_the_configured_editor_in_its_tab_and_hides_files() {
     assert_eq!(stable(window.inspect("after-missing-editor")), snapshot);
     assert_eq!(log_lines(&record).len(), 2);
     window.stop_generation(&mut supervisor);
+}
+
+#[test]
+fn initial_command_survives_only_a_retryable_start_on_its_own_tab() {
+    for row in ["post-spawn", "pick", "dismiss", "failed-dismiss", "close"] {
+        let window = PairWindow::new();
+        let gate = window.root.join("hold-ready");
+        let exit = window.root.join("exit-initial");
+        let mut command = window.command(&["sleep", "300"]);
+        command
+            .env("EON_TEST_HOLD_READY", &gate)
+            .env("EON_TEST_EXIT_INITIAL", &exit)
+            .env("EON_TEST_ORBIT_EXIT_CODE", "7");
+        let mut supervisor = window.start_ready(command);
+        let run = |args: &[&str]| {
+            let output = window.eon(args);
+            assert!(output.status.success(), "{row}: {output:?}");
+        };
+        run(&["tab", "create"]);
+        let directory = window.home.to_str().unwrap();
+        let pick = |tab| ["tab", "directory", tab, "--", directory];
+        let first_pick = pick("t1");
+        let hide = ["popup", "hide", "u1"];
+        let initial = window.generation().join("orbit.sock");
+
+        match row {
+            "post-spawn" => {
+                fs::write(&gate, "").unwrap();
+                thread::scope(|scope| {
+                    let failed = scope.spawn(|| window.eon(&first_pick));
+                    wait_for_lines(&artifact_path(&gate, ".held"), 1);
+                    fs::write(artifact_path(&gate, ".stop"), "").unwrap();
+                    let failed = failed.join().unwrap();
+                    let error = String::from_utf8_lossy(&failed.stderr);
+                    assert!(error.contains("command may have run"), "{error}");
+                });
+                fs::remove_file(&gate).unwrap();
+            }
+            "pick" | "failed-dismiss" => {
+                let record = artifact_path(&initial, ".record");
+                if row == "failed-dismiss" {
+                    fs::write(&window.fail_stop_once, "terminal-2").unwrap();
+                }
+                fs::write(&record, "").unwrap();
+                let failed = window.eon(if row == "pick" { &first_pick } else { &hide });
+                fs::remove_file(&record).unwrap();
+                let error = String::from_utf8_lossy(&failed.stderr);
+                assert!(
+                    error.contains("cannot create terminal Ready claim"),
+                    "{row}: {error}"
+                );
+            }
+            "close" => run(&["tab", "close", "t1", "--yes"]),
+            _ => {}
+        }
+
+        if matches!(row, "close" | "pick" | "dismiss") {
+            run(&pick("t2"));
+            assert!(!initial.exists(), "{row} gave t2 the initial endpoint");
+        }
+        match row {
+            "close" => {}
+            "failed-dismiss" => {
+                run(&["pane", "create", "--tab", "t1"]);
+                assert!(!initial.exists());
+            }
+            _ => {
+                run(if row == "dismiss" { &hide } else { &first_pick });
+                let args = process::cmdline(live_identity(&initial).process_id);
+                assert_eq!(args.ends_with(b"sleep\x00300\x00"), row != "post-spawn");
+            }
+        }
+        if row == "post-spawn" {
+            fs::write(&exit, "").unwrap();
+            wait_for_snapshot(&window.control(), "reaped-initial", |snapshot| {
+                let sessions = snapshot_sessions(snapshot);
+                !sessions.iter().any(|id| id == "terminal-1")
+            });
+        }
+        run(&["window", "stop", "default", "--json"]);
+        let expected = if row == "post-spawn" { 7 } else { 0 };
+        let code = wait_for_exit(&mut supervisor.child).code();
+        assert_eq!(code, Some(expected), "{row}");
+    }
 }
 
 #[test]
@@ -21296,7 +21380,11 @@ fn editor_edits_start_reuse_and_restart_the_files_callers_popup() {
             "\n[editor]\ncommand = ['{kind}']"
         )
         .unwrap();
-        let mut supervisor = start_editor_popup_window(&window);
+        let mut command = editor_popup_command(&window);
+        command.args(["--", "sleep", "300"]);
+        let mut supervisor = window.start_ready(command);
+        let later = window.eon(&["tab", "create", "--dir", window.home.to_str().unwrap()]);
+        assert!(later.status.success(), "{later:?}");
         pick_editor_popup_tab(&window);
         let files = window.inspect("files-caller").tabs[0].popups[0].clone();
         let process = live_identity(Path::new(OsStr::from_bytes(&files.endpoint))).process_id;
@@ -21318,6 +21406,10 @@ fn editor_edits_start_reuse_and_restart_the_files_callers_popup() {
             .clone();
         assert_eq!(before.tabs[0].selected_popup.as_ref(), Some(&editor.id));
         assert_eq!(before.tabs[0].panes().count(), 1);
+        let pane = before.tabs[0].panes().next().unwrap();
+        assert_eq!(pane.session, "terminal-1");
+        let initial = live_identity(Path::new(OsStr::from_bytes(&pane.endpoint)));
+        assert!(process::cmdline(initial.process_id).ends_with(b"sleep\x00300\x00"));
         let endpoint = Path::new(OsStr::from_bytes(&editor.endpoint));
         let identity = live_identity(endpoint);
         let log = window.root.join("editor-open.log");

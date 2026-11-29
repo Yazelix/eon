@@ -177,8 +177,8 @@ pub(crate) struct IdAllocator {
     next_pane: usize,
     next_session: usize,
     next_popup: usize,
-    /// terminal-1, whose endpoint is orbit.sock, waits for the window's first
-    /// pane after the first pending tab's pair took the next terminal.
+    /// The initial tab's first pane still owns terminal-1 (orbit.sock)
+    /// after its Files pair advanced the ordinary terminal counter.
     first_reserved: bool,
 }
 
@@ -213,32 +213,32 @@ impl IdAllocator {
         Ok(())
     }
 
-    fn pane_number(&self) -> usize {
-        if self.first_reserved {
+    fn is_initial_tab(&self, tab: &str) -> bool {
+        tab_number(tab) == Some(self.limit - IDS_PER_SUPERVISOR)
+    }
+
+    fn pane_session(&self, tab: &str) -> (usize, Session) {
+        let number = if self.first_reserved && self.is_initial_tab(tab) {
             1
         } else {
             self.next_session
-        }
-    }
-
-    fn pane_session(&self) -> Session {
-        let number = self.pane_number();
-        Session {
+        };
+        let session = Session {
             id: format!("terminal-{number}"),
             endpoint: terminal_endpoint(&self.runtime, number),
-        }
+        };
+        (number, session)
     }
 
-    fn commit_pane_session(&mut self) {
-        if self.first_reserved {
-            self.first_reserved = false;
-        } else {
+    fn commit_pane_session(&mut self, number: usize) {
+        if number == self.next_session {
             self.next_session += 1;
+        } else {
+            self.first_reserved = false;
         }
     }
 
-    /// A popup never takes terminal-1: it stays the first pane's, which
-    /// `eon run -- COMMAND` starts in (EON-C18).
+    /// Skip terminal-1 so it stays available to the initial tab's first pane.
     fn popup_session(&mut self) -> Session {
         if self.next_session == 1 {
             self.next_session = 2;
@@ -277,6 +277,17 @@ pub(crate) struct WorkspaceSet {
 }
 
 impl WorkspaceSet {
+    pub(super) fn settle_initial_reservation(&mut self) -> bool {
+        let ids = &mut self.ids;
+        ids.first_reserved = ids.first_reserved
+            && self
+                .workspaces
+                .iter()
+                .flat_map(|workspace| &workspace.tabs)
+                .any(|tab| tab.pending && ids.is_initial_tab(&tab.id));
+        ids.first_reserved
+    }
+
     #[cfg(test)]
     pub(crate) fn pending(
         runtime: PathBuf,
@@ -2936,11 +2947,12 @@ impl Workspace {
         if ids.next_session == usize::MAX {
             return Err("session exhausted pane or terminal identities".into());
         }
+        let (terminal_number, session) = ids.pane_session(&self.tabs[tab_index].id);
         let pane = Pane {
             pinned_name: None,
             tag: None,
             id: format!("p{}", ids.next_pane),
-            session: ids.pane_session(),
+            session,
         };
         operate(SessionOperation::Start {
             session: pane.session.clone(),
@@ -2949,7 +2961,7 @@ impl Workspace {
             tab: None,
         })?;
         ids.next_pane += 1;
-        ids.commit_pane_session();
+        ids.commit_pane_session(terminal_number);
         let tab = &mut self.tabs[tab_index];
         match tab.selected_column {
             Some(selected) if !new_column => {
