@@ -858,6 +858,17 @@ impl SessionModel {
         self.is_attached().then_some(self.attachment)
     }
 
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn holds_images(&self) -> bool {
+        self.is_attached()
+            && (self.resources.assembly.is_some()
+                || !self.resources.complete.is_empty()
+                || self.scene.as_ref().is_some_and(|scene| {
+                    scene.graphics.attachment == self.attachment
+                        && !scene.graphics.placements.is_empty()
+                }))
+    }
+
     #[must_use]
     pub fn awaiting_current_frame(&self) -> bool {
         self.awaiting_current_frame

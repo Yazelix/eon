@@ -24,8 +24,8 @@
 //!   request (eon-yp6vg.71 and .54 bring the candidate to macOS).
 //!
 //! Venus supplies snapped workspace constraints to Rune's terminal, popup and chrome slots.
-//! The host admits geometry-dependent input from completed, attested effects and treats GPU
-//! device loss as terminal. Rune draws Shortcuts. The other dialogs retain Venus paint.
+//! The host admits input from attested effects and rebuilds Venus's renderer on Rune's replacement
+//! GPU. Rune draws Shortcuts. The other dialogs retain Venus paint.
 
 use super::*;
 use crate::render::{RenderTimings, slot_scene};
@@ -39,8 +39,8 @@ use crate::rune_candidate::{
 use NativeClipboard::{Both, Standard};
 use eon_workspace_protocol::SESSION_CLEANUP_TIMEOUT;
 use rune::{
-    App, AppHandle, AppSpec, CloseResponse, Compositor, Frame, FrameEncoded, FrameOutcome,
-    FrameSkip, QuitResponse, Tx, WindowGeometry, WindowHandle,
+    App, AppHandle, AppSpec, CloseResponse, Compositor, DeviceLoss, Frame, FrameEncoded,
+    FrameOutcome, FrameSkip, QuitResponse, Tx, WindowGeometry, WindowHandle,
     clipboard::plain::{self, Outcome, Selection},
 };
 use std::{
@@ -54,6 +54,11 @@ use std::{
 };
 
 pub(crate) mod layout;
+#[cfg(feature = "gpu-recovery-proof")]
+#[path = "../../tests/support/rune_recovery_probe.rs"]
+mod recovery_probe;
+#[cfg(test)]
+mod recovery_tests;
 use layout::{BACKDROP, EFFECT_BASE, Layout, OVERLAY, PARTS, SELECTED};
 
 /// Rune delivers only its own window's events; Venus's handlers take a window ID.
@@ -75,7 +80,8 @@ pub(super) enum Clipboard {
 
 fn paste_target(app: &Application) -> Option<(u64, u64)> {
     let attachment = app.terminal.model.image_attachment()?;
-    (terminal_focused(app.window_focused, app.workspace_focus)
+    (app.terminal_text_allowed()
+        && terminal_focused(app.window_focused, app.workspace_focus)
         && !app.dialog_open()
         && !app.input_locked())
     .then_some((app.attachments, attachment))
@@ -221,6 +227,8 @@ pub(super) struct Control<L> {
     focus_is_attention: bool,
     /// `present_admitted` for the window now, kept by the UI thread after every callback.
     admitted: AtomicBool,
+    /// A committed exit takes precedence over late renderer failures.
+    exiting: AtomicBool,
     /// Ends the app before any window exists.
     quit: Box<dyn Fn() + Send + Sync>,
 }
@@ -238,6 +246,7 @@ impl<L: Lane> Control<L> {
             lane: Mutex::new(None),
             focus_is_attention,
             admitted: AtomicBool::new(false),
+            exiting: AtomicBool::new(false),
             quit: Box::new(quit),
         }
     }
@@ -290,6 +299,10 @@ impl<L: Lane> Control<L> {
     /// Closes the session window on its lane, after every Present sent before it. Before the
     /// window exists, no Present can have been sent, and the app ends at once.
     pub(super) fn exit(&self) {
+        if self.exiting.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.admit(false);
         match &*self.lane() {
             Some(lane) => lane.close(),
             None => (self.quit)(),
@@ -318,6 +331,8 @@ impl From<WindowGeometry> for Geometry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Receipt {
     identity: PresentationIdentity,
+    target: Option<FrameTarget>,
+    attachments: [u64; PARTS],
     drawn: u8,
 }
 
@@ -508,7 +523,7 @@ pub(super) struct Host {
     failure: Failure,
     failed: bool,
     frames: Rc<FrameHandoff>,
-    /// Consumed by the first frame's hosted renderer.
+    /// Owned by the hosted renderer after the first frame.
     fonts: Option<FontSetup>,
     dialog_font: Option<dialog::Font>,
     early: Early,
@@ -517,6 +532,9 @@ pub(super) struct Host {
     /// applies them: no frame re-admits input meanwhile.
     raw: Option<Geometry>,
     identity: Option<FrameTarget>,
+    loss: Option<DeviceLoss>,
+    #[cfg(feature = "gpu-recovery-proof")]
+    proof: Option<recovery_probe::Probe>,
     mismatches: [Option<(String, bool)>; PARTS],
     popup_header: Option<PopupHeader>,
     /// Rune is closing the window: an exit needs no second close.
@@ -525,6 +543,36 @@ pub(super) struct Host {
 }
 
 impl Host {
+    fn new(
+        app: Application,
+        handle: AppHandle<Self>,
+        control: Arc<Control<WindowHandle>>,
+        frames: Rc<FrameHandoff>,
+        fonts: Option<FontSetup>,
+    ) -> Self {
+        Self {
+            app,
+            handle,
+            control,
+            failure: Failure::default(),
+            failed: false,
+            frames,
+            fonts,
+            dialog_font: None,
+            early: Early::default(),
+            geometry: None,
+            raw: None,
+            identity: None,
+            loss: None,
+            #[cfg(feature = "gpu-recovery-proof")]
+            proof: None,
+            mismatches: Default::default(),
+            popup_header: None,
+            closing: false,
+            storms: Storms::default(),
+        }
+    }
+
     fn rune_window(&self) -> Option<&RuneWindow> {
         match &self.app.window.as_ref()?.native {
             NativeWindow::Rune(window) => Some(window),
@@ -591,10 +639,10 @@ impl Host {
     /// Keeps the control thread's Present admission current: shown and unfocused (VEN-C14). It
     /// must be current before ready-v1 is written, since a supervisor may present at once.
     fn admit_present(&self) {
-        self.control.admit(present_admitted(
-            self.app.window_focused,
-            self.app.window.is_some(),
-        ));
+        self.control.admit(
+            !self.control.exiting.load(Ordering::Acquire)
+                && present_admitted(self.app.window_focused, self.app.window.is_some()),
+        );
     }
 
     /// `finish` for a callback whose state change Rune assumes unless told otherwise.
@@ -643,11 +691,44 @@ impl Host {
     }
 
     fn begin(&mut self) -> bool {
-        if self.check_failure() {
+        if self.check_failure() || self.control.exiting.load(Ordering::Acquire) {
             return false;
+        }
+        if self.loss.as_ref().is_some_and(DeviceLoss::is_lost) {
+            self.withdraw_device();
         }
         self.complete_frame();
         true
+    }
+
+    fn withdraw_device(&mut self) {
+        let Some(state) = &self.app.window else {
+            return;
+        };
+        if !state.renderer.withdraw_hosted_device() {
+            return;
+        }
+        if let Some(window) = self.rune_window() {
+            window.recovery.set(RuneRecovery::WaitingForDraw);
+            window.dialog_paint.take();
+            window.retire_paste();
+        }
+        self.withdraw_surface(true);
+        if let Some(focus) = self.app.input.retire_orbit_generation() {
+            self.app.send(focus);
+        }
+        self.app.dialog = None;
+        if let Some(prompt) = &mut self.app.close_prompt {
+            prompt.withdraw_draw();
+        }
+        if let Some(header) = &mut self.popup_header {
+            header.workspace = None;
+            header.title = None;
+            header.verified = None;
+        }
+        self.mismatches = Default::default();
+        self.app.render_notice = Some("Recovering GPU renderer".into());
+        self.app.refresh_client_view();
     }
 
     fn receive_frame(&mut self, tx: &mut Tx) -> bool {
@@ -658,42 +739,73 @@ impl Host {
 
     fn complete_frame(&mut self) {
         let completion = self.frames.completed.take();
-        if completion.is_some()
+        let dialog = self.frames.dialog_completed.take();
+        if let Some(Completion::Drawn(receipt)) = completion
+            && receipt.is_none_or(|receipt| receipt.target == self.identity)
             && let Some(window) = self.rune_window()
+            && (receipt.is_some() || window.recovery.get() != RuneRecovery::WaitingForDraw)
         {
-            let bounds = self
-                .frames
-                .dialog_completed
-                .take()
-                .filter(|(generation, _)| {
-                    self.app.dialog.is_some()
-                        && self.app.rune_shortcuts_open()
-                        && *generation == window.dialog_generation.get()
-                        && !self.app.window_occluded
-                        && self.raw.is_none()
-                        && self.geometry.is_some_and(|geometry| geometry.has_output)
-                });
-            window.dialog_bounds.set(bounds);
+            window.dialog_bounds.set(dialog.filter(|(generation, _)| {
+                self.app.dialog.is_some()
+                    && self.app.rune_shortcuts_open()
+                    && *generation == window.dialog_generation.get()
+                    && !self.app.window_occluded
+                    && self.raw.is_none()
+                    && self.geometry.is_some_and(|geometry| geometry.has_output)
+            }));
         }
         match completion {
             Some(Completion::Drawn(Some(Receipt {
-                identity: candidate,
-                drawn,
+                identity: mut candidate,
+                target,
+                attachments,
+                mut drawn,
             }))) => {
                 if self.app.window_occluded
                     || !self.geometry.is_some_and(|geometry| geometry.has_output)
+                    || self.raw.is_some()
+                    || self.identity != target
                     || candidate.generation != self.app.presentation.generation
                 {
                     return;
                 }
-                self.app.presentation.publish(candidate);
-                let readiness_changed = if let Some(window) = self.rune_window() {
-                    window.withdrawn.set(false);
-                    window.covered.set(false);
-                    (drawn ^ window.drawn.replace(drawn)) & (1 << SELECTED) != 0
-                } else {
-                    false
+                let Some(window) = self.rune_window() else {
+                    return;
                 };
+                let first_replacement = window.recovery.get() == RuneRecovery::WaitingForDraw;
+                if first_replacement {
+                    window.recovery.set(RuneRecovery::WaitingForTerminal);
+                    self.app.render_notice = None;
+                    self.app.resync_lost_device_images();
+                    candidate.generation = self.app.presentation.generation;
+                }
+                let window = self.rune_window().unwrap();
+                for (mark, (current, drawn_attachment)) in self
+                    .attachments(&window.layout.borrow())
+                    .into_iter()
+                    .zip(attachments)
+                    .enumerate()
+                {
+                    if current != drawn_attachment {
+                        drawn &= !(1 << mark);
+                    }
+                }
+                if drawn & (1 << SELECTED) == 0 {
+                    candidate.revision = None;
+                }
+                let reopen = window.recovery.get() == RuneRecovery::WaitingForTerminal
+                    && candidate.revision.is_some();
+                if reopen {
+                    window.recovery.set(RuneRecovery::Ready);
+                }
+                window.withdrawn.set(false);
+                window.covered.set(false);
+                let readiness_changed =
+                    (drawn ^ window.drawn.replace(drawn)) & (1 << SELECTED) != 0;
+                self.app.presentation.publish(candidate);
+                if reopen && let Some(focus) = self.app.input.latest_focus() {
+                    self.app.send(focus);
+                }
                 if let Some(PaintedView {
                     dialog,
                     unshifted,
@@ -714,10 +826,17 @@ impl Host {
                         None
                     };
                 }
-                if readiness_changed && self.app.terminal_ime_allowed() {
+                if first_replacement
+                    || reopen
+                    || readiness_changed && self.app.terminal_ime_allowed()
+                {
                     self.app.refresh_client_view();
                 }
                 self.trace_presented(candidate, drawn);
+                #[cfg(feature = "gpu-recovery-proof")]
+                if let Some(target) = target {
+                    recovery_probe::presented(self, target, candidate);
+                }
                 let workspace = self.app.workspace_scene();
                 self.app.inspect_pointer_link(workspace.as_deref());
                 if let Some(revision) = candidate.revision {
@@ -729,11 +848,11 @@ impl Host {
             }
             Some(Completion::Surface) => {
                 self.app.reset_cursor_animation();
-                self.withdraw_surface();
+                self.withdraw_surface(false);
             }
             Some(Completion::Drawn(None)) => {
                 self.frames.animating.set(false);
-                self.withdraw_terminal();
+                self.withdraw_terminal(false);
             }
             Some(Completion::Covered) => {
                 if let Some(window) = self.rune_window() {
@@ -750,18 +869,18 @@ impl Host {
         }
     }
 
-    fn withdraw_surface(&mut self) {
+    fn withdraw_surface(&mut self, device_lost: bool) {
         self.frames.discard();
         if let Some(window) = self.rune_window() {
             window.forget_draw();
         }
-        self.withdraw_terminal();
+        self.withdraw_terminal(device_lost);
     }
 
-    fn withdraw_terminal(&mut self) {
+    fn withdraw_terminal(&mut self, device_lost: bool) {
         if self.rune_window().is_some_and(|window| {
             window.drawn.set(0);
-            !window.withdrawn.get()
+            device_lost || !window.withdrawn.get()
         }) {
             self.app.presentation.withdraw();
         }
@@ -776,6 +895,7 @@ impl Host {
     fn apply_geometry(&mut self, geometry: Geometry) {
         let Some(window) = self.rune_window() else {
             self.early.geometry = Some(geometry);
+            self.begin();
             return;
         };
         let started = crate::frame_time();
@@ -793,9 +913,10 @@ impl Host {
                 window.dialog_bounds.set(None);
             }
         } else if had_output && !geometry.has_output {
-            self.withdraw_surface();
-        } else {
-            self.complete_frame();
+            self.withdraw_surface(false);
+        }
+        if !self.begin() {
+            return;
         }
         if scale_changed {
             let lane = self.control.lane().clone();
@@ -865,7 +986,7 @@ impl Host {
             }
         }
         // Input queued since the last move used a geometry the window no longer has.
-        self.withdraw_surface();
+        self.withdraw_surface(false);
         true
     }
 
@@ -883,8 +1004,10 @@ impl Host {
                 return false;
             }
         };
-        let (applied, raw, failed) = (self.geometry.is_some(), self.raw, self.check_failure());
-        let finish = failed || self.raw_geometry(size, scale);
+        let (applied, raw) = (self.geometry.is_some(), self.raw);
+        let changed = self.raw_geometry(size, scale);
+        let failed = !self.begin();
+        let finish = failed || changed;
         if let WindowEvent::Resized(s) = *event {
             super::trace_resized(false, s, self.app.presentation.generation);
         }
@@ -955,6 +1078,7 @@ impl Host {
 
     fn check_failure(&mut self) -> bool {
         if !self.failed
+            && !self.control.exiting.load(Ordering::Acquire)
             && let Some(message) = self
                 .app
                 .fatal_error
@@ -984,15 +1108,19 @@ impl Host {
     /// There is no Tx in a compositor callback. App quit also works if Rune
     /// has already removed the window and discarded its lane.
     fn fail(&mut self, message: String) {
-        if !self.failed {
+        if !self.failed && !self.control.exiting.load(Ordering::Acquire) {
             self.latch_failure(message);
             (self.control.quit)();
         }
     }
 
     fn renderer_ready(f: &mut Frame<'_, Self>) -> Result {
-        let target = frame_target(f, f.rt.state.identity)?;
-        if f.rt.state.identity.is_none() {
+        let current =
+            f.rt.state
+                .identity
+                .filter(|(key, _)| *key == f.device_key());
+        let target = frame_target(f, current)?;
+        if current.is_none() {
             let host = &mut f.rt.state;
             let app = &host.app;
             if app.background_opacity < 1.0 && !f.rt.transparent {
@@ -1015,9 +1143,28 @@ impl Host {
                 animate_working_badge: app.animate_working_badge,
             };
             let icon = app.eon_icon.clone();
-            let fonts = host.fonts.take().expect("fonts at first window");
+            host.withdraw_device();
             let geometry = root_slot(f.size, f.rt.env.scale);
-            let mut renderer = hosted_renderer(f, geometry, fonts, look)?;
+            let (previous, size, scale, fonts) = match host.app.window.take() {
+                Some(WindowState {
+                    renderer,
+                    native,
+                    effects,
+                    scale_factor,
+                }) => (
+                    Some((native, effects)),
+                    renderer.size().into(),
+                    scale_factor,
+                    renderer.into_fonts(),
+                ),
+                None => (
+                    None,
+                    geometry.size(),
+                    f64::from(geometry.scale()),
+                    host.fonts.take().expect("fonts at first window"),
+                ),
+            };
+            let mut renderer = hosted_renderer(f, (size, scale), fonts, look)?;
             renderer.enable_workspace_slots(icon);
             if f.rt.state.popup_header.is_some() {
                 renderer.enable_header_pilot(false);
@@ -1029,7 +1176,16 @@ impl Host {
                     .replace(Some(renderer.frame_adapter()));
             }
             f.rt.state.identity = Some(target);
-            f.rt.state.create_window(renderer, geometry);
+            if let Some((native, effects)) = previous {
+                f.rt.state.app.window = Some(WindowState {
+                    renderer,
+                    native,
+                    effects,
+                    scale_factor: scale,
+                });
+            } else {
+                f.rt.state.create_window(renderer, geometry);
+            }
         }
         Ok(())
     }
@@ -1285,7 +1441,13 @@ impl Host {
         }))
     }
 
-    fn admit_drawn(&mut self, layout: &Layout, mut identity: PresentationIdentity, mask: u8) {
+    fn admit_drawn(
+        &mut self,
+        layout: &Layout,
+        mut identity: PresentationIdentity,
+        mask: u8,
+        attachments: [u64; PARTS],
+    ) {
         let Some(window) = &self.app.window else {
             return;
         };
@@ -1320,6 +1482,8 @@ impl Host {
         {
             self.frames.staged.set(Some(Receipt {
                 identity,
+                target: self.identity,
+                attachments,
                 drawn: drawn | (1 << OVERLAY),
             }));
         }
@@ -1362,7 +1526,11 @@ impl Compositor<Host> for HostCompositor {
 
     fn render(&mut self, f: &mut Frame<'_, Host>) {
         if let Err(error) = self.render_frame(f) {
-            f.rt.state.fail(error.to_string());
+            if f.device_loss().is_some_and(|loss| loss.is_lost()) {
+                f.rt.state.withdraw_device();
+            } else {
+                f.rt.state.fail(error.to_string());
+            }
         }
     }
 }
@@ -1380,11 +1548,33 @@ impl HostCompositor {
         if let Some(rows) = &self.frames.slot_scenes {
             rows.borrow_mut().clear();
         }
+        let loss = f.device_loss();
+        if f.rt
+            .state
+            .identity
+            .is_some_and(|(key, _)| key != f.device_key())
+        {
+            self.frames.discard();
+        }
         if !f.rt.state.begin() {
-            (f.rt.state.control.quit)();
+            if f.rt.state.failed {
+                (f.rt.state.control.quit)();
+            }
+            return Ok(());
+        }
+        if !cfg!(test) && loss.is_none() {
+            return Err("Rune native frame has no device loss signal".into());
+        }
+        if loss.as_ref().is_some_and(DeviceLoss::is_lost) {
+            f.rt.state.withdraw_device();
             return Ok(());
         }
         Host::renderer_ready(f)?;
+        f.rt.state.loss = loss;
+        #[cfg(feature = "gpu-recovery-proof")]
+        if let Some(probe) = &mut f.rt.state.proof {
+            probe.device = Some(f.device.clone());
+        }
         let host = &mut f.rt.state;
         if host.rune_window().is_none() {
             return Ok(());
@@ -1578,7 +1768,7 @@ impl HostCompositor {
         }
         let chrome = (1 << BACKDROP) | (1 << OVERLAY);
         if unknown || drawn & chrome != chrome {
-            host.withdraw_surface();
+            host.withdraw_surface(false);
             retry |= host.observe_mismatch(
                 BACKDROP,
                 Some(format!(
@@ -1588,7 +1778,7 @@ impl HostCompositor {
             );
         } else {
             host.observe_mismatch(BACKDROP, None);
-            host.admit_drawn(&layout, candidate, drawn);
+            host.admit_drawn(&layout, candidate, drawn, attachments);
             host.frames.dialog_staged.set(dialog_receipt);
         }
         let reprepare = mounted
@@ -1614,9 +1804,7 @@ fn collect(requested: &mut NativeRequests) -> impl FnMut(&mut Application, Nativ
 }
 
 fn on_geometry(host: &mut Host, geometry: WindowGeometry, tx: &mut Tx) -> bool {
-    if !host.check_failure() {
-        host.apply_geometry(geometry.into());
-    }
+    host.apply_geometry(geometry.into());
     host.finish(tx)
 }
 
@@ -1640,15 +1828,13 @@ fn on_focus(host: &mut Host, focused: bool, tx: &mut Tx) {
 }
 
 fn on_visibility(host: &mut Host, visible: bool, tx: &mut Tx) {
-    if !host.check_failure() {
-        if !visible {
-            host.frames.discard();
-            if let Some(window) = host.rune_window() {
-                window.forget_draw();
-            }
-        } else {
-            host.complete_frame();
+    if !visible {
+        host.frames.discard();
+        if let Some(window) = host.rune_window() {
+            window.forget_draw();
         }
+    }
+    if host.begin() {
         if host.app.window.is_none() {
             host.early.visible = Some(visible);
         } else {
@@ -1676,8 +1862,8 @@ fn on_quit_request(host: &mut Host, tx: &mut Tx) -> QuitResponse {
 /// The window is going: exit, as winit's `Destroyed`; never a Quit, and no second close.
 fn on_close(host: &mut Host, tx: &mut Tx) {
     host.closing = true;
-    if !host.check_failure() {
-        host.frames.discard();
+    host.frames.discard();
+    if host.begin() {
         host.window_event(WindowEvent::Destroyed);
     }
     drop(host.frames.timings.take());
@@ -1781,7 +1967,6 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
             ..rune::WindowOptions::default()
         })
         .srgb_blend(false)
-        .terminal_gpu_loss()
         .attention_wait(SESSION_CLEANUP_TIMEOUT)
         .on_window_geometry(on_geometry)
         .on_window_event(on_window_event)
@@ -1834,25 +2019,17 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
             )?;
         }
     }
-    let failure = Failure::default();
-    let host = Host {
-        app: application,
-        handle: app.handle(),
-        control,
-        failure: failure.clone(),
-        failed: false,
-        frames,
-        fonts: Some(fonts),
-        dialog_font,
-        early: Early::default(),
-        geometry: None,
-        raw: None,
-        identity: None,
-        mismatches: Default::default(),
-        popup_header,
-        closing: false,
-        storms: Storms::default(),
-    };
+    let mut host = Host::new(application, app.handle(), control, frames, Some(fonts));
+    host.dialog_font = dialog_font;
+    host.popup_header = popup_header;
+    #[cfg(feature = "gpu-recovery-proof")]
+    if let Ok(mode) = std::env::var("EON_VENUS_RECOVERY_PROOF_WORKER") {
+        host.proof = Some(recovery_probe::Probe {
+            mode,
+            ..Default::default()
+        });
+    }
+    let failure = host.failure.clone();
     app = app.init(move || host);
     let _ = EXIT_FAILURE.set(failure.clone());
     rune::fast_exit(exit_status);

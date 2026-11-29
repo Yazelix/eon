@@ -384,6 +384,7 @@ dependency decision does not establish public-distribution proof.
   `venus-rune-candidate` binary and test, each behind the feature
   (`required-features` for the binary and test). The single switch
   (eon-yp6vg.54) removes the feature.
+  `gpu-recovery-proof` enables the isolated native fault-injection harness.
 - **Source:** `https://github.com/Yazelix/eon-rune` at
   `0ec5615261486ecd352c073c64e2011e11dd4ac4` (tree
   `c380550485a1a575de4d89896080983206edbbc7`, protected branch

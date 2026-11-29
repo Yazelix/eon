@@ -801,12 +801,23 @@ impl WaylandIme {
     }
 }
 
+#[cfg(feature = "candidate-rune")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RuneRecovery {
+    #[default]
+    Ready,
+    WaitingForDraw,
+    WaitingForTerminal,
+}
+
 /// Venus's side of the Rune window. Rune takes title and redraw only from a callback's `Tx`, so
 /// Application's requests wait here until the callback returns.
 #[cfg(any(test, feature = "candidate-rune"))]
 #[derive(Default)]
 struct RuneWindow {
     output: Cell<bool>,
+    #[cfg(feature = "candidate-rune")]
+    recovery: Cell<RuneRecovery>,
     #[cfg(feature = "candidate-rune")]
     withdrawn: Cell<bool>,
     #[cfg(feature = "candidate-rune")]
@@ -901,6 +912,14 @@ enum NativeWindow {
 }
 
 impl NativeWindow {
+    fn awaiting_rune_replacement(&self) -> bool {
+        #[cfg(feature = "candidate-rune")]
+        if let Self::Rune(window) = self {
+            return window.recovery.get() == RuneRecovery::WaitingForDraw;
+        }
+        false
+    }
+
     fn id(&self) -> Option<WindowId> {
         match self {
             Self::Winit { window, .. } => Some(window.id()),
@@ -1413,6 +1432,8 @@ struct ClosePrompt {
     target: PromptTarget,
     scroll: f32,
     shown: Option<Shown>, // First frame presenting this prompt.
+    #[cfg(feature = "candidate-rune")]
+    redraw_required: bool,
 }
 
 #[derive(Debug)]
@@ -1438,6 +1459,8 @@ impl ClosePrompt {
             target,
             scroll: 0.0,
             shown: None,
+            #[cfg(feature = "candidate-rune")]
+            redraw_required: false,
         }
     }
 
@@ -1455,6 +1478,9 @@ impl ClosePrompt {
                 ) | (
                     PromptTarget::QuitWindow,
                     Some(DialogKind::QuitWindow { .. })
+                ) | (
+                    PromptTarget::QuitOtherWindow(_),
+                    Some(DialogKind::QuitOtherWindow { .. })
                 )
             )
         {
@@ -1465,8 +1491,18 @@ impl ClosePrompt {
         }
     }
 
+    #[cfg(feature = "candidate-rune")]
+    fn withdraw_draw(&mut self) {
+        self.shown = None;
+        self.redraw_required = true;
+    }
+
     /// Whether Enter can confirm the current prompt.
     fn accepts_enter(&self, now: Instant, turns: u64) -> bool {
+        #[cfg(feature = "candidate-rune")]
+        if self.redraw_required && self.shown.is_none() {
+            return false;
+        }
         match &self.target {
             PromptTarget::CloseColumn { .. } => enter_approves(now, self.shown, turns),
             PromptTarget::CloseTab { .. } | PromptTarget::QuitWindow => self.shown.is_some(),
@@ -4201,6 +4237,7 @@ impl Application {
             ModelEffect::Resource(resource) => {
                 let referenced = self.sweep_images();
                 if let Some(state) = &mut self.window
+                    && !state.native.awaiting_rune_replacement()
                     && let Err(error) = state.renderer.upload_image(resource, &referenced)
                 {
                     report(format!("image not shown: {error}"));
@@ -4223,6 +4260,9 @@ impl Application {
         let Some(state) = &self.window else {
             return;
         };
+        if state.native.awaiting_rune_replacement() {
+            return;
+        }
         let referenced =
             image_references(std::iter::once(&self.terminal).chain(&self.column_views));
         let resident = state.renderer.image_resident();
@@ -4252,6 +4292,22 @@ impl Application {
                         .any(|placement| placement.state == PlacementState::Pending)
             }) {
                 view.images_resyncing = false;
+            }
+        }
+        self.sweep_images();
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    fn resync_lost_device_images(&mut self) {
+        for view in std::iter::once(&mut self.terminal).chain(&mut self.column_views) {
+            view.refusal_resync = RefusalResync::default();
+        }
+        if self.terminal.model.holds_images() {
+            self.resync_terminal_images();
+        }
+        for index in 0..self.column_views.len() {
+            if self.column_views[index].model.holds_images() {
+                self.resync_column_images(index);
             }
         }
         self.sweep_images();
@@ -6515,9 +6571,15 @@ impl Application {
     }
 
     fn terminal_text_allowed(&self) -> bool {
-        self.window
-            .as_ref()
-            .is_none_or(|state| !state.renderer.device_lost())
+        self.window.as_ref().is_none_or(|state| {
+            #[cfg(feature = "candidate-rune")]
+            if let NativeWindow::Rune(window) = &state.native
+                && window.recovery.get() != RuneRecovery::Ready
+            {
+                return false;
+            }
+            !state.renderer.device_lost()
+        })
     }
 
     fn terminal_ime_allowed(&self) -> bool {

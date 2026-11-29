@@ -26,10 +26,18 @@ name = "appkit_event_driver"
 path = "tests/appkit_event_driver.rs"
 harness = false
 
+[[test]]
+name = "rune_recovery_native"
+path = "tests/rune_recovery_native.rs"
+harness = false
+required-features = ["gpu-recovery-proof"]
+
 [features]
 # Private Rune host candidate (eon-yp6vg.7). Shipping builds omit this feature.
 # The single switch (eon-yp6vg.54) removes it. See docs/CRATES.md, Rune candidate dependency.
 candidate-rune = ["dep:rune"]
+# Isolated destructive GPU probe for the candidate; retire with the .54 switch.
+gpu-recovery-proof = ["candidate-rune"]
 
 [dependencies]
 accesskit = "=0.25.2"

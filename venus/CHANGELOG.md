@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- VEN-C4 and VEN-C31: The Rune candidate rebuilds the hosted renderer and
+  resyncs terminal images on a replacement device (Desk approval 2026-11-29,
+  `eon-yp6vg.74`).
 - Snapshot-based workspace shortcuts work during redraw. `Ctrl+Alt+M`,
   `Ctrl+Alt+H/L` and a fresh Sessions invocation need presented geometry.
   Final-close and Quit need a fresh Enter after first present (VEN-C8, `eon-mpnuk`).

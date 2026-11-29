@@ -2419,6 +2419,21 @@ impl Renderer {
         self.device_lost.load(Ordering::Acquire)
     }
 
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn withdraw_hosted_device(&self) -> bool {
+        !self.device_lost.swap(true, Ordering::AcqRel)
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn into_fonts(self) -> FontSetup {
+        self.fonts
+    }
+
+    #[cfg(all(test, feature = "candidate-rune"))]
+    pub(crate) fn restore_hosted_device_for_test(&self) {
+        self.device_lost.store(false, Ordering::Release);
+    }
+
     #[cfg(test)]
     pub(crate) fn lose_device_for_test(&self) {
         assert!(record_device_loss(

@@ -452,12 +452,22 @@ fn run_appkit_step(
     let mut args: Vec<&str> = "develop --command cargo test --locked -p yazelix-venus"
         .split(' ')
         .collect();
-    if rune {
-        args.extend(["--features", "candidate-rune"]);
+    let recovery = group == "recovery";
+    if recovery {
+        args.extend([
+            "--features",
+            "gpu-recovery-proof",
+            "--test",
+            "rune_recovery_native",
+        ]);
+    } else {
+        if rune {
+            args.extend(["--features", "candidate-rune"]);
+        }
+        args.extend(["--test", "appkit_event_driver", "--", "--host", host]);
+        args.extend(["--orbit", &orbit, "--mac-proof", &exe, "--only", fixtures]);
+        args.extend(["--deadline", "180"]);
     }
-    args.extend(["--test", "appkit_event_driver", "--", "--host", host]);
-    args.extend(["--orbit", &orbit, "--mac-proof", &exe, "--only", fixtures]);
-    args.extend(["--deadline", "180"]);
     let run_root = PathBuf::from(format!("/tmp/ev-{}-{idx}", std::process::id()));
     let _ = fs::remove_dir_all(&run_root);
     fs::DirBuilder::new()
@@ -470,7 +480,9 @@ fn run_appkit_step(
     })?;
     let mut cmd = ctx.nix(&args);
     cmd.env("EON_APPKIT_PROOF_OUT", &out)
-        .env("EON_APPKIT_RUN_ROOT", &run_root);
+        .env("EON_APPKIT_RUN_ROOT", &run_root)
+        .env("EON_VENUS_RECOVERY_PROOF_DIR", &run_root)
+        .env("EON_VENUS_RECOVERY_PROOF_ORBIT", &orbit_bin);
     if let Some(dirs) = font_dirs {
         cmd.env("EON_VENUS_FONT_DIRS", dirs);
     }
@@ -483,6 +495,9 @@ fn run_appkit_step(
         (Err(e), Err(c)) => {
             return Err(Failure::Check(format!("{} (cleanup: {c})", failure_msg(e))));
         }
+    }
+    if recovery {
+        return Ok(());
     }
     let bytes = fs::read(out.join("result.json")).map_err(fail("result.json"))?;
     let r: serde_json::Value = serde_json::from_slice(&bytes)
@@ -505,10 +520,14 @@ fn appkit_events(
             false,
         ),
         ("cgevent", "held-repeat,modifier-storm", true),
+        ("recovery", "", false),
     ];
     let mut idx = 0usize;
     for (group, fixtures, needs_keys) in groups {
         for (host, rune) in [("venus", false), ("rune", true)] {
+            if group == "recovery" && !rune {
+                continue;
+            }
             let (step_idx, name) = (idx, format!("appkit-events-{group}:{host}"));
             idx += 1;
             runner.step(
@@ -1147,7 +1166,9 @@ fn private_dirs() -> BTreeSet<String> {
 }
 
 fn is_eon_process(name: &str) -> bool {
-    EON_PROCESSES.contains(&name) || name.starts_with("appkit_event_driver")
+    EON_PROCESSES.contains(&name)
+        || name.starts_with("appkit_event_driver")
+        || name.starts_with("rune_recovery_native")
 }
 
 /// This user's Eon processes, as (pid, command).

@@ -1,0 +1,222 @@
+use super::*;
+use crate::application::tests::{native::frame, terminal_test_key};
+
+fn install(rt: &mut rune::Runtime<Host>, format: wgpu::TextureFormat) -> FrameTarget {
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let mut ui = rune::render::Renderer::new(&device, format);
+    ui.set_srgb_blend(false);
+    let target = rune::render::Offscreen::with_format(&device, 320, 240, format);
+    drop(crate::rune_candidate::offscreen_frame(
+        (&device, &queue),
+        &mut ui,
+        rt,
+        ((320, 240), &target),
+        (0.0, false),
+        |frame| {
+            Host::renderer_ready(frame).unwrap();
+            assert_eq!(frame.rt.state.identity, Some((frame.device_key(), format)));
+        },
+    ));
+    rt.state.identity.unwrap()
+}
+
+fn attach(host: &mut Host) {
+    let model = &mut host.app.terminal.model;
+    model.apply(ServerMessage::Attached).unwrap();
+    let TransportEvent::Server(frame) = frame(1, orbit_protocol::Screen::Primary) else {
+        unreachable!();
+    };
+    model.apply(frame).unwrap();
+}
+
+fn receipt(host: &Host) -> Receipt {
+    let terminal = host.app.terminal.model.is_attached();
+    let layout = host.rune_window().unwrap().layout.borrow();
+    Receipt {
+        identity: host.app.presentation.candidate(terminal.then_some(1)),
+        target: host.identity,
+        attachments: host.attachments(&layout),
+        drawn: u8::from(terminal) << SELECTED,
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Event {
+    Loss,
+    OldDraw,
+    ReplacementDraw,
+    FirstAttachFrame,
+    CurrentDraw,
+    Input,
+    Eof,
+}
+
+use Event::*;
+
+fn check_word(host: &mut Host, targets: [FrameTarget; 2], images: bool, word: &[Event]) {
+    host.control.exiting.store(false, Ordering::Release);
+    host.frames.discard();
+    host.identity = Some(targets[0]);
+    host.app.presentation = PresentationState::default();
+    host.app.input = InputState::default();
+    host.app.terminal.model = SessionModel::new();
+    host.rune_window()
+        .unwrap()
+        .recovery
+        .set(RuneRecovery::Ready);
+    let restore = |host: &Host| {
+        let state = host.app.window.as_ref().unwrap();
+        state.renderer.restore_hosted_device_for_test();
+    };
+    restore(host);
+    let mut sent = Transport::capture_next();
+    host.app.start_orbit("unused-orbit.sock".into());
+    attach(host);
+    if images {
+        let image = session::ResourceAnnounce::new(1, 1, session::PixelFormat::Rgb, 1, 1).unwrap();
+        let model = &mut host.app.terminal.model;
+        model.apply(ServerMessage::ResourceAnnounce(image)).unwrap();
+    }
+    assert_eq!(host.app.terminal.model.holds_images(), images);
+    let old = receipt(host);
+    let (mut chrome, mut attached, mut admitted, mut eof) = (false, !images, true, false);
+    for &event in word {
+        let draw = match (event, eof) {
+            (OldDraw, _) if chrome && images => Some(Receipt {
+                target: host.identity,
+                identity: host.app.presentation.candidate(Some(1)),
+                ..old
+            }),
+            (OldDraw, _) => Some(old),
+            (Loss, false) => {
+                host.withdraw_device();
+                admitted = false;
+                None
+            }
+            (ReplacementDraw, false) if !admitted => {
+                host.identity = Some(targets[1]);
+                restore(host);
+                chrome = true;
+                admitted = attached;
+                if images {
+                    sent = Transport::capture_next();
+                }
+                Some(receipt(host))
+            }
+            (FirstAttachFrame, false) if chrome && images => {
+                attach(host);
+                assert_ne!(
+                    host.app.terminal.model.image_attachment(),
+                    Some(old.attachments[SELECTED as usize])
+                );
+                attached = true;
+                None
+            }
+            (CurrentDraw, false) if chrome => {
+                admitted = attached;
+                Some(receipt(host))
+            }
+            (Eof, false) => {
+                host.control.exit();
+                eof = true;
+                None
+            }
+            _ => None,
+        };
+        if let Some(draw) = draw {
+            host.frames.staged.set(Some(draw));
+            host.frames.report(FrameOutcome::Drawn, None);
+        }
+        let live = host.begin();
+        if live && images && chrome && matches!(event, ReplacementDraw | OldDraw) {
+            let window = host.rune_window().unwrap();
+            assert_eq!(window.drawn.get() & (1 << SELECTED), 0);
+            if matches!(event, ReplacementDraw) {
+                assert_eq!(window.recovery.get(), RuneRecovery::WaitingForTerminal);
+            }
+        }
+        let expect_input = admitted && !eof;
+        assert_eq!(
+            live && host.app.terminal_text_allowed(),
+            expect_input,
+            "{word:?}"
+        );
+        if live && matches!(event, Input) {
+            host.app.send(terminal_test_key(
+                session::PhysicalKey::X,
+                session::KeyAction::Press,
+                Some("x"),
+            ));
+            host.native_event(
+                &WindowEvent::Ime(Ime::Commit("界".into())),
+                &mut Tx::default(),
+            );
+        }
+        let forwarded = sent
+            .try_iter()
+            .filter(|msg| matches!(msg, ClientMessage::Key(_) | ClientMessage::Paste(_)))
+            .count();
+        assert_eq!(
+            forwarded,
+            2 * usize::from(expect_input && matches!(event, Input)),
+            "{word:?}"
+        );
+    }
+}
+
+#[test]
+fn every_short_recovery_order_preserves_input_admission() {
+    fn permute(word: &mut [Event], index: usize, check: &mut impl FnMut(&[Event])) {
+        if index == word.len() {
+            check(word);
+        }
+        for i in index..word.len() {
+            word.swap(i, index);
+            permute(word, index + 1, check);
+            word.swap(i, index);
+        }
+    }
+    let mut host =
+        super::tests::host_before_window(&["unused-orbit.sock"], "stdin-focus-v2", || {});
+    host.app.initial_scale_pending = true;
+    host.fonts = Some(FontSetup::with_directories(&host.app.fonts, None).unwrap());
+    let mut rt = rune::Runtime::new(host, view, (320.0, 240.0), rune::Env::new(true, 1.0));
+    rt.set_srgb_blend(false);
+    let first = install(&mut rt, wgpu::TextureFormat::Bgra8Unorm);
+    let native = std::ptr::from_ref(rt.state.rune_window().unwrap());
+    let applied = winit::dpi::PhysicalSize::new(359, 267);
+    let scale = 1.250_000_01;
+    let state = rt.state.app.window.as_mut().unwrap();
+    state.renderer.resize(applied, scale);
+    state.scale_factor = scale;
+    let replacement = install(&mut rt, wgpu::TextureFormat::Rgba8UnormSrgb);
+    assert_ne!(first.0, replacement.0);
+    let state = rt.state.app.window.as_ref().unwrap();
+    assert_eq!(state.renderer.size(), applied);
+    assert_eq!(state.scale_factor, scale);
+    assert_eq!(native, std::ptr::from_ref(rt.state.rune_window().unwrap()));
+    rt.state.geometry = Some(Geometry {
+        size: (320, 240),
+        scale: 1.0,
+        has_output: true,
+    });
+    let native = rt.state.rune_window().unwrap();
+    native.bind(Layout::project(&state.renderer, 1.0, None, true, None));
+    native.output.set(true);
+    rt.state.app.window_focused = true;
+    let targets = [first, replacement];
+    for images in [false, true] {
+        let mut word = [
+            Loss,
+            OldDraw,
+            ReplacementDraw,
+            FirstAttachFrame,
+            CurrentDraw,
+            Input,
+            Eof,
+        ];
+        permute(&mut word, 0, &mut |word| {
+            check_word(&mut rt.state, targets, images, word);
+        });
+    }
+}

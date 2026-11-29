@@ -3,7 +3,7 @@ use eon_workspace_protocol::v51::{Popup, PopupKey, Shortcut, Snapshot};
 use std::os::unix::{fs::DirBuilderExt, net::UnixListener};
 
 mod chrome;
-mod native;
+pub(super) mod native;
 mod retry;
 mod selection;
 mod shortcuts;

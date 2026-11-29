@@ -487,6 +487,12 @@ re-proved when that platform or feature is next touched.
   first-frame progress is quiet inside an accepted workspace; standalone
   attachment retains progress messages. Actual attachment and rendering failures
   remain visible in both modes.
+  In the Rune-hosted candidate, Venus withdraws terminal input when Rune reports
+  loss of the active GPU device. If Rune supplies a replacement, Venus rebuilds
+  its renderer in the existing window and re-admits terminal input after a
+  current presentation with the selected attachment. If Rune gives up or Venus
+  cannot rebuild on a live replacement, Venus reports a fatal renderer failure
+  and ends only the client. GPU recovery never stops Orbit terminals.
 - **Important failures:** Standalone Busy is terminal; only supervised
   replacement retries it. Incompatible, Exited, model, invalid-input,
   worker-start, and persistent-renderer failures remain terminal and withdraw
@@ -517,6 +523,12 @@ re-proved when that platform or feature is next touched.
   Re-proof of VEN-C4's installed Linux failure-reporting slice on the beta
   candidate is pending under eon-igae.7.5; renderer-recreation and
   remote-state amendments retain their own approval and proof.
+  The Desk approved the Rune recovery wording on 2026-11-29 (eon-yp6vg.74).
+  `rune_recovery_native` covers standalone quiet loss on x86_64 Linux,
+  Sway 1.12 and lavapipe (exact candidate tree in the eon-yp6vg.74 proof record).
+  A Wayland loss during presentation can stall Rune before it replaces the
+  device (eon-yp6vg.83). Metal and native popup header and close consent across
+  loss remain open proof.
 
 ## VEN-C6 — Structured accessibility
 
@@ -2997,8 +3009,8 @@ re-proved when that platform or feature is next touched.
 ## VEN-C31 — Static terminal images
 
 - **Status:** Proven on x86_64 Linux. A budget refusal and its resync have
-  not been observed in a running Eon; resync after device loss is unreachable
-  while VEN-C4 keeps that loss terminal.
+  not been observed in a running Eon. Device-loss recovery evidence is scoped
+  to the renderer host and platform named in Proof.
 - **Consumer:** A person viewing an Orbit terminal in an Eon window, in a pane
   or a popup, whose program shows static images (ORB-C16), such as Yazi's
   image previews.
@@ -3082,10 +3094,11 @@ re-proved when that platform or feature is next touched.
     within the budget is treated the same way: Venus captures the error instead
     of failing the renderer, and the entries show the marker.
   - **Resync.** Venus reattaches the terminal to recover:
-    - after device loss, once the renderer works again, since every image
-      texture is lost. Today non-destroyed device loss keeps VEN-C4's
-      terminal renderer failure, so this applies only to recoveries VEN-C4
-      allows;
+    - After GPU device loss, once a replacement renderer draws, Venus
+      reattaches each attached terminal holding images once for that recovery.
+      The former device's textures and attachment resource identities cannot
+      be reused. A selected attachment that reattaches must supply a current
+      frame before its new presentation can admit terminal input.
     - when a frame references a resource Venus freed, or one it refused for
       budget once the budget has room again.
 
@@ -3158,6 +3171,10 @@ re-proved when that platform or feature is next touched.
   file, and in the pane when Yazi quit. Tab switch, popup hide and window
   detach reattached the terminal, and its images drew again, after window
   detach at a larger configured font size. No capture showed a marker.
+- **Open proof:** The Desk approved Rune recovery on 2026-11-29 (eon-yp6vg.74).
+  `rune_recovery_native` and `every_short_recovery_order_preserves_input_admission`
+  cover the selected terminal. Native multi-column resync and Metal remain
+  open. A Wayland loss during presentation can stall Rune (eon-yp6vg.83).
 
 ## VEN-C32 — Attention inbox
 

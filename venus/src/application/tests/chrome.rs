@@ -1802,6 +1802,9 @@ fn a_stack_close_prompt_waits_for_its_own_frame_and_discards_early_enters() {
             running: 0,
             detach: None,
         },
+        DialogKind::QuitOtherWindow {
+            name: "peer".into(),
+        },
         DialogKind::WindowMenu,
     ];
     let tab = "t1".to_string();
@@ -1810,10 +1813,16 @@ fn a_stack_close_prompt_waits_for_its_own_frame_and_discards_early_enters() {
         action: WorkspaceAction::Workspace(CommonAction::CloseTab { tab }),
     };
     let t0 = Instant::now();
-    let targets = [stack(false), close, PromptTarget::QuitWindow];
+    let peer = quit_snapshot().running.unwrap().this;
+    let targets = [
+        stack(false),
+        close,
+        PromptTarget::QuitWindow,
+        PromptTarget::QuitOtherWindow(WindowMenuAction::peer(&peer)),
+    ];
     for (expected, target) in targets.into_iter().enumerate() {
         let mut prompt = ClosePrompt::new(target);
-        assert!(!prompt.accepts_enter(t0 + ms(5_000), 100));
+        assert_eq!(prompt.accepts_enter(t0 + ms(5_000), 100), expected == 3);
         prompt.presented(None, t0, 5);
         let matching = &kinds[expected];
         for kind in kinds.iter().filter(|kind| *kind != matching) {
@@ -1825,6 +1834,13 @@ fn a_stack_close_prompt_waits_for_its_own_frame_and_discards_early_enters() {
         assert_eq!(prompt.shown, Some(Shown { at: t0, turn: 5 }));
         assert_eq!(prompt.accepts_enter(t0, 5), expected != 0);
         assert!(prompt.accepts_enter(t0 + CONFIRM_DELAY, 7));
+        #[cfg(feature = "candidate-rune")]
+        if expected == 3 {
+            prompt.withdraw_draw();
+            assert!(!prompt.accepts_enter(t0 + ms(5_000), 100));
+            prompt.presented(Some(matching), t0, 5);
+            assert!(prompt.accepts_enter(t0, 6));
+        }
     }
     let mut second = ClosePrompt::new(stack(true));
     assert!(!second.accepts_enter(t0 + ms(5_000), 100));

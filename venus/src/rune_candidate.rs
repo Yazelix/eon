@@ -501,7 +501,8 @@ pub(crate) mod rune_host {
                 }
             };
             if f.rt.state.renderer.is_none() {
-                match hosted_renderer(f, geometry, self.fonts.take()?, self.look) {
+                let size_scale = (geometry.size(), f64::from(geometry.scale()));
+                match hosted_renderer(f, size_scale, self.fonts.take()?, self.look) {
                     Ok(mut renderer) => {
                         if pilot {
                             renderer.enable_header_pilot(true);
@@ -646,10 +647,10 @@ pub(crate) mod rune_host {
         Ok(target)
     }
 
-    /// A hosted renderer on the frame's device and format, at the slot's geometry.
+    /// A hosted renderer on the frame's device and format, at Venus's applied geometry.
     pub(crate) fn hosted_renderer<S: 'static>(
         f: &Frame<'_, S>,
-        geometry: SlotGeometry,
+        (size, scale): ((u32, u32), f64),
         fonts: FontSetup,
         look: HostedLook,
     ) -> std::result::Result<Renderer, String> {
@@ -657,8 +658,8 @@ pub(crate) mod rune_host {
             f.device.clone(),
             f.queue.clone(),
             f.format,
-            geometry.size(),
-            f64::from(geometry.scale()),
+            size,
+            scale,
             fonts,
             look,
         )

@@ -2,6 +2,8 @@
 //! Parent supervisor owns isolation, Orbit, trace socket, deadline, and PID-pinned teardown
 //! (surviving `rune::fast_exit`); child worker hosts Venus or Rune on AppKit's main thread.
 
+#[path = "support/child.rs"]
+mod child;
 #[path = "appkit_event_driver/judge.rs"]
 mod judge;
 
@@ -9,7 +11,6 @@ use judge::*;
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     net::sockopt::set_socket_recv_buffer_size,
-    process::{Pid, Signal, kill_process},
     termios::{OptionalActions, tcgetattr, tcgetwinsize, tcsetattr},
 };
 use serde_json::Value;
@@ -48,30 +49,10 @@ struct CellGuard {
     children: Vec<Child>,
 }
 
-impl CellGuard {
-    fn reap(child: &mut Child) {
-        if !matches!(child.try_wait(), Ok(None)) {
-            return;
-        }
-        // `child` is unreaped, so its PID stays kernel-pinned until `try_wait()` returns `Ok(Some(_))`.
-        if let Some(pid) = Pid::from_raw(child.id() as i32) {
-            let _ = kill_process(pid, Signal::TERM);
-        }
-        let end = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < end && matches!(child.try_wait(), Ok(None)) {
-            thread::sleep(ms(25));
-        }
-        if matches!(child.try_wait(), Ok(None)) {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
 impl Drop for CellGuard {
     fn drop(&mut self) {
         let _ = fs::write(self.run_dir.join("finish"), "");
-        self.children.iter_mut().rev().for_each(Self::reap);
+        self.children.iter_mut().rev().for_each(child::reap);
         let _ = fs::remove_dir_all(&self.run_dir);
     }
 }

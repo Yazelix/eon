@@ -34,6 +34,17 @@ on every call, so Venus keeps one memo per window in front of its host
 (VEN-C2; the feedback table is in `INTERACTION.md`). Elm's virtual-tree diff
 and Salsa's tracked graph were rejected (eon-33cww.1).
 
+## Rune GPU recovery
+
+The `0ec56152` Rune pin owns device replacement, retry and fallback. Its
+ancestor `a521039c` introduced the per-device loss signal. Venus reads it
+before consuming receipts and rebuilds GPU resources with its existing CPU
+fonts. Venus reuses its VEN-C31 attachment resync. Rune's surface skip
+and adapter-start events alone leave a gap before the next frame, and a
+Venus-owned adapter would produce resources Rune cannot present.
+[Native replacement](https://github.com/Yazelix/eon-rune/blob/a521039c57e61715f0d4eecdee45b94383c003c1/crates/rune/src/window/host/create.rs)
+and [frame signal](https://github.com/Yazelix/eon-rune/blob/a521039c57e61715f0d4eecdee45b94383c003c1/crates/rune/src/compose.rs).
+
 ## Rune Shortcuts dialog
 
 At `7d7bd5e4555a5a7aee4cadbd9f94b9de2bda21e2`, Rune's

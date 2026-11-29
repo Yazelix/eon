@@ -112,7 +112,7 @@ fn venus_follows_presents_with_its_own_exit_on_the_same_lane() {
     assert_eq!(recorder.calls(), ["focus", "close"]);
 }
 
-fn host_before_window(
+pub(super) fn host_before_window(
     arguments: &[&str],
     admission: &str,
     quit: impl Fn() + Send + Sync + 'static,
@@ -128,24 +128,13 @@ fn host_before_window(
         || unreachable!(),
         |_, _| grid_view(),
     ));
-    Host {
-        app: Application::new(arguments, EventSink::Host(Arc::new(|_| true))),
-        handle: native.handle(),
-        control: Arc::new(Control::new(quit)),
-        failure: Failure::default(),
-        failed: false,
-        frames: Rc::default(),
-        fonts: None,
-        dialog_font: None,
-        early: Early::default(),
-        geometry: None,
-        raw: None,
-        identity: None,
-        mismatches: Default::default(),
-        popup_header: None,
-        closing: false,
-        storms: Storms::default(),
-    }
+    Host::new(
+        Application::new(arguments, EventSink::Host(Arc::new(|_| true))),
+        native.handle(),
+        Arc::new(Control::new(quit)),
+        Rc::default(),
+        None,
+    )
 }
 
 /// A Rune host on a GPU-less device, whose first frame has made Venus's window.
@@ -651,6 +640,8 @@ fn output_loss_withdraws_input_and_regain_redraws_at_the_same_size() {
     host.finish(&mut Tx::default());
     host.frames.staged.set(Some(Receipt {
         identity: host.app.presentation.candidate(Some(1)),
+        target: host.identity,
+        attachments: host.attachments(&host.rune_window().unwrap().layout.borrow()),
         drawn: 1 << SELECTED,
     }));
     assert!(host.frames.report(FrameOutcome::Drawn, None));
@@ -727,6 +718,8 @@ fn stage_at(host: &mut Host, slot: SlotGeometry, identity: PresentationIdentity)
     {
         host.frames.staged.set(Some(Receipt {
             identity,
+            target: host.identity,
+            attachments: host.attachments(&host.rune_window().unwrap().layout.borrow()),
             drawn: 1 << SELECTED,
         }));
     }
@@ -838,7 +831,7 @@ fn skips_withdraw_only_the_input_their_reason_requires() {
     assert!(!host.app.workspace_key_admitted(false));
     host.rune_window().unwrap().output.set(true);
     assert!(host.app.workspace_key_admitted(false));
-    host.withdraw_surface();
+    host.withdraw_surface(false);
     assert!(!host.app.workspace_key_admitted(false));
 }
 
@@ -1731,7 +1724,12 @@ fn compose_test_workspace(mut host: Host, setup: impl FnOnce(&mut Host)) -> Host
 fn rune_draws_the_menu_and_admits_its_click_only_after_the_overlay_receipt() {
     let mut host = compose_test_workspace(busy_host(|| {}), |host| {
         let layout = host.rune_window().unwrap().layout.borrow().clone();
-        host.admit_drawn(&layout, host.app.presentation.candidate(None), 1 << OVERLAY);
+        host.admit_drawn(
+            &layout,
+            host.app.presentation.candidate(None),
+            1 << OVERLAY,
+            host.attachments(&layout),
+        );
         assert!(host.frames.report(FrameOutcome::Drawn, None));
         host.receive_frame(&mut Tx::default());
         host.app.set_window_menu(true);
@@ -1912,7 +1910,7 @@ fn fractional_scroll_draws_continuously_through_commit_and_retires_on_withdrawal
     present(&mut host, replacement);
     assert_eq!(host.app.presented_revision(), Some(2));
     assert!(paint(&host, next_ink).is_some());
-    host.withdraw_surface();
+    host.withdraw_surface(false);
     assert_eq!(host.app.presented_revision(), None);
     let readmitted = prepare(&mut host);
     assert_eq!(readmitted.revision, Some(2));

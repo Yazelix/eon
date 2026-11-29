@@ -116,6 +116,7 @@ fn a_local_dry_run_round_trips_the_candidate_tree() {
             "appkit-events-ime:rune=planned",
             "appkit-events-cgevent:venus=planned",
             "appkit-events-cgevent:rune=planned",
+            "appkit-events-recovery:rune=planned",
             "leftovers=planned"
         ]
     );

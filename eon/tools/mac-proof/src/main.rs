@@ -80,6 +80,8 @@ Steps, in order; each has a deadline, and a step whose prerequisite did not pass
               runs Venus's AppKit event-path proof driver (IME, caret, autorepeat, resize
               holdback, modifier storm) via `nix develop --command cargo test` and verifies
               result.json == pass
+  appkit-events-recovery:rune
+              runs the native Rune device-loss probe with a disposable Orbit terminal
   leftovers   fails on Eon processes or /tmp/e<c> and /tmp/ev-* directories the run left behind
 
 Evidence folder:

@@ -1121,10 +1121,30 @@ fn read_workspace_reply(stream: &mut impl Read) -> Result<WorkspaceResponse, Exc
     Ok(response)
 }
 
+#[cfg(all(test, feature = "candidate-rune"))]
+thread_local! {
+    static NEXT_CAPTURE: std::cell::RefCell<Option<Transport>> = const { std::cell::RefCell::new(None) };
+}
+
 impl Transport {
+    #[cfg(all(test, feature = "candidate-rune"))]
+    pub(crate) fn capture_next() -> mpsc::Receiver<ClientMessage> {
+        let (messages, receiver) = mpsc::sync_channel(256);
+        let transport = Self {
+            messages,
+            events: Arc::default(),
+        };
+        assert!(NEXT_CAPTURE.replace(Some(transport)).is_none());
+        receiver
+    }
+
     /// Connect on a worker thread, queue decoded server messages, and wake the event loop.
     #[must_use]
     pub fn start(socket: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        #[cfg(all(test, feature = "candidate-rune"))]
+        if let Some(transport) = NEXT_CAPTURE.take() {
+            return transport;
+        }
         let (messages, receiver) = mpsc::sync_channel(256);
         let events = Arc::new(EventQueue::default());
         let notify = notifier(Arc::clone(&events), wake);
