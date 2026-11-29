@@ -54,6 +54,21 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Workspace-control test-support dev-dep edge (eon-j47ar)
+
+For `eon-j47ar` over `a69f6434`, `eon/crates/eon/Cargo.toml` adds a single
+`[dev-dependencies]` edge to the existing workspace-local, zero-dependency
+`eon-test-support` crate (`eon-o0a5j`). The workspace `Cargo.lock` gains only
+one line (`"eon-test-support"`) under `eon`'s dependency list and zero external
+packages, versions, checksums, sources, or target runtime/native selections.
+The four workspace producers sharing `Cargo.lock` renew their `graph_sha256`
+context digests with identical runtime/native feature selections, ELF audit
+sets, and exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9): `be810d22` → `fc7f61b1` for Eon,
+`f81749ba` → `e5ee11d4` for Orbit, `5bc3a21c` → `8aec42a0` for Venus, and
+`19197720` → `5a91a5d9` for `venus-rune-preview`. The other nine producers'
+graphs are unchanged.
+
 ### Shared fake-clock and readiness test helper member (eon-o0a5j)
 
 For `eon-o0a5j` over `018c3e0d`, root `Cargo.toml` adds a `dev-dependency`-only
