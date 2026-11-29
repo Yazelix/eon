@@ -28,7 +28,7 @@
 //! device loss as terminal. Rune draws Shortcuts. The other dialogs retain Venus paint.
 
 use super::*;
-use crate::render::RenderTimings;
+use crate::render::{RenderTimings, slot_scene};
 use crate::rune_candidate::{
     Failure, SlotGeometry, dialog, header_pilot,
     rune_host::{
@@ -337,6 +337,15 @@ struct PaintedView {
     shown: Option<LinkFocus>,
 }
 
+fn slot_scenes(layout: &Layout, models: [Option<&SessionModel>; PARTS], drawn: u8) -> Vec<String> {
+    let mut rows = Vec::with_capacity(layout.slots.len());
+    for slot in &layout.slots {
+        let model = models[slot.mark as usize].filter(|_| drawn & (1 << slot.mark) != 0);
+        rows.push(slot_scene(slot.column, model.and_then(SessionModel::scene)));
+    }
+    rows
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Completion {
     Drawn(Option<Receipt>),
@@ -354,6 +363,7 @@ struct FrameHandoff {
     dialog_staged: Cell<Option<(u64, SceneRect)>>,
     dialog_completed: Cell<Option<(u64, SceneRect)>>,
     work: RefCell<Option<FrameWork>>,
+    slot_scenes: Option<RefCell<Vec<String>>>,
     view: RefCell<Option<PaintedView>>,
     adapter: RefCell<Option<String>>,
     timings: RefCell<FrameTimings>,
@@ -425,11 +435,7 @@ impl FrameHandoff {
         if self.completed.get() != Some(Completion::Surface) {
             self.completed.set(Some(completion));
             self.dialog_completed
-                .set(if outcome == FrameOutcome::Drawn {
-                    dialog
-                } else {
-                    None
-                });
+                .set(dialog.filter(|_| outcome == FrameOutcome::Drawn));
         }
         !self.queued.replace(true)
     }
@@ -441,6 +447,9 @@ impl FrameHandoff {
         self.dialog_staged.take();
         self.dialog_completed.take();
         self.view.take();
+        if let Some(rows) = &self.slot_scenes {
+            rows.borrow_mut().clear();
+        }
     }
 }
 
@@ -1368,6 +1377,9 @@ impl HostCompositor {
 
     fn render_frame(&mut self, f: &mut Frame<'_, Host>) -> Result {
         self.frames.animating.set(false);
+        if let Some(rows) = &self.frames.slot_scenes {
+            rows.borrow_mut().clear();
+        }
         if !f.rt.state.begin() {
             (f.rt.state.control.quit)();
             return Ok(());
@@ -1549,6 +1561,9 @@ impl HostCompositor {
             return Err(error.into());
         }
         let host = &mut f.rt.state;
+        if let Some(rows) = &host.frames.slot_scenes {
+            rows.replace(slot_scenes(&layout, host.slot_models(&layout), drawn));
+        }
         let mut retry = false;
         for slot in &layout.slots {
             let problem = wrong[slot.mark as usize].take().or_else(|| {
@@ -1754,6 +1769,7 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
     let frames = Rc::new(FrameHandoff {
         timings: RefCell::new(std::mem::take(&mut application.frame_timings)),
         trace: RefCell::new(Some(BenchTrace::start())),
+        slot_scenes: bench_tracing().then(RefCell::default),
         ..FrameHandoff::default()
     });
     let mut app = App::new(spec)
@@ -1781,6 +1797,14 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
         let frames = Rc::clone(&frames);
         move |frame| {
             frames.record(frame);
+            if let Some(rows) = &frames.slot_scenes {
+                let rows = rows.take();
+                if frame.outcome() == FrameOutcome::Drawn {
+                    for row in rows {
+                        bench_trace("slot_scene", format_args!("{row} {}", frame.seq()));
+                    }
+                }
+            }
             if frames.report(frame.outcome(), frame.skipped()) {
                 receipt_handle.update_if(Host::receive_frame);
             }

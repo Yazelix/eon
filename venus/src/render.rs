@@ -7,7 +7,8 @@ use crate::contour::{
 use crate::rune_candidate::header_pilot::HeaderPaint;
 use crate::{
     Color as SceneColor, DialogScene, DrawRow, DrawStyle, GlyphRun, ImageKey, ImageResource, Scene,
-    ScenePlacement, ScenePreview, SceneRect, WorkspaceFocus, WorkspaceScene, scene::tokens,
+    ScenePlacement, ScenePreview, SceneRect, WorkspaceFocus, WorkspaceScene,
+    scene::{WorkspaceColumn, tokens},
 };
 use glyphon::{
     Attrs, Buffer, Cache, Color, ColorMode, CustomGlyph, Family, FontSystem, Metrics, Resolution,
@@ -242,6 +243,31 @@ pub enum PresentOutcome {
     Deferred,
     Occluded,
     Recovered,
+}
+
+// The host appends its presentation timestamp or frame sequence to this payload.
+pub(crate) fn slot_scene(column: Option<usize>, scene: Option<&Scene>) -> String {
+    let slot = column.map_or_else(|| "terminal".into(), |index| format!("column-{index}"));
+    let Some(scene) = scene else {
+        return format!("{slot} none");
+    };
+    format!(
+        "{slot} {} {} {} {}",
+        scene.graphics.attachment, scene.revision, scene.columns, scene.rows
+    )
+}
+
+fn winit_column_scenes<'a>(
+    workspace: &'a WorkspaceScene,
+    columns: &'a [Option<&Scene>],
+    painted: impl Fn(&WorkspaceColumn) -> bool + 'a,
+) -> impl Iterator<Item = (&'a WorkspaceColumn, Option<&'a Scene>)> {
+    let scenes = columns.iter().copied().chain(std::iter::repeat(None));
+    workspace
+        .other_columns
+        .iter()
+        .zip(scenes)
+        .map(move |(column, scene)| (column, scene.filter(|_| painted(column))))
 }
 
 /// Opt-in host elapsed times; these do not measure GPU completion or display latency.
@@ -2647,15 +2673,20 @@ impl Renderer {
         self.atlas.trim();
         self.terminal.presented_scrollback_rect = self.terminal.scrollback_rect;
         if crate::transport::bench_tracing() {
-            let target = |name: &str, rect: SceneRect| {
-                crate::transport::bench_trace(
-                    "target",
-                    format_args!(
-                        "{name} {} {} {} {}",
-                        rect.left, rect.top, rect.width, rect.height
-                    ),
-                );
+            use crate::transport::bench_trace;
+            let trace_scene = |column, scene| {
+                let row = slot_scene(column, scene);
+                bench_trace("slot_scene", format_args!("{row} {present_ns:?}"));
             };
+            let target = |name: &str, rect: SceneRect| {
+                let (x, y, w, h) = (rect.left, rect.top, rect.width, rect.height);
+                bench_trace("target", format_args!("{name} {x} {y} {w} {h}"));
+            };
+            let painted =
+                |work, card, rect| self.workspace_terminal_clip(work, card, rect).is_some();
+            let selected =
+                scene.filter(|_| workspace.is_none_or(|w| painted(w, w.chrome, w.terminal)));
+            trace_scene(None, selected);
             if let Some(workspace) = workspace {
                 target("terminal", workspace.terminal);
                 crate::transport::bench_trace(
@@ -2671,8 +2702,11 @@ impl Renderer {
                 for pane in &workspace.panes {
                     target(&format!("pane-{}", pane.id), pane.rect);
                 }
-                for column in &workspace.other_columns {
+                for (column, scene) in winit_column_scenes(workspace, columns, |column| {
+                    painted(workspace, column.chrome, column.terminal)
+                }) {
                     target(&format!("column-{}", column.index), column.terminal);
+                    trace_scene(Some(column.index), scene);
                 }
                 for control in &workspace.controls {
                     target(&format!("control-{:?}", control.kind), control.rect);
