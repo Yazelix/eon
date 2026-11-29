@@ -54,6 +54,20 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Rune AccessKit pin (eon-yp6vg.79)
+
+Advancing the Rune Git source from `7d7bd5e4` to `a5530777` changes the
+workspace producer graph digests for Eon `be810d22` → `a53e3d4b`, Orbit
+`f81749ba` → `d5ae552d`, Venus `5bc3a21c` → `21942f69`, and the Rune
+preview `19197720` → `f3cdfbc5`. Substituting the parent Rune revision in
+the candidate's canonical graphs reproduces all four baseline graphs byte for
+byte. The runtime packages, features, audit sets, and existing exception
+identities match. The other nine producer graphs are identical. The strict
+`propose-audit-renewal` output matches the eight updated digest fields.
+
+- Base input (`a3ddaa5d`) at `/nix/store/m7qf30vz0nszsxabfk2jz3b4dvr9p949-eon-archive-notice-input.json`.
+- Candidate input before renewal at `/nix/store/s50pk8fq7s8qih49r814997bqgn8dlb1-eon-archive-notice-input.json`.
+
 ### Shared fake-clock and readiness test helper member (eon-o0a5j)
 
 For `eon-o0a5j` over `018c3e0d`, root `Cargo.toml` adds a `dev-dependency`-only
