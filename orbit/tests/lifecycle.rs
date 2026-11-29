@@ -6,8 +6,10 @@ use rustix::process::{Pid, Signal};
 
 use std::{
     fs::{self, OpenOptions},
+    io::ErrorKind::{ConnectionRefused, Interrupted, NotFound},
     io::{self, BufReader, Read, Write},
     net::Shutdown,
+    ops::ControlFlow::{self, Break, Continue},
     os::unix::{
         ffi::OsStringExt,
         fs::{MetadataExt, PermissionsExt},
@@ -39,6 +41,24 @@ use orbit_protocol::{
 };
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+// A retry carries the error to report if the readiness signal never arrives.
+fn poll_until<T, E>(
+    deadline: Instant,
+    mut probe: impl FnMut() -> Result<ControlFlow<T, E>, E>,
+) -> Result<T, E> {
+    let mut delay = Duration::from_millis(1);
+    loop {
+        let result = probe()?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        match result {
+            Break(value) => return Ok(value),
+            Continue(last) if left.is_zero() => return Err(last),
+            Continue(_) => thread::sleep(delay.min(left)),
+        }
+        delay = (delay * 2).min(Duration::from_millis(25));
+    }
+}
+
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
 struct TestDir(PathBuf);
@@ -59,6 +79,14 @@ impl TestDir {
 impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct ReleaseOnDrop<'a>(&'a Path);
+
+impl Drop for ReleaseOnDrop<'_> {
+    fn drop(&mut self) {
+        let _ = fs::write(self.0, b"release");
     }
 }
 
@@ -146,13 +174,8 @@ impl ManagementClient {
             .map_err(|e| error_context("read management response", &self.socket, e))
     }
 
-    fn wait_eof(mut self, step: &str) -> TestResult {
-        let read = self
-            .reader
-            .read(&mut [0; 1])
-            .map_err(|e| io_context(step, &self.socket, e))?;
-        assert_eq!(read, 0, "expected EOF on {}", self.socket.display());
-        Ok(())
+    fn wait_eof(self, step: &str) -> TestResult {
+        wait_eof(self.reader, &self.socket, step)
     }
 
     fn release(mut self) -> TestResult {
@@ -161,6 +184,14 @@ impl ManagementClient {
             .shutdown(Shutdown::Write)
             .map_err(|e| io_context("half-close management socket", &self.socket, e))?;
         self.wait_eof("wait for management lease release EOF")
+    }
+}
+
+fn wait_eof(mut reader: impl Read, socket: &Path, step: &str) -> TestResult {
+    match reader.read_exact(&mut [0; 1]) {
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(()),
+        Err(error) => Err(io_context(step, socket, error).into()),
+        Ok(()) => Err(format!("{step}: expected EOF on {}", socket.display()).into()),
     }
 }
 
@@ -178,7 +209,7 @@ impl MetadataObserver {
     fn attach(socket: &Path) -> TestResult<Self> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let observe = encode_client_message(&ClientMessage::ObserveMetadata)?;
-        loop {
+        poll_until(deadline, || {
             let stream = connect_with_timeouts(socket, deadline)?;
             let mut reader = BufReader::new(stream);
             reader.get_mut().write_all(&observe)?;
@@ -187,20 +218,19 @@ impl MetadataObserver {
                 match read_message(&mut reader) {
                     Ok(ServerMessage::ObservingMetadata) if !observing => observing = true,
                     Ok(ServerMessage::Metadata(metadata)) if observing => {
-                        return Ok(Self { reader, metadata });
+                        return Ok(Break(Self { reader, metadata }));
                     }
-                    Ok(ServerMessage::Busy) if !observing && Instant::now() < deadline => break,
+                    Ok(ServerMessage::Busy) if !observing => {
+                        return Ok(Continue("metadata observer is busy".into()));
+                    }
                     Ok(message) => {
                         return Err(format!("unexpected observe response: {message:?}").into());
                     }
-                    Err(error) if Instant::now() < deadline && error.is::<std::io::Error>() => {
-                        break;
-                    }
+                    Err(error) if error.is::<io::Error>() => return Ok(Continue(error)),
                     Err(error) => return Err(error),
                 }
             }
-            thread::yield_now();
-        }
+        })
     }
 
     fn wait_metadata(&mut self, title: &str, working_directory: &str) -> TestResult {
@@ -243,27 +273,29 @@ impl Client {
     ) -> TestResult<Self> {
         let deadline = Instant::now() + bound;
         let hello = encode_client_message(&ClientMessage::Hello)?;
-        loop {
+        poll_until(deadline, || {
             let stream = connect_with_read_bound(socket, deadline, read_bound)?;
             let mut reader = BufReader::new(stream);
             if let Err(error) = reader.get_mut().write_all(&hello) {
-                if Instant::now() >= deadline {
-                    return Err(io_context("write presentation Hello", socket, error).into());
-                }
-                thread::yield_now();
-                continue;
+                return Ok(Continue(
+                    io_context("write presentation Hello", socket, error).into(),
+                ));
             }
             let mut attached = false;
             loop {
                 match read_message(&mut reader) {
                     Ok(ServerMessage::Attached) if !attached => attached = true,
                     Ok(ServerMessage::Frame(frame)) if attached => {
-                        return Ok(Self {
+                        return Ok(Break(Self {
                             reader,
                             frame: *frame,
-                        });
+                        }));
                     }
-                    Ok(ServerMessage::Busy) if !attached && Instant::now() < deadline => break,
+                    Ok(ServerMessage::Busy) if !attached => {
+                        return Ok(Continue(
+                            format!("attachment is busy on {}", socket.display()).into(),
+                        ));
+                    }
                     Ok(message) => {
                         return Err(format!(
                             "unexpected attach response on {}: {message:?}",
@@ -271,20 +303,19 @@ impl Client {
                         )
                         .into());
                     }
-                    Err(error) if Instant::now() < deadline && error.is::<std::io::Error>() => {
-                        break;
-                    }
                     Err(error) => {
-                        return Err(error_context(
-                            "read presentation attach response",
-                            socket,
-                            error,
-                        ));
+                        let retry = error.is::<io::Error>();
+                        let error =
+                            error_context("read presentation attach response", socket, error);
+                        return if retry {
+                            Ok(Continue(error))
+                        } else {
+                            Err(error)
+                        };
                     }
                 }
             }
-            thread::yield_now();
-        }
+        })
     }
 
     fn request(&mut self, request: &ClientMessage) -> TestResult {
@@ -525,19 +556,13 @@ fn read_management_message(reader: &mut impl Read) -> TestResult<ManagementServe
 }
 
 fn wait_management_record(path: &Path) -> TestResult<ManagementRecord> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(bytes) = fs::read(path)
-            && bytes.len() <= management::MAX_RECORD_BYTES
-            && let Ok(record) = management::decode_record(&bytes)
-        {
-            return Ok(record);
+    poll_file(path, Instant::now() + Duration::from_secs(5), || {
+        let bytes = fs::read(path)?;
+        if bytes.len() > management::MAX_RECORD_BYTES {
+            return Ok(None);
         }
-        if Instant::now() >= deadline {
-            return Err(format!("timed out waiting for record {}", path.display()).into());
-        }
-        thread::yield_now();
-    }
+        Ok(management::decode_record(&bytes).ok())
+    })
 }
 
 /// Names this test process, through the lease, as the one interactive client
@@ -566,23 +591,7 @@ fn acquire_management(
         identity.management.path.clone(),
     ));
     let mut stream = connect_bounded(&management_path, Instant::now() + Duration::from_secs(5))?;
-    // macOS refuses socket options once Orbit has answered Busy and closed,
-    // and the read then ends at once, so that refusal is ignored.
-    for set in [
-        stream.set_read_timeout(Some(Duration::from_secs(2))),
-        stream.set_write_timeout(Some(Duration::from_secs(2))),
-    ] {
-        if let Err(error) = set
-            && error.raw_os_error() != Some(libc::EINVAL)
-        {
-            return Err(io_context(
-                "configure management socket timeouts",
-                &management_path,
-                error,
-            )
-            .into());
-        }
-    }
+    set_management_timeouts(&stream, &management_path, STREAM_READ_BOUND)?;
     let write = stream.write_all(&management::encode_client_message(
         &ManagementClientMessage::Acquire {
             expected: identity.clone(),
@@ -610,21 +619,14 @@ fn acquire_management(
 }
 
 fn connect_bounded(socket: &Path, deadline: Instant) -> TestResult<UnixStream> {
-    loop {
-        match UnixStream::connect(socket) {
-            Ok(stream) => return Ok(stream),
-            Err(error)
-                if Instant::now() < deadline
-                    && matches!(
-                        error.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-                    ) =>
-            {
-                thread::yield_now();
-            }
-            Err(error) => return Err(io_context("connect to socket", socket, error).into()),
+    poll_until(deadline, || match UnixStream::connect(socket) {
+        Ok(stream) => Ok(Break(stream)),
+        Err(error) if matches!(error.kind(), NotFound | ConnectionRefused | Interrupted) => {
+            Ok(Continue(error))
         }
-    }
+        Err(error) => Err(error),
+    })
+    .map_err(|error| io_context("connect to socket", socket, error).into())
 }
 
 /// The read bound of the streams `connect_with_timeouts` opens: a reader
@@ -640,17 +642,16 @@ fn connect_with_read_bound(
     deadline: Instant,
     read_bound: Duration,
 ) -> TestResult<UnixStream> {
-    loop {
+    poll_until(deadline, || {
         let stream = connect_bounded(socket, deadline)?;
-        match stream
+        let configure = stream
             .set_read_timeout(Some(read_bound))
-            .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(2))))
-        {
-            Ok(()) => return Ok(stream),
-            Err(_) if Instant::now() < deadline => thread::yield_now(),
-            Err(error) => return Err(io_context("configure socket timeouts", socket, error).into()),
-        }
-    }
+            .and_then(|()| stream.set_write_timeout(Some(STREAM_READ_BOUND)));
+        Ok(match configure {
+            Ok(()) => Break(stream),
+            Err(error) => Continue(io_context("configure socket timeouts", socket, error).into()),
+        })
+    })
 }
 
 fn wait_file_text(path: &Path) -> TestResult<String> {
@@ -658,18 +659,43 @@ fn wait_file_text(path: &Path) -> TestResult<String> {
 }
 
 fn wait_file_text_matching(path: &Path, ready: impl Fn(&str) -> bool) -> TestResult<String> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(text) = fs::read_to_string(path)
-            && ready(&text)
+    poll_file(path, Instant::now() + Duration::from_secs(5), || {
+        let text = fs::read_to_string(path)?;
+        Ok(ready(&text).then_some(text))
+    })
+}
+
+fn poll_file<T>(
+    path: &Path,
+    deadline: Instant,
+    mut read: impl FnMut() -> io::Result<Option<T>>,
+) -> TestResult<T> {
+    poll_until(deadline, || match read() {
+        Ok(Some(value)) => Ok(Break(value)),
+        Ok(None) => Ok(Continue(io::ErrorKind::TimedOut.into())),
+        Err(error) if matches!(error.kind(), NotFound | Interrupted) => Ok(Continue(error)),
+        Err(error) => Err(error),
+    })
+    .map_err(|error| io_context("wait for file", path, error).into())
+}
+
+fn set_management_timeouts(stream: &UnixStream, path: &Path, read: Duration) -> io::Result<()> {
+    // macOS can refuse socket options after the peer closes.
+    for result in [
+        stream.set_read_timeout(Some(read)),
+        stream.set_write_timeout(Some(STREAM_READ_BOUND)),
+    ] {
+        if let Err(error) = result
+            && error.raw_os_error() != Some(libc::EINVAL)
         {
-            return Ok(text);
+            return Err(io_context(
+                "configure management socket timeouts",
+                path,
+                error,
+            ));
         }
-        if Instant::now() >= deadline {
-            return Err(format!("timed out waiting for content in {}", path.display()).into());
-        }
-        thread::yield_now();
     }
+    Ok(())
 }
 
 fn server_command() -> Command {
@@ -745,17 +771,19 @@ fn spawn_default_server(runtime: &Path) -> TestResult<Server> {
 }
 
 fn wait_bounded(server: &mut Server) -> TestResult<ExitStatus> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Some(status) = server.0.try_wait()? {
-            return Ok(status);
-        }
-        if Instant::now() >= deadline {
+    let status = poll_until(Instant::now() + Duration::from_secs(5), || {
+        Ok(match server.0.try_wait()? {
+            Some(status) => Break(status),
+            None => Continue(io::Error::from(io::ErrorKind::TimedOut)),
+        })
+    });
+    match status {
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
             server.0.kill()?;
             let _ = server.0.wait();
-            return Err("server did not exit within five seconds".into());
+            Err("server did not exit within five seconds".into())
         }
-        thread::yield_now();
+        status => Ok(status?),
     }
 }
 
@@ -777,16 +805,12 @@ fn wait_process_gone(pid: u32) -> TestResult {
     let Some(process) = positive_pid(pid) else {
         return Ok(());
     };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if rustix::process::test_kill_process(process) == Err(rustix::io::Errno::SRCH) {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(format!("process {pid} remained alive").into());
-        }
-        thread::yield_now();
-    }
+    poll_until(Instant::now() + Duration::from_secs(5), || {
+        Ok(match rustix::process::test_kill_process(process) {
+            Err(rustix::io::Errno::SRCH) => Break(()),
+            _ => Continue(format!("process {pid} remained alive").into()),
+        })
+    })
 }
 
 #[test]
@@ -1359,15 +1383,10 @@ fn metadata_observer_streams_inactive_title_and_cwd_without_owning_input() -> Te
 
     let slow_started = Instant::now();
     fs::write(&slow, b"slow")?;
-    // Sleeping between polls leaves the CPU to the Orbit this waits for.
-    while fs::read_to_string(&slow_done).ok().as_deref() != Some("done") {
-        if slow_started.elapsed() >= slow_bound {
-            return Err(
-                format!("the slow phase's {SLOW_TITLES} titles took over {slow_bound:?}").into(),
-            );
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
+    poll_file(&slow_done, slow_started + slow_bound, || {
+        Ok((fs::read_to_string(&slow_done)? == "done").then_some(()))
+    })
+    .map_err(|error| format!("slow phase ({SLOW_TITLES} titles, {slow_bound:?}): {error}"))?;
     let slow_elapsed = slow_started.elapsed();
     let (_interactive, slow_frames, longest_frame_wait) = interactive
         .join()
@@ -1503,6 +1522,7 @@ fn writing_descendant_cannot_hold_server_open_after_known_child_exit() -> TestRe
     let dir = TestDir::new("writing-descendant")?;
     let socket = dir.0.join("orbit.sock");
     let descendant_pid_file = dir.0.join("descendant.pid");
+    let release = dir.0.join("release");
     let mut server = Server(
         server_command()
             .arg(&socket)
@@ -1510,9 +1530,11 @@ fn writing_descendant_cannot_hold_server_open_after_known_child_exit() -> TestRe
             .arg("/bin/sh")
             .arg("-c")
             .arg(
-                "sh -c 'trap \"\" HUP; printf \"%s\\n\" \"$$\" > \"$ORBIT_DESCENDANT_PID\"; while printf orbit; do sleep 0.05; done' & while [ ! -s \"$ORBIT_DESCENDANT_PID\" ]; do :; done",
+                "sh -c 'trap \"\" HUP; printf orbit || exit 1; printf \"%s\\n\" \"$$\" > \"$ORBIT_DESCENDANT_PID\"; while printf orbit; do sleep 0.05; done' & \
+                 while [ ! -e \"$ORBIT_RELEASE\" ]; do sleep 0.01; done",
             )
             .env("ORBIT_DESCENDANT_PID", &descendant_pid_file)
+            .env("ORBIT_RELEASE", &release)
             .spawn()?,
     );
 
@@ -1521,6 +1543,7 @@ fn writing_descendant_cannot_hold_server_open_after_known_child_exit() -> TestRe
         descendant_pid,
         process_start_identity(descendant_pid)?,
     )));
+    fs::write(&release, b"release")?;
 
     assert!(wait_bounded(&mut server)?.success());
     assert!(!socket.exists());
@@ -2198,22 +2221,31 @@ fn stale_socket_and_safe_signal_shutdown() -> TestResult {
     client.enter()?;
     let shell_pid = wait_file_text(&shell_pid_file)?.trim().parse()?;
     let foreground_pid_file = dir.0.join("foreground.pid");
+    let foreground_release = dir.0.join("foreground-release");
+    let _release_on_drop = ReleaseOnDrop(&foreground_release);
+    // The shell can miss the release file if teardown removes the directory first.
     client.paste(format!(
-        "sh -c 'trap \"\" HUP; echo $$ > {}; printf \"\\033]2;foreground-ready\\033\\\\\"; exec sleep 2'",
-        foreground_pid_file.display()
+        "sh -c 'trap \"\" HUP; echo $$ > \"{}\"; printf \"\\033]2;foreground-ready\\033\\\\\"; \
+         while [ -d \"{}\" ] && [ ! -e \"{}\" ]; do sleep 0.01; done'",
+        foreground_pid_file.display(),
+        dir.0.display(),
+        foreground_release.display()
     ))?;
     client.enter()?;
     client.wait_title("foreground-ready")?;
     let foreground_pid = fs::read_to_string(&foreground_pid_file)?
         .trim()
         .parse::<u32>()?;
+    let foreground_start = process_start_identity(foreground_pid)?;
+    let _foreground_cleanup = ProcessCleanup(Some((foreground_pid, foreground_start)));
     let mode = fs::metadata(&socket)?.permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
 
     assert!(server.shutdown()?.success());
     assert!(!socket.exists());
     wait_process_gone(shell_pid)?;
-    assert!(rustix::process::test_kill_process(positive_pid(foreground_pid).unwrap()).is_ok());
+    assert!(process_identity_matches(foreground_pid, foreground_start));
+    fs::write(&foreground_release, b"release")?;
     wait_process_gone(foreground_pid)?;
 
     fs::write(&socket, b"do not remove")?;
@@ -2246,7 +2278,7 @@ fn shutdown_hups_the_unreaped_direct_child() -> TestResult {
             .arg(
                 "trap 'printf hup > \"$ORBIT_HUP_MARKER\"; exit 0' HUP; \
                  printf '%s\n' \"$$\" > \"$ORBIT_CHILD_PID\"; \
-                 while :; do :; done",
+                 while :; do sleep 0.01; done",
             )
             .env("ORBIT_CHILD_PID", &child_pid_file)
             .env("ORBIT_HUP_MARKER", &hup_marker)
@@ -2286,7 +2318,7 @@ fn shutdown_escalates_foreground_and_permits_a_detached_process() -> TestResult 
             .arg(format!(
                 "{require_setsid} trap '' HUP; set -m; printf '%s\\n' \"$$\" > \"$ORBIT_INITIAL_PID\"; \
                  setsid --fork /bin/sh -c 'printf \"%s\\n\" \"$$\" > \"$ORBIT_DETACHED_PID\"; exec sleep 60' </dev/null >/dev/null 2>&1; \
-                 while [ ! -s \"$ORBIT_DETACHED_PID\" ]; do :; done; \
+                 while [ ! -s \"$ORBIT_DETACHED_PID\" ]; do sleep 0.01; done; \
                  /bin/sh -c 'trap \"\" HUP; printf \"%s\\n\" \"$$\" > \"$ORBIT_FOREGROUND_PID\"; exec sleep 60'",
             ))
             .env("ORBIT_INITIAL_PID", &initial_pid_file)
@@ -2350,20 +2382,20 @@ fn simultaneous_stale_socket_claim_has_one_reachable_owner() -> TestResult {
         fs::write(&release, b"release")?;
 
         let deadline = Instant::now() + Duration::from_secs(5);
-        let (loser_status, loser, winner) = loop {
+        let timeout = format!("both stale-socket contenders remained alive on attempt {attempt}");
+        let (loser_status, first_lost) = poll_until(deadline, || -> TestResult<_> {
             if let Some(status) = first.0.try_wait()? {
-                break (status, &mut first, &mut second);
+                return Ok(Break((status, true)));
             }
             if let Some(status) = second.0.try_wait()? {
-                break (status, &mut second, &mut first);
+                return Ok(Break((status, false)));
             }
-            if Instant::now() >= deadline {
-                return Err(format!(
-                    "both stale-socket contenders remained alive on attempt {attempt}"
-                )
-                .into());
-            }
-            thread::yield_now();
+            Ok(Continue(timeout.clone().into()))
+        })?;
+        let (loser, winner) = if first_lost {
+            (&mut first, &mut second)
+        } else {
+            (&mut second, &mut first)
         };
         assert!(
             !loser_status.success(),
@@ -2394,13 +2426,9 @@ fn signal_during_startup_removes_socket() -> TestResult {
     let dir = TestDir::new("startup-signal")?;
     let socket = dir.0.join("orbit.sock");
     let server = spawn_server(&socket)?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !socket.exists() {
-        if Instant::now() >= deadline {
-            return Err("server socket did not appear within five seconds".into());
-        }
-        thread::yield_now();
-    }
+    poll_file(&socket, Instant::now() + Duration::from_secs(5), || {
+        fs::symlink_metadata(&socket).map(Some)
+    })?;
 
     assert!(server.shutdown()?.success());
     assert!(!socket.exists());
@@ -2621,15 +2649,14 @@ fn management_authority_negatives_fail_closed_without_stopping_session() -> Test
     ));
 
     let silent = connect_bounded(&management_path, Instant::now() + Duration::from_secs(5))?;
-    thread::sleep(Duration::from_millis(1_150));
+    set_management_timeouts(&silent, &management_path, Duration::from_secs(5))?;
+    wait_eof(silent, &management_path, "wait for silent peer EOF")?;
     let (response, lease) = acquire_management(&record_path, &identity)?;
     assert_eq!(response, ManagementServerMessage::Lease(identity.clone()));
-    drop(silent);
-    drop(lease);
-    thread::sleep(Duration::from_millis(150));
+    lease.release()?;
 
     let mut malformed = connect_bounded(&management_path, Instant::now() + Duration::from_secs(5))?;
-    malformed.set_read_timeout(Some(Duration::from_secs(2)))?;
+    set_management_timeouts(&malformed, &management_path, STREAM_READ_BOUND)?;
     let mut oversized = [0; management::HEADER_BYTES];
     oversized[..4].copy_from_slice(b"ORBM");
     oversized[4..6].copy_from_slice(&management::VERSION.to_le_bytes());
@@ -2641,8 +2668,7 @@ fn management_authority_negatives_fail_closed_without_stopping_session() -> Test
         ManagementServerMessage::Failure(ref failure)
             if failure.code == ManagementFailureCode::InvalidRequest
     ));
-    drop(malformed);
-    thread::sleep(Duration::from_millis(150));
+    wait_eof(malformed, &management_path, "wait for malformed peer EOF")?;
 
     fs::set_permissions(&record_path, fs::Permissions::from_mode(0o640))?;
     let (response, rejected) = acquire_management(&record_path, &identity)?;
@@ -2651,14 +2677,12 @@ fn management_authority_negatives_fail_closed_without_stopping_session() -> Test
         ManagementServerMessage::Failure(ref failure)
             if failure.code == ManagementFailureCode::InvalidIdentity
     ));
-    drop(rejected);
+    rejected.wait_eof("wait for management record mode refusal EOF")?;
     fs::set_permissions(&record_path, fs::Permissions::from_mode(0o600))?;
-    thread::sleep(Duration::from_millis(150));
 
     let (response, lease) = acquire_management(&record_path, &identity)?;
     assert_eq!(response, ManagementServerMessage::Lease(identity.clone()));
-    drop(lease);
-    thread::sleep(Duration::from_millis(150));
+    lease.release()?;
 
     fs::remove_file(&socket)?;
     let replacement = UnixListener::bind(&socket)?;
@@ -2669,7 +2693,7 @@ fn management_authority_negatives_fail_closed_without_stopping_session() -> Test
         ManagementServerMessage::Failure(ref failure)
             if failure.code == ManagementFailureCode::InvalidIdentity
     ));
-    drop(rejected);
+    rejected.wait_eof("wait for replacement endpoint refusal EOF")?;
 
     fs::write(&natural_exit, b"exit")?;
     assert_eq!(server.wait()?.code(), Some(23));
