@@ -5,6 +5,17 @@ orbit-fork-and-socket = { max-threads = 1 }
 update-signals = { max-threads = 1 }
 real-pty = { max-threads = 1 }
 
+[profile.default]
+default-filter = 'not (package(=eon-bench) & binary(=gate)) & not test(/(^|::)soak(_|::|$)/)'
+
+[profile.bench-gate]
+default-filter = 'package(=eon-bench) & binary(=gate)'
+
+[profile.soak]
+default-filter = 'test(/(^|::)soak(_|::|$)/) & not (package(=eon-bench) & binary(=gate))'
+slow-timeout = { period = "60s", terminate-after = 5 }
+global-timeout = "25m"
+
 [[profile.default.overrides]]
 filter = '''
 package(/^yazelix-orbit$/) & (

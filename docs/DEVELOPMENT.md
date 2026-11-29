@@ -147,15 +147,18 @@ runs do not include doctests. `list` and `--doc` must be the first argument to
 `eon-test list` to build and discover tests without executing them.
 Use native nextest controls: `--run-ignored only`, `--test-threads N` and
 `--no-capture` before `--`, and `--cargo-profile NAME` for the Cargo profile.
-`.config/nextest.toml` preserves the Orbit fork/socket, update signal and real-PTY
-test locks across nextest processes. Other tests run with nextest's default
-CPU-count concurrency, configurable with `--test-threads`; the three groups stay
-at one concurrent test to preserve their safety constraints. The config also
-shows the output of Orbit's
-`metadata_observer_streams_inactive_title_and_cwd_without_owning_input` when it
-passes: one line on where its slow phase's time goes. Nextest discovers this
-config for the root workspace. Separate `--manifest-path` workspaces use their
-own nextest configuration; their tests have no shared lock groups.
+`.config/nextest.toml` defines workspace test locks and Orbit's metadata observer timing.
+Separate `--manifest-path` workspaces use their own config. Default workspace runs
+exclude eon-bench's `gate` binary (profile `bench-gate`) and soak-named tests (profile `soak`).
+
+Quarantine new real-process, PTY, Boat or VM tests in `mod soak`, `mod soak_*`
+or `soak_*` functions. Update name-keyed overrides in `.config/nextest.toml` in the same rename.
+Graduate after three consecutive scheduled passes that ran the test and record their run IDs in its bead.
+For Darwin, also pass `nix develop -c eon-test --workspace --profile soak --no-tests=fail`
+on an isolated Apple Silicon host. Quarantining a package's only macOS tests makes mac-proof's
+per-package `eon-test` exit 4. A failed, skipped or missing night or a material change resets the streak.
+The lead records red soak nights in the owning bead. For a red nightly Tier 1 run, the lead files a bug
+naming the tested SHA and blocks the next release until the gate is green.
 
 The runner invokes cargo-nextest directly from the flake's patched nixpkgs pin. Its sandbox
 environment, namespaces, sockets and writable paths are the same for nextest and
@@ -296,7 +299,7 @@ cancellation groups.
 `workspace-tests` builds release Orbit directly from source and supplies it as
 `ORBIT_BIN`, so a failing package dependency cannot block test collection. It
 runs release-profile ordinary workspace executable tests through `eon-test`
-and nextest without fail-fast, then workspace doctests without fail-fast,
+and nextest without fail-fast, then Tier 1 via `bench-gate` and workspace doctests without fail-fast,
 then ignored tests from `eon` and `eon-runtime`, then Orbit's Darwin clippy,
 then Orbit's ignored `real_pty` checks, each ignored set one at a time. Later
 phases still run after a test failure; any failed phase keeps the job failed.
@@ -505,9 +508,9 @@ stops the check; a rerun starts over, and leftovers may need
 
 ## Benchmark harness
 
-`nix run .#bench -- <suite> --out DIR` runs a suite of `eon-bench`
-(`eon/tools/eon-bench`), a development tool outside Eon's closure; `eon-test`
-runs its tests. `libc` supplies PTYs, termios and the machine facts, whose
+`nix run .#bench -- <suite> --out DIR` runs `eon-bench` (`eon/tools/eon-bench`), a development
+tool outside Eon's closure. Default `eon-test` runs its ordinary tests. Run the [Tier 1 gate](#output-regression-gate) explicitly.
+`libc` supplies PTYs, termios and the machine facts, whose
 layouts differ by platform, and the in-tree `orbit-protocol` crate its Orbit
 client's wire format; it has no other dependency. `eon-bench COMMAND --help`
 documents each command, its flags and defaults.
@@ -610,9 +613,10 @@ counts `pty_bytes` and `pty_reads`.
 
 ### Output regression gate
 
-`eon-test` runs the bench crate's timing-free attached-Orbit check: all six
-seeded corpora as 64 KiB whole-unit prefixes at 80x24, paced by status replies
-and client drains. Published revisions must be contiguous, and the client
+Run Tier 1 with `nix develop -c eon-test -p eon-bench --profile bench-gate --no-tests=fail`. Darwin `workspace-tests` includes it.
+For standalone mac-proof, run Tier 1 separately on the same Mac and tree.
+This timing-free attached-Orbit check drives six seeded 64 KiB whole-unit prefixes
+at 80x24, paced by status replies and client drains. Published revisions must be contiguous, and the client
 must receive a strictly increasing selection of them, never one twice, that
 ends at the last one published, after every chunk and at the end (ORB-C4). A
 client that falls behind may skip revisions, because Orbit replaces a queued
@@ -631,7 +635,7 @@ A text projection does not prove style/graphics fidelity.
 
 The text oracles are frozen captures from the accepted Orbit. After an approved
 terminal-behavior change, run
-`nix develop -c eon-test -p eon-bench --test gate --no-capture`.
+`nix develop -c eon-test -p eon-bench --profile bench-gate --no-tests=fail --no-capture`.
 A mismatch prints replacement text between `ACTUAL-BEGIN` and
 `ACTUAL-END`; verify it against the intended behavior, update only that corpus's
 `eon/tools/eon-bench/tests/fixtures/gate/<id>.txt`, then rerun for the next case.
@@ -1577,12 +1581,10 @@ eonbase installs Eon's built executable under its own name, so the eon crate
 compiles once for both.
 
 On Linux, `.#default`, `.#eonbase` and `.#checks.x86_64-linux.default` require
-`.#checks.x86_64-linux.eon-tests` as a build-only dependency. This Crane
-cargoNextest check runs every eon/eon-runtime executable
-test: regular tests in parallel under `.config/nextest.toml`'s process locks,
-then ignored tests one at a time against packaged release Orbit. Cargo runs
-their doctests separately. The check retains its discovered test inventory in
-`test-list.json`; build it directly with
+`.#checks.x86_64-linux.eon-tests` as a build-only dependency. This Crane check runs the default
+profile's executable tests for Eon, Runtime, Rota and Boat under the workspace process locks,
+then selected ignored tests one at a time against packaged release Orbit. Cargo runs their
+doctests separately. The check retains `test-list.json`. Build it directly with
 `nix build --out-link result-eon-tests .#checks.x86_64-linux.eon-tests`.
 
 Eon's Linux package compiles the release executable with thin LTO.
