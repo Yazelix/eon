@@ -54,6 +54,27 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### AppKit event-path driver macOS `objc2-core-graphics` dev-dep edge (eon-33cww.4.2)
+
+For `eon-33cww.4.2` R6 over `84432772`, `venus/Cargo.toml` adds
+`objc2-core-graphics = "=0.3.2"` (with `CGEvent` and `CGEventTypes`) and
+`objc2-app-kit`'s `"objc2-core-graphics"` feature strictly under
+`[target.'cfg(target_os = "macos")'.dev-dependencies]` so the macOS AppKit
+event-path test driver constructs right-mouse `NSEvent`s via
+`NSEvent::mouseEventWithType` -> `.CGEvent()` -> `NSEvent::eventWithCGEvent`.
+The workspace `Cargo.lock` gains only one line (`"objc2-core-graphics",` in
+`yazelix-venus`'s dependency list) and zero new packages, versions, checksums,
+sources, or target runtime/native selections on Linux. `archive-notices
+propose-audit-renewal` against realized notice input
+`/nix/store/pazdhqwviqyrfbhcahyfd5nzs84zdnhd-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `ee53a0d3` → `c158523e` for Eon, `c7f4daaf` →
+`53337a3d` for Orbit, `308b2bee` → `53746208` for Venus, and `32e43804` →
+`8d0e074f` for `venus-rune-preview`. The other nine producers' graphs are
+unchanged. This records no new license decision.
+
 ### Rune AccessKit viewport and state pin bump (eon-yp6vg.79)
 
 For `eon-yp6vg.79` over `e3ff86a4`, `Cargo.toml`, `venus/Cargo.toml`,

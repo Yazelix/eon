@@ -30,8 +30,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+const WORKER_FLAGS: [&str; 2] = ["--cursor-effect-v1", "none"];
+const HOLD_KEY: (&str, u8) = ("18", b'1');
+
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
+}
+fn sec(n: u64) -> Duration {
+    Duration::from_secs(n)
 }
 fn err<E: std::fmt::Display>(ctx: &str) -> impl FnOnce(E) -> String + '_ {
     move |e| format!("{ctx}: {e}")
@@ -80,22 +86,18 @@ impl TraceCollector {
     fn bind(path: &Path, ack_sock: Option<PathBuf>) -> Result<Self, String> {
         let sock = UnixDatagram::bind(path).map_err(err("bind trace"))?;
         set_socket_recv_buffer_size(&sock, 256 * 1024).map_err(err("trace rcvbuf"))?;
-        sock.set_read_timeout(Some(ms(50)))
-            .map_err(err("trace rto"))?;
-        sock.set_write_timeout(Some(ms(50)))
-            .map_err(err("trace wto"))?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let lines = Arc::new(Mutex::new(Vec::new()));
+        let to = Some(ms(50));
+        sock.set_read_timeout(to).map_err(err("trace rto"))?;
+        sock.set_write_timeout(to).map_err(err("trace wto"))?;
+        let (stop, lines): (Arc<AtomicBool>, Arc<Mutex<Vec<String>>>) = Default::default();
         let (s2, l2) = (stop.clone(), lines.clone());
         let handle = thread::spawn(move || {
             let (mut buf, mut storm, mut kind, mut idx) = ([0u8; 4096], false, None::<char>, 0u64);
-            while let Ok(n) = sock.recv(&mut buf).or_else(|e| {
-                if s2.load(Ordering::Relaxed) {
-                    Err(e)
-                } else {
-                    Ok(0)
-                }
-            }) {
+            let done = || s2.load(Ordering::Relaxed);
+            while let Ok(n) = sock
+                .recv(&mut buf)
+                .or_else(|e| (!done()).then_some(0).ok_or(e))
+            {
                 if n == 0 {
                     continue;
                 }
@@ -149,14 +151,12 @@ fn main() -> ExitCode {
     if args.iter().any(|a| a == "--list") {
         return ExitCode::SUCCESS;
     }
+    let rc = |r: Result<bool, String>, p: &str| match r.inspect_err(|e| eprintln!("{p}: {e}")) {
+        Ok(true) => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    };
     if args.first().map(String::as_str) == Some("--pty-payload") {
-        return match pty_payload(&args[1..]) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("pty-payload: {e}");
-                ExitCode::FAILURE
-            }
-        };
+        return rc(pty_payload(&args[1..]).map(|()| true), "pty-payload");
     }
     if env::var_os("EON_APPKIT_DRIVER_WORKER").is_some() {
         #[cfg(target_os = "macos")]
@@ -164,26 +164,19 @@ fn main() -> ExitCode {
         #[cfg(not(target_os = "macos"))]
         return ExitCode::FAILURE;
     }
-    let out = driver_flag(&args, "--out").or_else(|| {
+    let env_out = || {
         env::var("EON_APPKIT_PROOF_OUT")
             .ok()
             .filter(|s| !s.is_empty())
-    });
-    let Some(out) = out else {
+    };
+    let Some(out) = driver_flag(&args, "--out").or_else(env_out) else {
         if has_driver_flag(&args) {
             eprintln!("appkit-event-driver: --out DIR or EON_APPKIT_PROOF_OUT is required");
             return ExitCode::FAILURE;
         }
         return ExitCode::SUCCESS;
     };
-    match run_parent(&args, Path::new(&out)) {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
-        Err(e) => {
-            eprintln!("appkit-event-driver: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    rc(run_parent(&args, Path::new(&out)), "appkit-event-driver")
 }
 
 fn run_parent(args: &[String], out: &Path) -> Result<bool, String> {
@@ -224,7 +217,7 @@ fn run_parent(args: &[String], out: &Path) -> Result<bool, String> {
         put(cell_out.join("receipt.json"), &cell)?;
         cells.push(cell);
     }
-    let summary = result_json(platform, &host, cells);
+    let summary = result_json(platform, &host, &WORKER_FLAGS, cells);
     put(out.join("result.json"), &summary)?;
     Ok(summary["result"] == "pass")
 }
@@ -237,15 +230,22 @@ fn run_cell(
     idx: usize,
     cell_out: &Path,
 ) -> Result<(Value, Vec<String>), String> {
+    let stderr_path = cell_out.join("venus.stderr.log");
+    let metrics_path = cell_out.join("metrics.json");
+    for p in [&metrics_path, &cell_out.join("trace.log")] {
+        if let Err(e) = fs::remove_file(p)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            return Err(format!("remove {}: {e}", p.display()));
+        }
+    }
     let run_dir = match env::var_os("EON_APPKIT_RUN_ROOT").filter(|s| !s.is_empty()) {
         Some(root) => PathBuf::from(root).join(idx.to_string()),
         None => PathBuf::from(format!("/tmp/ev-{}-{idx}", std::process::id())),
     };
     let _ = fs::remove_dir_all(&run_dir);
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&run_dir)
-        .map_err(err("tmp"))?;
+    let mut db = fs::DirBuilder::new();
+    db.mode(0o700).create(&run_dir).map_err(err("tmp"))?;
     let mut guard = CellGuard {
         run_dir: run_dir.clone(),
         children: Vec::new(),
@@ -253,39 +253,40 @@ fn run_cell(
     let (trace_sock, orbit_sock) = (run_dir.join("t.sock"), run_dir.join("o.sock"));
     let ack_sock = (fixture == "modifier-storm").then(|| run_dir.join("m.sock"));
     let collector = TraceCollector::bind(&trace_sock, ack_sock)?;
+    let spawn = |mut c: Command, f: fs::File, tag| {
+        c.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(f));
+        c.spawn().map_err(err(tag))
+    };
     let start_orbit = |g: &mut CellGuard| -> Result<(), String> {
         let log = fs::File::create(cell_out.join("orbit.stderr.log")).map_err(err("orbit log"))?;
         let s = orbit_sock.to_string_lossy();
         let (e, d) = (exe.to_string_lossy(), run_dir.to_string_lossy());
         let mut cmd = Command::new(orbit);
         cmd.args(["serve", &s, "--", &e, "--pty-payload", fixture, &d]);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(log));
         let i = g.children.len();
-        g.children.push(cmd.spawn().map_err(err("orbit"))?);
-        let end = Instant::now() + Duration::from_secs(10);
+        g.children.push(spawn(cmd, log, "orbit")?);
+        let end = Instant::now() + sec(10);
         while !orbit_sock.exists() && Instant::now() < end {
             if let Ok(Some(st)) = g.children[i].try_wait() {
                 return Err(format!("orbit exited {st} before publishing socket"));
             }
             thread::sleep(ms(20));
         }
-        orbit_sock
-            .exists()
-            .then_some(())
-            .ok_or_else(|| "orbit socket did not appear".into())
+        if !orbit_sock.exists() {
+            return Err("orbit socket did not appear".into());
+        }
+        Ok(())
     };
     let mut need_orbit = fixture.starts_with("moving-caret-");
     if !need_orbit {
         start_orbit(&mut guard)?;
     }
-    let stderr_path = cell_out.join("venus.stderr.log");
-    let metrics_path = cell_out.join("metrics.json");
     let stderr_file = fs::File::create(&stderr_path).map_err(err("stderr"))?;
     let worker_idx = guard.children.len();
     let mut cmd = Command::new(exe);
-    cmd.arg(&orbit_sock).envs([
+    cmd.args(WORKER_FLAGS).arg(&orbit_sock).envs([
         ("EON_APPKIT_DRIVER_WORKER", Path::new("1")),
         ("EON_APPKIT_FIXTURE", Path::new(fixture)),
         ("EON_APPKIT_HOST", Path::new(host)),
@@ -294,33 +295,45 @@ fn run_cell(
         ("EON_APPKIT_MAC_PROOF", mac_proof),
         ("EON_BENCH_TRACE", &trace_sock),
     ]);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(stderr_file));
-    guard.children.push(cmd.spawn().map_err(err("worker"))?);
-    let end = Instant::now() + timeout;
+    guard.children.push(spawn(cmd, stderr_file, "worker")?);
+    let (end, mut metrics_at) = (Instant::now() + timeout, None::<Instant>);
     let status = loop {
         if need_orbit && run_dir.join("primed").exists() {
-            start_orbit(&mut guard)?;
+            if let Err(e) = start_orbit(&mut guard) {
+                break Err(e);
+            }
             need_orbit = false;
+        }
+        if metrics_at.is_none() && metrics_path.exists() {
+            metrics_at = Some(Instant::now());
         }
         match guard.children[worker_idx].try_wait() {
             Ok(Some(st)) => break Ok(st),
+            Ok(None) if metrics_at.is_some_and(|t| t.elapsed() >= sec(10)) => {
+                break Err("worker still running 10s after metrics.json".into());
+            }
             Ok(None) if Instant::now() < end => thread::sleep(ms(25)),
-            _ => break Err("cell timed out".to_owned()),
+            _ => break Err("cell timed out".into()),
         }
-    }?;
+    };
     drop(guard);
-    let trace = parse_trace(&collector.finish(), expected_windows(fixture));
-    let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
-    let raw = fs::read_to_string(&metrics_path).unwrap_or_default();
-    let v: Value = serde_json::from_str(&raw)
-        .map_err(|_| format!("worker exited {status} without metrics.json"))?;
-    let (counts, mut failures) = evaluate(fixture, &v, &trace, &stderr);
-    if !status.success() && failures.is_empty() {
-        failures.push(format!("worker exited {status}"));
+    let raw_trace = collector.finish();
+    let res = status.and_then(|st| {
+        let trace = parse_trace(&raw_trace, expected_windows(fixture));
+        let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
+        let raw = fs::read_to_string(&metrics_path).unwrap_or_default();
+        let v: Value = serde_json::from_str(&raw)
+            .map_err(|_| format!("worker exited {st} without metrics.json"))?;
+        let (counts, mut failures) = evaluate(fixture, &v, &trace, &stderr);
+        if !st.success() && failures.is_empty() {
+            failures.push(format!("worker exited {st}"));
+        }
+        Ok((counts, failures))
+    });
+    if !matches!(&res, Ok((_, f)) if f.is_empty()) {
+        let _ = fs::write(cell_out.join("trace.log"), raw_trace.join("\n"));
     }
-    Ok((counts, failures))
+    res
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) {
@@ -345,12 +358,12 @@ fn pty_payload(args: &[String]) -> Result<(), String> {
     let life_dead = || {
         life.as_ref()
             .is_some_and(|mut s| match s.read(&mut [0; 1]) {
-                Ok(1..) => false,
+                Ok(0) => true,
+                Ok(_) => false,
                 Err(e) => !matches!(
                     e.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
                 ),
-                Ok(0) => true,
             })
     };
     let done = || !dir.exists() || dir.join("finish").exists() || life_dead();
@@ -396,7 +409,7 @@ fn pty_payload(args: &[String]) -> Result<(), String> {
                             acc.extend_from_slice(&buf[..n]);
                             atomic_write(&dir.join("committed.txt"), &acc);
                         } else {
-                            count += buf[..n].iter().filter(|&&b| b == b'x').count() as u64;
+                            count += buf[..n].iter().filter(|&&b| b == HOLD_KEY.1).count() as u64;
                             atomic_write(&dir.join("count.txt"), count.to_string().as_bytes());
                             put(&format!("\r{count} "));
                         }
@@ -463,11 +476,12 @@ mod appkit {
         sel,
     };
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
-        NSResponder, NSView, NSWindow,
+        NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSEvent,
+        NSEventModifierFlags, NSEventType, NSResponder, NSRunningApplication, NSView, NSWindow,
     };
+    use objc2_core_graphics::{CGEvent, CGEventField};
     use objc2_foundation::{
-        NSNotFound, NSNotificationCenter, NSPoint, NSRange, NSRect, NSSize, NSString,
+        NSNotFound, NSNotificationCenter, NSPoint, NSProcessInfo, NSRange, NSRect, NSSize, NSString,
     };
     use serde_json::json;
     use std::{
@@ -501,26 +515,32 @@ mod appkit {
             .into_iter()
             .all(|s| r.respondsToSelector(s))
         };
+        let view = || win.contentView().map(Retained::into_super);
         let resp = win
             .firstResponder()
             .filter(|r| has_ime(r))
-            .or_else(|| {
-                win.contentView()
-                    .map(Retained::into_super)
-                    .filter(|r| has_ime(r))
-            })
+            .or_else(|| view().filter(|r| has_ime(r)))
             .ok_or("no NSTextInputClient responder")?;
         Ok((win, TextInputClient(resp)))
     }
 
-    fn activate_and_focus(mtm: MainThreadMarker) -> Result<bool, String> {
-        let app = NSApplication::sharedApplication(mtm);
-        let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-        #[allow(deprecated)]
-        app.activateIgnoringOtherApps(true);
+    fn focus_window(mtm: MainThreadMarker, activate: bool) -> Result<bool, String> {
         let (win, client) = focused_client(mtm)?;
-        win.makeKeyAndOrderFront(None);
-        let _ = win.makeFirstResponder(Some(&client.0));
+        if activate {
+            let app = NSApplication::sharedApplication(mtm);
+            let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+            #[allow(deprecated)]
+            let _ = NSRunningApplication::currentApplication().activateWithOptions(
+                NSApplicationActivationOptions::ActivateAllWindows
+                    | NSApplicationActivationOptions::ActivateIgnoringOtherApps,
+            );
+            if app.respondsToSelector(sel!(activate)) {
+                app.activate();
+            }
+            win.orderFrontRegardless();
+            win.makeKeyAndOrderFront(None);
+            let _ = win.makeFirstResponder(Some(&client.0));
+        }
         Ok(win.isKeyWindow())
     }
 
@@ -623,21 +643,37 @@ mod appkit {
         (before, read_count(dir).saturating_sub(before))
     }
 
+    fn resize_content_no_display(win: &NSWindow, size: NSSize) {
+        let cur = win.frame();
+        let mut next = win.frameRectForContentRect(NSRect::new(NSPoint::new(0.0, 0.0), size));
+        next.origin = NSPoint::new(
+            cur.origin.x,
+            cur.origin.y + cur.size.height - next.size.height,
+        );
+        win.setFrame_display(next, false);
+    }
+
     pub fn run_worker() -> ExitCode {
         let env_s = |k| env::var(k).unwrap_or_default();
-        let (fixture, dir) = (
-            env_s("EON_APPKIT_FIXTURE"),
-            PathBuf::from(env_s("EON_APPKIT_DIR")),
+        let env_p = |k| PathBuf::from(env_s(k));
+        let fixture = env_s("EON_APPKIT_FIXTURE");
+        let (dir, mac_proof, out_metrics) = (
+            env_p("EON_APPKIT_DIR"),
+            env_p("EON_APPKIT_MAC_PROOF"),
+            env_p("EON_APPKIT_METRICS"),
         );
-        let mac_proof = PathBuf::from(env_s("EON_APPKIT_MAC_PROOF"));
-        let out_metrics = PathBuf::from(env_s("EON_APPKIT_METRICS"));
         let host = env::var("EON_APPKIT_HOST").unwrap_or_else(|_| "venus".into());
         thread::spawn(move || {
-            let ready = wait_until(Duration::from_secs(15), ms(25), || {
-                matches!(on_main(activate_and_focus), Ok(true))
+            let (pid, mut last_act) = (std::process::id().to_string(), None);
+            let ready = wait_until(sec(15), ms(25), || {
+                let want = last_act.is_none_or(|t: Instant| t.elapsed() >= ms(400));
+                let ok = on_main(|m| focus_window(m, want));
+                if want && matches!(ok, Ok(false)) {
+                    last_act = Some(Instant::now());
+                }
+                matches!(ok, Ok(true))
             });
             let metrics = if ready {
-                let pid = std::process::id().to_string();
                 let res = match fixture.as_str() {
                     "static-echo" => drive_echo(&dir),
                     "moving-caret-30" | "moving-caret-60" => drive_caret(&dir),
@@ -648,13 +684,21 @@ mod appkit {
                 };
                 res.unwrap_or_else(|e| json!({"driver_error": e}))
             } else {
-                let d = on_main(activate_and_focus)
-                    .err()
-                    .unwrap_or_else(|| "not key window".into());
-                json!({"driver_error": format!("startup timeout (15s): {d}")})
+                let (d, a, v) = on_main(|m| {
+                    let a = NSApplication::sharedApplication(m).isActive();
+                    let v = main_window(m).is_some_and(|w| w.isVisible());
+                    let d = focus_window(m, false)
+                        .err()
+                        .unwrap_or_else(|| "not key window".into());
+                    (d, a, v)
+                });
+                json!({"driver_error": format!("startup timeout (15s): {d} (active={a}, visible={v})")})
             };
             let _ = fs::write(&out_metrics, serde_json::to_string(&metrics).unwrap());
-            on_main(|m| main_window(m).into_iter().for_each(|w| w.close()));
+            on_main(|m| match main_window(m) {
+                Some(w) => w.performClose(None),
+                None => NSApplication::sharedApplication(m).terminate(None),
+            });
         });
         let res = match host.as_str() {
             #[cfg(feature = "candidate-rune")]
@@ -752,11 +796,8 @@ mod appkit {
         });
         drain(150);
         let tail_start = caret_rect([0; 4]);
-        let parked = ticked
-            && motion_dwelled
-            && tail_start[2] > 0
-            && tail_start[3] > 0
-            && tail_start[0] == col1_x;
+        let [tx, _, tw, th] = tail_start;
+        let parked = ticked && motion_dwelled && tw > 0 && th > 0 && tx == col1_x;
         last = tail_start;
         let mut tail_rc = 0u64;
         trace_window("tail", || {
@@ -778,65 +819,57 @@ mod appkit {
 
     fn drive_repeat(dir: &Path, mac_proof: &Path, pid: &str) -> Result<Value, String> {
         wait_ready(dir)?;
-        let (rs, ds, is) = (
-            HOLD_REPEATS.to_string(),
-            REPEAT_DELAY_MS.to_string(),
-            REPEAT_INTERVAL_MS.to_string(),
-        );
-        let args = [
-            "hold-repeat",
-            pid,
-            "7",
-            "0",
-            &rs,
-            &ds,
-            &is,
-            "--cancel-on-eof",
-        ];
-        let run_rep = |tag: &'static str, cancel_at: Option<u64>| -> Result<(bool, u64), String> {
-            let mut child = Command::new(mac_proof)
-                .args(args)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .map_err(err(tag))?;
-            let (saw, keep) = match cancel_at {
-                Some(target) => {
-                    let s = wait_until(ms(1500), ms(20), || read_count(dir) >= target);
-                    drop(child.stdin.take());
-                    (s, None)
-                }
-                None => (false, child.stdin.take()),
-            };
+        let [rs, ds, is] =
+            [HOLD_REPEATS, REPEAT_DELAY_MS, REPEAT_INTERVAL_MS].map(|v| v.to_string());
+        let args = [pid, HOLD_KEY.0, "0", &rs, &ds, &is];
+        // At `stop` bytes, closes stdin or (`hide`) hides this app; non-zero exit -> `Ok(Err(stderr))`.
+        type Rep = Result<(bool, Result<u64, String>), String>;
+        let run_rep = |tag: &'static str, stop: Option<u64>, hide: bool| -> Rep {
+            let (mut cmd, piped) = (Command::new(mac_proof), Stdio::piped);
+            cmd.arg("hold-repeat").args(args).arg("--cancel-on-eof");
+            cmd.stdin(piped()).stdout(piped()).stderr(piped());
+            let mut child = cmd.spawn().map_err(err(tag))?;
+            let mut keep = child.stdin.take();
+            let saw = stop.is_some_and(|t| wait_until(ms(1500), ms(20), || read_count(dir) >= t));
+            if hide {
+                on_main(|m| NSApplication::sharedApplication(m).hide(None));
+            } else if stop.is_some() {
+                drop(keep.take());
+            }
             let o = child.wait_with_output().map_err(err(tag))?;
             drop(keep);
-            if !o.status.success() {
-                return Err(format!("{tag} exited {}", o.status));
+            if hide {
+                on_main(|m| NSApplication::sharedApplication(m).unhideWithoutActivation());
             }
             drain(100);
+            let e = String::from_utf8_lossy(&o.stderr);
+            if !o.status.success() {
+                return Ok((saw, Err(format!("{tag} exited {}: {}", o.status, e.trim()))));
+            }
             let j: Value = serde_json::from_slice(&o.stdout).map_err(err(tag))?;
-            Ok((saw, j["sent_repeats"].as_u64().unwrap_or(0)))
+            Ok((saw, Ok(j["sent_repeats"].as_u64().unwrap_or(0))))
         };
-        let (_, hold_sent) = trace_window("hold", || run_rep("hold-repeat", None))?;
+        let hold_sent = trace_window("hold", || run_rep("hold-repeat", None, false))?.1?;
         let (held, dwell) = measure_dwell(dir);
         let before = read_count(dir);
         let (saw_input, cancel_sent) =
-            trace_window("cancel", || run_rep("cancel", Some(before + 3)))?;
-        let (after_settle, c_dwell) = measure_dwell(dir);
+            trace_window("cancel", || run_rep("cancel", Some(before + 3), false))?;
+        let (cancel_sent, (after_settle, c_dwell)) = (cancel_sent?, measure_dwell(dir));
+        let base = read_count(dir);
+        let (saw_f, lost) = trace_window("focus", || run_rep("focus", Some(base + 3), true))?;
+        let (after_f, f_dwell) = measure_dwell(dir);
         Ok(json!({
             "hold_sent": hold_sent, "held_bytes": held, "dwell_bytes": dwell,
             "cancel_saw_input": saw_input, "cancel_bytes": after_settle.saturating_sub(before),
             "cancel_sent": cancel_sent, "cancel_dwell_bytes": c_dwell,
+            "focus_saw_input": saw_f, "focus_bytes": after_f.saturating_sub(base),
+            "focus_error": lost.err().unwrap_or_default(), "focus_dwell_bytes": f_dwell,
         }))
     }
 
     fn drive_configure(dir: &Path) -> Result<Value, String> {
         wait_ready(dir)?;
-        on_main(|m| {
-            main_window(m)
-                .into_iter()
-                .for_each(|w| w.setContentSize(NSSize::new(960.0, 600.0)));
-        });
+        on_main(|m| main_window(m).map(|w| w.setContentSize(NSSize::new(960.0, 600.0))));
         drain(150);
         let (mut same_rc, mut last) = (0u64, caret_rect([0; 4]));
         trace_window("same", || {
@@ -858,17 +891,40 @@ mod appkit {
             for i in 0..MODES {
                 let h = if i.is_multiple_of(2) { 520.0 } else { 600.0 };
                 on_main(|m| {
-                    let (w, _) = focused_client(m)?;
+                    let (w, c) = focused_client(m)?;
                     let scale = w.backingScaleFactor();
                     let (pw, ph) = ((960.0 * scale).round() as u32, (h * scale).round() as u32);
                     yazelix_venus::bench_trace("driver_probe", format_args!("{i} {pw}x{ph}"));
-                    w.setContentSize(NSSize::new(960.0, h));
+                    resize_content_no_display(&w, NSSize::new(960.0, h));
+                    let view = w.contentView().ok_or("no contentView")?;
+                    let win_pt = view.convertPoint_toView(NSPoint::new(100.0, 100.0), None);
+                    let ts = NSProcessInfo::processInfo().systemUptime();
+                    let wnum = w.windowNumber();
                     for ty in [NSEventType::RightMouseDown, NSEventType::RightMouseUp] {
-                        let ev = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-                            ty, NSPoint::new(100.0, 100.0), NSEventModifierFlags::empty(), 0.0,
-                            w.windowNumber(), None, 0, 1, 1.0,
-                        ).ok_or("no RightMouse NSEvent")?;
-                        w.sendEvent(&ev);
+                        let base = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                            ty, win_pt, NSEventModifierFlags::empty(), ts, wnum, None, 0, 1, 1.0,
+                        )
+                        .ok_or("no RightMouse base NSEvent")?;
+                        let cg = base.CGEvent().ok_or("no RightMouse CGEvent")?;
+                        let bf = CGEventField::MouseEventButtonNumber;
+                        CGEvent::set_integer_value_field(Some(&cg), bf, 1);
+                        let ev = NSEvent::eventWithCGEvent(&cg).ok_or("no RightMouse NSEvent")?;
+                        if ev.buttonNumber() != 1 {
+                            return Err(format!("RightMouse buttonNumber {}", ev.buttonNumber()));
+                        }
+                        let loc = view.convertPoint_fromView(ev.locationInWindow(), None);
+                        let r = view.bounds();
+                        let inside = (r.origin.x..r.origin.x + r.size.width).contains(&loc.x)
+                            && (r.origin.y..r.origin.y + r.size.height).contains(&loc.y);
+                        if !inside {
+                            let ew = ev.windowNumber();
+                            return Err(format!("RightMouse out: {loc:?} !in {r:?} win={ew}"));
+                        }
+                        if ty == NSEventType::RightMouseDown {
+                            c.0.rightMouseDown(&ev);
+                        } else {
+                            c.0.rightMouseUp(&ev);
+                        }
                     }
                     Ok::<_, String>(())
                 })?;
@@ -891,8 +947,7 @@ mod appkit {
     fn drive_modifiers(dir: &Path, mac_proof: &Path, pid: &str) -> Result<Value, String> {
         wait_ready(dir)?;
         let ack = UnixDatagram::bind(dir.join("m.sock")).map_err(err("bind m.sock"))?;
-        ack.set_read_timeout(Some(ms(500)))
-            .map_err(err("m.sock timeout"))?;
+        ack.set_read_timeout(Some(ms(500))).map_err(err("m.sock"))?;
         let (mut changes, mut last, pairs) = (0u64, caret_rect([0; 4]), MODIFIER_PAIRS.to_string());
         let (mut missed_acks, mut extra_acks, mut driver_err) = (0u64, 0u64, None::<String>);
         let drain_extra = |buf: &mut [u8; 16]| -> Result<u64, String> {
@@ -905,13 +960,11 @@ mod appkit {
             Ok(n)
         };
         trace_window("storm", || -> Result<(), String> {
-            let mut child = Command::new(mac_proof)
-                .args(["flags-changed", pid, &pairs, "--step"])
+            let mut cmd = Command::new(mac_proof);
+            cmd.args(["flags-changed", pid, &pairs, "--step"])
                 .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::inherit())
-                .spawn()
-                .map_err(err("flags-changed"))?;
+                .stdout(Stdio::piped());
+            let mut child = cmd.spawn().map_err(err("flags-changed"))?;
             let mut stdin = child.stdin.take().ok_or("flags-changed stdin")?;
             let mut stdout = BufReader::new(child.stdout.take().ok_or("flags-changed stdout")?);
             let (mut line, mut buf) = (String::new(), [0u8; 16]);

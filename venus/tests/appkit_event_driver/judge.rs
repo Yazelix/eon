@@ -8,7 +8,7 @@ pub const FIXTURES: [(&str, &[&str]); 6] = [
     ("static-echo", &["echo"]),
     ("moving-caret-30", &["motion", "tail"]),
     ("moving-caret-60", &["motion", "tail"]),
-    ("held-repeat", &["hold", "cancel"]),
+    ("held-repeat", &["hold", "cancel", "focus"]),
     ("configure-storm", &["same", "resize"]),
     ("modifier-storm", &["storm"]),
 ];
@@ -34,16 +34,9 @@ pub fn host_platform() -> &'static str {
 }
 
 pub fn has_driver_flag(args: &[String]) -> bool {
-    const F: &[&str] = &[
-        "--out",
-        "--host",
-        "--orbit",
-        "--mac-proof",
-        "--only",
-        "--deadline",
-    ];
+    const F: &str = "--out --host --orbit --mac-proof --only --deadline";
     args.iter()
-        .any(|a| a.split('=').next().is_some_and(|k| F.contains(&k)))
+        .any(|a| F.split(' ').any(|f| a.split('=').next() == Some(f)))
 }
 
 pub fn driver_flag(args: &[String], name: &str) -> Option<String> {
@@ -139,8 +132,7 @@ pub fn expected_windows(fixture: &str) -> &'static [&'static str] {
 fn record(
     c: &mut WindowCounts,
     probe: &mut Option<ProbeState>,
-    stage: &str,
-    detail: &str,
+    (stage, detail): (&str, &str),
     present: Option<(u64, Option<u64>)>,
     in_ptr: bool,
 ) {
@@ -205,24 +197,20 @@ pub fn parse_trace(lines: &[String], expected: &[&str]) -> TraceSummary {
     let (mut recs, mut max_lost) = (Vec::with_capacity(lines.len()), 0u64);
     for line in lines {
         let p: Vec<&str> = line.splitn(7, '\t').collect();
-        match (
-            p.as_slice(),
-            p.get(2).and_then(|s| s.parse::<u64>().ok()),
-            p.get(4).and_then(|s| s.parse().ok()),
-        ) {
-            (["venus", _, _, _, _, stage, detail], Some(seq), Some(lost)) => {
-                max_lost = max_lost.max(lost);
-                recs.push((seq, *stage, *detail));
-            }
-            _ => out.errors.push(format!("bad trace line: {line}")),
+        if let ["venus", _, s, _, l, stage, detail] = p.as_slice()
+            && let (Ok(seq), Ok(lost)) = (s.parse::<u64>(), l.parse())
+        {
+            max_lost = max_lost.max(lost);
+            recs.push((seq, *stage, *detail));
+        } else {
+            out.errors.push(format!("bad trace line: {line}"));
         }
     }
     if max_lost > 0 {
         out.errors.push(format!("trace lost {max_lost} packet(s)"));
     }
     recs.sort_by_key(|(seq, _, _)| *seq);
-    let (mut active, mut probe): (Option<(String, WindowCounts)>, Option<ProbeState>) =
-        (None, None);
+    let (mut active, mut probe) = (None::<(String, WindowCounts)>, None::<ProbeState>);
     let (mut next_seq, mut saw_grid, mut in_ptr) = (None::<u64>, false, false);
     let (mut last_pres, mut prev_dims) = (None::<(u64, u64)>, None::<(u32, u32)>);
     let finish = |c: &mut WindowCounts, probe: &mut Option<ProbeState>| {
@@ -286,7 +274,7 @@ pub fn parse_trace(lines: &[String], expected: &[&str]) -> TraceSummary {
                     out.saw_grid_after_prime |= out.primed_before_grid.is_some();
                 }
                 if let Some((_, c)) = &mut active {
-                    record(c, &mut probe, stage, detail, present, in_ptr);
+                    record(c, &mut probe, (stage, detail), present, in_ptr);
                 }
             }
         }
@@ -315,15 +303,9 @@ pub fn evaluate(fixture: &str, v: &Value, t: &TraceSummary, stderr: &str) -> (Va
     let b = |k: &str| v[k].as_bool().unwrap_or(false);
     let w = |k: &str| t.windows.get(k).cloned().unwrap_or_default();
     let mut c: Map<String, Value> = v.as_object().cloned().unwrap_or_default();
-    let mut req = |ok: bool, msg: String| {
-        if !ok {
-            f.push(msg);
-        }
-    };
+    let mut req = |ok: bool, msg| (!ok).then(|| f.push(msg));
     let kv = |k: &str| format!("{k} {}", v[k]);
-    let mut set = |k: &str, val: Value| {
-        c.insert(k.into(), val);
-    };
+    let mut set = |k: &str, val: Value| c.insert(k.into(), val);
     match fixture {
         "static-echo" => {
             let e = w("echo");
@@ -356,10 +338,7 @@ pub fn evaluate(fixture: &str, v: &Value, t: &TraceSummary, stderr: &str) -> (Va
             let (hs, cs) = (u("hold_sent"), u("cancel_sent"));
             let (cb, cd) = (u("cancel_bytes"), u("cancel_dwell_bytes"));
             let (hc, cc, saw) = (h.held_key_clears, ca.held_key_clears, b("cancel_saw_input"));
-            req(
-                hs == HOLD_REPEATS,
-                format!("hold_sent {hs} != {HOLD_REPEATS}"),
-            );
+            req(hs == HOLD_REPEATS, format!("hold_sent {hs}"));
             req(u("held_bytes") > HOLD_REPEATS / 2, kv("held_bytes"));
             req(h.frames > 0, "no presented frame during hold".into());
             req(hc >= 1, format!("hold held_key_clears {hc}"));
@@ -367,6 +346,10 @@ pub fn evaluate(fixture: &str, v: &Value, t: &TraceSummary, stderr: &str) -> (Va
             req(saw && cb >= 3, format!("cancel_in {saw}/{cb}"));
             let c_ok = (1..HOLD_REPEATS).contains(&cs) && cc >= 1 && cd == 0;
             req(c_ok, format!("cancel sent={cs} clears={cc} dwell={cd}"));
+            let (fb, fd, fe) = (u("focus_bytes"), u("focus_dwell_bytes"), kv("focus_error"));
+            let f_ok = b("focus_saw_input") && (3..HOLD_REPEATS).contains(&fb) && fd == 0;
+            let lost = fe.contains("target lost focus during repeat burst");
+            req(f_ok && lost, format!("focus in={fb} dwell={fd} {fe}"));
             set("frames", h.frames.into());
             set("hold_held_key_clears", hc.into());
             set("cancel_held_key_clears", cc.into());
@@ -401,10 +384,8 @@ pub fn evaluate(fixture: &str, v: &Value, t: &TraceSummary, stderr: &str) -> (Va
             let m_ok = mp == MODIFIER_PAIRS && mr == MODIFIER_PAIRS;
             req(m_ok, format!("mods {mp}/{mr} != {MODIFIER_PAIRS}"));
             let matched = st.rebuilds == cr + nr && unk == 0;
-            req(
-                matched,
-                format!("rebuilds {} != {cr}+{nr} unk={unk}", st.rebuilds),
-            );
+            let rmsg = format!("rebuilds {} != {cr}+{nr} unk={unk}", st.rebuilds);
+            req(matched, rmsg);
             req(cr == 0, format!("content_rebuilds {cr}"));
             req(ma == 0 && ea == 0, format!("acks missed={ma} extra={ea}"));
             req(u("rect_changes") == 0, kv("rect_changes"));
@@ -423,22 +404,15 @@ pub fn evaluate(fixture: &str, v: &Value, t: &TraceSummary, stderr: &str) -> (Va
     (Value::Object(c), f)
 }
 
-pub fn receipt_json(
-    platform: &str,
-    fix: &str,
-    host: &str,
-    res: &str,
-    fail: &[String],
-    counts: Value,
-) -> Value {
+pub fn receipt_json(p: &str, fix: &str, h: &str, r: &str, f: &[String], c: Value) -> Value {
     json!({
-        "run": format!("{fix}-{host}"), "fixture": fix, "candidate": host,
-        "platform": platform, "host": host, "input_method": "AppKit NSTextInputClient",
-        "result": res, "failures": fail, "counts": counts,
+        "run": format!("{fix}-{h}"), "fixture": fix, "candidate": h,
+        "platform": p, "host": h, "input_method": "AppKit NSTextInputClient",
+        "result": r, "failures": f, "counts": c,
     })
 }
 
-pub fn result_json(platform: &str, host: &str, cells: Vec<Value>) -> Value {
+pub fn result_json(platform: &str, host: &str, worker_flags: &[&str], cells: Vec<Value>) -> Value {
     let ok = !cells.is_empty() && cells.iter().all(|c| c["result"] == "pass");
     json!({
         "schema": 1, "tool": "appkit-event-driver", "suite": "events",
@@ -449,6 +423,7 @@ pub fn result_json(platform: &str, host: &str, cells: Vec<Value>) -> Value {
             "repeat_delay_ms": REPEAT_DELAY_MS, "repeat_interval_ms": REPEAT_INTERVAL_MS,
             "repeat_settle_ms": SETTLE_MS, "same_configures": TOGGLES,
             "resize_modes": MODES, "modifier_pairs": MODIFIER_PAIRS,
+            "worker_flags": worker_flags,
         },
         "cells": cells,
     })

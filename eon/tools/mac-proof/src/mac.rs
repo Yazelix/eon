@@ -72,29 +72,32 @@ mod native {
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy,
         NSBackingStoreType, NSColor, NSRunningApplication, NSScreen, NSWindow,
-        NSWindowCollectionBehavior, NSWindowStyleMask,
+        NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
     };
     use objc2_core_foundation::{
-        CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect,
-        CGSize,
+        CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFRunLoop, CFRunLoopRunResult,
+        CFString, CFType, CGPoint, CGRect, CGSize,
     };
     use objc2_core_graphics::{
         CGBeginDisplayConfiguration, CGCancelDisplayConfiguration, CGCompleteDisplayConfiguration,
         CGConfigureDisplayMirrorOfDisplay, CGConfigureDisplayWithDisplayMode, CGConfigureOption,
         CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyAllDisplayModes, CGDisplayCopyDisplayMode,
         CGDisplayIsBuiltin, CGDisplayIsInMirrorSet, CGDisplayIsMain, CGDisplayMirrorsDisplay,
-        CGDisplayMode, CGError, CGEvent, CGEventField, CGEventFlags, CGEventType,
-        CGGetActiveDisplayList, CGMainDisplayID, CGPreflightPostEventAccess,
-        CGPreflightScreenCaptureAccess, CGRectMakeWithDictionaryRepresentation,
-        CGWindowLevelForKey, CGWindowLevelKey, CGWindowListCopyWindowInfo, CGWindowListOption,
-        kCGDisplayShowDuplicateLowResolutionModes, kCGNullDirectDisplay, kCGNullWindowID,
-        kCGWindowBounds, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
+        CGDisplayMode, CGError, CGEvent, CGEventField, CGEventFlags, CGEventSource,
+        CGEventSourceStateID, CGEventTapLocation, CGEventType, CGGetActiveDisplayList,
+        CGMainDisplayID, CGPreflightPostEventAccess, CGPreflightScreenCaptureAccess,
+        CGRectMakeWithDictionaryRepresentation, CGWindowLevelForKey, CGWindowLevelKey,
+        CGWindowListCopyWindowInfo, CGWindowListOption, kCGDisplayShowDuplicateLowResolutionModes,
+        kCGNullDirectDisplay, kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowNumber,
+        kCGWindowOwnerPID,
     };
     use std::{
         ffi::{CStr, c_char, c_void},
-        io::{self, Write},
-        ptr, thread,
-        time::Duration,
+        io::{self, BufRead, Write},
+        ptr,
+        sync::atomic::AtomicBool,
+        thread,
+        time::{Duration, Instant},
     };
 
     // SAFETY: libdispatch's C ABI, from <dispatch/queue.h> and <dispatch/object.h>:
@@ -383,22 +386,9 @@ mod native {
         Ok(())
     }
 
-    fn post_key(
-        pid: i32,
-        code: u16,
-        flags: u64,
-        down: bool,
-        autorepeat: bool,
-    ) -> Result<(), String> {
+    fn post_key(pid: i32, code: u16, flags: u64, down: bool) -> Result<(), String> {
         let event = CGEvent::new_keyboard_event(None, code, down)
             .ok_or_else(|| format!("no key event for key code {code}"))?;
-        if autorepeat {
-            CGEvent::set_integer_value_field(
-                Some(&event),
-                CGEventField::KeyboardEventAutorepeat,
-                1,
-            );
-        }
         CGEvent::set_flags(Some(&event), CGEventFlags::from_bits_retain(flags));
         CGEvent::post_to_pid(pid, Some(&event));
         Ok(())
@@ -411,7 +401,7 @@ mod native {
         thread::sleep(Duration::from_millis(500));
         for &(code, flags) in keys {
             for down in [true, false] {
-                post_key(pid, code, flags, down, false)?;
+                post_key(pid, code, flags, down)?;
                 thread::sleep(Duration::from_millis(50));
             }
         }
@@ -419,20 +409,59 @@ mod native {
         Ok(())
     }
 
-    /// Posts a finite autorepeat burst to `pid`, stopping early if `cancel` flips and always
-    /// posting a final `keyUp`.
-    pub fn repeat(
-        pid: u32,
-        r: super::Repeat,
-        cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<u32, String> {
-        let pid = activate_pid(pid)?;
-        thread::sleep(Duration::from_millis(250));
+    /// Activates `pid`, waits for focus while servicing the main run loop, and posts a finite
+    /// autorepeat burst via `HIDEventTap` while `pid` stays frontmost; stops on `cancel` or
+    /// focus loss and always posts a final `keyUp`.
+    pub fn repeat(pid: u32, r: super::Repeat, cancel: &AtomicBool) -> Result<u32, String> {
+        let _mtm = MainThreadMarker::new().ok_or("hold-repeat needs the main thread")?;
+        let raw_pid = activate_pid(pid)?;
+        let mode = CFString::from_static_str("kCFRunLoopDefaultMode");
+        let pump = |ms: u64| {
+            let until = Instant::now() + Duration::from_millis(ms);
+            while let Some(rem) = until.checked_duration_since(Instant::now())
+                && !rem.is_zero()
+            {
+                let res = CFRunLoop::run_in_mode(Some(&mode), rem.as_secs_f64(), false);
+                if res == CFRunLoopRunResult::Finished {
+                    thread::sleep(rem);
+                    break;
+                }
+            }
+        };
+        let is_active = || {
+            CFRunLoop::run_in_mode(Some(&mode), 0.0, false);
+            NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .is_some_and(|a| a.processIdentifier() == raw_pid && a.isActive())
+        };
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !is_active() {
+            if Instant::now() >= deadline {
+                return Err(format!("pid {raw_pid} did not become active"));
+            }
+            pump(20);
+        }
+        let src = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+            .ok_or("no HID event source")?;
+        let flags = CGEventFlags::from_bits_retain(r.flags) | CGEventFlags::MaskNonCoalesced;
+        let rep_f = CGEventField::KeyboardEventAutorepeat;
         super::drive_repeat(
             r,
             cancel,
-            |down, rep| post_key(pid, r.code, r.flags, down, rep),
-            |ms| thread::sleep(Duration::from_millis(ms)),
+            |down, rep| {
+                if down && !is_active() {
+                    return Err("target lost focus during repeat burst".into());
+                }
+                let ev = CGEvent::new_keyboard_event(Some(&src), r.code, down)
+                    .ok_or_else(|| format!("no key event for key code {}", r.code))?;
+                if rep {
+                    CGEvent::set_integer_value_field(Some(&ev), rep_f, 1);
+                }
+                CGEvent::set_flags(Some(&ev), flags);
+                CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
+                Ok(())
+            },
+            pump,
         )
     }
 
@@ -440,25 +469,15 @@ mod native {
     /// When `step` is true, waits for one line on stdin before each event (exiting cleanly on EOF)
     /// and writes `"ok\n"` to stdout after posting.
     pub fn modifiers(pid: u32, pairs: u32, step: bool) -> Result<(), String> {
-        use std::io::{BufRead, Write};
         let pid = activate_pid(pid)?;
         thread::sleep(Duration::from_millis(250));
-        let (stdin, stdout) = (std::io::stdin(), std::io::stdout());
-        let (mut rd, mut wr, mut line) = (stdin.lock(), stdout.lock(), String::new());
+        let (mut rd, mut wr, mut line) = (io::stdin().lock(), io::stdout().lock(), String::new());
         for pair in 0..pairs {
-            let (code, mask) = if pair.is_multiple_of(2) {
-                (56u16, 0x2_0000)
-            } else {
-                (59u16, 0x4_0000)
-            };
+            let (code, mask) = [(56u16, 0x2_0000), (59, 0x4_0000)][(pair % 2) as usize];
             for (down, flags) in [(true, mask), (false, 0u64)] {
                 if step {
                     line.clear();
-                    if rd
-                        .read_line(&mut line)
-                        .map_err(|e| format!("flags-changed stdin: {e}"))?
-                        == 0
-                    {
+                    if rd.read_line(&mut line).map_err(|e| format!("stdin: {e}"))? == 0 {
                         return Ok(());
                     }
                 }
@@ -467,7 +486,7 @@ mod native {
                 CGEvent::set_flags(Some(&ev), CGEventFlags::from_bits_retain(flags));
                 CGEvent::post_to_pid(pid, Some(&ev));
                 if step {
-                    writeln!(wr, "ok")
+                    wr.write_all(b"ok\n")
                         .and_then(|()| wr.flush())
                         .map_err(|e| format!("stdout: {e}"))?;
                 } else {
@@ -777,6 +796,7 @@ mod native {
 mod elsewhere {
     use super::Window;
     use crate::retina::{Display, Mode};
+    use std::sync::atomic::AtomicBool;
 
     const MACOS: &str = "macOS only";
 
@@ -800,11 +820,7 @@ mod elsewhere {
         Err(MACOS.to_owned())
     }
 
-    pub fn repeat(
-        _pid: u32,
-        _r: super::Repeat,
-        _cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<u32, String> {
+    pub fn repeat(_: u32, _: super::Repeat, _: &AtomicBool) -> Result<u32, String> {
         Err(MACOS.to_owned())
     }
 
@@ -882,20 +898,23 @@ mod tests {
             (3, Some(&(true, false)), Some(&(false, false)))
         );
 
-        let mut err_seq = Vec::new();
+        let (mut posted, mut downs) = (Vec::new(), 0);
         let res = drive_repeat(
             r,
             &AtomicBool::new(false),
             |down, rep| {
-                err_seq.push((down, rep));
-                if err_seq.len() == 3 {
-                    Err("boom".into())
-                } else {
-                    Ok(())
+                if down && downs == 2 {
+                    return Err("target lost focus during repeat burst".into());
                 }
+                downs += usize::from(down);
+                posted.push((down, rep));
+                Ok(())
             },
             |_| {},
         );
-        assert!(res.is_err() && err_seq.last() == Some(&(false, false)));
+        assert_eq!(
+            (res.is_err(), posted.as_slice()),
+            (true, &[(true, false), (true, true), (false, false)][..])
+        );
     }
 }

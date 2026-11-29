@@ -28,26 +28,14 @@ fn verdicts_pass_and_reject_boundary_regressions() {
     let bad = |f: &str, s: &str, v| run(f, s, v, "", false);
 
     // static-echo
-    let e_ok = || json!({"echo_calls": 2000, "committed": "日本"});
-    let e_tr = "driver_open|echo;driver_close|echo";
-    ok("static-echo", e_tr, e_ok());
-    bad(
-        "static-echo",
-        e_tr,
-        json!({"echo_calls": 2000, "committed": "日本日本"}),
-    );
-    run(
-        "static-echo",
-        e_tr,
-        e_ok(),
-        "venus: WARN event storm: Ime\n",
-        false,
-    );
-    bad(
-        "static-echo",
-        "driver_open|echo;rebuild_begin;driver_close|echo",
-        e_ok(),
-    );
+    let e = |c| json!({"echo_calls": 2000, "committed": c});
+    let (e_ok, e_tr) = (e("日本"), "driver_open|echo;driver_close|echo");
+    let e_reb = "driver_open|echo;rebuild_begin;driver_close|echo";
+    let sw = "venus: WARN event storm: Ime\n";
+    ok("static-echo", e_tr, e_ok.clone());
+    bad("static-echo", e_tr, e("日本日本"));
+    run("static-echo", e_tr, e_ok.clone(), sw, false);
+    bad("static-echo", e_reb, e_ok);
 
     // moving-caret-30 / moving-caret-60
     let c_tr = "driver_prime|pre;driver_open|motion;present_revision|1 Some(1);present_revision|1 Some(2);driver_close|motion;driver_open|tail;driver_close|tail";
@@ -65,11 +53,11 @@ fn verdicts_pass_and_reject_boundary_regressions() {
     bad("moving-caret-30", c_tr, cv_mc(true, true, true, 4));
 
     // held-repeat
-    let h_tr = "driver_open|hold;present_revision|1 Some(1);input|key Released;key_released|held=0;driver_close|hold;driver_open|cancel;input|key Released;key_released|held=0;driver_close|cancel";
-    let h_no_hold = "driver_open|hold;present_revision|1 Some(1);input|key Released;driver_close|hold;driver_open|cancel;input|key Released;key_released|held=0;driver_close|cancel";
-    let h_no_cancel = "driver_open|hold;present_revision|1 Some(1);input|key Released;key_released|held=0;driver_close|hold;driver_open|cancel;input|key Released;driver_close|cancel";
-    let h_retained = "driver_open|hold;present_revision|1 Some(1);input|key Released;key_released|held=1;driver_close|hold;driver_open|cancel;input|key Released;key_released|held=0;driver_close|cancel";
-    let hv = |hs, saw, bytes, sent| json!({"hold_sent": hs, "held_bytes": 22, "cancel_saw_input": saw, "cancel_bytes": bytes, "cancel_sent": sent});
+    let h_tr = "driver_open|hold;present_revision|1 Some(1);input|key Released;key_released|held=0;driver_close|hold;driver_open|cancel;input|key Released;key_released|held=0;driver_close|cancel;driver_open|focus;driver_close|focus";
+    let h_no_hold = "driver_open|hold;present_revision|1 Some(1);input|key Released;driver_close|hold;driver_open|cancel;input|key Released;key_released|held=0;driver_close|cancel;driver_open|focus;driver_close|focus";
+    let h_no_cancel = "driver_open|hold;present_revision|1 Some(1);input|key Released;key_released|held=0;driver_close|hold;driver_open|cancel;input|key Released;driver_close|cancel;driver_open|focus;driver_close|focus";
+    let h_retained = "driver_open|hold;present_revision|1 Some(1);input|key Released;key_released|held=1;driver_close|hold;driver_open|cancel;input|key Released;key_released|held=0;driver_close|cancel;driver_open|focus;driver_close|focus";
+    let hv = |hs, saw, bytes, sent| json!({"hold_sent": hs, "held_bytes": 22, "cancel_saw_input": saw, "cancel_bytes": bytes, "cancel_sent": sent, "focus_saw_input": true, "focus_bytes": 5, "focus_error": "mac-proof: target lost focus during repeat burst"});
     ok("held-repeat", h_tr, hv(42, true, 4, 5));
     bad("held-repeat", h_tr, hv(0, true, 4, 5));
     bad("held-repeat", h_tr, hv(42, false, 4, 5));
@@ -78,6 +66,12 @@ fn verdicts_pass_and_reject_boundary_regressions() {
     bad("held-repeat", h_no_hold, hv(42, true, 4, 5));
     bad("held-repeat", h_no_cancel, hv(42, true, 4, 5));
     bad("held-repeat", h_retained, hv(42, true, 4, 5));
+    let f_bad = json!({"focus_saw_input": false, "focus_bytes": 42, "focus_dwell_bytes": 1, "focus_error": ""});
+    for (k, x) in f_bad.as_object().unwrap() {
+        let mut v = hv(42, true, 4, 5);
+        v[k] = x.clone();
+        bad("held-repeat", h_tr, v);
+    }
 
     // configure-storm
     const R: &str =
@@ -106,19 +100,15 @@ fn verdicts_pass_and_reject_boundary_regressions() {
         .collect();
     let stale: String = (0..10).map(|i| probe(i, 2, R, 1)).collect();
     let tail_s: String = (1..10).map(|i| probe(i, i + 3, R, i + 3)).collect();
-    let late = format!(
-        "{t0_9}driver_probe|9 960x600;resized|960x600 g=11;present_revision|11 Some(11);{R}"
-    );
-    let no_pres = format!("{t0_9}driver_probe|9 960x600;resized|960x600 g=11;{R}");
+    let p9 = format!("{t0_9}driver_probe|9 960x600;resized|960x600 g=11;");
+    let late = format!("{p9}present_revision|11 Some(11);{R}");
+    let no_pres = format!("{p9}{R}");
     let bad_rej =
         "resized|960x520 g=2;input|pointer Pressed;input_rejected|not-attached;input_end;";
     let bare_rej = "resized|960x520 g=2;input_rejected|non-terminal-or-unpublished-geometry;";
-    let inter = format!(
-        "driver_probe|0 960x520;resized|960x520 g=2;{R}resized|960x560 g=3;present_revision|3 Some(3);{tail_s}"
-    );
-    let rune_p0 = format!(
-        "driver_probe|0 960x520;resized|960x520 g=2;{R}present_revision|3 Some(3);{tail_s}"
-    );
+    let b0 = format!("driver_probe|0 960x520;resized|960x520 g=2;{R}");
+    let inter = format!("{b0}resized|960x560 g=3;present_revision|3 Some(3);{tail_s}");
+    let rune_p0 = format!("{b0}present_revision|3 Some(3);{tail_s}");
     ok("configure-storm", &wrap(sa, &rune_p0), cv(10));
     cbad(sa, &five, 5);
     cbad(sa, &late, 10);
@@ -139,18 +129,13 @@ fn verdicts_pass_and_reject_boundary_regressions() {
     let m_po = "driver_open|storm;input|modifier Pressed*400;driver_close|storm";
     let m_over = "driver_open|storm;input|modifier Pressed*201;input|modifier Released*201;driver_close|storm";
     ok("modifier-storm", m_tr, json!({}));
-    bad("modifier-storm", m_reb, json!({}));
-    bad("modifier-storm", m_full, json!({}));
-    bad("modifier-storm", m_po, json!({}));
-    bad("modifier-storm", m_over, json!({}));
-    bad("modifier-storm", m_tr, json!({"rect_changes": 1}));
-    bad("modifier-storm", m_tr, json!({"missed_acks": 1}));
-    bad("modifier-storm", m_tr, json!({"extra_acks": 1}));
-    bad(
-        "modifier-storm",
-        "driver_open|storm;driver_close|storm",
-        json!({}),
-    );
+    let m_empty = "driver_open|storm;driver_close|storm";
+    for t in [m_reb, m_full, m_po, m_over, m_empty] {
+        bad("modifier-storm", t, json!({}));
+    }
+    for k in ["rect_changes", "missed_acks", "extra_acks"] {
+        bad("modifier-storm", m_tr, json!({k: 1}));
+    }
 }
 
 #[test]
@@ -159,29 +144,15 @@ fn driver_flag_detection_allows_cargo_test_filters() {
     for non in [&[][..], &["filter"], &["--nocapture", "--exact"]] {
         assert!(!has_driver_flag(&s(non)));
     }
-    let flags = [
-        "--host",
-        "--host=venus",
-        "--out",
-        "--orbit",
-        "--mac-proof",
-        "--only",
-        "--deadline",
-    ];
-    for f in flags {
+    let flags = "--host --host=venus --out --orbit --mac-proof --only --deadline";
+    for f in flags.split(' ') {
         assert!(has_driver_flag(&s(&[f, "v"])));
     }
-    let df = |xs: &[&str], k: &str| driver_flag(&s(xs), k);
-    assert_eq!(df(&["--host", "rune"], "--host").as_deref(), Some("rune"));
-    assert_eq!(
-        df(&["--out", "D", "--host=rune"], "--host").as_deref(),
-        Some("rune")
-    );
-    assert_eq!(
-        df(&["--out=D", "--host=rune"], "--out").as_deref(),
-        Some("D")
-    );
-    assert_eq!(df(&["--host"], "--host"), None);
+    let eq = |xs: &[&str], k, v| assert_eq!(driver_flag(&s(xs), k).as_deref(), v);
+    eq(&["--host", "rune"], "--host", Some("rune"));
+    eq(&["--out", "D", "--host=rune"], "--host", Some("rune"));
+    eq(&["--out=D", "--host=rune"], "--out", Some("D"));
+    eq(&["--host"], "--host", None);
 }
 
 #[test]
@@ -192,33 +163,20 @@ fn trace_integrity_and_receipt_schema_fail_closed() {
             .collect()
     };
     let (op, cl) = ("driver_open", "driver_close");
-    assert!(
-        !parse_trace(&mk(&[(0, 0, op, "echo"), (2, 0, cl, "echo")]), &["echo"])
-            .errors
-            .is_empty()
-    );
-    let lost = mk(&[(0, 1, op, "echo"), (1, 2, cl, "echo")]);
-    assert_eq!(
-        parse_trace(&lost, &["echo"]).errors,
-        vec!["trace lost 2 packet(s)"]
-    );
-    assert!(
-        parse_trace(&mk(&[(1, 0, cl, "echo"), (0, 0, op, "echo")]), &["echo"])
-            .errors
-            .is_empty()
-    );
+    let pt = |r: &[(u64, u64, &str, &str)]| parse_trace(&mk(r), &["echo"]).errors;
+    assert!(!pt(&[(0, 0, op, "echo"), (2, 0, cl, "echo")]).is_empty());
+    let lost = pt(&[(0, 1, op, "echo"), (1, 2, cl, "echo")]);
+    assert_eq!(lost, ["trace lost 2 packet(s)"]);
+    assert!(pt(&[(1, 0, cl, "echo"), (0, 0, op, "echo")]).is_empty());
     assert!(!parse_trace(&[], &["echo"]).errors.is_empty());
-    let c = receipt_json(
-        "aarch64-darwin",
-        "static-echo",
-        "rune",
-        "pass",
-        &[],
-        json!({"echo_calls": 2000}),
-    );
-    let res = result_json("aarch64-darwin", "rune", vec![c]);
+    let (p, fix) = ("aarch64-darwin", "static-echo");
+    let wf = ["--cursor-effect-v1", "none"];
+    let cnt = json!({"echo_calls": 2000});
+    let c = receipt_json(p, fix, "rune", "pass", &[], cnt);
+    let res = result_json(p, "rune", &wf, vec![c]);
     assert_eq!(res["schema"], 1);
     assert_eq!(res["tool"], "appkit-event-driver");
-    assert_eq!(res["platform"], "aarch64-darwin");
+    assert_eq!(res["platform"], p);
     assert_eq!(res["result"], "pass");
+    assert_eq!(res["conditions"]["worker_flags"], json!(wf));
 }
