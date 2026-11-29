@@ -3915,6 +3915,34 @@ fn child_exit(child: &mut Child, timeout: Duration) -> std::io::Result<ExitStatu
     })
 }
 
+// Allow scheduling slack over RUNNING_PROBE_TIMEOUT while catching the 76 s CONTROL_TIMEOUT.
+const WINDOW_SELECTION_WAIT: Duration = Duration::from_secs(10);
+
+fn bounded_session(command: &mut Command, root: &Path, window: &str) -> std::io::Result<Output> {
+    let stdout = root.join("selection.stdout");
+    let stderr = root.join("selection.stderr");
+    let started = Instant::now();
+    let mut child = ManagedChild(
+        command
+            .args(["session", "--json", "--window", window])
+            .env_remove("EON_WINDOW_RUNTIME_DIR")
+            .env_remove("EON_TERMINAL")
+            .env_remove("EON_TAB")
+            .stdin(Stdio::null())
+            .stdout(fs::File::create(&stdout)?)
+            .stderr(fs::File::create(&stderr)?)
+            .process_group(0)
+            .spawn()?,
+    );
+    let status = child_exit(&mut child.0, WINDOW_SELECTION_WAIT);
+    eprintln!("session --window {window:?} took {:?}", started.elapsed());
+    Ok(Output {
+        status: status?,
+        stdout: fs::read(stdout)?,
+        stderr: fs::read(stderr)?,
+    })
+}
+
 fn wait_for_exit(child: &mut Child) -> ExitStatus {
     child_exit(child, WAIT).unwrap()
 }
@@ -16526,8 +16554,15 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
                     .any(|entry| entry.window.is_none() && entry.state == WindowState::Unreachable)
         });
     }
-    // Full-inventory selection blocks on the suspended default (eon-7mu23).
-    let outage = session(command().env("EON_WINDOW_RUNTIME_DIR", &second_root));
+    let outage = bounded_session(&mut command(), &root, &second);
+    let published = fs::metadata(&generation).and_then(|metadata| metadata.modified());
+    assert_eq!(
+        rustix::process::kill_process(Pid::from_child(&first.child), Signal::CONT),
+        Ok(())
+    );
+    let outage = outage.expect("outage window selection");
+    assert!(outage.status.success(), "{outage:?}");
+    let outage: serde_json::Value = serde_json::from_slice(&outage.stdout).unwrap();
     assert_eq!(outage["window"], second);
     let default_state = |running: &serde_json::Value, state| {
         assert!(
@@ -16539,11 +16574,7 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
         );
     };
     default_state(&outage["running"], "unreachable");
-    let published = fs::metadata(&generation).unwrap().modified().unwrap();
-    assert_eq!(
-        rustix::process::kill_process(Pid::from_child(&first.child), Signal::CONT),
-        Ok(())
-    );
+    let published = published.unwrap();
     poll_until("resumed generation publication", WAIT, |_| {
         (fs::metadata(&generation).unwrap().modified().unwrap() != published)
             .then_some(())
@@ -17257,6 +17288,29 @@ fn window_id_prefixes_select_one_window_and_refuse_ambiguous_unknown_or_short_on
         assert!(output.stdout.is_empty(), "{args:?}");
     }
     assert_eq!(listed().len(), 3);
+
+    // A silent window still shares its exact ID with the start of generation a.
+    let silent_window = "abcd1000";
+    let silent_root = runtime.join("w").join(silent_window);
+    let silent = generation_listener(&silent_root, &format!("g1-{:032x}", 6));
+    let collision = bounded_session(
+        eon_command(&binary)
+            .env("EON_RUNTIME_DIR", &runtime)
+            .env("EON_CONFIG_HOME", &config),
+        &root,
+        silent_window,
+    )
+    .expect("ambiguous window selection");
+    assert_eq!(collision.status.code(), Some(3), "{collision:?}");
+    let failure: serde_json::Value = serde_json::from_slice(&collision.stdout).unwrap();
+    assert_eq!(failure["error"]["code"], "ambiguous-window-id", "{failure}");
+    let detail = failure["error"]["detail"].as_str().unwrap();
+    for name in ["abcd1000 (", "abcd10000 ("] {
+        assert!(detail.contains(name), "{detail}");
+    }
+    assert!(silent.local_addr().unwrap().as_pathname().unwrap().exists());
+    drop(silent);
+    fs::remove_dir_all(silent_root).unwrap();
 
     // A unique prefix, a full ID and an independent window's prefix each stop one window.
     let stopped = run(&["window", "stop", "abcd2", "--json"]);

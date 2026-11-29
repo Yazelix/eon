@@ -5,6 +5,9 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- Eon workspace commands use a short inspection deadline for each window
+  during selection, so a frozen unrelated window no longer holds up
+  `eon session` for the full control timeout (`eon-7mu23`).
 - `eon run -- COMMAND` stays bound to the window's first tab even when a later
   tab picks its directory first. Closing the first tab before it starts
   cancels the command and the window exits 0. If a startup attempt may have

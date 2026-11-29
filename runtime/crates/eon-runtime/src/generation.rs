@@ -372,8 +372,9 @@ pub(super) fn resolve_workspace(
     }
     // A default-namespace window names its exact generation; an independent
     // window names its namespace, where the window-only rule selects.
+    let inventory = InventoryInspection::workspace(target.deadline);
     let (root, exact, shown) = match &target.window {
-        Some(id) => match super::windows::select_routed_window(inputs, id, target.deadline)? {
+        Some(id) => match super::windows::select_routed_window(inputs, id, inventory)? {
             (Window::Default(generation), shown) => {
                 (base_runtime_directory("eon"), Some(generation), shown)
             }
@@ -446,7 +447,7 @@ pub(super) fn resolve_workspace(
             ));
         }
         if !present && *id == current {
-            return Err(missing_default(inputs, target.deadline));
+            return Err(missing_default(inputs, inventory));
         }
         if !present {
             return Err(failure(
@@ -883,6 +884,33 @@ impl GenerationRecord {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct InventoryInspection {
+    pub(super) deadline: Option<Instant>,
+    short_probes: bool,
+}
+
+impl InventoryInspection {
+    pub(super) fn workspace(deadline: Option<Instant>) -> Self {
+        Self {
+            deadline,
+            short_probes: true,
+        }
+    }
+
+    fn probe_deadline(self) -> Option<Instant> {
+        if !self.short_probes {
+            return self.deadline;
+        }
+        // Each peer gets its own budget so a silent one cannot starve the rest.
+        let peer_deadline = Instant::now() + RUNNING_PROBE_TIMEOUT;
+        Some(
+            self.deadline
+                .map_or(peer_deadline, |limit| limit.min(peer_deadline)),
+        )
+    }
+}
+
 /// Every generation of the window at `root`, current first. With
 /// `remove_dead`, a dead generation's socket, launcher record and directory
 /// are removed once its lifecycle lock is free.
@@ -892,7 +920,7 @@ fn discover_generations(
     current: &str,
     remove_dead: bool,
 ) -> Result<Vec<GenerationRecord>, String> {
-    discover_generations_until(inputs, root, current, remove_dead, None)
+    discover_generations_until(inputs, root, current, remove_dead, Default::default())
 }
 
 fn discover_generations_until(
@@ -900,19 +928,20 @@ fn discover_generations_until(
     root: &Path,
     current: &str,
     remove_dead: bool,
-    deadline: Option<Instant>,
+    inspection: InventoryInspection,
 ) -> Result<Vec<GenerationRecord>, String> {
     let component_report = inputs.component_report()?;
     if !private_directory_exists(root, "runtime directory")? {
         return Ok(vec![unstarted_current_generation(root, current)]);
     }
 
-    let inventory = generation_inventory_until(root, deadline)?;
-    let candidates = if remove_dead && deadline.is_none() && inventory.count > MAX_GENERATIONS {
-        NamespaceLock::acquire(root)?.inventory()?
-    } else {
-        inventory.bounded(root)?
-    };
+    let inventory = generation_inventory_until(root, inspection.deadline)?;
+    let candidates =
+        if remove_dead && inspection.deadline.is_none() && inventory.count > MAX_GENERATIONS {
+            NamespaceLock::acquire(root)?.inventory()?
+        } else {
+            inventory.bounded(root)?
+        };
 
     let current_path = generation_directory(root, current);
     let mut records = vec![inspect_generation(
@@ -923,7 +952,7 @@ fn discover_generations_until(
         component_report,
         true,
         remove_dead,
-        deadline,
+        inspection.probe_deadline(),
     )];
     for (id, path) in candidates {
         let id = id.to_string_lossy();
@@ -936,7 +965,7 @@ fn discover_generations_until(
                 component_report,
                 true,
                 remove_dead,
-                deadline,
+                inspection.probe_deadline(),
             ));
         }
     }
@@ -1726,21 +1755,21 @@ pub(super) fn running_generations(
     root: &Path,
     remove_dead: bool,
 ) -> Result<Vec<GenerationRecord>, String> {
-    running_generations_until(inputs, root, remove_dead, None)
+    running_generations_until(inputs, root, remove_dead, Default::default())
 }
 
 pub(super) fn running_generations_until(
     inputs: &Inputs,
     root: &Path,
     remove_dead: bool,
-    deadline: Option<Instant>,
+    inspection: InventoryInspection,
 ) -> Result<Vec<GenerationRecord>, String> {
     let mut records = discover_generations_until(
         inputs,
         root,
         &current_generation(inputs)?,
         remove_dead,
-        deadline,
+        inspection,
     )?;
     records.retain(|record| record.state != "dead");
     Ok(records)
