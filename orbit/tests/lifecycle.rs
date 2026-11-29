@@ -1808,6 +1808,7 @@ fn conformance_c9_selection_copy_is_authoritative_bounded_and_client_scoped() ->
 #[test]
 fn authoritative_viewport_survives_detach_and_slow_reader_pressure() -> TestResult {
     const PRUNE_LINES: u32 = 1100;
+    const PRESSURE_WHEELS: u32 = 4096;
     const READ_BOUND: Duration = Duration::from_secs(10);
 
     let dir = TestDir::new("viewport")?;
@@ -1989,7 +1990,7 @@ fn authoritative_viewport_survives_detach_and_slow_reader_pressure() -> TestResu
     slow.write_all(&wheel)
         .map_err(|error| format!("start slow-reader pressure: {error}"))?;
     slow.set_nonblocking(true)?;
-    match slow.write_all(&wheel.repeat(4095)) {
+    match slow.write_all(&wheel.repeat((PRESSURE_WHEELS - 1) as usize)) {
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
         result => result?,
     }
@@ -2000,7 +2001,11 @@ fn authoritative_viewport_survives_detach_and_slow_reader_pressure() -> TestResu
     assert_eq!(reply, ServerMessage::Busy);
     drop(busy);
     drop(second);
-    let mut third = attach().map_err(|error| format!("reattach after pressure: {error}"))?;
+    // Orbit can drain the old client's queued wheel requests before it answers Hello.
+    let reattach_bound = Duration::from_millis(10) * PRESSURE_WHEELS;
+    let mut third = Client::attach_with_bounds(&socket, reattach_bound, reattach_bound)
+        .map_err(|error| format!("reattach after pressure: {error}"))?;
+    third.reader.get_ref().set_read_timeout(Some(READ_BOUND))?;
     third.wait_title("pressure-complete")?;
 
     fs::write(&stop, b"stop")?;
