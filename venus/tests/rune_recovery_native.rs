@@ -19,13 +19,16 @@ impl Drop for Owned {
     }
 }
 
-fn wait<T>(seconds: u64, label: &str, mut check: impl FnMut() -> Option<T>) -> T {
+/// `check`'s first value within `seconds`, or `None` at the deadline.
+fn wait<T>(seconds: u64, mut check: impl FnMut() -> Option<T>) -> Option<T> {
     let deadline = Instant::now() + Duration::from_secs(seconds);
     loop {
         if let Some(done) = check() {
-            return done;
+            return Some(done);
         }
-        assert!(Instant::now() < deadline, "{label}");
+        if Instant::now() >= deadline {
+            return None;
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -48,10 +51,11 @@ cat >/dev/null"#;
             .arg(&sentinel)
             .spawn()?,
     );
-    wait(15, "Orbit failed to publish the proof socket", || {
+    wait(15, || {
         assert!(server.0.try_wait().unwrap().is_none());
         socket.exists().then_some(())
-    });
+    })
+    .ok_or("Orbit failed to publish the proof socket")?;
     let log = root.join("venus.log");
     let mut venus = Owned(
         Command::new(env::current_exe()?)
@@ -59,30 +63,45 @@ cat >/dev/null"#;
             .arg(&socket)
             .stdin(Stdio::piped())
             .stderr(fs::File::create(&log)?)
+            .env("RUST_BACKTRACE", "1")
             .env("EON_VENUS_RECOVERY_PROOF_DIR", root)
             .env("EON_VENUS_RECOVERY_PROOF_WORKER", mode)
             .env("EON_VENUS_PRESENTATION_CONTROL", "stdin-focus-v2")
             .spawn()?,
     );
+    // The client's own log comes first in every failure below.
+    let mut early = None;
     if mode != "exhaust" {
         let ready = if mode == "eof" {
             root.join("lost")
         } else {
             sentinel.clone()
         };
-        wait(30, mode, || {
-            assert!(venus.0.try_wait().unwrap().is_none(), "{mode} exited early");
-            fs::read(&ready).ok().filter(|bytes| !bytes.is_empty())
+        let reached = wait(30, || {
+            let exited = venus.0.try_wait().unwrap().map(Err);
+            exited.or_else(|| {
+                fs::read(&ready)
+                    .ok()
+                    .filter(|b| !b.is_empty())
+                    .map(|_| Ok(()))
+            })
         });
+        early = match reached {
+            Some(Ok(())) => None,
+            Some(Err(status)) => Some(format!("{mode} exited early ({status})")),
+            None => Some(format!("{mode} timed out")),
+        };
         drop(venus.0.stdin.take());
     }
-    let status = wait(
-        if mode == "exhaust" { 30 } else { 5 },
-        "client exit",
-        || venus.0.try_wait().unwrap(),
-    );
+    let status = wait(if mode == "exhaust" { 30 } else { 5 }, || {
+        venus.0.try_wait().unwrap()
+    });
     let log = fs::read_to_string(log)?;
     eprint!("{log}");
+    if let Some(early) = early {
+        return Err(early.into());
+    }
+    let status = status.ok_or("client exit timed out")?;
     assert_eq!(status.code(), Some(i32::from(mode == "exhaust")));
     if mode == "exhaust" {
         assert_eq!(log.matches(", current draw").count(), 2);
