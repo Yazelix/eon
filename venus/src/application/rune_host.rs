@@ -23,26 +23,24 @@
 //!   ([`FOCUS_IS_ATTENTION`]) until Rune has an attention-only
 //!   request (eon-yp6vg.71 and .54 bring the candidate to macOS).
 //!
-//! Limits kept for later beads: the hosted renderer draws the active terminal only, without
-//! terminal accessibility (VEN-C1's Rune-hosted gap). Rune supplies the Shortcuts dialog and
-//! its native accessible tree. The other dialogs follow in eon-yp6vg.15–.16.
-//! The host admits input from completed frames and treats GPU device loss as terminal.
-//! Final-close and current-window Quit keyboard confirmation await dialog rendering
-//! (eon-yp6vg.15). Escape, detach and the CLI remain available.
+//! Venus supplies snapped workspace constraints to Rune's terminal, popup and chrome slots.
+//! The host admits geometry-dependent input from completed, attested effects and treats GPU
+//! device loss as terminal. Rune draws Shortcuts. The other dialogs retain Venus paint.
 
 use super::*;
+use crate::render::RenderTimings;
 use crate::rune_candidate::{
-    Failure, Fit, SlotGeometry, dialog,
+    Failure, SlotGeometry, dialog, header_pilot,
     rune_host::{
-        Drawn, FrameTarget, chrome_effect, compose_chrome_instances, draw_instances, draw_slot,
-        grid_view, hosted_renderer, preflight, resize_to, without_chrome,
+        FrameTarget, chrome_effect, compose_chrome_instances, frame_target, hosted_renderer,
+        without_chrome,
     },
 };
 use NativeClipboard::{Both, Standard};
 use eon_workspace_protocol::SESSION_CLEANUP_TIMEOUT;
 use rune::{
-    App, AppHandle, AppSpec, CloseResponse, Compositor, Frame, FrameOutcome, FrameSkip,
-    QuitResponse, Tx, WindowGeometry, WindowHandle,
+    App, AppHandle, AppSpec, CloseResponse, Compositor, Frame, FrameEncoded, FrameOutcome,
+    FrameSkip, QuitResponse, Tx, WindowGeometry, WindowHandle,
     clipboard::plain::{self, Outcome, Selection},
 };
 use std::{
@@ -54,6 +52,9 @@ use std::{
         mpsc,
     },
 };
+
+pub(crate) mod layout;
+use layout::{BACKDROP, EFFECT_BASE, Layout, OVERLAY, PARTS, SELECTED};
 
 /// Rune delivers only its own window's events; Venus's handlers take a window ID.
 fn window_id() -> WindowId {
@@ -314,19 +315,31 @@ impl From<WindowGeometry> for Geometry {
     }
 }
 
-fn window_slot((width, height): (u32, u32), scale: f32) -> SlotGeometry {
-    SlotGeometry::new([0.0, 0.0, width as f32, height as f32], scale)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Receipt {
+    identity: PresentationIdentity,
+    drawn: u8,
 }
 
-fn slot_for_target(slot: SlotGeometry, size: (u32, u32)) -> SlotGeometry {
-    // The grid fills the window. Slot rounding must not move Orbit to a different grid.
-    let target = window_slot(size, slot.scale());
-    if slot.same_slot(target) { target } else { slot }
+#[derive(Default)]
+struct FrameWork {
+    revision: Option<u64>,
+    received: Option<u64>,
+    scene: u64,
+    scene_in_encode: u64,
+    render: RenderTimings,
+    venus: u64,
+}
+
+struct PaintedView {
+    dialog: Option<Rc<DialogScene>>,
+    unshifted: bool,
+    shown: Option<LinkFocus>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Completion {
-    Drawn(Option<PresentationIdentity>),
+    Drawn(Option<Receipt>),
     Covered,
     Surface,
 }
@@ -334,15 +347,66 @@ enum Completion {
 /// The compositor and Rune's post-present hook run in order on the UI thread.
 #[derive(Default)]
 struct FrameHandoff {
-    staged: Cell<Option<PresentationIdentity>>,
+    staged: Cell<Option<Receipt>>,
     completed: Cell<Option<Completion>>,
     queued: Cell<bool>,
     animating: Cell<bool>,
     dialog_staged: Cell<Option<(u64, SceneRect)>>,
     dialog_completed: Cell<Option<(u64, SceneRect)>>,
+    work: RefCell<Option<FrameWork>>,
+    view: RefCell<Option<PaintedView>>,
+    adapter: RefCell<Option<String>>,
+    timings: RefCell<FrameTimings>,
+    trace: RefCell<Option<BenchTrace>>,
 }
 
 impl FrameHandoff {
+    fn record(&self, frame: &FrameEncoded) {
+        let work = self.work.take();
+        let (Some(update), Some(encode)) = (frame.update_ms(), frame.encode_ms()) else {
+            bench_trace(
+                "rune_skip",
+                format_args!(
+                    "{} {:?} {:?}",
+                    frame.seq(),
+                    frame.outcome(),
+                    frame.skipped()
+                ),
+            );
+            return;
+        };
+        let update = (update * 1_000_000.0).round() as u64;
+        let encode = (encode * 1_000_000.0).round() as u64;
+        if let (Some(mut work), Some(present)) = (work, crate::frame_time()) {
+            work.render.present_ns = present;
+            work.render.render_ns = update
+                .saturating_add(encode)
+                .saturating_sub(work.scene_in_encode);
+            let receipt = self.staged.get();
+            let revision = receipt.and_then(|receipt| receipt.identity.revision);
+            let encode_end = present.saturating_sub(frame.at().elapsed().as_nanos() as u64);
+            bench_trace(
+                "rune_frame",
+                format_args!(
+                    "{} {update} {encode} {} {} {} {:?} {} {encode_end}",
+                    frame.seq(),
+                    work.venus,
+                    frame.refresh_hz().unwrap_or(f64::NAN),
+                    receipt.map_or(0, |receipt| receipt.identity.generation),
+                    revision,
+                    receipt.map_or(0, |receipt| receipt.drawn),
+                ),
+            );
+            self.timings.borrow_mut().record(
+                PresentOutcome::Presented(Some(work.render)),
+                revision,
+                work.received.filter(|_| revision == work.revision),
+                work.scene,
+                || self.adapter.borrow().clone().unwrap_or_default(),
+            );
+        }
+    }
+
     fn report(&self, outcome: FrameOutcome, skip: Option<FrameSkip>) -> bool {
         let staged = self.staged.take();
         let dialog = self.dialog_staged.take();
@@ -376,6 +440,7 @@ impl FrameHandoff {
         self.completed.take();
         self.dialog_staged.take();
         self.dialog_completed.take();
+        self.view.take();
     }
 }
 
@@ -387,6 +452,43 @@ struct Early {
     focused: Option<bool>,
     visible: Option<bool>,
     modifiers: Option<winit::event::Modifiers>,
+}
+
+struct PopupHeader {
+    face: glyphon::fontdb::ID,
+    bytes: Arc<[u8]>,
+    workspace: Option<Rc<WorkspaceScene>>,
+    title: Option<header_pilot::Title>,
+    verified: Option<header_pilot::Title>,
+}
+
+impl PopupHeader {
+    fn verify_face(&mut self, text: &mut rune::text::TextSystem) -> bool {
+        let Some(title) = &self.title else {
+            return false;
+        };
+        if self.verified.as_ref() == Some(title) {
+            return true;
+        }
+        let layout = text.layout_rich(
+            &title.source,
+            &[],
+            title.style("DejaVu Sans"),
+            title.scale,
+            None,
+        );
+        if layout.len() != 1
+            || !layout
+                .get(0)
+                .unwrap()
+                .runs()
+                .all(|run| run.font().index == 0 && run.font().data.as_ref() == &*self.bytes)
+        {
+            return false;
+        }
+        self.verified.clone_from(&self.title);
+        true
+    }
 }
 
 /// The Rune app's state: Venus's `Application` and the host's own bookkeeping.
@@ -406,10 +508,8 @@ pub(super) struct Host {
     /// applies them: no frame re-admits input meanwhile.
     raw: Option<Geometry>,
     identity: Option<FrameTarget>,
-    slot: Option<SlotGeometry>,
-    /// The slot's last move between preparing and drawing, and how many frames in a row it
-    /// repeated.
-    moved: Option<((SlotGeometry, SlotGeometry), u32)>,
+    mismatches: [Option<(String, bool)>; PARTS],
+    popup_header: Option<PopupHeader>,
     /// Rune is closing the window: an exit needs no second close.
     closing: bool,
     storms: Storms,
@@ -552,7 +652,7 @@ impl Host {
         if completion.is_some()
             && let Some(window) = self.rune_window()
         {
-            let same_frame = self
+            let bounds = self
                 .frames
                 .dialog_completed
                 .take()
@@ -564,10 +664,13 @@ impl Host {
                         && self.raw.is_none()
                         && self.geometry.is_some_and(|geometry| geometry.has_output)
                 });
-            window.dialog_bounds.set(same_frame);
+            window.dialog_bounds.set(bounds);
         }
         match completion {
-            Some(Completion::Drawn(Some(candidate))) => {
+            Some(Completion::Drawn(Some(Receipt {
+                identity: candidate,
+                drawn,
+            }))) => {
                 if self.app.window_occluded
                     || !self.geometry.is_some_and(|geometry| geometry.has_output)
                     || candidate.generation != self.app.presentation.generation
@@ -575,12 +678,39 @@ impl Host {
                     return;
                 }
                 self.app.presentation.publish(candidate);
-                let (g, r) = (candidate.generation, candidate.revision);
-                bench_trace("present_revision", format_args!("{g} {r:?}"));
-                if let Some(window) = self.rune_window() {
+                let readiness_changed = if let Some(window) = self.rune_window() {
                     window.withdrawn.set(false);
                     window.covered.set(false);
+                    (drawn ^ window.drawn.replace(drawn)) & (1 << SELECTED) != 0
+                } else {
+                    false
+                };
+                if let Some(PaintedView {
+                    dialog,
+                    unshifted,
+                    shown,
+                }) = self.frames.view.take()
+                {
+                    if let Some(prompt) = &mut self.app.close_prompt {
+                        prompt.presented(
+                            dialog.as_deref().map(DialogScene::kind),
+                            Instant::now(),
+                            self.app.turns,
+                        );
+                    }
+                    self.app.links.unshifted = unshifted && drawn & (1 << SELECTED) != 0;
+                    self.app.links.shown = if self.app.links.unshifted {
+                        shown
+                    } else {
+                        None
+                    };
                 }
+                if readiness_changed && self.app.terminal_ime_allowed() {
+                    self.app.refresh_client_view();
+                }
+                self.trace_presented(candidate, drawn);
+                let workspace = self.app.workspace_scene();
+                self.app.inspect_pointer_link(workspace.as_deref());
                 if let Some(revision) = candidate.revision {
                     let now = Instant::now();
                     self.app.terminal.selection_presented(revision, now);
@@ -599,6 +729,7 @@ impl Host {
             Some(Completion::Covered) => {
                 if let Some(window) = self.rune_window() {
                     window.covered.set(true);
+                    window.forget_draw();
                 }
                 self.app.presentation.unpublish();
                 self.app.presentation.popup_close = None;
@@ -613,19 +744,19 @@ impl Host {
     fn withdraw_surface(&mut self) {
         self.frames.discard();
         if let Some(window) = self.rune_window() {
-            window.dialog_bounds.set(None);
+            window.forget_draw();
         }
         self.withdraw_terminal();
     }
 
     fn withdraw_terminal(&mut self) {
-        if self
-            .rune_window()
-            .is_some_and(|window| !window.withdrawn.get())
-        {
+        if self.rune_window().is_some_and(|window| {
+            window.drawn.set(0);
+            !window.withdrawn.get()
+        }) {
             self.app.presentation.withdraw();
         }
-        self.app.cancel_native_pointer_sequence();
+        self.app.cancel_native_pointer_sequence(true);
         self.app.input.reset_scroll();
         self.app.cancel_terminal_scroll();
     }
@@ -638,7 +769,9 @@ impl Host {
             self.early.geometry = Some(geometry);
             return;
         };
-        let had_output = window.output.replace(geometry.has_output);
+        let started = crate::frame_time();
+        let had_output = self.geometry.is_some_and(|last| last.has_output);
+        window.output.set(geometry.has_output);
         let (scale_changed, size_changed) = match self.geometry {
             None => (geometry.scale != 1.0, true),
             Some(last) => (last.scale != geometry.scale, last.size != geometry.size),
@@ -679,6 +812,21 @@ impl Host {
         {
             window.request_redraw();
         }
+        bench_trace(
+            "rune_geometry",
+            format_args!(
+                "{} {} {} {}",
+                geometry.size.0, geometry.size.1, geometry.scale, geometry.has_output
+            ),
+        );
+        if (size_changed || scale_changed)
+            && let Some(started) = started
+        {
+            bench_trace(
+                "rune_apply",
+                format_args!("{started} {}", crate::frame_elapsed(Some(started))),
+            );
+        }
     }
 
     /// Rune's raw size or scale, before Rune applies it and before `on_window_geometry` reports
@@ -699,9 +847,13 @@ impl Host {
             self.raw = Some(raw);
         } else if self.raw.take().is_none() {
             return false;
-        } else if let Some(window) = self.rune_window() {
-            // The idle report will see no change and Rune's own resize asks for no frame.
-            window.request_redraw();
+        }
+        if let Some(window) = self.rune_window() {
+            window.output.set(self.raw.is_none() && applied.has_output);
+            if self.raw.is_none() {
+                // The idle report will see no change and Rune's own resize asks for no frame.
+                window.request_redraw();
+            }
         }
         // Input queued since the last move used a geometry the window no longer has.
         self.withdraw_surface();
@@ -829,156 +981,381 @@ impl Host {
         }
     }
 
-    /// Admits the frame's device and format, makes the window on the first frame, and prepares
-    /// the active terminal at the slot's geometry. None draws only Rune's clear.
-    fn prepare(f: &mut Frame<'_, Self>) -> Option<(SlotGeometry, PresentationIdentity)> {
-        let (geometry, target) = match preflight(f, f.rt.state.identity) {
-            Ok(preflight) => preflight,
-            Err(message) => {
-                f.rt.state.fail(message);
-                return None;
-            }
-        };
-        let geometry = slot_for_target(geometry, f.size);
+    fn renderer_ready(f: &mut Frame<'_, Self>) -> Result {
+        let target = frame_target(f, f.rt.state.identity)?;
         if f.rt.state.identity.is_none() {
-            let fonts = f.rt.state.fonts.take()?;
-            let look = crate::render::HostedLook {
-                cursor_tail: f.rt.state.app.cursor_tail,
-                ..crate::render::HOSTED_LOOK
-            };
-            match hosted_renderer(f, geometry, fonts, look) {
-                Ok(renderer) => {
-                    f.rt.state.identity = Some(target);
-                    f.rt.state.create_window(renderer, geometry);
-                }
-                Err(error) => {
-                    f.rt.state.fail(error);
-                    return None;
-                }
+            let host = &mut f.rt.state;
+            let app = &host.app;
+            if app.background_opacity < 1.0 && !f.rt.transparent {
+                return Err("the GPU surface does not support premultiplied transparency".into());
             }
+            bench_trace(
+                "surface_alpha",
+                format_args!("{} {}", app.background_opacity, f.rt.transparent),
+            );
+            let look = crate::render::HostedLook {
+                background_opacity: app.background_opacity,
+                padding_color: app.padding_color,
+                cursor_tail: app.cursor_tail,
+                pane_frames: app.pane_frames,
+                panel_heading: app.panel_heading,
+                detect_local_hosts: app.detect_local_hosts,
+                focus_color: app.focus_color,
+                border_width: app.border_width,
+                focus_border_width: app.focus_border_width,
+                animate_working_badge: app.animate_working_badge,
+            };
+            let icon = app.eon_icon.clone();
+            let fonts = host.fonts.take().expect("fonts at first window");
+            let geometry = root_slot(f.size, f.rt.env.scale);
+            let mut renderer = hosted_renderer(f, geometry, fonts, look)?;
+            renderer.enable_workspace_slots(icon);
+            if f.rt.state.popup_header.is_some() {
+                renderer.enable_header_pilot(false);
+            }
+            if crate::frame_time().is_some() {
+                f.rt.state
+                    .frames
+                    .adapter
+                    .replace(Some(renderer.frame_adapter()));
+            }
+            f.rt.state.identity = Some(target);
+            f.rt.state.create_window(renderer, geometry);
         }
-        let host = &mut f.rt.state;
-        if host.check_failure() {
-            (host.control.quit)();
-            return None;
-        }
-        host.prepare_grid(geometry, f.dt as f32)
-            .map(|candidate| (geometry, candidate))
+        Ok(())
     }
 
-    fn prepare_grid(
-        &mut self,
-        geometry: SlotGeometry,
-        cursor_delta: f32,
-    ) -> Option<PresentationIdentity> {
-        if self
-            .slot
-            .replace(geometry)
-            .is_some_and(|last| last != geometry)
-        {
-            self.withdraw_surface();
-        }
+    fn prepare_workspace_frame(&mut self, cursor_delta: f32) -> Result<PresentationIdentity> {
         let app = &mut self.app;
-        // Against the renderer itself: a window Resized may have sized it since the last frame.
-        let renderer = &mut app.window.as_mut()?.renderer;
-        let (width, height) = geometry.size();
-        if renderer.size() != PhysicalSize::new(width, height)
-            || renderer.metrics() != renderer.metrics_at_scale(f64::from(geometry.scale()))
-        {
-            resize_to(renderer, geometry);
-            app.workspace_update |= LAYOUT_WORKSPACE;
-            app.dialog = None;
-            if let NativeWindow::Rune(window) = &app.window.as_ref()?.native {
-                window.dialog_bounds.set(None);
-            }
-        }
+        let started = crate::frame_time();
         app.sync_images();
         app.prepare_workspace();
-        let candidate = app.presentation_candidate(app.workspace_scene().as_deref());
         app.reset_cursor_animation_for_frame();
-        let scene = app.terminal.model.scene()?;
+        let offset = app.terminal_scroll_offset();
+        let unshifted = offset == 0.0;
+        let DrawView {
+            dialog,
+            workspace,
+            candidate,
+            overlay,
+            shown,
+            ..
+        } = app.draw_view(unshifted, started);
+        let scene = app.terminal.model.scene();
+        let columns = column_scenes(
+            &app.workspace_model,
+            &app.column_views,
+            workspace.as_deref(),
+        );
         let scroll = if candidate.revision.is_some() {
-            (
-                app.terminal.model.scroll_preview(),
-                app.terminal_scroll_offset(),
-            )
+            (app.terminal.model.scroll_preview(), offset)
         } else {
             (None, 0.0)
         };
-        let status = app.status_for(false, candidate);
-        let renderer = &mut app.window.as_mut()?.renderer;
-        let generation = candidate.generation;
-        let preedit = app.input.preedit();
-        if let Err(error) = renderer.prepare_hosted(
+        let status = app.status_for(scroll.1 == 0.0, candidate);
+        let scrollback = app.visible_scrollback_label(workspace.as_deref());
+        let held_dialog = dialog.as_deref().filter(|_| !app.rune_shortcuts_open());
+        let scene_ns = crate::frame_elapsed(started);
+        let window = app
+            .window
+            .as_mut()
+            .expect("prepared after window admission");
+        window.renderer.set_scrollback_label(scrollback);
+        window
+            .renderer
+            .set_hyperlink(shown.as_ref().map(|link| (link.row, link.column)));
+        window.renderer.set_popup_migration(
+            !overlay
+                && dialog.is_none()
+                && status.is_empty()
+                && self.popup_header.as_ref().is_some_and(|header| {
+                    header.title.is_some()
+                        && header
+                            .workspace
+                            .as_ref()
+                            .zip(workspace.as_ref())
+                            .is_some_and(|(bound, scene)| Rc::ptr_eq(bound, scene))
+                }),
+        );
+        let mut clips = [None; PARTS];
+        if let NativeWindow::Rune(native) = &window.native {
+            for slot in &native.layout.borrow().slots {
+                clips[slot.mark as usize] = slot.clip.map(|clip| (clip, slot.card));
+            }
+        }
+        let (full_rebuild, rebuild_ns, prepare_ns) = window.renderer.prepare_workspace_slots(
             scene,
             scroll,
-            (app.blink_visible, cursor_delta),
-            generation,
+            workspace.as_deref(),
+            &columns,
+            held_dialog,
+            app.workspace_focus,
             &status,
-            preedit,
-        ) {
-            self.fail(error.to_string());
-            return None;
+            (app.blink_visible, Some(cursor_delta)),
+            app.input.preedit(),
+            candidate.generation,
+            clips,
+        )?;
+        self.frames.view.replace(Some(PaintedView {
+            dialog,
+            unshifted,
+            shown,
+        }));
+        if started.is_some() {
+            let mut work = self.frames.work.take().unwrap_or_default();
+            work.revision = candidate.revision;
+            work.received = work
+                .revision
+                .and_then(|revision| app.terminal.transport.as_ref()?.frame_received_ns(revision));
+            work.scene += scene_ns + take_scene_build_ns(&mut app.terminal, &mut app.column_views);
+            work.scene_in_encode += scene_ns;
+            work.render.rebuild_ns += rebuild_ns;
+            work.render.prepare_ns += prepare_ns;
+            work.render.full_rebuild |= full_rebuild;
+            work.venus += crate::frame_elapsed(started);
+            self.frames.work.replace(Some(work));
         }
-        Some(candidate)
+        Ok(candidate)
     }
 
-    fn finish_slot(
-        &mut self,
-        prepared: Option<(SlotGeometry, PresentationIdentity)>,
-        drawn: Drawn,
-    ) -> bool {
-        self.frames.staged.take();
-        self.frames
-            .animating
-            .set(self.app.window.as_mut().is_some_and(|window| {
-                if prepared.is_some() && drawn.slot.is_none() {
-                    window.renderer.reset_cursor_animation();
-                }
-                prepared.is_some()
-                    && drawn.slot.is_some()
-                    && window.renderer.cursor_animation_active()
-            }));
-        if let Some(refusal) = drawn.refusal {
-            self.fail(refusal);
+    fn prepare_popup_title(&mut self) -> bool {
+        let Some(header) = &mut self.popup_header else {
+            return false;
+        };
+        let Some(workspace) = self
+            .app
+            .workspace_scene()
+            .filter(|workspace| workspace.popup_label().is_some() && workspace.sidebar().is_none())
+        else {
+            header.workspace = None;
+            return header.title.take().is_some();
+        };
+        let dialog_open = self.app.dialog_open();
+        let overlay = self
+            .app
+            .update_chrome_interaction(Some(&workspace), dialog_open);
+        let candidate = self.app.presentation_candidate(Some(&workspace));
+        let workspace = (!overlay
+            && !dialog_open
+            && self
+                .app
+                .status_for(self.app.terminal_scroll_offset() == 0.0, candidate)
+                .is_empty()
+            && self.identity.is_some_and(|(_, format)| format.is_srgb()))
+        .then_some(workspace);
+        if header
+            .workspace
+            .as_ref()
+            .zip(workspace.as_ref())
+            .is_some_and(|(old, new)| Rc::ptr_eq(old, new))
+        {
             return false;
         }
-        // A resize between preparation and drawing needs another frame. Repeating the
-        // same move means the slot cannot draw where the renderer prepared it.
-        if let Some(((prepared, _), at)) = prepared.zip(drawn.moved) {
-            self.withdraw_surface();
-            let repeats = match self.moved {
-                Some((last, count)) if last == (prepared, at) => count + 1,
-                _ => 1,
-            };
-            self.moved = Some(((prepared, at), repeats));
-            if repeats >= MOVED_FRAMES {
-                self.fail(at.moved_from(prepared));
-                return false;
-            }
-            return true;
+        let title = workspace.as_ref().and_then(|workspace| {
+            self.app
+                .window
+                .as_mut()?
+                .renderer
+                .fitted_popup_title(workspace, header.face)
+        });
+        header.workspace = workspace;
+        let changed = header.title != title;
+        header.title = title;
+        changed
+    }
+
+    fn trace_presented(&self, candidate: PresentationIdentity, drawn: u8) {
+        if !bench_tracing() {
+            return;
         }
-        self.moved = None;
-        if let Some(((prepared, candidate), at)) = prepared.zip(drawn.slot)
-            && self.raw.is_none()
+        let Some(WindowState {
+            native: NativeWindow::Rune(window),
+            renderer,
+            ..
+        }) = &self.app.window
+        else {
+            return;
+        };
+        let layout = window.layout.borrow();
+        let metrics = renderer.metrics();
+        let models = self.slot_models(&layout);
+        bench_trace(
+            "grid",
+            format_args!("{} {} {}", metrics.width, metrics.height, metrics.padding),
+        );
+        for slot in &layout.slots {
+            if drawn & (1 << slot.mark) == 0 {
+                continue;
+            }
+            let rect = slot.viewport;
+            let name = slot
+                .column
+                .map_or_else(|| "terminal".to_owned(), |index| format!("column-{index}"));
+            bench_trace(
+                "target",
+                format_args!(
+                    "{name} {} {} {} {}",
+                    rect.left, rect.top, rect.width, rect.height
+                ),
+            );
+            let clip = slot.clip.expect("published slot is clipped");
+            let stamp = models[slot.mark as usize]
+                .and_then(SessionModel::image_attachment)
+                .unwrap_or_default();
+            bench_trace(
+                "rune_slot",
+                format_args!(
+                    "{name} {} {stamp} {} {} {} {} {}",
+                    slot.pane,
+                    layout.scale,
+                    clip.left,
+                    clip.top,
+                    clip.right(),
+                    clip.bottom()
+                ),
+            );
+        }
+        self.app.trace_presented(candidate);
+    }
+
+    fn slot_models(&self, layout: &Layout) -> [Option<&SessionModel>; PARTS] {
+        let mut models = [None; PARTS];
+        models[SELECTED as usize] = Some(&self.app.terminal.model);
+        for (index, endpoint, _) in self.app.workspace_model.column_attachments() {
+            if let Some(slot) = layout.peer(index) {
+                models[slot.mark as usize] = self
+                    .app
+                    .column_views
+                    .iter()
+                    .find(|view| view.active_endpoint.as_deref() == Some(endpoint))
+                    .map(|view| &view.model);
+            }
+        }
+        models
+    }
+
+    fn attachments(&self, layout: &Layout) -> [u64; PARTS] {
+        self.slot_models(layout).map(|model| {
+            model
+                .and_then(SessionModel::image_attachment)
+                .unwrap_or_default()
+        })
+    }
+
+    fn view(&self, scale: f32) -> rune::El {
+        let window = self.rune_window();
+        let layout = window
+            .map(|window| window.layout.borrow().clone())
+            .unwrap_or_default();
+        let attachments = self.attachments(&layout);
+        let mut root = layout.view(|slot| attachments[slot.mark as usize]);
+        if let Some(title) = self
+            .popup_header
+            .as_ref()
+            .and_then(|header| header.title.as_ref())
+        {
+            root = root
+                .child(header_pilot::marker())
+                .child(title.view("DejaVu Sans"));
+        }
+        let caret = window
+            .filter(|window| window.drawn.get() & (1 << SELECTED) != 0)
+            .and_then(|window| window.ime_area.get());
+        root.children(caret.map(|area| {
+            let [x, y, w, h] = ime_rect(area, scale);
+            rune::el().absolute(x, y).w(w).h(h).ime_cursor()
+        }))
+        .children(window.and_then(|window| {
+            let paint = window.dialog_paint.borrow();
+            self.app
+                .dialog
+                .as_deref()
+                .filter(|_| self.app.rune_shortcuts_open())
+                .zip(paint.as_ref())
+                .map(|(scene, paint)| paint.view(scene))
+        }))
+    }
+
+    fn admit_drawn(&mut self, layout: &Layout, mut identity: PresentationIdentity, mask: u8) {
+        let Some(window) = &self.app.window else {
+            return;
+        };
+        let metrics = window.renderer.metrics();
+        let models = self.slot_models(layout);
+        let mut drawn = 0;
+        for slot in &layout.slots {
+            if mask & (1 << slot.mark) != 0
+                && models[slot.mark as usize].is_some_and(|model| {
+                    model.is_attached()
+                        && !model.awaiting_current_frame()
+                        && model
+                            .scene()
+                            .zip(surface_size(rect_screen(slot.viewport), metrics))
+                            .is_some_and(|(scene, size)| {
+                                Application::scene_matches_grid(scene, size)
+                            })
+                })
+            {
+                drawn |= 1 << slot.mark;
+            }
+        }
+        if drawn & (1 << SELECTED) == 0 {
+            identity.revision = None;
+        }
+        if self.raw.is_none()
             && self.geometry.is_some_and(|geometry| {
                 geometry.has_output
-                    && prepared == window_slot(geometry.size, geometry.scale as f32)
-                    && at.same_slot(prepared)
+                    && geometry.size == (layout.size.width, layout.size.height)
+                    && geometry.scale as f32 == layout.scale
             })
-            && (candidate.revision.is_some()
-                || self.app.terminal_scene_for_presentation().is_none())
         {
-            self.frames.staged.set(Some(candidate));
+            self.frames.staged.set(Some(Receipt {
+                identity,
+                drawn: drawn | (1 << OVERLAY),
+            }));
         }
-        false
+    }
+
+    fn observe_mismatch(&mut self, mark: u32, detail: Option<String>) -> bool {
+        let cache = &mut self.mismatches[mark as usize];
+        let Some(detail) = detail else {
+            *cache = None;
+            return false;
+        };
+        if let Some((last, reported)) = cache
+            && *last == detail
+        {
+            if !*reported {
+                report(&detail);
+                *reported = true;
+            }
+            return false;
+        }
+        *cache = Some((detail, false));
+        true
     }
 }
 
-/// Draws Venus's window in Rune's frame pass.
+fn root_slot((width, height): (u32, u32), scale: f32) -> SlotGeometry {
+    SlotGeometry::new([0.0, 0.0, width as f32, height as f32], scale)
+}
+
+/// Draws the held layers and each independently attested terminal slot.
 struct HostCompositor {
     frames: Rc<FrameHandoff>,
     instances: Vec<rune::render::Instance>,
+}
+
+impl Compositor<Host> for HostCompositor {
+    fn animating(&self) -> bool {
+        self.frames.animating.get()
+    }
+
+    fn render(&mut self, f: &mut Frame<'_, Host>) {
+        if let Err(error) = self.render_frame(f) {
+            f.rt.state.fail(error.to_string());
+        }
+    }
 }
 
 impl HostCompositor {
@@ -988,60 +1365,79 @@ impl HostCompositor {
             instances: Vec::new(),
         }
     }
-}
 
-/// Frames in a row a slot may draw away from where it was prepared before that is a fault.
-const MOVED_FRAMES: u32 = 3;
-
-impl Compositor<Host> for HostCompositor {
-    fn animating(&self) -> bool {
-        self.frames.animating.get()
-    }
-
-    fn render(&mut self, f: &mut Frame<'_, Host>) {
+    fn render_frame(&mut self, f: &mut Frame<'_, Host>) -> Result {
         self.frames.animating.set(false);
         if !f.rt.state.begin() {
             (f.rt.state.control.quit)();
-            return;
+            return Ok(());
         }
-        let prepared = Host::prepare(f);
-        if f.rt.state.failed {
-            if f.rt.state.handle.window_error().is_none() {
-                draw_slot(f, None, Fit::Near);
-            }
-            return;
+        Host::renderer_ready(f)?;
+        let host = &mut f.rt.state;
+        if host.rune_window().is_none() {
+            return Ok(());
         }
-        // The renderer leaves the state while Rune's pass borrows the frame.
-        let mut window = f.rt.state.app.window.take();
-        let mut receipt = None;
+        if let Some(header) = &mut host.popup_header
+            && header.title.is_some()
+            && !header.verify_face(&mut f.rt.text)
+        {
+            header.title = None;
+        }
+        host.frames.work.take();
+        let mut candidate = host.prepare_workspace_frame(f.dt as f32)?;
+        let paint = &host.app.window.as_ref().unwrap().renderer.header_paint;
+        if (paint.title.is_some() || !paint.outline.is_empty())
+            && let Some(header) = &mut host.popup_header
+            && (paint.overlap || paint.title != header.title)
+        {
+            header.title = None;
+            candidate = host.prepare_workspace_frame(0.0)?;
+        }
+        let layout = host.rune_window().unwrap().layout.borrow().clone();
+        let attachments = host.attachments(&layout);
+        let mut seen = 0_u8;
+        let mut drawn = 0_u8;
+        let mut unknown = false;
+        let mut failure = None;
+        let mut wrong: [Option<String>; PARTS] = Default::default();
+        let (size, format) = (f.size, f.format);
         let mounted = f.rt.presented("eon-dialog").is_some();
-        let submission = if mounted || f.rt.marks.len() != f.rt.instances.len() {
-            let mut paint = None;
-            if let Some(WindowState {
-                native: NativeWindow::Rune(native),
-                ..
-            }) = &window
-            {
-                let current = native.dialog_paint.borrow();
-                let scale = f.rt.env.scale;
-                if let Some(current) = current.as_ref().filter(|paint| {
-                    paint.size == f.size
+        let mut dialog_receipt = None;
+        let instances = if mounted
+            || f.rt.state.popup_header.is_some()
+            || f.rt.marks.len() != f.rt.instances.len()
+        {
+            let host = &f.rt.state;
+            let window = host.app.window.as_ref().unwrap();
+            let native = host.rune_window().unwrap();
+            let paint = native.dialog_paint.borrow();
+            let scale = f.rt.env.scale;
+            let dialog = paint
+                .as_ref()
+                .filter(|paint| {
+                    mounted
+                        && paint.size == size
                         && paint.metrics.scale == scale
-                        && f.rt.state.app.dialog.is_some()
-                        && f.rt.state.raw.is_none()
-                        && f.rt.state.geometry.is_some_and(|geo| {
-                            geo.has_output && geo.size == f.size && geo.scale as f32 == scale
+                        && host.app.dialog.is_some()
+                        && host.app.rune_shortcuts_open()
+                        && host.raw.is_none()
+                        && host.geometry.is_some_and(|geo| {
+                            geo.has_output && geo.size == size && geo.scale as f32 == scale
                         })
-                }) && let Some((rect, opacity)) = f.rt.presented(&current.key)
-                    && opacity > 0.0
-                    && f.rt
-                        .instances
-                        .iter()
-                        .any(|instance| chrome_effect(instance, dialog::FRAME))
-                {
+                })
+                .and_then(|paint| {
+                    let (rect, opacity) = f.rt.presented(&paint.key)?;
+                    if opacity <= 0.0
+                        || !f
+                            .rt
+                            .instances
+                            .iter()
+                            .any(|instance| chrome_effect(instance, dialog::FRAME))
+                    {
+                        return None;
+                    }
                     let [left, top, width, height] = rect.map(|value| value * scale);
-                    paint = Some(current);
-                    receipt = Some((
+                    dialog_receipt = Some((
                         native.dialog_generation.get(),
                         SceneRect {
                             left,
@@ -1050,42 +1446,136 @@ impl Compositor<Host> for HostCompositor {
                             height,
                         },
                     ));
-                }
-                if !compose_chrome_instances(f.rt, None, paint, &mut self.instances) {
-                    self.instances
-                        .extend_from_slice(without_chrome(&f.rt.instances));
-                    receipt = None;
-                }
-                if receipt.is_none() {
-                    native.dialog_bounds.set(None);
-                    f.rt.state.frames.dialog_completed.take();
-                }
-            } else {
-                self.instances.clear();
+                    Some(paint)
+                });
+            let header = &window.renderer.header_paint;
+            if !compose_chrome_instances(
+                f.rt,
+                header.title.as_ref().map(|_| header),
+                dialog,
+                &mut self.instances,
+            ) {
                 self.instances
                     .extend_from_slice(without_chrome(&f.rt.instances));
+                dialog_receipt = None;
             }
-            Some((self.instances.as_slice(), crate::rune_candidate::RUNE_CLEAR))
+            if dialog_receipt.is_none() {
+                native.dialog_bounds.set(None);
+                host.frames.dialog_completed.take();
+            }
+            self.instances.as_slice()
         } else {
-            None
+            &f.rt.instances
         };
-        let drawn = draw_instances(
-            f,
-            window
-                .as_ref()
-                .zip(prepared)
-                .map(|(window, (geometry, _))| (&window.renderer, geometry)),
-            Fit::Near,
-            submission,
-        );
-        if let Some(window) = &mut window {
-            window.renderer.end_frame_hosted();
+        let window = f.rt.state.app.window.as_mut().unwrap();
+        f.ui.prepare(f.device, f.queue, &mut f.rt.text.atlas, instances, size);
+        f.ui.draw_with(f.encoder, f.target, [0.0; 4], &mut |pass, site| {
+            let Some(mark) = site
+                .mark
+                .checked_sub(EFFECT_BASE)
+                .filter(|&mark| mark <= OVERLAY)
+            else {
+                unknown = true;
+                return;
+            };
+            if site.format != format || site.in_layer || site.srgb_blend {
+                failure = Some(format!(
+                    "incompatible Venus workspace pass ({:?}, layer: {}, sRGB: {})",
+                    site.format, site.in_layer, site.srgb_blend
+                ));
+                return;
+            }
+            if seen & (1 << mark) != 0 {
+                unknown = true;
+                return;
+            }
+            seen |= 1 << mark;
+            if site.origin != [0.0; 2]
+                || site.size != [size.0, size.1]
+                || (layout.size.width, layout.size.height) != size
+                || site.scale != layout.scale
+            {
+                unknown = true;
+                return;
+            }
+            if matches!(mark, BACKDROP | OVERLAY) {
+                if site.instance.rect != [0.0, 0.0, size.0 as f32, size.1 as f32]
+                    || site.instance.fade != [0; 4]
+                {
+                    unknown = true;
+                    return;
+                }
+            } else {
+                let Some(slot) = layout.slots.iter().find(|slot| slot.mark == mark) else {
+                    unknown = true;
+                    return;
+                };
+                if !slot.attests(site, attachments[mark as usize]) {
+                    wrong[mark as usize] = Some(format!(
+                        "Venus slot {} at generation {} expected {:?}/{:?} at {}, drew {:?}/{:?} at {}",
+                        slot.pane,
+                        candidate.generation,
+                        slot.viewport,
+                        slot.clip,
+                        layout.scale,
+                        site.instance.rect,
+                        site.instance.clip,
+                        site.scale
+                    ));
+                    return;
+                }
+                let clip = slot.clip.expect("attested visible clip");
+                pass.set_scissor_rect(
+                    clip.left as u32,
+                    clip.top as u32,
+                    clip.width as u32,
+                    clip.height as u32,
+                );
+            }
+            pass.set_viewport(0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0);
+            match window.renderer.draw_workspace_part(pass, mark) {
+                Ok(()) => drawn |= 1 << mark,
+                Err(error) => failure = Some(error.to_string()),
+            }
+        });
+        window.renderer.end_frame_hosted();
+        if drawn & (1 << SELECTED) == 0 {
+            window.renderer.reset_cursor_animation();
+        }
+        self.frames
+            .animating
+            .set(window.renderer.cursor_animation_active());
+        if let Some(error) = failure {
+            return Err(error.into());
         }
         let host = &mut f.rt.state;
-        host.app.window = window;
-        let valid = drawn.refusal.is_none() && drawn.moved.is_none();
-        let retry = host.finish_slot(prepared, drawn);
-        host.frames.dialog_staged.set(receipt.filter(|_| valid));
+        let mut retry = false;
+        for slot in &layout.slots {
+            let problem = wrong[slot.mark as usize].take().or_else(|| {
+                (slot.clip.is_some() && seen & (1 << slot.mark) == 0).then(|| {
+                    format!(
+                        "Venus slot {} missing, expected {:?}/{:?} at {}",
+                        slot.pane, slot.viewport, slot.clip, layout.scale
+                    )
+                })
+            });
+            retry |= host.observe_mismatch(slot.mark, problem);
+        }
+        let chrome = (1 << BACKDROP) | (1 << OVERLAY);
+        if unknown || drawn & chrome != chrome {
+            host.withdraw_surface();
+            retry |= host.observe_mismatch(
+                BACKDROP,
+                Some(format!(
+                    "Venus workspace target did not attest: applied {:?}, drawable {size:?}",
+                    layout.size
+                )),
+            );
+        } else {
+            host.observe_mismatch(BACKDROP, None);
+            host.admit_drawn(&layout, candidate, drawn);
+            host.frames.dialog_staged.set(dialog_receipt);
+        }
         let reprepare = mounted
             && host.app.rune_shortcuts_open()
             && host.app.dialog.is_none()
@@ -1094,25 +1584,12 @@ impl Compositor<Host> for HostCompositor {
         if retry || reprepare {
             f.rt.invalidate();
         }
+        Ok(())
     }
 }
 
 fn view(host: &Host, cx: &mut rune::Cx<Host>) -> rune::El {
-    let Some(window) = host.rune_window() else {
-        return grid_view();
-    };
-    let caret = window.ime_area.get().map(|area| {
-        let [x, y, w, h] = ime_rect(area, cx.env().scale);
-        rune::el().absolute(x, y).w(w).h(h).ime_cursor()
-    });
-    let paint = window.dialog_paint.borrow();
-    let overlay = host
-        .app
-        .dialog
-        .as_deref()
-        .zip(paint.as_ref())
-        .map(|(scene, paint)| paint.view(scene));
-    grid_view().children(caret).children(overlay)
+    host.view(cx.env().scale)
 }
 
 /// The native callback for Application's own drains: requests go to `requested`, never back
@@ -1152,7 +1629,7 @@ fn on_visibility(host: &mut Host, visible: bool, tx: &mut Tx) {
         if !visible {
             host.frames.discard();
             if let Some(window) = host.rune_window() {
-                window.dialog_bounds.set(None);
+                window.forget_draw();
             }
         } else {
             host.complete_frame();
@@ -1188,6 +1665,8 @@ fn on_close(host: &mut Host, tx: &mut Tx) {
         host.frames.discard();
         host.window_event(WindowEvent::Destroyed);
     }
+    drop(host.frames.timings.take());
+    host.frames.trace.take();
     host.finish_live(tx);
 }
 
@@ -1203,7 +1682,8 @@ fn poll(host: &mut Host, _clock: f64, tx: &mut Tx) -> bool {
     }
     host.admit_present();
     let deadline = host.app.end_turn();
-    host.finish_with_deadline(tx, deadline)
+    let popup_changed = host.prepare_popup_title();
+    host.finish_with_deadline(tx, deadline) || popup_changed
 }
 
 /// Runs a launch through the Rune host. Errors are startup refusals and fatal window, render or
@@ -1248,6 +1728,15 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
         .is_some()
         .then(|| fonts.rune_dialog_font())
         .transpose()?;
+    let popup_header = fonts
+        .register_popup_face()
+        .map(|(face, bytes)| PopupHeader {
+            face,
+            bytes,
+            workspace: None,
+            title: None,
+            verified: None,
+        });
     let initial = initial_window_size(
         application.columns,
         application.rows,
@@ -1262,9 +1751,19 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
         view,
     );
     spec.poll = Some(poll);
-    let frames = Rc::new(FrameHandoff::default());
+    let frames = Rc::new(FrameHandoff {
+        timings: RefCell::new(std::mem::take(&mut application.frame_timings)),
+        trace: RefCell::new(Some(BenchTrace::start())),
+        ..FrameHandoff::default()
+    });
     let mut app = App::new(spec)
         .args(Vec::new())
+        .window_options(rune::WindowOptions {
+            transparent: application.background_opacity < 1.0,
+            borderless: !application.decorations,
+            min_size: Some((0.0, 0.0)),
+            ..rune::WindowOptions::default()
+        })
         .srgb_blend(false)
         .terminal_gpu_loss()
         .attention_wait(SESSION_CLEANUP_TIMEOUT)
@@ -1281,18 +1780,7 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
     app = app.on_frame_encoded({
         let frames = Rc::clone(&frames);
         move |frame| {
-            bench_trace(
-                "rune_frame",
-                format_args!(
-                    "{} {:?} {:?} update_ms={:?} encode_ms={:?} dialog={:?}",
-                    frame.seq(),
-                    frame.outcome(),
-                    frame.skipped(),
-                    frame.update_ms(),
-                    frame.encode_ms(),
-                    frames.dialog_staged.get(),
-                ),
-            );
+            frames.record(frame);
             if frames.report(frame.outcome(), frame.skipped()) {
                 receipt_handle.update_if(Host::receive_frame);
             }
@@ -1336,8 +1824,8 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
         geometry: None,
         raw: None,
         identity: None,
-        slot: None,
-        moved: None,
+        mismatches: Default::default(),
+        popup_header,
         closing: false,
         storms: Storms::default(),
     };

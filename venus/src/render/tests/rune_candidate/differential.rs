@@ -458,8 +458,7 @@ fn replay(
             rt.frame(0.0);
             let rune = read_candidate(gpu, ui.as_mut().unwrap(), &mut rt, (w, h), b, |f| {
                 assert_eq!(rune_host::preflight(f, None).unwrap().0, geometry);
-                let draw =
-                    rune_host::draw_slot(f, visible.then_some((&candidate, geometry)), Fit::Exact);
+                let draw = rune_host::draw_slot(f, visible.then_some((&candidate, geometry)));
                 assert_eq!(
                     (draw.hook_calls, draw.refusal, draw.moved, draw.slot),
                     (1, None, None, visible.then_some(geometry))

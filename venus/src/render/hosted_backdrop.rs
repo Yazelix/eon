@@ -4,12 +4,12 @@
 //! own pass with that background instead, and without `candidate-rune` none of this exists.
 
 use super::{
-    BufferDescriptor, BufferUsages, RectangleBatch, Renderer, Scene, VERTEX_SIZE, vertex_count,
+    BufferDescriptor, BufferUsages, RectangleBatch, Renderer, SceneColor, VERTEX_SIZE, vertex_count,
 };
 
 impl Renderer {
-    /// Writes the backdrop for `scene`. The first call makes its buffer.
-    pub(super) fn prepare_hosted_backdrop(&mut self, scene: &Scene) {
+    /// Writes the standalone backdrop. The first call makes its buffer.
+    pub(super) fn prepare_hosted_backdrop(&mut self, color: SceneColor) {
         if self
             .hosted_backdrop
             .as_ref()
@@ -23,7 +23,7 @@ impl Renderer {
             0.0,
             self.config.width as f32,
             self.config.height as f32,
-            scene.background,
+            color,
             self.background_opacity,
         );
         let device = &self.device;

@@ -1676,6 +1676,39 @@ impl Renderer {
         .collect()
     }
 
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn fitted_popup_title(
+        &mut self,
+        workspace: &WorkspaceScene,
+        face: glyphon::fontdb::ID,
+    ) -> Option<crate::rune_candidate::header_pilot::Title> {
+        let row = workspace.popup_title_row(self.metrics)?;
+        self.workspace_title_tabs(workspace);
+        let (_, tab, compact) = self.popup_pilot.as_ref()?.cached.as_ref()?;
+        let title = tab
+            .as_ref()
+            .map(|tab| &tab.title)
+            .or(compact.as_ref())?
+            .clone();
+        let before = self.text.len();
+        self.build_frame_title(
+            &title,
+            row,
+            workspace.chrome,
+            palette::DARK.primary_text,
+            physical_outline_width(self.border_width, self.metrics.scale),
+        );
+        if self.text.len() == before {
+            return None;
+        }
+        let text = self.text.pop()?;
+        text.buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter())
+            .all(|glyph| glyph.font_id == face && glyph.glyph_id != 0)
+            .then(|| pilot_title(title, text, self.metrics))
+    }
+
     /// Steps every drawn animated badge one frame by rewriting only its own uploaded vertices,
     /// so the scene, text and terminal layers stay cached.
     pub fn turn_spinners(&mut self) {
@@ -3298,19 +3331,7 @@ impl Renderer {
                 #[cfg(feature = "candidate-rune")]
                 if migrating && self.text.len() > before {
                     let text = self.text.pop().expect("popup title was just placed");
-                    rectangles.header_paint.title =
-                        Some(crate::rune_candidate::header_pilot::Title {
-                            source: title.label,
-                            origin: [text.left, text.top],
-                            clip: text.bounds(),
-                            scale: self.metrics.scale,
-                            size: text.buffer.metrics().font_size,
-                            weight: f32::from(
-                                text.buffer.lines[0].attrs_list().defaults().weight.0,
-                            ),
-                            line_height: chrome_title_metrics(self.metrics).text_height,
-                            color: palette::DARK.primary_text,
-                        });
+                    rectangles.header_paint.title = Some(pilot_title(title, text, self.metrics));
                     rectangles.header_paint.later_text = before;
                 }
                 self.push_heading_button(
@@ -3800,6 +3821,24 @@ impl Renderer {
             bound_top: bounds.top,
             color: Color::rgb(letter.r, letter.g, letter.b),
         });
+    }
+}
+
+#[cfg(feature = "candidate-rune")]
+fn pilot_title(
+    title: FrameTitle,
+    text: PlacedText,
+    metrics: CellMetrics,
+) -> crate::rune_candidate::header_pilot::Title {
+    crate::rune_candidate::header_pilot::Title {
+        source: title.label,
+        origin: [text.left, text.top],
+        clip: text.bounds(),
+        scale: metrics.scale,
+        size: text.buffer.metrics().font_size,
+        weight: f32::from(text.buffer.lines[0].attrs_list().defaults().weight.0),
+        line_height: chrome_title_metrics(metrics).text_height,
+        color: palette::DARK.primary_text,
     }
 }
 

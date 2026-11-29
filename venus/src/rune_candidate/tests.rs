@@ -103,12 +103,12 @@ fn full_window_grid_lands_with_tiled_resize() {
         let drawn = SlotGeometry::new(slot.rect, slot.params[3]);
         (
             [prepared, drawn],
-            [Fit::Exact, Fit::Near].map(|fit| prepared.viewport(drawn, fit, [0.0; 2], target)),
+            prepared.viewport(drawn, [0.0; 2], target),
         )
     };
     let expected = |([width, height], scale): ([u32; 2], f32)| {
         let rect = [0.0, 0.0, width as f32, height as f32];
-        ([SlotGeometry::new(rect, scale); 2], [Some(rect); 2])
+        ([SlotGeometry::new(rect, scale); 2], Some(rect))
     };
     for (initial, resized, dirty_first) in [
         (([1280, 800], 1.0), ([640, 800], 1.0), false),

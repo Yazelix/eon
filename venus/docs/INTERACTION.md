@@ -149,8 +149,7 @@ Snapshot-based workspace shortcuts work during redraw. `Ctrl+Alt+M`,
 the next frame presents (`eon-e8wgd`).
 A final close reads `Enter Close` and identifies the session by name or `sN`
 when others remain. Final-close and current-window Quit require a fresh Enter
-after the first draw. Rune confirmation awaits dialogs (`eon-yp6vg.15`).
-Escape, detach and the CLI work there.
+after the first draw. Escape, detach and the CLI remain available.
 
 | Keys | Action |
 |---|---|
