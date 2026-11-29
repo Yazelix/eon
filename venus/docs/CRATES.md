@@ -385,9 +385,11 @@ dependency decision does not establish public-distribution proof.
   (`required-features` for the binary and test). The single switch
   (eon-yp6vg.54) removes the feature.
 - **Source:** `https://github.com/Yazelix/eon-rune` at
-  `7d7bd5e4555a5a7aee4cadbd9f94b9de2bda21e2` (tree
-  `0c7f50f5a767416f6b9dab9e62a91f3977b0b057`, protected branch
-  `eon-pin-yp6vg-67`), rebased onto upstream `5986ab76` in eon-yp6vg.67.
+  `a55307770e5ea9b39fb444965487560588d0435e` (tree
+  `ede79e1c040a0d76e423ca4e1f1ec879f83a17c2`, protected branch
+  `eon-pin-yp6vg-79`), based on the upstream `5986ab76` rebase from eon-yp6vg.67.
+  The AccessKit projection supports opt-in clip viewports, read-only scroll
+  metadata, and explicit selection and expansion state (eon-yp6vg.79).
   Venus uses the `rune` facade for the compositor, input and window lifecycle.
   It pulls the split core, text, GPU, edit, media, image and spell crates from
   that same source. The rebase retains the typed `FrameEncoded::skipped()`
