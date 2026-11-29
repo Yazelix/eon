@@ -138,6 +138,7 @@ installed UI that is one dogfood observation.
 | Exact external component pin only | Manifest/lock identity and affected downstream build. |
 | Installed runtime, UI, or product-configuration interaction | Affected profile refresh plus one isolated outermost installed dogfood observation per accepted batch. |
 | Shared runtime/wire protocol, component manifest, security, runtime/build dependency, or lifecycle boundary | Full affected Rust and Nix surfaces. |
+| The `lab/` tooling workspace, or `orbit/crates/protocol` and `eon/crates/eon-agent/tests/fixtures`, which lab crates read | `eon-test`, `cargo fmt --check`, `cargo clippy` and `eon-darwin-clippy`, each with `--manifest-path lab/Cargo.toml` over the whole lab workspace (commands in docs/DEVELOPMENT.md); a lab-only change needs no root suite, whose no-argument `eon-test` still runs mac-proof's `linux_only_list_matches_this_workspace` over both workspaces. |
 | Promotion or release | Complete delivery and promotion proof. |
 | Output or render path, or preparation for a release | Tier 1 frame invariants via `nix develop -c eon-test -p eon-bench --profile bench-gate --no-tests=fail`, plus `eon-bench gate --baseline "${XDG_STATE_HOME:-$HOME/.local/state}/eon-bench/baseline-<machine>.json"` on that machine (baselines stay local and are never committed; two complete runs; the same cell's p50 and p95 must both exceed baseline by more than 25% in both runs to fail); without a baseline for this machine, record one with the parent revision's Eon and Orbit using `--record-baseline`, or name the missing Tier 2 check in the owning bead. |
 
@@ -145,8 +146,8 @@ Every route preserves Git and user state, validates trust boundaries, keeps
 exact pins exact, preserves live terminals, and retains the cheapest check for a
 known regression.
 
-Before review of a code, test or script candidate, the author runs
-`nix develop -c eon-test` over the whole workspace, not only changed crates;
+Before review of a code, test or script candidate, the author runs `eon-test`
+over each whole workspace it changes (root, and `lab/` by its row above);
 before pushing a landing, the lead runs `nix build`, batching landings
 that come close together. On Linux, `.#default`, `.#eonbase` and
 `.#checks.x86_64-linux.default` require the cached dev-profile
@@ -170,10 +171,10 @@ crate.
   checks, status, or gap changes. Existing indexed proofs stay valid as
   written.
 - **Tier.** The reviewer, not the author, runs `nix develop -c cargo run -q
-  -p review-tier -- classify <edge> <candidate>` from a checkout of the
-  landing target, the current edge commit, so Cargo builds the tool from
-  that source; the candidate's copy of the tool never judges. The tool refuses to
-  run when its own source differs from that edge commit's. It classifies the
+  --manifest-path lab/Cargo.toml -p review-tier -- classify <edge> <candidate>`
+  from a checkout of the landing target, the current edge commit, so Cargo builds
+  the tool from that source; the candidate's copy never judges. The tool refuses
+  to run when its own source differs from that edge commit's. It classifies the
   diff from the merge base of edge and the candidate to the candidate's
   tree, and the tier is the highest that any changed path, mode or line
   reaches; `review-tier rules` lists the rules, and a path they do not name
@@ -269,7 +270,7 @@ crate.
   fill the seat. For gate or validator code, every review brief carries a
   scope line: corner cases that no supported closure produces are nits
   unless they let a real defect pass.
-- **Reviewer evals.** `eon/tools/review-tier/evals/cases.toml` holds the
+- **Reviewer evals.** `lab/review-tier/evals/cases.toml` holds the
   reverts and regressions since 2026-10-14 whose bad commit is known and
   whose defect shows in the diff: the commit, the file and lines, and the
   words that name the failure mechanism. The change that fixes a revert,
@@ -297,7 +298,7 @@ crate.
   `--agent-name`. The record names the landing's base and source, not the
   landing commit, which carries it; before that commit leaves the landing
   worktree, `review-tier record check <bead> <commit>` must pass on it.
-  `eon/tools/review-tier/record-policy.toml` lists every value a record may
+  `lab/review-tier/record-policy.toml` lists every value a record may
   hold; a failed check is recorded with its exit status. It holds the
   `size-report` proof, one `skip` per step of the tier's workflow that did
   not run, and, while Lucca's feature pause of 2026-11-28 lasts, the

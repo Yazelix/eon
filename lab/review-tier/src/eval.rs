@@ -14,8 +14,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-pub const CASES: &str = "eon/tools/review-tier/evals/cases.toml";
-const RULINGS: &str = "eon/tools/review-tier/evals/rulings.toml";
+pub const CASES: &str = "lab/review-tier/evals/cases.toml";
+const RULINGS: &str = "lab/review-tier/evals/rulings.toml";
 
 const CLASSES: &[&str] = &[
     "live-terminals",

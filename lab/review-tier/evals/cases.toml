@@ -1,4 +1,4 @@
-# Reviewer eval cases for eon-uxgal. Format: eon/tools/review-tier/src (eval). Each case is a landed commit a reviewer should have stopped.
+# Reviewer eval cases for eon-uxgal. Format: lab/review-tier/src (eval). Each case is a landed commit a reviewer should have stopped.
 
 [[case]]
 id = "R01"

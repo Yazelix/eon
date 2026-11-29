@@ -82,8 +82,9 @@ skips = [
 ]
 
 # Checks a proof entry may name, each with what its target is: "package" (a
-# workspace package name in the tree the proof ran on, or "workspace"), "attr"
-# (one of `attrs`) or "none".
+# root or lab workspace package name in the tree the proof ran on, "workspace"
+# for the root workspace, or "lab" for the lab workspace when that tree has
+# lab/Cargo.toml), "attr" (one of `attrs`) or "none".
 [checks]
 eon-test = "package"
 fmt = "package"

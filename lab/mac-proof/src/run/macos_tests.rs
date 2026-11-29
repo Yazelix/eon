@@ -1,4 +1,4 @@
-//! Keeps `LINUX_ONLY_TEST_PACKAGES` equal to the workspace packages that compile
+//! Keeps `LINUX_ONLY_TEST_PACKAGES` equal to the root and lab packages that compile
 //! no tests on macOS, by reading their source on any system.
 //!
 //! The Mac only trusts the list: a listed package's verified empty result is
@@ -624,39 +624,52 @@ fn problems(verdicts: &[(String, Verdict)], listed: &[&str]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::run::LINUX_ONLY_TEST_PACKAGES;
+    use crate::run::{LINUX_ONLY_TEST_PACKAGES, WORKSPACES};
     use serde_json::json;
     use std::{os::unix::fs::symlink, process::Command};
 
     #[test]
     fn linux_only_list_matches_this_workspace() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../..")
+            .join("../..")
             .canonicalize()
             .unwrap();
-        let output = Command::new(env!("CARGO"))
-            .args([
-                "metadata",
-                "--format-version",
-                "1",
-                "--no-deps",
-                "--offline",
-                "--locked",
-                "--manifest-path",
-            ])
-            .arg(root.join("Cargo.toml"))
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        let verdicts = verdicts(&metadata, &root);
-        assert!(verdicts.len() > 10, "{verdicts:?}");
+        let (mut all, mut outside) = (Vec::new(), Vec::new());
+        for manifest in WORKSPACES {
+            let output = Command::new(env!("CARGO"))
+                .args([
+                    "metadata",
+                    "--format-version",
+                    "1",
+                    "--no-deps",
+                    "--offline",
+                    "--locked",
+                    "--manifest-path",
+                ])
+                .arg(root.join(manifest))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            all.extend(verdicts(&metadata, &root));
+            let dir = root.join(manifest).parent().unwrap().to_owned();
+            for package in metadata["packages"].as_array().unwrap() {
+                for dep in package["dependencies"].as_array().unwrap() {
+                    let path = dep["path"].as_str().map_or(&*dir, Path::new);
+                    if !path.starts_with(&dir) {
+                        outside.push(format!("{} -> {}", package["name"], dep["name"]));
+                    }
+                }
+            }
+        }
+        assert_eq!(outside, [r#""mac-proof" -> "orbit-protocol""#]); // lab's root inputs
+        assert!(all.len() > 10, "{all:?}");
         assert_eq!(
-            problems(&verdicts, LINUX_ONLY_TEST_PACKAGES),
+            problems(&all, LINUX_ONLY_TEST_PACKAGES),
             Vec::<String>::new()
         );
     }

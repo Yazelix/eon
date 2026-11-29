@@ -111,27 +111,34 @@ pub fn rules_blobs(git: &Git, commit: &str) -> Result<[String; 4]> {
     Ok(blobs)
 }
 
-/// Package names of the workspace members at `commit`.
+/// Package names of the workspace members at `commit`: the root workspace's
+/// and, when the tree has `lab/Cargo.toml`, `lab` and the lab workspace's.
 pub fn workspace_packages(git: &Git, commit: &str) -> Result<BTreeSet<String>> {
-    let root: toml::Table = toml::from_str(&blob_text(git, commit, "Cargo.toml")?)?;
-    let members = root
-        .get("workspace")
-        .and_then(|workspace| workspace.get("members"))
-        .and_then(|members| members.as_array())
-        .ok_or("Cargo.toml has no workspace members")?;
-    let mut names = BTreeSet::new();
-    for member in members {
-        let member = member
-            .as_str()
-            .ok_or("a workspace member is not a string")?;
-        let manifest: toml::Table =
-            toml::from_str(&blob_text(git, commit, &format!("{member}/Cargo.toml"))?)?;
-        let name = manifest
-            .get("package")
-            .and_then(|package| package.get("name"))
-            .and_then(|name| name.as_str())
-            .ok_or_else(|| format!("{member}/Cargo.toml has no package name"))?;
-        names.insert(name.to_string());
+    let read = |path: String| -> Result<toml::Table> {
+        Ok(toml::from_str(&blob_text(git, commit, &path)?)?)
+    };
+    let lab = git.rev_parse(&format!("{commit}:lab/Cargo.toml")).is_ok();
+    let mut names = BTreeSet::from_iter(lab.then(|| "lab".to_string()));
+    let dirs: &[&str] = if lab { &["", "lab/"] } else { &[""] };
+    for dir in dirs {
+        let root = read(format!("{dir}Cargo.toml"))?;
+        let members = root
+            .get("workspace")
+            .and_then(|workspace| workspace.get("members"))
+            .and_then(|members| members.as_array())
+            .ok_or_else(|| format!("{dir}Cargo.toml has no workspace members"))?;
+        for member in members {
+            let member = member
+                .as_str()
+                .ok_or("a workspace member is not a string")?;
+            let manifest = read(format!("{dir}{member}/Cargo.toml"))?;
+            let name = manifest
+                .get("package")
+                .and_then(|package| package.get("name"))
+                .and_then(|name| name.as_str())
+                .ok_or_else(|| format!("{dir}{member}/Cargo.toml has no package name"))?;
+            names.insert(name.to_string());
+        }
     }
     Ok(names)
 }

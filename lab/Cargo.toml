@@ -1,0 +1,9 @@
+# Fleet tooling, a Cargo workspace apart from the product's root workspace (docs/DEVELOPMENT.md).
+[workspace]
+members = [
+    "agent-bench",
+    "agent-jail",
+    "mac-proof",
+    "review-tier",
+]
+resolver = "3"

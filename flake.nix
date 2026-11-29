@@ -1667,15 +1667,17 @@
             };
           };
           # The macOS proof harness (docs/DEVELOPMENT.md), a development tool
-          # outside Eon's closure. eon-test runs its tests.
+          # outside Eon's closure, built from the lab/ Cargo workspace.
           macProof = rustPlatform.buildRustPackage {
             pname = "mac-proof";
-            inherit ((builtins.fromTOML (builtins.readFile ./eon/tools/mac-proof/Cargo.toml)).package) version;
-            src = packageSource [
-              ./eon/tools/mac-proof
-              ./orbit/crates/protocol
-            ];
-            cargoLock = workspaceCargoLock;
+            inherit ((builtins.fromTOML (builtins.readFile ./lab/mac-proof/Cargo.toml)).package) version;
+            src = lib.fileset.toSource {
+              root = ./.;
+              fileset = lib.fileset.unions [ ./lab ./orbit/crates/protocol ];
+            };
+            cargoRoot = "lab";
+            buildAndTestSubdir = "lab";
+            cargoLock.lockFile = ./lab/Cargo.lock;
             cargoBuildFlags = [
               "--package"
               "mac-proof"
@@ -1920,7 +1922,7 @@
               check 0 "$gate" < candidate-rune
               for phase in --workspace candidate-rune; do check 17 env FAIL="$phase" "$gate" < "$phase"; done
               check 2 "$gate" -- </dev/null
-              invocation cc "$ar" -p agent-bench | check 0 env CC_aarch64_apple_darwin=cc "$gate" -p agent-bench
+              invocation cc "$ar" --manifest-path lab/Cargo.toml | check 0 env CC_aarch64_apple_darwin=cc "$gate" --manifest-path lab/Cargo.toml
             done
             printf '%s\0' unset unset cc -target aarch64-macos | check 0 ${tools.cc}
             printf '%s\0' unset unset cc -target aarch64-macos -mmacosx-version-min=11 -I 'a b' "" -- -arch | check 0 ${tools.cc} -arch arm64 --target=x -mmacosx-version-min=11 -I 'a b' -arch arm64 --target=y "" -- -arch

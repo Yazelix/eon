@@ -14,6 +14,7 @@ proof  path: **/darwin.rs  native macOS surface
 proof  path: **/platform.rs  native macOS surface
 proof  path: nix/macos-app.nix  native macOS surface
 proof  path: eon/tools/mac-proof/**  native macOS surface
+proof  path: lab/mac-proof/**  native macOS surface
 proof  path: orbit/terminfo/eon-darwin.terminfo  native macOS surface
 proof  path: .github/workflows/mac-proof.yml  native macOS surface
 proof  path: orbit/src/socket.rs  macOS-sensitive boundary

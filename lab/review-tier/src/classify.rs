@@ -451,7 +451,7 @@ mod tests {
             high("dependencies and composition")
         );
         assert_eq!(
-            tier("eon/tools/review-tier/src/rules.rs"),
+            tier("lab/review-tier/src/rules.rs"),
             high("gate or validator tool")
         );
         assert_eq!(

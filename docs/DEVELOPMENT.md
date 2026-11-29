@@ -84,9 +84,37 @@ It first checks the root Cargo workspace with default features, then checks
 for `aarch64-apple-darwin` and treat warnings as errors. The Linux dev shell
 supplies the Darwin Rust standard library. The Apple Silicon dev shell uses
 its native standard library. Pass Cargo options for a single focused check,
-for example `nix develop -c eon-darwin-clippy -p agent-bench`.
+for example `nix develop -c eon-darwin-clippy -p eon-bench`.
 Standalone Cargo workspaces have separate proof routes. Native builds and
 test execution use the macOS proof routes below.
+
+### The lab workspace
+
+Fleet tooling lives in `lab/`, a Cargo workspace apart from the root one, with
+its own `lab/Cargo.lock`: `agent-bench`, `agent-jail`, `review-tier` and
+`mac-proof`. It uses Cargo's own workspace mechanism, as `installer/` does:
+Cargo finds a package's workspace as the nearest enclosing `[workspace]`, and
+`--manifest-path` selects one ([The Cargo Book: Workspaces](https://doc.rust-lang.org/cargo/reference/workspaces.html)).
+Root `eon-test`, Clippy and `eon-darwin-clippy` therefore skip these crates,
+and their source and lock stay out of Eon's crate inputs and audited
+dependency graphs. A change to `lab/`, or to `orbit/crates/protocol` and
+`eon/crates/eon-agent/tests/fixtures`, which `mac-proof` and `agent-bench`
+read, is proved with:
+
+```sh
+nix develop -c eon-test --manifest-path lab/Cargo.toml --workspace
+nix develop -c cargo fmt --manifest-path lab/Cargo.toml --all --check
+nix develop -c cargo clippy --locked --manifest-path lab/Cargo.toml --workspace --all-targets -- -D warnings
+nix develop -c eon-darwin-clippy --manifest-path lab/Cargo.toml --workspace
+```
+
+`eon-test` fetches `lab/Cargo.lock` before its offline run, and its
+no-argument run includes mac-proof's `linux_only_list_matches_this_workspace`,
+which reads both workspaces and checks that lab reaches the root tree only
+through `mac-proof`'s `orbit-protocol` path dependency. Darwin's
+`workspace-tests` job runs the lab suite too, and `mac-proof run` tests each
+root and lab package with its own manifest. Run review-tier as
+`nix develop -c cargo run --locked -q --manifest-path lab/Cargo.toml -p review-tier -- …`.
 
 One Cargo workspace holds Orbit (`orbit/`), Venus (`venus/`), Eon Runtime with
 EONW (`runtime/`) and Eon (`eon/`). `eon/crates/eon` owns executable assembly
@@ -334,16 +362,16 @@ aarch64-darwin package, checks Orbit's terminfo with macOS's own ncurses
 shared inputs once in `check-inputs`. It then builds each check, skipping
 checks whose inputs failed (or whose input status is unknown). If combined
 derivation evaluation fails, paths are evaluated individually; checks that
-still fail evaluation run their own build. It runs `eon-test` once per
-workspace package, including compilation of the Linux-only packages' Darwin
-stubs and test targets. Only packages listed in mac-proof's
+still fail evaluation run their own build. It runs `eon-test` once per root
+and lab package, with that package's workspace manifest, including compilation
+of the Linux-only packages' Darwin stubs and test targets. Only packages listed in mac-proof's
 `LINUX_ONLY_TEST_PACKAGES` (`agent-jail`, `eon-boat`, `rota-cli`) may report
 `not-applicable`, and only on exit 4 with nextest's `no tests to run` diagnostic.
 If a listed package gains macOS tests, or its name disappears from workspace
 metadata, the run fails so the exclusion must be removed. An unlisted package
-with no tests still fails. mac-proof's own tests, which run on Linux too, read
-every workspace package's source, with the default features the Mac builds it
-with, and require the list to equal the packages
+with no tests still fails. mac-proof's own tests, which the no-argument
+`eon-test` runs on Linux too, read every root and lab package's source, with
+the default features the Mac builds it with, and require the list to equal the packages
 that are gated with `#![cfg(target_os = "linux")]` and compile no tests on
 macOS, so a new Linux-only package fails there until it is listed. Listing a
 package removes it from the macOS proof. Not-applicable has a recorded reason,

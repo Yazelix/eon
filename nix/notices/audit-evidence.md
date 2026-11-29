@@ -54,6 +54,26 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Fleet tooling leaves the root workspace for `lab/` (eon-t5jhe)
+
+For `eon-t5jhe` over `eef5c244`, the local tools `agent-bench`, `agent-jail`,
+`mac-proof` and `review-tier` move from the root workspace to the separate
+`lab/` workspace with its own `lab/Cargo.lock`. The workspace `Cargo.lock`
+loses exactly those four local stanzas and `libc` from the dependency list of
+`objc2-core-graphics 0.3.2`, whose `libc` feature only `mac-proof` enabled; no
+registry package, version, checksum or source changes, and that macOS-only
+crate selects nothing in these Linux contexts. A TOML comparison of the two
+locks finds no other difference. `archive-notices propose-audit-renewal`
+against realized notice input
+`/nix/store/xwgh8gn6vz04wmfd7hm1ksdxw8n6s93n-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `b61c5a2f` → `eada24eb` for Eon, `11626180` →
+`cba3ef6f` for Orbit, `bd8e0860` → `05218c7c` for Venus, and `0824b9e0` →
+`a2a6f28d` for `venus-rune-preview`. The other nine producers' graphs are
+unchanged. This records no new license decision.
+
 ### Rune during-present Wayland GPU recovery pin bump (eon-yp6vg.83)
 
 For `eon-yp6vg.83` Step 2 R2 over `93c136bb`, `Cargo.toml`, `venus/Cargo.toml`,

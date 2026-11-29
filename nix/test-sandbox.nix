@@ -5,14 +5,15 @@
 # On Linux the suites run inside bubblewrap, with private PID, network and
 # /dev, and empty /tmp and /run that hide the session's Wayland, D-Bus and Eon
 # sockets. Without arguments it runs workspace executable tests, workspace
-# doctests, then installer executable tests. Each step finishes its selected
-# tests; a failed step prevents later steps.
+# doctests, mac-proof's Linux-only list guard over the root and lab workspaces,
+# then installer executable tests. Each step finishes its selected tests; a
+# failed step prevents later steps.
 #
 # macOS has no such namespaces, so the suites share the host's processes,
 # network and files. There eon-test refuses while this user runs an Eon
 # supervisor and gives the suites a fresh private HOME, TMPDIR and runtime
-# root. Without arguments it runs the workspace suites; the installer is
-# Linux-only.
+# root. Without arguments it runs the workspace suites and the mac-proof guard;
+# the installer is Linux-only.
 { pkgs, rustToolchain }:
 let
   testTools = import ./test-tools.nix { inherit pkgs; };
@@ -31,6 +32,7 @@ let
         else
           ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline --no-fail-fast --workspace
           ${runner} cargo test --locked --offline --workspace --doc
+          ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline --manifest-path lab/Cargo.toml -p mac-proof -E 'test(=run::macos_tests::tests::linux_only_list_matches_this_workspace)'
           ${pkgs.lib.optionalString installer ''
             ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline --no-fail-fast --manifest-path installer/Cargo.toml
           ''}
@@ -90,6 +92,7 @@ let
     cd "$root"
     export CARGO_HOME="''${CARGO_HOME:-$HOME/.cargo}"
     cargo fetch --locked
+    cargo fetch --locked --manifest-path lab/Cargo.toml
 
     # Inside an Eon terminal, Eon's managed command directory shadows tools
     # such as bash and nu; keep it off the suites' PATH.
@@ -233,6 +236,7 @@ let
     # The sandbox has no network, so fetch the locked crates first.
     cargo fetch --locked
     cargo fetch --locked --manifest-path installer/Cargo.toml
+    cargo fetch --locked --manifest-path lab/Cargo.toml
 
     # Inside an Eon terminal, Eon's managed command directory shadows tools
     # such as bash and nu; keep it off the sandbox PATH.

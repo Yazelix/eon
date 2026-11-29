@@ -176,9 +176,9 @@ fn a_final_dry_run_archives_answers_and_preserves_the_source() {
     let repository = scratch.join("repo");
     let source = scratch.join("source");
     let out = scratch.join("evidence");
-    fs::create_dir_all(repository.join("eon/tools/mac-proof")).unwrap();
+    fs::create_dir_all(repository.join("lab/mac-proof")).unwrap();
     fs::create_dir_all(&source).unwrap();
-    for name in ["flake.nix", "Cargo.toml", "eon/tools/mac-proof/Cargo.toml"] {
+    for name in ["flake.nix", "Cargo.toml", "lab/mac-proof/Cargo.toml"] {
         fs::write(repository.join(name), "fixture\n").unwrap();
     }
     fs::write(

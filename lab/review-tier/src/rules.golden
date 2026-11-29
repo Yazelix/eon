@@ -43,6 +43,7 @@ high    path: components/**                                         dependencies
 high    path: **/.gitattributes                                     dependencies and composition
 high    path: eon/tools/**                                          gate or validator tool
 high    path: orbit/tools/**                                        gate or validator tool
+high    path: lab/**                                                gate or validator tool
 high    path: **/AGENTS.md                                          agent policy
 high    path: .agent-protocols*                                     agent policy
 high    path: docs/AGENT-*.md                                       agent policy

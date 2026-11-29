@@ -758,14 +758,10 @@ mod dependency_direction {
     const PROTOCOLS: &[&str] = &["orbit-protocol", "eon-workspace-protocol"];
     const ALLOWED_WORKSPACE_DEPENDENCIES: &[(&str, &[&str])] = &[
         ("archive-notices", &[]),
-        ("review-tier", &[]),
-        ("agent-bench", &[]),
-        ("agent-jail", &[]),
         ("orbit-protocol", &[]),
         ("eon-workspace-protocol", &[]),
         ("yazelix-orbit", &["orbit-protocol"]),
         ("orbit-governance", &[]),
-        ("mac-proof", &["orbit-protocol"]),
         ("eon-bench", &["orbit-protocol"]),
         ("yazelix-venus", PROTOCOLS),
         ("eon-runtime", PROTOCOLS),

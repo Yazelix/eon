@@ -551,8 +551,8 @@ round1_blockers = 0
         let repo = Repo::new("adds-crate");
         let base = base(&repo);
         add_crate(&repo, &["crate-a"], "crate-b");
-        let proof_tree = repo.stage_tree();
         let named = |target: &str| {
+            let proof_tree = repo.stage_tree();
             let extra = package_proof("candidate", "eon-test", target)
                 + &package_proof("landed", "clippy", target);
             render(
@@ -570,6 +570,13 @@ round1_blockers = 0
                 "{error}"
             );
         }
+        // `lab` names the lab workspace only in a tree that has lab/Cargo.toml.
+        let refused = named("lab").unwrap_err().to_string();
+        assert!(refused.contains("\"lab\" is not a workspace"), "{refused}");
+        repo.write("lab/Cargo.toml", &workspace(&["lab-x"]));
+        repo.write("lab/lab-x/Cargo.toml", "[package]\nname = \"lab-x\"\n");
+        assert!(named("lab").unwrap().starts_with(HEADER));
+        assert!(named("lab-x").unwrap().starts_with(HEADER));
     }
 
     #[test]

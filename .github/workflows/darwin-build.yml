@@ -99,6 +99,10 @@ jobs:
         if: matrix.check == 'workspace-tests'
         run: nix develop -c eon-test --workspace --cargo-profile release
 
+      - name: Collect lab workspace test failures
+        if: ${{ !cancelled() && matrix.check == 'workspace-tests' }}
+        run: nix develop -c eon-test --manifest-path lab/Cargo.toml --workspace --cargo-profile release
+
       - name: Collect Tier 1 frame invariant failures
         if: ${{ !cancelled() && matrix.check == 'workspace-tests' && steps.release_orbit.outcome == 'success' }}
         run: nix develop -c eon-test -p eon-bench --profile bench-gate --cargo-profile release --no-tests=fail

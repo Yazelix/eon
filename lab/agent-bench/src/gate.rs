@@ -5473,9 +5473,9 @@ claude-gpt\tweek\t40%
     #[test]
     fn agy_parser_accepts_fleet_fixtures_and_emitted_remaining_labels() {
         const FLEET_EXHAUSTED: &str =
-            include_str!("../../../crates/eon-agent/tests/fixtures/agy-exhausted.tsv");
+            include_str!("../../../eon/crates/eon-agent/tests/fixtures/agy-exhausted.tsv");
         const FLEET_HEALTHY: &str =
-            include_str!("../../../crates/eon-agent/tests/fixtures/agy.tsv");
+            include_str!("../../../eon/crates/eon-agent/tests/fixtures/agy.tsv");
 
         // Exact labels emitted by the fleet's `agy /usage` command (`Weekly Limit Remaining`,
         // `Five Hour Limit Remaining`, trailing tab on `disabled`, and model-prefixed weekly).

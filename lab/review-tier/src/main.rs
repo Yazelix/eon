@@ -4,10 +4,10 @@
 //! candidate commit needs (high, medium or low) from the paths and lines it
 //! changes since its merge base with `edge`. The classifier that judges is
 //! the one committed on the landing target: the tool refuses to run unless
-//! its own source matches `<edge>:eon/tools/review-tier`, so run it from a
-//! checkout of that edge commit with `nix develop -c cargo run -q -p
-//! review-tier -- classify …`. REVIEW.md says what each tier requires, and
-//! docs/AGENT-RULES.md "Proof and Review" binds it to landing.
+//! its own source matches `<edge>:lab/review-tier`; run it from that edge
+//! commit's checkout with `nix develop -c cargo run -q --manifest-path
+//! lab/Cargo.toml -p review-tier -- classify …`. REVIEW.md says what each
+//! tier requires, and docs/AGENT-RULES.md "Proof and Review" binds it.
 //!
 //! After the review tier output, `classify` adds reasons for each path's
 //! Darwin level and ends with `darwin: <level> (<legs>)`. The legs are
@@ -40,7 +40,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// This crate's path in the repository, which `classify` requires to match
 /// the edge commit.
-const SOURCE: &str = "eon/tools/review-tier";
+const SOURCE: &str = "lab/review-tier";
 
 const USAGE: &str = "usage: review-tier classify <edge> <candidate> | rules | eval check \
                      | eval prepare [--export-diff] <case-id> <dir> | eval score <case-id> <report-file> \
@@ -136,7 +136,7 @@ fn classify(git: &Git, edge: &str, candidate: &str) -> Result<String> {
 }
 
 /// Requires this binary's source directory to be the repository's
-/// `eon/tools/review-tier` with no difference from `edge`.
+/// `lab/review-tier` with no difference from `edge`.
 fn check_provenance(git: &Git, edge: &str) -> Result<()> {
     check_source_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize()?,
@@ -216,16 +216,16 @@ mod tests {
     #[test]
     fn classifier_source_must_be_its_path_under_the_toplevel() {
         let root = Path::new("/repo");
-        assert!(check_source_dir(Path::new("/repo/eon/tools/review-tier"), root).is_ok());
+        assert!(check_source_dir(Path::new("/repo/lab/review-tier"), root).is_ok());
         for source in [
-            "/other/eon/tools/review-tier",
-            "/repo/x/eon/tools/review-tier",
-            "/repo/eon/tools/review-tier/src",
+            "/other/lab/review-tier",
+            "/repo/eon/tools/review-tier",
+            "/repo/lab/review-tier/src",
             "/repo/eon/tools/archive-notices",
             "/repo",
         ] {
             let error = check_source_dir(Path::new(source), root).unwrap_err();
-            assert!(error.to_string().contains("is not eon/tools/review-tier"));
+            assert!(error.to_string().contains("is not lab/review-tier"));
         }
     }
 }

@@ -162,7 +162,7 @@ pub const RULES: &[Rule] = &[
     rule(
         Tier::High,
         "gate or validator tool",
-        &["eon/tools/**", "orbit/tools/**"],
+        &["eon/tools/**", "orbit/tools/**", "lab/**"],
     ),
     rule(
         Tier::High,
@@ -267,6 +267,7 @@ const DARWIN_RULES: &[DarwinRule] = &[
             "**/platform.rs",
             "nix/macos-app.nix",
             "eon/tools/mac-proof/**",
+            "lab/mac-proof/**",
             "orbit/terminfo/eon-darwin.terminfo",
             ".github/workflows/mac-proof.yml",
         ],
@@ -394,6 +395,7 @@ pub fn darwin_source(path: &str) -> bool {
         )
     }) && !path.starts_with(".beads/")
         && !path.starts_with("eon/tools/review-tier/evals/")
+        && !path.starts_with("lab/review-tier/evals/")
 }
 
 pub fn darwin_sensitive(line: &str) -> bool {

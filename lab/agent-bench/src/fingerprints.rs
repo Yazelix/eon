@@ -21,7 +21,7 @@ use std::fs;
 use std::path::Path;
 
 pub const MIN_IDENTIFIER: usize = 10;
-pub const LOCKFILES: &[&str] = &["Cargo.lock", "installer/Cargo.lock"];
+pub const LOCKFILES: &[&str] = &["Cargo.lock", "installer/Cargo.lock", "lab/Cargo.lock"];
 
 /// What `agent-bench fingerprints` prints.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

@@ -112,13 +112,13 @@ dependency direction in the root [agent
 rules](../../docs/AGENT-RULES.md#product-boundary), including that the protocol
 crates' manifests inherit no workspace settings. It reads `cargo metadata` and
 checks every kind of direct declared dependency, not code semantics or crates
-reached through third-party packages. Every workspace member needs a rule.
+reached through third-party packages. Every workspace member needs a rule;
+the `lab/` tooling workspace's crates are not members, so a tool moved back
+into the root workspace fails until it gets one.
 Beyond the root rule, the test lets `eon` depend on `eon-manifest`, limits Orbit
 to `orbit-protocol` and this tool to no workspace crate (chosen in
-`eon-monorepo-2oko.8`), limits Eon's `mac-proof` harness to `orbit-protocol`
-(`eon-mac-launch-kz4p.8`, `eon-mac-launch-kz4p.47`) and `eon-bench`, whose
-`orbit` suite speaks Orbit's wire format, to it as well
-(`eon-benchmarks-xl2bp.4`), allows non-standalone workspace crates to depend
+`eon-monorepo-2oko.8`), limits `eon-bench`, whose `orbit` suite speaks Orbit's
+wire format, to `orbit-protocol` (`eon-benchmarks-xl2bp.4`), allows non-standalone workspace crates to depend
 on `eon-test-support` as a `dev-dependency` only (`eon-o0a5j`), and fails a new member
 until the test gives it one. Orbit must keep its direct `libghostty-vt`
 dependency, so renaming the engine crate fails the test instead of disabling

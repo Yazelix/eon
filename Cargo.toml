@@ -11,12 +11,8 @@ members = [
     "eon/crates/eon-boat",
     "eon/crates/eon-manifest",
     "eon/crates/eon-test-support",
-    "eon/tools/mac-proof",
     "eon/tools/eon-bench",
     "eon/tools/archive-notices",
-    "eon/tools/review-tier",
-    "eon/tools/agent-bench",
-    "eon/tools/agent-jail",
 ]
 resolver = "3"
 

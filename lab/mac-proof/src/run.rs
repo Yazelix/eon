@@ -23,6 +23,8 @@ const NATIVE: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 /// from the macOS proof. The tests in `macos_tests` keep this list equal to the
 /// gated packages without macOS tests, so a new one fails on Linux until listed.
 const LINUX_ONLY_TEST_PACKAGES: &[&str] = &["agent-jail", "eon-boat", "rota-cli"];
+/// The manifests of the workspaces whose packages `run` tests: the product's and lab's.
+const WORKSPACES: &[&str] = &["Cargo.toml", "lab/Cargo.toml"];
 /// Names of the processes an Eon run or its tests start.
 const EON_PROCESSES: &[&str] = &[
     "eon",
@@ -70,7 +72,7 @@ struct Context {
     package: PathBuf,
     checks: BTreeMap<String, Option<String>>,
     ready_checks: BTreeSet<String>,
-    packages: Vec<String>,
+    packages: Vec<(&'static str, String)>,
     private_dirs: BTreeSet<String>,
     processes: BTreeSet<(String, String)>,
     nix_program: Option<String>,
@@ -552,7 +554,7 @@ fn appkit_events(
 }
 
 fn test_packages(runner: &mut Runner, context: &mut Context) -> std::io::Result<()> {
-    for name in context.packages.clone() {
+    for (manifest, name) in context.packages.clone() {
         runner.step(
             context,
             &format!("test:{name}"),
@@ -562,7 +564,9 @@ fn test_packages(runner: &mut Runner, context: &mut Context) -> std::io::Result<
             |context, log, deadline| {
                 let (status, _) = execute(
                     log,
-                    &mut context.nix(&["develop", "--command", "eon-test", "--package", &name]),
+                    context
+                        .nix(&["develop", "--command", "eon-test", "--package", &name])
+                        .args(["--manifest-path", manifest]),
                     deadline,
                     false,
                     true,
@@ -1052,43 +1056,47 @@ fn store_paths(bytes: Vec<u8>) -> Result<BTreeSet<String>, Failure> {
         .collect()
 }
 
-/// The workspace's packages, which eon-test then tests one at a time.
+/// Each workspace's packages, which eon-test then tests one at a time.
 fn workspace(context: &mut Context, log: &mut Log, deadline: Instant) -> Outcome {
-    let metadata = succeed(
-        log,
-        &mut context.nix(&[
-            "develop",
-            "--command",
-            "cargo",
-            "metadata",
-            "--no-deps",
-            "--format-version",
-            "1",
-            "--offline",
-        ]),
-        deadline,
-        true,
-    )?;
-    let metadata: serde_json::Value = serde_json::from_slice(&metadata)
-        .map_err(|error| Failure::Check(format!("cargo metadata printed no JSON: {error}")))?;
-    context.packages = metadata["packages"]
-        .as_array()
-        .ok_or_else(|| Failure::Check("cargo metadata printed no packages array".to_owned()))?
-        .iter()
-        .map(|package| {
-            package["name"].as_str().map(str::to_owned).ok_or_else(|| {
-                Failure::Check(format!(
+    for manifest in WORKSPACES {
+        let metadata = succeed(
+            log,
+            context
+                .nix(&[
+                    "develop",
+                    "--command",
+                    "cargo",
+                    "metadata",
+                    "--no-deps",
+                    "--format-version",
+                    "1",
+                    "--offline",
+                ])
+                .args(["--manifest-path", manifest]),
+            deadline,
+            true,
+        )?;
+        let metadata: serde_json::Value = serde_json::from_slice(&metadata)
+            .map_err(|error| Failure::Check(format!("cargo metadata printed no JSON: {error}")))?;
+        let names: Vec<_> = metadata["packages"]
+            .as_array()
+            .ok_or_else(|| Failure::Check("cargo metadata printed no packages array".to_owned()))?
+            .iter()
+            .map(|package| match package["name"].as_str() {
+                Some(name) => Ok((*manifest, name.to_owned())),
+                None => Err(Failure::Check(format!(
                     "cargo metadata listed a package without a name: {package}"
-                ))
+                ))),
             })
-        })
-        .collect::<Result<_, _>>()?;
+            .collect::<Result<_, _>>()?;
+        context.packages.extend(names);
+    }
     check(!context.packages.is_empty(), || {
         "cargo metadata listed no packages".to_owned()
     })?;
     for name in LINUX_ONLY_TEST_PACKAGES {
         check(
-            context.packages.iter().any(|package| package == name),
+            context.packages.iter().any(|(_, package)| package == name),
             || {
                 format!(
                     "Linux-only test package {name} is absent from cargo metadata; remove it from the list"
@@ -1243,7 +1251,7 @@ case "$1 $2" in
           cat "$(dirname "$0")/appkit-result.json" > "$EON_APPKIT_PROOF_OUT/result.json"
           exit "$(cat "$(dirname "$0")/appkit.exit")"
         fi
-        cat "$(dirname "$0")/metadata.json" ;;
+        [ "${10}" = lab/Cargo.toml ] && echo '{"packages":[{"name":"agent-jail"}]}' || cat "$(dirname "$0")/metadata.json" ;;
       eon-test)
         cat "$(dirname "$0")/$5.output" >&2
         exit "$(cat "$(dirname "$0")/$5.exit")" ;;
@@ -1339,7 +1347,7 @@ esac
         // (metadata, listed exit and output, unlisted exit and output,
         //  listed status, unlisted status, unlisted failure contains the hint)
         let all = serde_json::json!({"packages": [
-            {"name": "agent-jail"}, {"name": "eon-boat"}, {"name": "rota-cli"}, {"name": "plain"}
+            {"name": "eon-boat"}, {"name": "rota-cli"}, {"name": "plain"}
         ]});
         let cases = [
             (
@@ -1387,7 +1395,7 @@ esac
             ),
             (
                 serde_json::json!({"packages": [
-                    {"name": "agent-jail"}, {"name": "eon-boat"}, {"name": "plain"}
+                    {"name": "eon-boat"}, {"name": "plain"}
                 ]}),
                 4,
                 no_tests,
@@ -1399,8 +1407,7 @@ esac
             ),
             (
                 serde_json::json!({"packages": [
-                    {"name": "agent-jail"}, {"name": "eon-boat"}, {"name": "rota-cli"},
-                    {"version": "1"}
+                    {"name": "eon-boat"}, {"name": "rota-cli"}, {"version": "1"}
                 ]}),
                 4,
                 no_tests,
@@ -1495,11 +1502,11 @@ esac
         }
         let calls = fs::read_to_string(root.join("calls")).unwrap();
         for name in ["agent-jail", "eon-boat", "rota-cli", "plain"] {
+            // Each package is tested with its own workspace's manifest.
+            let lab = if name == "agent-jail" { "lab/" } else { "" };
+            let test = format!("eon-test --package {name} --manifest-path {lab}Cargo.toml");
             assert_eq!(
-                calls
-                    .lines()
-                    .filter(|line| line.ends_with(&format!("eon-test --package {name}")))
-                    .count(),
+                calls.lines().filter(|line| line.ends_with(&test)).count(),
                 runs,
                 "{name}"
             );
