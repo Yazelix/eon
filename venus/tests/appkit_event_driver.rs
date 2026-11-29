@@ -266,7 +266,27 @@ fn run_cell(
     }
     let stderr_file = fs::File::create(&stderr_path).map_err(err("stderr"))?;
     let worker_idx = guard.children.len();
-    let mut cmd = Command::new(exe);
+    let contents = run_dir.join("Worker.app/Contents");
+    fs::create_dir_all(contents.join("MacOS")).map_err(err("worker bundle"))?;
+    // mac-proof recognizes surviving workers by the appkit_event_driver prefix.
+    let executable = "appkit_event_driver-worker";
+    let worker = contents.join("MacOS").join(executable);
+    fs::copy(exe, &worker).map_err(err("worker executable"))?;
+    let bundle_id = format!("org.yazelix.eon.appkit-worker.{}-{idx}", std::process::id());
+    fs::write(
+        contents.join("Info.plist"),
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>{executable}</string>
+<key>CFBundleIdentifier</key><string>{bundle_id}</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>"#
+        ),
+    )
+    .map_err(err("worker Info.plist"))?;
+    let mut cmd = Command::new(worker);
     cmd.args(WORKER_FLAGS).arg(&orbit_sock).envs([
         ("EON_APPKIT_DRIVER_WORKER", Path::new("1")),
         ("EON_APPKIT_FIXTURE", Path::new(fixture)),
@@ -457,8 +477,8 @@ mod appkit {
         sel,
     };
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSEvent,
-        NSEventModifierFlags, NSEventType, NSResponder, NSRunningApplication, NSView, NSWindow,
+        NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
+        NSResponder, NSRunningApplication, NSView, NSWindow, NSWorkspace,
     };
     use objc2_core_graphics::{CGEvent, CGEventField};
     use objc2_foundation::{
@@ -505,24 +525,14 @@ mod appkit {
         Ok((win, TextInputClient(resp)))
     }
 
-    fn focus_window(mtm: MainThreadMarker, activate: bool) -> Result<bool, String> {
+    fn focus_window(mtm: MainThreadMarker, focus: bool) -> Result<bool, String> {
         let (win, client) = focused_client(mtm)?;
-        if activate {
-            let app = NSApplication::sharedApplication(mtm);
-            let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-            #[allow(deprecated)]
-            let _ = NSRunningApplication::currentApplication().activateWithOptions(
-                NSApplicationActivationOptions::ActivateAllWindows
-                    | NSApplicationActivationOptions::ActivateIgnoringOtherApps,
-            );
-            if app.respondsToSelector(sel!(activate)) {
-                app.activate();
-            }
-            win.orderFrontRegardless();
+        let active = NSApplication::sharedApplication(mtm).isActive();
+        if active && focus {
             win.makeKeyAndOrderFront(None);
             let _ = win.makeFirstResponder(Some(&client.0));
         }
-        Ok(win.isKeyWindow())
+        Ok(active && win.isKeyWindow())
     }
 
     fn set_marked(client: &TextInputClient, _mtm: MainThreadMarker, text: &str, sel_len: usize) {
@@ -645,14 +655,53 @@ mod appkit {
         );
         let host = env::var("EON_APPKIT_HOST").unwrap_or_else(|_| "venus".into());
         thread::spawn(move || {
-            let (pid, mut last_act) = (std::process::id().to_string(), None);
+            let (pid, mut last_open) = (std::process::id().to_string(), None);
+            let bundle = dir.join("Worker.app");
+            let startup_deadline = Instant::now() + sec(15);
             let ready = wait_until(sec(15), ms(25), || {
-                let want = last_act.is_none_or(|t: Instant| t.elapsed() >= ms(400));
-                let ok = on_main(|m| focus_window(m, want));
-                if want && matches!(ok, Ok(false)) {
-                    last_act = Some(Instant::now());
+                let want = last_open.is_none_or(|t: Instant| t.elapsed() >= ms(400));
+                let (focused, reopen) = on_main(|m| {
+                    let ok = focus_window(m, true);
+                    let app = NSApplication::sharedApplication(m);
+                    let reopen = want && matches!(ok, Ok(false)) && !app.isActive() && {
+                        let running = NSRunningApplication::currentApplication();
+                        running.isFinishedLaunching()
+                            && running.bundleIdentifier().is_some()
+                            && (app.activationPolicy() == NSApplicationActivationPolicy::Regular
+                                || app.setActivationPolicy(NSApplicationActivationPolicy::Regular))
+                    };
+                    (matches!(ok, Ok(true)), reopen)
+                });
+                if reopen && Instant::now() < startup_deadline {
+                    // Launch Services supplies activation context for the registered worker.
+                    // If it starts a new instance, --list makes that invocation exit immediately.
+                    match Command::new("/usr/bin/open")
+                        .arg("-a")
+                        .arg(&bundle)
+                        .args(["--args", "--list"])
+                        .stdin(Stdio::null())
+                        .spawn()
+                        .and_then(|mut open| {
+                            let end = startup_deadline.min(Instant::now() + ms(400));
+                            loop {
+                                if let Ok(Some(status)) = open.try_wait() {
+                                    return Ok(status);
+                                }
+                                let rest = end.saturating_duration_since(Instant::now());
+                                if rest.is_zero() {
+                                    break;
+                                }
+                                thread::sleep(rest.min(ms(10)));
+                            }
+                            let _ = open.kill();
+                            open.wait()
+                        }) {
+                        Ok(status) if status.success() => {}
+                        result => eprintln!("activate worker with open: {result:?}"),
+                    }
+                    last_open = Some(Instant::now());
                 }
-                matches!(ok, Ok(true))
+                focused
             });
             let metrics = if ready {
                 let res = match fixture.as_str() {
@@ -665,15 +714,22 @@ mod appkit {
                 };
                 res.unwrap_or_else(|e| json!({"driver_error": e}))
             } else {
-                let (d, a, v) = on_main(|m| {
+                let (d, a, v, front_pid, front_bundle) = on_main(|m| {
                     let a = NSApplication::sharedApplication(m).isActive();
                     let v = main_window(m).is_some_and(|w| w.isVisible());
                     let d = focus_window(m, false)
                         .err()
                         .unwrap_or_else(|| "not key window".into());
-                    (d, a, v)
+                    let front = NSWorkspace::sharedWorkspace().frontmostApplication();
+                    let front_pid = front.as_ref().map(|app| app.processIdentifier());
+                    let front_bundle =
+                        front.and_then(|app| app.bundleIdentifier().map(|id| id.to_string()));
+                    (d, a, v, front_pid, front_bundle)
                 });
-                json!({"driver_error": format!("startup timeout (15s): {d} (active={a}, visible={v})")})
+                let requested = last_open.is_some();
+                json!({"driver_error": format!(
+                    "startup timeout (15s): {d} (active={a}, visible={v}, reopen_requested={requested}, worker_pid={pid}, frontmost_pid={front_pid:?}, frontmost_bundle={front_bundle:?})"
+                )})
             };
             let _ = fs::write(&out_metrics, serde_json::to_string(&metrics).unwrap());
             on_main(|m| match main_window(m) {
