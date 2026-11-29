@@ -7,15 +7,18 @@
 use super::*;
 use crate::sessions::{
     self, AttachName, RunningSession,
-    tests::{leased_orbit, script},
+    tests::{hello, leased_orbit, script},
 };
+use eon_test_support::poll_until;
 use orbit_protocol::session::{self as orbs, KeyAction, KeyEvent};
 use std::{
     fs,
-    io::{Read, Write},
+    io::Write,
     os::unix::net::UnixStream,
     sync::atomic::{AtomicBool, Ordering},
 };
+
+const WAIT_BOUND: Duration = Duration::from_secs(10);
 
 /// The tool eon-test names in `variable`.
 fn tool(variable: &str) -> PathBuf {
@@ -43,8 +46,8 @@ struct Start {
     quick: bool,
     /// Supply the startup header to exercise fzf's tutor action.
     tutor_notice: bool,
-    /// Seconds fzf waits before it starts.
-    slow_fzf: Option<f32>,
+    /// Hold fzf before exec until the test releases it.
+    hold_fzf: bool,
     /// Hold Yazi's first DDS registration until one real ya command has exited.
     wait_for_first_ya: bool,
     /// Use another pair's bus while this one's Yazi has yet to start.
@@ -54,6 +57,11 @@ struct Start {
 impl Pair {
     fn start(name: &str, start: Start) -> Self {
         let root = crate::supervisor::temporary_directory();
+        assert!(
+            crate::platform::socket_path_fits(&root.join("orbit.sock.management")),
+            "pair fixture needs a shorter TMPDIR than {}",
+            root.display()
+        );
         fs::write(root.join("test"), name).unwrap();
         let endpoint = root.join("orbit.sock");
         let marker = marker(&endpoint);
@@ -71,17 +79,25 @@ impl Pair {
             fs::create_dir_all(directory).unwrap();
         }
         fs::write(files.join("note.txt"), "a note\n").unwrap();
+        fs::write(root.join("ambient-fzf-options"), "--listen\n").unwrap();
         let fzf = tool("EON_TEST_QUICK_FZF");
-        match start.slow_fzf {
-            Some(seconds) => script(
-                &bin.join("fzf"),
-                &format!(
-                    "#!/bin/sh\nsleep {seconds}\nexec '{}' \"$@\"\n",
-                    fzf.display()
-                ),
-            ),
-            None => std::os::unix::fs::symlink(&fzf, bin.join("fzf")).unwrap(),
+        let hold_fzf = root.join("hold-fzf");
+        if start.hold_fzf {
+            crate::fixtures::make_fifo(&hold_fzf);
         }
+        script(
+            &bin.join("fzf"),
+            &format!(
+                "#!/bin/sh\n\
+                 printf '%s' \"$FZF_DEFAULT_OPTS_FILE\" > '{root}/fzf-options-file'\n\
+                 printf '%s\\n' \"$FZF_DEFAULT_OPTS\" \"$@\" > '{root}/fzf-invocation'\n\
+                 if [ -p '{gate}' ]; then IFS= read -r _ < '{gate}' || exit 1; fi\n\
+                 exec '{fzf}' \"$@\"\n",
+                root = root.display(),
+                gate = hold_fzf.display(),
+                fzf = fzf.display(),
+            ),
+        );
         let zoxide = tool("EON_TEST_QUICK_ZOXIDE");
         std::os::unix::fs::symlink(&zoxide, bin.join("zoxide")).unwrap();
         for folder in ["alpha", "beta"] {
@@ -117,17 +133,18 @@ impl Pair {
         fs::create_dir_all(&bus).unwrap();
         let gate = root.join("hold-yazi");
         if start.wait_for_first_ya {
-            fs::write(&gate, "").unwrap();
+            crate::fixtures::make_fifo(&gate);
         }
         script(
             &bin.join("ya"),
             &format!(
                 "#!/bin/sh\n\
                  export XDG_RUNTIME_DIR='{bus}'\n\
-                 if [ -e '{gate}' ]; then\n\
+                 if [ -p '{gate}' ]; then\n\
                    '{ya}' \"$@\"\n\
                    code=$?\n\
                    printf '%s\\n' \"$code\" > '{status}'\n\
+                   printf '%s\\n' release > '{gate}'\n\
                    rm -f '{gate}'\n\
                    exit \"$code\"\n\
                  fi\n\
@@ -145,10 +162,11 @@ impl Pair {
                 "#!/bin/sh\n\
                  export XDG_RUNTIME_DIR='{bus}' YAZI_CONFIG_HOME='{config}' _ZO_DATA_DIR='{root}/zoxide'\n\
                  export PATH='{root}/bin':\"$PATH\"\n\
+                 export FZF_DEFAULT_OPTS_FILE='{root}/ambient-fzf-options'\n\
                  export {marker_var}='{marker}' {fzf_args_var}=\"$(cat '{root}/fzf-args')\" {leave_status_var}='{leave_status}'\n\
                  export EON_FILES_CLI='{root}/bin/eon' EON_TAB=t1 EON_TERMINAL=terminal-1.g1\n\
                  {quick}{notice}\
-                 while [ -e '{gate}' ]; do sleep 0.05; done\n\
+                 if [ -p '{gate}' ]; then IFS= read -r _ < '{gate}' || exit 1; fi\n\
                  cd '{files}' && exec '{yazi}' --client-id {id} '{files}'\n",
                 root = root.display(),
                 bus = bus.display(),
@@ -216,18 +234,19 @@ impl Pair {
         observe: impl Fn(&mut Self) -> T,
         done: impl Fn(&T) -> bool,
     ) -> Result<T, T> {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            self.turn();
-            let seen = observe(self);
-            if done(&seen) {
-                return Ok(seen);
+        let mut last = None;
+        poll_until("pair observation", WAIT_BOUND, |remaining| {
+            if !remaining.is_zero() {
+                self.turn();
+                let seen = observe(self);
+                if done(&seen) {
+                    return Ok(seen);
+                }
+                last = Some(seen);
             }
-            if Instant::now() >= deadline {
-                return Err(seen);
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
+            Err("not settled")
+        })
+        .map_err(|error| last.unwrap_or_else(|| panic!("{error}\n{}", self.diagnostics())))
     }
 
     /// Polls something other than the screen until `done` holds of it, or
@@ -319,7 +338,10 @@ impl Pair {
     /// a prompt fzf draws before it has read the history.
     fn quick_search_shown(&mut self, folders: &[&str]) {
         let shown = self.poll(
-            |pair| (pair.marker.exists(), pair.screen()),
+            |pair| {
+                let ready = pair.marker.is_file() && !pairs().starting.contains_key(&pair.marker);
+                (ready, pair.screen())
+            },
             |(ready, text)| *ready && Self::quick_search_lists(text, folders),
         );
         if let Err((_, text)) = shown {
@@ -369,9 +391,7 @@ impl Pair {
         );
     }
 
-    /// Alt+Shift+Y on quick search, then the supervisor's turns until the
-    /// leave is over; returns the copies of the key it wrote.
-    fn leave(&mut self, what: &str, baseline: Option<&str>) -> u32 {
+    fn request_leave(&mut self) {
         self.dispatches.run(
             Switch::LeaveQuickSearch,
             None,
@@ -379,55 +399,37 @@ impl Pair {
             self.marker.clone(),
             &self.log,
         );
-        let mut copies = 0;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            match self.turn() {
-                Some(LeaveStep::Send) => copies += 1,
-                Some(LeaveStep::Wait) => {}
-                Some(LeaveStep::Done) | None => return copies,
-                Some(LeaveStep::Expired(detail)) => {
-                    let observed = self.screen();
-                    self.fail(
-                        &format!("{what}: fzf readiness and a completed leave ({detail})"),
-                        &observed,
-                        baseline,
-                    );
-                }
-            }
-            if Instant::now() >= deadline {
-                let observed = self.screen();
-                self.fail(
-                    &format!("{what}: fzf readiness and a completed leave by the deadline"),
-                    &observed,
-                    baseline,
-                );
-            }
-            thread::sleep(Duration::from_millis(25));
-        }
     }
 
-    /// A Yazi command, as `ya emit-to` sends it, once Yazi takes commands.
-    fn emit(&self, arguments: &[&str]) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let output = Command::new(&self.ya)
-                .arg("emit-to")
-                .arg(self.id.to_string())
-                .args(arguments)
-                .stdin(Stdio::null())
-                .output()
-                .unwrap();
-            if output.status.success() {
-                return;
+    /// Alt+Shift+Y on quick search, then the supervisor's turns until the
+    /// leave is over; returns the copies of the key it wrote.
+    fn leave(&mut self, what: &str, baseline: Option<&str>) -> u32 {
+        self.request_leave();
+        self.finish_leave(what, baseline)
+    }
+
+    fn finish_leave(&mut self, what: &str, baseline: Option<&str>) -> u32 {
+        let mut copies = 0;
+        let done = poll_until(what, WAIT_BOUND, |remaining| {
+            if remaining.is_zero() {
+                return Err("leave still pending");
             }
-            assert!(
-                Instant::now() < deadline,
-                "ya emit-to {arguments:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            thread::sleep(Duration::from_millis(50));
-        }
+            match self.turn() {
+                Some(LeaveStep::Send) => {
+                    copies += 1;
+                    Err("leave key sent")
+                }
+                Some(LeaveStep::Wait) => Err("waiting for fzf"),
+                Some(LeaveStep::Done) => Ok(Ok(copies)),
+                Some(LeaveStep::Expired(detail)) => Ok(Err(detail)),
+                None => Ok(Err("leave disappeared before completion".into())),
+            }
+        })
+        .unwrap_or_else(|error| Err(error.to_string()));
+        done.unwrap_or_else(|detail| {
+            let observed = self.screen();
+            self.fail(&format!("{what}: {detail}"), &observed, baseline)
+        })
     }
 
     /// Reads the screen until it is `screen` again.
@@ -439,10 +441,33 @@ impl Pair {
     /// The leave key, written as a stale or forged copy would be, outside any
     /// leave.
     fn stray_key(&mut self) {
-        assert_eq!(
-            sessions::send_input(&mut self.session, leave_input(), 0, &self.log),
-            Ok(false)
-        );
+        assert!(!self.input(leave_input()));
+    }
+
+    fn input(&mut self, input: LeaseInput) -> bool {
+        sessions::send_input(&mut self.session, input, 0, &self.log).unwrap()
+    }
+
+    fn key(&mut self, key: PhysicalKey, modifiers: Modifiers) {
+        assert!(!self.input(LeaseInput::key(key, modifiers)));
+    }
+
+    fn files_unchanged_after_keys(&mut self, baseline: &str) {
+        // This frame acknowledges the earlier keys in the same PTY input queue.
+        self.key(PhysicalKey::F1, Modifiers::empty());
+        self.until("Files help", |text| text.contains("mgr.help"));
+        self.key(PhysicalKey::C, Modifiers::CTRL);
+        self.unchanged_after_ack(baseline);
+    }
+
+    fn unchanged_after_ack(&mut self, baseline: &str) {
+        self.wait_for(|text| text == baseline)
+            .unwrap_or_else(|observed| {
+                self.fail("unchanged after leave keys", &observed, Some(baseline))
+            });
+        assert!(!pairs().leaving.contains_key(&self.marker));
+        let calls = self.eon_calls();
+        assert!(calls.is_empty(), "{calls:?}");
     }
 
     /// An attached client, which types as a person does.
@@ -453,41 +478,34 @@ impl Pair {
             true,
             &self.log,
         );
-        let mut stream = UnixStream::connect(&self.session.endpoint).unwrap();
-        stream
-            .write_all(&orbs::encode_client_message(&orbs::ClientMessage::Hello).unwrap())
-            .unwrap();
+        let (answer, stream) = hello(&self.session);
+        assert_eq!(answer, orbs::ServerMessage::Attached);
         let mut reader = stream.try_clone().unwrap();
-        let done = Arc::new(AtomicBool::new(false));
-        // Frames are read and dropped, so Orbit never finds the client slow.
-        let drain = {
-            let done = Arc::clone(&done);
-            thread::spawn(move || {
-                let mut buffer = [0; 65536];
-                while !done.load(Ordering::Relaxed) {
-                    if matches!(reader.read(&mut buffer), Ok(0) | Err(_)) {
-                        return;
-                    }
+        // Drain frames until shutdown, including across idle read timeouts.
+        let drain = thread::spawn(move || {
+            while let Err(error) = io::copy(&mut reader, &mut io::sink()) {
+                if !matches!(
+                    error.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) {
+                    break;
                 }
-            })
-        };
+            }
+        });
         Keyboard {
             stream,
-            done,
             drain: Some(drain),
         }
     }
 
-    /// The entries beside the pair's endpoint that quick search names, sorted.
+    /// The entries beside the pair's endpoint that quick search names.
     fn quick_entries(&self) -> Vec<String> {
-        let mut names: Vec<_> = fs::read_dir(&self.root)
+        fs::read_dir(&self.root)
             .unwrap()
             .flatten()
             .map(|entry| entry.file_name().into_string().unwrap())
             .filter(|name| name.contains("quick"))
-            .collect();
-        names.sort();
-        names
+            .collect()
     }
 
     fn eon_calls(&self) -> Vec<String> {
@@ -497,19 +515,24 @@ impl Pair {
             .map(str::to_owned)
             .collect()
     }
+}
 
-    fn stop(mut self) {
-        let _ = sessions::stop_managed_sessions(
+impl Drop for Pair {
+    fn drop(&mut self) {
+        drop(std::mem::take(&mut self.dispatches));
+        if let Err(error) = sessions::stop_managed_sessions(
             std::slice::from_mut(&mut self.session),
             Duration::from_secs(5),
-        );
+        ) {
+            self.log.note(&error);
+        }
+        forget(&self.marker);
         let _ = fs::remove_dir_all(&self.root);
     }
 }
 
 struct Keyboard {
     stream: UnixStream,
-    done: Arc<AtomicBool>,
     drain: Option<thread::JoinHandle<()>>,
 }
 
@@ -531,7 +554,6 @@ impl Keyboard {
                 .write_all(&orbs::encode_client_message(&orbs::ClientMessage::Key(event)).unwrap())
                 .unwrap();
         }
-        thread::sleep(Duration::from_millis(30));
     }
 
     /// Types lowercase letters.
@@ -551,7 +573,6 @@ impl Keyboard {
 
 impl Drop for Keyboard {
     fn drop(&mut self) {
-        self.done.store(true, Ordering::Relaxed);
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
         if let Some(drain) = self.drain.take() {
             let _ = drain.join();
@@ -627,7 +648,6 @@ fn a_leave_right_after_open_reaches_files_every_time_under_load() {
         assert!(!pair.marker.exists(), "iteration {iteration}");
     }
     assert!(pair.eon_calls().is_empty(), "{:?}", pair.eon_calls());
-    pair.stop();
 }
 
 /// A leave asked for before fzf has started waits for fzf to mark itself up,
@@ -637,18 +657,39 @@ fn a_leave_waits_for_a_slow_fzf() {
     let mut pair = Pair::start(
         "slow",
         Start {
-            slow_fzf: Some(1.0),
+            hold_fzf: true,
             ..Start::default()
         },
     );
     let files = pair.files_shown();
     pair.show_quick_search();
-    let started = Instant::now();
-    let copies = pair.leave("slow fzf", Some(&files));
-    assert!(started.elapsed() >= Duration::from_millis(900));
+    pair.turns_until(
+        "the held fzf invocation",
+        |pair| pair.root.join("fzf-invocation").is_file(),
+        |invoked| *invoked,
+    );
+    pair.request_leave();
+    assert!(!pair.marker.exists());
+    assert_eq!(pair.turn(), Some(LeaveStep::Wait));
+    let gate = pair.root.join("hold-fzf");
+    let mut writer = poll_until(
+        "fzf FIFO reader",
+        WAIT_BOUND,
+        |_| match fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&gate)
+        {
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => Err(error),
+            opened => Ok(opened),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    writeln!(writer, "release").unwrap();
+    let copies = pair.finish_leave("held fzf", Some(&files));
     assert!(copies >= 1);
     pair.back_to("Files as it was", &files);
-    pair.stop();
 }
 
 /// The leave key reaching Files after fzf has ended, or written by anyone
@@ -661,9 +702,7 @@ fn a_stray_leave_key_changes_nothing_in_files() {
     for _ in 0..3 {
         pair.stray_key();
     }
-    thread::sleep(Duration::from_millis(300));
-    assert_eq!(pair.screen(), files);
-    pair.stop();
+    pair.files_unchanged_after_keys(&files);
 }
 
 /// An open filter's input box keeps its text when the leave key reaches it.
@@ -671,24 +710,19 @@ fn a_stray_leave_key_changes_nothing_in_files() {
 fn a_stray_leave_key_keeps_a_filters_text() {
     let mut pair = Pair::start("filter", Start::default());
     pair.files_shown();
-    pair.emit(&["filter"]);
-    // `ya emit-to` returns once Yazi has the command, not once it has opened
-    // the input; pasted earlier, the text can reach Yazi first and be lost.
+    pair.key(PhysicalKey::F, Modifiers::empty());
     pair.until("the filter input", |text| text.contains("Filter:"));
-    assert!(
-        sessions::send_input(
-            &mut pair.session,
-            LeaseInput::Paste("alp".into()),
-            0,
-            &pair.log
-        )
-        .is_ok()
-    );
-    let filtering = pair.until("the filter text", |text| text.contains("(filter: alp)"));
+    pair.input(LeaseInput::Paste("alp".into()));
+    let filtering = pair.until("the applied filter and open input", |text| {
+        text.contains("Filter:") && text.contains("(filter: alp)")
+    });
     pair.stray_key();
-    thread::sleep(Duration::from_millis(300));
-    assert_eq!(pair.screen(), filtering);
-    pair.stop();
+    pair.input(LeaseInput::Paste("h".into()));
+    pair.until("the open filter acknowledges the appended h", |text| {
+        text.contains("Filter:") && text.contains("(filter: alph)")
+    });
+    pair.key(PhysicalKey::BACKSPACE, Modifiers::empty());
+    pair.unchanged_after_ack(&filtering);
 }
 
 /// A pending chord's hint is the one thing the leave key changes: it is
@@ -697,17 +731,16 @@ fn a_stray_leave_key_keeps_a_filters_text() {
 fn a_stray_leave_key_dismisses_only_a_pending_chords_hint() {
     let mut pair = Pair::start("chord", Start::default());
     pair.files_shown();
-    let mut keyboard = pair.keyboard();
-    pair.emit(&["arrow", "1"]);
+    pair.key(PhysicalKey::ARROW_DOWN, Modifiers::empty());
     let on_beta = pair.until("beta hovered", |text| text.contains("b-inside"));
-    keyboard.text("g");
-    pair.until("the chord's hint", |text| text != on_beta);
+    pair.key(PhysicalKey::G, Modifiers::empty());
+    pair.until("the chord's hint", |text| text.contains("Go to top"));
     pair.stray_key();
     pair.until("the hint dismissed", |text| text == on_beta);
-    keyboard.text("gg");
+    for _ in 0..2 {
+        pair.key(PhysicalKey::G, Modifiers::empty());
+    }
     pair.until("alpha hovered", |text| text.contains("a-inside"));
-    drop(keyboard);
-    pair.stop();
 }
 
 /// A marker no fzf made draws the leave's copies into Yazi for the bound,
@@ -717,34 +750,21 @@ fn a_forged_marker_draws_inert_copies_for_the_bound() {
     let mut pair = Pair::start("forged", Start::default());
     let files = pair.files_shown();
     fs::write(&pair.marker, b"").unwrap();
-    pair.dispatches.run(
-        Switch::LeaveQuickSearch,
-        None,
-        pair.id,
-        pair.marker.clone(),
-        &pair.log,
-    );
-    let started = Instant::now();
-    let mut copies = 0;
-    let expired = loop {
-        match pair.turn() {
-            Some(LeaveStep::Send) => copies += 1,
-            Some(LeaveStep::Expired(detail)) => break detail,
-            step => assert!(step == Some(LeaveStep::Wait), "{step:?}"),
-        }
-        thread::sleep(Duration::from_millis(25));
-    };
-    assert!(started.elapsed() >= LEAVE_BOUND);
-    assert!((2..=8).contains(&copies), "{copies}");
-    assert!(
-        expired.ends_with(&format!(
-            "did not leave within 2 s; Orbit wrote its key {copies} of {copies} times"
-        )),
-        "{expired}"
-    );
+    pair.request_leave();
+    let start = Instant::now();
+    for tick in 0..3 {
+        assert_eq!(
+            drive_leave(&mut pair.session, true, start + RESEND * tick, &pair.log),
+            Some(LeaveStep::Send)
+        );
+    }
+    assert!(matches!(
+        drive_leave(&mut pair.session, true, start + LEAVE_BOUND, &pair.log),
+        Some(LeaveStep::Expired(detail))
+            if detail.contains("Orbit wrote its key 3 of 3 times")
+    ));
     assert!(pair.diagnostics().contains("did not leave within 2 s"));
-    assert_eq!(pair.screen(), files);
-    pair.stop();
+    pair.files_unchanged_after_keys(&files);
 }
 
 #[test]
@@ -807,7 +827,6 @@ fn reveal_navigates_the_live_pair_from_project_to_a_cold_file() {
     )
     .unwrap();
     pair.until("the hidden target preview", |text| text.contains("DOTFILE"));
-    pair.stop();
 }
 
 #[test]
@@ -832,8 +851,6 @@ fn reveal_waits_for_the_exact_pair_on_an_empty_and_a_shared_dds_bus() {
     assert_ne!(second.id, first.id);
     reveal_before_yazi_starts(&mut second, true, "SECOND REVEAL");
     assert!(first.screen().contains("FIRST REVEAL"));
-    second.stop();
-    first.stop();
 }
 
 fn reveal_before_yazi_starts(pair: &mut Pair, fresh: bool, preview: &str) {
@@ -875,37 +892,22 @@ fn quick_search_keys_pick_browse_close_and_leave_with_a_query() {
         text.contains("Tutor header fixture")
     });
     let mut keyboard = pair.keyboard();
-    // The initial request lasts until the first turn after fzf's start
-    // action writes the ready marker. Then the marker
-    // is quick search's only entry beside the endpoint: no socket.
-    pair.turns_until(
-        "the ready marker as quick search's only entry",
-        |pair| pair.quick_entries(),
-        |entries| *entries == ["orbit.quick"],
-    );
+    assert_eq!(pair.quick_entries(), ["orbit.quick"]);
     assert!(fs::symlink_metadata(&pair.marker).unwrap().is_file());
-    #[cfg(target_os = "linux")]
-    {
-        let mut seen = 0;
-        for entry in fs::read_dir("/proc").unwrap().flatten() {
-            let command = fs::read(entry.path().join("cmdline")).unwrap_or_default();
-            let command = String::from_utf8_lossy(&command);
-            if command.contains(&*pair.marker.to_string_lossy())
-                || command.contains(&fzf_arguments()[2])
-            {
-                seen += 1;
-                assert!(!command.contains("--listen"), "{command}");
-            }
-        }
-        assert!(seen >= 1, "found no quick search fzf");
-    }
+    let invocation = fs::read_to_string(pair.root.join("fzf-invocation")).unwrap();
+    assert!(invocation.lines().any(|arg| arg == fzf_arguments()[2]));
+    assert!(!invocation.contains("--listen"), "{invocation}");
+    assert!(
+        fs::read(pair.root.join("fzf-options-file"))
+            .unwrap()
+            .is_empty()
+    );
 
     // A query typed, then Alt+Shift+Y.
     keyboard.text("bet");
     pair.queried("bet", &["beta"]);
     assert!(pair.leave("quick search with a query", None) >= 1);
     pair.files_shown();
-    pair.until("alpha's preview", |text| text.contains("a-inside"));
 
     // Enter picks the highlighted folder.
     pair.show_quick_search();
@@ -950,6 +952,4 @@ fn quick_search_keys_pick_browse_close_and_leave_with_a_query() {
         text.contains("Tab Search") && text.contains("files/alpha")
     });
     assert!(!pair.marker.exists());
-    drop(keyboard);
-    pair.stop();
 }

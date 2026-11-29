@@ -54,6 +54,24 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Runtime PTY test-support dev-dep edge (eon-fwmt2)
+
+For `eon-fwmt2` over `ab2cbb48`, `runtime/crates/eon-runtime/Cargo.toml` adds a
+single `[dev-dependencies]` edge to the existing workspace-local,
+zero-dependency `eon-test-support` crate (`eon-o0a5j`). The workspace
+`Cargo.lock` gains only one line (`"eon-test-support"`) under `eon-runtime`'s
+dependency list and zero external packages, versions, checksums, sources, or
+target runtime/native selections. `archive-notices propose-audit-renewal`
+against realized notice input
+`/nix/store/s208zygmspm2bzyj2i2jrg43w93jbrac-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `fc7f61b1` → `6ca8a906` for Eon, `e5ee11d4` →
+`720c38b9` for Orbit, `8aec42a0` → `6b215181` for Venus, and `5a91a5d9` →
+`388aab89` for `venus-rune-preview`. The other nine producers' graphs are
+unchanged. This records no new license decision.
+
 ### Workspace-control test-support dev-dep edge (eon-j47ar)
 
 For `eon-j47ar` over `a69f6434`, `eon/crates/eon/Cargo.toml` adds a single
