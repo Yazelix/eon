@@ -14,6 +14,18 @@ mod shaping;
 mod text_clip;
 
 #[test]
+fn slot_scene_preserves_the_painted_grid_and_marks_missing_columns() {
+    let mut scene = padding_scene();
+    scene.graphics.attachment = 9;
+    scene.revision = 17;
+    assert_eq!(slot_scene(None, Some(&scene)), "terminal 9 17 3 2");
+    assert_eq!(slot_scene(Some(1), Some(&scene)), "column-1 9 17 3 2");
+    assert_eq!(slot_scene(Some(1), None), "column-1 none");
+    scene.columns = 2;
+    assert_eq!(slot_scene(Some(1), Some(&scene)), "column-1 9 17 2 2");
+}
+
+#[test]
 fn frame_timings_v2_owns_adapter_capture_and_final_presentation_count() {
     let root = std::env::temp_dir().join(format!("venus-frame-v2-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();

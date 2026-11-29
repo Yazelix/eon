@@ -948,6 +948,57 @@ fn grid_fixture(step: usize, size: SurfaceSize) -> Vec<ServerMessage> {
     messages
 }
 
+#[test]
+fn slot_scene_receipts_follow_submitted_slots_and_keep_pre_resize_dimensions() {
+    let attached = || {
+        let mut model = SessionModel::new();
+        for message in fixture_messages(0) {
+            model.apply(message).unwrap();
+        }
+        model
+    };
+    let terminal = attached();
+    let peer = attached();
+    let peer_mark = layout::FIRST_PEER;
+    let slot = |mark, column| layout::Slot {
+        mark,
+        pane: String::new(),
+        column,
+        viewport: SceneRect {
+            width: 1.0,
+            height: 1.0,
+            ..SceneRect::default()
+        },
+        clip: None,
+        card: None,
+    };
+    let layout = Layout {
+        slots: vec![slot(SELECTED, None), slot(peer_mark, Some(2))],
+        ..Layout::default()
+    };
+    let mut models = [None; PARTS];
+    models[SELECTED as usize] = Some(&terminal);
+    let selected = 1 << SELECTED;
+    let both = selected | (1 << peer_mark);
+    let primary = format!("terminal {} 1 80 24", terminal.image_attachment().unwrap());
+    assert_eq!(
+        slot_scenes(&layout, models, both),
+        [primary.clone(), "column-2 none".into()]
+    );
+    models[peer_mark as usize] = Some(&peer);
+    assert_eq!(
+        slot_scenes(&layout, models, selected),
+        [primary.clone(), "column-2 none".into()]
+    );
+    assert_eq!(
+        slot_scenes(&layout, models, both),
+        [
+            primary,
+            format!("column-2 {} 1 80 24", peer.image_attachment().unwrap())
+        ]
+    );
+}
+
 fn attach_fixture(peer: &Peer, stream: &UnixStream, host: &mut Host, geometry: Geometry) {
     let frames = grid_fixture(0, grid_at(host, geometry));
     peer.send(stream, host, frames, |host| {

@@ -337,6 +337,19 @@ struct PaintedView {
     shown: Option<LinkFocus>,
 }
 
+fn slot_scenes(layout: &Layout, models: [Option<&SessionModel>; PARTS], drawn: u8) -> Vec<String> {
+    layout
+        .slots
+        .iter()
+        .map(|slot| {
+            let scene = models[slot.mark as usize]
+                .and_then(SessionModel::scene)
+                .filter(|_| drawn & (1 << slot.mark) != 0);
+            crate::render::slot_scene(slot.column, scene)
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Completion {
     Drawn(Option<Receipt>),
@@ -354,6 +367,7 @@ struct FrameHandoff {
     dialog_staged: Cell<Option<(u64, SceneRect)>>,
     dialog_completed: Cell<Option<(u64, SceneRect)>>,
     work: RefCell<Option<FrameWork>>,
+    slot_scenes: Option<RefCell<Vec<String>>>,
     view: RefCell<Option<PaintedView>>,
     adapter: RefCell<Option<String>>,
     timings: RefCell<FrameTimings>,
@@ -1549,6 +1563,9 @@ impl HostCompositor {
             return Err(error.into());
         }
         let host = &mut f.rt.state;
+        if let Some(rows) = &host.frames.slot_scenes {
+            rows.replace(slot_scenes(&layout, host.slot_models(&layout), drawn));
+        }
         let mut retry = false;
         for slot in &layout.slots {
             let problem = wrong[slot.mark as usize].take().or_else(|| {
@@ -1754,6 +1771,7 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
     let frames = Rc::new(FrameHandoff {
         timings: RefCell::new(std::mem::take(&mut application.frame_timings)),
         trace: RefCell::new(Some(BenchTrace::start())),
+        slot_scenes: bench_tracing().then(RefCell::default),
         ..FrameHandoff::default()
     });
     let mut app = App::new(spec)
@@ -1781,6 +1799,14 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
         let frames = Rc::clone(&frames);
         move |frame| {
             frames.record(frame);
+            if let Some(rows) = &frames.slot_scenes {
+                let rows = rows.take();
+                if frame.outcome() == FrameOutcome::Drawn {
+                    for row in rows {
+                        bench_trace("slot_scene", format_args!("{row} {}", frame.seq()));
+                    }
+                }
+            }
             if frames.report(frame.outcome(), frame.skipped()) {
                 receipt_handle.update_if(Host::receive_frame);
             }

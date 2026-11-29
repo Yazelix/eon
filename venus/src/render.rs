@@ -244,6 +244,18 @@ pub enum PresentOutcome {
     Recovered,
 }
 
+// The host appends its presentation timestamp or frame sequence to this payload.
+pub(crate) fn slot_scene(column: Option<usize>, scene: Option<&Scene>) -> String {
+    let slot = column.map_or_else(|| "terminal".into(), |index| format!("column-{index}"));
+    let Some(scene) = scene else {
+        return format!("{slot} none");
+    };
+    format!(
+        "{slot} {} {} {} {}",
+        scene.graphics.attachment, scene.revision, scene.columns, scene.rows
+    )
+}
+
 /// Opt-in host elapsed times; these do not measure GPU completion or display latency.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2647,6 +2659,10 @@ impl Renderer {
         self.atlas.trim();
         self.terminal.presented_scrollback_rect = self.terminal.scrollback_rect;
         if crate::transport::bench_tracing() {
+            let trace_scene = |column, scene| {
+                let row = slot_scene(column, scene);
+                crate::transport::bench_trace("slot_scene", format_args!("{row} {present_ns:?}"));
+            };
             let target = |name: &str, rect: SceneRect| {
                 crate::transport::bench_trace(
                     "target",
@@ -2656,6 +2672,15 @@ impl Renderer {
                     ),
                 );
             };
+            trace_scene(
+                None,
+                scene.filter(|_| {
+                    workspace.is_none_or(|work| {
+                        self.workspace_terminal_clip(work, work.chrome, work.terminal)
+                            .is_some()
+                    })
+                }),
+            );
             if let Some(workspace) = workspace {
                 target("terminal", workspace.terminal);
                 crate::transport::bench_trace(
@@ -2671,8 +2696,13 @@ impl Renderer {
                 for pane in &workspace.panes {
                     target(&format!("pane-{}", pane.id), pane.rect);
                 }
-                for column in &workspace.other_columns {
+                for (offset, column) in workspace.other_columns.iter().enumerate() {
                     target(&format!("column-{}", column.index), column.terminal);
+                    let scene = columns.get(offset).copied().flatten().filter(|_| {
+                        self.workspace_terminal_clip(workspace, column.chrome, column.terminal)
+                            .is_some()
+                    });
+                    trace_scene(Some(column.index), scene);
                 }
                 for control in &workspace.controls {
                     target(&format!("control-{:?}", control.kind), control.rect);
