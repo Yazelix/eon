@@ -2581,7 +2581,11 @@ fn listing_shows_holders_and_ordered_waiters() {
     }
     drop(queue);
     let list = f.list();
-    assert_eq!(list["holders"][0]["pid"], holder.pid());
+    assert!(
+        holder.0.try_wait().unwrap().is_none(),
+        "holder exited early"
+    );
+    assert_eq!(list["holders"][0]["pid"], holder.pid(), "{list}");
     assert_eq!(list["waiters"][0]["pid"], first.pid());
     assert_eq!(list["waiters"][1]["pid"], second.pid());
     let output = f.output(&["slot", "ls"]);

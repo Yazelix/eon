@@ -5,6 +5,9 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- `eon agent slot ls` unions eight `/proc/locks` reads to avoid dropping live
+  slot holders and waiters when concurrent lock churn shifts `/proc/locks`
+  across page boundaries (`eon-3vomn`).
 - Eon workspace commands use a short inspection deadline for each window
   during selection, so a frozen unrelated window no longer holds up
   `eon session` for the full control timeout (`eon-7mu23`).

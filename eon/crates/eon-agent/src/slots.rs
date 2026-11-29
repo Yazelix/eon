@@ -488,8 +488,11 @@ fn try_lock(file: &File) -> io::Result<bool> {
 type LockId = (libc::c_uint, libc::c_uint, u64);
 type ObservedFlocks = HashMap<LockId, Option<u32>>;
 
+// A union of reads: /proc/locks comes in page-sized reads, so one read can skip a live lock.
 fn observed_flocks() -> io::Result<ObservedFlocks> {
-    Ok(fs::read_to_string("/proc/locks")?
+    Ok((0..8)
+        .map(|_| fs::read_to_string("/proc/locks"))
+        .collect::<io::Result<String>>()?
         .lines()
         .filter_map(|line| {
             let mut fields = line.split_ascii_whitespace();
@@ -1192,10 +1195,7 @@ fn list(
         };
         if let Some(owner) = locks.get(&lock_id(&metadata)) {
             let holder = owner.and_then(|pid| {
-                let (mut holder, _) = slots.holder(slot)?;
-                if !holder.matches_process(pid) {
-                    return None;
-                }
+                let (mut holder, _) = slots.holder(slot).filter(|(h, _)| h.matches_process(pid))?;
                 holder.ticket.pid = pid;
                 holder.nesting_token_hash = None;
                 Some(holder)
