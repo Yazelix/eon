@@ -15,7 +15,8 @@ installation, and proven contract changes.
   (`eon-quick-search-parity-23y9.8`).
 - When Rune supplies a replacement GPU device, Venus rebuilds the renderer
   and recovers terminal images in the same window while Orbit keeps running
-  (`eon-yp6vg.74`). Wayland loss during presentation remains open (`eon-yp6vg.83`).
+  (`eon-yp6vg.74`). The Rune preview also recovers when the GPU is lost during
+  Wayland presentation (`eon-yp6vg.83`).
 - Snapshot-based workspace shortcuts work during redraw. `Ctrl+Alt+M`,
   `Ctrl+Alt+H/L` and a fresh Sessions invocation need presented geometry.
   Final-close and Quit require a fresh Enter after their first frame (`eon-mpnuk`).

@@ -54,6 +54,26 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Rune during-present Wayland GPU recovery pin bump (eon-yp6vg.83)
+
+For `eon-yp6vg.83` Step 2 R2 over `93c136bb`, `Cargo.toml`, `venus/Cargo.toml`,
+`Cargo.lock` (13 `Yazelix/eon-rune` `source =` lines only), `flake.nix`, and
+`nix/notices/inputs.nix` advance the pinned `Yazelix/eon-rune` revision linearly
+from `0ec56152` (`eon-pin-yp6vg-81`) to `3bff6449` (`eon-pin-yp6vg-83`, tree
+`47582a50`, `narHash = sha256-1M9frMbeowfyVedlU6Tz7ZLIEWgxK+iNEvjthDTGonE=`).
+Zero external packages, versions, checksums, dependency lists, features, or
+target runtime/native selections change; the root `LICENSE` hash matches
+`0ec56152` byte for byte. `archive-notices propose-audit-renewal` against
+realized notice input
+`/nix/store/fi1ygh1j1klj7rdd4pcr24xmpymb0a04-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `cdd775e7` → `b61c5a2f` for Eon, `1f62be7b` →
+`11626180` for Orbit, `042ec4e6` → `bd8e0860` for Venus, and `8c5f23d5` →
+`0824b9e0` for `venus-rune-preview`. The other nine producers' graphs are
+unchanged. This records no new license decision.
+
 ### `eon-boat` `eon-test-support` workspace dev-dep edge (eon-7zy2m)
 
 For `eon-7zy2m` R5 over `583a6a99`, `eon/crates/eon-boat/Cargo.toml` adds

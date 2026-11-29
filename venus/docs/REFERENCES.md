@@ -36,7 +36,7 @@ and Salsa's tracked graph were rejected (eon-33cww.1).
 
 ## Rune GPU recovery
 
-The `0ec56152` Rune pin owns device replacement, retry and fallback. Its
+The `3bff6449` Rune pin owns device replacement, retry and fallback. Its
 ancestor `a521039c` introduced the per-device loss signal. Venus reads it
 before consuming receipts and rebuilds GPU resources with its existing CPU
 fonts. Venus reuses its VEN-C31 attachment resync. Rune's surface skip
@@ -44,6 +44,12 @@ and adapter-start events alone leave a gap before the next frame, and a
 Venus-owned adapter would produce resources Rune cannot present.
 [Native replacement](https://github.com/Yazelix/eon-rune/blob/a521039c57e61715f0d4eecdee45b94383c003c1/crates/rune/src/window/host/create.rs)
 and [frame signal](https://github.com/Yazelix/eon-rune/blob/a521039c57e61715f0d4eecdee45b94383c003c1/crates/rune/src/compose.rs).
+
+If a device is lost during presentation, Rune accounts for the aborted
+frame in `lost_present`. On Wayland it can paint at the end of the event
+loop turn once the retry is due, even with an outstanding frame callback.
+[Lost-frame accounting](https://github.com/Yazelix/eon-rune/blob/3bff644993496050357eb7f8a7985bf80811244b/crates/rune/src/window/host/render.rs#L511-L535)
+and [Wayland turn-end paint](https://github.com/Yazelix/eon-rune/blob/3bff644993496050357eb7f8a7985bf80811244b/crates/rune/src/window/host/any_host.rs#L128-L146).
 
 ## Rune Shortcuts dialog
 

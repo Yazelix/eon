@@ -526,9 +526,11 @@ re-proved when that platform or feature is next touched.
   The Desk approved the Rune recovery wording on 2026-11-29 (eon-yp6vg.74).
   `rune_recovery_native` covers standalone quiet loss on x86_64 Linux,
   Sway 1.12 and lavapipe (exact candidate tree in the eon-yp6vg.74 proof record).
-  A Wayland loss during presentation can stall Rune before it replaces the
-  device (eon-yp6vg.83). Metal and native popup header and close consent across
-  loss remain open proof.
+  Rune `3bff6449` (tree `47582a50`) recovered from Wayland loss during
+  presentation in the unarmed and armed `unit_native_tests` legs on
+  x86_64-linux, Sway 1.12 and lavapipe Mesa 26.1.2 (eon-yp6vg.83).
+  A composed Venus run with loss during presentation, native Metal recovery,
+  and native popup header and close consent across loss remain open proof.
 
 ## VEN-C6 — Structured accessibility
 
@@ -3173,8 +3175,11 @@ re-proved when that platform or feature is next touched.
   detach at a larger configured font size. No capture showed a marker.
 - **Open proof:** The Desk approved Rune recovery on 2026-11-29 (eon-yp6vg.74).
   `rune_recovery_native` and `every_short_recovery_order_preserves_input_admission`
-  cover the selected terminal. Native multi-column resync and Metal remain
-  open. A Wayland loss during presentation can stall Rune (eon-yp6vg.83).
+  cover the selected terminal. Rune `3bff6449` (tree `47582a50`) recovered from
+  Wayland loss during presentation in the unarmed and armed
+  `unit_native_tests` legs on x86_64-linux, Sway 1.12 and lavapipe Mesa 26.1.2
+  (eon-yp6vg.83). A composed Venus run with loss during presentation, native
+  multi-column resync, and native Metal recovery remain open proof.
 
 ## VEN-C32 — Attention inbox
 
