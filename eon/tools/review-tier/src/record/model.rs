@@ -35,6 +35,12 @@ pub struct Record {
     pub builder: Vec<Session>,
     #[serde(default)]
     pub review: Vec<Review>,
+    /// The Spartan class, one of the policy's `classes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    /// Workflow steps that did not run, each a policy-listed `"<step>: <reason>"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,9 +80,12 @@ pub struct Proof {
     pub failed: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped: Option<u64>,
-    /// For a nonzero exit, an open bead that tracks the failure.
+    /// For a nonzero exit or an inconclusive check, an open bead that tracks the failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_failure: Option<String>,
+    /// `[failures, runs]` for a check that failed and then passed on one tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inconclusive: Option<[u32; 2]>,
 }
 
 /// A builder session.
@@ -209,6 +218,9 @@ impl Record {
                 line.push_str(&format!("; known failure {bead}"));
             }
             lines.push(line);
+            if let Some([failures, runs]) = proof.inconclusive {
+                lines.push(format!("inconclusive: {}: {failures}/{runs}", proof.check));
+            }
         }
         for session in &self.builder {
             lines.push(format!(
@@ -242,6 +254,8 @@ impl Record {
                 review.round1_blockers
             ));
         }
+        lines.extend(self.class.iter().map(|class| format!("class: {class}")));
+        lines.extend(self.skip.iter().map(|skip| format!("skip: {skip}")));
         lines.push(serde_json::to_string(self).expect("a record always serializes"));
         lines.join("\n")
     }
@@ -432,5 +446,18 @@ round1_blockers = 1
         assert_eq!(parsed, record);
         assert_eq!(parsed.render(), text);
         assert_ne!(builder, reviewer);
+        // The legacy JSON line, byte for byte: absent optional fields add no key.
+        assert_eq!(
+            sha256_hex(lines[7].as_bytes()),
+            "4898e991c0eb80575bf07895539bd9fcf9770f3cc045c012038a1999863b7f26"
+        );
+        record.class = Some("beta-fix".into());
+        record.skip = vec!["plan-review: small-fix".into()];
+        record.proof[0].inconclusive = Some([1, 3]);
+        let text = record.render();
+        assert!(text.contains("1 skipped\ninconclusive: eon-test: 1/3\nProof, landed"));
+        assert!(text.contains("round-1 blocker\nclass: beta-fix\nskip: plan-review: small-fix\n{"));
+        let parsed: Record = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!((parsed.render(), parsed), (text, record));
     }
 }

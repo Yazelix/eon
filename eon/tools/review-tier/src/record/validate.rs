@@ -21,6 +21,8 @@ pub struct Policy {
     routes: Vec<String>,
     attrs: Vec<String>,
     checks: BTreeMap<String, TargetKind>,
+    classes: Vec<String>,
+    skips: Vec<String>,
     harness: BTreeMap<String, Harness>,
 }
 
@@ -100,6 +102,20 @@ pub fn problems(record: &Record, policy: &Policy, facts: &Facts) -> Vec<String> 
     }
     if !TIERS.contains(&record.tier.as_str()) {
         problems.push(format!("unknown tier {:?}", record.tier));
+    }
+    if let Some(class) = &record.class
+        && !policy.classes.contains(class)
+    {
+        problems.push(format!("unknown class {class:?}"));
+    }
+    let mut steps = BTreeSet::new();
+    for skip in &record.skip {
+        if !policy.skips.contains(skip) {
+            problems.push(format!("unknown skip {skip:?}"));
+        }
+        if !steps.insert(skip.split(": ").next()) {
+            problems.push(format!("a second skip for one step: {skip:?}"));
+        }
     }
     for (index, proof) in record.proof.iter().enumerate() {
         for problem in proof_problems(proof, policy, facts) {
@@ -192,9 +208,14 @@ fn proof_problems(proof: &Proof, policy: &Policy, facts: &Facts) -> Vec<String> 
         }
         _ => problems.push("`passed`, `failed` and `skipped` go together".into()),
     }
+    if let Some([failures, runs]) = proof.inconclusive
+        && (failures == 0 || failures >= runs || proof.known_failure.is_none())
+    {
+        problems.push("`inconclusive` needs 0 < failures < runs and a known_failure".into());
+    }
     if let Some(bead) = &proof.known_failure {
-        if proof.exit == 0 {
-            problems.push("`known_failure` is only for a nonzero exit".into());
+        if proof.exit == 0 && proof.inconclusive.is_none() {
+            problems.push("`known_failure` is only for a nonzero exit or `inconclusive`".into());
         }
         match facts.beads.get(bead) {
             None => problems.push(format!("known failure {bead} is not in the tracker")),
@@ -300,7 +321,7 @@ mod tests {
         assert!(problems_of(&record, &facts).is_empty());
         record.proof[1].target = None;
         assert_problem(&record, &facts, "darwin-clippy needs a target");
-        for check in ["darwin-ci", "mac-proof"] {
+        for check in ["darwin-ci", "mac-proof", "size-report"] {
             record.proof[1].check = check.into();
             assert!(problems_of(&record, &facts).is_empty());
             record.proof[1].target = Some("eon".into());
@@ -358,6 +379,14 @@ mod tests {
         assert_problem(&record, &facts, "landing.base \"abc\" is not a full 40-hex");
         record.candidate.tree = "A".repeat(40);
         assert_problem(&record, &facts, "candidate.tree");
+        let mut record = input();
+        record.class = Some("feature".into());
+        assert_problem(&record, &facts, "unknown class \"feature\"");
+        record.class = None;
+        record.skip = vec!["eon-test: busy".into()];
+        assert_problem(&record, &facts, "unknown skip \"eon-test: busy\"");
+        record.skip.push("eon-test: docs-route".into());
+        assert_problem(&record, &facts, "a second skip for one step");
     }
 
     #[test]
@@ -405,6 +434,16 @@ mod tests {
         assert_eq!(problems_of(&record, &facts), Vec::<String>::new());
         record.proof[1].exit = 0;
         assert_problem(&record, &facts, "only for a nonzero exit");
+        // A check that failed and then passed names its open flake bead.
+        record.proof[1].inconclusive = Some([1, 3]);
+        assert_eq!(problems_of(&record, &facts), Vec::<String>::new());
+        for counts in [[0, 3], [3, 3]] {
+            record.proof[1].inconclusive = Some(counts);
+            assert_problem(&record, &facts, "needs 0 < failures < runs");
+        }
+        record.proof[1].inconclusive = Some([1, 3]);
+        record.proof[1].known_failure = None;
+        assert_problem(&record, &facts, "and a known_failure");
     }
 
     #[test]

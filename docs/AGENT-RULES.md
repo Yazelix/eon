@@ -11,11 +11,16 @@ A bead must name its contract, prerequisites, acceptance checks, and scope
 boundary, and its reference gate when the change is consequential (see
 Contract-Driven Method).
 
-- **Per-bead line budgets.** Every code bead states an explicit net-line
-  budget counting production lines and test lines separately, with no
-  fleet-wide cap. Any overrun requires written justification before review. A
-  budget caps growth; it is never a reason to merge distinct concepts, compress
-  clear structure, or drop error handling.
+- **Plan check and line budgets.** Every code bead states separate net-line
+  budgets for production and test lines in the bead, with no fleet-wide cap.
+  Its plan (for a small bead, the lead's dispatch check) holds a Step-1 table,
+  `requirement or contract clause | who needs it | what breaks without it`
+  (a bug fix fills one row), and one line on what the bead reuses or deletes
+  instead of adding. Before dispatch, the lead verifies the plan check and
+  both bead budgets. The lead strikes a clause nobody owns, and Lucca rules
+  on product requirements. Any overrun requires written justification before
+  review. A budget caps growth; it is never a reason to merge distinct
+  concepts, compress clear structure, or drop error handling.
 - **Internal tools.** The first slice of any internal tool, harness, or
   automation must yield one result that a named owner uses to decide; record
   that owner in the bead body before building further.
@@ -52,8 +57,9 @@ small fixes are exempt. Qualifying plans include:
   law that would have caught it (for example, `eon-04qsk`: an event that
   changes nothing triggers no refresh).
 
-Plan reviewers send back any qualifying plan that omits a required section or
-leaves a required question unanswered.
+Plan reviewers send back a qualifying plan that omits a required section or
+leaves a required question unanswered, and any plan that fails the plan check
+or plans tests that restate a decision.
 
 ## Contract-Driven Method
 
@@ -148,9 +154,7 @@ that come close together. On Linux, `.#default`, `.#eonbase` and
 executable tests, their ignored tests afterwards one at a time against
 packaged release Orbit, and their doctests. Linux Nix verification executes
 these tests in the dev profile. Orbit, Venus and Darwin retain their existing
-package test routes. This catches downstream failures such as the
-2026-11-07 Venus launch argument that broke the package build through another
-crate's pinned-argv test.
+package test routes.
 
 Changes to Orbit or Venus crates also keep `cargo fmt --check` and
 `cargo clippy --locked --all-targets -- -D warnings` green for the changed
@@ -173,14 +177,14 @@ crate.
   diff from the merge base of edge and the candidate to the candidate's
   tree, and the tier is the highest that any changed path, mode or line
   reaches; `review-tier rules` lists the rules, and a path they do not name
-  is High. A `classify` error counts as High. The review ledger records the
-  whole output: the edge commit, the classifier's tree hash, and the base
-  and candidate trees; that run is the one that counts. When fixes raise the
-  tier, the candidate gets the higher tier's full review. At landing the
-  lead re-runs `classify` against the edge it lands on; a different
-  candidate tree or a higher tier sends the slice back. A change to the
-  rules that lowers any tier needs Lucca's approval, as a contract change
-  does.
+  is High. A `classify` error counts as High. One ledger line per slice in
+  its bead records the whole output (the edge commit, the classifier's tree
+  hash, and the base and candidate trees; that run is the one that counts)
+  and each reviewer's pass count and findings. When fixes raise the tier,
+  the candidate gets the higher tier's full review. At landing the lead
+  re-runs `classify` against the edge it lands on; a different candidate
+  tree or a higher tier sends the slice back. A change to the rules that
+  lowers any tier needs Lucca's approval, as a contract change does.
 - **Darwin.** The lead uses `classify`'s `darwin:` line to set the
   proof required on `edge`. The author and lead run
   `nix develop -c eon-darwin-clippy` on the exact candidate and merged
@@ -211,26 +215,23 @@ crate.
   (Codex at `xhigh` when it holds the seat).
 - **Medium** (ordinary product code, tests, assets, and Markdown that a build
   or test reads): `converge` with fresh Codex (`gpt-6.1-sol`) and Gemini 4
-  Neon reviewers, both read-only and at `high` effort. The same two seats
-  apply for every builder. Neon provides the cross-lab review for an
-  OpenAI-built slice, and Codex provides it for a Gemini-built slice.
-  Both are cross-lab for a Claude-built slice. Each reviewer runs in a
-  fresh session independent of the builder. If either reviewer is
-  unavailable, the slice waits and the lead reports the hold.
+  Neon reviewers, both read-only and at `high` effort, for every builder, so
+  at least one is outside the builder's lab.
 - **Low** (other Markdown, and Beads planning): one fresh read-only
   second-lab review.
 - **Second-lab seat at High and Low.** It defaults to Gemini 4 Neon at
-  `high` effort, run headless and read-only, with the diff and `REVIEW.md`
-  given to it as files. Codex (`gpt-6.1-sol` at the tier's effort: `xhigh`
-  for High, `high` for Low) is the fallback when the Google pools
-  are under the floors that the lead's Google-account policy sets, the
-  account is at its run cap, or Neon fails twice. A fresh Claude review is the
-  last fallback at Low. The seat never goes to the builder's lab: when Gemini
-  built the change, Codex takes it; when an OpenAI model built it, Neon keeps
-  it and Codex does not fall back in; when Claude built it, a Claude review is
-  not a fallback. When no eligible reviewer is available, the slice waits and
-  the lead reports it. The High Opus seat stays with fresh Opus even on a
-  Claude-built change. Lucca decided the High and Low routing on 2026-11-21.
+  `high` effort. Codex (`gpt-6.1-sol` at `xhigh` for High, `high` for Low)
+  is the fallback when the Google pools are under the floors that the lead's
+  Google-account policy sets, the account is at its run cap, or Neon fails
+  twice. A fresh Claude review is the last fallback at Low. The seat never
+  goes to the builder's lab: when Gemini built the change, Codex takes it;
+  when an OpenAI model built it, Neon keeps it and Codex does not fall back
+  in; when Claude built it, a Claude review is not a fallback. The High Opus
+  seat stays with fresh Opus even on a Claude-built change. Lucca decided the
+  High and Low routing on 2026-11-21.
+- **Holds.** At every tier, each reviewer runs in a fresh session independent
+  of the builder, and a seat with no available eligible reviewer holds the
+  slice while the lead reports the hold.
 - **Re-checks.** After the first round, each reviewer re-checks only fixes to
   its own findings and the author's rebuttals; text-only fixes need no
   re-check. A full re-review is required only when a fix changes behavior
@@ -257,7 +258,7 @@ crate.
   tier. Keep the brief, report and log outside the repository, as for Codex,
   and stop a run at 30 minutes. Require a non-empty report. An empty report
   or a timeout counts as a failed run. After two failures, apply the tier's
-  seat rules. Standard and rolled-back Medium reviews wait for Neon.
+  seat rules.
 - **Running Codex.** Every review brief names `REVIEW.md` and the tier. Keep
   the brief, report and log outside the repository, under
   `~/.cache/eon-agents/<session>/` (the scratchpad may be wiped), and run,
@@ -265,10 +266,9 @@ crate.
   model_reasoning_effort=<effort> -s read-only -C <repo> -o <report> - <
   <brief> > <log> 2>&1`, so stdin is the brief and ends; check `<log>` for
   progress within a few minutes. Require a completed, non-empty report to
-  fill the seat. Medium waits when its Codex seat is unavailable.
-  For gate or validator code, every review brief carries a scope line:
-  corner cases that no supported closure produces are nits unless they
-  let a real defect pass.
+  fill the seat. For gate or validator code, every review brief carries a
+  scope line: corner cases that no supported closure produces are nits
+  unless they let a real defect pass.
 - **Reviewer evals.** `eon/tools/review-tier/evals/cases.toml` holds the
   reverts and regressions since 2026-10-14 whose bad commit is known and
   whose defect shows in the diff: the commit, the file and lines, and the
@@ -286,10 +286,9 @@ crate.
   slices require subsequent Medium slices to use High's converge process
   with fresh Opus, Codex at `xhigh`, and Neon at `high`. Medium's reviewer
   eligibility still applies to Codex and Neon, so a fresh same-lab
-  reviewer can fill its lab's seat. Every reviewer runs in a fresh session
-  independent of the builder. The slice waits if any reviewer is unavailable.
-  A rolled-back tier returns only when each cause has an eval case that
-  the reduced review catches, 50 slices under the stricter review are
+  reviewer can fill its lab's seat, and rolled-back Medium has no fallback
+  seat. A rolled-back tier returns only when each cause has an eval case
+  that the reduced review catches, 50 slices under the stricter review are
   recorded, and Lucca approves.
 - **Close record.** The lead closes each landed bead with `br close
   --reason "Landed; see the close record."` and a `--transition-comment`
@@ -299,19 +298,26 @@ crate.
   landing commit, which carries it; before that commit leaves the landing
   worktree, `review-tier record check <bead> <commit>` must pass on it.
   `eon/tools/review-tier/record-policy.toml` lists every value a record may
-  hold; a failed check is recorded with its exit status. Landing receipts
-  and other bead comments follow the same rule as the record: no local
-  paths, accounts, quotas or session IDs.
-
-Record one ledger line per slice in its bead: the `classify` output's tier
-and trees, pass count and findings from every reviewer.
+  hold; a failed check is recorded with its exit status. It holds the
+  `size-report` proof, one `skip` per step of the tier's workflow that did
+  not run, and, while Lucca's feature pause of 2026-11-28 lasts, the
+  `class` (`fix`, `beta-fix`, `rune` or `refactor`; the bead states the
+  reason). A check that failed and then passed on one tree records
+  `inconclusive` failures/runs with its open flake bead as `known_failure`,
+  and lands only with the lead's one-line decision on that bead. Landing
+  receipts and other bead comments follow the same rule as the record: no
+  local paths, accounts, quotas or session IDs.
 
 ## Testing Discipline
 
 Before adding a test, name the distinct failure it detects beyond existing
 coverage and the supported project harness that runs it. Combine equivalent
-cases as table rows inside one test; reviewers challenge duplicate tests.
-Follow upstream test conventions; do not ship ignored tests or bespoke harness scaffolding merely
+cases as table rows inside one test. Reviewers challenge duplicate tests,
+tests that only restate a decision (a chosen constant or wording no contract
+fixes), and logic tests that use a real clock (`Instant::now()` loops,
+wall-clock deadlines) or real processes, which belong to tests of the OS
+boundary; a logic test adds no `sleep`-based wait. Follow upstream test
+conventions; do not ship ignored tests or bespoke harness scaffolding merely
 to accompany a patch. If no suitable harness exists, retain a runnable
 reproducer and red/green evidence with the issue and report the gap in
 maintained coverage.

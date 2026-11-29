@@ -39,6 +39,10 @@
 //!   and optionally, for a nonzero exit, the open bead that tracks it.
 //! - `builder` and `review`: harness, version, model and effort, each review's
 //!   rounds with verdict and effort, round-1 blockers, and a `cfg-p1:` hash.
+//! - Optional, and absent from records before them (serde `default` and
+//!   `skip_serializing_if`, so those render unchanged): `class`, `skip` (listed
+//!   `"<step>: <reason>"` pairs, one per step) and a proof's `inconclusive`
+//!   `[failures, runs]`, whose flake bead is its `known_failure`.
 //!
 //! `cfg-p1` is provisional until eon-2r02l defines the canonical
 //! configuration hash: SHA-256 of a canonical JSON object holding the role,
@@ -990,9 +994,18 @@ round1_blockers = 0
             repo::TRACKER,
             &tracker(&[bead("t-1", "open", "", &[]), tracking.clone()]),
         );
-        let input = code_input(&base, &proof_tree, &failing);
+        let flaky = "[[proof]]\non = \"candidate\"\ncheck = \"size-report\"\n\
+                     platform = \"x86_64-linux\"\nexit = 0\ninconclusive = [1, 2]\nknown_failure = \"t-kf\"\n";
+        let input = format!(
+            "class = \"beta-fix\"\nskip = [\"fmt: no-rust\"]\n{}",
+            code_input(&base, &proof_tree, &format!("{failing}{flaky}"))
+        );
         let text = render(&repo.git, &repo.input(&input)).unwrap();
         assert!(text.contains("exit 1; known failure t-kf"));
+        assert!(text.contains(
+            "size-report, x86_64-linux: exit 0; known failure t-kf\ninconclusive: size-report: 1/2"
+        ));
+        assert!(text.contains("class: beta-fix\nskip: fmt: no-rust\n"));
         let mut closed = tracking;
         closed["status"] = "closed".into();
         let land_with = |text: &str| {

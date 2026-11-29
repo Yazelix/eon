@@ -58,6 +58,29 @@ attrs = [
   ".#checks.x86_64-linux.orbit-terminal-replies",
 ]
 
+# The Spartan classes a record's `class` may name (docs/AGENT-RULES.md, Close
+# record).
+classes = ["fix", "beta-fix", "rune", "refactor"]
+
+# Workflow steps a record may mark skipped, each a whole "<step>: <reason>"
+# pair; a record holds at most one skip per step.
+skips = [
+  "plan-review: small-fix",
+  "plan-review: not-required",
+  "eon-test: docs-route",
+  "fmt: no-rust",
+  "clippy: no-rust",
+  "darwin-clippy: no-rust",
+  "darwin-ci: darwin-none",
+  "mac-proof: not-required",
+  "nix-build: not-in-package",
+  "installed-observation: not-installed",
+  "capture-1280x800: no-visible-surface",
+  "eon-bench-gate: no-render-path",
+  "review-tier-eval: deferred-by-desk",
+  "re-check: text-only-fix",
+]
+
 # Checks a proof entry may name, each with what its target is: "package" (a
 # workspace package name in the tree the proof ran on, or "workspace"), "attr"
 # (one of `attrs`) or "none".
@@ -74,6 +97,7 @@ eon-bench-gate = "none"
 darwin-clippy = "package"
 darwin-ci = "none"
 mac-proof = "none"
+size-report = "none"
 
 # Public harness names and the public model IDs each one runs.
 [harness.claude-code]
