@@ -4522,6 +4522,31 @@ mod tests {
             assert_eq!(decode_request(&bytes).unwrap(), request);
         }
         let scope = close_scope();
+        let runs = |count| {
+            (0..count)
+                .map(|n| UntrackedRun {
+                    terminal: format!("terminal-{n}"),
+                    run: format!("run-{n}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        for (tracked, untracked) in [(256, 1), (1, 256)] {
+            let boundary = Response::Confirm(CloseScope {
+                terminals: (0..tracked)
+                    .map(|n| CloseTerminal {
+                        target: terminal_target(
+                            TargetId::Pane(format!("p{n}")),
+                            &format!("tracked-{n}"),
+                        ),
+                        run: format!("tracked-{n}"),
+                        ..scope.terminals[0].clone()
+                    })
+                    .collect(),
+                untracked: runs(untracked),
+                ..scope.clone()
+            });
+            round_trip(&boundary, encode_response, decode_response);
+        }
         let consent = CloseConsent {
             generation: scope.generation.clone(),
             runs: vec!["run-a".into(), "run-b".into()],
@@ -4550,6 +4575,16 @@ mod tests {
             "454f4e5733008f004b000000020067310200703202020073310100020073310200743100020070320a007465726d696e616c2d32050072756e2d610400666973680001000a007465726d696e616c2d39050072756e2d62"
         );
         assert_eq!(decode_response(&bytes).unwrap(), response);
+        // Keep the golden Confirm prefix through the session, then write two empty lists.
+        let mut empty_scope = bytes[..25].to_vec();
+        empty_scope.extend([0; 4]);
+        fix_payload_length(&mut empty_scope);
+        assert_eq!(
+            decode_response(&empty_scope),
+            Err(Error::InvalidValue {
+                field: "close scope"
+            })
+        );
         // A second run replaced with the first is rejected at the wire boundary too.
         let duplicate = |mut bytes: Vec<u8>| {
             let offset = bytes.windows(5).position(|part| part == b"run-b").unwrap();
@@ -4623,12 +4658,7 @@ mod tests {
                 ..scope.clone()
             },
             CloseScope {
-                untracked: (0..MAX_SESSIONS + 1)
-                    .map(|n| UntrackedRun {
-                        terminal: format!("terminal-{n}"),
-                        run: format!("run-{n}"),
-                    })
-                    .collect(),
+                untracked: runs(257),
                 ..scope.clone()
             },
             CloseScope {
@@ -5699,7 +5729,8 @@ mod tests {
 
     #[test]
     fn history_alone_exceeds_two_mib_and_only_where_asked() {
-        let longest = |id: char| id.to_string().repeat(MAX_ID_BYTES);
+        const HISTORY_FRAME_LIMIT: usize = 8_397_884;
+        let longest = |id: char| id.to_string().repeat(128);
         let history = |text: String| TerminalHistory {
             target: TerminalTarget {
                 workspace: longest('s'),
@@ -5717,17 +5748,17 @@ mod tests {
             screen: Screen::Alternate,
             rows: u16::MAX,
             columns: u16::MAX,
-            title: "t".repeat(MAX_TERMINAL_METADATA_BYTES / 2),
-            directory: vec![0xff; MAX_TERMINAL_METADATA_BYTES / 2],
+            title: "t".repeat(4096),
+            directory: vec![0xff; 4096],
             omitted_lines: u32::MAX,
             cut_bytes: u32::MAX,
             text,
         };
         // The largest history is exactly the bound, and only the response
         // reader admits it.
-        let largest = Response::History(history("\u{4e00}\n".repeat(MAX_HISTORY_TEXT_BYTES / 4)));
+        let largest = Response::History(history("\u{4e00}\n".repeat(2 * 1024 * 1024)));
         let bytes = encode_response(&largest).unwrap();
-        assert_eq!(bytes.len(), MAX_HISTORY_MESSAGE_BYTES);
+        assert_eq!(bytes.len(), HISTORY_FRAME_LIMIT);
         assert_eq!(declared_response_len(&bytes), Ok(bytes.len()));
         assert_eq!(
             declared_message_len(&bytes),
@@ -5737,12 +5768,12 @@ mod tests {
             })
         );
         assert_eq!(decode_response(&bytes), Ok(largest));
-        let mut over = bytes.clone();
+        let mut over = bytes;
         over.push(0);
         fix_payload_length(&mut over);
         let too_large = Error::MessageTooLarge {
-            size: MAX_HISTORY_MESSAGE_BYTES + 1,
-            maximum: MAX_HISTORY_MESSAGE_BYTES,
+            size: HISTORY_FRAME_LIMIT + 1,
+            maximum: HISTORY_FRAME_LIMIT,
         };
         assert_eq!(declared_response_len(&over), Err(too_large.clone()));
         assert_eq!(decode_response(&over), Err(too_large));
@@ -5752,7 +5783,7 @@ mod tests {
         assert_eq!(
             declared_response_len(&text),
             Err(Error::MessageTooLarge {
-                size: MAX_HISTORY_MESSAGE_BYTES + 1,
+                size: HISTORY_FRAME_LIMIT + 1,
                 maximum: MAX_MESSAGE_BYTES,
             })
         );
@@ -5785,40 +5816,41 @@ mod tests {
             decode_response(&forge(&short)),
             Ok(Response::History(short.clone()))
         );
-        for text in ["a".repeat(MAX_HISTORY_TEXT_BYTES + 1), "a\u{1b}[0m".into()] {
-            let invalid = TerminalHistory {
+        for (text, extra_title, expected) in [
+            ("a".repeat(8 * 1024 * 1024 + 1), "", "history text"),
+            ("a\u{1b}[0m".into(), "", "history text"),
+            ("a".into(), "t", "terminal title and directory"),
+        ] {
+            let mut invalid = TerminalHistory {
                 text,
                 ..short.clone()
             };
+            invalid.title.push_str(extra_title);
             assert_eq!(
                 encode_response(&Response::History(invalid.clone())).map_err(field),
-                Err("history text")
+                Err(expected)
             );
             assert_eq!(
                 decode_response(&forge(&invalid)).map_err(field),
-                Err("history text")
+                Err(expected)
             );
         }
     }
 
     #[test]
     fn keyboard_focus_frames_and_guarded_sends_round_trip() {
-        for report in [
-            FocusReport {
-                window_focused: false,
-                terminal: None,
-            },
-            FocusReport {
-                window_focused: true,
-                terminal: None,
-            },
-            FocusReport {
-                window_focused: true,
-                terminal: Some("terminal-7".into()),
-            },
+        for (window_focused, terminal, length) in [
+            (false, None, 14),
+            (true, None, 14),
+            (true, Some("terminal-7".into()), 26),
+            (true, Some("x".repeat(128)), 144),
         ] {
+            let report = FocusReport {
+                window_focused,
+                terminal,
+            };
             let bytes = encode_focus_report(&report).unwrap();
-            assert_eq!(declared_focus_report_len(&bytes), Ok(bytes.len()));
+            assert_eq!(declared_focus_report_len(&bytes), Ok(length));
             assert_eq!(decode_focus_report(&bytes), Ok(report));
             for end in 0..bytes.len() {
                 assert!(decode_focus_report(&bytes[..end]).is_err());
@@ -5832,11 +5864,14 @@ mod tests {
             let mut invalid = bytes.clone();
             invalid.push(0);
             assert!(decode_focus_report(&invalid).is_err());
-            let mut invalid = bytes.clone();
-            invalid[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
-            assert!(declared_focus_report_len(&invalid).is_err());
+            invalid[8..12].copy_from_slice(&133_u32.to_le_bytes());
+            let over = Error::MessageTooLarge {
+                size: 145,
+                maximum: 144,
+            };
+            assert_eq!(declared_focus_report_len(&invalid), Err(over));
         }
-        for terminal in ["", "a\n", &"x".repeat(MAX_ID_BYTES + 1)] {
+        for terminal in ["", "a\n", &"x".repeat(129)] {
             assert!(
                 encode_focus_report(&FocusReport {
                     window_focused: true,
@@ -5959,12 +5994,31 @@ mod tests {
         }
         let long = "K".repeat(MAX_KEY_BYTES + 1);
         assert!(encode_request(&request(0, &long)).is_err());
-        // A shortcut keeps F13 through F24.
-        let shortcut = Shortcut {
-            modifiers: CTRL,
-            key: "F24".into(),
-        };
-        assert_eq!(shortcut.validate(), Ok(()));
+    }
+
+    #[test]
+    fn popup_shortcuts_require_modifiers_and_reject_plain_ctrl_interrupts() {
+        const INVALID: Result<()> = Err(Error::InvalidValue { field: "shortcut" });
+        for (modifiers, key, valid) in [
+            (0, "KeyA", false),
+            (CTRL | 16, "KeyA", false),
+            (CTRL, "Keya", false),
+            (CTRL, "F25", false),
+            (CTRL, "KeyC", false),
+            (CTRL, "Backslash", false),
+            (CTRL | SHIFT, "KeyC", true),
+            (CTRL | SHIFT, "Backslash", true),
+            (CTRL, "KeyA", true),
+            (CTRL, "F13", true),
+            (CTRL, "F24", true),
+        ] {
+            let shortcut = Shortcut {
+                modifiers,
+                key: key.into(),
+            };
+            let expected = if valid { Ok(()) } else { INVALID };
+            assert_eq!(shortcut.validate(), expected, "{shortcut:?}");
+        }
     }
 
     #[test]
@@ -5991,7 +6045,7 @@ mod tests {
             payload.long_raw(text);
             frame(REQUEST, payload.bytes).unwrap()
         };
-        let longest = "a".repeat(MAX_PASTE_BYTES);
+        let longest = "a".repeat(64 * 1024);
         let paste = request(TerminalInput::Paste(longest.clone()));
         round_trip(&paste, encode_request, decode_request);
         let multiline = request(TerminalInput::Paste("a\tb\r\nc".into()));
@@ -6002,7 +6056,7 @@ mod tests {
                 overlong.as_str(),
                 Error::FieldTooLong {
                     field: "paste",
-                    length: MAX_PASTE_BYTES + 1,
+                    length: 64 * 1024 + 1,
                 },
             ),
             ("", Error::InvalidValue { field: "paste" }),
@@ -6082,7 +6136,7 @@ mod tests {
             text,
         };
         // The largest read fits one frame.
-        let largest = Response::Text(text("\u{4e00}\n".repeat(MAX_TERMINAL_TEXT_BYTES / 4)));
+        let largest = Response::Text(text("\u{4e00}\n".repeat(256 * 1024)));
         let bytes = encode_response(&largest).unwrap();
         assert_eq!(decode_response(&bytes), Ok(largest));
         let forge = |text: &TerminalText| {
@@ -6107,10 +6161,7 @@ mod tests {
         for value in ["\u{1b}[0m", "a\rb", "\t"] {
             invalid.push((text(value.into()), "terminal text"));
         }
-        invalid.push((
-            text("a".repeat(MAX_TERMINAL_TEXT_BYTES + 1)),
-            "terminal text",
-        ));
+        invalid.push((text("a".repeat(1024 * 1024 + 1)), "terminal text"));
         let mut metadata = text("a".into());
         metadata.title.push('t');
         invalid.push((metadata, "terminal title and directory"));
@@ -6670,6 +6721,7 @@ mod tests {
         let LifecycleResponse::Runtime(mut runtime) = response else {
             unreachable!()
         };
+        runtime.component_report = "r".repeat(32 * 1024);
         runtime.venus = Some(format!("/nix/store/{}", "v".repeat(200)));
         let response = LifecycleResponse::Runtime(runtime.clone());
         round_trip(
@@ -6677,6 +6729,13 @@ mod tests {
             encode_lifecycle_response,
             decode_lifecycle_response,
         );
+        runtime.component_report.push('r');
+        let oversized = LifecycleResponse::Runtime(runtime.clone());
+        assert_eq!(
+            encode_lifecycle_response(&oversized).map_err(field),
+            Err("component report")
+        );
+        runtime.component_report.pop();
         runtime.venus = Some("v".repeat(MAX_DIRECTORY_BYTES + 1));
         assert!(encode_lifecycle_response(&LifecycleResponse::Runtime(runtime)).is_err());
     }
@@ -6917,10 +6976,6 @@ mod tests {
                 },
             ),
             (
-                [request.as_slice(), &[0][..]].concat(),
-                Error::TrailingBytes { count: 1 },
-            ),
-            (
                 vec![0; MAX_MESSAGE_BYTES + 1],
                 Error::MessageTooLarge {
                     size: MAX_MESSAGE_BYTES + 1,
@@ -6938,6 +6993,22 @@ mod tests {
             declared_message_len(&request[..HEADER_BYTES - 1]),
             Err(Error::Truncated)
         );
+
+        let mut trailing = request;
+        trailing.extend([0, 0]);
+        let extra = Error::TrailingBytes { count: 2 };
+        assert_eq!(unframe(&trailing), Err(extra.clone()));
+        fix_payload_length(&mut trailing);
+        assert_eq!(decode_request(&trailing), Err(extra));
+
+        let empty = frame(REQUEST, Vec::new()).unwrap();
+        assert_eq!(declared_message_len(&empty), Ok(12));
+        assert_eq!(unframe(&empty), Ok((REQUEST, &[][..])));
+
+        const REGULAR_LIMIT: usize = 2 * 1024 * 1024;
+        let full = frame(REQUEST, vec![0; REGULAR_LIMIT - 12]).unwrap();
+        assert_eq!(declared_message_len(&full), Ok(REGULAR_LIMIT));
+        assert_eq!(unframe(&full).unwrap().1.len(), REGULAR_LIMIT - 12);
 
         // Workspace and lifecycle replies share only the failure kind.
         let state = encode_response(&Response::Snapshot(snapshot())).unwrap();
@@ -7477,6 +7548,18 @@ mod tests {
             .unwrap();
         bytes[start + queue.bytes.len() - 1] = 0;
         assert!(decode_response(&bytes).is_err());
+    }
+
+    #[test]
+    fn popup_counts_use_the_remaining_tab_session_budget() {
+        let mut encoder = Encoder::default();
+        encode_wire_tab(&mut encoder, &snapshot().tabs[0]);
+        let error = Error::InvalidSnapshot { field: "sessions" };
+        // This tab adds three panes and one popup to the session count.
+        for (mut sessions, expected) in [(252, Ok(256)), (253, Err(error))] {
+            let result = decode_wire_tab(&mut Decoder::new(&encoder.bytes), &mut sessions);
+            assert_eq!(result.map(|_| sessions), expected);
+        }
     }
 
     #[test]
