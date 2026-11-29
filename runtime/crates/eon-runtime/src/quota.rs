@@ -10,14 +10,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     fs,
-    io::{self, Read, Seek, SeekFrom, Write},
-    os::unix::{
-        fs::{DirBuilderExt, OpenOptionsExt},
-        process::CommandExt,
+    io::{self, PipeReader, Read, Seek, SeekFrom, Write},
+    os::{
+        fd::{AsFd, BorrowedFd},
+        unix::{
+            fs::{DirBuilderExt, OpenOptionsExt},
+            process::CommandExt,
+        },
     },
     path::{Path, PathBuf},
     process::{self, Command, Stdio},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -522,16 +525,8 @@ fn open_schedule(path: &Path, create: bool) -> io::Result<fs::File> {
     }
     // Peers hold the lock only to rewrite this file; one that stays stopped holding it for a
     // second leaves this worker on its in-memory schedule rather than blocked (EON-C27).
-    let deadline = Instant::now() + Duration::from_secs(1);
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(5));
-            }
-            Err(error) => return Err(error.into()),
-        }
-    }
+    crate::platform::lock_until(&file, false, Instant::now() + Duration::from_secs(1))?;
+    Ok(file)
 }
 
 fn load_schedule(file: &mut fs::File, now: u64, maximum: Duration) -> Option<Schedule> {
@@ -672,15 +667,31 @@ enum Park {
     Running,
     Requested,
     Parked,
+    /// Latched by drop: the worker ends at its next wake even if no stop byte or EOF arrives.
+    Stopped,
 }
 
-fn stopped(stop: &mpsc::Receiver<()>) -> bool {
-    stop.try_recv() != Err(mpsc::TryRecvError::Empty)
+/// Whether a stop was requested: `stop` turns readable when its writer writes or closes.
+fn stopped(stop: &PipeReader) -> bool {
+    readable(&[stop.as_fd()], Duration::ZERO).is_ok_and(|ready| ready)
+}
+
+/// Whether `fds` turn readable or hang up within `timeout`; EINTR is not ready, NVAL fails.
+fn readable(fds: &[BorrowedFd<'_>], timeout: Duration) -> io::Result<bool> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let mut fds: Vec<_> = fds.iter().map(|f| PollFd::new(f, PollFlags::IN)).collect();
+    match poll(&mut fds, Timespec::try_from(timeout).ok().as_ref()) {
+        Err(rustix::io::Errno::INTR) => Ok(false),
+        Ok(_) if fds.iter().any(|f| f.revents().contains(PollFlags::NVAL)) => {
+            Err(rustix::io::Errno::BADF.into())
+        }
+        result => Ok(result? > 0),
+    }
 }
 
 impl Parking {
     /// Returns on a scheduled wake or park request, and returns true on stop.
-    fn wait(&self, stop: &mpsc::Receiver<()>, park: &Mutex<Park>, wait: Duration) -> bool {
+    fn wait(&self, stop: &PipeReader, park: &Mutex<Park>, wait: Duration) -> bool {
         match self {
             Self::System => {
                 let deadline = Instant::now() + wait;
@@ -714,7 +725,8 @@ struct Provider {
     quota: Arc<Mutex<Option<CodexQuota>>>,
     /// The last read's failure, until a read succeeds.
     failure: Arc<Mutex<Option<QuotaFailure>>>,
-    stop: mpsc::Sender<()>,
+    /// Written and closed on drop, waking the worker's polls; outlives a writer a spawn leaked.
+    stop: Option<io::PipeWriter>,
     clock: Clock,
     park: Arc<Mutex<Park>>,
     worker: Option<thread::JoinHandle<()>>,
@@ -740,7 +752,7 @@ impl Provider {
         let shared = Arc::clone(&quota);
         let failure = Arc::new(Mutex::new(None));
         let failed = Arc::clone(&failure);
-        let (stop, stopping) = mpsc::channel();
+        let (stopping, stop) = io::pipe().ok().unzip();
         let parking = clock.register();
         let worker_clock = clock.clone();
         let phase = Arc::new(Mutex::new(Park::Running));
@@ -748,6 +760,7 @@ impl Provider {
         let worker = thread::Builder::new()
             .name(format!("eon-{provider}-quota"))
             .spawn(move || {
+                let Some(stopping) = stopping else { return };
                 // The stored reading stands in until this worker's own read succeeds.
                 if let Some(stored) = store
                     .as_deref()
@@ -769,6 +782,9 @@ impl Provider {
                     }
                     {
                         let mut phase = park.lock().expect("quota park");
+                        if *phase == Park::Stopped {
+                            break;
+                        }
                         if *phase != Park::Running {
                             *phase = Park::Parked;
                             drop(phase);
@@ -971,7 +987,10 @@ impl Provider {
 
 impl Drop for Provider {
     fn drop(&mut self) {
-        let _ = self.stop.send(());
+        *self.park.lock().expect("quota park") = Park::Stopped;
+        if let Some(mut stop) = self.stop.take() {
+            let _ = stop.write_all(&[0]);
+        }
         self.wake();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -1243,24 +1262,15 @@ fn schedule_failure(path: &Path, deadline: Instant) -> Result<Option<QuotaFailur
     if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
         return Err(unknown("not a schedule file".into()));
     }
-    // A peer holds the lock only to rewrite the file (EON-C27): retry briefly, never past the
+    // A peer holds the lock only to rewrite the file (EON-C27): wait briefly, never past the
     // reader's deadline.
-    let pause = Duration::from_millis(20);
-    let mut retries = 3;
-    loop {
-        match file.try_lock_shared() {
-            Ok(()) => break,
-            Err(fs::TryLockError::WouldBlock)
-                if retries > 0 && Instant::now() + pause < deadline =>
-            {
-                retries -= 1;
-                thread::sleep(pause);
-            }
-            Err(fs::TryLockError::WouldBlock) => {
-                return Err(unknown("a window is rewriting it".into()));
-            }
-            Err(fs::TryLockError::Error(error)) => return Err(unknown(error.to_string())),
+    let brief = deadline.min(Instant::now() + Duration::from_millis(60));
+    match crate::platform::lock_until(&file, true, brief) {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            return Err(unknown("a window is rewriting it".into()));
         }
+        Err(fs::TryLockError::Error(error)) => return Err(unknown(error.to_string())),
     }
     load_schedule(
         &mut file,
@@ -1299,13 +1309,13 @@ fn fetch(
     program: &Path,
     provider: &str,
     timeout: Duration,
-    stop: &mpsc::Receiver<()>,
+    stop: &PipeReader,
 ) -> Result<Option<Vec<u8>>, Failure> {
     if provider == "google" {
         return google::fetch(program, timeout, stop);
     }
     fetch_with(program, provider, move |command, remaining| {
-        run_command(command, Instant::now() + timeout, remaining, stop)
+        run_command(command, Instant::now() + timeout, remaining, stop, readable)
     })
 }
 
@@ -1335,12 +1345,14 @@ fn consume_output(remaining: &mut usize, count: usize) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Drains bounded output and always cleans up the command's process group.
+/// Drains bounded output and always cleans up the command's process group, waiting through
+/// `wait` ([`readable`]) on output and `stop`; past EOF, which polls ready, on `stop` alone.
 fn run_command(
     mut command: Command,
     deadline: Instant,
     remaining: &mut usize,
-    stop: &mpsc::Receiver<()>,
+    stop: &PipeReader,
+    mut wait: impl FnMut(&[BorrowedFd<'_>], Duration) -> io::Result<bool>,
 ) -> CommandResult {
     use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
     if stopped(stop) {
@@ -1364,31 +1376,32 @@ fn run_command(
         let flags = rustix::fs::fcntl_getfl(&output).map_err(|_| Failure::Start)?;
         rustix::fs::fcntl_setfl(&output, flags | rustix::fs::OFlags::NONBLOCK)
             .map_err(|_| Failure::Start)?;
-        let mut bytes = Vec::new();
-        let mut eof = false;
+        let (mut bytes, mut pause) = (Vec::new(), Duration::ZERO);
         loop {
             if stopped(stop) {
                 return Ok(None);
             }
-            if Instant::now() >= deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
                 return Err(Failure::Deadline);
             }
             let mut chunk = [0; 8192];
             match output.read(&mut chunk) {
-                Ok(0) => eof = true,
+                Ok(0) if check()?.is_some() => return Ok(Some(bytes)),
+                Ok(0) => {
+                    pause = crate::platform::next_pause(pause);
+                    wait(&[stop.as_fd()], pause.min(left)).map_err(|_| Failure::Start)?;
+                }
                 Ok(count) => {
                     consume_output(remaining, count)?;
                     bytes.extend_from_slice(&chunk[..count]);
                 }
-                Err(e)
-                    if e.kind() == io::ErrorKind::WouldBlock
-                        || e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    wait(&[output.as_fd(), stop.as_fd()], left).map_err(|_| Failure::Start)?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => return Err(Failure::Start),
             }
-            if eof && check()?.is_some() {
-                return Ok(Some(bytes));
-            }
-            thread::sleep(Duration::from_millis(10));
         }
     })();
     // Observe without reaping so no other process can take this group ID
@@ -1405,7 +1418,10 @@ mod tests {
     use super::*;
     use eon_workspace_protocol::v51::{PopupGeometry, Sidebar};
     use serde_json::json;
-    use std::{collections::HashMap, sync::Condvar};
+    use std::{
+        collections::HashMap,
+        sync::{Condvar, mpsc},
+    };
 
     const NOW: u64 = 1791936000;
     #[test]
@@ -1826,7 +1842,7 @@ mod tests {
         let blocked = thread::spawn({
             let release = release.clone();
             move || {
-                let (_stop, stopped) = mpsc::channel();
+                let (stopped, _stop) = io::pipe().unwrap();
                 assert_eq!(
                     fetch(&program, "claude", Duration::from_millis(50), &stopped),
                     Err(Failure::Deadline)
@@ -1897,7 +1913,7 @@ mod tests {
         assert_eq!(failure.reason, Failure::Start);
         assert!((before_start_failure..=epoch_seconds().unwrap()).contains(&failure.at));
         drop(provider);
-        let (_stop, stopped) = mpsc::channel();
+        let (stopped, _stop) = io::pipe().unwrap();
         let program = root.join("flood");
         script(&program, "while :; do printf '%01024d' 0; done");
         use std::os::unix::process::ExitStatusExt;
@@ -2037,6 +2053,59 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// Each wait polls the output beside the stop until the output ends, then the stop alone
+    /// for positive, capped, growing pauses; a stop ends either phase and kills the group.
+    #[test]
+    fn run_command_polls_output_and_stop_then_only_stop_after_eof() {
+        use std::os::fd::AsRawFd;
+        let root = super::super::supervisor::temporary_directory();
+        let (program, pid) = (root.join("collector"), root.join("pid"));
+        let command = || {
+            let mut command = Command::new(&program);
+            command.stdout(Stdio::piped()).process_group(0);
+            command
+        };
+        // The collector ends its output but not itself; the stop follows its sixth wait.
+        script(
+            &program,
+            &format!("echo $$ > {}; printf x; exec sleep 30 >&-", pid.display()),
+        );
+        let (stop, mut writer) = io::pipe().unwrap();
+        let (mut waits, deadline) = (Vec::new(), Instant::now() + Duration::from_secs(10));
+        let mut wait = |fds: &[BorrowedFd<'_>], timeout| {
+            assert!(fds.iter().any(|fd| fd.as_raw_fd() == stop.as_raw_fd()));
+            waits.push((fds.len() == 2, timeout));
+            let ready = readable(fds, timeout);
+            if waits.len() == 6 {
+                writer.write_all(&[0]).unwrap();
+            }
+            ready
+        };
+        let result = run_command(command(), deadline, &mut { MAX_BYTES }, &stop, &mut wait);
+        assert_eq!(result.map(|read| read.is_some()), Ok(false));
+        assert_eq!(waits.len(), 6, "a stop ends the read at once: {waits:?}");
+        let eof = waits.iter().position(|w| !w.0).expect("no wait after EOF");
+        assert!(waits[..eof].iter().all(|w| !w.1.is_zero()), "{waits:?}");
+        let pauses: Vec<_> = waits[eof..].iter().map(|w| (!w.0).then_some(w.1)).collect();
+        let ceiling = Duration::from_millis(100);
+        let capped = |p: &Option<Duration>| p.is_some_and(|p| !p.is_zero() && p <= ceiling);
+        assert!(pauses.iter().all(capped) && pauses.is_sorted(), "{waits:?}");
+        let group = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+        let group = rustix::process::Pid::from_raw(group).unwrap();
+        let gone = rustix::process::test_kill_process_group(group);
+        assert_eq!(
+            gone,
+            Err(rustix::io::Errno::SRCH),
+            "the group outlived its read"
+        );
+        // A collector that ends its output but not itself still meets the deadline.
+        let (stop, _writer) = io::pipe().unwrap();
+        let deadline = Instant::now() + Duration::from_millis(200);
+        let result = run_command(command(), deadline, &mut { MAX_BYTES }, &stop, readable);
+        assert_eq!(result.map(|read| read.is_some()), Err(Failure::Deadline));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     /// Virtual time for the provider workers of one `Quotas`: it moves only when a test calls
     /// `advance_to`, and `settle` returns once every worker has evaluated its schedule at the
     /// current time and parked, so no read can start until the next advance.
@@ -2092,11 +2161,11 @@ mod tests {
         }
 
         /// Parks worker `id` until the clock reaches `wait` from now (false) or a stop arrives
-        /// (true). The stop channel is checked under the lock `wake` takes, so none is lost.
+        /// (true). The stop pipe is checked under the lock `wake` takes, so none is lost.
         pub(super) fn wait(
             &self,
             id: u64,
-            stop: &mpsc::Receiver<()>,
+            stop: &PipeReader,
             park: &Mutex<Park>,
             wait: Duration,
         ) -> bool {
@@ -3075,6 +3144,14 @@ mod tests {
         );
         assert!(started.elapsed() < Duration::from_secs(1));
         drop(writer);
+        // A reader beside another reader is not refused; a writer would be.
+        let reader = fs::File::open(&schedule).unwrap();
+        reader.lock_shared().unwrap();
+        assert!(stored_facts(&store, "claude", soon()).is_ok());
+        let writer = fs::File::open(&schedule).unwrap();
+        let held = crate::platform::lock_until(&writer, false, Instant::now());
+        assert!(matches!(held, Err(fs::TryLockError::WouldBlock)));
+        drop(reader);
         fs::write(&schedule, "{").unwrap();
         assert_eq!(
             stored_facts(&store, "claude", soon()),

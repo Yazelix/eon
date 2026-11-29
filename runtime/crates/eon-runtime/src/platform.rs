@@ -1,13 +1,14 @@
 //! Runtime's sole unsafe platform seam; policy remains with its callers.
 
 use std::{
+    fs::{File, TryLockError},
     io,
     os::{
         fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
         unix::{ffi::OsStrExt, net::UnixStream},
     },
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// A private child's PID must stay reserved until its owner waits for it.
@@ -376,6 +377,55 @@ pub(crate) fn stream_closed(fd: impl AsFd) -> io::Result<bool> {
             Err(error) => return Err(error.into()),
         }
     }
+}
+
+/// The pause after `previous` on a peer's or child's brief hold: 1 ms doubling to 100 ms.
+pub(crate) fn next_pause(previous: Duration) -> Duration {
+    (previous * 2).clamp(Duration::from_millis(1), Duration::from_millis(100))
+}
+
+/// `attempt`, retried while `busy` by [`next_pause`] cut to the caller's `deadline`.
+pub(crate) fn retry_until<T, E>(
+    deadline: Instant,
+    busy: impl Fn(&E) -> bool,
+    attempt: impl FnMut() -> Result<T, E>,
+) -> Result<T, E> {
+    retry_pausing(deadline, busy, attempt, Instant::now, std::thread::sleep)
+}
+
+/// [`retry_until`] on `clock`, pausing through `pause` (observed in tests).
+pub(crate) fn retry_pausing<T, E>(
+    deadline: Instant,
+    busy: impl Fn(&E) -> bool,
+    mut attempt: impl FnMut() -> Result<T, E>,
+    mut clock: impl FnMut() -> Instant,
+    mut pause: impl FnMut(Duration),
+) -> Result<T, E> {
+    let mut next = Duration::ZERO;
+    loop {
+        match attempt() {
+            Err(error) if busy(&error) => {
+                let left = deadline.saturating_duration_since(clock());
+                if left.is_zero() {
+                    return Err(error);
+                }
+                next = next_pause(next);
+                pause(next.min(left));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Flocks `file` by [`retry_until`]; `WouldBlock` if a holder outlasts `deadline`.
+pub(crate) fn lock_until(file: &File, shared: bool, deadline: Instant) -> Result<(), TryLockError> {
+    let busy = |error: &_| matches!(error, TryLockError::WouldBlock);
+    let lock = if shared {
+        File::try_lock_shared
+    } else {
+        File::try_lock
+    };
+    retry_until(deadline, busy, || lock(file))
 }
 
 /// What the kernel reports about a process that still has its pid.
@@ -866,6 +916,53 @@ mod tests {
         time.0.tm_sec = 60;
         time.0.tm_isdst = -1;
         assert!(time.timestamp(7).ends_with(":60.007"));
+    }
+
+    /// Every limit up to 3 s on a clock only the pauses advance: positive,
+    /// capped, non-decreasing pauses, the last cut to end at the deadline, an
+    /// attempt after each, few enough to end, and anything but busy at once.
+    #[test]
+    fn retries_pause_within_their_ceiling_and_end_at_the_deadline() {
+        use std::{cell::Cell, time::Duration};
+        let start = std::time::Instant::now();
+        // Attempts are busy until attempt `ends`, which succeeds or fails (`false`).
+        let run = |limit, ends, succeed| {
+            let (now, mut pauses, mut attempts) = (Cell::new(start), Vec::new(), 0);
+            let result = super::retry_pausing(
+                start + Duration::from_millis(limit),
+                |busy: &bool| *busy,
+                || {
+                    attempts += 1;
+                    match attempts {
+                        _ if attempts < ends => Err(true),
+                        _ if succeed => Ok(attempts),
+                        _ => Err(false),
+                    }
+                },
+                || now.get(),
+                |pause| {
+                    pauses.push(pause);
+                    now.set(now.get() + pause);
+                },
+            );
+            (result, pauses, attempts, now.get() - start)
+        };
+        for limit in 0..=3000 {
+            let (result, pauses, attempts, waited) = run(limit, usize::MAX, true);
+            assert_eq!((result, waited), (Err(true), Duration::from_millis(limit)));
+            assert_eq!(attempts, pauses.len() + 1);
+            assert!(pauses.len() as u64 <= 8 + limit / 100, "{limit}");
+            let ceiling = Duration::from_millis(100);
+            assert!(pauses.iter().all(|p| !p.is_zero() && *p <= ceiling));
+            let full = &pauses[..pauses.len().saturating_sub(1)];
+            assert!(full.windows(2).all(|pair| pair[0] <= pair[1]), "{pauses:?}");
+        }
+        for (ends, succeed, expected) in
+            [(1, true, Ok(1)), (4, true, Ok(4)), (4, false, Err(false))]
+        {
+            let (result, pauses, ..) = run(2000, ends, succeed);
+            assert_eq!((result, pauses.len()), (expected, ends - 1));
+        }
     }
 
     fn child(mode: &str) -> std::process::Command {

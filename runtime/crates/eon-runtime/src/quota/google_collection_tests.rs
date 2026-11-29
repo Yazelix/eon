@@ -82,7 +82,7 @@ fn google_source_resolves_absolute_executables() {
         google::resolve(Some(absolute.as_os_str())),
         Err(Failure::Start)
     );
-    let (_stop, stopped) = mpsc::channel();
+    let (stopped, _stop) = std::io::pipe().unwrap();
     assert_eq!(
         google::fetch(&root.join("missing"), Duration::from_secs(1), &stopped),
         Err(Failure::Start)
@@ -109,7 +109,7 @@ fn google_commands_use_private_cwd_and_sanitized_environment() {
         "agy",
         &format!("{check}\nprintf '%s' '{}'", report()),
     );
-    let (_stop, stopped) = mpsc::channel();
+    let (stopped, _stop) = std::io::pipe().unwrap();
     assert!(
         google::fetch(&program, Duration::from_secs(2), &stopped)
             .unwrap()
@@ -145,7 +145,7 @@ fn google_commands_use_private_cwd_and_sanitized_environment() {
 #[test]
 fn google_worker_classifies_object_reports_and_nonzero_exits() {
     let root = root();
-    let (_stop, stopped) = mpsc::channel();
+    let (stopped, _stop) = std::io::pipe().unwrap();
     // The successful object is the red sentinel; every error case is independently checked.
     let program = good(&root);
     assert!(
@@ -207,7 +207,7 @@ fn google_worker_classifies_object_reports_and_nonzero_exits() {
 #[test]
 fn google_read_bounds_cover_the_usage_command() {
     let root = root();
-    let (_stop, stopped) = mpsc::channel();
+    let (stopped, _stop) = std::io::pipe().unwrap();
     // Real processes can reach either bound first; the fetch unit pins the byte limit.
     let bounded_errors = &[Failure::Deadline, Failure::OutputLimit][..];
     for (name, body, expected) in [

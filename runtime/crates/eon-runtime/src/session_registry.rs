@@ -292,31 +292,6 @@ impl Worker {
 
 /// How long a busy registry is retried before the busy failure stands.
 const BUSY_RETRY_LIMIT: Duration = Duration::from_secs(2);
-/// The first pause after a busy attempt; each later pause doubles, up to
-/// `MAX_BUSY_BACKOFF`.
-const FIRST_BUSY_BACKOFF: Duration = Duration::from_millis(20);
-const MAX_BUSY_BACKOFF: Duration = Duration::from_millis(100);
-
-/// Runs `operation` until it is not busy or `limit` has passed on `clock`,
-/// pausing through `pause` between attempts; the last pause ends at the limit.
-fn retry_with<T>(
-    mut operation: impl FnMut() -> Result<T, Failure>,
-    limit: Duration,
-    mut clock: impl FnMut() -> Instant,
-    mut pause: impl FnMut(Duration) -> Result<(), Failure>,
-) -> Result<T, Failure> {
-    let deadline = clock() + limit;
-    let mut backoff = FIRST_BUSY_BACKOFF;
-    loop {
-        match operation() {
-            Err(error) if error.busy && clock() < deadline => {
-                pause(backoff.min(deadline.saturating_duration_since(clock())))?;
-                backoff = (backoff * 2).min(MAX_BUSY_BACKOFF);
-            }
-            result => return result,
-        }
-    }
-}
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -331,6 +306,7 @@ pub(crate) enum Fault {
     WaitBeforeDirectoryCreate,
     WaitBeforeRecordPublication,
     WorkerSpawn,
+    /// A busy retry's pause writes `.tmp-test-retrying`.
     ObserveBusyRetry,
     /// A busy retry's pause writes `.tmp-test-retrying` and waits for
     /// `.tmp-test-release`; the attempt after it always runs. Its retry
@@ -404,17 +380,6 @@ impl Registry {
         &self,
         operation: impl FnMut() -> Result<T, Failure>,
     ) -> Result<T, Failure> {
-        #[cfg(test)]
-        let operation = {
-            let mut operation = operation;
-            let mut delay = FIRST_ATTEMPT_DELAY.with(std::cell::Cell::take);
-            move || {
-                if let Some(delay) = delay.take() {
-                    thread::sleep(delay);
-                }
-                operation()
-            }
-        };
         // A hand-off test waits for its own release, never for this clock.
         #[cfg(test)]
         let limit = match self.fault {
@@ -424,28 +389,15 @@ impl Registry {
         };
         #[cfg(not(test))]
         let limit = BUSY_RETRY_LIMIT;
-        retry_with(operation, limit, Instant::now, |pause| {
-            #[cfg(test)]
-            if matches!(
-                self.fault,
-                Some(Fault::ObserveBusyRetry | Fault::HandOffBusyRetry)
-            ) {
-                fs::write(self.root.join(".tmp-test-retrying"), b"retry")
-                    .map_err(|error| Failure::at(&self.root, error))?;
-            }
-            #[cfg(test)]
-            if self.fault == Some(Fault::HandOffBusyRetry) {
-                let deadline = Instant::now() + Duration::from_secs(10);
-                while !self.root.join(".tmp-test-release").exists() {
-                    if Instant::now() >= deadline {
-                        return Err(Failure::new("test busy retry was not released"));
-                    }
-                    thread::sleep(Duration::from_millis(5));
-                }
-            }
-            thread::sleep(pause);
-            Ok(())
-        })
+        let (deadline, busy) = (Instant::now() + limit, |error: &Failure| error.busy);
+        #[cfg(test)]
+        let result = {
+            let (operation, pause) = (tests::delayed(operation), tests::observed_pause(self));
+            crate::platform::retry_pausing(deadline, busy, operation, Instant::now, pause)
+        };
+        #[cfg(not(test))]
+        let result = crate::platform::retry_until(deadline, busy, operation);
+        result
     }
 
     #[cfg(test)]
@@ -476,15 +428,10 @@ impl Registry {
     /// `release-<point>` there, when that pause is injected.
     #[cfg(test)]
     fn pause(&self, point: Pause) {
-        if self.fault != Some(Fault::Pause(point)) {
-            return;
-        }
-        let state = self.root.parent().expect("a registry root has a parent");
-        fs::write(state.join(format!("paused-{point:?}")), b"paused").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !state.join(format!("release-{point:?}")).exists() {
-            assert!(Instant::now() < deadline, "{point:?} was not released");
-            thread::sleep(Duration::from_millis(5));
+        if self.fault == Some(Fault::Pause(point)) {
+            let state = self.root.parent().expect("a registry root has a parent");
+            let (paused, release) = (format!("paused-{point:?}"), format!("release-{point:?}"));
+            tests::hold_until_released(state, &paused, Some(&release)).unwrap();
         }
     }
 
@@ -1100,15 +1047,8 @@ impl Registry {
                 .map_err(|error| Failure::at(&temporary_path, error))?;
             #[cfg(test)]
             if self.fault == Some(Fault::WaitBeforeRecordPublication) && !allocator {
-                fs::write(self.root.join(".tmp-test-waiting"), b"ready")
-                    .map_err(|error| Failure::at(&self.root, error))?;
-                let deadline = Instant::now() + Duration::from_secs(10);
-                while !self.root.join(".tmp-test-release").exists() {
-                    if Instant::now() >= deadline {
-                        return Err(Failure::new("test publication was not released"));
-                    }
-                    thread::sleep(Duration::from_millis(5));
-                }
+                let release = Some(".tmp-test-release");
+                tests::hold_until_released(&self.root, ".tmp-test-waiting", release)?;
             }
             #[cfg(test)]
             if matches!(
