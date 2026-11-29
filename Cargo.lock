@@ -923,6 +923,7 @@ dependencies = [
  "eon-boat",
  "eon-manifest",
  "eon-runtime",
+ "eon-test-support",
  "eon-workspace-protocol",
  "libc",
  "orbit-protocol",

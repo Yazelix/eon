@@ -1,3 +1,4 @@
+use eon_test_support::{poll_until, wait_unix_connect};
 use eon_workspace_protocol::stop;
 use eon_workspace_protocol::v51::{
     Action as ProtocolAction, Availability, CTRL, Change, Direction, End, Ended,
@@ -43,6 +44,9 @@ use std::{
 };
 
 mod process;
+mod workspace_fixture;
+
+use workspace_fixture::{PairWindow, managed_orbit_executable};
 
 const EDITOR_SOCKET_DIRECTORY: &str = "ed";
 
@@ -60,6 +64,13 @@ struct TestProcess {
 }
 
 impl TestProcess {
+    fn spawn(command: &mut Command, stop: PathBuf) -> Self {
+        Self {
+            child: command.spawn().unwrap(),
+            stop,
+        }
+    }
+
     fn wait_with_output(mut self) -> std::io::Result<Output> {
         drop(self.child.stdin.take());
         thread::scope(move |scope| {
@@ -3108,17 +3119,6 @@ fn publish_management_record(path: &Path, record: &ManagementRecord, ready_delay
     }
 }
 
-fn managed_orbit_executable(path: &Path) {
-    let helper = std::env::current_exe().unwrap();
-    executable(
-        path,
-        format!(
-            "#!/bin/sh\nEON_TEST_MANAGED_ORBIT=1 exec '{}' --exact managed_orbit_helper --nocapture -- \"$@\"\n",
-            helper.display()
-        ),
-    );
-}
-
 fn endpoint_identity(path: &Path) -> EndpointIdentity {
     EndpointIdentity {
         path: path.as_os_str().as_bytes().to_vec(),
@@ -3214,8 +3214,12 @@ fn managed_orbit_helper() {
     if let Some(gate) = std::env::var_os("EON_TEST_HOLD_READY").map(PathBuf::from)
         && gate.exists()
     {
-        let mut held = gate.into_os_string();
-        held.push(".held");
+        let held = artifact_path(&gate, ".held");
+        fs::write(
+            artifact_path(&held, &format!(".pid-{session_id}")),
+            std::process::id().to_string(),
+        )
+        .unwrap();
         fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -3223,17 +3227,27 @@ fn managed_orbit_helper() {
             .unwrap()
             .write_all(format!("{session_id}\n").as_bytes())
             .unwrap();
-        held.push(format!(".pid-{session_id}"));
-        fs::write(&held, std::process::id().to_string()).unwrap();
-        let gate = std::env::var_os("EON_TEST_HOLD_READY").unwrap();
-        while Path::new(&gate).exists() {
-            thread::sleep(Duration::from_millis(10));
+        let stop = std::env::var_os("EON_TEST_STOP").map(PathBuf::from);
+        let released = poll_until("Orbit Ready gate", Duration::from_secs(60), |_| {
+            if stop.as_ref().is_some_and(|stop| stop.exists()) {
+                return Ok(false);
+            }
+            (!gate.exists())
+                .then_some(true)
+                .ok_or_else(|| gate.display())
+        })
+        .unwrap();
+        if !released {
+            return;
         }
     }
     let session_id = std::env::var("EON_TEST_ORBIT_SESSION_ID").unwrap_or(session_id);
 
     let management_path = artifact_path(&presentation, ".management");
     let record_path = artifact_path(&presentation, ".record");
+    for path in [&presentation, &management_path] {
+        assert_socket_path(path);
+    }
     let presentation_listener = UnixListener::bind(&presentation).unwrap();
     let management_listener = UnixListener::bind(&management_path).unwrap();
     fs::set_permissions(&presentation, fs::Permissions::from_mode(0o600)).unwrap();
@@ -3747,21 +3761,19 @@ fn managed_orbit_helper() {
 }
 
 fn live_identity(endpoint: &Path) -> LiveIdentity {
+    live_identity_within(endpoint, WAIT)
+}
+
+fn live_identity_within(endpoint: &Path, timeout: Duration) -> LiveIdentity {
     let record = artifact_path(endpoint, ".record");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(bytes) = fs::read(&record)
-            && let Ok(ManagementRecord::Live(identity)) = management::decode_record(&bytes)
-        {
-            return identity;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "{} was not live",
-            record.display()
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    poll_until("live Orbit record", timeout, |_| match fs::read(&record) {
+        Ok(bytes) => match management::decode_record(&bytes) {
+            Ok(ManagementRecord::Live(identity)) => Ok(identity),
+            other => Err(format!("{}: {other:?}", record.display())),
+        },
+        Err(error) => Err(format!("{}: {error}", record.display())),
+    })
+    .unwrap()
 }
 
 /// Asserts that within `timeout` the fake Orbit of each of `sessions` let the
@@ -3804,17 +3816,19 @@ fn snapshot_sessions(snapshot: &Snapshot) -> Vec<String> {
         .collect()
 }
 
+const WAIT: Duration = Duration::from_secs(5);
+
 fn wait_for(path: &Path) {
     if path.file_name().is_some_and(|name| name == "eon.sock") {
         return wait_for_ready(path);
     }
-    let ready =
-        || fs::metadata(path).is_ok_and(|metadata| !metadata.is_file() || metadata.len() != 0);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !ready() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert!(ready(), "{} was not created or populated", path.display());
+    poll_until("populated fixture path", WAIT, |_| {
+        fs::metadata(path)
+            .is_ok_and(|metadata| !metadata.is_file() || metadata.len() != 0)
+            .then_some(())
+            .ok_or_else(|| path.display())
+    })
+    .unwrap();
 }
 
 fn wait_for_pid(path: &Path) -> u32 {
@@ -3824,73 +3838,40 @@ fn wait_for_pid(path: &Path) -> u32 {
 
 // For a fixture whose Venus started, the ready reply follows presentation startup.
 fn wait_for_ready(path: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let ready = (|| {
-            let mut stream = UnixStream::connect(path).ok()?;
-            let remaining = deadline.checked_duration_since(Instant::now())?;
-            stream.set_read_timeout(Some(remaining)).ok()?;
-            stream.set_write_timeout(Some(remaining)).ok()?;
-            stream
-                .write_all(
-                    &encode_request(&Request {
-                        id: "await-runtime".into(),
-                        caller: None,
-                        action: ProtocolAction::Workspace(Action::InspectRuntime),
-                    })
-                    .unwrap(),
-                )
-                .ok()?;
-            let mut bytes = vec![0; HEADER_BYTES];
-            stream.read_exact(&mut bytes).ok()?;
-            bytes.resize(declared_message_len(&bytes).ok()?, 0);
-            stream.read_exact(&mut bytes[HEADER_BYTES..]).ok()?;
-            match decode_lifecycle_response(&bytes).ok()? {
-                LifecycleResponse::Runtime(runtime) => Some(runtime.attach.available),
-                LifecycleResponse::Failure(_) => Some(false),
-            }
-        })()
-        .unwrap_or(false);
-        if ready {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "{} did not admit a ready runtime",
-            path.display()
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    let ready = |bytes: &[u8]| match decode_lifecycle_response(bytes) {
+        Ok(LifecycleResponse::Runtime(runtime)) if runtime.attach.available => Ok(()),
+        reply => Err(format!("{reply:?}")),
+    };
+    wait_for_control(
+        path,
+        "runtime attach readiness",
+        Action::InspectRuntime,
+        ready,
+    );
 }
 
 fn wait_for_process_removal(process_id: u32, failure: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while process::exists(process_id) {
-        assert!(Instant::now() < deadline, "{failure}");
-        thread::sleep(Duration::from_millis(10));
-    }
+    poll_until(failure, WAIT, |_| {
+        (!process::exists(process_id))
+            .then_some(())
+            .ok_or(process_id)
+    })
+    .unwrap();
 }
 
 fn generation_runtime(root: &Path) -> PathBuf {
     let parent = root.join("generations");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(entries) = fs::read_dir(&parent) {
-            let directories = entries
-                .map(|entry| entry.unwrap().path())
-                .filter(|path| path.is_dir())
-                .collect::<Vec<_>>();
-            if directories.len() == 1 {
-                return directories.into_iter().next().unwrap();
-            }
+    poll_until("one generation directory", WAIT, |_| {
+        let mut paths = fs::read_dir(&parent)
+            .map_err(|error| format!("{}: {error}", parent.display()))?
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir());
+        match (paths.next(), paths.next()) {
+            (Some(path), None) => Ok(path),
+            paths => Err(format!("{}: {paths:?}", parent.display())),
         }
-        assert!(
-            Instant::now() < deadline,
-            "one generation directory was not created in {}",
-            parent.display()
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    })
+    .unwrap()
 }
 
 fn generation_runtime_for_build(root: &Path, build: &str) -> PathBuf {
@@ -3924,15 +3905,15 @@ fn overfill_generation_directory(root: &Path) {
     }
 }
 
+fn child_exit(child: &mut Child, timeout: Duration) -> std::io::Result<ExitStatus> {
+    let id = child.id();
+    poll_until("Eon process exit", timeout, |_| {
+        child.try_wait().unwrap().ok_or(id)
+    })
+}
+
 fn wait_for_exit(child: &mut Child) -> ExitStatus {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            return status;
-        }
-        assert!(Instant::now() < deadline, "Eon process did not exit");
-        thread::sleep(Duration::from_millis(10));
-    }
+    child_exit(child, WAIT).unwrap()
 }
 
 /// Waits until `deadline` for `child` while reading its terminals, as a terminal
@@ -4018,14 +3999,92 @@ fn protocol_action_from(
 }
 
 fn read_protocol_message(stream: &mut UnixStream, id: &str) -> Vec<u8> {
+    read_control_frame(|buffer| stream.read_exact(buffer))
+        .unwrap_or_else(|error| panic!("{id} message read failed: {error}"))
+}
+
+fn read_control_frame(
+    mut read: impl FnMut(&mut [u8]) -> std::io::Result<()>,
+) -> std::io::Result<Vec<u8>> {
     let mut message = vec![0; HEADER_BYTES];
-    stream
-        .read_exact(&mut message)
-        .unwrap_or_else(|error| panic!("{id} message header failed: {error}"));
-    let length = declared_message_len(&message).unwrap();
-    message.resize(length, 0);
-    stream.read_exact(&mut message[HEADER_BYTES..]).unwrap();
-    message
+    read(&mut message)?;
+    message.resize(
+        declared_message_len(&message).map_err(std::io::Error::other)?,
+        0,
+    );
+    read(&mut message[HEADER_BYTES..])?;
+    Ok(message)
+}
+
+fn assert_socket_path(path: &Path) {
+    assert!(
+        path.as_os_str().len() <= socket_path_bytes(),
+        "socket path too long: {path:?}"
+    );
+}
+
+fn bound_fixture_read(stream: &UnixStream, timeout: Option<Duration>) -> std::io::Result<()> {
+    let error = match stream.set_read_timeout(timeout) {
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => error,
+        result => return result,
+    };
+    // Darwin can reject the timeout after the peer closes. At hangup,
+    // the remaining read drains buffered bytes or returns EOF.
+    let mut readiness = [PollFd::new(stream, PollFlags::IN)];
+    loop {
+        match rustix::event::poll(&mut readiness, Some(&Timespec::default())) {
+            Ok(_) if readiness[0].revents().contains(PollFlags::HUP) => return Ok(()),
+            Err(rustix::io::Errno::INTR) => {}
+            _ => return Err(error),
+        }
+    }
+}
+
+fn poll_control(socket: &Path, action: Action, remaining: Duration) -> std::io::Result<Vec<u8>> {
+    assert_socket_path(socket);
+    let deadline = Instant::now() + remaining;
+    let timeout = || -> std::io::Result<Option<Duration>> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        (!remaining.is_zero())
+            .then_some(Some(remaining))
+            .ok_or(std::io::ErrorKind::TimedOut.into())
+    };
+    let mut stream = wait_unix_connect(socket, remaining)?;
+    stream.set_nonblocking(false)?;
+    stream.set_write_timeout(timeout()?)?;
+    static NEXT_INSPECT: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT_INSPECT.fetch_add(1, Ordering::Relaxed);
+    stream.write_all(
+        &encode_request(&Request {
+            id: format!("fixture-inspect-{sequence}"),
+            caller: None,
+            action: ProtocolAction::Workspace(action),
+        })
+        .unwrap(),
+    )?;
+    read_control_frame(|buffer| {
+        bound_fixture_read(&stream, timeout()?)?;
+        stream.read_exact(buffer)
+    })
+}
+
+fn wait_for_control<T>(
+    socket: &Path,
+    what: &str,
+    action: Action,
+    ready: impl Fn(&[u8]) -> Result<T, String>,
+) -> T {
+    let mut last = String::new();
+    poll_until(what, WAIT, |remaining| {
+        if remaining.is_zero() {
+            return Err(last.clone());
+        }
+        poll_control(socket, action.clone(), remaining)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| ready(&bytes))
+            .inspect_err(|error| last.clone_from(error))
+    })
+    .unwrap_or_else(|error| panic!("{}: {error}", socket.display()))
 }
 
 /// The first pending tab's Files pair in `snapshot` (EON-C18).
@@ -4044,431 +4103,62 @@ fn pending_pair(snapshot: &Snapshot) -> Option<(&Tab, &Popup)> {
 
 /// Waits until no tab is pending and the active tab's directory is `directory`.
 fn wait_for_commit(socket: &Path, directory: &Path) -> Snapshot {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut sequence = 0;
-    loop {
-        let response = workspace_action(
-            socket,
-            &format!("commit-inspect-{sequence}"),
-            Action::Inspect,
-        );
-        let last_response = match response {
-            Response::Snapshot(snapshot) => {
-                let active_directory = snapshot
-                    .tabs
-                    .iter()
-                    .find(|tab| tab.id == snapshot.active_tab)
-                    .map(|tab| tab.directory.as_slice());
-                if pending_pair(&snapshot).is_none()
-                    && active_directory == Some(directory.as_os_str().as_bytes())
-                {
-                    return snapshot;
-                }
-                format!(
-                    "active tab directory {:?}, expected {:?}",
-                    active_directory.map(String::from_utf8_lossy),
-                    directory.to_string_lossy()
-                )
-            }
-            response => format!("{response:?}"),
-        };
-        assert!(
-            Instant::now() < deadline,
-            "the pending tab did not commit: {last_response}"
-        );
-        sequence += 1;
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_for_snapshot(
+        socket,
+        &format!("tab commit to {}", directory.display()),
+        |snapshot| {
+            pending_pair(snapshot).is_none()
+                && snapshot.tabs.iter().any(|tab| {
+                    tab.id == snapshot.active_tab
+                        && tab.directory == directory.as_os_str().as_bytes()
+                })
+        },
+    )
 }
 
 /// Waits for a snapshot that `ready` accepts.
 fn wait_for_snapshot(socket: &Path, what: &str, ready: impl Fn(&Snapshot) -> bool) -> Snapshot {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    for sequence in 0.. {
-        if let Response::Snapshot(snapshot) =
-            workspace_action(socket, &format!("{what}-{sequence}"), Action::Inspect)
-        {
-            if ready(&snapshot) {
-                return snapshot;
-            }
-            assert!(Instant::now() < deadline, "{what}: {snapshot:?}");
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    unreachable!()
+    let snapshot = |bytes: &[u8]| match decode_response(bytes) {
+        Ok(Response::Snapshot(snapshot)) if ready(&snapshot) => Ok(snapshot),
+        reply => Err(format!("{reply:?}")),
+    };
+    wait_for_control(socket, what, Action::Inspect, snapshot)
 }
 
 fn log_lines(path: &Path) -> Vec<String> {
-    fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_owned)
-        .collect()
+    let log = fs::read_to_string(path).unwrap_or_default();
+    log.lines().map(str::to_owned).collect()
 }
 
-/// Waits until `path` holds at least `count` lines.
+/// Waits until `path` holds at least `count` complete lines.
 fn wait_for_lines(path: &Path, count: usize) -> Vec<String> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let lines = log_lines(path);
+    wait_for_lines_within(path, count, WAIT)
+}
+
+fn wait_for_lines_within(path: &Path, count: usize, timeout: Duration) -> Vec<String> {
+    poll_until(&path.display().to_string(), timeout, |_| {
+        let log = fs::read_to_string(path).unwrap_or_default();
+        let complete = log.rfind('\n').map_or("", |last| &log[..=last]);
+        let lines: Vec<_> = complete.lines().map(str::to_owned).collect();
         if lines.len() >= count {
-            return lines;
+            Ok(lines)
+        } else {
+            Err(format!("want {count} complete lines, saw {lines:?}"))
         }
-        assert!(
-            Instant::now() < deadline,
-            "{} holds {lines:?}, want {count} lines",
-            path.display()
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    })
+    .unwrap()
 }
 
-/// How one pair's `eon-files` started: its tab, directory and arguments.
-struct PairLaunch {
-    tab: String,
-    directory: PathBuf,
-    arguments: Vec<String>,
-}
-
-impl PairLaunch {
-    fn client_id(&self) -> u64 {
-        let index = self
-            .arguments
-            .iter()
-            .position(|argument| argument == "--client-id")
-            .unwrap();
-        self.arguments[index + 1].parse().unwrap()
-    }
-}
-
-/// One full Eon window for the Files pair (EON-C18). Its fake Orbit runs each
-/// terminal's command: `eon-files` is a stub that logs its terminal, tab,
-/// directory and arguments and runs until `files-exit.SESSION` appears, `ya`
-/// and `zoxide` log their arguments, panes log their terminal and directory,
-/// and Venus stays until it is killed.
-struct PairWindow {
-    root: PathBuf,
-    runtime: PathBuf,
-    config: PathBuf,
-    launch: PathBuf,
-    home: PathBuf,
-    xdg: PathBuf,
-    stop: PathBuf,
-    venus_pid: PathBuf,
-    lease_released: PathBuf,
-    fail_stop_once: PathBuf,
-    files_log: PathBuf,
-    ya_log: PathBuf,
-    zoxide_log: PathBuf,
-    panes_log: PathBuf,
-    binary: PathBuf,
-    /// An independent window's root under `runtime`, as `eon window new`
-    /// allocates one; `None` runs in the default namespace.
-    window_root: Option<PathBuf>,
-}
-
-impl PairWindow {
-    fn assert_quick_dispatches(&self, clients: &[u64]) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let calls = loop {
-            // Files moves (`exec cd`) share the log; count only the dispatches.
-            let calls: Vec<_> = log_lines(&self.ya_log)
-                .into_iter()
-                .filter(|call| call.starts_with("emit-to "))
-                .collect();
-            if calls.len() >= clients.len() || Instant::now() >= deadline {
-                break calls;
-            }
-            thread::sleep(Duration::from_millis(10));
-        };
-        assert_eq!(calls.len(), clients.len(), "{calls:?}");
-        let mut tokens = std::collections::HashSet::new();
-        for (call, client) in calls.iter().zip(clients) {
-            let prefix = format!("emit-to {client} plugin quick-search ");
-            let token = call
-                .strip_prefix(&prefix)
-                .unwrap_or_else(|| panic!("{call}"));
-            let parts: Vec<_> = token.split('-').collect();
-            assert_eq!(parts.len(), 3, "{call}");
-            assert!(
-                parts
-                    .iter()
-                    .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())),
-                "{call}"
-            );
-            assert!(tokens.insert(token), "reused request token: {call}");
-        }
-    }
-
-    fn new() -> Self {
-        let directory = temporary_directory();
-        let root = fs::canonicalize(&directory).unwrap();
-        let window = Self {
-            // macOS resolves /tmp to /private/tmp, which would push the terminal sockets past
-            // their 103 bytes; the runtime keeps the short spelling the suites' TMPDIR gives.
-            runtime: directory.join("runtime"),
-            config: root.join("config"),
-            launch: root.join("launch"),
-            home: root.join("home"),
-            xdg: root.join("xdg"),
-            stop: root.join("stop"),
-            venus_pid: root.join("venus.pid"),
-            lease_released: root.join("lease-released"),
-            fail_stop_once: root.join("fail-stop-once"),
-            files_log: root.join("files.log"),
-            ya_log: root.join("ya.log"),
-            zoxide_log: root.join("zoxide.log"),
-            panes_log: root.join("panes.log"),
-            binary: PathBuf::from(env!("CARGO_BIN_EXE_eon")),
-            root,
-            window_root: None,
-        };
-        configure_mock_desktop(&window.config);
-        // No quota chips, so no quota read lands between two snapshots.
-        fs::OpenOptions::new()
-            .append(true)
-            .open(window.config.join("config.toml"))
-            .unwrap()
-            .write_all(b"\n[bar]\nwidgets = []\n")
-            .unwrap();
-        let session_bin = window.root.join("session-bin");
-        for directory in [&window.launch, &window.home, &window.xdg, &session_bin] {
-            fs::create_dir(directory).unwrap();
-        }
-        managed_orbit_executable(&window.root.join("orbit"));
-        executable(
-            &window.root.join("venus"),
-            "#!/bin/sh\nprintf '%s' \"$$\" > \"$EON_TEST_VENUS_PID\"\ncat >/dev/null\n",
-        );
-        executable(
-            &session_bin.join("eon-files"),
-            r#"#!/bin/sh
-session=${EON_TERMINAL%%.*}
-printf '%s|%s|%s|%s\n' "$session" "$EON_TAB" "$(pwd -P)" "$*" >> "$EON_TEST_FILES_LOG"
-while [ ! -e "$EON_TEST_STOP" ] && [ ! -e "$EON_TEST_FILES_EXIT.$session" ]; do sleep 0.01; done
-"#,
-        );
-        executable(
-            &session_bin.join("ya"),
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$EON_TEST_YA_LOG\"\n[ \"$1\" = exec ] && [ -e \"$EON_TEST_YA_LOG.fail\" ] && exit 1\nexit 0\n",
-        );
-        executable(
-            &session_bin.join("zoxide"),
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$EON_TEST_ZOXIDE_LOG\"\n",
-        );
-        executable(
-            &session_bin.join("eon-nu"),
-            r#"#!/bin/sh
-printf '%s|%s\n' "${EON_TERMINAL%%.*}" "$(pwd -P)" >> "$EON_TEST_PANES_LOG"
-while [ ! -e "$EON_TEST_STOP" ]; do sleep 0.01; done
-"#,
-        );
-        window
-    }
-
-    /// Starts `eon run`, with `child` as `eon run -- CHILD` when given.
-    fn spawn(&self, child: &[&str]) -> TestProcess {
-        let process = self.start(self.command(child));
-        wait_for_ready(&self.control());
-        process
-    }
-
-    fn start(&self, mut command: Command) -> TestProcess {
-        TestProcess {
-            child: command.spawn().unwrap(),
-            stop: self.stop.clone(),
-        }
-    }
-
-    fn command(&self, child: &[&str]) -> Command {
-        let mut command = self.command_with_arguments(&["run"]);
-        if !child.is_empty() {
-            command.arg("--").args(child);
-        }
-        command
-    }
-
-    /// Runs this window as independent window `id` under the base root.
-    /// `eon window new` refuses a base whose `w/<id>/generations/<g>` sockets
-    /// would not fit, and on macOS Editor listeners bind under `/private`, so
-    /// the base is a short name in the suites' short TMPDIR rather than under
-    /// this window's directory.
-    fn independent(mut self, id: &str) -> Self {
-        let base = std::env::temp_dir().join(format!(
-            "w{:x}{:x}",
-            std::process::id(),
-            NEXT_TEST.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
-        self.window_root = Some(base.join("w").join(id));
-        self.runtime = base;
-        self
-    }
-
-    /// The window's runtime root: the base root in the default namespace.
-    fn window_runtime(&self) -> &Path {
-        self.window_root.as_deref().unwrap_or(&self.runtime)
-    }
-
-    /// Selects this window for a supervisor or CLI `command`.
-    fn select(&self, command: &mut Command) {
-        command
-            .env("EON_RUNTIME_DIR", &self.runtime)
-            .env("EON_CONFIG_HOME", &self.config);
-        if let Some(root) = &self.window_root {
-            command.env("EON_WINDOW_RUNTIME_DIR", root);
-        }
-    }
-
-    fn command_with_arguments(&self, arguments: &[&str]) -> Command {
-        let mut command = eon_command(&self.binary);
-        command.args(arguments);
-        self.select(&mut command);
-        command
-            .current_dir(&self.launch)
-            .env("HOME", &self.home)
-            .env("XDG_STATE_HOME", self.root.join("state"))
-            .env("XDG_RUNTIME_DIR", &self.xdg)
-            .env("EON_ORBIT", self.root.join("orbit"))
-            .env("EON_VENUS", self.root.join("venus"))
-            .env("EON_SESSION_BIN", self.root.join("session-bin"))
-            .env("EON_TEST_RUN_CHILD", "1")
-            .env("EON_TEST_STOP", &self.stop)
-            .env("EON_TEST_VENUS_PID", &self.venus_pid)
-            .env("EON_TEST_LEASE_RELEASED", &self.lease_released)
-            .env("EON_TEST_FAIL_STOP_ONCE", &self.fail_stop_once)
-            .env("EON_TEST_FILES_LOG", &self.files_log)
-            .env("EON_TEST_FILES_EXIT", self.root.join("files-exit"))
-            .env("EON_TEST_YA_LOG", &self.ya_log)
-            .env("EON_TEST_ZOXIDE_LOG", &self.zoxide_log)
-            .env("EON_TEST_PANES_LOG", &self.panes_log)
-            .env("EON_TEST_ORBIT_REPLY", self.root.join("orbit-reply"))
-            .env("EON_TEST_INPUT_LOG", self.root.join("input.log"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        command
-    }
-
-    fn generation(&self) -> PathBuf {
-        generation_runtime(self.window_runtime())
-    }
-
-    fn control(&self) -> PathBuf {
-        self.generation().join("eon.sock")
-    }
-
-    fn eon(&self, arguments: &[&str]) -> Output {
-        let mut command = eon_command(&self.binary);
-        command.args(arguments);
-        self.select(&mut command);
-        command.output().unwrap()
-    }
-
-    fn inspect(&self, id: &str) -> Snapshot {
-        match workspace_action(&self.control(), id, Action::Inspect) {
-            Response::Snapshot(snapshot) => snapshot,
-            response => panic!("{id}: {response:?}"),
-        }
-    }
-
-    fn invoke_popup(&self, id: &str, entry: &str, expected: Option<&str>) -> Response {
-        let tab = self.inspect(&format!("{id}-tab")).active_tab;
-        self.toggle_popup(id, &tab, entry, expected)
-    }
-
-    /// Toggles `entry` on `tab` in one exchange with no Inspect before it, as
-    /// Venus sends a key from the snapshot it holds.
-    fn toggle_popup(&self, id: &str, tab: &str, entry: &str, expected: Option<&str>) -> Response {
-        protocol_action(
-            &self.control(),
-            id,
-            ProtocolAction::InvokePopup {
-                tab: tab.into(),
-                entry: entry.into(),
-                expected_instance: expected.map(Into::into),
-                intent: InvokeIntent::Toggle,
-            },
-        )
-    }
-
-    /// How the pair of terminal `session` started.
-    fn pair_launch(&self, session: &str) -> PairLaunch {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Some(line) = log_lines(&self.files_log)
-                .into_iter()
-                .find(|line| line.starts_with(&format!("{session}|")))
-            {
-                let fields = line.split('|').collect::<Vec<_>>();
-                return PairLaunch {
-                    tab: fields[1].into(),
-                    directory: fields[2].into(),
-                    arguments: fields[3].split(' ').map(str::to_owned).collect(),
-                };
-            }
-            assert!(Instant::now() < deadline, "pair {session} did not start");
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    fn visits(&self) -> Vec<String> {
-        log_lines(&self.zoxide_log)
-    }
-
-    /// The text of this window's supervisor logs; Orbit's sit apart in `orbit/`.
-    fn logs(&self) -> String {
-        fs::read_dir(self.root.join("state/eon/logs"))
-            .unwrap()
-            .filter_map(|entry| fs::read_to_string(entry.unwrap().path()).ok())
-            .collect()
-    }
-
-    /// Kills `supervisor` as a crash would and waits until the fake Orbit of
-    /// every terminal its window showed has seen its lease end. Each fake
-    /// Orbit notices on its own poll, and one still holding the ended lease
-    /// refuses a replacement supervisor's lease as Busy.
-    fn crash(&self, supervisor: &mut TestProcess) {
-        let leased = snapshot_sessions(&self.inspect("leased"));
-        let _ = fs::remove_file(&self.lease_released);
-        supervisor.child.kill().unwrap();
-        assert!(!supervisor.child.wait().unwrap().success());
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let released = log_lines(&self.lease_released);
-            if leased.iter().all(|session| released.contains(session)) {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "leases of {leased:?} not all released: {released:?}"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    fn stop_generation(&self, supervisor: &mut TestProcess) -> String {
-        let id = self.window_root.as_deref().map_or("default", |root| {
-            root.file_name().unwrap().to_str().unwrap()
-        });
-        let stopped = self.eon(&["window", "stop", id, "--json"]);
-        assert!(stopped.status.success(), "{}", stdout(&stopped));
-        wait_for_successful_exit(&mut supervisor.child);
-        stdout(&stopped).to_owned()
-    }
-}
-
-impl Drop for PairWindow {
-    fn drop(&mut self) {
-        let _ = fs::write(&self.stop, "");
-        if !thread::panicking() {
-            // Pair and pane stubs see the stop file before their directories go.
-            thread::sleep(Duration::from_millis(50));
-            let _ = fs::remove_dir_all(&self.root);
-            if self.window_root.is_some() {
-                let _ = fs::remove_dir_all(&self.runtime);
-            }
-        }
-    }
+fn observe_for(milliseconds: u64, mut check: impl FnMut()) {
+    let elapsed = poll_until(
+        "quiet observation",
+        Duration::from_millis(milliseconds),
+        |_| {
+            check();
+            Err::<(), _>("no unexpected effect")
+        },
+    );
+    assert_eq!(elapsed.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
 }
 
 /// A window whose next terminal starts wait for Ready while the returned
@@ -4481,8 +4171,7 @@ fn hold_ready_window() -> (PairWindow, TestProcess, PathBuf, String) {
         .arg("--dir")
         .arg(&window.launch)
         .env("EON_TEST_HOLD_READY", &gate);
-    let supervisor = window.start(command);
-    wait_for_ready(&window.control());
+    let supervisor = window.start_ready(command);
     let caller = live_identity(&window.generation().join("orbit.sock"));
     fs::write(&gate, "").unwrap();
     let caller = format!("{}.{}", caller.session_id, caller.run_id);
@@ -4512,19 +4201,11 @@ fn spawn_pane_create(window: &PairWindow, caller: &str) -> Child {
 
 /// Waits until `count` starts are held at `gate`, and returns their terminals.
 fn wait_held(gate: &Path, count: usize) -> Vec<String> {
-    let mut held = gate.as_os_str().to_owned();
-    held.push(".held");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let terminals = fs::read_to_string(&held)
-            .map(|held| held.lines().map(str::to_owned).collect::<Vec<_>>())
-            .unwrap_or_default();
-        if terminals.len() >= count {
-            return terminals;
-        }
-        assert!(Instant::now() < deadline, "{count} starts were not held");
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_for_lines_within(
+        &artifact_path(gate, ".held"),
+        count,
+        Duration::from_secs(10),
+    )
 }
 
 /// Sends `action` on a fresh connection without reading its reply.
@@ -4728,8 +4409,7 @@ fn a_slow_command_pane_starts_once_without_changing_focus() {
         .arg("--dir")
         .arg(&window.launch)
         .env("EON_TEST_DELAY_SESSION_2_MS", "5500");
-    let mut supervisor = window.start(command);
-    wait_for_ready(&window.control());
+    let mut supervisor = window.start_ready(command);
     let before = window.inspect("before-slow-start");
     let caller = live_identity(&window.generation().join("orbit.sock"));
     let script = window.root.join("command.sh");
@@ -4787,8 +4467,7 @@ fn run_without_dir_starts_t1_on_quick_search_or_logs_why_not() {
             }
             command.env("PATH", &tools);
         }
-        let mut supervisor = window.start(command);
-        wait_for_ready(&window.control());
+        let mut supervisor = window.start_ready(command);
         let snapshot = window.inspect(row);
         let tab = &snapshot.tabs[0];
         assert_eq!(tab.directory, window.launch.as_os_str().as_bytes(), "{row}");
@@ -5064,8 +4743,7 @@ fn a_pick_commits_a_pending_tab_with_one_pane_and_keeps_its_pair() {
         ("t3", "terminal-5")
     );
     assert_eq!(tab.selected_popup.as_deref(), Some(pair.id.as_str()));
-    thread::sleep(Duration::from_millis(300));
-    assert_eq!(window.visits().len(), 3);
+    observe_for(300, || assert_eq!(window.visits().len(), 3));
     // Stop reports the committed tabs' terminals but not t3's pending pair.
     let stopped = window.stop_generation(&mut supervisor);
     for session in ["terminal-1", "terminal-2", "terminal-3", "terminal-4"] {
@@ -5231,7 +4909,7 @@ fn closing_a_pending_pair_dismisses_it_and_starts_the_first_pane() {
         workspace_action(&control, "close-pending", Action::CloseTab { tab: "t3".into() }),
         Response::Snapshot(snapshot) if snapshot.tabs.len() == 2 && snapshot.active_tab == "t2"
     ));
-    wait_for_process_removal_of(&generation.join("terminal-5.sock"));
+    wait_for_removal(&generation.join("terminal-5.sock"));
     assert_eq!(log_lines(&window.panes_log).len(), 2);
 
     // Presentation detachment dismisses a pending pair without stopping it.
@@ -5277,18 +4955,9 @@ fn closing_a_pending_pair_dismisses_it_and_starts_the_first_pane() {
         snapshot.tabs.len() == 2 && pending_pair(snapshot).is_none()
     });
     assert!(failed.tabs.iter().all(|tab| tab.id != "t5"));
-    wait_for_process_removal_of(&generation.join("terminal-8.sock"));
+    wait_for_removal(&generation.join("terminal-8.sock"));
     assert!(supervisor.child.try_wait().unwrap().is_none());
     window.stop_generation(&mut supervisor);
-}
-
-/// Waits until the terminal endpoint at `path` is gone.
-fn wait_for_process_removal_of(path: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while path.exists() {
-        assert!(Instant::now() < deadline, "{} remained", path.display());
-        thread::sleep(Duration::from_millis(10));
-    }
 }
 
 /// A stand-in for a shown quick search's fzf: it creates the pair's marker,
@@ -5300,6 +4969,7 @@ struct QuickSearch {
     input_log: PathBuf,
     terminal: String,
     before: usize,
+    pending: Option<PathBuf>,
 }
 
 /// The leave keys the mock Orbit has taken for `terminal`.
@@ -5311,29 +4981,23 @@ fn leave_keys(input_log: &Path, terminal: &str) -> usize {
 }
 
 impl QuickSearch {
-    fn up(window: &PairWindow, terminal: &str) -> Self {
-        let generation = window.generation();
-        let marker = generation.join(format!("{terminal}.quick"));
-        let prefix = format!("{terminal}.quick.");
-        let token = fs::read_dir(generation)
-            .unwrap()
-            .find_map(|entry| {
-                let name = entry.unwrap().file_name();
-                Some(
-                    name.to_str()?
-                        .strip_prefix(&prefix)?
-                        .strip_suffix(".pending")?
-                        .to_owned(),
-                )
-            })
-            .unwrap_or_default();
-        fs::write(&marker, token).unwrap();
+    fn up(window: &PairWindow, terminal: &str, token: Option<&str>) -> Self {
+        assert_eq!(
+            window.pending_quick(terminal).as_deref(),
+            token,
+            "{terminal}"
+        );
+        let marker = window.generation().join(format!("{terminal}.quick"));
+        let pending = token.map(|token| artifact_path(&marker, &format!(".{token}.pending")));
         let input_log = window.root.join("input.log");
+        let before = leave_keys(&input_log, terminal);
+        fs::write(&marker, token.unwrap_or_default()).unwrap();
         Self {
-            before: leave_keys(&input_log, terminal),
+            before,
             marker,
             input_log,
             terminal: terminal.into(),
+            pending,
         }
     }
 
@@ -5341,20 +5005,25 @@ impl QuickSearch {
         leave_keys(&self.input_log, &self.terminal) - self.before
     }
 
-    fn wait_for_leaves(&self, count: usize) -> usize {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
+    fn wait_for_leave(&self) {
+        poll_until("accepted quick-search leave", WAIT, |_| {
             let leaves = self.leaves();
-            if leaves >= count {
-                return leaves;
-            }
-            assert!(Instant::now() < deadline, "leave keys: {leaves}");
-            thread::sleep(Duration::from_millis(10));
-        }
+            let pending = self.pending.as_ref().is_some_and(|path| path.exists());
+            (leaves != 0 && !pending)
+                .then_some(())
+                .ok_or_else(|| format!("{}: {leaves} keys, pending={pending}", self.terminal))
+        })
+        .unwrap();
     }
 
-    /// fzf ends, on the leave key or otherwise.
-    fn end(self) {}
+    fn end(self, window: &PairWindow) {
+        fs::remove_file(&self.marker).unwrap();
+        // supervisor.rs tends leaves before each turn's single accept, so the
+        // second reply follows a turn that started after the unlink.
+        for _ in 0..2 {
+            wait_for_snapshot(&window.control(), "settled quick-search leave", |_| true);
+        }
+    }
 }
 
 impl Drop for QuickSearch {
@@ -5363,28 +5032,27 @@ impl Drop for QuickSearch {
     }
 }
 
+fn prepare_hotkey_pair(window: &PairWindow) -> u64 {
+    let client = window.pair_launch("terminal-2").client_id();
+    let directory = window.launch.to_str().unwrap();
+    let retargeted = window.eon(&["tab", "directory", "t1", "--", directory]);
+    assert!(retargeted.status.success(), "{retargeted:?}");
+    client
+}
+
+fn first_pair_shown(response: &Response) -> bool {
+    match response {
+        Response::Snapshot(snapshot) => snapshot.tabs[0].selected_popup.as_deref() == Some("u1"),
+        response => panic!("{response:?}"),
+    }
+}
+
 #[test]
 fn hotkeys_switch_the_pair_screens_or_hide_it() {
     let window = PairWindow::new();
     let mut supervisor = window.spawn(&[]);
-    let launch = window.pair_launch("terminal-2");
-    let id = launch.client_id();
-    assert!(
-        window
-            .eon(&[
-                "tab",
-                "directory",
-                "t1",
-                "--",
-                window.launch.to_str().unwrap()
-            ])
-            .status
-            .success()
-    );
-    let shown = |snapshot: &Response| match snapshot {
-        Response::Snapshot(snapshot) => snapshot.tabs[0].selected_popup.as_deref() == Some("u1"),
-        response => panic!("{response:?}"),
-    };
+    let id = prepare_hotkey_pair(&window);
+    let invoke = |id, entry| first_pair_shown(&window.invoke_popup(id, entry, Some("u1")));
 
     // Alt+Shift+Y moves a hidden Files to the tab directory in place (EON-C10).
     let moves = || -> Vec<String> {
@@ -5394,7 +5062,7 @@ fn hotkeys_switch_the_pair_screens_or_hide_it() {
             .collect()
     };
     let move_to = |directory: &Path| format!("exec cd --raw {}", directory.display());
-    let dispatches = || log_lines(&window.ya_log).len() - moves().len();
+    let dispatches = || window.quick_dispatches().len();
 
     // Project names the tab's Files pair as its observed instance.
     assert!(matches!(
@@ -5402,41 +5070,37 @@ fn hotkeys_switch_the_pair_screens_or_hide_it() {
         Response::Failure(failure) if failure.code == "stale-popup"
     ));
     // Alt+Z on the hidden pair shows it and asks it for quick search.
-    assert!(shown(&window.invoke_popup("z-show", "project", Some("u1"))));
-    window.assert_quick_dispatches(&[id]);
+    assert!(invoke("z-show", "project"));
+    let token = window.expect_quick_dispatch("terminal-2", id, 1);
 
     // While quick search is up, Alt+Z hides the pair and never emits again.
-    let quick = QuickSearch::up(&window, "terminal-2");
-    assert!(!shown(&window.invoke_popup(
-        "z-hide",
-        "project",
-        Some("u1")
-    )));
+    let quick = QuickSearch::up(&window, "terminal-2", Some(&token));
+    assert!(!invoke("z-hide", "project"));
     // Alt+Shift+Y shows the hidden pair on Files, leaving quick search with
     // its key through the lease, which stops once fzf ends.
-    assert!(shown(&window.invoke_popup("y-show", "files", Some("u1"))));
+    assert!(invoke("y-show", "files"));
     assert_eq!(moves(), [move_to(&window.launch)]);
-    quick.wait_for_leaves(1);
-    quick.end();
+    quick.wait_for_leave();
+    quick.end(&window);
     // On quick search, Alt+Shift+Y switches to Files and keeps the pair shown.
-    let quick = QuickSearch::up(&window, "terminal-2");
-    assert!(shown(&window.invoke_popup("y-switch", "files", Some("u1"))));
+    let quick = QuickSearch::up(&window, "terminal-2", None);
+    assert!(invoke("y-switch", "files"));
     // The pair's first copy goes in the same turn, before the reply.
     assert!(quick.leaves() >= 1, "no key with the reply");
-    let leaves = quick.leaves();
-    quick.end();
-    thread::sleep(Duration::from_millis(400));
-    assert_eq!(
-        leave_keys(&window.root.join("input.log"), "terminal-2"),
-        1 + leaves
-    );
+    quick.end(&window);
+    let leave_count = || leave_keys(&window.root.join("input.log"), "terminal-2");
+    let settled = leave_count();
+    observe_for(400, || {
+        assert_eq!(leave_count(), settled);
+        assert_eq!(dispatches(), 1);
+    });
     assert_eq!(moves().len(), 1, "a screen switch moved Files");
     // Quick search runs no listener.
     assert!(!window.generation().join("terminal-2.quick.sock").exists());
 
     // On Files, Alt+Shift+Y hides the pair; on a hidden Files it first moves
     // Files to the tab's current directory.
-    assert!(!shown(&window.invoke_popup("y-hide", "files", Some("u1"))));
+    assert!(!invoke("y-hide", "files"));
     assert_eq!(moves().len(), 1, "hiding moved Files");
     let home = window.home.to_str().unwrap();
     assert!(
@@ -5445,23 +5109,15 @@ fn hotkeys_switch_the_pair_screens_or_hide_it() {
             .status
             .success()
     );
-    assert!(shown(&window.invoke_popup(
-        "y-show-files",
-        "files",
-        Some("u1")
-    )));
+    assert!(invoke("y-show-files", "files"));
     assert_eq!(moves(), [move_to(&window.launch), move_to(&window.home)]);
     assert_eq!(log_lines(&window.files_log).len(), 1, "Files restarted");
     // A move that fails still shows Files, within its short bound, and is logged.
-    assert!(!shown(&window.invoke_popup(
-        "y-hide-2",
-        "files",
-        Some("u1")
-    )));
+    assert!(!invoke("y-hide-2", "files"));
     let fail = PathBuf::from(format!("{}.fail", window.ya_log.display()));
     fs::write(&fail, "").unwrap();
     let asked = Instant::now();
-    assert!(shown(&window.invoke_popup("y-failed", "files", Some("u1"))));
+    assert!(invoke("y-failed", "files"));
     let waited = asked.elapsed();
     fs::remove_file(&fail).unwrap();
     assert!(waited < Duration::from_secs(10), "{waited:?}");
@@ -5477,25 +5133,19 @@ fn hotkeys_switch_the_pair_screens_or_hide_it() {
     );
     let moved = moves().len();
     // On Files, Alt+Z switches to quick search and keeps the pair shown.
-    assert!(shown(&window.invoke_popup(
-        "z-switch",
-        "project",
-        Some("u1")
-    )));
-    window.assert_quick_dispatches(&[id, id]);
-    thread::sleep(Duration::from_millis(300));
-    assert_eq!(dispatches(), 2);
+    assert!(invoke("z-switch", "project"));
+    let token = window.expect_quick_dispatch("terminal-2", id, 2);
+    observe_for(300, || assert_eq!(dispatches(), 2));
     // That quick search is still starting: Alt+Z sent at once keeps the pair
     // shown and asks for nothing more; once quick search is up, Alt+Z hides it.
-    assert!(shown(&window.toggle_popup(
+    assert!(first_pair_shown(&window.toggle_popup(
         "z-starting",
         "t1",
         "project",
         Some("u1")
     )));
-    window.assert_quick_dispatches(&[id, id]);
-    let up = QuickSearch::up(&window, "terminal-2");
-    assert!(!shown(&window.toggle_popup(
+    let up = QuickSearch::up(&window, "terminal-2", Some(&token));
+    assert!(!first_pair_shown(&window.toggle_popup(
         "z-up-hide",
         "t1",
         "project",
@@ -5519,10 +5169,10 @@ fn hotkeys_switch_the_pair_screens_or_hide_it() {
         "files",
         Some("u2")
     )));
-    thread::sleep(Duration::from_millis(300));
-    let starting = QuickSearch::up(&window, "terminal-3");
-    starting.wait_for_leaves(1);
-    starting.end();
+    observe_for(300, || assert_eq!(dispatches(), 2));
+    let starting = QuickSearch::up(&window, "terminal-3", Some("initial"));
+    starting.wait_for_leave();
+    starting.end(&window);
     assert_eq!(dispatches(), 2);
     // On Files, Alt+Z asks for quick search; while it starts, Alt+Z keeps
     // the pair shown and asks for nothing more; once it is up, it dismisses.
@@ -5531,21 +5181,22 @@ fn hotkeys_switch_the_pair_screens_or_hide_it() {
         "project",
         Some("u2")
     )));
-    window.assert_quick_dispatches(&[id, id, pending.client_id()]);
+    let token = window.expect_quick_dispatch("terminal-3", pending.client_id(), 3);
     assert!(still_pending(&window.invoke_popup(
         "pending-z-starting",
         "project",
         Some("u2")
     )));
-    let up = QuickSearch::up(&window, "terminal-3");
+    let up = QuickSearch::up(&window, "terminal-3", Some(&token));
     assert!(matches!(
         window.invoke_popup("pending-z-dismiss", "project", Some("u2")),
         Response::Snapshot(snapshot)
             if !snapshot.tabs[1].pending && snapshot.tabs[1].panes().count() == 1
+                && snapshot.tabs[1].popups.iter().any(|popup| popup.session == "terminal-3")
     ));
-    drop(up);
-    thread::sleep(Duration::from_millis(300));
-    assert_eq!(dispatches(), 3);
+    up.end(&window);
+    assert!(window.pending_quick("terminal-3").is_none());
+    observe_for(300, || assert_eq!(dispatches(), 3));
     assert_eq!(moves().len(), moved, "Alt+Z or a pending pair moved Files");
     window.stop_generation(&mut supervisor);
 }
@@ -5558,41 +5209,25 @@ fn hotkeys_switch_the_pair_screens_or_hide_it() {
 fn hiding_a_starting_quick_search_lets_the_next_key_ask_again() {
     let window = PairWindow::new();
     let mut supervisor = window.spawn(&[]);
-    let launch = window.pair_launch("terminal-2");
-    let id = launch.client_id();
-    assert!(
-        window
-            .eon(&[
-                "tab",
-                "directory",
-                "t1",
-                "--",
-                window.launch.to_str().unwrap()
-            ])
-            .status
-            .success()
-    );
-    let shown = |snapshot: &Response| match snapshot {
-        Response::Snapshot(snapshot) => snapshot.tabs[0].selected_popup.as_deref() == Some("u1"),
-        response => panic!("{response:?}"),
-    };
+    let id = prepare_hotkey_pair(&window);
+    let invoke = |id, entry| first_pair_shown(&window.invoke_popup(id, entry, Some("u1")));
 
-    // Alt+Z, Esc (the pair's `eon popup hide`), Alt+Z, all within 2 s.
-    assert!(shown(&window.invoke_popup("z-show", "project", Some("u1"))));
+    // Alt+Z, Esc (the pair's `eon popup hide`), Alt+Z before fzf reports ready.
+    assert!(invoke("z-show", "project"));
+    window.expect_quick_dispatch("terminal-2", id, 1);
     assert!(window.eon(&["popup", "hide", "u1"]).status.success());
-    assert!(shown(&window.invoke_popup(
-        "z-again",
-        "project",
-        Some("u1")
-    )));
-    window.assert_quick_dispatches(&[id, id]);
+    assert!(invoke("z-again", "project"));
+    window.expect_quick_dispatch("terminal-2", id, 2);
     // Esc, then Alt+Shift+Y: Files shows and no fzf is asked to leave.
     assert!(window.eon(&["popup", "hide", "u1"]).status.success());
-    assert!(shown(&window.invoke_popup("y-show", "files", Some("u1"))));
-    let quick = QuickSearch::up(&window, "terminal-2");
-    thread::sleep(Duration::from_millis(500));
-    assert_eq!(quick.leaves(), 0);
-    quick.end();
+    assert!(invoke("y-show", "files"));
+    let quick = QuickSearch::up(&window, "terminal-2", None);
+    observe_for(500, || {
+        assert!(window.pending_quick("terminal-2").is_none());
+        assert_eq!(quick.leaves(), 0);
+        assert_eq!(window.quick_dispatches().len(), 2);
+    });
+    quick.end(&window);
     window.stop_generation(&mut supervisor);
 }
 
@@ -5604,20 +5239,11 @@ fn hiding_a_starting_quick_search_lets_the_next_key_ask_again() {
 #[test]
 fn a_leave_retries_a_full_queue_stops_on_a_refusal_and_gives_up_after_its_bound() {
     let window = PairWindow::new();
-    let mut supervisor = window.spawn(&[]);
-    window.pair_launch("terminal-2");
-    assert!(
-        window
-            .eon(&[
-                "tab",
-                "directory",
-                "t1",
-                "--",
-                window.launch.to_str().unwrap()
-            ])
-            .status
-            .success()
-    );
+    let attempts = window.root.join("leave-attempts");
+    let mut command = window.command(&[]);
+    command.env("EON_TEST_QUIET_LOG", &attempts);
+    let mut supervisor = window.start_ready(command);
+    prepare_hotkey_pair(&window);
     let reply = window.root.join("orbit-reply");
     let switch = |id: &str| {
         // Files, then quick search up, then Alt+Shift+Y on it.
@@ -5629,35 +5255,45 @@ fn a_leave_retries_a_full_queue_stops_on_a_refusal_and_gives_up_after_its_bound(
 
     // A full queue: the leave waits, and its key goes in once there is room.
     fs::write(&reply, "input-full").unwrap();
-    let quick = QuickSearch::up(&window, "terminal-2");
+    let quick = QuickSearch::up(&window, "terminal-2", None);
     switch("full");
-    thread::sleep(Duration::from_millis(600));
+    wait_for_lines(&attempts, 1);
     assert_eq!(quick.leaves(), 0);
     fs::remove_file(&reply).unwrap();
-    quick.wait_for_leaves(1);
-    quick.end();
+    quick.wait_for_leave();
+    quick.end(&window);
     window.eon(&["popup", "hide", "u1"]);
+
+    let switch_and_wait = |label, message: &str| {
+        let previous = window.logs().matches(message).count();
+        switch(label);
+        poll_until(message, WAIT, |_| {
+            let logs = window.logs();
+            (logs.matches(message).count() > previous)
+                .then_some(())
+                .ok_or(logs)
+        })
+        .unwrap();
+    };
 
     // Refused as invalid: nothing is written, and it is not tried again.
     fs::write(&reply, "invalid-request").unwrap();
-    let quick = QuickSearch::up(&window, "terminal-2");
-    switch("invalid");
-    thread::sleep(Duration::from_millis(300));
+    let quick = QuickSearch::up(&window, "terminal-2", None);
+    let refused = "pair terminal-2 did not take its quick search leave key";
+    switch_and_wait("invalid", refused);
     fs::remove_file(&reply).unwrap();
-    thread::sleep(Duration::from_millis(800));
-    assert_eq!(quick.leaves(), 0);
-    quick.end();
+    observe_for(800, || assert_eq!(quick.leaves(), 0));
+    quick.end(&window);
     window.eon(&["popup", "hide", "u1"]);
 
     // fzf never ends: a copy every 250 ms for 2 s, then no more.
-    let quick = QuickSearch::up(&window, "terminal-2");
-    switch("bound");
-    thread::sleep(Duration::from_millis(2600));
+    let quick = QuickSearch::up(&window, "terminal-2", None);
+    let expired = "pair terminal-2: quick search did not leave within 2 s";
+    switch_and_wait("bound", expired);
     let sent = quick.leaves();
     assert!((2..=9).contains(&sent), "{sent} copies");
-    thread::sleep(Duration::from_millis(600));
-    assert_eq!(quick.leaves(), sent);
-    quick.end();
+    observe_for(600, || assert_eq!(quick.leaves(), sent));
+    quick.end(&window);
     window.stop_generation(&mut supervisor);
 }
 
@@ -5670,16 +5306,16 @@ fn alt_shift_y_during_the_startup_anima_waits_for_quick_search() {
     let (window, mut supervisor) = anima_window();
 
     // The 3 s Anima is still playing.
-    thread::sleep(Duration::from_millis(2300));
+    observe_for(2300, || assert!(window.quick_dispatches().is_empty()));
     assert!(still_pending(&window.invoke_popup(
         "anima-y",
         "files",
         Some("u1")
     )));
-    thread::sleep(Duration::from_millis(1000));
-    let quick = QuickSearch::up(&window, "terminal-2");
-    quick.wait_for_leaves(1);
-    quick.end();
+    observe_for(1000, || assert!(window.quick_dispatches().is_empty()));
+    let quick = QuickSearch::up(&window, "terminal-2", Some("initial"));
+    quick.wait_for_leave();
+    quick.end(&window);
     assert!(pending_pair(&window.inspect("after-anima")).is_some());
     window.stop_generation(&mut supervisor);
 }
@@ -5692,13 +5328,13 @@ fn alt_shift_y_during_the_startup_anima_waits_for_quick_search() {
 fn alt_z_during_the_startup_anima_keeps_the_pending_tab_on_quick_search() {
     let (window, mut supervisor) = anima_window();
     for (id, wait) in [("anima-z-early", 300), ("anima-z-late", 2000)] {
-        thread::sleep(Duration::from_millis(wait));
+        observe_for(wait, || assert!(window.quick_dispatches().is_empty()));
         assert!(
             still_pending(&window.invoke_popup(id, "project", Some("u1"))),
             "{id}"
         );
     }
-    let quick = QuickSearch::up(&window, "terminal-2");
+    let quick = QuickSearch::up(&window, "terminal-2", Some("initial"));
     assert!(matches!(
         window.invoke_popup("anima-z-dismiss", "project", Some("u1")),
         Response::Snapshot(snapshot)
@@ -5955,11 +5591,10 @@ fn a_pending_pair_left_by_a_failed_rollback_is_stopped_by_recovery() {
     );
     let mut first = window.start(command);
     let generation = window.generation();
-    let deadline = Instant::now() + eon_workspace_protocol::CONTROL_TIMEOUT;
-    while !generation.join("orbit.sock").exists() {
-        assert!(Instant::now() < deadline, "the fallback pane did not start");
-        thread::sleep(Duration::from_millis(10));
-    }
+    live_identity_within(
+        &generation.join("orbit.sock"),
+        eon_workspace_protocol::CONTROL_TIMEOUT,
+    );
     wait_for_ready(&window.control());
     let pair = live_identity(&generation.join("terminal-2.sock"));
     let marker = artifact_path(&generation.join("terminal-2.sock"), ".pending");
@@ -10231,8 +9866,7 @@ fn c38_set_aside_keeps_live_terminals_and_their_ids() {
     );
     let mut launch = window.command(&[]);
     launch.env("XDG_STATE_HOME", &state);
-    let mut supervisor = window.start(launch);
-    wait_for_ready(&window.control());
+    let mut supervisor = window.start_ready(launch);
     let run = |arguments: &[&str]| {
         eon_command(&window.binary)
             .args(arguments)
@@ -10293,8 +9927,7 @@ fn c38_cli_identity_targets_and_creation_results_keep_exact_membership() {
     let state = window.root.join("state");
     let mut launch = window.command(&[]);
     launch.env("XDG_STATE_HOME", &state);
-    let mut supervisor = window.start(launch);
-    wait_for_ready(&window.control());
+    let mut supervisor = window.start_ready(launch);
     let command = |arguments: &[&str]| {
         let mut command = eon_command(&window.binary);
         command
@@ -13459,7 +13092,7 @@ fn identity_record_retains_build_derived_launch_facts_and_recordless_recovery() 
     let launch = || {
         let mut command = window.command(&[]);
         command.arg("--dir").arg(&window.launch);
-        window.start(command)
+        window.start_ready(command)
     };
     // An already running pre-S2b lifetime retains its build-derived spelling.
     let versions = window.eon(&["versions"]);
@@ -13477,7 +13110,6 @@ fn identity_record_retains_build_derived_launch_facts_and_recordless_recovery() 
         Some(&window.root.join("session-bin/eon")),
     );
     let mut first = launch();
-    wait_for_ready(&window.control());
     let runtime = window.generation();
     let identity = runtime.join("identity");
     let original = fs::read(&identity).expect("fresh full Eon must publish identity");
@@ -13514,14 +13146,10 @@ fn identity_record_retains_build_derived_launch_facts_and_recordless_recovery() 
             .arg(&window.launch)
             .stderr(Stdio::piped());
         let mut child = command.spawn().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while child.try_wait().unwrap().is_none() {
-            if Instant::now() >= deadline {
-                child.kill().unwrap();
-                let _ = child.wait();
-                panic!("invalid identity did not refuse startup");
-            }
-            thread::sleep(Duration::from_millis(10));
+        if let Err(error) = child_exit(&mut child, Duration::from_secs(10)) {
+            child.kill().unwrap();
+            let _ = child.wait();
+            panic!("invalid identity did not refuse startup: {error}");
         }
         let output = child.wait_with_output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -13543,7 +13171,6 @@ fn identity_record_retains_build_derived_launch_facts_and_recordless_recovery() 
     fs::write(&identity, &retained).unwrap();
     fs::remove_file(runtime.join("eon")).unwrap();
     let mut recovered = launch();
-    wait_for_ready(&window.control());
     let snapshot = window.inspect("retained-identity");
     assert_eq!(snapshot.created_build.as_bytes(), creation);
     assert_eq!(snapshot.active_build.as_bytes(), generation);
@@ -13553,7 +13180,6 @@ fn identity_record_retains_build_derived_launch_facts_and_recordless_recovery() 
     window.crash(&mut recovered);
     fs::remove_file(&identity).unwrap();
     let mut recordless = launch();
-    wait_for_ready(&window.control());
     let snapshot = window.inspect("recordless-identity");
     assert_eq!(snapshot.created_build.as_bytes(), generation);
     assert_eq!(snapshot.active_build.as_bytes(), generation);
@@ -14426,30 +14052,24 @@ fn concurrent_launches_converge_and_generation_stop_is_owner_routed() {
     let generation = generation_runtime(&runtime);
     wait_for(&generation.join("eon.sock"));
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let first_is_supervisor = loop {
-        let first_status = first.child.try_wait().unwrap();
-        let second_status = second.child.try_wait().unwrap();
-        match (first_status, second_status) {
+    let first_is_supervisor = poll_until("one Eon launch attached", WAIT, |_| {
+        match (
+            first.child.try_wait().unwrap(),
+            second.child.try_wait().unwrap(),
+        ) {
             (None, Some(status)) => {
                 assert!(status.success(), "losing launch {status}: {:?}", stderrs());
-                break true;
+                Ok(true)
             }
             (Some(status), None) => {
                 assert!(status.success(), "losing launch {status}: {:?}", stderrs());
-                break false;
+                Ok(false)
             }
             (Some(_), Some(_)) => panic!("both concurrent Eon launches exited: {:?}", stderrs()),
-            (None, None) => {
-                assert!(
-                    Instant::now() < deadline,
-                    "neither Eon launch attached: {:?}",
-                    stderrs()
-                );
-                thread::sleep(Duration::from_millis(10));
-            }
+            (None, None) => Err(format!("{:?}", stderrs())),
         }
-    };
+    })
+    .unwrap();
     assert_eq!(fs::read_to_string(&orbit_log).unwrap().lines().count(), 1);
 
     let listed = invoke(&binary, &runtime, &config, &["window", "ls", "--json"]);
@@ -14494,10 +14114,10 @@ fn concurrent_launches_converge_and_generation_stop_is_owner_routed() {
 fn quit_command(root: &Path) -> Command {
     let mut command = eon_command(Path::new(env!("CARGO_BIN_EXE_eon")));
     command
-        .env("EON_RUNTIME_DIR", root.join("r"))
-        .env("EON_CONFIG_HOME", root.join("config"))
         .env("EON_ORBIT", root.join("orbit"))
         .env("EON_VENUS", root.join("venus"))
+        .env("EON_RUNTIME_DIR", root.join("r"))
+        .env("EON_CONFIG_HOME", root.join("config"))
         .env("EON_TEST_STOP", root.join("stop"))
         .env("EON_TEST_ORBIT_FOREGROUND", root.join("foreground"))
         .env_remove("EON_WINDOW_RUNTIME_DIR")
@@ -14554,17 +14174,15 @@ fn quit_workspace_with_config(extra_config: &str) -> (PathBuf, TestProcess) {
     }
     managed_orbit_executable(&root.join("orbit"));
     executable(&root.join("venus"), "#!/bin/sh\nexit 0\n");
-    let supervisor = TestProcess {
-        child: quit_command(&root)
+    let supervisor = TestProcess::spawn(
+        quit_command(&root)
             .arg("run")
             .env("EON_TEST_STOP_DELAY", root.join("stop-delay"))
             .env("EON_TEST_STOP_GATE", root.join("stop-gate"))
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-        stop: root.join("stop"),
-    };
+            .stderr(Stdio::null()),
+        root.join("stop"),
+    );
     wait_for_ready(&generation_runtime(&root.join("r")).join("eon.sock"));
     (root, supervisor)
 }
@@ -15312,8 +14930,7 @@ fn check_agent_auto_popup(primary: bool, relative_in_tab: Option<bool>, pin: boo
         .env("ROTA_CONFIG", &source)
         .env("CLAUDE_CONFIG_DIR", window.root.join("inherited-store"))
         .env("XDG_CONFIG_HOME", window.root.join("other-config"));
-    let mut supervisor = window.start(command);
-    wait_for_ready(&window.control());
+    let mut supervisor = window.start_ready(command);
     window.pair_launch("terminal-2");
     assert!(
         window
@@ -16793,11 +16410,7 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
             .checked_duration_since(Instant::now())
             .filter(|left| !left.is_zero())
             .expect("queued inspections exceeded one second");
-        // macOS refuses socket options once the supervisor has answered and
-        // closed; the read then ends at once, without the timeout.
-        if let Err(error) = stream.set_read_timeout(Some(remaining)) {
-            assert_eq!(error.raw_os_error(), Some(libc::EINVAL), "{error}");
-        }
+        bound_fixture_read(&stream, Some(remaining)).unwrap();
         let response = read_request(&mut stream);
         assert!(matches!(
             eon_workspace_protocol::v51::decode_lifecycle_response(&response).unwrap(),
@@ -18469,12 +18082,7 @@ fn generation_listener(runtime: &Path, id: &str) -> UnixListener {
 }
 
 fn read_request(stream: &mut UnixStream) -> Vec<u8> {
-    let mut request = vec![0; HEADER_BYTES];
-    stream.read_exact(&mut request).unwrap();
-    let length = declared_message_len(&request).unwrap();
-    request.resize(length, 0);
-    stream.read_exact(&mut request[HEADER_BYTES..]).unwrap();
-    request
+    read_control_frame(|buffer| stream.read_exact(buffer)).unwrap()
 }
 
 /// Reload distinguishes acceptance from unconfirmed effects and from refusal.
@@ -21028,9 +20636,7 @@ impl PairWindow {
     }
 
     fn spawn_scrollback(&self) -> TestProcess {
-        let process = self.start(self.scrollback_command());
-        wait_for_ready(&self.control());
-        process
+        self.start_ready(self.scrollback_command())
     }
 
     fn presentation_action(
@@ -21088,11 +20694,17 @@ impl PairWindow {
 }
 
 fn wait_for_removal(path: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while fs::symlink_metadata(path).is_ok() {
-        assert!(Instant::now() < deadline, "{} remained", path.display());
-        thread::sleep(Duration::from_millis(10));
-    }
+    poll_until(
+        "removed fixture path",
+        WAIT,
+        |_| match fs::symlink_metadata(path) {
+            Ok(_) => Err("path still exists"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Ok(())),
+            Err(error) => Ok(Err(error)),
+        },
+    )
+    .and_then(|result| result)
+    .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
 #[test]
@@ -21175,13 +20787,12 @@ fn editor_popup_socket_helper() {
         .open(root.join("editor-peers.log"))
         .unwrap();
     while !release.exists() && !stop.exists() {
+        // Acknowledge after applying the mode and draining any queued clients.
+        let requested = fs::read_to_string(&barrier).unwrap_or_default();
         let mode = fs::read_to_string(root.join("editor-mode")).unwrap_or_default();
         if mode == "refused" {
             listener.take();
         }
-        // A barrier read before draining: every connection made before it was
-        // set is queued, so after the drain its acknowledgement covers them.
-        let requested = fs::read_to_string(&barrier).unwrap_or_default();
         if let Some(listener) = &listener {
             loop {
                 match listener.accept() {
@@ -21338,9 +20949,7 @@ fn editor_popup_command(window: &PairWindow) -> Command {
 }
 
 fn start_editor_popup_window(window: &PairWindow) -> TestProcess {
-    let supervisor = window.start(editor_popup_command(window));
-    wait_for_ready(&window.control());
-    supervisor
+    window.start_ready(editor_popup_command(window))
 }
 
 fn pick_editor_popup_tab(window: &PairWindow) {
@@ -21404,8 +21013,7 @@ fn neovim_initial_edit_uses_the_popup_and_one_numeric_cursor_argument() {
     .unwrap();
     let mut command = editor_popup_command(&window);
     command.env_remove("EON_HX");
-    let mut supervisor = window.start(command);
-    wait_for_ready(&window.control());
+    let mut supervisor = window.start_ready(command);
     pick_editor_popup_tab(&window);
     let edited = edit_as(&window, OsStr::new("a.txt:2:3"), None);
     assert!(edited.status.success(), "{edited:?}");
@@ -21645,8 +21253,7 @@ fn neovim_editor_key_launch_without_helix_keeps_identity_and_cleans_its_listener
         .env_remove("EON_HX")
         .env_remove("VISUAL")
         .env("EDITOR", "nvim");
-    let mut supervisor = window.start(command);
-    wait_for_ready(&window.control());
+    let mut supervisor = window.start_ready(command);
     pick_editor_popup_tab(&window);
     let popup = open_editor_popup(&window, "nvim-key");
     let endpoint = Path::new(OsStr::from_bytes(&popup.endpoint));
@@ -21962,7 +21569,14 @@ fn editor_edit_failures_preserve_topology_and_selection_without_a_second_editor(
     assert!(edit_as(&window, OsStr::new("a.txt"), None).status.success());
     wait_for_lines(&window.root.join("editor-open.log"), 1);
     window.invoke_popup("show-files", "files", None);
-    let before = stable_tabs(&window.inspect("before-failure").tabs);
+    let snapshot = window.inspect("before-failure");
+    let session = &snapshot.tabs[0]
+        .popups
+        .iter()
+        .find(|popup| popup.entry == "editor")
+        .unwrap()
+        .session;
+    let before = stable_tabs(&snapshot.tabs);
     for (mode, code) in [
         ("rejected", "editor-rejected"),
         ("invalid", "editor-rejected"),
@@ -21975,7 +21589,7 @@ fn editor_edit_failures_preserve_topology_and_selection_without_a_second_editor(
         fs::write(window.root.join("editor-mode"), mode).unwrap();
         // The refused mode closes the listening descriptor before this request.
         if mode == "refused" {
-            thread::sleep(Duration::from_millis(30));
+            editor_barrier(&window, session, 1);
         }
         let failed = edit_as(&window, OsStr::new("b.txt"), None);
         assert_eq!(failed.status.code(), Some(1), "{mode}: {failed:?}");
@@ -22419,15 +22033,17 @@ fn scrollback_opens_a_private_snapshot_and_removes_it_when_its_popup_ends() {
 fn editor_barrier(window: &PairWindow, session: &str, round: usize) {
     let request = window.root.join(format!("editor-barrier.{session}"));
     let done = window.root.join(format!("editor-barrier.{session}.done"));
-    fs::write(&request, round.to_string()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while fs::read_to_string(&done).unwrap_or_default() != round.to_string() {
-        assert!(
-            Instant::now() < deadline,
-            "{session} did not drain round {round}"
-        );
-        thread::sleep(Duration::from_millis(5));
-    }
+    let round = round.to_string();
+    fs::write(&request, &round).unwrap();
+    poll_until(
+        "editor drain acknowledgement",
+        Duration::from_secs(10),
+        |_| {
+            let observed = fs::read_to_string(&done).unwrap_or_default();
+            (observed == round).then_some(()).ok_or(observed)
+        },
+    )
+    .unwrap_or_else(|error| panic!("{session}, round {round}: {error}"));
 }
 
 /// The longest Unix socket path this platform binds, as Runtime computes it.
@@ -22871,8 +22487,7 @@ fn terminals_do_not_inherit_a_launching_neovim_server() {
         command
             .env("NVIM", &server)
             .env("NVIM_LISTEN_ADDRESS", &server);
-        let mut supervisor = window.start(command);
-        wait_for_ready(&window.control());
+        let mut supervisor = window.start_ready(command);
         pick_editor_popup_tab(&window);
         let created = window.eon(&["pane", "create", "--json"]);
         assert!(created.status.success(), "{created:?}");
@@ -27637,24 +27252,18 @@ fn google_collection_never_executes_agy_planted_in_the_supervisor_start_director
         .collect::<Vec<_>>();
     let mut command = window.command(&[]);
     command.env("PATH", std::env::join_paths(path).unwrap());
-    let mut supervisor = window.start(command);
-    wait_for_ready(&window.control());
+    let mut supervisor = window.start_ready(command);
     let generation = window.generation();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut request = 0;
-    let failure = loop {
-        request += 1;
-        let snapshot = window.inspect(&format!("google-start-{request}"));
-        assert!(snapshot.google_quota.is_none());
-        if let Some(failure) = snapshot.google_quota_failure {
-            break failure;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "Google worker did not attempt collection"
-        );
-        thread::sleep(Duration::from_millis(10));
-    };
+    let failure = wait_for_snapshot(
+        &window.control(),
+        "Google collection attempted",
+        |snapshot| {
+            assert!(snapshot.google_quota.is_none());
+            snapshot.google_quota_failure.is_some()
+        },
+    )
+    .google_quota_failure
+    .unwrap();
     assert!(
         !marker.exists(),
         "the unattended collector ran a planted agy"
@@ -27725,8 +27334,7 @@ fn agent_native_quota_matches_session_json_for_stored_facts_without_spawning_eon
         );
         let mut command = window.command(&[]);
         command.env("EON_CODEXBAR", &collector);
-        let mut supervisor = window.start(command);
-        wait_for_ready(&window.control());
+        let mut supervisor = window.start_ready(command);
         let generation = window.generation();
         if failed {
             wait_for_snapshot(&window.control(), "quota-failure", |snapshot| {
