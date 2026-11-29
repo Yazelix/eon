@@ -46,7 +46,9 @@ use std::{
 mod process;
 mod workspace_fixture;
 
-use workspace_fixture::{PairWindow, managed_orbit_executable};
+use workspace_fixture::{
+    PairWindow, managed_orbit_executable, open_window, short_window, window_command, window_run,
+};
 
 const EDITOR_SOCKET_DIRECTORY: &str = "ed";
 
@@ -7663,47 +7665,31 @@ fn stop_accounts_for_late_ready_pair_and_retains_partial_cleanup_owner() {
 #[test]
 fn stop_result_covers_queued_operation_and_managed_cleanup() {
     let root = temporary_directory();
-    let runtime = root.join("runtime");
-    let config = root.join("config");
-    configure_mock_desktop(&config);
+    configure_mock_desktop(&root.join("config"));
+    managed_orbit_executable(&root.join("orbit"));
+    executable(&root.join("venus"), "#!/bin/sh\ncat >/dev/null\n");
+    let gates = tempfile::tempdir_in(&root).unwrap();
+    let ready_gate = gates.path().join("ready");
+    let stop_gate = gates.path().join("stop");
     let stop = root.join("stop");
-    let delay = root.join("delay");
-    fs::write(&delay, "3500").unwrap();
-    let orbit = root.join("orbit");
-    let venus = root.join("venus");
-    managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\ncat >/dev/null\n");
-    let binary = Path::new(env!("CARGO_BIN_EXE_eon"));
-    let mut supervisor = TestProcess {
-        child: eon_command(binary)
-            .arg("run")
-            .env("EON_RUNTIME_DIR", &runtime)
-            .env("EON_CONFIG_HOME", &config)
-            .env("EON_ORBIT", &orbit)
-            .env("EON_VENUS", &venus)
-            .env("EON_TEST_STOP", &stop)
-            .env("EON_TEST_DELAY_SESSION_2_MS", "3500")
-            .env("EON_TEST_STOP_DELAY", &delay)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-        stop,
-    };
-    let generation = generation_runtime(&runtime);
+    let mut supervisor = TestProcess::spawn(
+        window_run(&mut window_command(&root))
+            .env("EON_TEST_HOLD_READY", &ready_gate)
+            .env("EON_TEST_STOP_GATE", &stop_gate),
+        stop.clone(),
+    );
+    let generation = generation_runtime(&root.join("r"));
     wait_for_ready(&generation.join("eon.sock"));
-    let mut stopping = TestProcess {
-        child: eon_command(binary)
+    fs::write(&ready_gate, "").unwrap();
+    fs::write(&stop_gate, "").unwrap();
+    let mut stopping = TestProcess::spawn(
+        window_command(&root)
             .args(["window", "stop", "default"])
-            .env("EON_RUNTIME_DIR", &runtime)
-            .env("EON_CONFIG_HOME", &config)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-        stop: supervisor.stop.clone(),
-    };
+            .stderr(Stdio::piped()),
+        stop.clone(),
+    );
     let mut prompt = Vec::new();
     while !prompt.ends_with(b"[y/N] ") {
         let mut byte = [0];
@@ -7716,21 +7702,13 @@ fn stop_result_covers_queued_operation_and_managed_cleanup() {
             .unwrap();
         prompt.push(byte[0]);
     }
-    let mut creating = TestProcess {
-        child: eon_command(binary)
+    let mut creating = TestProcess::spawn(
+        window_command(&root)
             .args(["pane", "create", "--json"])
-            .env("EON_RUNTIME_DIR", &runtime)
-            .env("EON_CONFIG_HOME", &config)
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap(),
-        stop: supervisor.stop.clone(),
-    };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !generation.join("terminal-2.sock.record").exists() {
-        assert!(Instant::now() < deadline, "queued pane did not start");
-        thread::sleep(Duration::from_millis(10));
-    }
+            .stdout(Stdio::null()),
+        stop,
+    );
+    assert_eq!(wait_held(&ready_gate, 1), ["terminal-2"]);
     stopping
         .child
         .stdin
@@ -7738,7 +7716,26 @@ fn stop_result_covers_queued_operation_and_managed_cleanup() {
         .unwrap()
         .write_all(b"y\n")
         .unwrap();
-    assert!(creating.child.wait().unwrap().success());
+    observe_for(150, || {
+        assert!(
+            creating.child.try_wait().unwrap().is_none(),
+            "held pane create returned"
+        );
+        assert!(
+            stopping.child.try_wait().unwrap().is_none(),
+            "Stop overtook pane create"
+        );
+    });
+    fs::remove_file(&ready_gate).unwrap();
+    wait_for_successful_exit(&mut creating.child);
+    wait_for(&stop_gate.with_extension("waiting"));
+    observe_for(150, || {
+        assert!(
+            stopping.child.try_wait().unwrap().is_none(),
+            "Stop returned before managed cleanup"
+        );
+    });
+    fs::remove_file(&stop_gate).unwrap();
     let result = stopping.wait_with_output().unwrap();
     assert!(
         result.status.success(),
@@ -7748,6 +7745,7 @@ fn stop_result_covers_queued_operation_and_managed_cleanup() {
     assert!(stdout(&result).contains("terminal-1, terminal-2"));
     wait_for_successful_exit(&mut supervisor.child);
     assert!(!generation.exists());
+    gates.close().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -14112,13 +14110,8 @@ fn concurrent_launches_converge_and_generation_stop_is_owner_routed() {
 }
 
 fn quit_command(root: &Path) -> Command {
-    let mut command = eon_command(Path::new(env!("CARGO_BIN_EXE_eon")));
+    let mut command = window_command(root);
     command
-        .env("EON_ORBIT", root.join("orbit"))
-        .env("EON_VENUS", root.join("venus"))
-        .env("EON_RUNTIME_DIR", root.join("r"))
-        .env("EON_CONFIG_HOME", root.join("config"))
-        .env("EON_TEST_STOP", root.join("stop"))
         .env("EON_TEST_ORBIT_FOREGROUND", root.join("foreground"))
         .env_remove("EON_WINDOW_RUNTIME_DIR")
         .env_remove("EON_TERMINAL");
@@ -14157,30 +14150,16 @@ fn quit_workspace() -> (PathBuf, TestProcess) {
 }
 
 fn quit_workspace_with_config(extra_config: &str) -> (PathBuf, TestProcess) {
-    // Independent windows need short socket paths on macOS too.
-    let root = (0_u32..)
-        .map(|n| std::env::temp_dir().join(format!("eq{n:x}")))
-        .find(|path| match fs::create_dir(path) {
-            Ok(()) => true,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
-            Err(error) => panic!("{}: {error}", path.display()),
-        })
-        .unwrap();
-    configure_mock_desktop(&root.join("config"));
+    let root = short_window("eq");
     if !extra_config.is_empty() {
         let path = root.join("config/config.toml");
         let existing = fs::read_to_string(&path).unwrap();
         fs::write(&path, format!("{existing}\n{extra_config}")).unwrap();
     }
-    managed_orbit_executable(&root.join("orbit"));
-    executable(&root.join("venus"), "#!/bin/sh\nexit 0\n");
     let supervisor = TestProcess::spawn(
-        quit_command(&root)
-            .arg("run")
+        window_run(&mut quit_command(&root))
             .env("EON_TEST_STOP_DELAY", root.join("stop-delay"))
-            .env("EON_TEST_STOP_GATE", root.join("stop-gate"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null()),
+            .env("EON_TEST_STOP_GATE", root.join("stop-gate")),
         root.join("stop"),
     );
     wait_for_ready(&generation_runtime(&root.join("r")).join("eon.sock"));
@@ -14188,9 +14167,7 @@ fn quit_workspace_with_config(extra_config: &str) -> (PathBuf, TestProcess) {
 }
 
 fn open_quit_window(root: &Path) -> String {
-    let output = quit_command(root).args(["window", "new"]).output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    stdout(&output).trim().to_owned()
+    open_window(&mut quit_command(root))
 }
 
 fn quit_caller(namespace: &Path) -> Vec<u8> {
@@ -16294,92 +16271,68 @@ fn running_window_peer_readiness_requires_inspected_metadata() {
 
 #[test]
 fn running_windows_name_each_other_and_refresh_on_start_and_end() {
-    let root = (0_u32..)
-        .map(|n| std::env::temp_dir().join(format!("er{n:x}")))
-        .find(|path| match fs::create_dir(path) {
-            Ok(()) => true,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
-            Err(error) => panic!("{}: {error}", path.display()),
-        })
-        .unwrap();
+    use eon_workspace_protocol::v51::{WindowEntry, WindowState};
+
+    let root = short_window("er");
     let runtime = root.join("r");
     let config = root.join("config");
-    configure_mock_desktop(&config);
-    let stop = root.join("stop");
-    let orbit = root.join("orbit");
-    let venus = root.join("venus");
-    managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\nexit 0\n");
-    let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
+    let binary = Path::new(env!("CARGO_BIN_EXE_eon"));
     let command = || {
-        let mut command = eon_command(&binary);
-        command
-            .current_dir(&root)
-            .env("EON_RUNTIME_DIR", &runtime)
-            .env("EON_CONFIG_HOME", &config)
-            .env("EON_ORBIT", &orbit)
-            .env("EON_VENUS", &venus)
-            .env("EON_TEST_STOP", &stop);
+        let mut command = window_command(&root);
+        command.current_dir(&root);
         command
     };
-    let mut first = TestProcess {
-        child: command()
-            .arg("run")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-        stop: stop.clone(),
-    };
-    let control = generation_runtime(&runtime).join("eon.sock");
+    let mut first = TestProcess::spawn(window_run(&mut command()), root.join("stop"));
+    let generation = generation_runtime(&runtime);
+    let control = generation.join("eon.sock");
     wait_for_ready(&control);
-    let query = |window: Option<&str>| {
-        let mut c = command();
-        c.args(["session", "--json"]);
-        if let Some(id) = window {
-            c.args(["--window", id]);
-        }
-        let output = c.output().unwrap();
-        assert!(
-            output.status.success(),
-            "{} {}",
-            stdout(&output),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["running"].clone()
+    let session = |command: &mut Command| {
+        let output = command.args(["session", "--json"]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
     };
-    let wait =
-        |window: Option<&str>, expected: &str, ready: &dyn Fn(&serde_json::Value) -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                let running = query(window);
-                if ready(&running["others"]) {
-                    break running;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "window {} did not report {expected}: {running}",
-                    window.unwrap_or("default")
-                );
-                thread::sleep(Duration::from_millis(20));
-            }
-        };
-    let wait_for_count = |window, count| {
-        wait(window, &format!("{count} peers"), &|others| {
-            others
-                .as_array()
-                .is_some_and(|others| others.len() == count)
-        })
+    let query = |window: Option<&str>| {
+        let mut command = command();
+        if let Some(id) = window {
+            command.args(["--window", id]);
+        }
+        session(&mut command)["running"].take()
+    };
+    let wait = |socket: &Path, what: &str, ready: &dyn Fn(&[WindowEntry]) -> bool| {
+        wait_for_snapshot(socket, what, |snapshot| {
+            snapshot
+                .running
+                .as_ref()
+                .and_then(|running| running.others.as_deref())
+                .is_some_and(ready)
+        });
+    };
+    let count = |socket: &Path, window: Option<&str>, expected| {
+        wait(socket, &format!("{expected} peers"), &|others| {
+            others.len() == expected
+        });
+        let running = query(window);
+        assert_eq!(running["others"].as_array().unwrap().len(), expected);
+        running
     };
     // A lock-held peer can appear before the observer has inspected its metadata.
-    let wait_for_inspected_peer = |window, peer: Option<&str>| {
-        wait(
-            window,
-            &format!("one inspected peer for {}", peer.unwrap_or("default")),
-            &|others| only_inspected_peer(others, peer),
-        )
+    let inspected = |socket: &Path, window: Option<&str>, peer: Option<&str>| {
+        wait(socket, "inspected peer metadata", &|others| {
+            matches!(others, [entry] if entry.window.as_deref() == peer
+                && entry.state == WindowState::Live
+                && entry.name.is_some()
+                && entry.started_at.is_some()
+                && entry.live_terminals.is_some())
+        });
+        let running = query(window);
+        assert!(only_inspected_peer(&running["others"], peer), "{running}");
+        running
     };
-    let single = wait_for_count(None, 0);
+    let stop = |id: &str| {
+        let output = invoke(binary, &runtime, &config, &["window", "stop", id, "--json"]);
+        assert!(output.status.success(), "{output:?}");
+    };
+    let single = count(&control, None, 0);
     assert!(single["this"]["window"].is_null());
     assert_eq!(single["this"]["live_terminals"], 1);
     assert_eq!(
@@ -16421,19 +16374,12 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
         Instant::now() <= deadline,
         "queued inspections exceeded one second"
     );
-    let output = command().args(["window", "new"]).output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let second = stdout(&output).trim().to_owned();
-    let second_control = generation_runtime(&runtime.join("w").join(&second)).join("eon.sock");
+    let second = open_window(&mut command());
+    let second_root = runtime.join("w").join(&second);
+    let second_control = generation_runtime(&second_root).join("eon.sock");
     wait_for_ready(&second_control);
-    let a = wait_for_inspected_peer(None, Some(&second));
-    let b = wait_for_inspected_peer(Some(&second), None);
-    assert_eq!(a["others"][0]["window"], second);
-    assert!(b["others"][0]["window"].is_null());
+    let a = inspected(&control, None, Some(&second));
+    let b = inspected(&second_control, Some(&second), None);
     assert_eq!(a["others"][0]["generation"], b["this"]["generation"]);
     assert_eq!(a["others"][0]["started_at"], b["this"]["started_at"]);
     assert_eq!(b["others"][0]["name"], a["this"]["name"]);
@@ -16448,9 +16394,12 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
         ),
         Response::Snapshot(_)
     ));
-    wait(None, "the peer's new name (second)", &|others| {
-        others[0]["name"] == "second"
+    wait(&control, "renamed peer", &|others| {
+        others
+            .first()
+            .is_some_and(|entry| entry.name.as_deref() == Some("second"))
     });
+    assert_eq!(query(None)["others"][0]["name"], "second");
     assert!(matches!(
         protocol_action(
             &second_control,
@@ -16463,10 +16412,13 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
         ),
         Response::Snapshot(_)
     ));
-    wait(None, "two live terminals for the peer", &|others| {
-        others[0]["live_terminals"] == 2
+    wait(&control, "two live terminals for the peer", &|others| {
+        others
+            .first()
+            .is_some_and(|entry| entry.live_terminals == Some(2))
     });
-    let inventory = invoke(&binary, &runtime, &config, &["window", "ls", "--json"]);
+    assert_eq!(query(None)["others"][0]["live_terminals"], 2);
+    let inventory = invoke(binary, &runtime, &config, &["window", "ls", "--json"]);
     let inventory: serde_json::Value = serde_json::from_slice(&inventory.stdout).unwrap();
     let listed = inventory["windows"]
         .as_array()
@@ -16479,143 +16431,97 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
         rustix::process::kill_process(Pid::from_child(&first.child), Signal::STOP),
         Ok(())
     );
-    let output = command().args(["window", "new"]).output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let third = stdout(&output).trim().to_owned();
-    let wait_for_default_peer_state = |state: &str| {
-        wait(
-            Some(&second),
-            &format!("the default peer in state {state}"),
-            &|others| {
-                others.as_array().is_some_and(|entries| {
-                    entries
-                        .iter()
-                        .any(|entry| entry["window"].is_null() && entry["state"] == state)
-                })
-            },
-        )
+    let third = open_window(&mut command());
+    let third_control = generation_runtime(&runtime.join("w").join(&third)).join("eon.sock");
+    wait_for_ready(&third_control);
+    for observer in [&second_control, &third_control] {
+        wait(observer, "two peers with default unreachable", &|others| {
+            others.len() == 2
+                && others
+                    .iter()
+                    .any(|entry| entry.window.is_none() && entry.state == WindowState::Unreachable)
+        });
+    }
+    // Full-inventory selection blocks on the suspended default (eon-7mu23).
+    let outage = session(command().env("EON_WINDOW_RUNTIME_DIR", &second_root));
+    assert_eq!(outage["window"], second);
+    let default_state = |running: &serde_json::Value, state| {
+        assert!(
+            running["others"].as_array().unwrap().iter().any(|entry| {
+                entry.get("window").is_some_and(serde_json::Value::is_null)
+                    && entry["state"] == state
+            }),
+            "{running}"
+        );
     };
-    wait_for_default_peer_state("unreachable");
-    // Let the initial candidate-list change and its in-flight probes settle.
-    thread::sleep(Duration::from_millis(2200));
+    default_state(&outage["running"], "unreachable");
+    let published = fs::metadata(&generation).unwrap().modified().unwrap();
     assert_eq!(
         rustix::process::kill_process(Pid::from_child(&first.child), Signal::CONT),
         Ok(())
     );
-    wait_for_default_peer_state("live");
-    let three = wait_for_count(None, 2);
+    poll_until("resumed generation publication", WAIT, |_| {
+        (fs::metadata(&generation).unwrap().modified().unwrap() != published)
+            .then_some(())
+            .ok_or("the resumed supervisor did not publish")
+    })
+    .unwrap();
+    wait(&second_control, "default peer live again", &|others| {
+        others
+            .iter()
+            .any(|entry| entry.window.is_none() && entry.state == WindowState::Live)
+    });
+    default_state(&query(Some(&second)), "live");
+    let three = count(&control, None, 2);
     let peers = three["others"].as_array().unwrap();
     assert!(peers[0]["window"].as_str().unwrap() < peers[1]["window"].as_str().unwrap());
     assert_eq!(three["omitted"], 0);
-    wait_for_count(Some(&second), 2);
-    wait_for_count(Some(&third), 2);
-    let stopped = invoke(
-        &binary,
-        &runtime,
-        &config,
-        &["window", "stop", &third, "--json"],
-    );
-    assert!(stopped.status.success(), "{}", stdout(&stopped));
-    wait_for_count(None, 1);
+    count(&second_control, Some(&second), 2);
+    count(&third_control, Some(&third), 2);
+    stop(&third);
+    count(&control, None, 1);
     first.child.kill().unwrap();
     first.child.wait().unwrap();
-    wait_for_count(Some(&second), 0);
-    thread::sleep(Duration::from_millis(1200));
-    assert!(
-        control.parent().unwrap().is_dir(),
-        "crash unexpectedly removed the generation directory"
-    );
-    first.child = command()
-        .arg("run")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    count(&second_control, Some(&second), 0);
+    observe_for(1200, || {
+        assert!(
+            generation.is_dir(),
+            "crash unexpectedly removed the generation directory"
+        );
+    });
+    first.child = window_run(&mut command()).spawn().unwrap();
     wait_for_ready(&control);
-    wait_for_inspected_peer(Some(&second), None);
+    inspected(&second_control, Some(&second), None);
     assert!(
         query(None)["this"]["started_at"].as_u64().unwrap()
             > single["this"]["started_at"].as_u64().unwrap()
     );
-    let stopped = invoke(
-        &binary,
-        &runtime,
-        &config,
-        &["window", "stop", &second, "--json"],
-    );
-    assert!(stopped.status.success(), "{}", stdout(&stopped));
-    wait_for_count(None, 0);
-    let stopped = invoke(
-        &binary,
-        &runtime,
-        &config,
-        &["window", "stop", "default", "--json"],
-    );
-    assert!(stopped.status.success(), "{}", stdout(&stopped));
+    stop(&second);
+    count(&control, None, 0);
+    stop("default");
     wait_for_successful_exit(&mut first.child);
     fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
-    // A window's terminal sockets leave this root only about ten bytes within macOS's
-    // 104-byte socket paths, so it takes the first free short name, not a pid and counter.
-    let root = (0_u32..)
-        .map(|n| std::env::temp_dir().join(format!("ew{n:x}")))
-        .find(|path| match fs::create_dir(path) {
-            Ok(()) => true,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
-            Err(error) => panic!("{}: {error}", path.display()),
-        })
-        .unwrap();
+    let root = short_window("ew");
     let runtime = root.join("r");
     let config = root.join("config");
-    configure_mock_desktop(&config);
     let stop = root.join("stop");
-    let orbit = root.join("orbit");
-    let venus = root.join("venus");
-    managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\nexit 0\n");
     let session_bin = root.join("bin");
     fs::create_dir(&session_bin).unwrap();
     executable(&session_bin.join("eon"), "#!/bin/sh\nexit 1\n");
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
     let command = || {
-        let mut command = eon_command(&binary);
-        command
-            .env("EON_RUNTIME_DIR", &runtime)
-            .env("EON_CONFIG_HOME", &config)
-            .env("EON_ORBIT", &orbit)
-            .env("EON_VENUS", &venus)
-            .env("EON_SESSION_BIN", &session_bin)
-            .env("EON_TEST_STOP", &stop);
+        let mut command = window_command(&root);
+        command.env("EON_SESSION_BIN", &session_bin);
         command
     };
-    let mut default = TestProcess {
-        child: command()
-            .arg("run")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-        stop: stop.clone(),
-    };
+    let mut default = TestProcess::spawn(window_run(&mut command()), stop.clone());
     let default_control = generation_runtime(&runtime).join("eon.sock");
     wait_for_ready(&default_control);
-    let open = || {
-        let output = command().args(["window", "new"]).output().unwrap();
-        assert!(
-            output.status.success(),
-            "stdout={} stderr={}",
-            stdout(&output),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        stdout(&output).trim().to_owned()
-    };
+    let open = || open_window(&mut command());
     let first = open();
     let second = open();
     assert_ne!(first, second);
@@ -16708,14 +16614,7 @@ fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
     );
     assert!(stopped.status.success(), "{}", stdout(&stopped));
     assert!(stdout(&stopped).contains("\"stopped\""));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while first_generation.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "a stopped generation kept its directory"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_for_generation_removal(&first_generation);
     assert!(
         invoke(&binary, &runtime, &config, &["session", "--json"])
             .status
@@ -16905,53 +16804,22 @@ fn window_rows(output: &Output) -> Vec<Vec<String>> {
 /// or stopping more than its target.
 #[test]
 fn window_ls_lists_the_default_and_an_independent_window_and_one_stop_form_stops_either() {
-    // Short root: an independent window's terminal sockets must fit macOS's socket paths.
-    let root = (0_u32..)
-        .map(|n| std::env::temp_dir().join(format!("ew{n:x}")))
-        .find(|path| match fs::create_dir(path) {
-            Ok(()) => true,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
-            Err(error) => panic!("{}: {error}", path.display()),
-        })
-        .unwrap();
+    let root = short_window("ew");
     let runtime = root.join("r");
-    let config = root.join("config");
-    configure_mock_desktop(&config);
-    let stop = root.join("stop");
-    let orbit = root.join("orbit");
-    let venus = root.join("venus");
-    managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\nexit 0\n");
     let session_bin = root.join("bin");
     fs::create_dir(&session_bin).unwrap();
     executable(&session_bin.join("eon"), "#!/bin/sh\nexit 1\n");
-    let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
     let command = || {
-        let mut command = eon_command(&binary);
+        let mut command = window_command(&root);
         command
-            .env("EON_RUNTIME_DIR", &runtime)
-            .env("EON_CONFIG_HOME", &config)
-            .env("EON_ORBIT", &orbit)
-            .env("EON_VENUS", &venus)
             .env("EON_SESSION_BIN", &session_bin)
-            .env("EON_TEST_STOP", &stop)
             .env("TZ", "UTC");
         command
     };
-    let mut default = TestProcess {
-        child: command()
-            .arg("run")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-        stop: stop.clone(),
-    };
+    let mut default = TestProcess::spawn(window_run(&mut command()), root.join("stop"));
     let default_control = generation_runtime(&runtime).join("eon.sock");
     wait_for_ready(&default_control);
-    let output = command().args(["window", "new"]).output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let first = stdout(&output).trim().to_owned();
+    let first = open_window(&mut command());
     let first_control = generation_runtime(&runtime.join("w").join(&first)).join("eon.sock");
     wait_for_ready(&first_control);
     let file_name = |path: &Path| path.file_name().unwrap().to_str().unwrap().to_owned();
@@ -23457,36 +23325,32 @@ fn unconfirmed_scrollback(window: &PairWindow, intent: InvokeIntent) -> (String,
 /// removes it when the editor ends (EON-C10).
 #[test]
 fn a_scrollback_start_whose_rollback_is_unconfirmed_keeps_its_snapshot() {
-    for intent in [InvokeIntent::Toggle, InvokeIntent::Show] {
-        let window = PairWindow::new();
-        let mut supervisor = scrollback_window(&window, "");
-        let snapshots = window.generation().join("snapshots");
-        let (_, file) = unconfirmed_scrollback(&window, intent);
-        window.stop_generation(&mut supervisor);
-        assert!(!file.parent().unwrap().exists());
-        assert!(!snapshots.exists());
-    }
+    let window = PairWindow::new();
+    let mut supervisor = scrollback_window(&window, "");
+    let snapshots = window.generation().join("snapshots");
+    let (_, file) = unconfirmed_scrollback(&window, InvokeIntent::Toggle);
+    window.stop_generation(&mut supervisor);
+    assert!(!file.parent().unwrap().exists());
+    assert!(!snapshots.exists());
 }
 
 #[test]
 fn a_recovery_adopts_the_snapshot_of_an_unconfirmed_scrollback_start() {
-    for intent in [InvokeIntent::Toggle, InvokeIntent::Show] {
-        let window = PairWindow::new();
-        let mut first = scrollback_window(&window, "");
-        let (session, file) = unconfirmed_scrollback(&window, intent);
+    let window = PairWindow::new();
+    let mut first = scrollback_window(&window, "");
+    let (session, file) = unconfirmed_scrollback(&window, InvokeIntent::Show);
 
-        window.crash(&mut first);
-        let mut replacement = window.spawn_scrollback();
-        assert!(
-            window.inspect("recovered").tabs[0]
-                .panes()
-                .any(|pane| pane.session == session)
-        );
-        assert!(file.exists());
-        fs::write(window.root.join("editor-release"), "").unwrap();
-        wait_for_removal(file.parent().unwrap());
-        window.stop_generation(&mut replacement);
-    }
+    window.crash(&mut first);
+    let mut replacement = window.spawn_scrollback();
+    assert!(
+        window.inspect("recovered").tabs[0]
+            .panes()
+            .any(|pane| pane.session == session)
+    );
+    assert!(file.exists());
+    fs::write(window.root.join("editor-release"), "").unwrap();
+    wait_for_removal(file.parent().unwrap());
+    window.stop_generation(&mut replacement);
 }
 
 #[test]

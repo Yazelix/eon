@@ -1,5 +1,46 @@
 use super::*;
 
+/// Take the first free short name. Independent terminal socket paths have
+/// about ten bytes to spare in the 104-byte macOS socket address field.
+pub(super) fn short_window(prefix: &str) -> PathBuf {
+    let root = (0_u32..)
+        .map(|n| std::env::temp_dir().join(format!("{prefix}{n:x}")))
+        .find(|path| match fs::create_dir(path) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(error) => panic!("{}: {error}", path.display()),
+        })
+        .unwrap();
+    configure_mock_desktop(&root.join("config"));
+    managed_orbit_executable(&root.join("orbit"));
+    executable(&root.join("venus"), "#!/bin/sh\nexit 0\n");
+    root
+}
+
+pub(super) fn window_command(root: &Path) -> Command {
+    let mut command = eon_command(Path::new(env!("CARGO_BIN_EXE_eon")));
+    command
+        .env("EON_RUNTIME_DIR", root.join("r"))
+        .env("EON_CONFIG_HOME", root.join("config"))
+        .env("EON_ORBIT", root.join("orbit"))
+        .env("EON_VENUS", root.join("venus"))
+        .env("EON_TEST_STOP", root.join("stop"));
+    command
+}
+
+pub(super) fn window_run(command: &mut Command) -> &mut Command {
+    command
+        .arg("run")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+}
+
+pub(super) fn open_window(command: &mut Command) -> String {
+    let output = command.args(["window", "new"]).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    stdout(&output).trim().to_owned()
+}
+
 pub(super) fn managed_orbit_executable(path: &Path) {
     let helper = std::env::current_exe().unwrap();
     executable(

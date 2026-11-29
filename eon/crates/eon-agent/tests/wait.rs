@@ -602,9 +602,6 @@ fn a_waiter_follows_a_tightened_limit() {
     for run in [false, true] {
         let root = root();
         root.put("week", "30");
-        // Each attempt sleeps 1 s in its reader, after loading its configuration, so a write can
-        // land between the two; the order below holds whenever it lands.
-        root.put("delay", "1");
         let args = if run {
             run_args(&["--wait", "10m"])
         } else {

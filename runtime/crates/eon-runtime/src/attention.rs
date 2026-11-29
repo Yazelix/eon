@@ -4090,6 +4090,7 @@ done
                 .unwrap();
             let expect = |attention: &mut Attention, sessions: &mut [RunningSession], expected| {
                 eprintln!("preexisting={preexisting}, expected={expected:?}");
+                attention.defer_poll_until(Instant::now());
                 poll_until(attention, &targets, sessions, |attention| {
                     state(attention, &targets, "terminal-1", Instant::now()) == Some(expected)
                 });

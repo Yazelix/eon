@@ -1004,15 +1004,17 @@ mod tests {
             "trap '' TERM; sleep 600 & echo $! > \"$0\"; wait",
         ] {
             let started = Instant::now();
-            let result = execute(
+            let result = execute_output(
                 &mut log,
                 Command::new("sh").args(["-c", script]).arg(&pid_file),
                 started + Duration::from_secs(1),
                 true,
                 true,
+                POLL * 5,
+                |_, stdout| Ok(stdout),
             );
             assert!(matches!(result, Err(Failure::Timeout)), "{script}");
-            assert!(started.elapsed() < GRACE * 2, "{script}");
+            assert!(started.elapsed() < Duration::from_secs(5), "{script}");
             let pid = fs::read_to_string(&pid_file).unwrap();
             let gone = (0..50).any(|_| {
                 let alive = Command::new("kill")

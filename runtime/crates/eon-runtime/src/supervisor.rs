@@ -7144,7 +7144,7 @@ mod tests {
             if case == "permissions" {
                 fs::set_permissions(&registry_root, fs::Permissions::from_mode(0o755)).unwrap();
             }
-            script(&root.join("venus"), "#!/bin/sh\nexec sleep 60\n");
+            script(&root.join("venus"), "#!/bin/sh\nexec cat >/dev/null\n");
             let mut inputs = crate::fixtures::inputs();
             inputs.orbit = std::env::var_os("ORBIT_BIN").unwrap().into();
             let log = DiagnosticLog::open_in(Ok(root.join("orbit-logs")), &generation, "eon");
@@ -7314,6 +7314,16 @@ mod tests {
             let _ = rustix::process::waitpid(
                 Some(Pid::from_raw(pid).unwrap()),
                 rustix::process::WaitOptions::empty(),
+            );
+            let log = fs::read_dir(root.join("logs"))
+                .unwrap()
+                .map(|entry| entry.unwrap())
+                .find(|entry| entry.file_type().unwrap().is_file())
+                .unwrap();
+            let log = fs::read_to_string(log.path()).unwrap();
+            assert!(
+                log.contains("Eon Desktop exited: exit status: 0"),
+                "{case}: {log}"
             );
             drop(held);
             if case == "corrupt" {
