@@ -951,6 +951,7 @@ dependencies = [
 name = "eon-boat"
 version = "0.1.0"
 dependencies = [
+ "eon-test-support",
  "fs2",
  "libc",
  "rota-cli",

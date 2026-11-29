@@ -1,14 +1,14 @@
 //! Following a detached Boat command until it ends. A lost `exec --attach` stream is
 //! not a lost result: liveness comes only from Boat's own process status and the run
 //! deadline, never from what the stream delivered (eon-lnfc7).
-use super::{CONTROL, Client, Output, TEARDOWN, keep_going_off, prepaid_remaining};
+use super::{CONTROL, Client, Output, TEARDOWN, keep_going_off, now, pause, prepaid_remaining};
 use rota::slots::Signals;
 use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The longest frame line read into memory; a longer line is dropped up to its newline.
@@ -22,12 +22,6 @@ const HARD_CAP: u64 = 2 * 1024 * 1024;
 const HELD: Duration = Duration::from_secs(60);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
 const STEP: Duration = Duration::from_millis(100);
-
-fn now_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
 
 fn budget_safe(limits: &Value, client: &Client) -> bool {
     if !keep_going_off(limits) {
@@ -49,7 +43,7 @@ pub(super) struct Guard {
     next_budget: Mutex<Instant>,
     /// Watch output silence: only while the first stream holds.
     silence: AtomicBool,
-    last_output: AtomicU64,
+    last_output: Mutex<Instant>,
     /// The first reason that fired; every later check returns it again.
     fired: Mutex<Option<String>>,
 }
@@ -58,16 +52,16 @@ impl Guard {
     pub(super) fn new(patience: u64) -> Self {
         Self {
             patience,
-            next_budget: Mutex::new(Instant::now() + Duration::from_secs(CONTROL)),
+            next_budget: Mutex::new(now() + Duration::from_secs(CONTROL)),
             silence: AtomicBool::new(true),
-            last_output: AtomicU64::new(now_seconds()),
+            last_output: Mutex::new(now()),
             fired: Mutex::new(None),
         }
     }
 
     /// Output arrived; it counts only while silence is watched.
     pub(super) fn output(&self) {
-        self.last_output.store(now_seconds(), Ordering::Relaxed);
+        *self.last_output.lock().unwrap() = now();
     }
 
     /// The first stream was lost: from now on silence decides nothing.
@@ -100,11 +94,11 @@ impl Guard {
         if !client.cleanup && Signals::caught() != 0 {
             return Some("interrupted".into());
         }
-        if Instant::now() >= client.deadline {
+        if now() >= client.deadline {
             return Some("remote-deadline".into());
         }
         let mut next = self.next_budget.lock().unwrap();
-        if !client.cleanup && Instant::now() >= *next {
+        if !client.cleanup && now() >= *next {
             let limits = client.json(&["limits", "--all"]);
             let safe = limits
                 .as_ref()
@@ -112,13 +106,11 @@ impl Guard {
             if !safe {
                 return Some("remote-budget-observation-or-reserve".into());
             }
-            *next = Instant::now() + Duration::from_secs(CONTROL);
+            *next = now() + Duration::from_secs(CONTROL);
         }
         drop(next);
-        let now = now_seconds();
-        if self.silence.load(Ordering::Relaxed)
-            && now.saturating_sub(self.last_output.load(Ordering::Relaxed)) >= self.patience
-        {
+        let silent = now() - *self.last_output.lock().unwrap();
+        if self.silence.load(Ordering::Relaxed) && silent >= Duration::from_secs(self.patience) {
             return Some("remote-no-progress".into());
         }
         None
@@ -126,10 +118,10 @@ impl Guard {
 
     /// Waits `span` in short steps, ending early with the guard's reason.
     fn wait(&self, client: &Client, span: Duration) -> Result<(), String> {
-        let end = Instant::now() + span;
-        while Instant::now() < end {
+        let end = now() + span;
+        while now() < end {
             self.check(client)?;
-            std::thread::sleep(STEP.min(end.saturating_duration_since(Instant::now())));
+            pause(STEP.min(end.saturating_duration_since(now())));
         }
         self.check(client)
     }
@@ -553,9 +545,9 @@ pub(super) fn follow(
                 if result_present(client, evidence, id, result) {
                     return Ok(true);
                 }
-                let since = unreadable.get().unwrap_or_else(Instant::now);
+                let since = unreadable.get().unwrap_or_else(now);
                 unreadable.set(Some(since));
-                if since.elapsed() >= patience {
+                if now() - since >= patience {
                     let reason = format!("remote-attach-lost exit={exit} status=unreadable");
                     return Err(guard.give_up(reason));
                 }
@@ -573,25 +565,27 @@ pub(super) fn follow(
             "attach start attempt={number} delivered_stdout={} delivered_stderr={}",
             stream.delivered[0], stream.delivered[1]
         ));
-        let started = Instant::now();
+        let started = now();
         let mut attempt = Attempt::default();
+        // The attach drops `done` as it returns.
+        let (done, finished) = mpsc::channel::<()>();
         let attached = std::thread::scope(|scope| {
             let attaching = scope.spawn(|| {
+                let _done = done;
                 client.invoke(
                     true,
                     &["exec", id, "--attach", process],
                     Output::Attach(stream, evidence, guard, &mut attempt),
                 )
             });
-            let mut last = Instant::now();
-            while !attaching.is_finished() {
-                std::thread::sleep(STEP);
-                if unreadable.get().is_some() && last.elapsed() >= refresh {
+            let mut last = started;
+            while finished.recv_timeout(STEP) == Err(mpsc::RecvTimeoutError::Timeout) {
+                if unreadable.get().is_some() && now() - last >= refresh {
                     // An ended command's attach ends by itself; a give-up kills it.
                     if read(&exit).is_err() {
                         break;
                     }
-                    last = Instant::now();
+                    last = now();
                 }
             }
             attaching.join().unwrap()
@@ -615,7 +609,7 @@ pub(super) fn follow(
         if read(&exit)? {
             return Ok(());
         }
-        if started.elapsed() >= HELD {
+        if now() - started >= HELD {
             backoff = Duration::from_secs(1);
         }
         guard.wait(client, backoff)?;
@@ -626,8 +620,8 @@ pub(super) fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::sim::{self, FakeClock, Reply, Shared, reply};
     use serde_json::json;
-    use std::sync::Arc;
 
     #[test]
     fn prepaid_pack_in_flight_keeps_a_strict_weighted_buffer_and_trial_cap() {
@@ -656,25 +650,6 @@ mod tests {
         assert!(budget_safe(&trial, &client));
         trial["activeSandboxes"] = Value::Null;
         assert!(!budget_safe(&trial, &client));
-    }
-
-    #[derive(Clone, Default)]
-    struct Shared(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for Shared {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl Shared {
-        fn text(&self) -> String {
-            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-        }
     }
 
     fn stream() -> (Stream, [Shared; 3]) {
@@ -890,5 +865,288 @@ mod tests {
         assert_eq!(utc(t), "2026-11-26T00:00:00.123Z");
         let leap = UNIX_EPOCH + Duration::from_secs(951_782_400);
         assert_eq!(utc(leap), "2000-02-29T00:00:00.000Z");
+    }
+
+    /// Stdout frames for `data`, then an exit frame if `exit`.
+    fn frames_of(data: impl IntoIterator<Item = String>, exit: bool) -> Vec<u8> {
+        let end = json!({"type": "exit", "status": "exited", "exitCode": 0});
+        let frames = data
+            .into_iter()
+            .map(|d| json!({"type": "stdout", "data": d}));
+        frames
+            .chain(exit.then_some(end))
+            .map(|f| format!("{f}\n"))
+            .collect::<String>()
+            .into()
+    }
+
+    fn status(running: Option<bool>) -> Reply {
+        match running {
+            Some(r) => reply(
+                0,
+                json!({"type": "command.status", "running": r}).to_string(),
+            ),
+            None => reply(1, "{\"ok\":false}"),
+        }
+    }
+
+    /// Answers the calls every follow makes besides attach and status.
+    fn routine(kind: &str) -> Reply {
+        match kind {
+            "limits" => reply(0, crate::tests::paid_limits().to_string()),
+            "scp" => reply(1, ""),
+            _ => panic!("unscripted call {kind}"),
+        }
+    }
+
+    struct Followed {
+        result: Result<(), String>,
+        calls: sim::Calls,
+        evidence: String,
+        /// The live log, stdout and stderr.
+        sinks: [String; 3],
+        /// What `invoke` wrote to the terminal's own stderr.
+        terminal: String,
+    }
+
+    /// Runs `follow` for one remote command on a virtual clock against `script`.
+    fn followed(
+        patience: u64,
+        script: impl Fn(&FakeClock, &str, usize) -> Reply + Send + Sync + 'static,
+    ) -> Followed {
+        let (_sim, _, calls) = sim::scripted(script);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let evidence = Evidence::new(Some(file.reopen().unwrap()));
+        let (mut stream, sinks) = stream();
+        let client = Client::cleanup(crate::Machine::Large, 7200, true);
+        let (guard, target) = (Guard::new(patience), ("bx_test", "7"));
+        let result_path = file.path().with_extension("result");
+        let result = follow(
+            &client,
+            &guard,
+            target,
+            &mut stream,
+            &evidence,
+            &result_path,
+        );
+        Followed {
+            result,
+            calls,
+            evidence: fs::read_to_string(file.path()).unwrap(),
+            sinks: sinks.map(|sink| sink.text()),
+            terminal: sim::terminal().text(),
+        }
+    }
+
+    const LOST: &str = "remote-attach-lost exit=1 status=unreadable";
+
+    #[test]
+    fn reattach_backoff_doubles_to_its_cap_and_restarts_after_a_held_attempt() {
+        // (row, attempt held 60 s, attempts, attach start seconds); status always answers running.
+        for (row, held, attempts, starts) in [
+            ("cap", 0, 9, &[0., 1., 3., 7., 15., 31., 61., 91., 121.][..]),
+            ("held", 3, 5, &[0., 1., 3., 64., 66.]),
+            ("trickle", 0, 5, &[0., 1., 3., 7., 15.]),
+            ("zero exit, no exit frame", 0, 2, &[0., 1.]),
+            ("exit frame beside an error", 0, 2, &[0., 1.]),
+            ("ended in the gap", 0, 0, &[0.]),
+        ] {
+            let run = followed(20, move |clock, kind, n| match kind {
+                "attach" if n == held => {
+                    clock.advance(Duration::from_secs(60));
+                    reply(1, "")
+                }
+                "attach" if n == 1 && row.starts_with("zero") => reply(0, frames_of([], false)),
+                "attach" if n == 1 && row.contains("error") => {
+                    let error = b"{\"event\":\"error\",\"error\":\"stream lost\"}\n";
+                    reply(0, [&error[..], &frames_of([], true)].concat())
+                }
+                "attach" => {
+                    let ticks = (1..=n)
+                        .filter(|_| row == "trickle")
+                        .map(|i| format!("tick{i}\n"));
+                    reply(u8::from(n != attempts), frames_of(ticks, n == attempts))
+                }
+                "status" => status(Some(!row.starts_with("ended"))),
+                _ => routine(kind),
+            });
+            assert_eq!(run.result, Ok(()), "{row}: {}", run.evidence);
+            assert_eq!(sim::at(&run.calls, "attach"), starts, "{row}");
+            let live = &run.sinks[0];
+            let once = |tick| live.matches(&format!("tick{tick}\n")).count() == 1;
+            assert!(row != "trickle" || (1..=5).all(once), "{live}");
+        }
+    }
+
+    #[test]
+    fn only_an_unbroken_patience_of_failed_status_reads_gives_up() {
+        // (row, each status read's answer and the milliseconds it takes, gives up); the
+        // reads listed are the reads made. Patience is 20 s; reads follow each drop after
+        // waits of 1, 2, 4, 8 s.
+        let (fail, run, ms) = (None, Some(true), Duration::from_millis);
+        for (row, reads, gave_up) in [
+            ("at patience", &[(fail, 0), (fail, 19_000)][..], true),
+            ("just under", &[(fail, 0), (fail, 18_999), (fail, 0)], true),
+            (
+                "reset by running",
+                &[(fail, 0), (run, 0), (fail, 0), (fail, 14_000), (fail, 0)],
+                true,
+            ),
+            ("outage", &[(fail, 0), (fail, 0)], false),
+            ("running after patience", &[(fail, 0), (run, 22_000)], false),
+            ("disconnected", &[(fail, 0); 6], true),
+        ] {
+            // A run that never gives up ends with the attach after its last read.
+            let finish = if gave_up { usize::MAX } else { reads.len() + 1 };
+            let script = reads.to_vec();
+            let run = followed(20, move |clock, kind, n| match kind {
+                "attach" => reply(u8::from(n != finish), frames_of([], n == finish)),
+                "status" => {
+                    let (answer, took) = script[n - 1];
+                    clock.advance(ms(took));
+                    status(answer)
+                }
+                _ => routine(kind),
+            });
+            let expected = (!gave_up).then_some(()).ok_or_else(|| LOST.to_owned());
+            assert_eq!(run.result, expected, "{row}: {}", run.evidence);
+            assert_eq!(sim::at(&run.calls, "status").len(), reads.len(), "{row}");
+            let absent = reads.iter().filter(|(answer, _)| answer.is_none()).count();
+            assert_eq!(
+                run.evidence.matches("result absent").count(),
+                absent,
+                "{row}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_status_read_is_read_again_during_a_held_attach() {
+        // The first read fails at the drop; the second attach holds until a refresh read
+        // (every 2 s at a 20 s patience) answers running, which releases it.
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let rx = Mutex::new(rx);
+        let run = followed(20, move |clock, kind, n| match (kind, n) {
+            ("attach", 1) => reply(1, ""),
+            ("attach", _) => {
+                clock.advance(Duration::from_secs(2));
+                let released = rx.lock().unwrap().recv_timeout(Duration::from_secs(10));
+                released.expect("no status read during the held attach");
+                reply(0, frames_of(["line3\n".into()], true))
+            }
+            ("status", 1) => status(None),
+            ("status", _) => {
+                tx.send(()).unwrap();
+                status(Some(true))
+            }
+            _ => routine(kind),
+        });
+        assert_eq!(run.result, Ok(()), "{}", run.evidence);
+        assert_eq!(sim::at(&run.calls, "status"), [0., 3.]);
+        let attempt = run.evidence.find("attach start attempt=2").unwrap();
+        let read = attempt + run.evidence[attempt..].find("status {").unwrap();
+        let exit = run.evidence.find("attach exit=0").unwrap();
+        assert!(read < exit, "{}", run.evidence);
+    }
+
+    #[test]
+    fn silence_ends_only_the_first_stream_and_the_budget_spans_attach_drops() {
+        let s = Duration::from_secs;
+        // Silence: the first stream is quiet for the whole patience; after a drop, an attempt
+        // quiet for longer is no reason.
+        let quiet = followed(20, move |clock, kind, n| match kind {
+            "attach" if n == 1 => {
+                clock.advance(s(20));
+                reply(1, "")
+            }
+            "attach" => reply(0, frames_of([], true)),
+            _ => routine(kind),
+        });
+        assert_eq!(quiet.result, Err("remote-no-progress".into()));
+        let later = followed(20, move |clock, kind, n| match kind {
+            "attach" if n == 2 => {
+                clock.advance(s(25));
+                reply(1, "")
+            }
+            "attach" => reply(u8::from(n == 1), frames_of([], n == 3)),
+            "status" => status(Some(true)),
+            _ => routine(kind),
+        });
+        assert_eq!(later.result, Ok(()), "{}", later.evidence);
+        // Budget: limits are read again every 30 s while attaches keep dropping.
+        let mut keep_going = crate::tests::paid_limits();
+        keep_going["keepGoing"]["enabled"] = json!(true);
+        let mut reserve = crate::tests::paid_limits();
+        for key in ["subscriptionRemainingSeconds", "packBalanceSeconds"] {
+            reserve[key] = json!(0);
+        }
+        let mut mismatch = crate::tests::paid_limits();
+        mismatch["activeSandboxPlanKey"] = json!("box_100");
+        let mut exhausted = crate::tests::trial_limits();
+        exhausted["trialComputeUsedSeconds"] = json!(90_000);
+        for (row, unsafe_at, limits) in [
+            ("safe", 0, Value::Null),
+            ("keep-going", 1, keep_going),
+            ("reserve", 2, reserve),
+            ("plan mismatch", 1, mismatch),
+            ("trial exhausted", 2, exhausted),
+        ] {
+            let run = followed(600, move |_, kind, n| match kind {
+                "attach" => reply(u8::from(n < 9), frames_of([], n == 9)),
+                "status" => status(Some(true)),
+                "limits" if n == unsafe_at => reply(0, limits.to_string()),
+                _ => routine(kind),
+            });
+            let reason = "remote-budget-observation-or-reserve";
+            let (result, reads) = match unsafe_at {
+                0 => (Ok(()), &[30., 60., 90., 120.][..]),
+                n => (Err(reason.to_owned()), &[30., 60.][..n]),
+            };
+            assert_eq!(run.result, result, "{row}: {}", run.evidence);
+            assert_eq!(sim::at(&run.calls, "limits"), reads, "{row}");
+        }
+    }
+
+    #[test]
+    fn a_real_dropped_attach_replays_once_after_its_marker_and_logs_its_diagnostic() {
+        // The first attach drops after output, an error frame and a provider diagnostic; the
+        // second replays the output in other chunks and finishes.
+        let first = r#"printf '%s\n' '{"type":"stdout","data":"line1\nline2\n"}' \
+            '{"type":"stderr","data":"err1\n"}' '{"event":"error","error":"stream reset"}'
+            printf 'boat: reading \033[2J failed\n' >&2; exit 1"#;
+        let second = r#"printf '%s\n' '{"type":"stdout","data":"li"}' \
+            '{"type":"stdout","data":"ne1\nline2\nline3\n"}' '{"type":"stderr","data":"err1\n"}' \
+            '{"type":"exit","status":"exited","exitCode":0}'"#;
+        use std::process::{Command, Stdio};
+        let run = followed(20, move |_, kind, n| match kind {
+            "attach" => {
+                let mut attach = Command::new("sh");
+                attach
+                    .args(["-c", if n == 1 { first } else { second }])
+                    .stdin(Stdio::null());
+                attach.stdout(Stdio::piped()).stderr(Stdio::piped());
+                Reply::Spawn(attach)
+            }
+            "status" => status(Some(true)),
+            _ => routine(kind),
+        });
+        assert_eq!(run.result, Ok(()), "{}", run.evidence);
+        let [live, out, err] = &run.sinks;
+        let marker = "[eon agent: Boat stream re-attached at stdout=12 stderr=5;";
+        assert_eq!(out, "line1\nline2\nline3\n");
+        let once = |text: &str, sink: &str| sink.matches(text).count() == 1;
+        assert!(
+            once("err1\n", err) && once(marker, err) && once(marker, live),
+            "{err}{live}"
+        );
+        let at = |text: &str| live.find(text).unwrap_or(usize::MAX);
+        let (two, mark, three) = (at("line2\n"), at(marker), at("line3\n"));
+        assert!(two < mark && mark < three, "{live}");
+        // The diagnostic reaches the terminal's stderr, not the stream sinks, escaped.
+        assert_eq!(run.terminal, "boat: reading \\x1b[2J failed\n");
+        assert!(!err.contains("boat: reading"), "{err}");
+        let evidence = &run.evidence;
+        let escaped = evidence.contains("stderr boat: reading") && !evidence.contains('\u{1b}');
+        assert!(escaped, "{evidence}");
     }
 }

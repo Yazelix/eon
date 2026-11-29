@@ -28,6 +28,16 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+/// Boat's clock for deadlines and pure waits; unit tests drive it with a `FakeClock`.
+#[cfg(not(test))]
+fn now() -> Instant {
+    Instant::now()
+}
+#[cfg(not(test))]
+use std::{io::stderr as terminal, thread::sleep as pause};
+#[cfg(test)]
+use tests::sim::{now, pause, terminal};
+
 /// Boat's noun in private-state error tokens (`unsafe-boat-state-directory`, ...).
 pub(crate) const NOUN: &str = "boat";
 const CONTROL: u64 = 30;
@@ -118,7 +128,7 @@ impl Client {
     /// signal (startup reconciliation); otherwise cleanup runs to its budget.
     fn cleanup(machine: Machine, seconds: u64, cancelable: bool) -> Self {
         Self {
-            deadline: Instant::now() + Duration::from_secs(seconds),
+            deadline: now() + Duration::from_secs(seconds),
             cleanup: !cancelable,
             reserve_seconds: 0.0,
             parallel_leases: 1,
@@ -161,7 +171,7 @@ impl Client {
         output: Output<'_>,
     ) -> Result<(u8, Vec<u8>), String> {
         let creating = args.first() == Some(&"new");
-        if !creating && Instant::now() >= self.deadline {
+        if !creating && now() >= self.deadline {
             return Err("boat-client-timeout".into());
         }
         let logs = match &output {
@@ -177,10 +187,16 @@ impl Client {
         };
         let attach = matches!(output, Output::Attach(..));
         let mut command = self.command(json || attach, args);
+        #[cfg(test)]
+        let mut output = output;
+        #[cfg(test)]
+        if let Some(reply) = tests::sim::provider(self, args, &mut output, &mut command) {
+            return reply;
+        }
         let mut child = if creating {
             spawn_create(
                 || command.spawn(),
-                |retry| self.can_launch_create(retry, Instant::now(), Signals::caught()),
+                |retry| self.can_launch_create(retry, now(), Signals::caught()),
             )?
         } else {
             command.spawn().map_err(|_| "boat-unreachable")?
@@ -195,7 +211,7 @@ impl Client {
                         Vec::new()
                     }),
                     scope.spawn(move || {
-                        attach::cli_stderr(stderr, evidence, &mut io::stderr());
+                        attach::cli_stderr(stderr, evidence, &mut terminal());
                         Vec::new()
                     }),
                 ),
@@ -211,9 +227,7 @@ impl Client {
                     }),
                 ),
             };
-            let deadline = self
-                .deadline
-                .min(Instant::now() + Duration::from_secs(CONTROL));
+            let deadline = self.deadline.min(now() + Duration::from_secs(CONTROL));
             let result: Result<u8, String> = loop {
                 match child.try_wait() {
                     Ok(Some(status)) => {
@@ -225,11 +239,15 @@ impl Client {
                     Ok(None) => (),
                     Err(_) => break Err("boat-client-wait".into()),
                 }
+                #[cfg(test)]
+                if tests::sim::polled(child.id()) {
+                    break Err("boat-client-timeout".into());
+                }
                 // A streamed call runs under its guard; a control call is short and bounded.
                 let stop = match guard {
                     Some(guard) => guard.check(self).err(),
                     None if self.canceled() => Some("interrupted".into()),
-                    None if Instant::now() >= deadline => Some("boat-client-timeout".into()),
+                    None if now() >= deadline => Some("boat-client-timeout".into()),
                     None => None,
                 };
                 if let Some(reason) = stop {
@@ -400,10 +418,10 @@ fn pinned_row(client: &Client, image: &Image) -> Result<(), String> {
 /// Asks the VM to stop and waits, bounded, for it to report stopped, so its final usage
 /// is complete. Deletion follows either way, so a VM that never stops is still retired.
 fn stop_vm(client: &Client, id: &str) -> Result<(), String> {
-    let started = Instant::now();
+    let started = now();
     let requested = client.json(&["stop", id]);
     let wait_until = (started + Duration::from_secs(STOP_WAIT)).min(client.deadline);
-    while Instant::now() < wait_until && !client.canceled() {
+    while now() < wait_until && !client.canceled() {
         if let Ok(info) = client.json(&["info", id])
             && matches!(
                 sandbox(&info)["state"].as_str(),
@@ -412,9 +430,9 @@ fn stop_vm(client: &Client, id: &str) -> Result<(), String> {
         {
             return Ok(());
         }
-        let next = Instant::now() + Duration::from_secs(1);
-        while Instant::now() < next && !client.canceled() {
-            std::thread::sleep(Duration::from_millis(100));
+        let next = now() + Duration::from_secs(1);
+        while now() < next && !client.canceled() {
+            pause(Duration::from_millis(100));
         }
     }
     Err(requested.err().unwrap_or_else(|| "stop-unconfirmed".into()))
@@ -450,20 +468,8 @@ fn retire(
     (id, started): (&str, u64),
     log: Option<&attach::Evidence>,
 ) -> (Option<Value>, Result<(), String>) {
-    let step = |name: &str, seconds: u64, run: &dyn Fn(&Client) -> Result<(), String>| {
-        let began = Instant::now();
-        let result = run(&Client::cleanup(machine, seconds, cancelable));
-        if let Some(log) = log {
-            log.control(format!(
-                "{name} {} elapsed={}",
-                result
-                    .as_ref()
-                    .err()
-                    .map_or("ok".into(), |e| format!("error={e}")),
-                began.elapsed().as_secs()
-            ));
-        }
-        result
+    let step = |name: &str, seconds, run: &dyn Fn(&Client) -> Result<(), String>| {
+        teardown_step(log, (machine, seconds, cancelable), name, run)
     };
     let _ = step("stop", STOP_STEP, &|client| stop_vm(client, id));
     let usage = std::cell::RefCell::new(None);
@@ -477,6 +483,26 @@ fn retire(
     });
     let deleted = step("delete", 2 * CONTROL, &|client| delete_vm(client, id));
     (usage.into_inner(), deleted)
+}
+
+/// One teardown step on a fresh client with its own budget, so a slow step cannot starve
+/// the next; its outcome and duration go to the evidence.
+fn teardown_step(
+    log: Option<&attach::Evidence>,
+    (machine, seconds, cancelable): (Machine, u64, bool),
+    name: &str,
+    run: &dyn Fn(&Client) -> Result<(), String>,
+) -> Result<(), String> {
+    let began = now();
+    let result = run(&Client::cleanup(machine, seconds, cancelable));
+    if let Some(log) = log {
+        let outcome = result
+            .as_ref()
+            .map_or_else(|e| format!("error={e}"), |()| "ok".into());
+        let elapsed = (now() - began).as_secs();
+        log.control(format!("{name} {outcome} elapsed={elapsed}"));
+    }
+    result
 }
 
 fn usage(client: &Client, id: &str, started: u64) -> Option<Value> {
@@ -671,10 +697,10 @@ fn run(
     let (limit, image) = memory;
     let machine = image.machine;
     let _signals = Signals::install();
-    let wall_started = Instant::now();
+    let wall_started = now();
     let started = rota::slots::now_ns() / rota::slots::SECOND;
     let client = Client {
-        deadline: Instant::now() + Duration::from_secs(config.timeout_seconds - CLEANUP),
+        deadline: now() + Duration::from_secs(config.timeout_seconds - CLEANUP),
         cleanup: false,
         reserve_seconds: config.reserve_hours * 3600.0 * machine.weight(),
         parallel_leases: config.max_parallel_leases,
@@ -983,23 +1009,14 @@ fn run(
         )
     })();
     // Run time ends with execution; teardown and any later reconciliation are not part of it.
-    let ran = wall_started.elapsed().as_secs();
+    let ran = (now() - wall_started).as_secs();
     if let Err(reason) = &execution {
         evidence.control(format!("give-up {reason}"));
     }
     // Each step below has its own budget, so a slow kill cannot cut a copy short.
     let step = |name: &str, args: &[&str]| {
-        let result = Client::cleanup(machine, CONTROL, false)
-            .invoke(false, args, Output::Saved)
-            .and_then(|(code, _)| status_ok(code));
-        evidence.control(format!(
-            "{name} {}",
-            result
-                .as_ref()
-                .err()
-                .map_or("ok".into(), |e| format!("error={e}"))
-        ));
-        result
+        let run = |c: &Client| c.success(args);
+        teardown_step(Some(&evidence), (machine, CONTROL, false), name, &run)
     };
     if execution.is_err()
         && let Some(process) = record.command_pid
@@ -1513,7 +1530,7 @@ fn type_available(limits: &Value, machine: Machine) -> bool {
 
 pub(crate) fn available(machine: Machine) -> bool {
     let client = Client {
-        deadline: Instant::now() + Duration::from_secs(CONTROL),
+        deadline: now() + Duration::from_secs(CONTROL),
         cleanup: false,
         reserve_seconds: 0.0,
         parallel_leases: 1,
@@ -1876,7 +1893,175 @@ mod script_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eon_test_support::poll_until;
     use serde_json::json;
+
+    /// In-process Boat for the timing tables: a virtual clock behind `now`/`pause` and a
+    /// scripted provider behind `Client::invoke`. Without a `Sim`, both are the real ones.
+    pub(crate) mod sim {
+        use super::super::{Client, Output, attach};
+        pub(crate) use eon_test_support::FakeClock;
+        use std::process::Command;
+        use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, mpsc};
+        use std::time::{Duration, Instant};
+
+        pub(crate) enum Reply {
+            /// Exit code and stdout (frames for an attach).
+            Done(u8, Vec<u8>),
+            /// A real command that runs through `invoke`'s own loop.
+            Spawn(Command),
+        }
+        type Script = dyn Fn(&FakeClock, &str, usize) -> Reply + Send + Sync;
+        pub(crate) type Calls = Arc<Mutex<Vec<(Duration, String)>>>;
+        static SERIAL: Mutex<()> = Mutex::new(());
+        static STATE: Mutex<Option<(FakeClock, Calls, Arc<Script>)>> = Mutex::new(None);
+        static BASE: LazyLock<Instant> = LazyLock::new(Instant::now);
+        /// What `invoke` wrote to the terminal's stderr since the last `scripted`.
+        static TERMINAL: LazyLock<Shared> = LazyLock::new(Shared::default);
+        pub(crate) type Poll = (u32, mpsc::Sender<()>);
+        static POLLS: Mutex<Option<mpsc::SyncSender<Poll>>> = Mutex::new(None);
+
+        /// The installed clock and provider, until dropped; one at a time.
+        pub(crate) struct Sim {
+            _serial: MutexGuard<'static, ()>,
+        }
+
+        impl Drop for Sim {
+            fn drop(&mut self) {
+                *STATE.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                unhook_polls();
+            }
+        }
+
+        pub(crate) fn reply(code: u8, out: impl Into<Vec<u8>>) -> Reply {
+            Reply::Done(code, out.into())
+        }
+
+        /// Installs an auto-advancing clock and a provider that logs each call's virtual
+        /// start and kind (an `exec`'s flag, else the verb) and answers with
+        /// `script(clock, kind, number of the call among calls of that kind)`.
+        pub(crate) fn scripted(
+            script: impl Fn(&FakeClock, &str, usize) -> Reply + Send + Sync + 'static,
+        ) -> (Sim, FakeClock, Calls) {
+            let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+            let (clock, calls) = (FakeClock::new(true), Calls::default());
+            *STATE.lock().unwrap() = Some((clock.clone(), calls.clone(), Arc::new(script)));
+            TERMINAL.0.lock().unwrap().clear();
+            (Sim { _serial }, clock, calls)
+        }
+
+        /// The virtual seconds at which each call of `kind` started.
+        pub(crate) fn at(calls: &Calls, kind: &str) -> Vec<f64> {
+            let calls = calls.lock().unwrap();
+            let of_kind = calls.iter().filter(|(_, k)| k == kind);
+            of_kind.map(|(t, _)| t.as_secs_f64()).collect()
+        }
+
+        fn clock() -> Option<FakeClock> {
+            let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            state.as_ref().map(|(clock, ..)| clock.clone())
+        }
+
+        pub(crate) fn now() -> Instant {
+            clock().map_or_else(Instant::now, |clock| *BASE + clock.now())
+        }
+
+        pub(crate) fn pause(span: Duration) {
+            clock().map_or_else(|| std::thread::sleep(span), |clock| clock.sleep(span));
+        }
+
+        /// Hands each of `invoke`'s wait-loop polls, with its child's process group, to the
+        /// receiver before the poll's checks run; the poll goes on once its sender drops.
+        pub(crate) fn hook_polls() -> mpsc::Receiver<Poll> {
+            let (hook, polls) = mpsc::sync_channel(0);
+            *POLLS.lock().unwrap() = Some(hook);
+            polls
+        }
+
+        pub(crate) fn unhook_polls() {
+            POLLS.lock().unwrap_or_else(PoisonError::into_inner).take();
+        }
+
+        /// Whether a hooked poll found its receiver gone; `invoke` then ends as at its
+        /// deadline, through its own group kill, so a test that gave up never hangs it.
+        pub(crate) fn polled(group: u32) -> bool {
+            let hook = POLLS.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            let (go, held) = mpsc::channel();
+            let Some(hook) = hook else { return false };
+            if hook.send((group, go)).is_err() {
+                return true;
+            }
+            let _ = held.recv();
+            false
+        }
+
+        pub(crate) fn terminal() -> Shared {
+            TERMINAL.clone()
+        }
+
+        /// A shared byte sink, for stream sinks and the terminal.
+        #[derive(Clone, Default)]
+        pub(crate) struct Shared(pub(crate) Arc<Mutex<Vec<u8>>>);
+
+        impl std::io::Write for Shared {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl Shared {
+            pub(crate) fn text(&self) -> String {
+                String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+            }
+        }
+
+        /// Answers one `invoke` from the script, after `invoke`'s own deadline check, and
+        /// ends it as the real loop would: a guarded call only by its guard, a control call
+        /// by a signal or its CONTROL deadline. `None` runs the real process loop.
+        pub(crate) fn provider(
+            client: &Client,
+            args: &[&str],
+            output: &mut Output<'_>,
+            command: &mut Command,
+        ) -> Option<Result<(u8, Vec<u8>), String>> {
+            // Never hold the registry across a script that may block.
+            let (clock, calls, script) = STATE.lock().unwrap().clone()?;
+            let deadline = client
+                .deadline
+                .min(now() + Duration::from_secs(super::super::CONTROL));
+            let kind = match args {
+                ["exec", _, flag, ..] => flag.trim_start_matches('-'),
+                [verb, ..] => *verb,
+                [] => "",
+            };
+            let n = {
+                let mut calls = calls.lock().unwrap();
+                calls.push((clock.now(), kind.to_owned()));
+                calls.iter().filter(|(_, k)| k == kind).count()
+            };
+            let (code, mut out) = match script(&clock, kind, n) {
+                Reply::Spawn(real) => {
+                    *command = real;
+                    return None;
+                }
+                Reply::Done(code, out) => (code, out),
+            };
+            if let Output::Attach(stream, evidence, guard, attempt) = output {
+                attach::frames(&out[..], stream, evidence, guard, attempt);
+                out.clear();
+            }
+            let stop = match output {
+                Output::Saved if client.canceled() => Some("interrupted".to_owned()),
+                Output::Saved => (now() >= deadline).then(|| "boat-client-timeout".to_owned()),
+                Output::Log(_, guard) | Output::Attach(_, _, guard, _) => guard.check(client).err(),
+            };
+            Some(stop.map_or(Ok((code, out)), Err))
+        }
+    }
 
     fn words(text: &[&str]) -> Vec<String> {
         text.iter().map(|s| (*s).into()).collect()
@@ -2644,5 +2829,148 @@ mod tests {
             assert!(error.to_string().contains("boat-source-format"), "{error}");
             assert!(!sentinel.exists(), "{fallback:?}");
         }
+    }
+
+    fn evidence() -> (tempfile::NamedTempFile, attach::Evidence) {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let evidence = attach::Evidence::new(Some(file.reopen().unwrap()));
+        (file, evidence)
+    }
+
+    #[test]
+    fn retirement_bounds_the_stop_wait_and_gives_usage_and_delete_their_own_budgets() {
+        // (row, first poll that reports stopped, seconds the stop request and usage and delete
+        // each take, stop entry, usage start). A shared 60 s budget (the old code) runs out in
+        // the slow rows.
+        let unconfirmed = "stop error=stop-unconfirmed elapsed=45";
+        let timed_out = "stop error=boat-client-timeout elapsed=61";
+        for (row, stopped_from, (request, slow), stop, usage_at) in [
+            ("stuck", usize::MAX, (0, 0), unconfirmed, 45.),
+            ("delayed", 3, (0, 0), "stop ok elapsed=2", 2.),
+            ("slow cleanup", usize::MAX, (0, 10), unconfirmed, 45.),
+            ("stop past its budget", usize::MAX, (61, 0), timed_out, 61.),
+        ] {
+            let (_sim, _, calls) = sim::scripted(move |clock, kind, n| match kind {
+                "info" => {
+                    let state = ["running", "stopped"][usize::from(n >= stopped_from)];
+                    let info = format!(r#"{{"sandbox":{{"id":"bx_test","state":"{state}"}}}}"#);
+                    sim::reply(0, info)
+                }
+                "stop" | "usage" | "delete" => {
+                    clock.advance(Duration::from_secs(if kind == "stop" {
+                        request
+                    } else {
+                        slow
+                    }));
+                    let usage = r#"{"seconds":45,"dollars":0.01,"running":false}"#;
+                    sim::reply(0, if kind == "usage" { usage } else { "{}" })
+                }
+                "list" => sim::reply(0, r#"{"sandboxes":[]}"#),
+                _ => sim::reply(0, "{}"),
+            });
+            let (file, log) = evidence();
+            let (usage, deleted) = retire(Machine::Large, false, ("bx_test", 0), Some(&log));
+            let log = fs::read_to_string(file.path()).unwrap();
+            assert_eq!(deleted, Ok(()), "{row}: {log}");
+            assert_eq!(usage.unwrap()["seconds"], 45, "{row}");
+            assert!(log.contains(stop), "{row}: {log}");
+            let ok = |step| log.contains(&format!("{step} ok elapsed={slow}"));
+            assert!(ok("usage") && ok("delete"), "{row}: {log}");
+            assert_eq!(sim::at(&calls, "delete").len(), 1, "{row}");
+            assert_eq!(sim::at(&calls, "usage"), [usage_at], "{row}");
+            if row != "delayed" && request == 0 {
+                // One poll a second for the whole stop wait.
+                let polls: Vec<f64> = (0..45).map(f64::from).collect();
+                assert_eq!(sim::at(&calls, "info"), polls, "{row}");
+            }
+        }
+        // A client deadline before the stop wait's end ends the wait there.
+        let (_sim, clock, calls) = sim::scripted(|_, kind, _| match kind {
+            "info" => sim::reply(0, r#"{"sandbox":{"id":"bx_test","state":"running"}}"#),
+            _ => sim::reply(0, "{}"),
+        });
+        let stopped = stop_vm(&Client::cleanup(Machine::Large, 20, false), "bx_test");
+        assert_eq!(stopped, Err("stop-unconfirmed".into()));
+        assert_eq!(
+            (clock.now().as_secs(), sim::at(&calls, "info").len()),
+            (20, 20)
+        );
+    }
+
+    #[test]
+    fn a_hung_provider_call_is_killed_with_its_group_at_its_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let path = pid_file.display().to_string();
+        let (_sim, clock, _) = sim::scripted(move |_, _, _| {
+            // The descendant holds no captured pipe, so a shell-only kill still returns; the
+            // pid file appears whole.
+            let tree = r#"sleep 1000 <&- >&- 2>&- & echo $! > "$0.new"; mv "$0.new" "$0"; wait"#;
+            let mut hung = Command::new("sh");
+            hung.args(["-c", tree, &path]).stdin(Stdio::null());
+            hung.stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .process_group(0);
+            sim::Reply::Spawn(hung)
+        });
+        let client = Client::cleanup(Machine::Large, 3600, false);
+        let bound = Duration::from_secs(5);
+        let polls = sim::hook_polls();
+        let (result, (pid, seen)) = std::thread::scope(|scope| {
+            let clock = &clock;
+            // Each wait-loop poll waits here before its checks, so the clock moves only
+            // between polls, after `invoke` set its deadline, and never past CONTROL.
+            let helper = scope.spawn(move || {
+                use std::sync::mpsc::RecvTimeoutError::Disconnected;
+                let mut poll = polls.recv_timeout(bound);
+                let group = poll.as_ref().ok().map(|(group, _)| *group as i32);
+                let pid = poll_until("sleep pid", bound, |_| fs::read_to_string(&pid_file));
+                // Released at CONTROL - 1 the poll comes round again; released at CONTROL, never.
+                let mut seen = Vec::new();
+                for step in [CONTROL - 1, 1] {
+                    if poll.is_err() || pid.is_err() {
+                        break;
+                    }
+                    clock.advance(Duration::from_secs(step));
+                    drop(poll);
+                    poll = polls.recv_timeout(bound);
+                    seen.push(poll.as_ref().map(|_| ()).map_err(|e| *e));
+                }
+                // Watchdog: until `invoke` returns its child is unreaped, so the group is ours.
+                if let (Some(group), false) = (group, matches!(poll, Err(Disconnected))) {
+                    let group = rustix::process::Pid::from_raw(group).unwrap();
+                    let _ =
+                        rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+                }
+                (pid, seen)
+            });
+            let result = client.invoke(false, &["exec", "bx_test", "--kill", "7"], Output::Saved);
+            sim::unhook_polls();
+            (result, helper.join().unwrap())
+        });
+        let (ok, gone_at_control) = (Ok(()), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+        assert_eq!(seen, [ok, gone_at_control], "{result:?}");
+        assert_eq!(clock.now(), Duration::from_secs(CONTROL));
+        let pid: i32 = pid.unwrap().trim().parse().unwrap();
+        // The descendant died with its group: gone, or a zombie until its new parent reaps it.
+        // `/proc` is fine here: eon-boat builds only on Linux (`#![cfg(target_os = "linux")]`,
+        // the Rule 12 beta exception). Any other probe error fails the test.
+        let gone = poll_until("sleep killed", bound, |_| {
+            let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Ok(())),
+                Err(e) => return Ok(Err(e.to_string())),
+                Ok(stat) => stat,
+            };
+            let zombie = stat
+                .rsplit_once(')')
+                .is_some_and(|(_, f)| f.starts_with(" Z "));
+            zombie.then_some(Ok(())).ok_or("alive")
+        });
+        if !matches!(gone, Ok(Ok(()))) {
+            let pid = rustix::process::Pid::from_raw(pid).unwrap();
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+        assert_eq!(result, Err("boat-client-timeout".into()));
+        assert!(matches!(gone, Ok(Ok(()))), "{gone:?}");
     }
 }

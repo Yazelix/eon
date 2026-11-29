@@ -54,6 +54,24 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### `eon-boat` `eon-test-support` workspace dev-dep edge (eon-7zy2m)
+
+For `eon-7zy2m` R5 over `583a6a99`, `eon/crates/eon-boat/Cargo.toml` adds
+workspace-internal `eon-test-support = { path = "../eon-test-support" }` under
+`[dev-dependencies]` so `eon-boat`'s timeout tests use the shared `FakeClock`
+helper. The workspace `Cargo.lock` gains only one line (`"eon-test-support",` in
+`eon-boat`'s dependency list) and zero new packages, versions, checksums,
+sources, or target runtime/native selections. `archive-notices
+propose-audit-renewal` against realized notice input
+`/nix/store/gwf3f1q3xxk198dr5g0bwdcnc8fv1ky6-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `5efa7a62` → `cdd775e7` for Eon, `d0a93457` →
+`1f62be7b` for Orbit, `7fd8690c` → `042ec4e6` for Venus, and `f2021fb6` →
+`8c5f23d5` for `venus-rune-preview`. The other nine producers' graphs are
+unchanged. This records no new license decision.
+
 ### Rune native accessibility proxy hooks pin bump (eon-yp6vg.81)
 
 For `eon-yp6vg.81` over `e95ce9b6`, `Cargo.toml`, `venus/Cargo.toml`,

@@ -235,6 +235,14 @@ Import `eon_test_support::{FakeClock, poll_until, wait_unix_connect}`:
   `ConnectionRefused`, etc.) and does not bound a single kernel-blocked
   `UnixStream::connect` against a full Linux accept queue.
 
+Boat's remote-path deadlines and waits (`eon/crates/eon-boat`, `lib.rs` and
+`attach.rs`) read time through its private `now()` and `pause()`. Its unit
+tests swap both for a `FakeClock` and answer
+`Client::invoke` from a script (`tests::sim`), so its timing laws
+(backoff, patience, budgets, stop and teardown deadlines) run in
+milliseconds at their real production values. In the slot suite, only one
+end-to-end test still waits on a production timer: the 30 s budget re-read.
+
 ## macOS proof harness
 
 ### CI failure collection
