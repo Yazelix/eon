@@ -2,6 +2,8 @@
 //! Parent supervisor owns isolation, Orbit, trace socket, deadline, and PID-pinned teardown
 //! (surviving `rune::fast_exit`); child worker hosts Venus or Rune on AppKit's main thread.
 
+#[path = "support/app_bundle.rs"]
+mod app_bundle;
 #[path = "support/child.rs"]
 mod child;
 #[path = "appkit_event_driver/judge.rs"]
@@ -266,26 +268,9 @@ fn run_cell(
     }
     let stderr_file = fs::File::create(&stderr_path).map_err(err("stderr"))?;
     let worker_idx = guard.children.len();
-    let contents = run_dir.join("Worker.app/Contents");
-    fs::create_dir_all(contents.join("MacOS")).map_err(err("worker bundle"))?;
-    // mac-proof recognizes surviving workers by the appkit_event_driver prefix.
-    let executable = "appkit_event_driver-worker";
-    let worker = contents.join("MacOS").join(executable);
-    fs::copy(exe, &worker).map_err(err("worker executable"))?;
-    let bundle_id = format!("org.yazelix.eon.appkit-worker.{}-{idx}", std::process::id());
-    fs::write(
-        contents.join("Info.plist"),
-        format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>{executable}</string>
-<key>CFBundleIdentifier</key><string>{bundle_id}</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>NSHighResolutionCapable</key><true/>
-</dict></plist>"#
-        ),
-    )
-    .map_err(err("worker Info.plist"))?;
+    let id = format!("appkit-worker.{}-{idx}", std::process::id());
+    let worker = app_bundle::worker(&run_dir, exe, "appkit_event_driver-worker", &id)
+        .map_err(err("worker bundle"))?;
     let mut cmd = Command::new(worker);
     cmd.args(WORKER_FLAGS).arg(&orbit_sock).envs([
         ("EON_APPKIT_DRIVER_WORKER", Path::new("1")),

@@ -1,5 +1,8 @@
 //! Main-thread native device-loss proof against disposable Orbit terminals.
 
+#[cfg(target_os = "macos")]
+#[path = "support/app_bundle.rs"]
+mod app_bundle;
 #[path = "support/child.rs"]
 mod child;
 
@@ -19,15 +22,37 @@ impl Drop for Owned {
     }
 }
 
-fn wait<T>(seconds: u64, label: &str, mut check: impl FnMut() -> Option<T>) -> T {
+/// `check`'s first value within `seconds`, or `None` at the deadline.
+fn wait<T>(seconds: u64, mut check: impl FnMut() -> Option<T>) -> Option<T> {
     let deadline = Instant::now() + Duration::from_secs(seconds);
     loop {
         if let Some(done) = check() {
-            return done;
+            return Some(done);
         }
-        assert!(Instant::now() < deadline, "{label}");
+        if Instant::now() >= deadline {
+            return None;
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Asks Launch Services, at most once a second, to activate `client`'s bundle: a bare AppKit
+/// activation never takes on macOS CI. An instance it starts has no proof directory and exits.
+#[cfg(target_os = "macos")]
+fn activate(client: &Path, last: &mut Option<(Instant, Owned)>) {
+    if last
+        .as_ref()
+        .is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(1))
+    {
+        return;
+    }
+    drop(last.take());
+    let open = Command::new("/usr/bin/open")
+        .arg("-a")
+        .arg(client.ancestors().nth(3).unwrap())
+        .args(["--args", "--list"])
+        .spawn();
+    *last = open.ok().map(|open| (Instant::now(), Owned(open)));
 }
 
 fn run(root: &Path, mode: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -48,41 +73,73 @@ cat >/dev/null"#;
             .arg(&sentinel)
             .spawn()?,
     );
-    wait(15, "Orbit failed to publish the proof socket", || {
+    wait(15, || {
         assert!(server.0.try_wait().unwrap().is_none());
         socket.exists().then_some(())
-    });
+    })
+    .ok_or("Orbit failed to publish the proof socket")?;
     let log = root.join("venus.log");
+    let client = env::current_exe()?;
+    #[cfg(target_os = "macos")]
+    let id = format!("recovery-client.{}-{mode}", std::process::id());
+    #[cfg(target_os = "macos")]
+    let client = app_bundle::worker(root, &client, "rune_recovery_native-client", &id)?;
     let mut venus = Owned(
-        Command::new(env::current_exe()?)
+        Command::new(&client)
             .args(["--rows", "20"])
             .arg(&socket)
             .stdin(Stdio::piped())
             .stderr(fs::File::create(&log)?)
+            .env("RUST_BACKTRACE", "1")
             .env("EON_VENUS_RECOVERY_PROOF_DIR", root)
             .env("EON_VENUS_RECOVERY_PROOF_WORKER", mode)
             .env("EON_VENUS_PRESENTATION_CONTROL", "stdin-focus-v2")
             .spawn()?,
     );
+    #[cfg(target_os = "macos")]
+    let mut opened = None;
+    // The client's own log comes first in every failure below.
+    let mut early = None;
     if mode != "exhaust" {
         let ready = if mode == "eof" {
             root.join("lost")
         } else {
             sentinel.clone()
         };
-        wait(30, mode, || {
-            assert!(venus.0.try_wait().unwrap().is_none(), "{mode} exited early");
-            fs::read(&ready).ok().filter(|bytes| !bytes.is_empty())
+        let reached = wait(30, || {
+            let exited = venus.0.try_wait().unwrap().map(Err);
+            #[cfg(target_os = "macos")]
+            if exited.is_none() {
+                activate(&client, &mut opened);
+            }
+            exited.or_else(|| {
+                fs::read(&ready)
+                    .ok()
+                    .filter(|b| !b.is_empty())
+                    .map(|_| Ok(()))
+            })
         });
+        early = match reached {
+            Some(Ok(())) => None,
+            Some(Err(status)) => Some(format!("{mode} exited early ({status})")),
+            None => Some(format!("{mode} timed out")),
+        };
         drop(venus.0.stdin.take());
     }
-    let status = wait(
-        if mode == "exhaust" { 30 } else { 5 },
-        "client exit",
-        || venus.0.try_wait().unwrap(),
-    );
+    let status = wait(if mode == "exhaust" { 30 } else { 5 }, || {
+        let exited = venus.0.try_wait().unwrap();
+        #[cfg(target_os = "macos")]
+        if exited.is_none() && mode == "exhaust" {
+            activate(&client, &mut opened);
+        }
+        exited
+    });
     let log = fs::read_to_string(log)?;
     eprint!("{log}");
+    if let Some(early) = early {
+        return Err(early.into());
+    }
+    let status = status.ok_or("client exit timed out")?;
     assert_eq!(status.code(), Some(i32::from(mode == "exhaust")));
     if mode == "exhaust" {
         assert_eq!(log.matches(", current draw").count(), 2);
