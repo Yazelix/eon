@@ -22,6 +22,42 @@ fn orbit_retry_schedule_is_bounded_and_resettable() {
 }
 
 #[test]
+fn orbit_retry_retires_previous_terminal_interaction() {
+    let arguments = crate::launch::launch_arguments([OsString::from("orbit.sock")], None).unwrap();
+    let mut app = Application::new(arguments, EventSink::Host(Arc::new(|_| true)));
+    let now = Instant::now();
+    app.terminal.orbit_retry.schedule(now);
+    app.terminal
+        .selection_scroll
+        .edge(Some(session::VerticalDirection::Up), now, None);
+    app.terminal.pending_return_to_live = true;
+    app.terminal
+        .deferred_selection
+        .push_back(ClientMessage::Selection(SelectionAction::Cancel));
+    app.terminal.selection_gate.finish_sent();
+    let key = winit::keyboard::PhysicalKey::Code(KeyCode::KeyA);
+    app.input.commit_key(key, ElementState::Pressed);
+
+    let _input = Transport::capture_next();
+    app.retry_orbit(app.terminal.orbit_retry.deadline.unwrap());
+
+    assert!(app.terminal.transport.is_some());
+    assert_eq!(
+        (
+            app.terminal.selection_scroll.next,
+            app.terminal.pending_return_to_live,
+            app.terminal.deferred_selection.len(),
+            &app.terminal.selection_gate,
+            app.input.held_keys(),
+            app.input
+                .suppresses_retired_key(key, ElementState::Released, false),
+        ),
+        (None, false, 0, &SelectionGate::Ready, 0, true),
+        "retry must retire selection, viewport and key state from the previous attachment"
+    );
+}
+
+#[test]
 fn a_refused_image_resyncs_once_until_its_placements_change_or_the_budget_gains_room() {
     let shown = vec![SceneRect {
         left: 1.0,

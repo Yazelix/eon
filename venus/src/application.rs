@@ -2354,6 +2354,17 @@ impl Application {
         self.terminal.transport = Some(orbit_transport(&self.transport_wake, socket));
     }
 
+    /// Clears attachment-bound input and returns any focus loss for the outgoing transport.
+    fn reset_terminal_interaction(&mut self) -> Option<ClientMessage> {
+        self.terminal.terminal_scroll.reset();
+        self.terminal.selection_scroll.reset();
+        self.terminal.pending_viewport = None;
+        self.terminal.pending_return_to_live = false;
+        self.terminal.deferred_selection.clear();
+        self.terminal.selection_gate = SelectionGate::Ready;
+        self.input.retire_orbit_generation()
+    }
+
     fn reset_cursor_animation(&mut self) {
         self.next_animation = None;
         if let Some(state) = &mut self.window {
@@ -4147,13 +4158,7 @@ impl Application {
         {
             self.send(ClientMessage::Selection(SelectionAction::Cancel));
         }
-        self.terminal.terminal_scroll.reset();
-        self.terminal.selection_scroll.reset();
-        self.terminal.pending_viewport = None;
-        self.terminal.pending_return_to_live = false;
-        self.terminal.deferred_selection.clear();
-        self.terminal.selection_gate = SelectionGate::Ready;
-        if let Some(message) = self.input.retire_orbit_generation() {
+        if let Some(message) = self.reset_terminal_interaction() {
             self.send(message);
         }
         if !same_endpoint
@@ -4337,15 +4342,9 @@ impl Application {
         let Some(socket) = self.terminal.orbit_socket.clone() else {
             return;
         };
-        if let Some(message) = self.input.retire_orbit_generation() {
+        if let Some(message) = self.reset_terminal_interaction() {
             self.send(message);
         }
-        self.terminal.terminal_scroll.reset();
-        self.terminal.selection_scroll.reset();
-        self.terminal.pending_viewport = None;
-        self.terminal.pending_return_to_live = false;
-        self.terminal.deferred_selection.clear();
-        self.terminal.selection_gate = SelectionGate::Ready;
         self.reset_cursor_animation();
         self.terminal.transport = None;
         self.terminal.orbit_retry.reset();
@@ -4390,8 +4389,7 @@ impl Application {
             return;
         }
         self.terminal.model.prepare_reconnect();
-        self.terminal.terminal_scroll.reset();
-        self.terminal.pending_viewport = None;
+        self.reset_terminal_interaction();
         self.reset_cursor_animation();
         self.terminal.retry_suppressed = false;
         self.terminal.last_resize = None;
@@ -6044,11 +6042,7 @@ impl Application {
                 }
                 if !was_attached && self.terminal.model.is_attached() {
                     self.terminal.orbit_retry.reset();
-                    self.terminal.deferred_selection.clear();
-                    self.terminal.selection_gate = SelectionGate::Ready;
-                    self.terminal.selection_scroll.reset();
-                    self.terminal.pending_viewport = None;
-                    self.input.retire_orbit_generation();
+                    self.reset_terminal_interaction();
                     self.send_resize();
                     if let Some(message) = self.input.latest_focus() {
                         self.send(message);
@@ -6082,13 +6076,7 @@ impl Application {
             TransportEvent::Lost(detail) => self.terminal.model.mark_lost(detail),
         }
         if retryable_event || self.terminal.model.is_terminal() {
-            self.terminal.terminal_scroll.reset();
-            self.terminal.selection_scroll.reset();
-            self.terminal.pending_viewport = None;
-            self.terminal.pending_return_to_live = false;
-            self.terminal.deferred_selection.clear();
-            self.terminal.selection_gate = SelectionGate::Ready;
-            self.input.retire_orbit_generation();
+            self.reset_terminal_interaction();
             self.reset_cursor_animation();
             self.terminal.transport = None;
             self.presentation.invalidate();
