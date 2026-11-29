@@ -20253,7 +20253,8 @@ fn batch_stop_preserves_current_until_all_and_reports_unavailable_generations() 
 
 /// A full-Eon supervisor over fake Orbits and its control socket. `agents` is
 /// appended to the mock desktop's configuration, and stub Commands and
-/// Workspaces popups are on its terminal PATH.
+/// Workspaces popups are on its terminal PATH. No quota chips, so no quota
+/// read changes `eon session --json` between a test's snapshots.
 fn terminal_access_workspace(root: &Path, agents: &str) -> (TestProcess, PathBuf, PathBuf) {
     let runtime = root.join("runtime");
     let config = root.join("config");
@@ -20262,7 +20263,7 @@ fn terminal_access_workspace(root: &Path, agents: &str) -> (TestProcess, PathBuf
         .append(true)
         .open(config.join("config.toml"))
         .unwrap()
-        .write_all(agents.as_bytes())
+        .write_all(format!("\n[bar]\nwidgets = []\n{agents}").as_bytes())
         .unwrap();
     let stop = root.join("stop");
     let orbit = root.join("orbit");
@@ -24558,11 +24559,8 @@ fn pane_send_keys_deliver_in_order_and_say_what_was_sent() {
 #[test]
 fn pane_send_pastes_then_waits_for_enter_and_exits_by_failure() {
     let root = temporary_directory();
-    // No quota chips, so no quota read lands between the two session snapshots.
-    let (mut supervisor, generation, _) = terminal_access_workspace(
-        &root,
-        "\n[agents]\nsend_enter_delay_ms = 400\n\n[bar]\nwidgets = []\n",
-    );
+    let (mut supervisor, generation, _) =
+        terminal_access_workspace(&root, "\n[agents]\nsend_enter_delay_ms = 400\n");
     let eon = |root: &Path| {
         let mut command = eon_command(Path::new(env!("CARGO_BIN_EXE_eon")));
         command
