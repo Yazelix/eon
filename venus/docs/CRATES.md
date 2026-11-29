@@ -385,11 +385,17 @@ dependency decision does not establish public-distribution proof.
   (`required-features` for the binary and test). The single switch
   (eon-yp6vg.54) removes the feature.
 - **Source:** `https://github.com/Yazelix/eon-rune` at
-  `a55307770e5ea9b39fb444965487560588d0435e` (tree
-  `ede79e1c040a0d76e423ca4e1f1ec879f83a17c2`, protected branch
-  `eon-pin-yp6vg-79`), based on the upstream `5986ab76` rebase from eon-yp6vg.67.
+  `0ec5615261486ecd352c073c64e2011e11dd4ac4` (tree
+  `c380550485a1a575de4d89896080983206edbbc7`, protected branch
+  `eon-pin-yp6vg-81`), based on the upstream `5986ab76` rebase from eon-yp6vg.67.
   The AccessKit projection supports opt-in clip viewports, read-only scroll
   metadata, and explicit selection and expansion state (eon-yp6vg.79).
+  Its parent `a521039c57e61715f0d4eecdee45b94383c003c1` (protected branch
+  `eon-pin-yp6vg-74`) carries the per-device GPU loss-signal hook for
+  eon-yp6vg.74, so the fork advances linearly `a5530777` → `a521039c` →
+  `0ec56152`.
+  Views can mount native accessibility proxies while an assistive client is
+  active and delegate Click and Focus through Rune (eon-yp6vg.81).
   Venus uses the `rune` facade for the compositor, input and window lifecycle.
   It pulls the split core, text, GPU, edit, media, image and spell crates from
   that same source. The rebase retains the typed `FrameEncoded::skipped()`

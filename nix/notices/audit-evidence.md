@@ -54,6 +54,28 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Rune native accessibility proxy hooks pin bump (eon-yp6vg.81)
+
+For `eon-yp6vg.81` over `e95ce9b6`, `Cargo.toml`, `venus/Cargo.toml`,
+`Cargo.lock` (13 `Yazelix/eon-rune` `source =` lines only), `flake.nix`, and
+`nix/notices/inputs.nix` advance the pinned `Yazelix/eon-rune` revision along
+the verified linear ancestry chain `a5530777` (`eon-pin-yp6vg-79`) →
+`a521039c` (`eon-pin-yp6vg-74`, per-device GPU loss-signal hook) → `0ec56152`
+(`eon-pin-yp6vg-81`, tree `c3805504`, `narHash =
+sha256-xrZav/bucfhn4OuZoWnVCypPTHy5+xas/mt9ashO/jA=`), confirmed with
+`git merge-base --is-ancestor` returning 0 for both edges. Zero external
+packages, versions, checksums, dependency lists, features, or target
+runtime/native selections change; the root `LICENSE` hash matches `a5530777`
+byte for byte. `archive-notices propose-audit-renewal` against realized notice
+input `/nix/store/zxs71hgpjh1120dkgh5flhj6rkhma0iv-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `c158523e` → `5efa7a62` for Eon, `53337a3d` →
+`d0a93457` for Orbit, `53746208` → `7fd8690c` for Venus, and `8d0e074f` →
+`f2021fb6` for `venus-rune-preview`. The other nine producers' graphs are
+unchanged. This records no new license decision.
+
 ### AppKit event-path driver macOS `objc2-core-graphics` dev-dep edge (eon-33cww.4.2)
 
 For `eon-33cww.4.2` R6 over `84432772`, `venus/Cargo.toml` adds
