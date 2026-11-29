@@ -53,11 +53,11 @@ fn verdicts_pass_and_reject_boundary_regressions() {
     bad("moving-caret-30", c_tr, cv_mc(true, true, true, 4));
 
     // held-repeat
-    let h_tr = "driver_open|hold;present_revision|1 Some(1);input|key Released;key_released|held=0;driver_close|hold;driver_open|cancel;input|key Released;key_released|held=0;driver_close|cancel";
-    let h_no_hold = "driver_open|hold;present_revision|1 Some(1);input|key Released;driver_close|hold;driver_open|cancel;input|key Released;key_released|held=0;driver_close|cancel";
-    let h_no_cancel = "driver_open|hold;present_revision|1 Some(1);input|key Released;key_released|held=0;driver_close|hold;driver_open|cancel;input|key Released;driver_close|cancel";
-    let h_retained = "driver_open|hold;present_revision|1 Some(1);input|key Released;key_released|held=1;driver_close|hold;driver_open|cancel;input|key Released;key_released|held=0;driver_close|cancel";
-    let hv = |hs, saw, bytes, sent| json!({"hold_sent": hs, "held_bytes": 22, "cancel_saw_input": saw, "cancel_bytes": bytes, "cancel_sent": sent});
+    let h_tr = "driver_open|hold;present_revision|1 Some(1);input|key Released;key_released|held=0;driver_close|hold;driver_open|cancel;input|key Released;key_released|held=0;driver_close|cancel;driver_open|focus;driver_close|focus";
+    let h_no_hold = "driver_open|hold;present_revision|1 Some(1);input|key Released;driver_close|hold;driver_open|cancel;input|key Released;key_released|held=0;driver_close|cancel;driver_open|focus;driver_close|focus";
+    let h_no_cancel = "driver_open|hold;present_revision|1 Some(1);input|key Released;key_released|held=0;driver_close|hold;driver_open|cancel;input|key Released;driver_close|cancel;driver_open|focus;driver_close|focus";
+    let h_retained = "driver_open|hold;present_revision|1 Some(1);input|key Released;key_released|held=1;driver_close|hold;driver_open|cancel;input|key Released;key_released|held=0;driver_close|cancel;driver_open|focus;driver_close|focus";
+    let hv = |hs, saw, bytes, sent| json!({"hold_sent": hs, "held_bytes": 22, "cancel_saw_input": saw, "cancel_bytes": bytes, "cancel_sent": sent, "focus_saw_input": true, "focus_bytes": 5, "focus_error": "mac-proof: target lost focus during repeat burst"});
     ok("held-repeat", h_tr, hv(42, true, 4, 5));
     bad("held-repeat", h_tr, hv(0, true, 4, 5));
     bad("held-repeat", h_tr, hv(42, false, 4, 5));
@@ -66,6 +66,12 @@ fn verdicts_pass_and_reject_boundary_regressions() {
     bad("held-repeat", h_no_hold, hv(42, true, 4, 5));
     bad("held-repeat", h_no_cancel, hv(42, true, 4, 5));
     bad("held-repeat", h_retained, hv(42, true, 4, 5));
+    let f_bad = json!({"focus_saw_input": false, "focus_bytes": 42, "focus_dwell_bytes": 1, "focus_error": ""});
+    for (k, x) in f_bad.as_object().unwrap() {
+        let mut v = hv(42, true, 4, 5);
+        v[k] = x.clone();
+        bad("held-repeat", h_tr, v);
+    }
 
     // configure-storm
     const R: &str =

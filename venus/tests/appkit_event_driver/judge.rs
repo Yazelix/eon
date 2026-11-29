@@ -8,7 +8,7 @@ pub const FIXTURES: [(&str, &[&str]); 6] = [
     ("static-echo", &["echo"]),
     ("moving-caret-30", &["motion", "tail"]),
     ("moving-caret-60", &["motion", "tail"]),
-    ("held-repeat", &["hold", "cancel"]),
+    ("held-repeat", &["hold", "cancel", "focus"]),
     ("configure-storm", &["same", "resize"]),
     ("modifier-storm", &["storm"]),
 ];
@@ -35,11 +35,8 @@ pub fn host_platform() -> &'static str {
 
 pub fn has_driver_flag(args: &[String]) -> bool {
     const F: &str = "--out --host --orbit --mac-proof --only --deadline";
-    args.iter().any(|a| {
-        a.split('=')
-            .next()
-            .is_some_and(|k| F.split(' ').any(|f| f == k))
-    })
+    args.iter()
+        .any(|a| F.split(' ').any(|f| a.split('=').next() == Some(f)))
 }
 
 pub fn driver_flag(args: &[String], name: &str) -> Option<String> {
@@ -341,10 +338,7 @@ pub fn evaluate(fixture: &str, v: &Value, t: &TraceSummary, stderr: &str) -> (Va
             let (hs, cs) = (u("hold_sent"), u("cancel_sent"));
             let (cb, cd) = (u("cancel_bytes"), u("cancel_dwell_bytes"));
             let (hc, cc, saw) = (h.held_key_clears, ca.held_key_clears, b("cancel_saw_input"));
-            req(
-                hs == HOLD_REPEATS,
-                format!("hold_sent {hs} != {HOLD_REPEATS}"),
-            );
+            req(hs == HOLD_REPEATS, format!("hold_sent {hs}"));
             req(u("held_bytes") > HOLD_REPEATS / 2, kv("held_bytes"));
             req(h.frames > 0, "no presented frame during hold".into());
             req(hc >= 1, format!("hold held_key_clears {hc}"));
@@ -352,6 +346,10 @@ pub fn evaluate(fixture: &str, v: &Value, t: &TraceSummary, stderr: &str) -> (Va
             req(saw && cb >= 3, format!("cancel_in {saw}/{cb}"));
             let c_ok = (1..HOLD_REPEATS).contains(&cs) && cc >= 1 && cd == 0;
             req(c_ok, format!("cancel sent={cs} clears={cc} dwell={cd}"));
+            let (fb, fd, fe) = (u("focus_bytes"), u("focus_dwell_bytes"), kv("focus_error"));
+            let f_ok = b("focus_saw_input") && (3..HOLD_REPEATS).contains(&fb) && fd == 0;
+            let lost = fe.contains("target lost focus during repeat burst");
+            req(f_ok && lost, format!("focus in={fb} dwell={fd} {fe}"));
             set("frames", h.frames.into());
             set("hold_held_key_clears", hc.into());
             set("cancel_held_key_clears", cc.into());

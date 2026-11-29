@@ -151,13 +151,9 @@ fn main() -> ExitCode {
     if args.iter().any(|a| a == "--list") {
         return ExitCode::SUCCESS;
     }
-    let rc = |r: Result<bool, String>, p: &str| match r {
+    let rc = |r: Result<bool, String>, p: &str| match r.inspect_err(|e| eprintln!("{p}: {e}")) {
         Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
-        Err(e) => {
-            eprintln!("{p}: {e}");
-            ExitCode::FAILURE
-        }
+        _ => ExitCode::FAILURE,
     };
     if args.first().map(String::as_str) == Some("--pty-payload") {
         return rc(pty_payload(&args[1..]).map(|()| true), "pty-payload");
@@ -826,51 +822,54 @@ mod appkit {
         let [rs, ds, is] =
             [HOLD_REPEATS, REPEAT_DELAY_MS, REPEAT_INTERVAL_MS].map(|v| v.to_string());
         let args = [pid, HOLD_KEY.0, "0", &rs, &ds, &is];
-        let run_rep = |tag: &'static str, cancel_at: Option<u64>| -> Result<(bool, u64), String> {
-            let mut cmd = Command::new(mac_proof);
+        // At `stop` bytes, closes stdin or (`hide`) hides this app; non-zero exit -> `Ok(Err(stderr))`.
+        type Rep = Result<(bool, Result<u64, String>), String>;
+        let run_rep = |tag: &'static str, stop: Option<u64>, hide: bool| -> Rep {
+            let (mut cmd, piped) = (Command::new(mac_proof), Stdio::piped);
             cmd.arg("hold-repeat").args(args).arg("--cancel-on-eof");
-            let mut child = cmd
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .map_err(err(tag))?;
-            let (saw, keep) = match cancel_at {
-                Some(target) => {
-                    let s = wait_until(ms(1500), ms(20), || read_count(dir) >= target);
-                    drop(child.stdin.take());
-                    (s, None)
-                }
-                None => (false, child.stdin.take()),
-            };
+            cmd.stdin(piped()).stdout(piped()).stderr(piped());
+            let mut child = cmd.spawn().map_err(err(tag))?;
+            let mut keep = child.stdin.take();
+            let saw = stop.is_some_and(|t| wait_until(ms(1500), ms(20), || read_count(dir) >= t));
+            if hide {
+                on_main(|m| NSApplication::sharedApplication(m).hide(None));
+            } else if stop.is_some() {
+                drop(keep.take());
+            }
             let o = child.wait_with_output().map_err(err(tag))?;
             drop(keep);
-            if !o.status.success() {
-                return Err(format!("{tag} exited {}", o.status));
+            if hide {
+                on_main(|m| NSApplication::sharedApplication(m).unhideWithoutActivation());
             }
             drain(100);
+            let e = String::from_utf8_lossy(&o.stderr);
+            if !o.status.success() {
+                return Ok((saw, Err(format!("{tag} exited {}: {}", o.status, e.trim()))));
+            }
             let j: Value = serde_json::from_slice(&o.stdout).map_err(err(tag))?;
-            Ok((saw, j["sent_repeats"].as_u64().unwrap_or(0)))
+            Ok((saw, Ok(j["sent_repeats"].as_u64().unwrap_or(0))))
         };
-        let (_, hold_sent) = trace_window("hold", || run_rep("hold-repeat", None))?;
+        let hold_sent = trace_window("hold", || run_rep("hold-repeat", None, false))?.1?;
         let (held, dwell) = measure_dwell(dir);
         let before = read_count(dir);
         let (saw_input, cancel_sent) =
-            trace_window("cancel", || run_rep("cancel", Some(before + 3)))?;
-        let (after_settle, c_dwell) = measure_dwell(dir);
+            trace_window("cancel", || run_rep("cancel", Some(before + 3), false))?;
+        let (cancel_sent, (after_settle, c_dwell)) = (cancel_sent?, measure_dwell(dir));
+        let base = read_count(dir);
+        let (saw_f, lost) = trace_window("focus", || run_rep("focus", Some(base + 3), true))?;
+        let (after_f, f_dwell) = measure_dwell(dir);
         Ok(json!({
             "hold_sent": hold_sent, "held_bytes": held, "dwell_bytes": dwell,
             "cancel_saw_input": saw_input, "cancel_bytes": after_settle.saturating_sub(before),
             "cancel_sent": cancel_sent, "cancel_dwell_bytes": c_dwell,
+            "focus_saw_input": saw_f, "focus_bytes": after_f.saturating_sub(base),
+            "focus_error": lost.err().unwrap_or_default(), "focus_dwell_bytes": f_dwell,
         }))
     }
 
     fn drive_configure(dir: &Path) -> Result<Value, String> {
         wait_ready(dir)?;
-        on_main(|m| {
-            main_window(m)
-                .into_iter()
-                .for_each(|w| w.setContentSize(NSSize::new(960.0, 600.0)));
-        });
+        on_main(|m| main_window(m).map(|w| w.setContentSize(NSSize::new(960.0, 600.0))));
         drain(150);
         let (mut same_rc, mut last) = (0u64, caret_rect([0; 4]));
         trace_window("same", || {
@@ -901,11 +900,7 @@ mod appkit {
                     let win_pt = view.convertPoint_toView(NSPoint::new(100.0, 100.0), None);
                     let ts = NSProcessInfo::processInfo().systemUptime();
                     let wnum = w.windowNumber();
-                    let pairs = [
-                        (true, NSEventType::RightMouseDown),
-                        (false, NSEventType::RightMouseUp),
-                    ];
-                    for (down, ty) in pairs {
+                    for ty in [NSEventType::RightMouseDown, NSEventType::RightMouseUp] {
                         let base = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
                             ty, win_pt, NSEventModifierFlags::empty(), ts, wnum, None, 0, 1, 1.0,
                         )
@@ -925,7 +920,7 @@ mod appkit {
                             let ew = ev.windowNumber();
                             return Err(format!("RightMouse out: {loc:?} !in {r:?} win={ew}"));
                         }
-                        if down {
+                        if ty == NSEventType::RightMouseDown {
                             c.0.rightMouseDown(&ev);
                         } else {
                             c.0.rightMouseUp(&ev);
