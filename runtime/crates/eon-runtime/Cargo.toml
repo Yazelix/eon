@@ -21,6 +21,9 @@ time = { version = "=0.3.55", default-features = false, features = ["parsing"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
+[dev-dependencies]
+eon-test-support = { path = "../../../eon/crates/eon-test-support" }
+
 [lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"

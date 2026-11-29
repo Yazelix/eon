@@ -973,6 +973,7 @@ dependencies = [
 name = "eon-runtime"
 version = "0.1.0"
 dependencies = [
+ "eon-test-support",
  "eon-workspace-protocol",
  "libc",
  "orbit-protocol",

@@ -1186,27 +1186,22 @@ mod tests {
         let start = Instant::now();
         let up = Screen::Quick((1, 7));
         let mut leave = Leave::Waiting;
-        let mut sent = 0;
-        let mut now = start;
-        let expired = loop {
-            match leave.step(up, now) {
-                LeaveStep::Send => {
-                    sent += 1;
-                    if sent % 2 == 0 {
-                        leave.wrote();
-                    }
-                }
-                LeaveStep::Wait => {}
-                LeaveStep::Expired(detail) => break detail,
-                LeaveStep::Done => panic!("done with the marker still there"),
+        for tick in 0..8 {
+            assert_eq!(leave.step(up, start + RESEND * tick), LeaveStep::Send);
+            if tick % 2 == 1 {
+                leave.wrote();
             }
-            now += Duration::from_millis(25);
-        };
-        assert_eq!(now - start, LEAVE_BOUND);
-        assert_eq!(sent, 8);
+        }
+        let bound = start + LEAVE_BOUND;
         assert_eq!(
-            expired,
-            "quick search did not leave within 2 s; Orbit wrote its key 4 of 8 times"
+            leave.step(up, bound - Duration::from_millis(1)),
+            LeaveStep::Wait
+        );
+        assert_eq!(
+            leave.step(up, bound),
+            LeaveStep::Expired(
+                "quick search did not leave within 2 s; Orbit wrote its key 4 of 8 times".into()
+            )
         );
     }
 

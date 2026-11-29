@@ -5232,9 +5232,12 @@ pub(crate) mod tests {
 
     /// The first answer Orbit gives this test process's `Hello`, and the
     /// connection, which holds an attachment while it stays open.
-    fn hello(session: &RunningSession) -> (orbs::ServerMessage, UnixStream) {
-        let mut peer = UnixStream::connect(&session.endpoint).unwrap();
-        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    pub(crate) fn hello(session: &RunningSession) -> (orbs::ServerMessage, UnixStream) {
+        let bound = Duration::from_secs(5);
+        let mut peer = eon_test_support::wait_unix_connect(&session.endpoint, bound).unwrap();
+        peer.set_nonblocking(false).unwrap();
+        peer.set_read_timeout(Some(bound)).unwrap();
+        peer.set_write_timeout(Some(bound)).unwrap();
         peer.write_all(&orbs::encode_client_message(&orbs::ClientMessage::Hello).unwrap())
             .unwrap();
         let mut answer = Vec::new();
