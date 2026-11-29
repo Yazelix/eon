@@ -127,11 +127,33 @@ struct Tab {
     selected_column: Option<usize>,
     popups: Vec<Popup>,
     selected_popup: Option<String>,
+    recent_popups: Vec<String>,
     /// The popup a shown transient popup covers, shown again when it ends.
     covered_popup: Option<String>,
 }
 
 impl Tab {
+    fn show_popup(&mut self, id: String, transient: bool) {
+        if self.selected_popup.as_deref() != Some(&id) {
+            self.recent_popups.retain(|recent| recent != &id);
+            self.recent_popups.insert(0, id.clone());
+            let covered = self.selected_popup.replace(id);
+            self.covered_popup = covered.filter(|_| transient);
+        }
+    }
+
+    fn preferred_popup(&self, mut eligible: impl FnMut(&Popup) -> bool) -> Option<&Popup> {
+        self.popups
+            .iter()
+            .filter(|popup| eligible(popup))
+            .min_by_key(|popup| {
+                self.recent_popups
+                    .iter()
+                    .position(|id| id == &popup.id)
+                    .unwrap_or(self.recent_popups.len())
+            })
+    }
+
     fn panes(&self) -> impl Iterator<Item = &Pane> {
         self.columns.iter().flat_map(|column| &column.panes)
     }
@@ -993,9 +1015,7 @@ impl WorkspaceSet {
                 if let Some(displaced) = displaced {
                     workspace.stop_popup(target, displaced, &mut operate)?;
                 }
-                let tab = &mut workspace.tabs[target];
-                tab.covered_popup = None;
-                tab.selected_popup = Some(popup.id);
+                workspace.tabs[target].show_popup(popup.id, false);
                 return Ok(());
             }
             super::editor::EditCommand::Popup(command) => {
@@ -1278,6 +1298,101 @@ impl WorkspaceSet {
         result
     }
 
+    /// The tab whose last pane or sole visible body this end can remove.
+    pub(super) fn paneless_after_end(&self, terminal: &str) -> Option<String> {
+        self.workspaces
+            .iter()
+            .flat_map(|workspace| &workspace.tabs)
+            .find_map(|tab| {
+                if tab.pending {
+                    return None;
+                }
+                let settle = match tab.columns.as_slice() {
+                    [] => tab.popups.iter().any(|popup| {
+                        popup.session.id == terminal
+                            && tab.selected_popup.as_ref() == Some(&popup.id)
+                    }),
+                    [column] => {
+                        matches!(column.panes.as_slice(), [pane] if pane.session.id == terminal)
+                    }
+                    _ => false,
+                };
+                (settle && !tab.popups.is_empty()).then(|| tab.id.clone())
+            })
+    }
+
+    pub(super) fn paneless_dismissal(
+        &self,
+        caller: Option<&str>,
+        action: &Action,
+    ) -> Option<String> {
+        let (tab, instance, toggled) = match action {
+            Action::DismissPopup(target) => (&target.tab, Some(&target.instance), None),
+            Action::InvokePopup {
+                tab,
+                entry,
+                intent: InvokeIntent::Toggle,
+                ..
+            } => (tab, None, Some(entry)),
+            _ => return None,
+        };
+        let workspace = &self.workspaces[self.caller_workspace(caller).ok()?];
+        let index = workspace.tab_index(tab).ok()?;
+        let tab = &workspace.tabs[index];
+        let selected = tab.selected_popup.as_ref()?;
+        let popup = tab.popups.iter().find(|popup| &popup.id == selected)?;
+        let definition = workspace.definition(&popup.entry).ok()?;
+        (!tab.pending
+            && tab.columns.is_empty()
+            && !definition.keep_alive
+            && (instance == Some(selected)
+                || toggled == Some(&popup.entry) && !workspace.retargets(index, popup, definition)))
+        .then(|| tab.id.clone())
+    }
+
+    /// Selects a live survivor, or names the exact idle runs to stop before settling again.
+    pub(super) fn settle_paneless(
+        &mut self,
+        affected: &[String],
+        close_idle: bool,
+        mut busy: impl FnMut(&str, &str) -> bool,
+    ) -> Vec<String> {
+        let mut stops = Vec::new();
+        for workspace in &mut self.workspaces {
+            for tab in workspace
+                .tabs
+                .iter_mut()
+                .filter(|tab| !tab.pending && tab.columns.is_empty() && affected.contains(&tab.id))
+            {
+                let Some(winner) =
+                    tab.preferred_popup(|popup| busy(&popup.session.id, &popup.entry))
+                else {
+                    if close_idle {
+                        stops.extend(tab.popups.iter().map(|popup| popup.session.id.clone()));
+                    }
+                    continue;
+                };
+                let displaced = tab.popups.iter().find(|popup| {
+                    popup.id != winner.id
+                        && tab.selected_popup.as_ref() == Some(&popup.id)
+                        && workspace
+                            .catalog
+                            .entries
+                            .iter()
+                            .any(|entry| entry.id == popup.entry && !entry.keep_alive)
+                });
+                if let Some(displaced) = displaced {
+                    if close_idle {
+                        stops.push(displaced.session.id.clone());
+                    }
+                } else {
+                    tab.show_popup(winner.id.clone(), false);
+                }
+            }
+        }
+        stops
+    }
+
     /// Dismisses every pending tab's pair, as presentation detachment does
     /// (EON-C18): each stays on as its tab's Files and the tab's first pane
     /// starts. Every pair is attempted; the first failure is returned, carrying
@@ -1518,6 +1633,7 @@ impl Workspace {
                 selected_column: None,
                 popups: Vec::new(),
                 selected_popup: None,
+                recent_popups: Vec::new(),
                 covered_popup: None,
             }],
             active: 0,
@@ -1582,6 +1698,7 @@ impl Workspace {
                 selected_column: Some(0),
                 popups: Vec::new(),
                 selected_popup: None,
+                recent_popups: Vec::new(),
                 covered_popup: None,
             }],
             active: 0,
@@ -1956,7 +2073,10 @@ impl Workspace {
         operate: &mut impl FnMut(SessionOperation) -> Result<(), String>,
     ) -> Result<(), Failure> {
         self.require_established(target)?;
-        let target = if focus {
+        let keep_until_started = self.tabs[target].columns.is_empty()
+            && self.tabs[target].selected_popup.is_some()
+            && !self.shows_transient(target);
+        let target = if focus && !keep_until_started {
             if named {
                 self.require_surviving_dismissal(target)?;
             }
@@ -1972,6 +2092,10 @@ impl Workspace {
             .map(|column| (column, tab.columns[column].expanded));
         self.start_pane_in(ids, allowance, target, &directory, false, command, operate)
             .map_err(|detail| action_error("terminal-start", detail))?;
+        if focus {
+            self.tabs[target].selected_popup = None;
+            self.tabs[target].covered_popup = None;
+        }
         if let Some((column, expanded)) = kept {
             self.tabs[target].columns[column].expanded = expanded;
         }
@@ -2010,6 +2134,7 @@ impl Workspace {
             selected_column: None,
             popups: Vec::new(),
             selected_popup: None,
+            recent_popups: Vec::new(),
             covered_popup: None,
         });
         let index = self.tabs.len() - 1;
@@ -2072,6 +2197,7 @@ impl Workspace {
             selected_column: None,
             popups: Vec::new(),
             selected_popup: None,
+            recent_popups: Vec::new(),
             covered_popup: None,
         });
         let index = self.tabs.len() - 1;
@@ -2204,7 +2330,7 @@ impl Workspace {
                     directory: self.tabs[tab_index].directory.clone(),
                 });
             }
-            self.select_tab_popup(tab_index, popup.id, false);
+            self.tabs[tab_index].show_popup(popup.id, false);
             return Ok(());
         }
         // A tab showing no terminal has nothing to snapshot (EON-C10).
@@ -2252,7 +2378,7 @@ impl Workspace {
             fresh,
         })
         .map_err(|detail| action_error("unavailable", detail))?;
-        self.select_tab_popup(tab_index, id, false);
+        self.tabs[tab_index].show_popup(id, false);
         Ok(())
     }
 
@@ -2456,7 +2582,7 @@ impl Workspace {
         let transient = self
             .definition(&popup.entry)
             .is_ok_and(|definition| !definition.keep_alive);
-        self.select_tab_popup(tab_index, popup.id.clone(), transient);
+        self.tabs[tab_index].show_popup(popup.id.clone(), transient);
         self.register_popup(ids, tab_index, popup);
     }
 
@@ -2470,14 +2596,6 @@ impl Workspace {
             ids.next_session += 1;
             action_error("popup-start", detail)
         })
-    }
-
-    fn select_tab_popup(&mut self, tab_index: usize, id: String, transient: bool) {
-        let tab = &mut self.tabs[tab_index];
-        if tab.selected_popup.as_deref() != Some(&id) {
-            let covered = tab.selected_popup.replace(id);
-            tab.covered_popup = covered.filter(|_| transient);
-        }
     }
 
     fn register_popup(&mut self, ids: &mut IdAllocator, tab_index: usize, popup: Popup) {
@@ -2511,6 +2629,9 @@ impl Workspace {
             ids.check_pane_identity()?;
         }
         if self.definition(&popup.entry)?.keep_alive {
+            if !pending && self.tabs[tab_index].columns.is_empty() {
+                return Ok(());
+            }
             if pending {
                 self.settle_pair(tab_index, operate)?;
             }
@@ -2672,9 +2793,7 @@ impl Workspace {
     }
 
     /// Validates closing one pane of this workspace, and names the terminals to
-    /// stop: the pane's, and when it is the final tab's last pane, every
-    /// terminal of that tab, since the close removes the workspace, or ends the
-    /// window when it is the last one. Returns whether the tab's close rules apply.
+    /// stop. Reports whether the target is the final tab's last pane.
     pub(crate) fn prepare_close_pane(
         &mut self,
         caller: Option<&str>,
@@ -2687,10 +2806,6 @@ impl Workspace {
             .find_map(|(index, tab)| tab.find_pane(|pane| pane.id == id).map(|pos| (index, pos)))
             .ok_or_else(|| action_error("unknown-pane", format!("pane {id} is not live")))?;
         let tab = &self.tabs[tab_index];
-        // A covering popup hides the pane Alt+W would close, and closing the
-        // tab's last pane would stop the popup too, so only validated calling
-        // terminals of this workspace may close a named pane under it, and
-        // never its last.
         if tab.selected_popup.is_some() {
             if caller.is_none() {
                 return Err(action_error(
@@ -2698,7 +2813,7 @@ impl Workspace {
                     "close the popup before closing a pane",
                 ));
             }
-            if tab.panes().count() == 1 {
+            if tab.panes().count() == 1 && self.shows_transient(tab_index) {
                 return Err(action_error(
                     "unavailable",
                     "close the popup before closing the tab's last pane",
@@ -2706,12 +2821,10 @@ impl Workspace {
             }
         }
         let final_tab = self.tabs.len() == 1 && tab.panes().count() == 1;
-        let sessions = if final_tab {
-            self.tab_sessions(tab_index)
-        } else {
-            vec![tab.columns[column].panes[pane].session.id.clone()]
-        };
-        Ok((sessions, final_tab))
+        Ok((
+            vec![tab.columns[column].panes[pane].session.id.clone()],
+            final_tab,
+        ))
     }
 
     /// Names only the runs this column close may stop; pruning follows their exits.
@@ -2939,7 +3052,7 @@ impl Workspace {
             .map(|popup| self.definition(&popup.entry).map(|entry| !entry.keep_alive))
             .transpose()?
             .unwrap_or(false);
-        if transient && tab.columns.is_empty() && tab.popups.len() == 1 && self.tabs.len() > 1 {
+        if transient && tab.columns.is_empty() && tab.popups.len() == 1 {
             return Err(action_error(
                 "unavailable",
                 "the popup is this tab's last terminal; close it before changing panes",
@@ -3064,7 +3177,7 @@ impl Workspace {
 
     fn select_popup(&mut self, tab_index: usize, target: &str) {
         self.active = tab_index;
-        self.select_tab_popup(tab_index, target.into(), false);
+        self.tabs[tab_index].show_popup(target.into(), false);
     }
 
     fn focus_direction(
@@ -3110,6 +3223,9 @@ impl Workspace {
             }
             Direction::Up | Direction::Down => {
                 self.require_established(self.active)?;
+                if self.tabs[self.active].selected_column.is_none() {
+                    return Err(action_error("unavailable", "active tab has no pane"));
+                }
                 let active = self.dismiss_for_pane_action(ids, allowance, self.active, operate)?;
                 let tab = &mut self.tabs[active];
                 let selected = tab
@@ -3299,6 +3415,7 @@ impl Workspace {
             return Ok(());
         };
         let popup = tab.popups.remove(index);
+        tab.recent_popups.retain(|id| id != &popup.id);
         let shown = tab.selected_popup.as_deref() == Some(&popup.id);
         if shown {
             tab.selected_popup = None;
@@ -3341,12 +3458,16 @@ impl Workspace {
     fn remove_popup(&mut self, tab_index: usize, popup_index: usize) {
         let tab = &mut self.tabs[tab_index];
         let removed = tab.popups.remove(popup_index);
+        tab.recent_popups.retain(|id| id != &removed.id);
         if tab.selected_popup.as_deref() == Some(&removed.id) {
-            // A transient popup that ends shows the popup it covered again.
-            tab.selected_popup = tab
+            tab.selected_popup = None;
+            if let Some(covered) = tab
                 .covered_popup
                 .take()
-                .filter(|covered| tab.popups.iter().any(|popup| &popup.id == covered));
+                .filter(|covered| tab.popups.iter().any(|popup| &popup.id == covered))
+            {
+                tab.show_popup(covered, false);
+            }
         }
     }
 
@@ -3364,10 +3485,16 @@ impl Workspace {
     }
 
     fn remove_empty_tab(&mut self, tab_index: usize) {
-        if self.tabs[tab_index].columns.is_empty()
-            && self.tabs[tab_index].popups.is_empty()
-            && self.tabs.len() > 1
+        let tab = &mut self.tabs[tab_index];
+        if !tab.columns.is_empty() {
+            return;
+        }
+        if tab.selected_popup.is_none()
+            && let Some(popup) = tab.preferred_popup(|_| true)
         {
+            tab.show_popup(popup.id.clone(), false);
+        }
+        if tab.popups.is_empty() && self.tabs.len() > 1 {
             self.tabs.remove(tab_index);
             self.active = index_after_removal(self.active, tab_index, self.tabs.len());
         }
@@ -5843,6 +5970,99 @@ pub(crate) mod tests {
             "session-limit"
         );
         assert_eq!(set, before);
+    }
+
+    #[test]
+    fn last_pane_exit_shows_the_most_recent_busy_popup_or_closes_the_tab() {
+        let mut set = two_workspace_set(|_| Ok(()));
+        let survivor = set.workspaces[1].snapshot();
+        for entry in ["files", "git", "agent"] {
+            set.dispatch(entry, None, invoke("t1", entry), prepared, |_| Ok(()))
+                .unwrap();
+        }
+        let snapshot = set.snapshot();
+        let popups = &snapshot.tabs[0].popups;
+        let sessions: Vec<_> = popups.iter().map(|popup| popup.session.clone()).collect();
+
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            for mask in 0..8 {
+                for end in [SessionEnd::Exited, SessionEnd::Closed] {
+                    let mut state = set.clone();
+                    for index in order {
+                        state.workspaces[0].tabs[0].show_popup(popups[index].id.clone(), false);
+                    }
+                    state.workspaces[0].tabs[0].selected_popup = None;
+                    let affected = [state.paneless_after_end("terminal-1").unwrap()];
+                    assert_eq!(affected, ["t1"]);
+                    state.session_ended("terminal-1", end, |_| Ok(())).unwrap();
+                    let selected = order.iter().rev().find(|&&index| mask & (1 << index) != 0);
+                    let stops = state.settle_paneless(&affected, true, |id, _| {
+                        popups
+                            .iter()
+                            .enumerate()
+                            .any(|(index, popup)| popup.session == id && mask & (1 << index) != 0)
+                    });
+                    if let Some(&selected) = selected {
+                        assert!(stops.is_empty());
+                        let tab = &state.snapshot().tabs[0];
+                        assert!(tab.columns.is_empty());
+                        assert_eq!(tab.selected_popup.as_ref(), Some(&popups[selected].id));
+                        assert_eq!(tab.popups, *popups);
+                    } else {
+                        assert_eq!(stops, sessions);
+                        for stop in stops {
+                            let tab = &state.snapshot().tabs[0];
+                            assert!(
+                                tab.popups
+                                    .iter()
+                                    .any(|popup| tab.selected_popup.as_ref() == Some(&popup.id))
+                            );
+                            state
+                                .session_ended(&stop, SessionEnd::Closed, |_| Ok(()))
+                                .unwrap();
+                        }
+                        assert_eq!(state.snapshot().workspace, survivor.workspace);
+                    }
+                    assert_eq!(state.workspaces.last().unwrap().snapshot(), survivor);
+                }
+            }
+        }
+
+        set.dispatch(
+            "transient",
+            None,
+            invoke("t1", "commands"),
+            prepared,
+            |_| Ok(()),
+        )
+        .unwrap();
+        let transient = set.snapshot().tabs[0].popups.last().unwrap().clone();
+        let affected = [set.paneless_after_end("terminal-1").unwrap()];
+        set.session_ended("terminal-1", SessionEnd::Exited, |_| Ok(()))
+            .unwrap();
+        for (close_idle, expected) in [(false, vec![]), (true, vec![transient.session.clone()])] {
+            assert_eq!(
+                set.settle_paneless(&affected, close_idle, |_, entry| entry == "agent"),
+                expected
+            );
+            assert_eq!(
+                set.snapshot().tabs[0].selected_popup.as_ref(),
+                Some(&transient.id)
+            );
+        }
+        set.session_ended(&transient.session, SessionEnd::Closed, |_| Ok(()))
+            .unwrap();
+        assert_eq!(
+            set.snapshot().tabs[0].selected_popup.as_ref(),
+            Some(&popups[2].id)
+        );
     }
 
     #[test]
@@ -9415,10 +9635,8 @@ pub(crate) mod tests {
         assert_eq!(request("after-pending", None, inspect()).unwrap(), pending);
     }
 
-    /// A session's only tab survives losing its last terminal, so naming it
-    /// over its only, transient popup dismisses the popup and keeps the pane.
     #[test]
-    fn an_explicit_sole_tab_takes_the_pane_over_its_last_popup() {
+    fn a_named_pane_cannot_dismiss_the_sole_tabs_last_transient() {
         let ok = |_| Ok(());
         let mut workspace = WorkspaceSet::with_recovered_sessions(
             "/runtime".into(),
@@ -9450,14 +9668,24 @@ pub(crate) mod tests {
         assert_eq!(before.tabs.len(), 1);
         assert_eq!(before.tabs[0].panes().count(), 0);
         assert!(before.tabs[0].selected_popup.is_some());
+        assert_eq!(
+            workspace
+                .dispatch("named", None, pane_in("t1", true), prepared, |_| panic!(
+                    "refusal changes nothing"
+                ))
+                .unwrap_err()
+                .code,
+            "unavailable"
+        );
+        assert_eq!(workspace.snapshot(), before);
         workspace
-            .dispatch("named", None, pane_in("t1", true), prepared, ok)
+            .dispatch("unfocused", None, pane_in("t1", false), prepared, ok)
             .unwrap();
         let after = workspace.snapshot();
         assert_eq!(after.tabs.len(), 1);
         assert_eq!(after.tabs[0].id, "t1");
         assert_eq!(after.tabs[0].panes().count(), 1);
-        assert_eq!(after.tabs[0].selected_popup, None);
+        assert_eq!(after.tabs[0].selected_popup, before.tabs[0].selected_popup);
     }
 
     #[test]
@@ -10017,15 +10245,14 @@ pub(crate) mod tests {
             refused(&mut workspace, "x5", "p1").detail,
             "close the popup before closing a pane"
         );
-        // Under the popup, a validated caller may close a named pane but not its last.
+        // A validated caller can close the exact pane under a keep-alive popup.
         let agent = workspace.snapshot().tabs[0].popups[0].session.clone();
         let before = workspace.snapshot();
         assert_eq!(
             workspace
                 .prepare_close_pane("x5a", Some(&agent), "p1")
-                .unwrap_err()
-                .detail,
-            "close the popup before closing the tab's last pane"
+                .unwrap(),
+            (vec!["terminal-1".to_owned()], true)
         );
         assert_eq!(workspace.snapshot(), before);
         for (id, caller) in [("x5b", agent.as_str()), ("x5c", "terminal-1")] {
@@ -10097,7 +10324,7 @@ pub(crate) mod tests {
         assert_eq!(snapshot.tabs.len(), 1);
         assert_eq!(snapshot.active_tab, "t1");
 
-        // The final tab's last pane ends the window, so its hidden popup stops too.
+        // A final pane close names its pane. Runtime settles the hidden popup afterward.
         let popup = snapshot.tabs[0].popups[0].clone();
         request(
             &mut workspace,
@@ -10112,7 +10339,7 @@ pub(crate) mod tests {
         assert_eq!(workspace.snapshot().tabs[0].selected_popup, None);
         assert_eq!(
             workspace.prepare_close_pane("x8", None, "p1").unwrap(),
-            (vec!["terminal-1".to_owned(), popup.session], true)
+            (vec!["terminal-1".to_owned()], true)
         );
     }
 
@@ -10967,6 +11194,7 @@ pub(crate) mod tests {
             selected_column: Some(0),
             popups: Vec::new(),
             selected_popup: None,
+            recent_popups: Vec::new(),
             covered_popup: None,
         });
         workspace
@@ -12639,17 +12867,14 @@ pub(crate) mod tests {
             assert_eq!(set.snapshot().tabs[0].selected_popup.as_ref(), Some(&git));
         }
 
-        // Even a validated caller may not close the covered tab's last pane.
-        for caller in [&pane_caller, &popup_caller] {
-            let refused = set
-                .prepare_close_pane("last-covered", Some(caller), "p1")
-                .unwrap_err();
+        // Keep-alive coverage admits the exact last pane from either caller.
+        for (request, caller) in [
+            ("last-from-pane", &pane_caller),
+            ("last-from-popup", &popup_caller),
+        ] {
             assert_eq!(
-                (refused.code.as_str(), refused.detail.as_str()),
-                (
-                    "unavailable",
-                    "close the popup before closing the tab's last pane"
-                )
+                set.prepare_close_pane(request, Some(caller), "p1").unwrap(),
+                (vec!["terminal-1".to_owned()], false)
             );
             assert_eq!(set.snapshot(), before);
         }
@@ -12684,9 +12909,9 @@ pub(crate) mod tests {
         assert_eq!(snapshot.tabs[1], before.tabs[1]);
         assert_eq!(snapshot.tabs[0].panes().count(), 0);
         assert_eq!(snapshot.tabs[0].popups, before.tabs[0].popups);
+        assert_eq!(snapshot.tabs[0].selected_popup.as_ref(), Some(&git));
 
-        // Once t2 is the sole tab, its last pane is a final close, which stops
-        // its hidden popup with it; preparing it changes nothing.
+        // Once t2 is the sole tab, preparing its last pane changes nothing.
         let popup_only = set.prepare_close_tab("close-t1", None, "t1").unwrap();
         assert_eq!(popup_only, [before.tabs[0].popups[0].session.clone()]);
         set.session_ended(&popup_only[0], SessionEnd::Closed, |_| Ok(()))
@@ -12708,7 +12933,7 @@ pub(crate) mod tests {
         assert_eq!(
             set.prepare_close_pane("close-sole-pane", None, &t2_pane.id)
                 .unwrap(),
-            (vec![t2_pane.session, popup_caller], true)
+            (vec![t2_pane.session], true)
         );
         assert_eq!(set.snapshot(), sole);
     }
@@ -12903,9 +13128,8 @@ pub(crate) mod tests {
         assert_eq!(set.workspaces[1].tabs.len(), 1);
         assert_eq!(set.workspaces[0], shown_before);
 
-        // Its own caller closes the hidden s2's final tab, by the tab or by its
-        // last pane, stopping its hidden popup too; only s2 goes, and the shown
-        // s1 stays shown and unchanged.
+        // Closing the whole hidden s2 stops its popup too. The last pane is
+        // a separate target. Only s2 goes, and s1 stays shown and unchanged.
         let s2_pane = set.workspaces[1].tabs[0].columns[0].panes[0].id.clone();
         let final_sessions = vec![s2_caller.clone(), s2_agent.session.id.clone()];
         let unchanged = set.clone();
@@ -12917,7 +13141,7 @@ pub(crate) mod tests {
         assert_eq!(
             set.prepare_close_pane("s2-final-pane", Some(&s2_caller), &s2_pane)
                 .unwrap(),
-            (final_sessions.clone(), true)
+            (vec![s2_caller.clone()], true)
         );
         assert_eq!(set.workspaces, unchanged.workspaces);
         for session in &final_sessions {

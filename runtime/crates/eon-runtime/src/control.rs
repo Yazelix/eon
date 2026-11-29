@@ -1229,7 +1229,11 @@ mod tests {
         let (_, _, close_timeout) =
             super::prepare_action(None, super::Action::ClosePane { pane: "p1".into() }).unwrap();
         assert!(
-            close_timeout > PANE_CLOSE_TIMEOUT + super::CLIENT_IO_TIMEOUT + super::REPLY_DEADLINE
+            close_timeout
+                > PANE_CLOSE_TIMEOUT
+                    + SESSION_CLEANUP_TIMEOUT
+                    + super::CLIENT_IO_TIMEOUT
+                    + super::REPLY_DEADLINE
         );
         // Exact budgets are checked above; allow fixture scheduling slack in the exchange.
         const SCALE: u32 = 100;

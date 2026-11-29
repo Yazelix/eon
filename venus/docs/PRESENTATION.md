@@ -545,9 +545,13 @@ and `, zoomed` accessible name show while zoom is visible, and the pane panel
 is named `Zoomed pane <label>`. Popups cover zoom and hide its marker until they close.
 
 A fresh session or tab can begin with its Files popup, on quick search, and no
-pane. Popups draw as one card over every column, with Eon's
-logical margins around their terminal. Tabs remain available. A tab with only hidden popups has an
-empty body. Focus may rest on the tab until a terminal attaches there.
+pane. Popups draw as one card over every column, with Eon's logical margins
+around their terminal. Tabs remain available. A surviving tab without panes
+shows the popup selected by Runtime. Focus may rest on the tab while its
+terminal attaches. Hiding a keep-alive popup in a tab without panes leaves it
+shown. A last-pane close in the only tab can leave a busy popup running. Its
+confirmation asks whether to close the pane and names the possible effect on
+the session or window.
 Venus recovers retryable socket loss and detaches without ending Sessions.
 
 The cursor tail follows pane, column and tab switches and workspace layout

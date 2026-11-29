@@ -854,24 +854,20 @@ fn stack_close_first_asks_runtime_with_no_consent() {
 }
 
 #[test]
-fn tab_focus_tracks_traversal_attachment_and_removal() {
+fn tab_focus_tracks_traversal_and_removal() {
     let one = stack_snapshot(&[&["p1"]]);
     let mut two = one.clone();
     let mut other = stack_snapshot(&[&["p2"]]).tabs.remove(0);
     other.id = "t2".into();
     two.tabs.push(other);
 
-    let mut empty = two.clone();
-    empty.tabs[0].columns.clear();
-    empty.tabs[0].selected_pane = None;
-    let mut traversal = empty.clone();
+    let mut traversal = two.clone();
     traversal.active_tab = "t2".into();
     let mut remaining = traversal.clone();
     remaining.tabs.remove(0);
 
     let focus = WorkspaceFocus::Tabs;
-    assert!(!workspace_focus_lost(focus, &empty, &traversal));
-    assert!(workspace_focus_lost(focus, &empty, &two));
+    assert!(!workspace_focus_lost(focus, &two, &traversal));
     assert!(!workspace_focus_lost(focus, &two, &one));
     assert!(workspace_focus_lost(focus, &two, &remaining));
     assert!(workspace_focus_lost(

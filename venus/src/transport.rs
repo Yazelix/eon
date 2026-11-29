@@ -937,7 +937,7 @@ impl Presented {
 }
 
 impl Hidden {
-    /// Hides the popup in `snapshot`; true when it showed there.
+    /// Hides the popup when there is a pane to show before the refresh.
     fn apply(&self, snapshot: &mut workspace::Snapshot) -> bool {
         if snapshot.workspace != self.workspace {
             return false;
@@ -945,7 +945,11 @@ impl Hidden {
         snapshot
             .tabs
             .iter_mut()
-            .find(|tab| tab.id == self.tab && tab.selected_popup.as_deref() == Some(&self.popup))
+            .find(|tab| {
+                tab.id == self.tab
+                    && tab.selected_popup.as_deref() == Some(&self.popup)
+                    && !tab.columns.is_empty()
+            })
             .map(|tab| tab.selected_popup = None)
             .is_some()
     }
@@ -1042,8 +1046,7 @@ fn workspace_exchange(
     })?;
 
     if !matches!(outgoing, Outgoing::Stop { .. }) {
-        let response = read_workspace_message(&mut stream)?;
-        return workspace::decode_response(&response).map_err(invalid_response);
+        return read_workspace_reply(&mut stream);
     }
     // `Stopped` ends the generation as `Ended` does.
     match read_stop_reply(&mut stream)? {
@@ -1084,11 +1087,10 @@ fn invalid_response(error: workspace::Error) -> ExchangeError {
 
 /// Read one bounded canonical response, leaving subsequent control bytes unread.
 pub fn read_workspace_response(stream: &mut impl Read) -> Result<WorkspaceResponse, String> {
-    let response = read_workspace_message(stream).map_err(ExchangeError::into_detail)?;
-    workspace::decode_response(&response).map_err(|error| invalid_response(error).into_detail())
+    read_workspace_reply(stream).map_err(ExchangeError::into_detail)
 }
 
-fn read_workspace_message(stream: &mut impl Read) -> Result<Vec<u8>, ExchangeError> {
+fn read_workspace_reply(stream: &mut impl Read) -> Result<WorkspaceResponse, ExchangeError> {
     let mut response = vec![0; workspace::HEADER_BYTES];
     stream.read_exact(&mut response).map_err(|error| {
         ExchangeError::NotAnswering(format!(
@@ -1104,6 +1106,18 @@ fn read_workspace_message(stream: &mut impl Read) -> Result<Vec<u8>, ExchangeErr
                 "Cannot read complete Eon workspace response: {error}"
             ))
         })?;
+    let response = workspace::decode_response(&response).map_err(invalid_response)?;
+    if let WorkspaceResponse::Snapshot(snapshot) = &response
+        && let Some(tab) = snapshot
+            .tabs
+            .iter()
+            .find(|tab| tab.columns.is_empty() && tab.selected_popup.is_none())
+    {
+        return Err(ExchangeError::Invalid(format!(
+            "Eon sent tab {} without a pane or shown popup",
+            tab.id
+        )));
+    }
     Ok(response)
 }
 
@@ -2215,6 +2229,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_popup_only_tab_requires_a_shown_popup_at_startup_and_on_exchange() {
+        let mut shown = shown_popup();
+        shown.tabs[0].columns.clear();
+        shown.tabs[0].selected_pane = None;
+        let mut blank = shown.clone();
+        blank.tabs[0].selected_popup = None;
+        let bytes = workspace::encode_response(&WorkspaceResponse::Snapshot(blank.clone()))
+            .expect("EONW v51 admits a tab with hidden popups");
+        assert!(
+            read_workspace_response(&mut bytes.as_slice())
+                .unwrap_err()
+                .contains("without a pane or shown popup")
+        );
+
+        let socket = TestSocket::new();
+        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (transport, receiver, _subscription) = held_subscription(&socket, &mut eon, &shown);
+        let ticket = transport.send(focus_pane()).unwrap();
+        let (mut stream, _) = eon.exchange();
+        write_response(&mut stream, &blank);
+        let events = take_through(&transport, &receiver, is_answered);
+        assert!(matches!(
+            &events[..],
+            [
+                WorkspaceEvent::Unavailable { detail: Some(detail), .. },
+                WorkspaceEvent::Answered { ticket: answer, accepted: false, popup: None },
+            ] if *answer == ticket && detail.contains("without a pane or shown popup")
+        ));
+    }
+
+    #[test]
     fn incompatible_workspace_response_is_rejected_before_model_state() {
         let socket = TestSocket::new();
         let listener = UnixListener::bind(&socket.path).unwrap();
@@ -2772,6 +2817,24 @@ pub(crate) mod tests {
         receiver.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(transport.drain_events(), [snapshot_event(&shown)]);
         drop(eon);
+    }
+
+    #[test]
+    fn a_hide_event_waits_for_refresh_when_the_popup_is_the_only_visible_terminal() {
+        let socket = TestSocket::new();
+        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let mut shown = shown_popup();
+        shown.tabs[0].columns.clear();
+        shown.tabs[0].selected_pane = None;
+        let (transport, receiver, mut subscription) = held_subscription(&socket, &mut eon, &shown);
+
+        write_subscription(&mut subscription, &popup_hidden(1));
+        assert!(transport.catch_up().is_empty());
+        eon.answer_refresh(&workspace_snapshot());
+        assert_eq!(
+            take(&transport, &receiver, 1),
+            [snapshot_event(&workspace_snapshot())]
+        );
     }
 
     #[test]

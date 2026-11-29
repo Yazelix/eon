@@ -183,7 +183,7 @@ fn the_whole_model_roundtrips_through_bytes_with_its_extras() {
         Duration::ZERO,
     )
     .unwrap();
-    assert_eq!(restored, source.set);
+    assert_eq!(restored, source.expected_after_restore());
     rows.sessions.reverse();
     assert_eq!(rows.extras(), extras);
     let first = &restored.pane_sessions()[0];

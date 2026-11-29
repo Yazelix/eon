@@ -39,6 +39,11 @@ installation, and proven contract changes.
 - Editor popup reuse makes a final connect attempt after waiting and, on Linux,
   retries a transiently full listener accept queue within its 100 ms connect
   window (matching macOS) (`eon-5wu6m`).
+- When the last pane ends, Eon closes the tab if its popups are idle or shows
+  the most recently shown busy popup. A validated caller can close a named
+  last pane under a keep-alive popup. Quit, close prompts, and session JSON
+  omit idle Agent popups from their busy lists (`eon-puvjb`).
+
 - Claude quota keeps updating when CodexBar reports a Sonnet or Opus weekly
   lane, and a model-only weekly lane is no longer shown as the all-models
   Claude week (`eon-kgmlz`, EON-C27).

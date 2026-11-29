@@ -240,6 +240,15 @@ impl Terminal {
     fn idle_at(&self, now: Instant) -> bool {
         self.foreground == Foreground::Child && now.duration_since(self.replied) < STALE_AFTER
     }
+
+    fn idle_agent_at(&self, now: Instant, default_shell: bool) -> bool {
+        self.records.len() == usize::from(self.count)
+            && now.duration_since(self.replied) < STALE_AFTER
+            && self.most_urgent().map_or_else(
+                || default_shell && self.idle_at(now),
+                |(_, state, _)| state == State::Idle,
+            )
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1056,13 +1065,12 @@ impl Attention {
             .collect();
     }
 
-    /// The first instant after `now` at which a reply that finds a terminal
-    /// idle now goes stale, so that terminal counts busy (EON-C11); `None`
-    /// when no reply finds one idle.
+    /// The first instant after `now` at which a reply that can justify an
+    /// idle terminal goes stale (EON-C11).
     pub(super) fn fresh_until(&self, now: Instant) -> Option<Instant> {
         self.terminals
             .iter()
-            .filter(|terminal| terminal.idle_at(now))
+            .filter(|terminal| terminal.idle_at(now) || terminal.idle_agent_at(now, false))
             .map(|terminal| terminal.replied + STALE_AFTER)
             .min()
     }
@@ -1108,10 +1116,29 @@ impl Attention {
             .collect()
     }
 
-    /// The busy ones of `targets`. A live terminal is idle only while it
-    /// runs the default shell and its last good reply, younger than the
-    /// stale bound, found the shell's own group leading; the Files and Git
-    /// popups are never busy.
+    /// Cached busy classification for one exact run, for closes and inspection (EON-C11).
+    pub(super) fn is_busy(
+        &self,
+        session: &RunningSession,
+        entry: Option<&str>,
+        now: Instant,
+    ) -> bool {
+        if session.is_finished() || entry.is_some_and(|entry| IDLE_ENTRIES.contains(&entry)) {
+            return false;
+        }
+        !self
+            .terminals
+            .iter()
+            .find(|terminal| terminal.session == session.id && terminal.run == session.run_id())
+            .is_some_and(|terminal| {
+                if entry == Some(AGENT_ENTRY) {
+                    terminal.idle_agent_at(now, session.default_shell)
+                } else {
+                    session.default_shell && terminal.idle_at(now)
+                }
+            })
+    }
+
     fn busy_targets<'a>(
         &'a self,
         targets: &'a [Target],
@@ -1119,23 +1146,10 @@ impl Attention {
         now: Instant,
     ) -> impl Iterator<Item = &'a Target> {
         targets.iter().filter(move |target| {
-            let Some(session) = sessions
+            sessions
                 .iter()
-                .find(|session| session.id == target.session && !session.is_finished())
-            else {
-                return false;
-            };
-            let idle_shell = session.default_shell
-                && self.terminals.iter().any(|terminal| {
-                    terminal.session == session.id
-                        && terminal.run == session.run_id()
-                        && terminal.idle_at(now)
-                });
-            !idle_shell
-                && !target
-                    .entry
-                    .as_deref()
-                    .is_some_and(|entry| IDLE_ENTRIES.contains(&entry))
+                .find(|session| session.id == target.session)
+                .is_some_and(|session| self.is_busy(session, target.entry.as_deref(), now))
         })
     }
 
@@ -3542,6 +3556,53 @@ mod tests {
         for root in roots {
             fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[test]
+    fn agent_popup_busy_needs_a_fresh_complete_reply_for_the_exact_run() {
+        use Foreground::{Child, Other};
+        let root = crate::supervisor::temporary_directory();
+        let (mut session, _, _) = crate::sessions::tests::tombstoned_session(
+            &root,
+            1,
+            orbit_protocol::management::TerminationReason::ExplicitStop,
+        );
+        let start = Instant::now();
+        assert!(Attention::new(true).is_busy(&session, Some("agent"), start));
+        for (default_shell, foreground, reported, omitted, busy) in [
+            (false, Child, None, false, true),
+            (true, Child, None, false, false),
+            (true, Other, None, false, true),
+            (true, Child, Some(Working), false, true),
+            (false, Other, Some(Idle), false, false),
+            (true, Child, Some(Idle), true, true),
+        ] {
+            let mut attention = Attention::new(true);
+            session.default_shell = default_shell;
+            let mut report = status(
+                1,
+                reported
+                    .into_iter()
+                    .map(|state| record("", state, None, 1))
+                    .collect(),
+            );
+            report.foreground = foreground;
+            if omitted {
+                report.count += 1;
+                report.omitted.push(2);
+            }
+            attention.apply(&[], &session.id, session.run_id(), report, start);
+            assert_eq!(
+                attention.is_busy(&session, Some("agent"), start),
+                busy,
+                "{default_shell} {foreground:?} {reported:?} {omitted}"
+            );
+            if !busy {
+                assert_eq!(attention.fresh_until(start), Some(start + STALE_AFTER));
+                assert!(attention.is_busy(&session, Some("agent"), start + STALE_AFTER));
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -248,6 +248,15 @@ instead of duplicating product pins. Implementing Beads record exact inspected r
 
 ### How should shared popups extend the workspace wire contract without breaking the installed client?
 
+Last-pane settlement (`eon-puvjb`) reuses Runtime's exit and grouped Stop
+owners and its cached busy predicate. Kitty's [overlay group removal at
+`5441649`](https://github.com/kovidgoyal/kitty/blob/54416498c89e1d07e5079c49d15470dd0d947ce7/kitty/window_list.py#L440-L462)
+keeps a surviving overlay selected, and tmux's [last-pane close at
+`7f2a35a`](https://github.com/tmux/tmux/blob/7f2a35ad3321f9ba57a1062ca73b1f3ff26aca53/server-fn.c#L208-L248)
+uses authoritative removal. Eon's tab can own independent popup runs, so the
+busy test determines whether it closes or shows its most recently shown
+busy popup. The Runtime invariant and installed journey check both outcomes.
+
 - **Owner:** Eon Runtime's canonical workspace protocol; Venus consumes its exact crate.
 - **Read first:** `eon-tool-popups-e13.1`, EON-C10's v5 seed contract and
   Eon Runtime's `crates/eon-workspace-protocol/src/{v2,v3,v4,v5}.rs`, last

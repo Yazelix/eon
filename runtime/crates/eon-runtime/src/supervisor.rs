@@ -2322,6 +2322,12 @@ impl SupervisorState {
             .workspaces
             .as_ref()
             .ok_or_else(|| failure("session-unavailable", "eonbase has no Eon session"))?;
+        if !workspaces.has_sessions() {
+            return Err(failure(
+                "generation-ending",
+                "the window's last terminal ended",
+            ));
+        }
         // An accepted action may remove its caller's workspace.
         let mut snapshot = workspaces.snapshot_in(workspace).or_else(|error| {
             if error.code == "unknown-session" {
@@ -2373,12 +2379,28 @@ impl SupervisorState {
         Some(attention.busy(&snapshots, &self.sessions, exclude, now))
     }
 
+    fn settle_paneless(&mut self, tabs: &[String], close_idle: bool) -> Vec<String> {
+        let (Some(workspaces), Some(attention)) = (&mut self.workspaces, &self.attention) else {
+            return Vec::new();
+        };
+        let now = Instant::now();
+        workspaces.settle_paneless(tabs, close_idle, |id, entry| {
+            self.sessions
+                .iter()
+                .find(|run| run.id == id)
+                .is_none_or(|run| attention.is_busy(run, Some(entry), now))
+        })
+    }
+
     /// The window now as EON-C39 projects it: every workspace prepared as
     /// an inspection prepares it, with the same `viewing`, so a subscriber
     /// never makes a raise seen that Inspect would not, and every busy
     /// terminal without EONW's bound. Eonbase has none.
     fn projection(&mut self) -> Option<Projection> {
         let workspaces = self.workspaces.as_ref()?;
+        if !workspaces.has_sessions() {
+            return None;
+        }
         let viewing = self
             .venus
             .as_ref()
@@ -2606,6 +2628,7 @@ fn reap_finished_sessions(
     config: &Path,
 ) -> Result<(), String> {
     let mut index = 0;
+    let mut paneless = Vec::new();
     while index < state.sessions.len() {
         let session = &mut state.sessions[index];
         let finished = match session_finished(session) {
@@ -2623,6 +2646,7 @@ fn reap_finished_sessions(
             state.log.record(&session_end_line(&session, code));
             let venus = state.presentation_name();
             if let Some(workspace) = &mut state.workspaces {
+                paneless.extend(workspace.paneless_after_end(&session.id));
                 let component_generation = &state.component_generation;
                 let sessions = &mut state.sessions;
                 let failed_starts = &mut state.failed_starts;
@@ -2655,6 +2679,12 @@ fn reap_finished_sessions(
         } else {
             index += 1;
         }
+    }
+    if let Err(error) = settle_idle_popups(state, &paneless, "tab-close-failed") {
+        state.log.note(&format!(
+            "Cannot close idle popups after an exit: {}",
+            error.detail
+        ));
     }
     Ok(())
 }
@@ -2718,8 +2748,13 @@ fn close_workspace_pane(
     let reply_workspace = workspace.caller_workspace_id(caller.as_deref())?;
     let (sessions, final_tab) =
         workspace.prepare_close_pane(&request.id, caller.as_deref(), pane)?;
+    let paneless: Vec<_> = workspace
+        .paneless_after_end(&sessions[0])
+        .into_iter()
+        .collect();
     let timeout = (!final_tab).then_some(PANE_CLOSE_TIMEOUT);
     stop_closed_sessions(state, sessions, "pane-close-failed", &[], timeout)?;
+    settle_idle_popups(state, &paneless, "pane-close-failed")?;
     closed_response(
         state,
         runtime,
@@ -2745,7 +2780,13 @@ fn close_workspace_column(
     // Keep topology fixed between comparing the scope and sending its stops.
     let reply_workspace = scope.terminals[0].target.workspace.clone();
     stop_consented(state, &scope, candidates)?;
-    consented_close_response(state, runtime, generation, Some(&reply_workspace))
+    scoped_close_response(
+        state,
+        runtime,
+        generation,
+        "column-close-failed",
+        Some(&reply_workspace),
+    )
 }
 
 /// Rebuild the exact scope in this supervisor turn; marks never decide consent.
@@ -2924,11 +2965,12 @@ fn stop_consented_runs(
     result
 }
 
-/// A column close never sweeps: a late arrival stays for the person's Stop.
-fn consented_close_response(
+/// A scoped close never sweeps: a late arrival stays for the person's Stop.
+fn scoped_close_response(
     state: &mut SupervisorState,
     runtime: &Path,
     generation: &str,
+    code: &str,
     reply_workspace: Option<&str>,
 ) -> Result<Response, Failure> {
     if !state.sessions.is_empty()
@@ -2968,7 +3010,7 @@ fn consented_close_response(
                 Err(detail) => detail,
             };
             Err(failure(
-                "column-close-failed",
+                code,
                 format!(
                     "{detail}; {}",
                     stop_incomplete(LaunchMode::Workspace, state.window.as_deref(), generation)
@@ -3019,26 +3061,43 @@ fn stop_closed_sessions(
         &state.log,
         timeout.unwrap_or(SESSION_CLEANUP_TIMEOUT),
     );
+    let mut paneless = Vec::new();
     for (id, natural_status) in ended {
         if untracked.contains(&id) {
             continue;
         }
-        state
+        let workspace = state
             .workspaces
             .as_mut()
-            .expect("workspace close retains its owner")
-            .session_ended(&id, SessionEnd::Closed, |_| {
-                Err("a close cannot start a replacement terminal".into())
-            })?;
+            .expect("workspace close retains its owner");
+        paneless.extend(workspace.paneless_after_end(&id));
+        workspace.session_ended(&id, SessionEnd::Closed, |_| {
+            Err("a close cannot start a replacement terminal".into())
+        })?;
         if id == "terminal-1" && natural_status.is_some() {
             state.initial_status = natural_status;
         }
     }
+    state.settle_paneless(&paneless, false);
     if errors.is_empty() {
         Ok(())
     } else {
         Err(failure(code, errors.join("; ")))
     }
+}
+
+fn settle_idle_popups(
+    state: &mut SupervisorState,
+    paneless: &[String],
+    code: &str,
+) -> Result<(), Failure> {
+    let stops = state.settle_paneless(paneless, true);
+    if stops.is_empty() {
+        return Ok(());
+    }
+    let result = stop_closed_sessions(state, stops, code, &[], None);
+    state.settle_paneless(paneless, false);
+    result
 }
 
 /// A close that stopped the window's last terminal ends its generation, and
@@ -4746,6 +4805,7 @@ fn dispatch_registered_request(
                     matches!(action, Action::FocusAttention { tab, .. }
                     if workspace.attention_destination(caller.as_deref(), tab).is_some())
                 });
+            let dismissal = workspace.paneless_dismissal(caller.as_deref(), &action);
             let venus = state.venus.as_ref().and_then(|venus| venus.name);
             let component_generation = &state.component_generation;
             let sessions = &mut state.sessions;
@@ -4911,7 +4971,20 @@ fn dispatch_registered_request(
                     direct_cross_workspace,
                 );
             }
+            let ended = !workspace.has_sessions();
+            if result.is_ok()
+                && let Some(tab) = dismissal
+            {
+                state.settle_paneless(&[tab], false);
+            }
             match result {
+                Ok(()) if ended => closed(scoped_close_response(
+                    state,
+                    runtime,
+                    generation,
+                    "popup-stop",
+                    reply_workspace.as_deref(),
+                )),
                 Ok(()) => (
                     ControlResponse::Workspace(
                         match state.workspace_snapshot_in(reply_workspace.as_deref()) {
@@ -6352,7 +6425,8 @@ mod tests {
         let mut late =
             start_column_run(&state, &root, "terminal-10", &root.join("terminal-10.sock"));
         let error =
-            super::consented_close_response(&mut state, &root, "g1-test", None).unwrap_err();
+            super::scoped_close_response(&mut state, &root, "g1-test", "column-close-failed", None)
+                .unwrap_err();
         assert_eq!(error.code, "column-close-failed");
         assert!(
             error
@@ -6519,9 +6593,15 @@ mod tests {
                 );
                 assert!(error.detail.contains("eon window stop "), "{error:?}");
                 assert_eq!(
-                    super::consented_close_response(&mut state, &root, "g1-test", None)
-                        .unwrap_err()
-                        .code,
+                    super::scoped_close_response(
+                        &mut state,
+                        &root,
+                        "g1-test",
+                        "column-close-failed",
+                        None
+                    )
+                    .unwrap_err()
+                    .code,
                     "column-close-failed",
                     "a retry cannot answer Ended while the run lives"
                 );
@@ -9461,6 +9541,115 @@ mod tests {
         )
     }
 
+    fn lease_test_popup(state: &mut SupervisorState, root: &Path, entry: &str) -> UnixStream {
+        state
+            .workspaces
+            .as_mut()
+            .unwrap()
+            .dispatch(
+                "show",
+                None,
+                crate::workspace::tests::invoke("t1", entry),
+                crate::workspace::tests::prepared,
+                |_| Ok(()),
+            )
+            .unwrap();
+        let (popup, peer, _) = sessions::tests::tombstoned_session(
+            root,
+            2,
+            orbit_protocol::management::TerminationReason::ExplicitStop,
+        );
+        state.sessions.push(popup);
+        peer
+    }
+
+    #[test]
+    fn dismissing_the_windows_last_transient_popup_replies_ended() {
+        use eon_workspace_protocol::v51::PopupTarget;
+
+        let root = temporary_directory();
+        let inputs = crate::fixtures::inputs();
+        let (mut state, pane, _) = leased_window(&root);
+        let peer = lease_test_popup(&mut state, &root, "anima");
+        drop(pane);
+        super::reap_finished_sessions(&mut state, &inputs, &root).unwrap();
+        let snapshot = state.workspace_snapshot().unwrap();
+        let tab = &snapshot.tabs[0];
+        assert!(tab.columns.is_empty());
+        let action = Action::DismissPopup(PopupTarget {
+            tab: tab.id.clone(),
+            instance: tab.selected_popup.clone().unwrap(),
+        });
+        drop(peer);
+        let (reply, shutdown) = super::dispatch_control_request(
+            super::Request {
+                id: "dismiss".into(),
+                caller: None,
+                action,
+            },
+            &mut state,
+            &inputs,
+            &root,
+            &root,
+            ADMISSION_GENERATION,
+        );
+        assert!(
+            shutdown
+                && matches!(
+                    reply,
+                    super::ControlResponse::Workspace(super::Response::Ended(_))
+                ),
+            "{reply:?}"
+        );
+        assert!(state.workspace_snapshot().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_automatic_popup_stop_keeps_the_popup_after_either_pane_end() {
+        for natural in [false, true] {
+            let root = temporary_directory();
+            let (mut state, pane_peer, pane) = leased_window(&root);
+            state.attention = Some(crate::attention::Attention::new(true));
+            let popup_peer = lease_test_popup(&mut state, &root, "files");
+            let record = sessions::tests::record(&state.sessions[1]);
+            fs::set_permissions(record, fs::Permissions::from_mode(0o644)).unwrap();
+            drop((pane_peer, popup_peer));
+            if natural {
+                reap_finished_sessions(&mut state, &crate::fixtures::inputs(), &root).unwrap();
+                assert!(
+                    read_logs(&root.join("logs"))
+                        .contains("Cannot close idle popups after an exit")
+                );
+            } else {
+                state.sessions[0] = leased_orbit(&root, "exec sleep 30");
+                let terminal = &state.sessions[0];
+                let request = super::Request {
+                    id: "close".into(),
+                    caller: Some(sessions::terminal_identity(&terminal.id, terminal.run_id())),
+                    action: Action::ClosePane { pane: pane.clone() },
+                };
+                let error = super::close_workspace_pane(
+                    &request,
+                    &pane,
+                    &mut state,
+                    &root,
+                    ADMISSION_GENERATION,
+                )
+                .unwrap_err();
+                assert_eq!(error.code, "pane-close-failed");
+            }
+            let tab = &state.workspace_snapshot().unwrap().tabs[0];
+            assert!(tab.columns.is_empty());
+            assert_eq!(tab.selected_popup.as_ref(), Some(&tab.popups[0].id));
+            let [popup] = state.sessions.as_slice() else {
+                panic!("only the popup survives");
+            };
+            assert_eq!(popup.id, tab.popups[0].session);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     /// The fixture popups and a Scrollback entry, `scrollback`.
     fn scrollback_catalog() -> crate::managed_environment::PopupCatalog {
         let mut catalog = crate::fixtures::inputs().defaults.popups;
@@ -10548,7 +10737,8 @@ mod tests {
             .collect::<Vec<_>>();
         sessions[1].id = "terminal-2".into();
         sessions[2].id = "terminal-3".into();
-        let log = DiagnosticLog::open_in(Ok(roots[0].join("logs")), "g1-test", "eon");
+        let mut state = end_status_test_state(sessions, &roots[0].join("logs"));
+        let sessions = &mut state.sessions;
         // A dead worker sends Orbit down its failure path, which removes its
         // Live record and publishes no result: the run reconciles as ended.
         let first_orbit_log = sessions[0].orbit_log.clone().unwrap();
@@ -10564,16 +10754,13 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(
-            stop_owned_session(&mut sessions, "terminal-1", &log),
+            stop_owned_session(sessions, "terminal-1", &state.log),
             Ok(Some(1))
         );
         assert_eq!(sessions.len(), 2);
         assert!(!pending.exists(), "dead Orbit left a pending fzf request");
         assert!(!ready.exists(), "dead Orbit left an fzf ready marker");
-        let owner_loss = fs::read_dir(roots[0].join("logs"))
-            .unwrap()
-            .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
-            .collect::<String>();
+        let owner_loss = read_logs(&roots[0].join("logs"));
         assert!(
             owner_loss.lines().any(|line| {
                 line.contains("terminal terminal-1 ended without a terminal result (Orbit status 137); Orbit exited without publishing a terminal result")
@@ -10588,45 +10775,12 @@ mod tests {
         let second_orbit_log = sessions[0].orbit_log.clone().unwrap();
         let record = sessions::tests::record(&sessions[0]).to_path_buf();
         fs::set_permissions(&record, fs::Permissions::from_mode(0o644)).unwrap();
-        let error = stop_owned_session(&mut sessions, "terminal-2", &log).unwrap_err();
+        let error = stop_owned_session(sessions, "terminal-2", &state.log).unwrap_err();
         assert!(
             error.ends_with(&format!("; Orbit log: {}", second_orbit_log.display())),
             "{error}"
         );
         assert_eq!(sessions.len(), 2);
-        let mut state = SupervisorState {
-            created_build: "g1-00000000000000000000000000000001".into(),
-            active_build: "g1-00000000000000000000000000000001".into(),
-            failed_starts: sessions::FailedStarts::default(),
-            start_pump: Default::default(),
-            registry_worker: None,
-            registry_pending: None,
-            started_at: 1,
-            window: None,
-            running: None,
-            component_generation: "g1-00000000000000000000000000000001".into(),
-            application_id: String::new(),
-            decorations: false,
-            workspaces: None,
-            sessions,
-            venus: None,
-            venus_path: None,
-            initial_child: Vec::new(),
-            initial_status: None,
-            stopping: None,
-            reconciliation: None,
-            quotas: None,
-            attention: None,
-            pane_labels: super::super::pane_labels::Labels::default(),
-            agents: window_agents(),
-            notices: crate::notification::Notices::default(),
-            subscribers: crate::subscriptions::Subscribers::new("g1-test"),
-            scrollback: crate::scrollback::Snapshots::new(Path::new("/unused")),
-            editor_sockets: Sockets::default(),
-            pair_dispatches: crate::pair::Dispatches::default(),
-            visits: Vec::new(),
-            log,
-        };
         let inputs = crate::fixtures::inputs();
         for _ in 0..2 {
             assert_eq!(
@@ -10635,10 +10789,7 @@ mod tests {
             );
         }
         assert_eq!(state.sessions.len(), 2);
-        let log = fs::read_dir(roots[0].join("logs"))
-            .unwrap()
-            .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
-            .collect::<String>();
+        let log = read_logs(&roots[0].join("logs"));
         assert_eq!(
             log.matches("terminal terminal-2 stays in its tab after a failed stop")
                 .count(),
@@ -10813,39 +10964,7 @@ mod tests {
         }
         let record = sessions::tests::record(&sessions[0]).to_path_buf();
         fs::set_permissions(&record, fs::Permissions::from_mode(0o644)).unwrap();
-        let mut state = SupervisorState {
-            created_build: "g1-00000000000000000000000000000001".into(),
-            active_build: "g1-00000000000000000000000000000001".into(),
-            failed_starts: sessions::FailedStarts::default(),
-            start_pump: Default::default(),
-            registry_worker: None,
-            registry_pending: None,
-            started_at: 1,
-            window: None,
-            running: None,
-            component_generation: "g1-00000000000000000000000000000001".into(),
-            application_id: String::new(),
-            decorations: false,
-            workspaces: None,
-            sessions,
-            venus: None,
-            venus_path: None,
-            initial_child: Vec::new(),
-            initial_status: None,
-            stopping: None,
-            reconciliation: None,
-            quotas: None,
-            attention: None,
-            pane_labels: super::super::pane_labels::Labels::default(),
-            agents: window_agents(),
-            notices: crate::notification::Notices::default(),
-            subscribers: crate::subscriptions::Subscribers::new("g1-test"),
-            scrollback: crate::scrollback::Snapshots::new(Path::new("/unused")),
-            editor_sockets: Sockets::default(),
-            pair_dispatches: crate::pair::Dispatches::default(),
-            visits: Vec::new(),
-            log: DiagnosticLog::open_in(Ok(roots[0].join("logs")), "g1-test", "eon"),
-        };
+        let mut state = end_status_test_state(sessions, &roots[0].join("logs"));
         let inputs = crate::fixtures::inputs();
         for _ in 0..2 {
             assert_eq!(
@@ -10860,12 +10979,7 @@ mod tests {
         );
         assert!(retry.elapsed() < std::time::Duration::from_secs(1));
         assert_eq!(state.sessions.len(), 3);
-        let log = || {
-            fs::read_dir(roots[0].join("logs"))
-                .unwrap()
-                .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
-                .collect::<String>()
-        };
+        let log = || read_logs(&roots[0].join("logs"));
         assert_eq!(
             log()
                 .matches("terminal terminal-1 stays in its tab until its end reconciles")

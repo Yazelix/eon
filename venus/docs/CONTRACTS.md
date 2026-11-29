@@ -938,9 +938,9 @@ re-proved when that platform or feature is next touched.
     focused arrow traversal, and selected-terminal attachment retain their
     existing owners. Alt+H/L remains
     admitted while a popup is visible; inactive popup selections do not replace
-    the active tab's projection. Popup-only tabs may have no pane or selected
-    pane. Hiding their last visible popup yields an empty body with actionable
-    tabs and catalog shortcuts (VEN-C18).
+    the active tab's projection. Popup-only tabs present their shown
+    popup in place of a pane (VEN-C18). Dismissing it follows Runtime's
+    popup-hide rule (EON-C10).
   - Physical Alt+1 through Alt+9 focus the corresponding current tab position;
     Alt+0 focuses position 10. Venus resolves the position from the accepted
     snapshot and sends the existing stable `tN` through `FocusId`. A missing
@@ -982,14 +982,15 @@ re-proved when that platform or feature is next touched.
     The prompt closes itself when its named tab or pane leaves the snapshot or
     the workspace becomes unavailable; it is an AccessKit alert dialog. Venus
     words it from the current snapshot whenever it draws it, so an open prompt
-    re-words when the session count changes. While the snapshot lists other
-    sessions (EON-C33), the close removes only the shown session: the
-    subtitle reads "This closes session NAME and stops N terminals.", with
-    its name or `sN`, the footer "Enter Close · Esc Cancel", and the AccessKit
-    description "Press Enter to close it" where it otherwise reads "Press
-    Enter to quit". Runtime decides whether the sent close ends the window or
-    removes the session. When the argument is false, the close is sent at
-    once.
+    re-words when the session count or the target's popups change. A
+    last-pane close with popups uses EON-C8's conditional wording. For a
+    final close with a certain outcome while other sessions remain
+    (EON-C33), the subtitle reads "This closes session NAME and stops N
+    terminals.", with its name or `sN`. When closing a session or a named
+    pane the footer reads "Enter Close · Esc Cancel" and the AccessKit
+    description reads "Press Enter to close it"; for a definite window close
+    they use Quit wording. Runtime decides the outcome. When the argument
+    is false, the close is sent at once.
     A Stack's Close button always asks first, whatever the Stack runs, however
     many panes it holds and whatever the `--warning-close-last-tab` launch
     argument is. It sends one EONW v44 column close (EON-C8) naming that
@@ -1697,10 +1698,13 @@ re-proved when that platform or feature is next touched.
   pending tab's Project chooser (EON-C18), activation leaves the popup in
   place. Selecting a different tab shows the pane or popup that tab last
   selected. Each tab keeps its popup selection across switches.
-  A popup-only tab may have an empty body: no placeholder pane, attachment,
-  resize failure, or alert.
-  While there is no attached terminal, focus may rest on the selected tab.
-  A terminal attaching in that tab returns keyboard focus to the terminal.
+  A tab without panes presents the popup selected by Runtime (EON-C8).
+  A snapshot or local hide update that would leave a tab with neither a
+  pane nor a selected popup is not presented. Venus keeps its last accepted
+  view until the next valid snapshot arrives. If the startup snapshot fails
+  this rule, workspace startup admission fails.
+  While a terminal attaches, focus may rest on the selected tab. A terminal
+  attaching in that tab returns keyboard focus to the terminal.
   A catalog shortcut names the exact tab, entry and current instance, with
   Toggle intent from terminal focus and Focus intent from workspace chrome.
   Structural repeats remain consumed without sending duplicate actions.

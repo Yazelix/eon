@@ -1575,10 +1575,12 @@ fn sample_run(
             .into(),
         ),
     ]);
-    child::publish(&dir.join("release"), "")?;
     if name == "eon" {
+        // Releasing the last pane can end the generation before Stop connects.
         launch.stop_eon()?;
-    } else if let Some(stop) = &mut core_stop {
+    }
+    child::publish(&dir.join("release"), "")?;
+    if let Some(stop) = &mut core_stop {
         stop.stop()?;
     }
     Ok((seconds, bytes, detail))

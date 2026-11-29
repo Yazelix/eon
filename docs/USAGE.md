@@ -459,9 +459,12 @@ quits, Esc cancels, and Alt+Shift+D detaches instead; closing again leaves the p
 does not finish, the window says `Quit did not finish; press Alt+Shift+Q to
 retry.` and `eon` commands that reach it say to retry `eon window stop ID`. A
 terminal started for an explicit command, such as `pane create -- COMMAND`,
-counts as running, and so does the Agent popup; the Files and Git popups
-never do. Eon does not see a shell builtin or a background job of an idle
-shell. Outside Eon, `eon quit` quits the only running window, asking the same
+counts as running. Files and Git count as idle. An Agent popup counts as
+idle when a fresh Orbit report says its agent is idle, or when a fresh
+report has no attention record and confirms its default shell is at the
+prompt. A running agent without attention records counts as busy. Eon does
+not see a shell builtin or a background job of an idle shell. Outside Eon,
+`eon quit` quits the only running window, asking the same
 way with `Quit window NAME?`; when several run, it lists each by its ID
 and name with the `eon window stop ID` command that stops it, or
 `cannot stop: REASON` when this `eon` cannot stop it, and stops nothing. The
@@ -605,7 +608,7 @@ rest on the selected tab until a terminal attaches there.
 | Alt+M | Create a pane in the selected column |
 | Ctrl+Alt+M | Create a column right of the selected one, up to four per tab |
 | Alt+Shift+Z | Show the selected pane alone across the tab, or restore the columns; changing the selected pane, tab or layout also restores them |
-| Alt+W | Close the selected pane, stopping its terminal; the final tab's last pane quits the window, or closes the session while others remain |
+| Alt+W | Close the selected pane, stopping its terminal. If no popup survives, closing the final tab's last pane quits the window or closes the session while others remain. A busy popup can keep the tab open |
 | Alt+Shift+W | Close the active tab; closing the final tab quits the window, or closes the session while others remain |
 | Alt+Shift+N | Open an independent Eon window (also the desktop launcher's **New Eon Window** action) |
 | Alt+Shift+D | Detach: hide the window, keep terminals running |
@@ -1074,6 +1077,14 @@ closing its popup stops playback. Closing a transient popup such as Commands,
 Sessions or Anima, including after a session switch, returns to the popup
 it covered, such as Agent, or to the pane when it covered none.
 
+When a tab's last pane exits or closes, Eon uses the busy-close test on its
+remaining popups. If they are all idle, Eon stops them and closes the tab.
+If any are busy, Eon shows the most recently shown busy popup and keeps the
+tab. A tab whose only visible terminal is a keep-alive popup keeps it shown
+when you ask to hide it. Close the tab to stop its remaining popups, or open
+a pane to return to the pane view. `eon session --json` reports the same tab
+and popup selection.
+
 Editor starts the configured terminal editor in the tab's current directory.
 Hiding Editor or changing the tab directory keeps the editor and its open
 buffers. After the editor exits, Alt+Shift+O starts a fresh instance in the
@@ -1287,7 +1298,7 @@ line points agents to `eon --skill`.
 | `eon window stop ID [--json]` | Stop only the selected window's terminals; `--json` prints `[{"window": ID, "results": [...]}]` |
 | `eon window stop previous [--json]` | Attempt Stop in every running window that another Eon build started, in either namespace, the caller's window last |
 | `eon window stop all [--json]` | Attempt Stop in every running window, the default one included, the caller's window last |
-| `eon quit [--json]` | Quit the window of the calling terminal, stopping its terminals; it asks first only while another terminal of the window runs something other than its idle shell, and names those terminals (the Files and Git popups never count; the Agent popup does); outside Eon, quit the only running window, or list the running windows and stop nothing when several run |
+| `eon quit [--json]` | Quit the window of the calling terminal, stopping its terminals; it asks first only while another terminal of the window runs something other than its idle shell, and names those terminals (Files and Git count as idle; an Agent popup follows the same busy rule as pane close); outside Eon, quit the only running window, or list the running windows and stop nothing when several run |
 | `eon quit --all [--json]` | Attempt Stop in every running window, as `eon window stop all` does, asking for each window as `eon quit` does |
 | `eon session ls [--json]` | List the window's sessions in order, with each one's local ID, persistent ID (JSON), name, whether it is shown, its tab count, its most urgent agent attention state, and its recency (0 for the shown one, then 1 for the one shown before it, and so on, the Sessions picker's order) |
 | `eon session [--json]` | Inspect the live tab, pane, popup, and terminal mapping, with each terminal's agent attention state, app and name; JSON includes each terminal's full agent attention record and the Codex, Claude and Google quota readings, and the calling terminal in `caller` (null without `EON_TERMINAL`; a `caller` line in human output only when present); JSON `running` holds this window and the other running Eon windows, each with its ID, generation, name, start time, live terminal count and `client` (`shipping`, or `rune-preview` for a `--rune-preview` window; a preview field); JSON `busy` lists the window's busy terminals, each with its session, tab, pane or popup, terminal and name, and `omitted` counts those past 32, with one `busy` line per terminal in human output |
@@ -1307,7 +1318,7 @@ line points agents to `eon --skill`.
 | `eon pane create [--json] [--no-focus] [--tab TAB]` | Create a pane in the active tab's selected column, or in the calling pane's column; with `--no-focus`, the tab's selected pane and any shown popup stay as they are. With `--tab TAB`, the pane goes to tab TAB of the same session instead, and the active tab stays as it is. The JSON reply names the new pane and its tab in `created`, as `{"tab": "tN", "pane": "pN"}` |
 | `eon pane create [--json] [--no-focus] [--tab TAB] -- COMMAND...` | From an Eon terminal, run COMMAND exactly as given (no shell) in a new pane of the caller's column, or of tab TAB, at that tab's directory, with `--no-focus` and `created` as above; refused with exit 1 outside an Eon terminal |
 | `eon edit [--json] -- FILE` | Open FILE in the configured editor: packaged Helix and selected Neovim use the tab's Editor popup by default, retaining loaded buffers and unsaved edits (Neovim works without Helix too); `[editor] open_in = "pane"`, other editors, directories, disabled Editor and an existing Editor without Eon's listener use a new pane placed as `pane create` places it; JSON names Editor in the tab's `selected_popup`, or the new pane in `created` |
-| `eon pane close PANE [--yes] [--json]` | Close any pane of the addressed session, stopping its terminal without changing the active tab, selection or shown popup; busy closes ask first, as described after this table. The final tab's last pane quits the window, or closes the session while others remain, asking first from a terminal |
+| `eon pane close PANE [--yes] [--json]` | Close a named pane in the addressed session. Busy closes ask first. Closing a background pane leaves the active tab, selection and shown popup alone. When the last pane closes, the tab closes if its remaining popups are idle, or shows its most recently shown busy popup. Closing the final tab this way quits the window or closes its session while others remain |
 | `eon column close PANE --yes [--json]` | Close the column (Stack) holding PANE. Without `--yes`, list every terminal it would stop and fail `not-confirmed` (exit 1); never reads stdin. A changed scope fails `close-changed` (exit 1) and stops nothing |
 | `eon pane move up\|down [--json]` | Move the selected pane, or the calling pane, one position within its column |
 | `eon pane move left\|right [--json]` | Move the selected pane, or the calling pane, into the neighbouring column, as Ctrl+Alt+H/L does |
@@ -1550,9 +1561,11 @@ another session with exit 3 (`unknown-tab` or `unknown-pane`).
 cannot confirm the end within its deadline, it returns `pane-close-failed`
 (exit 1) and keeps the unconfirmed pane visible in the session.
 `pane close PANE` works from a calling terminal even while a popup covers the
-target tab, and the popup stays shown; it refuses the target tab's last pane
-while a popup covers it, or any pane of a popup-covered tab without a calling
-terminal (`unavailable`, exit 1).
+target tab, and the popup stays shown while panes remain. A validated Eon
+caller can close the last pane under a keep-alive popup. A transient popup
+still protects the last pane. The CLI may ask for confirmation before
+Runtime refuses that close as `unavailable` (exit 1). Without a calling
+terminal, a covered pane close is unavailable.
 The active tab and desktop focus stay where they are. Other session commands
 use the caller's session and retain their existing per-tab rules. A malformed
 caller changes nothing and exits 3, with no fallback. An ended or stale caller
@@ -1596,10 +1609,11 @@ unless `--yes` confirms that one close, for example
 The check uses the latest inspection; Eon checks the target again before
 stopping it, but not whether it became busy since.
 
-A busy close of the final tab, or of its last pane, names what it ends, the
-window or the session, whatever `warning_close_last_tab` says. An idle final
-close asks only a person at a terminal, while that setting is `true` and
-without `--yes`.
+A busy close of the final tab or its last pane names the window or session
+consequence, whatever `warning_close_last_tab` says. With popups remaining,
+the last-pane prompt says the window or session may close if no popup stays
+open. An idle final close asks only a person at a terminal, while that
+setting is `true` and without `--yes`.
 
 An eonbase window reports no busy terminals, so every tab or pane close there
 counts as busy state unknown: a terminal asks, a pipe needs a yes, and `--json`
