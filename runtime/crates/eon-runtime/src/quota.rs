@@ -1499,34 +1499,6 @@ mod tests {
                 }
             );
             assert_eq!(quota.windows[1].remaining_percent, 98);
-            let mut weekly = payload(provider);
-            weekly[0]["usage"]["primary"] = Value::Null;
-            let quota = normalize(&serde_json::to_vec(&weekly).unwrap(), provider, NOW)
-                .unwrap()
-                .unwrap();
-            assert_eq!(quota.windows.len(), 1);
-            assert_eq!(quota.windows[0].duration_minutes, 10080);
-            // CodexBar 0.74.1 repeats the weekly window as primary when Claude reports no
-            // five-hour one (eon-8jdmw).
-            let mut repeated = payload(provider);
-            repeated[0]["usage"]["primary"] = repeated[0]["usage"]["secondary"].clone();
-            repeated[0]["usage"]["extraRateWindows"] = json!([{"id":"claude-weekly-scoped-fable",
-                "title":"Fable only","window":{"usedPercent":40,"windowMinutes":10080,
-                    "resetsAt":"2026-10-19T20:59:59Z"}}]);
-            let repeated = normalize(&serde_json::to_vec(&repeated).unwrap(), provider, NOW)
-                .unwrap()
-                .unwrap();
-            // Claude's model-scoped window follows as its own window (eon-wqkjc); Codex reads
-            // no extra windows.
-            let mut expected = quota.windows.clone();
-            if provider == "claude" {
-                expected.push(QuotaWindow {
-                    remaining_percent: 60,
-                    scope: Some("Fable".into()),
-                    ..quota.windows[0].clone()
-                });
-            }
-            assert_eq!(repeated.windows, expected);
             // Other extra windows, and scoped ones without known usage, are not quota.
             let mut extras = payload(provider);
             extras[0]["usage"]["extraRateWindows"] = json!([
@@ -1538,50 +1510,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(extras.windows.len(), 2);
-            weekly[0]["usage"]["secondary"] = Value::Null;
-            assert!(
-                normalize(&serde_json::to_vec(&weekly).unwrap(), provider, NOW)
-                    .unwrap()
-                    .is_none()
-            );
         }
-        // Codex reads a lone weekly primary as its week.
-        let mut codex = payload("codex");
-        codex[0]["usage"]["primary"] = codex[0]["usage"]["secondary"].take();
-        let codex = normalize(&serde_json::to_vec(&codex).unwrap(), "codex", NOW).unwrap();
-        assert_eq!(codex.unwrap().windows[0].duration_minutes, 10080);
-        // Claude's tertiary is not read, and a lone weekly primary is a scoped lane (eon-kgmlz).
-        let claude = |tertiary: &Value, edit: &dyn Fn(&mut Value)| {
-            let mut input = payload("claude");
-            input[0]["usage"]["tertiary"] = tertiary.clone();
-            edit(&mut input[0]["usage"]);
-            normalize(&serde_json::to_vec(&input).unwrap(), "claude", NOW)
-        };
-        let measured = claude(&Value::Null, &|_| {});
-        let week = measured.clone().unwrap().unwrap().windows[1..].to_vec();
-        let lane = json!({"usedPercent":60,"windowMinutes":10080});
-        for tertiary in &[Value::Null, lane, json!(1)] {
-            assert_eq!(claude(tertiary, &|_| {}), measured);
-            let repeat = claude(tertiary, &|u| u["primary"] = u["secondary"].clone());
-            assert_eq!(repeat.unwrap().unwrap().windows, week);
-            let scoped = |u: &mut Value| {
-                u["primary"] = json!({"usedPercent":40,"windowMinutes":10080});
-                u["secondary"] = Value::Null;
-            };
-            assert_eq!(claude(tertiary, &scoped), Ok(None));
-            let fable = claude(tertiary, &|u| {
-                scoped(u);
-                u["extraRateWindows"] = json!([{"id":"claude-weekly-scoped-fable",
-                    "title":"Fable only","window":{"usedPercent":40,"windowMinutes":10080}}]);
-            });
-            let fable = fable.unwrap().unwrap().windows;
-            assert!(fable.len() == 1 && fable[0].scope.as_deref() == Some("Fable"));
-        }
-        let hourly = claude(&Value::Null, &|u| {
-            u["primary"]["windowMinutes"] = json!(60);
-            u["secondary"] = Value::Null;
-        });
-        assert_eq!(hourly, Err(Failure::InvalidWindow));
     }
 
     #[test]
@@ -1697,47 +1626,136 @@ mod tests {
                 .collect();
             assert_eq!(read, scopes);
         }
-        for (field, other) in [
-            ("usedPercent", json!(3)),
-            ("resetsAt", json!("2026-10-19T21:59:59Z")),
-            ("resetsAt", Value::Null),
-        ] {
-            let mut input = payload("claude");
-            input[0]["usage"]["primary"] = input[0]["usage"]["secondary"].clone();
-            input[0]["usage"]["primary"][field] = other;
-            assert!(normalize(&serde_json::to_vec(&input).unwrap(), "claude", NOW).is_err());
-        }
         let mut input = payload("claude");
         input[0]["source"] = json!("web");
         assert!(normalize(&serde_json::to_vec(&input).unwrap(), "claude", NOW).is_err());
-        // CodexBar 0.74.1's confidence: only exact and percentOnly carry measured percentages.
+    }
+    /// CodexBar 0.74.1 readings: each weekly role, repeat, tertiary lane, confidence and scoped
+    /// extra normalizes as EON-C27 says (eon-8jdmw, eon-kgmlz).
+    #[test]
+    fn claude_weekly_roles_equality_and_confidence_follow_codexbar() {
+        let fixture = payload("claude");
+        let five = QuotaWindow {
+            duration_minutes: 300,
+            remaining_percent: 76,
+            resets_at: None,
+            scope: None,
+        };
+        let week = QuotaWindow {
+            duration_minutes: 10080,
+            remaining_percent: 98,
+            resets_at: Some(1_792_443_599),
+            ..five.clone()
+        };
+        let usage = &fixture[0]["usage"];
+        let mut weeks = [(); 4].map(|()| usage["secondary"].clone());
+        weeks[1]["usedPercent"] = json!(3);
+        weeks[2]["resetsAt"] = json!("2026-10-19T21:59:59Z");
+        weeks[3].as_object_mut().unwrap().remove("resetsAt");
+        let with = |remaining_percent, resets_at| QuotaWindow {
+            remaining_percent,
+            resets_at,
+            ..week.clone()
+        };
+        let week_windows = [
+            week.clone(),
+            with(97, week.resets_at),
+            with(
+                week.remaining_percent,
+                week.resets_at.map(|reset| reset + 3600),
+            ),
+            with(week.remaining_percent, None),
+        ];
+        let mut hourly = five.clone();
+        hourly.duration_minutes = 60;
+        let primaries: Vec<(Value, Option<QuotaWindow>)> = [
+            (Value::Null, None),
+            (usage["primary"].clone(), Some(five)),
+            (json!({"usedPercent":23.5,"windowMinutes":60}), Some(hourly)),
+        ]
+        .into_iter()
+        .chain(weeks.into_iter().zip(week_windows.map(Some)))
+        .collect();
+        let fable = json!([{"id":"claude-weekly-scoped-fable","title":"Fable only",
+            "window":{"usedPercent":40,"windowMinutes":10080,"resetsAt":"2026-10-19T20:59:59Z"}}]);
+        let mut fable_window = with(60, week.resets_at);
+        fable_window.scope = Some("Fable".into());
+        let lane = json!({"usedPercent":60,"windowMinutes":10080});
+        let confidences = [None, Some(json!("exact")), Some(json!("percentOnly"))]
+            .into_iter()
+            .chain(["estimated", "unknown", "authoritative"].map(|c| Some(json!(c))))
+            .chain([Some(Value::Null), Some(json!(1))]);
+        let (mut cases, mut failures) = (0, Vec::new());
         for provider in ["codex", "claude"] {
-            let bytes = serde_json::to_vec(&payload(provider)).unwrap();
-            let measured = normalize(&bytes, provider, NOW);
-            for (confidence, expected) in [
-                (json!("exact"), &measured),
-                (json!("percentOnly"), &measured),
-                (json!("estimated"), &Err(Failure::Estimated)),
-                (json!("unknown"), &Err(Failure::Estimated)),
-                (json!("authoritative"), &Err(Failure::Estimated)),
-                (json!(1), &Err(Failure::Estimated)),
-                (Value::Null, &Err(Failure::Estimated)),
-            ] {
-                input = payload(provider);
-                input[0]["usage"]["dataConfidence"] = confidence;
-                assert_eq!(
-                    normalize(&serde_json::to_vec(&input).unwrap(), provider, NOW),
-                    *expected
-                );
+            let claude = provider == "claude";
+            for (role, (primary, primary_window)) in primaries.iter().enumerate() {
+                for weekly_secondary in [true, false] {
+                    for tertiary in [&Value::Null, &lane, &json!(1)] {
+                        for confidence in confidences.clone() {
+                            for extras in [None, Some(&fable)] {
+                                let mut input = payload(provider);
+                                let usage = &mut input[0]["usage"];
+                                usage["primary"] = primary.clone();
+                                if !weekly_secondary {
+                                    usage["secondary"] = Value::Null;
+                                }
+                                usage["tertiary"] = tertiary.clone();
+                                if let Some(confidence) = &confidence {
+                                    usage["dataConfidence"] = confidence.clone();
+                                }
+                                if let Some(extras) = extras {
+                                    usage["extraRateWindows"] = extras.clone();
+                                }
+                                let expected = (|| {
+                                    let measured = confidence.as_ref().map(Value::as_str);
+                                    if !matches!(
+                                        measured,
+                                        None | Some(Some("exact" | "percentOnly"))
+                                    ) {
+                                        return Err(Failure::Estimated);
+                                    }
+                                    if (!claude && !tertiary.is_null()) || (claude && role == 2) {
+                                        return Err(Failure::InvalidWindow);
+                                    }
+                                    // Claude's lone weekly primary is a scoped lane, never its week.
+                                    let lane = claude && !weekly_secondary && role >= 3;
+                                    let mut windows: Vec<_> =
+                                        primary_window.iter().filter(|_| !lane).cloned().collect();
+                                    if weekly_secondary {
+                                        match windows.first() {
+                                            Some(first) if *first == week => {}
+                                            Some(first) if first.duration_minutes == 10080 => {
+                                                return Err(Failure::InvalidWindow);
+                                            }
+                                            _ => windows.push(week.clone()),
+                                        }
+                                    }
+                                    if claude && extras.is_some() {
+                                        windows.push(fable_window.clone());
+                                    }
+                                    Ok((!windows.is_empty()).then_some((NOW, windows)))
+                                })();
+                                let actual =
+                                    normalize(&serde_json::to_vec(&input).unwrap(), provider, NOW)
+                                        .map(|quota| quota.map(|q| (q.observed_at, q.windows)));
+                                if actual != expected {
+                                    failures.push((input, actual, expected));
+                                }
+                                cases += 1;
+                            }
+                        }
+                    }
+                }
             }
         }
-        input = payload("codex");
-        input[0]["usage"]["tertiary"] = json!({"usedPercent":1,"windowMinutes":10080});
-        assert_eq!(
-            normalize(&serde_json::to_vec(&input).unwrap(), "codex", NOW),
-            Err(Failure::InvalidWindow)
+        assert!(
+            failures.is_empty(),
+            "{} cells: {failures:#?}",
+            failures.len()
         );
+        assert_eq!(cases, 2 * 7 * 2 * 3 * 8 * 2, "frontier");
     }
+
     #[test]
     fn retained_observations_age_and_expire_without_invented_resets() {
         let quota = normalize(

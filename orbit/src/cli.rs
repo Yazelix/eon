@@ -215,43 +215,6 @@ mod tests {
             )
         );
 
-        let serve = parse(&args(&[
-            "serve",
-            "/tmp/orbit.sock",
-            MANAGEMENT_ARGUMENT,
-            "session-1",
-            "run-1",
-            "component-1",
-            ANSI_PALETTE_ARGUMENT,
-            PALETTE,
-            "--",
-            "/bin/sh",
-        ]))
-        .unwrap();
-        assert_eq!(
-            serve.management,
-            Some(Launch {
-                session_id: "session-1".into(),
-                run_id: "run-1".into(),
-                component_generation: "component-1".into(),
-            })
-        );
-        assert!(serve.palette.is_some());
-        assert_eq!(serve.socket, PathBuf::from("/tmp/orbit.sock"));
-
-        // The child's own arguments are never options.
-        let serve = parse(&args(&[
-            "serve",
-            "/tmp/orbit.sock",
-            "--",
-            "child",
-            ANSI_PALETTE_ARGUMENT,
-            "x",
-        ]))
-        .unwrap();
-        assert_eq!(serve.palette, None);
-        assert_eq!(serve.command, args(&["child", ANSI_PALETTE_ARGUMENT, "x"]));
-
         let child = args(&["child", "value", "--", DEFAULT_COLORS_ARGUMENT]);
         let mut legacy = args(&["serve", "/tmp/orbit.sock"]);
         legacy.extend_from_slice(&child);
@@ -260,19 +223,7 @@ mod tests {
         for bad in [
             &["client"][..],
             &[],
-            &["serve", "/tmp/orbit.sock", MANAGEMENT_ARGUMENT, "s", "r"],
             &["serve", MANAGEMENT_ARGUMENT, "", "r", "c"],
-            &[
-                "serve",
-                MANAGEMENT_ARGUMENT,
-                "s",
-                "r",
-                "c",
-                MANAGEMENT_ARGUMENT,
-                "s",
-                "r",
-                "c",
-            ],
             // In the Runtime's launch form, which always passes a palette,
             // an earlier management generation's flag is a usage error.
             // Without a palette it would be taken as the command.
@@ -287,40 +238,8 @@ mod tests {
                 PALETTE,
                 "--",
             ],
-            &["serve", ANSI_PALETTE_ARGUMENT],
-            &["serve", ANSI_PALETTE_ARGUMENT, "000000"],
-            &[
-                "serve",
-                ANSI_PALETTE_ARGUMENT,
-                PALETTE,
-                ANSI_PALETTE_ARGUMENT,
-                PALETTE,
-            ],
-            &[
-                "serve",
-                "/tmp/orbit.sock",
-                "extra",
-                ANSI_PALETTE_ARGUMENT,
-                PALETTE,
-                "--",
-            ],
         ] {
             assert!(parse(&args(bad)).is_err(), "accepted {bad:?}");
-        }
-    }
-
-    #[test]
-    fn management_requires_three_adjacent_identities() {
-        for (option, value) in [
-            (ANSI_PALETTE_ARGUMENT, PALETTE),
-            (DEFAULT_COLORS_ARGUMENT, "012345,abcdef"),
-        ] {
-            let mut arguments = args(&["serve", "/tmp/orbit.sock", MANAGEMENT_ARGUMENT, "s"]);
-            arguments.extend(args(&[option, value]));
-            assert_eq!(
-                parse(&arguments).unwrap_err(),
-                "--management-v10 requires Session, run, and component identities"
-            );
         }
     }
 
@@ -342,104 +261,123 @@ mod tests {
         }
     }
 
+    /// Complete option blocks commute around the socket; a truncated, duplicate or malformed block
+    /// refuses with its own message; the argv after `--` survives byte for byte (eon-k77x4).
     #[test]
-    fn launch_options_work_in_every_order() {
-        let options: [&[&str]; 3] = [
-            &[DEFAULT_COLORS_ARGUMENT, "012345,aBcDeF"],
-            &[ANSI_PALETTE_ARGUMENT, PALETTE],
-            &[MANAGEMENT_ARGUMENT, "session-1", "run-1", "component-1"],
+    fn launch_blocks_commute_and_only_complete_adjacent_blocks_parse() {
+        let blocks = [
+            args(&[MANAGEMENT_ARGUMENT, "s", "r", "c"]),
+            args(&[ANSI_PALETTE_ARGUMENT, PALETTE]),
+            args(&[DEFAULT_COLORS_ARGUMENT, "012345,aBcDeF"]),
         ];
-        let mut command = args(&[
-            "child",
-            DEFAULT_COLORS_ARGUMENT,
-            ANSI_PALETTE_ARGUMENT,
-            MANAGEMENT_ARGUMENT,
+        let non_utf8 = || OsString::from_vec(vec![0xff]);
+        let mut options_child = vec![non_utf8()];
+        options_child.extend(args(&[
             "--",
-        ]);
-        command.push(OsString::from_vec(vec![0xff]));
-        let expected = Serve {
-            socket: PathBuf::from("/tmp/orbit.sock"),
-            management: Some(Launch {
-                session_id: "session-1".into(),
-                run_id: "run-1".into(),
-                component_generation: "component-1".into(),
-            }),
-            palette: Some(parse_colors(PALETTE, ANSI_PALETTE_ARGUMENT).unwrap()),
-            default_colors: Some([
-                RgbColor {
-                    r: 1,
-                    g: 0x23,
-                    b: 0x45,
-                },
-                RgbColor {
-                    r: 0xab,
-                    g: 0xcd,
-                    b: 0xef,
-                },
-            ]),
-            command,
+            MANAGEMENT_ARGUMENT,
+            ANSI_PALETTE_ARGUMENT,
+            DEFAULT_COLORS_ARGUMENT,
+        ]));
+        let run = |segments: &[Vec<OsString>], child: &[OsString]| {
+            let mut argv = args(&["serve"]);
+            argv.extend(segments.iter().flatten().cloned());
+            argv.push("--".into());
+            argv.extend_from_slice(child);
+            parse(&argv)
         };
-        for order in [
-            [0, 1, 2],
-            [0, 2, 1],
-            [1, 0, 2],
-            [1, 2, 0],
-            [2, 0, 1],
-            [2, 1, 0],
-        ] {
-            let mut arguments = args(&["serve", "/tmp/orbit.sock"]);
-            arguments.extend(order.into_iter().flat_map(|index| args(options[index])));
-            arguments.push("--".into());
-            arguments.extend_from_slice(&expected.command);
-            assert_eq!(parse(&arguments).unwrap(), expected, "order {order:?}");
-        }
-    }
-
-    #[test]
-    fn color_arguments_distinguish_missing_and_non_utf8_values() {
-        for option in [ANSI_PALETTE_ARGUMENT, DEFAULT_COLORS_ARGUMENT] {
-            for tail in [&[][..], &["--", "child"]] {
-                let mut arguments = args(&["serve", option]);
-                arguments.extend(args(tail));
-                assert_eq!(
-                    parse(&arguments).unwrap_err(),
-                    format!("{option} requires a value")
+        let mut orders = Vec::new();
+        for a in 0..3 {
+            orders.push(vec![a]);
+            for b in (0..3).filter(|b| *b != a) {
+                orders.push(vec![a, b]);
+                orders.extend(
+                    (0..3)
+                        .filter(|c| ![a, b].contains(c))
+                        .map(|c| vec![a, b, c]),
                 );
             }
-            let mut arguments = args(&["serve", option]);
-            arguments.push(OsString::from_vec(vec![0xff]));
-            assert_eq!(
-                parse(&arguments).unwrap_err(),
-                format!("{option} requires a UTF-8 value")
-            );
         }
-    }
-
-    #[test]
-    fn invalid_default_color_pairs_are_refused() {
-        let pair = "012345,aBcDeF";
-        for invalid in ["", "012345", "012345,abcdef,000000", "012345,abcdeg"] {
-            assert!(parse(&args(&["serve", DEFAULT_COLORS_ARGUMENT, invalid])).is_err());
+        let defaults = [(1, 0x23, 0x45), (0xab, 0xcd, 0xef)].map(|(r, g, b)| RgbColor { r, g, b });
+        let mut cases = 0;
+        for order in &orders {
+            for child in [args(&["child"]), options_child.clone()] {
+                let expected = Serve {
+                    socket: PathBuf::from("/tmp/orbit.sock"),
+                    management: order.contains(&0).then(|| Launch {
+                        session_id: "s".into(),
+                        run_id: "r".into(),
+                        component_generation: "c".into(),
+                    }),
+                    palette: order
+                        .contains(&1)
+                        .then(|| parse_colors(PALETTE, ANSI_PALETTE_ARGUMENT).unwrap()),
+                    default_colors: order.contains(&2).then_some(defaults),
+                    command: child.clone(),
+                };
+                let segments: Vec<_> = order.iter().map(|&block| blocks[block].clone()).collect();
+                for socket in 0..=order.len() {
+                    let mut placed = segments.clone();
+                    placed.insert(socket, args(&["/tmp/orbit.sock"]));
+                    assert_eq!(run(&placed, &child).as_ref(), Ok(&expected), "{placed:?}");
+                    cases += 1;
+                }
+                // Mutants keep the socket first, so none reaches the default socket path.
+                let mut mutants = Vec::new();
+                for (at, &block) in order.iter().enumerate() {
+                    let option = blocks[block][0].to_str().unwrap();
+                    for keep in 1..blocks[block].len() {
+                        let mut cut = segments.clone();
+                        cut[at].truncate(keep);
+                        mutants.push((
+                            cut,
+                            Some(if block == 0 {
+                                "--management-v10 requires Session, run, and component identities"
+                                    .into()
+                            } else {
+                                format!("{option} requires a value")
+                            }),
+                        ));
+                    }
+                    for to in 0..=order.len() {
+                        let mut twice = segments.clone();
+                        twice.insert(to, blocks[block].clone());
+                        mutants.push((twice, Some(format!("duplicate {option} argument"))));
+                    }
+                    let invalid: &[&str] = match block {
+                        0 => &[""],
+                        1 => &["", "000000"],
+                        _ => &["", "012345", "012345,abcdeg", "012345,abcdef,000000"],
+                    };
+                    let values = invalid.iter().map(OsString::from);
+                    for value in values.chain((block > 0).then(non_utf8)) {
+                        let message = value
+                            .to_str()
+                            .is_none()
+                            .then(|| format!("{option} requires a UTF-8 value"));
+                        let mut wrong = segments.clone();
+                        wrong[at][1] = value;
+                        mutants.push((wrong, message));
+                    }
+                }
+                if order.iter().any(|&block| block > 0) {
+                    let mut extra = segments.clone();
+                    extra.insert(0, args(&["extra"]));
+                    let message = "unexpected argument before the command separator";
+                    mutants.push((extra, Some(message.into())));
+                }
+                for (mut mutant, message) in mutants {
+                    mutant.insert(0, args(&["/tmp/orbit.sock"]));
+                    let Err(error) = run(&mutant, &child) else {
+                        panic!("accepted {mutant:?}");
+                    };
+                    if let Some(message) = message {
+                        assert_eq!(error, message, "{mutant:?}");
+                    }
+                    cases += 1;
+                }
+            }
         }
-        assert!(
-            parse(&args(&[
-                "serve",
-                DEFAULT_COLORS_ARGUMENT,
-                pair,
-                DEFAULT_COLORS_ARGUMENT,
-                pair
-            ]))
-            .is_err()
-        );
-        let mut extra = args(&[
-            "serve",
-            "/tmp/orbit.sock",
-            "extra",
-            DEFAULT_COLORS_ARGUMENT,
-            pair,
-        ]);
-        assert!(parse(&extra).is_err());
-        extra.extend(args(&[ANSI_PALETTE_ARGUMENT, PALETTE, "--", "child"]));
-        assert!(parse(&extra).is_err());
+        // Per child: 48 placements + 282 mutants over the 15 ordered block subsets.
+        assert_eq!(cases, 660, "frontier");
     }
 }

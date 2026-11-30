@@ -1227,302 +1227,211 @@ mod tests {
         }
     }
 
+    /// A fresh dead press with no modifier or Shift alone emits nothing; native composition then
+    /// supplies exactly one completion and its release, while chords, repeats, releases and IME
+    /// commits keep their semantics (eon-5si0a).
     #[test]
-    fn dead_key_sequences_deliver_only_the_completed_text() {
+    fn dead_key_traces_emit_only_native_completions() {
         use ElementState::{Pressed, Released};
         use KeyCode as K;
         use winit::keyboard::NativeKey;
-
-        for (dead, accent, shift, base, letter, text, bare) in [
+        type Event<'a> = (
+            KeyCode,
+            &'a Key,
+            ElementState,
+            bool,
+            Option<&'a str>,
+            &'a Key,
+        );
+        let unidentified = Key::Unidentified(NativeKey::Xkb(0xfe52));
+        let ch = |text: &str| Key::Character(text.into());
+        let shift = [ModifiersState::empty(), ModifiersState::SHIFT];
+        // One native event as the host feeds it: an emitted key event is committed.
+        let feed = |(input, emitted): &mut (InputState, Vec<KeyEvent>), event: Event<'_>| {
+            let (code, logical, state, repeat, text, unmodified) = event;
+            let key = WinitPhysicalKey::Code(code);
+            let message = input.key_event(key, logical, state, repeat, text, unmodified.clone());
+            if let Some(ClientMessage::Key(event)) = message {
+                input.commit_key(key, state);
+                emitted.push(event);
+            }
+        };
+        let mut cases = 0;
+        for (dead, accent, shifted, base, letter, composed, bare) in [
             (K::Digit6, '^', true, Some('6'), K::KeyE, "ê", "^"),
             (K::Backquote, '~', true, None, K::KeyA, "ã", "~"),
             (K::Quote, '´', false, None, K::KeyE, "é", "'"),
             (K::Backquote, '`', false, None, K::KeyE, "è", "`"),
             (K::Quote, '¨', true, None, K::KeyA, "ä", "\""),
         ] {
-            for space in [false, true] {
-                for release_first in [false, true] {
-                    let mut input = InputState::default();
-                    input.set_modifiers(if shift {
-                        ModifiersState::SHIFT
-                    } else {
-                        ModifiersState::empty()
-                    });
-                    let dead = WinitPhysicalKey::Code(dead);
-                    let unidentified = Key::Unidentified(NativeKey::Xkb(0xfe52));
-                    let dead_unmodified = || {
-                        base.map_or_else(
-                            || unidentified.clone(),
-                            |ch| Key::Character(ch.to_string().into()),
-                        )
-                    };
-                    assert!(
-                        input
-                            .key_event(
-                                dead,
-                                &Key::Dead(Some(accent)),
-                                Pressed,
-                                false,
-                                None,
-                                dead_unmodified()
-                            )
-                            .is_none(),
-                        "dead {accent} reached the terminal"
+            let accent_key = Key::Dead(Some(accent));
+            let dead_base = base.map_or_else(|| unidentified.clone(), |base| ch(&base.to_string()));
+            let letter_text = if letter == K::KeyE { "e" } else { "a" };
+            let xkb_q = Key::Unidentified(NativeKey::Xkb(u32::from('q')));
+            let [space, backspace, escape] =
+                [NamedKey::Space, NamedKey::Backspace, NamedKey::Escape].map(Key::Named);
+            // (key, logical, text, unmodified, Shift held, Shift consumed): XKB composes the letter,
+            // gives the bare accent for Space or the dead key again, and cancels on q or a named key.
+            for (code, logical, text, unmodified, held, consumed) in [
+                (
+                    letter,
+                    ch(composed),
+                    Some(composed),
+                    ch(letter_text),
+                    false,
+                    false,
+                ),
+                (K::Space, space.clone(), Some(bare), space, shifted, shifted),
+                (K::KeyQ, xkb_q, None, ch("q"), false, false),
+                (
+                    dead,
+                    ch(bare),
+                    Some(bare),
+                    dead_base.clone(),
+                    shifted,
+                    shifted && base.is_some(),
+                ),
+                (
+                    K::Backspace,
+                    backspace.clone(),
+                    None,
+                    backspace,
+                    false,
+                    false,
+                ),
+                (K::Escape, escape.clone(), None, escape, false, false),
+            ] {
+                for (repeat, release_first) in
+                    [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    let mut trace = (InputState::default(), Vec::new());
+                    let release_dead = (dead, &unidentified, Released, false, None, &dead_base);
+                    trace.0.set_modifiers(shift[usize::from(shifted)]);
+                    feed(
+                        &mut trace,
+                        (dead, &accent_key, Pressed, false, None, &dead_base),
                     );
-                    // winit feeds compose only on a fresh press, not repeats/releases.
-                    for state in [Pressed, Released] {
-                        if state == Released && !release_first {
-                            continue;
-                        }
-                        assert!(
-                            input
-                                .key_event(
-                                    dead,
-                                    &unidentified,
-                                    state,
-                                    state == Pressed,
-                                    None,
-                                    dead_unmodified()
-                                )
-                                .is_none()
+                    // winit feeds compose only on a fresh press, not repeats or releases.
+                    if repeat {
+                        feed(
+                            &mut trace,
+                            (dead, &unidentified, Pressed, true, None, &dead_base),
                         );
                     }
-                    let (key, unmodified, expected) = if space {
-                        (K::Space, Key::Named(NamedKey::Space), bare.to_owned())
-                    } else {
-                        let base = if letter == K::KeyE { "e" } else { "a" };
-                        (letter, Key::Character(base.into()), text.to_owned())
-                    };
-                    input.set_modifiers(if space && shift {
-                        ModifiersState::SHIFT
-                    } else {
-                        ModifiersState::empty()
-                    });
-                    let key = WinitPhysicalKey::Code(key);
-                    let logical = if space {
-                        Key::Named(NamedKey::Space)
-                    } else {
-                        Key::Character(expected.clone().into())
-                    };
-                    let message = input.key_event(
-                        key,
-                        &logical,
-                        Pressed,
-                        false,
-                        Some(&expected),
-                        unmodified.clone(),
+                    if release_first {
+                        feed(&mut trace, release_dead);
+                    }
+                    trace.0.set_modifiers(shift[usize::from(held)]);
+                    feed(
+                        &mut trace,
+                        (code, &logical, Pressed, false, text, &unmodified),
                     );
-                    let Some(ClientMessage::Key(event)) = message else {
-                        panic!("completion of {accent} was lost");
-                    };
-                    assert_eq!(event.text.as_deref(), Some(expected.as_str()));
-                    assert_eq!(event.action, KeyAction::Press);
-                    assert!(!event.composing);
-                    assert_eq!(
-                        event.consumed_modifiers,
-                        if space && shift {
-                            Modifiers::SHIFT
-                        } else {
-                            Modifiers::empty()
-                        }
-                    );
-                    input.commit_key(key, Pressed);
                     if !release_first {
-                        assert!(
-                            input
-                                .key_event(
-                                    dead,
-                                    &unidentified,
-                                    Released,
-                                    false,
-                                    None,
-                                    dead_unmodified()
-                                )
-                                .is_none()
-                        );
+                        feed(&mut trace, release_dead);
                     }
-                    assert!(
-                        input
-                            .key_event(key, &unmodified, Released, false, None, unmodified.clone())
-                            .is_some()
+                    feed(
+                        &mut trace,
+                        (code, &unmodified, Released, false, None, &unmodified),
                     );
+                    let seen = trace
+                        .1
+                        .iter()
+                        .map(|e| (e.action, e.key, e.text.as_deref(), e.composing));
+                    let key = physical_key(code);
+                    let expected = [(KeyAction::Press, text), (KeyAction::Release, None)]
+                        .map(|(action, text)| (action, key, text, false));
+                    let label =
+                        format!("{accent} {code:?} repeat {repeat} release first {release_first}");
+                    assert_eq!(seen.collect::<Vec<_>>(), expected, "{label}");
+                    let consumed = [Modifiers::empty(), Modifiers::SHIFT][usize::from(consumed)];
+                    assert_eq!(trace.1[0].consumed_modifiers, consumed, "{label}");
+                    cases += 1;
                 }
             }
+            // A Ctrl, Alt or Super chord is a key press, and its repeat and release follow.
+            for chord in [
+                ModifiersState::CONTROL,
+                ModifiersState::ALT,
+                ModifiersState::SUPER,
+            ] {
+                let mut trace = (InputState::default(), Vec::new());
+                trace.0.set_modifiers(chord | shift[usize::from(shifted)]);
+                let modifiers = trace.0.modifiers();
+                feed(
+                    &mut trace,
+                    (dead, &accent_key, Pressed, false, None, &dead_base),
+                );
+                trace.0.set_modifiers(ModifiersState::empty());
+                feed(
+                    &mut trace,
+                    (dead, &accent_key, Pressed, true, None, &dead_base),
+                );
+                feed(
+                    &mut trace,
+                    (dead, &accent_key, Released, false, None, &dead_base),
+                );
+                let seen = trace
+                    .1
+                    .iter()
+                    .map(|e| (e.action, e.modifiers, e.key, e.unshifted_codepoint));
+                let (key, none) = (physical_key(dead), Modifiers::empty());
+                let expected = [(KeyAction::Press, modifiers), (KeyAction::Repeat, none)]
+                    .into_iter()
+                    .chain([(KeyAction::Release, none)])
+                    .map(|(action, modifiers)| (action, modifiers, key, base));
+                assert!(seen.eq(expected), "{chord:?} {accent}: {:?}", trace.1);
+                assert!(trace.1.iter().all(|e| !e.composing));
+                cases += 1;
+            }
+            // An IME owns its preedit: the dead press stays silent and the commit is one payload.
+            let mut trace = (InputState::default(), Vec::new());
+            assert_eq!(trace.0.ime(Ime::Enabled), Ok(None));
+            assert_eq!(
+                trace.0.ime(Ime::Preedit(accent.into(), Some((1, 1)))),
+                Ok(None)
+            );
+            trace.0.set_modifiers(shift[usize::from(shifted)]);
+            feed(
+                &mut trace,
+                (dead, &accent_key, Pressed, false, None, &dead_base),
+            );
+            let Ok(Some(ClientMessage::Key(commit))) = trace.0.ime(Ime::Commit(composed.into()))
+            else {
+                panic!("expected one IME commit");
+            };
+            let committed = (commit.key, commit.text.as_deref(), commit.composing);
+            assert_eq!(
+                committed,
+                (PhysicalKey::UNIDENTIFIED, Some(composed), false)
+            );
+            assert!(trace.0.preedit().is_empty());
+            trace.0.set_modifiers(ModifiersState::empty());
+            let plain = ch(letter_text);
+            feed(
+                &mut trace,
+                (letter, &plain, Pressed, false, Some(letter_text), &plain),
+            );
+            let texts: Vec<_> = trace.1.iter().map(|e| e.text.as_deref()).collect();
+            assert_eq!(texts, [Some(letter_text)], "{accent} under IME");
+            cases += 1;
         }
-    }
-
-    #[test]
-    fn dead_key_cancellation_and_plain_keys_keep_native_semantics() {
-        use ElementState::Pressed;
-        use KeyCode as K;
-        use winit::keyboard::NativeKey;
-        let mut input = InputState::default();
-        let digit = WinitPhysicalKey::Code(K::Digit6);
+        // Without a dead key, the us 6 key keeps its text and unshifted codepoint.
         for (modifiers, text) in [(ModifiersState::empty(), "6"), (ModifiersState::SHIFT, "^")] {
-            input.set_modifiers(modifiers);
-            let Some(ClientMessage::Key(event)) = input.key_event(
-                digit,
-                &Key::Character(text.into()),
-                Pressed,
-                false,
-                Some(text),
-                Key::Character("6".into()),
-            ) else {
-                panic!("plain us key was lost");
-            };
-            assert_eq!(event.text.as_deref(), Some(text));
-            assert_eq!(event.unshifted_codepoint, Some('6'));
-        }
-
-        // XKB cancels ^q without text, composes ^^ as ^, and keeps named keys.
-        for (key, logical, text, unmodified) in [
-            (
-                K::KeyQ,
-                Key::Unidentified(NativeKey::Xkb(u32::from('q'))),
-                None,
-                Key::Character("q".into()),
-            ),
-            (
-                K::Digit6,
-                Key::Character("^".into()),
-                Some("^"),
-                Key::Character("6".into()),
-            ),
-            (
-                K::Backspace,
-                Key::Named(NamedKey::Backspace),
-                None,
-                Key::Named(NamedKey::Backspace),
-            ),
-            (
-                K::Escape,
-                Key::Named(NamedKey::Escape),
-                None,
-                Key::Named(NamedKey::Escape),
-            ),
-        ] {
-            let mut input = InputState::default();
-            input.set_modifiers(ModifiersState::SHIFT);
-            assert!(
-                input
-                    .key_event(
-                        digit,
-                        &Key::Dead(Some('^')),
-                        Pressed,
-                        false,
-                        None,
-                        Key::Character("6".into())
-                    )
-                    .is_none()
+            let mut trace = (InputState::default(), Vec::new());
+            trace.0.set_modifiers(modifiers);
+            feed(
+                &mut trace,
+                (K::Digit6, &ch(text), Pressed, false, Some(text), &ch("6")),
             );
-            input.set_modifiers(if key == K::Digit6 {
-                ModifiersState::SHIFT
-            } else {
-                ModifiersState::empty()
-            });
-            let Some(ClientMessage::Key(event)) = input.key_event(
-                WinitPhysicalKey::Code(key),
-                &logical,
-                Pressed,
-                false,
-                text,
-                unmodified,
-            ) else {
-                panic!("composition completion/cancellation was lost");
-            };
-            assert_eq!(event.text.as_deref(), text);
-            assert_eq!(event.key, physical_key(key));
-            assert!(!event.composing);
+            let seen: Vec<_> = trace
+                .1
+                .iter()
+                .map(|e| (e.text.as_deref(), e.unshifted_codepoint))
+                .collect();
+            assert_eq!(seen, [(Some(text), Some('6'))]);
+            cases += 1;
         }
-    }
-
-    #[test]
-    fn dead_key_chords_and_ime_commits_keep_their_semantics() {
-        use ElementState::{Pressed, Released};
-        let key = WinitPhysicalKey::Code(KeyCode::Digit6);
-        for modifier in [
-            ModifiersState::CONTROL,
-            ModifiersState::ALT,
-            ModifiersState::SUPER,
-        ] {
-            let mut input = InputState::default();
-            input.set_modifiers(modifier | ModifiersState::SHIFT);
-            let Some(ClientMessage::Key(event)) = input.key_event(
-                key,
-                &Key::Dead(Some('^')),
-                Pressed,
-                false,
-                None,
-                Key::Character("6".into()),
-            ) else {
-                panic!("a modifier chord was lost");
-            };
-            assert_eq!(event.modifiers, input.modifiers());
-            assert_eq!(event.key, PhysicalKey::DIGIT_6);
-            assert_eq!(event.unshifted_codepoint, Some('6'));
-            assert!(!event.composing);
-            input.commit_key(key, Pressed);
-            input.set_modifiers(ModifiersState::empty());
-            assert!(
-                input
-                    .key_event(
-                        key,
-                        &Key::Dead(Some('^')),
-                        Pressed,
-                        true,
-                        None,
-                        Key::Character("6".into())
-                    )
-                    .is_some()
-            );
-            assert!(
-                input
-                    .key_event(
-                        key,
-                        &Key::Dead(Some('^')),
-                        Released,
-                        false,
-                        None,
-                        Key::Character("6".into())
-                    )
-                    .is_some()
-            );
-        }
-
-        let mut input = InputState::default();
-        assert_eq!(input.ime(Ime::Enabled), Ok(None));
-        assert_eq!(input.ime(Ime::Preedit("^".into(), Some((1, 1)))), Ok(None));
-        assert!(
-            input
-                .key_event(
-                    key,
-                    &Key::Dead(Some('^')),
-                    Pressed,
-                    false,
-                    None,
-                    Key::Character("6".into())
-                )
-                .is_none()
-        );
-        let Ok(Some(ClientMessage::Key(event))) = input.ime(Ime::Commit("ê".into())) else {
-            panic!("expected one IME commit");
-        };
-        assert_eq!(event.text.as_deref(), Some("ê"));
-        assert_eq!(event.key, PhysicalKey::UNIDENTIFIED);
-        assert!(!event.composing);
-        assert!(input.preedit().is_empty());
-        assert!(
-            input
-                .key_event(
-                    key,
-                    &Key::Character("6".into()),
-                    Pressed,
-                    false,
-                    Some("6"),
-                    Key::Character("6".into())
-                )
-                .is_some()
-        );
+        assert_eq!(cases, 5 * (6 * 4 + 3 + 1) + 2, "frontier");
     }
 
     #[test]
