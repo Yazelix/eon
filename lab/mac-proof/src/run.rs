@@ -1,4 +1,6 @@
 //! `run`: the native steps on the Mac.
+// DIAG eon-octk1: the skipped steps leave their helpers unused.
+#![allow(dead_code)]
 
 use crate::{
     retina,
@@ -259,24 +261,7 @@ fn steps(runner: &mut Runner, context: &mut Context, personal_mac: bool) -> std:
     }
     runner.write(false)?;
     runner.step(context, "package", 3 * HOUR, &["source"], false, package)?;
-    runner.step(
-        context,
-        "terminfo",
-        5 * MINUTE,
-        &["package"],
-        false,
-        terminfo,
-    )?;
-    checks(runner, context)?;
-    runner.step(
-        context,
-        "workspace",
-        30 * MINUTE,
-        &["source"],
-        false,
-        workspace,
-    )?;
-    test_packages(runner, context)?;
+    // DIAG eon-octk1: no terminfo, checks, workspace or test packages.
     // Dropped before leftovers, so that it has stopped whatever it started.
     let mut gui = Scenario::new(
         context.package.clone(),
@@ -515,21 +500,25 @@ fn appkit_events(
     gui_avail: &Result<(), String>,
     keys_avail: &Result<(), String>,
 ) -> std::io::Result<()> {
-    let groups = [
-        (
-            "ime",
-            "static-echo,moving-caret-30,moving-caret-60,configure-storm",
-            false,
-        ),
-        ("cgevent", "held-repeat,modifier-storm", true),
-        ("recovery", "", false),
-    ];
+    // DIAG eon-octk1 R4: after every scenario step, the real ime then cgevent order, 12 rounds,
+    // all baseline (no Rune launch variable), on the candidate Rune pin.
+    let names: Vec<(String, &str, bool)> = (0..12)
+        .flat_map(|r| {
+            [
+                (
+                    format!("b{r}ime"),
+                    "static-echo,moving-caret-30,moving-caret-60,configure-storm",
+                    false,
+                ),
+                (format!("b{r}cg"), "held-repeat,modifier-storm", true),
+            ]
+        })
+        .collect();
+    let groups: Vec<(&str, &str, bool)> =
+        names.iter().map(|(g, f, k)| (g.as_str(), *f, *k)).collect();
     let mut idx = 0usize;
     for (group, fixtures, needs_keys) in groups {
         for (host, rune) in [("venus", false), ("rune", true)] {
-            if group == "recovery" && !rune {
-                continue;
-            }
             let (step_idx, name) = (idx, format!("appkit-events-{group}:{host}"));
             idx += 1;
             runner.step(
