@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::{TempDir, wait_for, wait_until};
 use std::fs;
 use std::os::unix::{
     ffi::OsStrExt,
@@ -49,11 +50,11 @@ pub(super) fn hold_until_released(
         .map_err(|error| Failure::new(format!("test hold was not released: {error}")))
 }
 
-struct Fixture(PathBuf);
+struct Fixture(TempDir);
 
 impl Fixture {
     fn new() -> Self {
-        Self(crate::supervisor::temporary_directory())
+        Self(TempDir::new())
     }
 
     fn registry(&self) -> Registry {
@@ -61,12 +62,6 @@ impl Fixture {
             root: self.0.join("state/eon/sessions"),
             fault: None,
         }
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
@@ -809,14 +804,11 @@ fn c38_processes_serialize_allocations_and_renames() {
                 .unwrap(),
         );
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !(0..4).all(|worker| fixture.0.join(format!("ready-{worker}")).exists()) {
-        assert!(
-            Instant::now() < deadline,
-            "registry children did not reach the held lock"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_until(
+        "registry children did not reach the held lock",
+        Duration::from_secs(5),
+        || (0..4).all(|worker| fixture.0.join(format!("ready-{worker}")).exists()),
+    );
     assert!(
         workers
             .0
@@ -992,17 +984,13 @@ fn c38_readers_share_the_lock_and_initial_registration_retries_busy() {
         "registry-busy"
     );
     drop(reader);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let registered = loop {
-        if let Some(result) = worker.poll() {
-            break result.unwrap().unwrap();
-        }
-        assert!(
-            Instant::now() < deadline,
-            "registration did not retry after the reader released"
-        );
-        thread::sleep(Duration::from_millis(5));
-    };
+    let registered = wait_for(
+        "registration did not retry after the reader released",
+        Duration::from_secs(5),
+        || worker.poll(),
+    )
+    .unwrap()
+    .unwrap();
     assert!(registered.id.ends_with("0000000000000002"));
     assert_eq!(registry.list().unwrap().len(), 2);
 }
@@ -1064,11 +1052,8 @@ fn paused_at<T: Send + 'static>(
     registry.fault = Some(Fault::Pause(point));
     let handle = thread::spawn(move || operation(registry));
     let marker = fixture.0.join(format!("state/eon/paused-{point:?}"));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !marker.exists() {
-        assert!(Instant::now() < deadline, "{point:?} was not reached");
-        thread::sleep(Duration::from_millis(5));
-    }
+    let what = format!("{point:?} was not reached");
+    wait_until(&what, Duration::from_secs(10), || marker.exists());
     handle
 }
 
@@ -1441,11 +1426,9 @@ fn c38_set_aside_serializes_with_lock_holders() {
     let handle = thread::spawn(move || writer.create(Some("late")));
     let registry = fixture.registry();
     let waiting = registry.root.join(".tmp-test-waiting");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !waiting.exists() {
-        assert!(Instant::now() < deadline, "writer did not pause");
-        thread::sleep(Duration::from_millis(5));
-    }
+    wait_until("writer did not pause", Duration::from_secs(10), || {
+        waiting.exists()
+    });
     damage(&registry, "", "missing-lock");
     assert!(registry.set_aside().unwrap_err().busy);
     fs::write(registry.root.join(".tmp-test-release"), b"go").unwrap();

@@ -1,5 +1,5 @@
 use super::*;
-use crate::supervisor::temporary_directory;
+use crate::test_support::TempDir;
 use std::{
     cell::Cell,
     fs,
@@ -84,12 +84,6 @@ fn a_real_socket_read_times_out_by_the_deadline() {
     assert!(Instant::now() < deadline + Duration::from_secs(30));
 }
 
-fn private_runtime() -> PathBuf {
-    let runtime = temporary_directory();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
-    runtime
-}
-
 fn log(runtime: &Path) -> Arc<DiagnosticLog> {
     DiagnosticLog::open_in(Ok(runtime.join("logs")), "g1-test", "eon")
 }
@@ -105,7 +99,7 @@ fn logged(runtime: &Path) -> String {
 
 #[test]
 fn update_socket_is_owned_0600_and_removed_on_drop_only_if_ours() {
-    let runtime = private_runtime();
+    let runtime = TempDir::private();
     let log = log(&runtime);
     let listener = UpdateListener::bind(&runtime, &log).expect("tests serve update.sock");
     let path = runtime.join(SOCKET);
@@ -124,14 +118,13 @@ fn update_socket_is_owned_0600_and_removed_on_drop_only_if_ours() {
     drop(listener);
     assert!(path.exists());
     drop(other);
-    fs::remove_dir_all(runtime).unwrap();
 }
 
 #[test]
 fn a_failed_bind_leaves_the_window_without_an_endpoint() {
     // A regular file, a live listener and an overlong path each give no
     // endpoint and a logged reason, never an error.
-    let runtime = private_runtime();
+    let runtime = TempDir::private();
     let log = log(&runtime);
     fs::write(runtime.join(SOCKET), b"not a socket").unwrap();
     assert!(UpdateListener::bind(&runtime, &log).is_none());
@@ -153,13 +146,12 @@ fn a_failed_bind_leaves_the_window_without_an_endpoint() {
     assert!(notes.contains("must be an owned Unix socket"), "{notes}");
     assert!(notes.contains("already active"), "{notes}");
     assert!(notes.contains("socket path limit"), "{notes}");
-    fs::remove_dir_all(runtime).unwrap();
 }
 
 #[test]
 fn an_update_socket_path_at_the_limit_binds() {
     // The longest path the platform accepts binds; one byte more is refused.
-    let base = private_runtime();
+    let base = TempDir::private();
     let log = log(&base);
     let room = crate::platform::SOCKET_PATH_BYTES
         .checked_sub(base.as_os_str().len() + 2 + SOCKET.len())
@@ -173,23 +165,21 @@ fn an_update_socket_path_at_the_limit_binds() {
         );
         assert_eq!(UpdateListener::bind(&runtime, &log).is_some(), binds);
     }
-    fs::remove_dir_all(base).unwrap();
 }
 
 #[test]
 fn absent_endpoint_refuses_with_manual_move() {
-    let runtime = private_runtime();
+    let runtime = TempDir::private();
     let refusal = endpoint(&runtime).unwrap_err();
     assert_eq!(refusal, Refusal::Absent);
     let text = refusal.to_string();
     assert!(text.contains("cannot be updated in place"), "{text}");
     assert!(text.contains(MANUAL_MOVE), "{text}");
-    fs::remove_dir_all(runtime).unwrap();
 }
 
 #[test]
 fn client_refuses_unsafe_directories_and_endpoint_objects() {
-    let runtime = private_runtime();
+    let runtime = TempDir::private();
     let path = runtime.join(SOCKET);
     // A good endpoint passes and reports the socket's identity.
     let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
@@ -210,7 +200,7 @@ fn client_refuses_unsafe_directories_and_endpoint_objects() {
     fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
     drop(listener);
     // A symlink to a good socket, and a regular file.
-    let elsewhere = private_runtime();
+    let elsewhere = TempDir::private();
     let target = elsewhere.join("real.sock");
     let real = std::os::unix::net::UnixListener::bind(&target).unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
@@ -221,15 +211,13 @@ fn client_refuses_unsafe_directories_and_endpoint_objects() {
     fs::write(&path, b"not a socket").unwrap();
     assert!(matches!(endpoint(&runtime), Err(Refusal::Unsafe(_))));
     drop(real);
-    fs::remove_dir_all(runtime).unwrap();
-    fs::remove_dir_all(elsewhere).unwrap();
 }
 
 #[test]
 fn an_endpoint_past_the_socket_path_limit_is_not_absent() {
     // A socket moved into a directory too deep to connect to is reported as
     // such, never as a window without an endpoint.
-    let base = private_runtime();
+    let base = TempDir::private();
     let deep = base.join("d".repeat(crate::platform::SOCKET_PATH_BYTES));
     fs::create_dir(&deep).unwrap();
     fs::set_permissions(&deep, fs::Permissions::from_mode(0o700)).unwrap();
@@ -239,23 +227,20 @@ fn an_endpoint_past_the_socket_path_limit_is_not_absent() {
     fs::rename(&short, deep.join(SOCKET)).unwrap();
     assert_eq!(endpoint(&deep).unwrap_err(), Refusal::PathTooLong);
     drop(listener);
-    fs::remove_dir_all(base).unwrap();
 }
 
 #[test]
 fn a_namespace_alias_is_the_same_directory() {
     // The /tmp and /private/tmp shape: one directory, two spellings.
-    let root = private_runtime();
+    let root = TempDir::private();
     let alias = PathBuf::from(format!("{}-alias", root.display()));
     std::os::unix::fs::symlink(&root, &alias).unwrap();
     assert!(same_directory(&root, &alias));
     assert!(same_directory(&alias.join("."), &root));
-    let other = private_runtime();
+    let other = TempDir::private();
     assert!(!same_directory(&root, &other));
     assert!(!same_directory(&root, &root.join("missing")));
     fs::remove_file(&alias).unwrap();
-    fs::remove_dir_all(root).unwrap();
-    fs::remove_dir_all(other).unwrap();
 }
 
 // The exchange, in process: `serve_connection` on one end of a pair or a
@@ -546,7 +531,7 @@ fn hold_until_eof(mut stream: UnixStream) {
 /// A lifetime directory `<root>/generations/<LIFETIME>` with a fixture
 /// window on its update.sock that answers each connection with `answer`.
 struct Fixture {
-    root: PathBuf,
+    _root: TempDir,
     lifetime: PathBuf,
     control: UnixListener,
     server: Option<thread::JoinHandle<()>>,
@@ -554,7 +539,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(answer: impl FnOnce(UnixStream, &Path) + Send + 'static) -> Self {
-        let root = private_runtime();
+        let root = TempDir::private();
         let lifetime = root.join("generations").join(LIFETIME);
         fs::create_dir_all(&lifetime).unwrap();
         fs::set_permissions(root.join("generations"), fs::Permissions::from_mode(0o700)).unwrap();
@@ -571,7 +556,7 @@ impl Fixture {
             answer(stream, &directory);
         });
         Self {
-            root,
+            _root: root,
             lifetime,
             control,
             server: Some(server),
@@ -603,7 +588,6 @@ impl Fixture {
                 .map_err(|error| error.kind()),
             Err(io::ErrorKind::WouldBlock)
         );
-        fs::remove_dir_all(&self.root).unwrap();
         result
     }
 }

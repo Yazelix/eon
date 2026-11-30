@@ -1236,10 +1236,11 @@ pub(crate) mod checkpoint;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TempDir;
     use ProgramState::{Blocked, Done, Error, Idle, Working};
     use eon_workspace_protocol::v51::{Column, Pane, Popup, PopupGeometry, Tab};
     use rustix::process::{Pid, Signal, kill_process};
-    use std::{fs, slice, thread};
+    use std::{slice, thread};
 
     /// A record created at its change `changed`.
     fn record(
@@ -1590,7 +1591,7 @@ mod tests {
     #[test]
     fn an_update_drain_applies_a_kept_answer_and_sends_nothing() {
         use std::io::Read;
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let (mut session, mut peer, _) = crate::sessions::tests::tombstoned_session(
             &root,
             1,
@@ -1620,7 +1621,6 @@ mod tests {
         // The next ordinary poll sends again.
         attention.poll(&targets, &mut sessions, Instant::now());
         assert!(sent(&mut peer));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3462,10 +3462,7 @@ mod tests {
 
     #[test]
     fn the_poller_reads_real_orbit_terminals_without_waiting_on_a_silent_one() {
-        let roots = [
-            crate::supervisor::temporary_directory(),
-            crate::supervisor::temporary_directory(),
-        ];
+        let roots = [TempDir::new(), TempDir::new()];
         let mut sessions: Vec<_> = roots
             .iter()
             .map(|root| {
@@ -3553,15 +3550,12 @@ mod tests {
         attention.retain(&[], &sessions);
         assert_eq!(current(&attention, "terminal-2"), None);
         crate::sessions::stop_managed_sessions(&mut sessions[1..], Duration::from_secs(5)).unwrap();
-        for root in roots {
-            fs::remove_dir_all(root).unwrap();
-        }
     }
 
     #[test]
     fn agent_popup_busy_needs_a_fresh_complete_reply_for_the_exact_run() {
         use Foreground::{Child, Other};
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let (mut session, _, _) = crate::sessions::tests::tombstoned_session(
             &root,
             1,
@@ -3602,13 +3596,12 @@ mod tests {
                 assert!(attention.is_busy(&session, Some("agent"), start + STALE_AFTER));
             }
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn busy_needs_the_default_shell_a_child_foreground_and_a_fresh_reply() {
         use eon_workspace_protocol::v51::{PopupEntry, PopupKey, TargetId};
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let mut sessions: Vec<_> = (1..=12)
             .map(|number| {
                 let (mut session, _, _) = crate::sessions::tests::tombstoned_session(
@@ -3781,7 +3774,6 @@ mod tests {
         let every = attention.busy_terminals(&crowded, &sessions, start);
         assert_eq!(every.len(), eonw::MAX_BUSY_TERMINALS + 1);
         assert_eq!(every[..eonw::MAX_BUSY_TERMINALS], busy.terminals);
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Each reply's foreground reaches the terminal: `other` while a
@@ -3807,7 +3799,7 @@ mod tests {
 
     #[test]
     fn helper_verdicts_respect_the_deadline_run_and_removed_target() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let (session, _peer, _) = crate::sessions::tests::tombstoned_session(
             &root,
             1,
@@ -3854,7 +3846,6 @@ mod tests {
             state(&attention, &targets, "terminal-1", now),
             Some(State::Finished)
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3874,11 +3865,11 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn agent_helpers_do_not_hide_background_jobs() {
-        use std::{io::Write, process::Command};
+        use std::{fs, io::Write, process::Command};
         // The second case keeps Codex in a launcher's foreground group and
         // starts a real job before the agent's first report.
         for preexisting in [false, true] {
-            let root = crate::supervisor::temporary_directory();
+            let root = TempDir::new();
             let bin = root.join("packages/standalone/releases/0.167.2-test/bin");
             let node = root.join("resources/cua_node/bin");
             fs::create_dir_all(&bin).unwrap();
@@ -4169,13 +4160,12 @@ done
             fs::copy(&bash, &host).unwrap();
             expect(&mut attention, &mut sessions, State::Background);
             crate::sessions::stop_managed_sessions(&mut sessions, Duration::from_secs(5)).unwrap();
-            fs::remove_dir_all(root).unwrap();
         }
     }
 
     #[test]
     fn the_poller_reads_a_real_foreground() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let mut sessions = vec![crate::sessions::tests::leased_orbit(
             &root,
             "set -m; sleep 4; exec sleep 30",
@@ -4198,6 +4188,5 @@ done
             foreground(attention) == Some(Foreground::Child)
         });
         crate::sessions::stop_managed_sessions(&mut sessions, Duration::from_secs(5)).unwrap();
-        fs::remove_dir_all(root).unwrap();
     }
 }

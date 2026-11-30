@@ -4331,7 +4331,7 @@ mod tests {
     fn startup_notice_fails_closed_if_supervision_is_lost_while_waiting_for_peers() {
         use crate::workspace::{WorkspaceSet, tests};
         use eon_workspace_protocol::v51::{RunningWindows, WindowEntry, WindowState};
-        let root = supervisor::temporary_directory();
+        let root = crate::test_support::TempDir::new();
         let workspace = WorkspaceSet::pending(
             root.join("runtime"),
             root.clone(),
@@ -4381,7 +4381,6 @@ mod tests {
             );
             assert!(replies.next().is_none());
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

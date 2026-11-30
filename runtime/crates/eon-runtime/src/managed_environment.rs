@@ -3694,6 +3694,7 @@ mod tests {
         remove_agent_environment, remove_agent_session, startup_animation, terminal_presentation,
         tool, user_manager_command, user_manager_environment, warning_close_last_tab,
     };
+    use crate::{sessions::tests::command_environment, test_support::TempDir};
     use std::{
         ffi::{OsStr, OsString},
         fs,
@@ -3872,7 +3873,7 @@ mod tests {
 
     #[test]
     fn read_number_keys_validates_semantic_configuration_errors() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let config_path = root.join("config.toml");
         let defaults = crate::fixtures::inputs().defaults;
 
@@ -3892,8 +3893,6 @@ mod tests {
             let (code, detail) = super::read_number_keys(&config_path, &defaults).unwrap_err();
             assert_eq!(code, "invalid-configuration", "{invalid}: {detail}");
         }
-
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -4197,7 +4196,7 @@ mod tests {
 
     #[test]
     fn configuration_text_validation_covers_all_resolvers_without_reading_disk() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let path = root.join("config.toml");
         let defaults = crate::fixtures::inputs().defaults;
         fs::write(&path, "broken = [").unwrap();
@@ -4239,7 +4238,6 @@ mod tests {
             assert!(error.contains(path.to_str().unwrap()), "{error}");
         }
         assert_eq!(fs::read_to_string(&path).unwrap(), "");
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -4296,7 +4294,7 @@ mod tests {
 
     #[test]
     fn chip_percent_defaults_follow_explicit_levels() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let defaults = crate::fixtures::inputs().defaults;
         for chip in ["cpu", "ram", "disk"] {
             for (notice, warning, critical, expected) in [
@@ -4341,12 +4339,11 @@ mod tests {
                 assert_eq!(actual, expected, "{source}");
             }
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn chip_use_levels_validate_all_three_tiers() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let defaults = crate::fixtures::inputs().defaults;
         let read = |settings: &str| {
             fs::write(root.join("config.toml"), format!("[bar]\n{settings}")).unwrap();
@@ -4406,12 +4403,11 @@ mod tests {
                 assert_eq!(read(&settings).unwrap_err(), error);
             }
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn cpu_temperature_levels_validate_range_order_and_types() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let defaults = crate::fixtures::inputs().defaults;
         let read = |settings: &str| {
             fs::write(root.join("config.toml"), format!("[bar]\n{settings}")).unwrap();
@@ -4447,7 +4443,6 @@ mod tests {
         ] {
             assert!(read(settings).is_err(), "accepted {settings}");
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -4528,7 +4523,7 @@ mod tests {
     #[test]
     fn neovim_recognition_uses_the_original_name_and_explicit_wrapper_setting() {
         use super::super::editor::ListenerKind;
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let bin = root.join("bin");
         fs::create_dir(&bin).unwrap();
         let wrapper = bin.join("my-editor");
@@ -4590,7 +4585,6 @@ mod tests {
             command.argv,
             [bin.join("nvim").into_os_string(), "--headless".into()]
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -4611,8 +4605,8 @@ mod tests {
 
     #[test]
     fn config_defaults_roundtrip_through_the_resolver_and_json() {
-        let empty = crate::supervisor::temporary_directory();
-        let printed = crate::supervisor::temporary_directory();
+        let empty = TempDir::new();
+        let printed = TempDir::new();
         let mut defaults = crate::fixtures::inputs().defaults;
         for explicit in [false, true] {
             if explicit {
@@ -4700,8 +4694,6 @@ mod tests {
             };
             assert_eq!(policy(&empty), policy(&printed));
         }
-        fs::remove_dir_all(empty).unwrap();
-        fs::remove_dir_all(printed).unwrap();
     }
 
     /// The configuration `root` resolves to, in `eon config defaults --json` shape
@@ -4837,7 +4829,7 @@ mod tests {
 
     #[test]
     fn typing_quiet_configuration_bounds_and_defaults() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let defaults = crate::fixtures::inputs().defaults;
         for (source, expected) in [
             ("", 2000),
@@ -4865,12 +4857,11 @@ mod tests {
             .unwrap();
             assert!(resolved_config(&root, &defaults).is_err(), "{value}");
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn agent_settings_take_window_or_none_and_a_bounded_enter_delay() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let defaults = crate::fixtures::inputs().defaults;
         let agents = |source: &str| {
             fs::write(root.join("config.toml"), source).unwrap();
@@ -4900,19 +4891,11 @@ mod tests {
         ] {
             assert!(agents(source).is_err(), "{source}");
         }
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    fn command_environment<'a>(command: &'a Command, name: &str) -> Option<Option<&'a OsStr>> {
-        command
-            .get_envs()
-            .find(|(variable, _)| *variable == name)
-            .map(|(_, value)| value)
     }
 
     #[test]
     fn unknown_configuration_keys_preserve_known_settings() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         fs::write(
             root.join("config.toml"),
             r#"
@@ -5022,14 +5005,13 @@ nested = { value = true }
                 .unwrap_err()
                 .contains("background_opacity")
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     // Fails when every reread of an unchanged file warns again, as the supervisor's
     // several reads per start and per new terminal once did (EON-C9: one warning).
     #[test]
     fn rereads_through_one_log_warn_once_per_unknown_or_deprecated_key() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let log = super::DiagnosticLog::open_in(
             Ok(root.join("logs")),
             "g1-0123456789abcdef0123456789abcdef",
@@ -5074,7 +5056,6 @@ nested = { value = true }
             1,
             "{logged}"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5156,7 +5137,7 @@ nested = { value = true }
 
     #[test]
     fn quota_window_widgets_and_unknown_names() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let defaults = crate::fixtures::inputs().defaults;
         fs::write(root.join("config.toml"),
             "[bar]\nwidgets = ['claude_quota_7d', 'cpu', 'claude_quota_5h', 'claude_quota_scoped', 'codex_quota_5h', 'codex_quota_7d', 'codex_quota', 'claude_quota', 'future_quota']\n"
@@ -5195,12 +5176,11 @@ nested = { value = true }
                 .unwrap_err()
                 .contains("repeats")
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn deprecated_show_version_reads_as_bar_widgets() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let defaults = crate::fixtures::inputs().defaults;
         let read = |source: &str| {
             fs::write(root.join("config.toml"), source).unwrap();
@@ -5257,7 +5237,6 @@ nested = { value = true }
             let error = read(source).unwrap_err();
             assert!(error.contains(position), "{error}");
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     // Fails when an alias that drops its key inserts one, or one that moves a key
@@ -5301,7 +5280,7 @@ nested = { value = true }
 
     #[test]
     fn supplied_defaults_survive_partial_overrides_and_repeated_reads() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let mut defaults = crate::fixtures::inputs().defaults;
         defaults.shell.command = vec!["supplied-shell".into(), "--interactive".into()];
         defaults.shell.starship = false;
@@ -5390,17 +5369,12 @@ nested = { value = true }
                 .background_opacity,
             defaults.terminal.background_opacity
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn shell_configuration_is_strict_and_defaults_without_a_file() {
         let inputs = crate::fixtures::inputs();
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-0",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         let default = read_shell_config(&root, &inputs.defaults, None).unwrap();
         assert_eq!(default.command, ["fixture-shell"]);
         assert!(
@@ -5437,17 +5411,12 @@ nested = { value = true }
                     .contains(expected)
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn final_tab_warning_reads_its_setting_and_rejects_non_booleans() {
         let inputs = crate::fixtures::inputs();
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-workspace",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         assert!(warning_close_last_tab(&root, &inputs.defaults, None).unwrap());
         fs::write(
             root.join("config.toml"),
@@ -5465,17 +5434,12 @@ nested = { value = true }
                 .unwrap_err()
                 .contains("warning_close_last_tab")
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn the_working_badge_setting_reads_its_value_and_rejects_non_booleans() {
         let inputs = crate::fixtures::inputs();
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-working-badge",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         assert!(animate_working_badge(&root, &inputs.defaults, None).unwrap());
         fs::write(
             root.join("config.toml"),
@@ -5493,17 +5457,12 @@ nested = { value = true }
                 .unwrap_err()
                 .contains("animate_working_badge")
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn attention_settings_read_independent_booleans() {
         let inputs = crate::fixtures::inputs();
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-sidebar",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         let read = || attention_settings(&root, &inputs.defaults, None);
         let (sidebar, attention) = read().unwrap();
         assert!(sidebar && attention.notify && attention.notify_names);
@@ -5521,17 +5480,12 @@ nested = { value = true }
             fs::write(root.join("config.toml"), source).unwrap();
             assert!(read().unwrap_err().contains(key));
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn startup_animation_settings_are_validated_and_can_be_disabled() {
         let inputs = crate::fixtures::inputs();
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-anima",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         fs::write(root.join("config.toml"), "[anima]\nenabled = false\n").unwrap();
         assert!(
             startup_animation(&root, &inputs.defaults, None)
@@ -5565,12 +5519,11 @@ nested = { value = true }
                     .contains(field)
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn cursor_trail_duration_accepts_off_and_keeps_other_bounds() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let mut defaults = crate::fixtures::inputs().defaults;
         defaults.terminal.cursor_trail_duration = Some(1.5);
         assert_eq!(
@@ -5605,17 +5558,12 @@ nested = { value = true }
                 "accepted {value}"
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn terminal_presentation_is_strict_and_bounded() {
         let inputs = crate::fixtures::inputs();
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-presentation",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         let presentation = terminal_presentation(&root, &inputs.defaults, None).unwrap();
         assert_eq!(presentation.background_opacity, 0.6);
         assert!(presentation.background_blur);
@@ -5683,17 +5631,12 @@ nested = { value = true }
                 "invalid {field} configuration did not name its field"
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn popup_configuration_owns_defaults_overrides_and_collisions() {
         let inputs = crate::fixtures::inputs();
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-popups",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
 
         let defaults = popup_catalog(&root, &inputs.defaults, None).unwrap();
         assert_eq!(
@@ -5879,7 +5822,6 @@ label = "Browse"
                     .contains(expected)
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Every tab's Files pair is Eon's packaged Yazi (EON-C18): the settings
@@ -5888,7 +5830,7 @@ label = "Browse"
     #[test]
     fn files_ignores_command_enabled_and_keep_alive_with_a_warning() {
         let inputs = crate::fixtures::inputs();
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let packaged = PopupCommand::Argv(vec!["fixture-files".into()]);
         let warning = |key: &str| {
             format!(
@@ -5940,7 +5882,6 @@ label = "Browse"
                 "{source}"
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5959,7 +5900,7 @@ label = "Browse"
             keep_alive: true,
         };
         defaults.popups.entries.push(editor.clone());
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let path = root.join("config.toml");
         let printed = print_defaults(&defaults, false).unwrap();
         fs::write(&path, printed).unwrap();
@@ -6020,7 +5961,6 @@ label = "Browse"
         let catalog = popup_catalog(&root, &defaults, None).unwrap();
         assert_eq!(catalog.entries.len(), MAX_ENTRIES);
         assert!(catalog.entries.iter().all(|entry| entry.id != "editor"));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -6036,11 +5976,7 @@ label = "Browse"
             command: PopupCommand::Argv(vec!["fixture-commands".into()]),
             keep_alive: false,
         });
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-popup-keys",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         let key = |modifiers, key: &str| Shortcut {
             modifiers,
             key: key.into(),
@@ -6100,7 +6036,6 @@ label = "Browse"
                 .unwrap_err()
                 .contains("popups.commands.keybinding conflicts with popups.git.keybinding")
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Scrollback's command and lifetime are Eon's: its key, label and
@@ -6134,11 +6069,7 @@ label = "Browse"
                 .unwrap()
                 .contains("[popups.scrollback]\n# command and keep_alive are Eon-owned.\n")
         );
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-scrollback",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         for (source, expected) in [
             (
                 "[popups.scrollback]\ncommand = ['less']\n",
@@ -6209,17 +6140,13 @@ label = "Browse"
             .unwrap_err(),
             "the supervisor builds Scrollback's command for each press"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn popup_executable_preflight_uses_the_session_context() {
         let mut inputs = crate::fixtures::inputs();
         inputs.managed.shell_bin = None;
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-popup-cwd",
-            std::process::id()
-        ));
+        let root = TempDir::new();
         let launch = root.join("launch");
         fs::create_dir_all(&launch).unwrap();
         let executable = launch.join("tool");
@@ -6420,7 +6347,6 @@ label = "Browse"
         ] {
             assert!(edit(config).unwrap_err().contains(error), "{config}");
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// The pair's launch flags become its Yazi's environment, never Yazi
@@ -6967,8 +6893,7 @@ label = "Browse"
     /// Whether `pid` is gone or a zombie holding nothing, within two seconds:
     /// a killed helper waits for its new parent to reap it.
     fn gone(pid: &str) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
+        eon_test_support::poll_until(pid, Duration::from_secs(2), |_| {
             let state = fs::read_to_string(format!("/proc/{pid}/stat"))
                 .ok()
                 .and_then(|stat| {
@@ -6980,14 +6905,13 @@ label = "Browse"
                             .to_owned(),
                     )
                 });
-            if state.as_deref().is_none_or(|state| state == "Z") {
-                return true;
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
+            state
+                .as_deref()
+                .is_none_or(|state| state == "Z")
+                .then_some(())
+                .ok_or("alive")
+        })
+        .is_ok()
     }
 
     #[test]
@@ -6996,7 +6920,7 @@ label = "Browse"
         // systemctl stalled on a bus that accepts and never answers, and a helper it
         // started, must both be gone by the deadline, and the read reports why there
         // is no desktop locale (eon-0nn1p.4).
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let program = root.join("systemctl");
         let pids = root.join("pids");
         let script =
@@ -7112,7 +7036,6 @@ label = "Browse"
             user_manager_environment(root.join("missing").as_os_str(), Duration::from_secs(5)),
             Ok(None)
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Fails when the failed-read diagnostic names a locale that children do not

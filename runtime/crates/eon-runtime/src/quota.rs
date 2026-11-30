@@ -1416,6 +1416,7 @@ fn run_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{TempDir, wait_until};
     use eon_workspace_protocol::v51::{PopupGeometry, Sidebar};
     use serde_json::json;
     use std::{
@@ -1473,24 +1474,13 @@ mod tests {
         (fixture, now)
     }
 
-    /// Writes an executable shell script; callers use a fresh path for each one (eon-1fxc). A
-    /// child shell writes it: had this process opened it for writing, a child forked meanwhile by
-    /// a parallel test would inherit that descriptor, and exec would fail with ETXTBSY.
+    /// Writes a PATH-`sh` script via a child, so no forked test makes exec hit ETXTBSY (eon-1fxc).
     pub(super) fn script(path: &Path, body: &str) {
-        use std::{env, os::unix::fs::PermissionsExt};
-        let sh = env::split_paths(&env::var_os("PATH").unwrap())
+        let sh = std::env::split_paths(&std::env::var_os("PATH").unwrap())
             .map(|p| p.join("sh"))
             .find(|p| p.is_file())
             .unwrap();
-        let status = Command::new(&sh)
-            .args(["-c", "printf '%s' \"$1\" > \"$0\""])
-            .arg(path)
-            .arg(format!("#!{}\n{body}\n", sh.display()))
-            .stdin(Stdio::null())
-            .status()
-            .unwrap();
-        assert!(status.success(), "{status}");
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::sessions::tests::script(path, &format!("#!{}\n{body}\n", sh.display()));
     }
 
     #[test]
@@ -1819,7 +1809,7 @@ mod tests {
 
     #[test]
     fn workers_isolate_failure_and_bound_output_timeout_and_shutdown() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::new();
         let program = root.join("blocked");
         let (fixture, observed_at) = fresh("codex");
         let quota = normalize(&serde_json::to_vec(&fixture).unwrap(), "codex", observed_at)
@@ -2050,7 +2040,6 @@ mod tests {
         assert!(snapshot.codex_quota_failure.is_none());
         assert!(snapshot.codex_quota.is_some());
         drop(quotas);
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Each wait polls the output beside the stop until the output ends, then the stop alone
@@ -2058,7 +2047,7 @@ mod tests {
     #[test]
     fn run_command_polls_output_and_stop_then_only_stop_after_eof() {
         use std::os::fd::AsRawFd;
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::new();
         let (program, pid) = (root.join("collector"), root.join("pid"));
         let command = || {
             let mut command = Command::new(&program);
@@ -2103,7 +2092,6 @@ mod tests {
         let deadline = Instant::now() + Duration::from_millis(200);
         let result = run_command(command(), deadline, &mut { MAX_BYTES }, &stop, readable);
         assert_eq!(result.map(|read| read.is_some()), Err(Failure::Deadline));
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Virtual time for the provider workers of one `Quotas`: it moves only when a test calls
@@ -2267,7 +2255,7 @@ mod tests {
 
     #[test]
     fn update_resume_floor_uses_local_time_and_leaves_unusable_schedules_untouched() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::new();
         let store = root.join("quota");
         fs::create_dir(&store).unwrap();
         let claude = store.join("claude.schedule");
@@ -2329,7 +2317,6 @@ mod tests {
         advance(300);
         assert_eq!(calls().lines().filter(|line| *line == "google").count(), 1);
         drop(quotas);
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Advances to each `(seconds after T0, Claude reads, Codex reads)` and checks the counts
@@ -2352,7 +2339,7 @@ mod tests {
 
     #[test]
     fn claude_retries_once_soon_then_backs_off_without_a_usable_schedule() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::new();
         let blocked = root.join("not-a-directory");
         fs::write(&blocked, "").unwrap();
         let widgets = ["codex_quota_5h", "claude_quota_5h"].map(String::from);
@@ -2398,12 +2385,11 @@ mod tests {
             assert_eq!(reads(), (4, 8));
             drop(quotas);
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn claude_failures_other_than_provider_errors_keep_the_300_unit_interval() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::new();
         let (codex, _) = fresh("codex");
         // Claude's read fails without a provider error; Codex's succeeds.
         logging_backend(
@@ -2427,12 +2413,11 @@ mod tests {
         quotas.show(&["codex_quota_5h", "claude_quota_7d"].map(String::from));
         expect_reads(&clock, &reads, &[(359, 2, 3), (599, 2, 4), (600, 3, 4)]);
         drop(quotas);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn claude_is_read_once_across_supervisors_and_backs_off_after_provider_errors() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::new();
         let program = root.join("backend");
         let mode = root.join("mode");
         let calls = root.join("calls");
@@ -2548,12 +2533,11 @@ mod tests {
         );
         assert!(quotas.iter().all(|q| q.claude.snapshot().is_some()));
         drop(quotas);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn invalid_claude_schedules_allow_an_immediate_read() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::new();
         let program = root.join("backend");
         let store = root.join("quota");
         fs::create_dir(&store).unwrap();
@@ -2574,14 +2558,11 @@ mod tests {
                 Some(store.clone()),
                 &["claude_quota_5h"].map(String::from),
             );
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while quotas.claude.snapshot().is_none() && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(5));
-            }
-            assert!(quotas.claude.snapshot().is_some(), "{invalid}");
+            wait_until(&invalid, Duration::from_secs(2), || {
+                quotas.claude.snapshot().is_some()
+            });
             drop(quotas);
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2649,7 +2630,7 @@ mod tests {
             |_, _, _| Some(false),
         );
         assert!(bounded.next_at < u64::MAX);
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::new();
         let path = root.join("schedule");
         let mut file = open_schedule(&path, true).unwrap();
         for reason in [
@@ -2693,12 +2674,11 @@ mod tests {
             assert!(load_schedule(&mut file, 0, Duration::from_secs(7200)).is_none());
         }
         drop(file);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn failed_schedule_rewrites_keep_the_in_memory_backoff() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::new();
         let path = root.join("claude.schedule");
         fs::write(&path, "partial").unwrap();
         let mut read_only = fs::File::open(&path).unwrap();
@@ -2796,12 +2776,11 @@ mod tests {
         assert!(!shared);
         assert_eq!(locked_out.failures, 3);
         drop(held);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn claude_peers_adopt_newer_readings_and_clear_only_successful_missing_quota() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::new();
         let store = root.join("quota");
         let path = store.join("claude.json");
         let schedule_path = store.join("claude.schedule");
@@ -2840,11 +2819,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let wait = |condition: &dyn Fn() -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while !condition() && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(5));
-            }
-            assert!(condition());
+            wait_until("Claude peer readings", Duration::from_secs(2), condition)
         };
         wait(&|| {
             quotas
@@ -2889,12 +2864,11 @@ mod tests {
                 .all(|q| q.claude.snapshot().is_none() && q.claude.failure().is_none())
         });
         drop(quotas);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn stored_readings_outlive_the_supervisor_and_bad_ones_are_ignored() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::new();
         let store = root.join("quota");
         let widgets = ["codex_quota_5h", "claude_quota_5h"].map(String::from);
         let shown = |quotas: &Quotas| {
@@ -3036,7 +3010,6 @@ mod tests {
         });
         save(&path, Some(&scoped));
         assert_eq!(load(&path, "claude", now).unwrap().windows, scoped.windows);
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Every entry in `directory` with its length and modification time.
@@ -3059,7 +3032,7 @@ mod tests {
 
     #[test]
     fn stored_facts_stand_in_for_a_window_only_when_certain() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::new();
         let store = root.join("quota");
         let soon = || Instant::now() + Duration::from_secs(2);
         // Without a store nothing is read and nothing is created.
@@ -3203,7 +3176,6 @@ mod tests {
         }
         fs::write(&path, "not json").unwrap();
         assert_eq!(stored_facts(&store, "codex", soon()), Err(invalid));
-        fs::remove_dir_all(root).unwrap();
     }
 }
 

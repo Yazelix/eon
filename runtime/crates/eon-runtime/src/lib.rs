@@ -51,3 +51,5 @@ pub use supervisor::configuration_directory;
 
 #[cfg(test)]
 mod fixtures;
+#[cfg(test)]
+mod test_support;

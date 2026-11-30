@@ -4987,6 +4987,7 @@ pub(crate) mod tests {
         snapshot
     }
     use super::*;
+    use crate::test_support::TempDir;
 
     /// A default pane in the caller's or the active tab.
     pub(crate) fn new_pane(focus: bool) -> Action {
@@ -5119,7 +5120,7 @@ pub(crate) mod tests {
 
     #[test]
     fn c38_failed_creation_retains_identity_and_replay_protection() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::new();
         let (registry, mut set) = c38_set(&root);
         let before = set.snapshot();
         let create = Action::Workspace(WorkspaceAction::NewWorkspace {
@@ -5151,14 +5152,13 @@ pub(crate) mod tests {
             "duplicate-request"
         );
         assert_eq!(registry.list().unwrap(), records);
-        fs::remove_dir_all(root).unwrap();
     }
 
     // Both allocator and record sync uncertainty consume the existing replay window.
     #[test]
     fn c38_uncertain_creation_never_launches_or_replays() {
         use super::super::session_registry::Fault;
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::new();
         let (registry, mut set) = c38_set(&root);
         for (index, fault) in [Fault::AllocatorDirectorySync, Fault::RecordDirectorySync]
             .into_iter()
@@ -5196,14 +5196,13 @@ pub(crate) mod tests {
                 "duplicate-request"
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     // Publication failures cannot publish a new in-memory name or a success event.
     #[test]
     fn c38_rename_persists_before_memory_and_rereads_disk() {
         use super::super::session_registry::Fault;
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::new();
         let (registry, mut set) = c38_set(&root);
         let id = set.snapshot().workspaces[0].persistent_id.clone().unwrap();
         for (index, fault) in [Fault::RecordBeforePublish, Fault::RecordDirectorySync]
@@ -5258,13 +5257,12 @@ pub(crate) mod tests {
             Some(id.as_str())
         );
         assert_eq!(set.snapshot().workspaces[0].name, None);
-        fs::remove_dir_all(root).unwrap();
     }
 
     // Host metadata cannot admit a member, including when its ID is a local name.
     #[test]
     fn c38_exact_targets_are_window_scoped_and_pruning_retains_registrations() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::new();
         let (registry, mut set) = c38_set(&root);
         let sibling = set.snapshot();
         set.dispatch(
@@ -5379,13 +5377,12 @@ pub(crate) mod tests {
             set.resolve_workspace(&exact).unwrap_err().code,
             "unknown-session"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     // Validation must not burn an identity or disturb existing members.
     #[test]
     fn c38_creation_validates_before_reserving_identity() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::new();
         let (registry, mut set) = c38_set(&root);
         let records = registry.list().unwrap();
         let new = |name| Action::Workspace(WorkspaceAction::NewWorkspace { name, focus: true });
@@ -5415,7 +5412,6 @@ pub(crate) mod tests {
             .is_err()
         );
         assert_eq!(registry.list().unwrap(), records);
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// A launch `--dir` starts t1's first pane at once, with no pair
@@ -8153,7 +8149,7 @@ pub(crate) mod tests {
 
     #[test]
     fn reveal_refusals_preserve_topology_and_a_failed_navigation_keeps_its_pair() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let file = root.join("target.txt");
         fs::write(&file, "target").unwrap();
         let mut set = WorkspaceSet::with_recovered_sessions(
@@ -8261,7 +8257,6 @@ pub(crate) mod tests {
             after.tabs[0].selected_popup.as_ref(),
             Some(&after.tabs[0].popups[0].id)
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// The drift check: an observed start was classified Run, a stop Close,
@@ -9354,8 +9349,7 @@ pub(crate) mod tests {
 
     #[test]
     fn create_column_in_a_popup_only_tab_never_overfills_a_neighbor() {
-        let root = std::env::temp_dir().join(format!("eon-column-limit-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
+        let root = TempDir::new();
         let mut workspace = WorkspaceSet::with_recovered_sessions(
             root.clone(),
             root.clone(),
@@ -9417,13 +9411,11 @@ pub(crate) mod tests {
             &eon_workspace_protocol::v51::Response::Snapshot(wire_snapshot(after)),
         )
         .unwrap();
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_transient_popup_caller_never_removes_its_paneless_tab() {
-        let root = std::env::temp_dir().join(format!("eon-popup-caller-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
+        let root = TempDir::new();
         let mut workspace = WorkspaceSet::with_recovered_sessions(
             root.clone(),
             root.clone(),
@@ -9534,7 +9526,6 @@ pub(crate) mod tests {
         );
         assert_eq!(tab.selected_popup, before.tabs[1].selected_popup);
         assert_eq!(snapshot.active_tab, "t1");
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// `pane create --tab` (EON-C10): the pane goes to the named tab of this
@@ -9765,7 +9756,7 @@ pub(crate) mod tests {
 
     #[test]
     fn launched_tabs_skip_the_picker_preserve_focus_and_roll_back_failures() {
-        let root = std::env::temp_dir().join(format!("eon-tab-launch-{}", std::process::id()));
+        let root = TempDir::new();
         let directory = root.join("project");
         fs::create_dir_all(&directory).unwrap();
         let mut workspace = WorkspaceSet::with_recovered_sessions(
@@ -9944,7 +9935,6 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!(workspace.snapshot().active_tab, "t4");
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -10036,8 +10026,7 @@ pub(crate) mod tests {
 
     #[test]
     fn columns_hold_accordions_traverse_into_tabs_and_collapse_on_exit() {
-        let root = std::env::temp_dir().join(format!("eon-columns-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
+        let root = TempDir::new();
         let mut workspace = WorkspaceSet::with_recovered_sessions(
             root.clone(),
             root.clone(),
@@ -10185,8 +10174,6 @@ pub(crate) mod tests {
         collapsed.tabs.truncate(1);
         collapsed.active_tab = "t1".into();
         assert_eq!(collapsed.tabs, single.tabs);
-
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -10724,8 +10711,7 @@ pub(crate) mod tests {
 
     #[test]
     fn column_moves_stay_in_their_column_popups_skip_columns_and_the_cli_reports_positions() {
-        let root = std::env::temp_dir().join(format!("eon-column-moves-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
+        let root = TempDir::new();
         let mut workspace = WorkspaceSet::with_recovered_sessions(
             root.clone(),
             root.clone(),
@@ -10813,13 +10799,11 @@ pub(crate) mod tests {
         let snapshot = workspace.snapshot();
         assert_eq!(snapshot.active_tab, "t2");
         assert_eq!(snapshot.tabs[0].selected_pane.as_deref(), Some("p1"));
-
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn retarget_parks_the_agent_and_restarts_git_only_on_its_next_invocation() {
-        let root = std::env::temp_dir().join(format!("eon-workspace-{}", std::process::id()));
+        let root = TempDir::new();
         let old = root.join("old");
         let new = root.join("new");
         let newest = root.join("newest");
@@ -10972,8 +10956,6 @@ pub(crate) mod tests {
         assert_eq!(panes[1].id, parked);
         assert_eq!(panes[2].session, fresh.session);
         assert_eq!(tab.selected_pane.as_ref(), Some(&panes[2].id));
-
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -11356,7 +11338,7 @@ pub(crate) mod tests {
     /// the tab's Files and settles its pending marker.
     #[test]
     fn a_pick_commits_a_pending_tab_with_one_first_pane_and_keeps_its_pair() {
-        let root = std::env::temp_dir().join(format!("eon-pick-{}", std::process::id()));
+        let root = TempDir::new();
         let selected = root.join("selected");
         fs::create_dir_all(&selected).unwrap();
         let mut launches = Vec::new();
@@ -11517,7 +11499,6 @@ pub(crate) mod tests {
         let tab = &workspace.snapshot().tabs[0];
         assert_eq!(tab.panes().count(), 1);
         assert_eq!(tab.directory, root.as_os_str().as_bytes());
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Closing a pending tab's pair is dismissal (EON-C18): the pair stays
@@ -11923,7 +11904,7 @@ pub(crate) mod tests {
 
     #[test]
     fn files_keeps_its_terminal_across_retargets() {
-        let root = std::env::temp_dir().join(format!("eon-files-{}", std::process::id()));
+        let root = TempDir::new();
         let next = root.join("next");
         fs::create_dir_all(&next).unwrap();
         let mut workspace = WorkspaceSet::with_recovered_sessions(
@@ -11982,13 +11963,11 @@ pub(crate) mod tests {
         let tab = &workspace.snapshot().tabs[0];
         assert_eq!(tab.popups, std::slice::from_ref(&files));
         assert_eq!(tab.selected_popup.as_ref(), Some(&files.id));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn files_edits_a_file_in_a_new_helix_pane_of_its_tab() {
-        let root = std::env::temp_dir().join(format!("eon-edit-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
+        let root = TempDir::new();
         let mut workspace = WorkspaceSet::with_recovered_sessions(
             root.clone(),
             root.clone(),
@@ -12082,7 +12061,7 @@ pub(crate) mod tests {
         else {
             panic!("one editor pane starts: {started:?}");
         };
-        assert_eq!(directory, &root);
+        assert_eq!(directory, &*root);
         assert_eq!(
             argv,
             &[
@@ -12096,13 +12075,11 @@ pub(crate) mod tests {
         assert_eq!(tab.selected_pane.as_deref(), Some("p2"));
         assert_eq!(tab.popups, std::slice::from_ref(&files));
         assert_eq!(tab.selected_popup, None);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_command_pane_runs_its_exact_argv_only_for_a_calling_terminal() {
-        let root = std::env::temp_dir().join(format!("eon-command-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
+        let root = TempDir::new();
         let mut workspace = WorkspaceSet::with_recovered_sessions(
             root.clone(),
             root.clone(),
@@ -12167,7 +12144,7 @@ pub(crate) mod tests {
         else {
             panic!("one command pane starts: {started:?}");
         };
-        assert_eq!(directory, &root);
+        assert_eq!(directory, &*root);
         assert_eq!(
             argv,
             &["claude".into(), OsString::from_vec(b"prime \xff".to_vec())]
@@ -12175,12 +12152,11 @@ pub(crate) mod tests {
         let tab = &workspace.snapshot().tabs[0];
         assert_eq!(tab.panes().count(), 2);
         assert_eq!(tab.selected_pane.as_deref(), Some("p2"));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_pick_parks_a_hidden_agent_as_the_first_pane_of_a_paneless_tab() {
-        let root = std::env::temp_dir().join(format!("eon-park-{}", std::process::id()));
+        let root = TempDir::new();
         let next = root.join("next");
         fs::create_dir_all(&next).unwrap();
         let mut workspace = WorkspaceSet::with_recovered_sessions(
@@ -12252,13 +12228,11 @@ pub(crate) mod tests {
         assert_eq!(column.panes.len(), 1);
         assert_eq!(column.panes[0].session, agent.session);
         assert_eq!(tab.selected_pane.as_ref(), Some(&column.panes[0].id));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn new_tabs_start_at_home_and_reject_unavailable_home_without_mutation() {
-        let root = std::env::temp_dir().join(format!("eon-home-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
+        let root = TempDir::new();
         let mut workspace = WorkspaceSet::pending(
             "/runtime".into(),
             "/".into(),
@@ -12288,7 +12262,7 @@ pub(crate) mod tests {
             root.as_os_str().as_bytes()
         );
         assert!(
-            matches!(&launches[..], [SessionOperation::Start { directory, command: LaunchCommand::Files { quick: true, pending: true, .. }, .. }] if directory == &root)
+            matches!(&launches[..], [SessionOperation::Start { directory, command: LaunchCommand::Files { quick: true, pending: true, .. }, .. }] if directory == &*root)
         );
 
         let pair = workspace.snapshot().tabs[1].popups[0].session.clone();
@@ -12317,7 +12291,6 @@ pub(crate) mod tests {
             assert_eq!(error.code, "invalid-directory");
             assert_eq!(workspace.snapshot(), before);
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

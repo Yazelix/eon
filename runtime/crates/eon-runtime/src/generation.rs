@@ -2299,7 +2299,8 @@ mod tests {
         current_generation, discover_generations, generation_directory, generation_id,
         valid_generation,
     };
-    use crate::supervisor::{lock_supervisor_lifecycle, supervisor_lock_path, temporary_directory};
+    use crate::supervisor::{lock_supervisor_lifecycle, supervisor_lock_path};
+    use crate::test_support::{TempDir, wait_until};
     use std::{
         fs,
         io::ErrorKind,
@@ -2315,8 +2316,7 @@ mod tests {
     #[test]
     fn read_only_discovery_skips_bad_entries() {
         use std::os::unix::fs::DirBuilderExt;
-        let base = temporary_directory();
-        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let base = TempDir::private();
         let log = crate::diagnostics::DiagnosticLog::open_in(Ok(base.join("logs")), "test", "test");
         let bad_id = "g1-11111111111111111111111111111111";
         let good_id = "g1-22222222222222222222222222222222";
@@ -2375,15 +2375,13 @@ mod tests {
         );
         held.unlock().unwrap();
         drop(log);
-        fs::remove_dir_all(base).unwrap();
     }
 
     /// A caller search that cannot check a generation names its window, as
     /// `eon window ls` does, not the generation.
     #[test]
     fn caller_search_failures_name_the_window() {
-        let base = temporary_directory();
-        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let base = TempDir::private();
         let id = "g1-11111111111111111111111111111111";
         let directory = generation_directory(&base, id);
         fs::create_dir_all(&directory).unwrap();
@@ -2402,7 +2400,6 @@ mod tests {
                 "{error}"
             );
         }
-        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -2413,8 +2410,7 @@ mod tests {
         };
         use std::io::{Read, Write};
         for full in [false, true] {
-            let base = temporary_directory();
-            fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+            let base = TempDir::private();
             let id = "g1-11111111111111111111111111111111";
             let directory = generation_directory(&base, id);
             fs::create_dir_all(&directory).unwrap();
@@ -2511,14 +2507,12 @@ mod tests {
                 );
             }
             assert_eq!(entries.observed.len(), 1);
-            fs::remove_dir_all(base).unwrap();
         }
     }
 
     #[test]
     fn read_only_inspection_keeps_dead_generation_residue() {
-        let base = temporary_directory();
-        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let base = TempDir::private();
         let id = "g1-11111111111111111111111111111111";
         let directory = generation_directory(&base, id);
         fs::create_dir_all(&directory).unwrap();
@@ -2564,7 +2558,6 @@ mod tests {
             fs::read_link(directory.join("eon")).unwrap(),
             Path::new("/bin/false")
         );
-        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -2814,13 +2807,12 @@ mod tests {
 
     #[test]
     fn discovery_bounds_dead_cleanup_and_rejects_unsafe_metadata() {
-        let root = temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = TempDir::private();
         let generations = root.join("generations");
         fs::create_dir(&generations).unwrap();
         fs::set_permissions(&generations, fs::Permissions::from_mode(0o700)).unwrap();
 
-        let outside = temporary_directory();
+        let outside = TempDir::new();
         let linked_id = "g1-00000000000000000000000000000000";
         symlink(&outside, generations.join(linked_id)).unwrap();
 
@@ -2833,14 +2825,10 @@ mod tests {
         drop(listener);
         // Until it execs, a child forked by a concurrent test shares this
         // test's open files: the dropped listener can briefly keep accepting.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !matches!(
-            UnixStream::connect(dead.join("eon.sock")),
-            Err(error) if error.kind() == ErrorKind::ConnectionRefused
-        ) {
-            assert!(Instant::now() < deadline, "dead socket kept accepting");
-            thread::sleep(Duration::from_millis(1));
-        }
+        wait_until("dead socket kept accepting", Duration::from_secs(5), || {
+            UnixStream::connect(dead.join("eon.sock"))
+                .is_err_and(|error| error.kind() == ErrorKind::ConnectionRefused)
+        });
 
         let held = lock_supervisor_lifecycle(&supervisor_lock_path(&root, dead_id)).unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -2888,8 +2876,6 @@ mod tests {
         assert!(outside.is_dir());
 
         fs::remove_file(generations.join(linked_id)).unwrap();
-        fs::remove_dir_all(root).unwrap();
-        fs::remove_dir_all(outside).unwrap();
     }
 
     // EON-C11's cleanup rule: a dead update.sock is removed like eon.sock,
@@ -2898,8 +2884,7 @@ mod tests {
     fn dead_generation_cleanup_accepts_update_socket() {
         use std::os::unix::net::UnixListener;
         for live in [false, true] {
-            let runtime = temporary_directory();
-            fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+            let runtime = TempDir::private();
             for name in ENDPOINTS {
                 drop(UnixListener::bind(runtime.join(name)).unwrap());
             }
@@ -2914,7 +2899,6 @@ mod tests {
                 assert!(runtime.join("update.sock").exists());
                 assert!(!runtime.join("eon.sock").exists());
                 drop(listener);
-                fs::remove_dir_all(&runtime).unwrap();
             } else {
                 result.unwrap();
                 assert!(!runtime.exists());
@@ -2924,8 +2908,7 @@ mod tests {
 
     #[test]
     fn a_busy_listener_neither_stalls_nor_loses_its_socket() {
-        let runtime = temporary_directory();
-        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        let runtime = TempDir::private();
         drop(std::os::unix::net::UnixListener::bind(runtime.join("eon.sock")).unwrap());
         let busy = runtime.join("update.sock");
         let (_listener, _queued) = crate::fixtures::busy_listener(&busy);
@@ -2946,6 +2929,5 @@ mod tests {
         let error = bind.unwrap_err();
         assert!(error.contains("already active"), "{error}");
         assert!(busy.exists(), "a busy socket is kept");
-        fs::remove_dir_all(&runtime).unwrap();
     }
 }

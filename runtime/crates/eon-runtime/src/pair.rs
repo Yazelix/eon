@@ -925,6 +925,7 @@ fn wait_for_ya(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{TempDir, wait_for};
 
     #[test]
     fn client_ids_are_stable_distinct_and_outside_timestamps() {
@@ -965,14 +966,6 @@ mod tests {
         assert_eq!(marker(&first).file_name().unwrap(), "terminal-2.quick");
     }
 
-    /// A test's own directory, empty.
-    fn scratch(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("eon-pair-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        root
-    }
-
     /// The recovery sweep maps a marker back to its terminal and never takes
     /// a terminal endpoint, record or management socket for a marker.
     #[test]
@@ -1008,7 +1001,7 @@ mod tests {
 
     #[test]
     fn startup_follows_the_request_through_anima_until_ready_or_ended() {
-        let root = scratch("startup");
+        let root = TempDir::new();
         let path = root.join("terminal-2.quick");
         let now = Instant::now();
         let admitted = now + Duration::from_secs(14);
@@ -1052,12 +1045,11 @@ mod tests {
             (true, false)
         );
         assert_eq!(advance_leave(&path, true, now + START_RECOVERY, &log), None);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn an_older_ready_marker_does_not_retire_a_newer_request() {
-        let root = scratch("stale-ready");
+        let root = TempDir::new();
         let path = root.join("terminal-2.quick");
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let now = Instant::now();
@@ -1074,12 +1066,11 @@ mod tests {
         fs::write(&path, current).unwrap();
         assert_eq!(quick_search_state(&path, now, &log), (true, false));
         assert!(!pending.exists());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn failed_dispatch_ends_only_its_own_request() {
-        let root = scratch("dispatch");
+        let root = TempDir::new();
         let path = root.join("terminal-2.quick");
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let now = Instant::now();
@@ -1101,14 +1092,13 @@ mod tests {
             advance_leave(&path, true, now, &log),
             Some(LeaveStep::Expired(_))
         ));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn shutting_down_dispatches_reaps_a_wedged_child() {
         use std::os::{fd::OwnedFd, unix::net::UnixStream};
 
-        let root = scratch("shutdown-dispatch");
+        let root = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let pid_file = root.join("pid");
         let pending = root.join("terminal-2.quick.1-1-1.pending");
@@ -1129,20 +1119,15 @@ mod tests {
             Instant::now() + START_RECOVERY,
             &log,
         );
-        let pid = loop {
-            if let Ok(pid) = fs::read_to_string(&pid_file)
-                && let Ok(pid) = pid.trim().parse::<u32>()
-            {
-                break pid;
-            }
-            assert!(Instant::now() < deadline, "ya never reported its PID");
-            thread::yield_now();
-        };
+        let pid = wait_for(
+            "ya never reported its PID",
+            deadline.saturating_duration_since(Instant::now()),
+            || fs::read_to_string(&pid_file).ok()?.trim().parse().ok(),
+        );
         assert!(crate::platform::process(pid).unwrap().is_some());
         drop(dispatches);
         assert!(crate::platform::process(pid).unwrap().is_none());
         assert!(!pending.exists());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1210,7 +1195,7 @@ mod tests {
     /// terminal ending cancels the leave.
     #[test]
     fn a_pending_leave_is_kept_once_and_ended_by_hiding_or_a_new_quick_search() {
-        let root = scratch("leave");
+        let root = TempDir::new();
         let path = root.join("terminal-2.quick");
         let now = Instant::now();
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
@@ -1248,14 +1233,13 @@ mod tests {
         leave_requested(&path);
         forget_leave(&path);
         assert_eq!(advance_leave(&path, true, now, &log), None);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// A supervisor prunes only its runtime, even with no live pairs; another
     /// runtime with the same path prefix keeps its pending leave unchanged.
     #[test]
     fn pruning_ended_pairs_preserves_other_runtimes_requests_and_leaves() {
-        let root = scratch("prune");
+        let root = TempDir::new();
         let runtime = root.join("runtime");
         let live = runtime.join("terminal-2.quick");
         let ended = runtime.join("terminal-3.quick");
@@ -1288,7 +1272,6 @@ mod tests {
             assert_eq!(pairs.leaving.get(&other), Some(&other_leave));
         }
         terminal_ended(&other.with_extension("sock")).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// The fzf arguments quick search adds: its start marks it up and the

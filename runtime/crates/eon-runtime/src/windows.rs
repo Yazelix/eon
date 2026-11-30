@@ -1444,8 +1444,7 @@ mod tests {
             assert!(select(&G[3..]).is_err());
             return;
         }
-        let root = crate::supervisor::temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = crate::test_support::TempDir::private();
         for path in [
             root.clone(),
             root.join("generations"),
@@ -1463,7 +1462,6 @@ mod tests {
             .env("EON_TEST_EXACT_SELECTION", "1")
             .output()
             .unwrap();
-        fs::remove_dir_all(root).unwrap();
         assert!(result.status.success(), "{result:?}");
     }
 

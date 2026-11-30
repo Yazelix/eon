@@ -1171,16 +1171,9 @@ mod tests {
         }
         drop((reader, peer));
         // A child that a parallel test forks holds both peers until it execs.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        for (_, output) in &outputs {
-            while !output.closed().unwrap() {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "the gone reader never closed the output"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-        }
+        let closed = || outputs.iter().all(|(_, output)| output.closed().unwrap());
+        let what = "the gone reader never closed the output";
+        crate::test_support::wait_until(what, std::time::Duration::from_secs(5), closed);
     }
     #[test]
     fn a_reader_that_only_stops_writing_still_receives_the_stream() {

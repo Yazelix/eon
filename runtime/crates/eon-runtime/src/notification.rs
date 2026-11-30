@@ -1213,6 +1213,7 @@ mod linux {
         use super::*;
         use crate::notification::QUIT;
         use crate::notification::QUIT_CONFIRM;
+        use crate::test_support::wait_until;
         use std::{
             cell::Cell,
             sync::{Mutex, atomic::AtomicBool},
@@ -1519,15 +1520,14 @@ mod linux {
                     .unwrap(),
                 root,
             };
-            let deadline = Instant::now() + WAIT;
-            while UnixStream::connect(&socket).is_err() {
+            wait_until("private bus did not start", WAIT, || {
+                let up = UnixStream::connect(&socket).is_ok();
                 assert!(
-                    daemon.child.try_wait().unwrap().is_none(),
+                    up || daemon.child.try_wait().unwrap().is_none(),
                     "private bus exited"
                 );
-                assert!(Instant::now() < deadline, "private bus did not start");
-                thread::sleep(Duration::from_millis(5));
-            }
+                up
+            });
 
             // zbus's method timeout does not cover its initial bus handshake.
             // Bound the whole round trip in a child so even a failed connection
@@ -1788,11 +1788,7 @@ mod linux {
                 let (_attention, pending) = mpsc::sync_channel(1);
                 let input = next_input(&receiver, &pending, &mut None, || {
                     announce.send(()).unwrap();
-                    let deadline = Instant::now() + WAIT;
-                    while !may_park.load(Relaxed) {
-                        assert!(Instant::now() < deadline);
-                        thread::yield_now();
-                    }
+                    wait_until("park permission", WAIT, || may_park.load(Relaxed));
                     thread::park_timeout(WAIT * 2);
                 });
                 done.send(matches!(

@@ -50,7 +50,7 @@ pub(crate) fn make_fifo(path: &std::path::Path) {
 /// Returns the listener and the clients keeping its accept queue full.
 pub(crate) fn busy_listener(path: &std::path::Path) -> (socket2::Socket, Vec<socket2::Socket>) {
     use socket2::{Domain, SockAddr, Socket, Type};
-    use std::io::ErrorKind;
+    use std::io::ErrorKind::{ConnectionRefused, WouldBlock};
 
     let address = SockAddr::unix(path).unwrap();
     let listener = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
@@ -63,12 +63,7 @@ pub(crate) fn busy_listener(path: &std::path::Path) -> (socket2::Socket, Vec<soc
         client.set_nonblocking(true).unwrap();
         match client.connect(&address) {
             Ok(()) => queued.push(client),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::WouldBlock | ErrorKind::ConnectionRefused
-                ) =>
-            {
+            Err(error) if matches!(error.kind(), WouldBlock | ConnectionRefused) => {
                 assert!(!queued.is_empty(), "the listener refused its first client");
                 return (listener, queued);
             }

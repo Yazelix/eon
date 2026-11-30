@@ -585,8 +585,6 @@ fn export_starts_nothing_and_leaves_an_ended_pending_pair_to_the_turn() {
 #[cfg(target_os = "linux")]
 #[test]
 fn an_unreaped_presentation_exit_refuses_without_waiting_or_reporting() {
-    use std::thread;
-
     let mut window = recovered(&[1]);
     let now = Instant::now();
     let before = window.export(now).unwrap();
@@ -608,11 +606,8 @@ fn an_unreaped_presentation_exit_refuses_without_waiting_or_reporting() {
     )
     .unwrap();
     // A hang watchdog only.
-    let watchdog = Instant::now() + Duration::from_secs(30);
-    while !venus.has_exited().unwrap() {
-        assert!(Instant::now() < watchdog, "presentation did not exit");
-        thread::sleep(Duration::from_millis(10));
-    }
+    let exited = || venus.has_exited().unwrap();
+    crate::test_support::wait_until("presentation did not exit", Duration::from_secs(30), exited);
     window.state.venus = Some(venus);
 
     assert_eq!(

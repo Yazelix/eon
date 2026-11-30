@@ -2989,6 +2989,7 @@ pub(crate) mod tests {
         name_presentation, orbit_command, read_management_response, session_number,
         stop_managed_sessions, unix_connect_with_timeout,
     };
+    use crate::test_support::{ChildGuard, TempDir, wait_until};
     use crate::{diagnostics::DiagnosticLog, supervisor::temporary_directory};
     use orbit_protocol::{
         management::{
@@ -3015,7 +3016,7 @@ pub(crate) mod tests {
 
     #[test]
     fn discovery_lists_without_leasing() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let run = leased_orbit(&root, "exec sleep 300");
         let run_id = run.run_id().to_owned();
         release_lease(run);
@@ -3045,7 +3046,6 @@ pub(crate) mod tests {
         super::stop_managed_sessions(&mut acquired, Duration::from_secs(5)).unwrap();
         drop(acquired);
         drop(candidates);
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Ends a fixture's writes. A peer that has already closed, as a client
@@ -3267,7 +3267,7 @@ pub(crate) mod tests {
     #[test]
     fn lease_retry_preserves_busy_and_revalidates_the_record() {
         for case in ["busy-twice", "record-replaced"] {
-            let root = temporary_directory();
+            let root = TempDir::new();
             let host = lease_race_host(&root, 9, case);
             let result = super::acquire_generation_sessions(
                 &root,
@@ -3288,13 +3288,12 @@ pub(crate) mod tests {
                 );
                 assert_eq!(host.finish(), ["busy"]);
             }
-            fs::remove_dir_all(root).unwrap();
         }
     }
 
     #[test]
     fn management_busy_survives_peer_close_before_acquisition() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let (session, peer, _) = tombstoned_session(&root, 1, TerminationReason::NaturalExit);
         let mut identity = session.identity.clone();
         identity.process_start = crate::platform::process(identity.process_id)
@@ -3315,12 +3314,11 @@ pub(crate) mod tests {
             ),
             Ok(super::LeaseAcquisition::Busy),
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn management_wrong_peer_refuses_without_reading_busy_or_waiting() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let (session, peer, _) = tombstoned_session(&root, 1, TerminationReason::NaturalExit);
         let mut identity = session.identity.clone();
         identity.process_start = crate::platform::process(identity.process_id)
@@ -3375,12 +3373,11 @@ pub(crate) mod tests {
                 }
             }
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn management_close_cannot_grant_an_unvalidated_or_unsent_lease() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let (session, peer, _) = tombstoned_session(&root, 1, TerminationReason::NaturalExit);
         let mut identity = session.identity.clone();
         identity.process_start = crate::platform::process(identity.process_id)
@@ -3429,7 +3426,6 @@ pub(crate) mod tests {
                 }
             }
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3458,7 +3454,7 @@ pub(crate) mod tests {
 
     #[test]
     fn lost_owner_cleanup_requires_death_and_original_owned_objects() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let mut child = Command::new("sleep").arg("30").spawn().unwrap();
         let start = crate::platform::process(child.id())
             .unwrap()
@@ -3532,11 +3528,9 @@ pub(crate) mod tests {
         assert!(record.exists() && endpoint.exists() && management_path.exists());
         assert!(!session.is_finished());
         child.kill().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while !super::recorded_process_is_dead(&session.identity).unwrap() {
-            assert!(Instant::now() < deadline, "test owner did not exit");
-            thread::sleep(Duration::from_millis(1));
-        }
+        wait_until("test owner did not exit", Duration::from_secs(1), || {
+            super::recorded_process_is_dead(&session.identity).unwrap()
+        });
 
         let held_record = root.join("held-record");
         fs::rename(&record, &held_record).unwrap();
@@ -3597,12 +3591,11 @@ pub(crate) mod tests {
             "owner loss was reported as successful Stop"
         );
         let _ = child.wait();
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn recorded_process_is_dead_checks_its_identity_until_reaped() {
-        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let mut child = ChildGuard::new(Command::new("sleep").arg("30").spawn().unwrap());
         let start = crate::platform::process(child.id())
             .unwrap()
             .expect("live child has no process")
@@ -3637,11 +3630,9 @@ pub(crate) mod tests {
         assert!(!super::recorded_process_is_dead(&identity).unwrap());
         assert_start_checked();
         child.kill().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while !super::recorded_process_is_dead(&identity).unwrap() {
-            assert!(Instant::now() < deadline, "test child did not exit");
-            thread::sleep(Duration::from_millis(1));
-        }
+        wait_until("test child did not exit", Duration::from_secs(1), || {
+            super::recorded_process_is_dead(&identity).unwrap()
+        });
         assert_start_checked();
         child.wait().unwrap();
         assert!(super::recorded_process_is_dead(&identity).unwrap());
@@ -3691,7 +3682,7 @@ pub(crate) mod tests {
 
     #[test]
     fn discovery_reaps_untracked_ended_children_before_removing_records() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         for reason in [
             Some(TerminationReason::NaturalExit),
             Some(TerminationReason::ExplicitStop),
@@ -3799,7 +3790,6 @@ pub(crate) mod tests {
                 "discovery removed {reason:?} record without reaping its child"
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     struct UntrackedHost {
@@ -4181,8 +4171,7 @@ pub(crate) mod tests {
 
     #[test]
     fn rollback_after_child_exit_keeps_the_terminal_number_creatable() {
-        let root = temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = TempDir::private();
         let record = root.join("terminal-5.sock.record");
         for tombstone in [true, false] {
             let claim = super::ReadyClaim::create(&record).unwrap();
@@ -4260,7 +4249,6 @@ pub(crate) mod tests {
             );
             drop(super::ReadyClaim::create(&record).unwrap());
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// A leased run of `session-<number>` whose tombstone for `reason` is
@@ -4369,7 +4357,7 @@ pub(crate) mod tests {
     /// a `ProgramStatus` answer with its original deadline for attention.
     #[test]
     fn an_update_drain_finishes_issued_frames_once_without_resending() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let paste = ManagementClientMessage::Input {
             input: LeaseInput::Paste("a".repeat(management::MAX_INPUT_PASTE_BYTES)),
@@ -4442,7 +4430,6 @@ pub(crate) mod tests {
             assert_eq!(super::drain_for_update(&mut session, &log), Ok(true));
             assert!(quiet(&mut peer));
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// C02: a reply that is not its request's answer, a lease that ends and
@@ -4452,7 +4439,7 @@ pub(crate) mod tests {
     /// gives up keeps its offset.
     #[test]
     fn an_update_drain_refuses_unsettled_leases_and_keeps_their_state() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let (mut session, mut peer, tombstone) =
             tombstoned_session(&root, 1, TerminationReason::NaturalExit);
@@ -4599,12 +4586,11 @@ pub(crate) mod tests {
             );
             assert!(session.request.is_some());
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn failed_natural_cleanup_still_finalizes_other_runs_and_restores_leases() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let mut peers = Vec::new();
         let mut sessions = Vec::new();
         for (index, reason) in [
@@ -4645,7 +4631,6 @@ pub(crate) mod tests {
             !super::send_program_status(&mut sessions[0], Instant::now()).unwrap(),
             "polled a lease with a Stop pending"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -4654,7 +4639,7 @@ pub(crate) mod tests {
         // half-close, or a drop. A run that ended on its own and closed its
         // lease with no reply is an exit (EON-C15); any reply byte, or a run
         // that is not its own, still fails.
-        let root = temporary_directory();
+        let root = TempDir::new();
         let natural = TerminationReason::NaturalExit;
         let (_, _, other) = tombstoned_session(&root, 99, natural);
         let wrong =
@@ -4768,7 +4753,6 @@ pub(crate) mod tests {
             read_management_response(&mut lease, deadline, "stop"),
             Ok(None)
         ));
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Writes an executable shell script to a fresh path. A child shell writes
@@ -4917,8 +4901,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_lease_deadline_does_not_spend_the_startup_rollback_budget() {
-        let root = temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = TempDir::private();
         let socket = root.join("orbit.sock");
         let record = super::artifact_path(&socket, ".record");
         let claim = super::ReadyClaim::create(&record).unwrap();
@@ -4983,13 +4966,11 @@ pub(crate) mod tests {
         assert!(!super::artifact_path(&socket, ".management").exists());
         assert!(crate::platform::process(orbit.id()).unwrap().is_none());
         drop(super::ReadyClaim::create(&record).unwrap());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn an_empty_claim_rolls_back_without_waiting_for_orbit() {
-        let root = temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = TempDir::private();
         let record = root.join("orbit.sock.record");
         let claim = super::ReadyClaim::create(&record).unwrap();
         // An Orbit that never publishes Ready and never exits by itself.
@@ -5010,7 +4991,6 @@ pub(crate) mod tests {
         assert!(started.elapsed() < SESSION_CLEANUP_TIMEOUT);
         assert!(orbit.try_wait().unwrap().is_some(), "Orbit was not stopped");
         assert!(!record.exists());
-        fs::remove_dir_all(root).unwrap();
     }
 
     pub(crate) fn retained_start(
@@ -5051,7 +5031,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_marked_failed_start_keeps_its_child_until_reaped_even_without_a_record() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let (mut failed, input, pid) = retained_start(&root);
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         failed.reap(&log);
@@ -5064,13 +5044,11 @@ pub(crate) mod tests {
             thread::sleep(Duration::from_millis(1));
         }
         assert!(crate::platform::process(pid).unwrap().is_none());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn startup_failure_names_the_orbit_log() {
-        let root = temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = TempDir::private();
         let launcher = root.join("orbit-startup-failure");
         script(
             &launcher,
@@ -5121,7 +5099,6 @@ pub(crate) mod tests {
             fs::read_to_string(orbit_log).unwrap(),
             "orbit startup diagnostic\n"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// The run record of a leased Orbit this test started.
@@ -5193,7 +5170,7 @@ pub(crate) mod tests {
 
     #[test]
     fn eof_probe_and_stop_never_misread_an_in_flight_program_status_reply() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let mut session = leased_orbit(
             &root,
             "printf '\\033]7501;state=working:id=w\\007'; exec sleep 30",
@@ -5246,7 +5223,6 @@ pub(crate) mod tests {
                 .unwrap(),
             ["terminal-1"]
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// The first answer Orbit gives this test process's `Hello`, and the
@@ -5335,7 +5311,7 @@ pub(crate) mod tests {
 
     #[test]
     fn terminal_requests_map_every_answer_and_queue_behind_the_request_in_flight() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let (mut session, peer, tombstone) =
             tombstoned_session(&root, 1, TerminationReason::NaturalExit);
@@ -5579,7 +5555,6 @@ pub(crate) mod tests {
             super::read_visible(&mut session, &log).unwrap_err().code,
             "terminal-ended"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// EON-C36: a failed send says whether Orbit may have taken the input. A
@@ -5589,7 +5564,7 @@ pub(crate) mod tests {
     /// exited.
     #[test]
     fn lease_failures_say_whether_the_input_was_sent() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let (mut session, peer, _) = tombstoned_session(&root, 1, TerminationReason::NaturalExit);
         let key = || LeaseInput::key(orbs::PhysicalKey::ARROW_LEFT, orbs::Modifiers::SHIFT);
@@ -5698,12 +5673,11 @@ pub(crate) mod tests {
         );
         assert!(started.elapsed() < Duration::from_secs(1));
         drop(orbit);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_real_orbit_shows_lease_input_in_its_visible_text() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let mut session = leased_orbit(&root, "printf 'ready\\n'; exec cat");
         let read_until = |session: &mut RunningSession, wanted: &dyn Fn(&str) -> bool| {
@@ -5752,15 +5726,14 @@ pub(crate) mod tests {
             super::read_visible(&mut session, &log).unwrap_err().code,
             "terminal-ended"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn attach_allow_shares_the_request_slot_and_names_the_one_peer_orbit_admits() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let mut session = leased_orbit(&root, "exec sleep 30");
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
-        let mut other = Command::new("sleep").arg("30").spawn().unwrap();
+        let other = ChildGuard::new(Command::new("sleep").arg("30").spawn().unwrap());
         let other_name = AttachName::of(other.id()).unwrap();
         let own = AttachName::of(std::process::id()).unwrap();
         let sessions = std::slice::from_mut(&mut session);
@@ -5828,14 +5801,12 @@ pub(crate) mod tests {
             stop_managed_sessions(sessions, Duration::from_secs(5)).unwrap(),
             ["terminal-1"]
         );
-        other.kill().unwrap();
-        other.wait().unwrap();
-        fs::remove_dir_all(root).unwrap();
+        other.finish();
     }
 
     #[test]
     fn a_silent_terminal_delays_only_its_own_stop() {
-        let roots = [temporary_directory(), temporary_directory()];
+        let roots = [TempDir::new(), TempDir::new()];
         let mut sessions = roots
             .iter()
             .map(|root| leased_orbit(root, "exec sleep 30"))
@@ -5856,14 +5827,11 @@ pub(crate) mod tests {
             stop_managed_sessions(&mut sessions[..1], Duration::from_secs(5)).unwrap(),
             ["terminal-1"]
         );
-        for root in roots {
-            fs::remove_dir_all(root).unwrap();
-        }
     }
 
     #[test]
     fn an_orbit_stopped_by_a_signal_ends_only_its_terminal() {
-        let roots = [temporary_directory(), temporary_directory()];
+        let roots = [TempDir::new(), TempDir::new()];
         let mut sessions = roots
             .iter()
             .map(|root| leased_orbit(root, "exec sleep 30"))
@@ -5875,14 +5843,11 @@ pub(crate) mod tests {
             Signal::TERM,
         )
         .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while super::session_finished(&mut sessions[0]).unwrap().is_none() {
-            assert!(
-                Instant::now() < deadline,
-                "the stopped terminal never ended"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_until(
+            "the stopped terminal never ended",
+            Duration::from_secs(5),
+            || super::session_finished(&mut sessions[0]).unwrap().is_some(),
+        );
         assert!(!sessions[0].record.exists());
 
         assert_eq!(super::session_finished(&mut sessions[1]).unwrap(), None);
@@ -5891,14 +5856,11 @@ pub(crate) mod tests {
             stop_managed_sessions(&mut sessions[1..], Duration::from_secs(5)).unwrap(),
             ["terminal-1"]
         );
-        for root in roots {
-            fs::remove_dir_all(root).unwrap();
-        }
     }
 
     #[test]
     fn an_undecodable_or_unsolicited_result_ends_only_its_request() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let request =
             management::encode_client_message(&management::ClientMessage::ProgramStatus).unwrap();
         let mut sent = vec![0; request.len()];
@@ -5957,12 +5919,10 @@ pub(crate) mod tests {
             tombstoned_session(&root, 2, TerminationReason::NaturalExit);
         peer.write_all(&[0x42]).unwrap();
         drop(peer);
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while super::session_finished(&mut session).unwrap().is_none() {
-            assert!(Instant::now() < deadline, "the terminal never ended");
-        }
+        wait_until("the terminal never ended", Duration::from_secs(1), || {
+            super::session_finished(&mut session).unwrap().is_some()
+        });
         assert!(session.is_finished());
-        fs::remove_dir_all(root).unwrap();
     }
 
     // A debug Orbit takes about 100 s per turn of a flood, so this measures the
@@ -5970,7 +5930,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "measures a release Orbit at ORBIT_BIN"]
     fn stop_waits_only_orbit_answer_time_for_an_in_flight_reply_under_pty_load() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         // The flood starts once the lease is held.
         let mut session = leased_orbit(
             &root,
@@ -6009,7 +5969,6 @@ pub(crate) mod tests {
                 .unwrap(),
             ["terminal-1"]
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -6079,7 +6038,7 @@ pub(crate) mod tests {
 
     #[test]
     fn unix_connection_attempt_obeys_timeout() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let path = root.join("backlog.sock");
         let (listener, queued) = crate::fixtures::busy_listener(&path);
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -6099,7 +6058,6 @@ pub(crate) mod tests {
                 .expect("Unix connection exceeded its timeout")
                 .is_err()
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -6129,7 +6087,10 @@ pub(crate) mod tests {
         assert!(elapsed < Duration::from_secs(1));
     }
 
-    fn command_environment<'a>(command: &'a Command, name: &str) -> Option<Option<&'a OsStr>> {
+    pub(crate) fn command_environment<'a>(
+        command: &'a Command,
+        name: &str,
+    ) -> Option<Option<&'a OsStr>> {
         command
             .get_envs()
             .find(|(variable, _)| *variable == name)
@@ -6138,7 +6099,7 @@ pub(crate) mod tests {
 
     #[test]
     fn orbit_uses_configured_argv_only_for_default_sessions() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let mut inputs = crate::fixtures::inputs();
         inputs.orbit = "/managed/orbit".into();
         inputs.venus = "/managed/venus".into();
@@ -6293,12 +6254,11 @@ pub(crate) mod tests {
             }
             assert_eq!(command_environment(command, "CLAUDE_CONFIG_DIR"), None);
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_signalled_program_maps_to_128_plus_signal() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let go = root.join("go");
         let mut session = leased_orbit(
             &root,
@@ -6309,24 +6269,20 @@ pub(crate) mod tests {
         );
         let orbit = orbit_pid(&session).cast_unsigned();
         fs::write(&go, "").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !crate::platform::process(orbit)
-            .unwrap()
-            .is_some_and(|process| process.ended)
-        {
-            assert!(Instant::now() < deadline, "Orbit did not exit");
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_until("Orbit did not exit", Duration::from_secs(5), || {
+            crate::platform::process(orbit)
+                .unwrap()
+                .is_some_and(|process| process.ended)
+        });
         assert_eq!(
             super::session_finished(&mut session),
             Ok(Some(128 + libc::SIGTERM))
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn failed_ancillary_cleanup_preserves_tombstone_and_real_status() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let go = root.join("go");
         let mut session = leased_orbit(
             &root,
@@ -6337,14 +6293,11 @@ pub(crate) mod tests {
         );
         let orbit = orbit_pid(&session).cast_unsigned();
         fs::write(&go, "").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !crate::platform::process(orbit)
-            .unwrap()
-            .is_some_and(|process| process.ended)
-        {
-            assert!(Instant::now() < deadline, "Orbit did not exit");
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_until("Orbit did not exit", Duration::from_secs(5), || {
+            crate::platform::process(orbit)
+                .unwrap()
+                .is_some_and(|process| process.ended)
+        });
 
         let quick_marker = crate::pair::marker(&session.endpoint);
         fs::create_dir(&quick_marker).unwrap();
@@ -6367,6 +6320,5 @@ pub(crate) mod tests {
                 ProcessOutcome::Signal(libc::SIGTERM)
             ))
         );
-        fs::remove_dir_all(root).unwrap();
     }
 }

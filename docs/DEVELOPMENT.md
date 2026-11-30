@@ -271,6 +271,15 @@ tests swap both for a `FakeClock` and answer
 milliseconds at their real production values. In the slot suite, only one
 end-to-end test still waits on a production timer: the 30 s budget re-read.
 
+Runtime's unit tests share `runtime/crates/eon-runtime/src/test_support.rs`:
+`TempDir` (a `temporary_directory()` root removed on drop; a failed removal
+fails a passing test), `ChildGuard` (killed and reaped on drop, `finish` for a
+checked stop) and `wait_until`/`wait_for` over `poll_until`, each call keeping
+its own bound. Executable mock scripts go through `sessions::tests::script`,
+which a child shell writes, so a child forked meanwhile by a parallel test
+never holds the file open for writing and exec cannot fail with ETXTBSY
+(`eon-1fxc`).
+
 ## macOS proof harness
 
 ### CI failure collection

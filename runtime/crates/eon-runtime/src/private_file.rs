@@ -155,13 +155,11 @@ fn publish_sync(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::supervisor::{prepare_runtime, temporary_directory};
-    use std::os::unix::fs::PermissionsExt;
+    use crate::{supervisor::prepare_runtime, test_support::TempDir};
 
     #[test]
     fn publication_settles_its_crashed_temp_and_replaces_whole_record() {
-        let root = temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = TempDir::private();
         prepare_runtime(&root).unwrap();
         let path = root.join("identity");
         publish(&path, b"old").unwrap();
@@ -192,13 +190,11 @@ mod tests {
             read(&path, 100).unwrap().unwrap(),
             b"committed but uncertain"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn ownership_and_replacement_validation_prevents_unlinking_other_objects() {
-        let root = temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = TempDir::private();
         prepare_runtime(&root).unwrap();
         let path = root.join("identity");
         publish(&path, b"old").unwrap();
@@ -210,6 +206,5 @@ mod tests {
         assert!(validate(&opened, &path, effective_uid()).is_err());
         assert!(revalidate(&path, expected).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"replacement");
-        fs::remove_dir_all(root).unwrap();
     }
 }

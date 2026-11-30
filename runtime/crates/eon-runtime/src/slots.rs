@@ -469,32 +469,8 @@ fn validated_home(bytes: &[u8]) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        fs,
-        os::unix::ffi::OsStrExt,
-        sync::atomic::{AtomicU64, Ordering},
-    };
-
-    struct Fixture(PathBuf);
-
-    impl Fixture {
-        fn new() -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let root = std::env::temp_dir().join(format!(
-                "eon-slots-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&root).unwrap();
-            Self(root)
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::test_support::TempDir;
+    use std::{fs, os::unix::ffi::OsStrExt};
 
     fn parse(source: &str) -> Result<SlotPolicy, String> {
         SlotPolicy::parse(
@@ -673,24 +649,24 @@ max_seconds = 1000";
 
     #[test]
     fn injected_home_reads_only_its_bounded_policy_without_creating_state() {
-        let fixture = Fixture::new();
+        let root = TempDir::new();
         let byte_paths =
-            HostPaths::in_test_home(fixture.0.join(std::ffi::OsStr::from_bytes(b"home-\xff")));
+            HostPaths::in_test_home(root.join(std::ffi::OsStr::from_bytes(b"home-\xff")));
         let defaults = crate::fixtures::inputs().slot_policy;
         assert_eq!(
             byte_paths.configuration,
-            fixture.0.join(std::ffi::OsStr::from_bytes(
+            root.join(std::ffi::OsStr::from_bytes(
                 b"home-\xff/.config/eon/slots.toml"
             ))
         );
         assert_eq!(
             byte_paths.state,
-            fixture.0.join(std::ffi::OsStr::from_bytes(
+            root.join(std::ffi::OsStr::from_bytes(
                 b"home-\xff/.local/state/eon/slots"
             ))
         );
         // APFS rejects non-UTF-8 filenames; only the path assertions need those bytes.
-        let paths = HostPaths::in_test_home(fixture.0.join("home"));
+        let paths = HostPaths::in_test_home(root.join("home"));
         assert_eq!(paths.read_policy(&defaults, Some(65536)).unwrap(), defaults);
         assert!(!paths.configuration.parent().unwrap().exists());
         fs::create_dir_all(paths.configuration.parent().unwrap()).unwrap();
@@ -754,7 +730,7 @@ max_seconds = 1000";
             );
             return;
         }
-        let fixture = Fixture::new();
+        let root = TempDir::new();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -763,20 +739,20 @@ max_seconds = 1000";
                 "--",
                 "--slot-root",
             ])
-            .arg(&fixture.0)
+            .arg(&root)
             .env("EON_SLOT_CHECK_CANONICAL_CHILD", "1")
-            .env("HOME", &fixture.0)
+            .env("HOME", &root)
             .env("USER", "another-account")
             .env("LOGNAME", "another-account")
-            .env("XDG_CONFIG_HOME", &fixture.0)
-            .env("XDG_STATE_HOME", &fixture.0)
-            .env("XDG_RUNTIME_DIR", &fixture.0)
-            .env("EON_CONFIG_HOME", &fixture.0)
-            .env("EON_RUNTIME_DIR", &fixture.0)
-            .env("EON_WINDOW_RUNTIME_DIR", &fixture.0)
-            .env("EON_SLOT_TEST_ROOT", &fixture.0)
-            .env("EON_SLOTS_TEST_ROOT", &fixture.0)
-            .current_dir(&fixture.0)
+            .env("XDG_CONFIG_HOME", &root)
+            .env("XDG_STATE_HOME", &root)
+            .env("XDG_RUNTIME_DIR", &root)
+            .env("EON_CONFIG_HOME", &root)
+            .env("EON_RUNTIME_DIR", &root)
+            .env("EON_WINDOW_RUNTIME_DIR", &root)
+            .env("EON_SLOT_TEST_ROOT", &root)
+            .env("EON_SLOTS_TEST_ROOT", &root)
+            .current_dir(&root)
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
@@ -785,7 +761,7 @@ max_seconds = 1000";
             String::from_utf8_lossy(&output.stdout).contains("canonical slot policy checked"),
             "{output:?}"
         );
-        assert!(fs::read_dir(&fixture.0).unwrap().next().is_none());
+        assert!(fs::read_dir(&root).unwrap().next().is_none());
     }
 
     #[cfg(target_os = "linux")]

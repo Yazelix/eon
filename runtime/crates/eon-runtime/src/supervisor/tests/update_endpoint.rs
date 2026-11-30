@@ -2,16 +2,42 @@
 //! with one recovered real Orbit terminal, in an isolated root.
 
 use super::*;
+use crate::test_support::TempDir;
 use crate::{control, update};
 use std::process::{Child, Stdio};
 
 /// A window under test and the Orbit host it must keep alive.
 struct Window {
-    root: PathBuf,
     runtime: PathBuf,
     generation: String,
     child: Option<Child>,
-    orbit: i32,
+    orbit: OrbitHost,
+}
+
+/// The window's Orbit host, killed and reaped once, at the latest on drop.
+struct OrbitHost(Option<Pid>);
+
+impl OrbitHost {
+    fn reap(&mut self) {
+        if let Some(pid) = self.0.take() {
+            let _ = kill_process(pid, Signal::KILL);
+            let _ = rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty());
+        }
+    }
+}
+
+impl Drop for OrbitHost {
+    fn drop(&mut self) {
+        self.reap();
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = (child.kill(), child.wait());
+        }
+    }
 }
 
 fn snapshot_pending_reason(
@@ -54,10 +80,8 @@ fn snapshot_pending_reason(
 impl Window {
     /// Starts a window whose root `prepare` may seed first, with `fault`
     /// passed to the child as `EON_UPDATE_TEST_FAULT`.
-    fn start(prepare: impl FnOnce(&Path), fault: Option<&str>) -> Self {
+    fn start(root: &Path, prepare: impl FnOnce(&Path), fault: Option<&str>) -> Self {
         let generation = current_generation(&crate::fixtures::inputs()).unwrap();
-        let root = temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         let runtime = root.join("a").join(&generation);
         prepare_runtime(&runtime).unwrap();
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
@@ -70,11 +94,11 @@ impl Window {
         let log = DiagnosticLog::open_in(Ok(root.join("orbit-logs")), &generation, "eon");
         let live = super::super::start_orbit(
             &inputs,
-            &root,
+            root,
             &runtime.join("orbit.sock"),
             "terminal-1",
             &generation,
-            &root,
+            root,
             &["sh".into(), "-c".into(), "exec sleep 60".into()],
             None,
             &log,
@@ -83,7 +107,7 @@ impl Window {
             &mut sessions::sleep_until,
         )
         .unwrap();
-        let orbit = orbit_pid(&live);
+        let orbit = OrbitHost(Some(Pid::from_raw(orbit_pid(&live)).unwrap()));
         sessions::tests::release_lease(live);
         prepare(&runtime);
         let mut command = Command::new(std::env::current_exe().unwrap());
@@ -93,12 +117,12 @@ impl Window {
                 "supervisor::tests::c38_supervisor_startup_process",
                 "--nocapture",
             ])
-            .env("EON_C38_STARTUP_ROOT", &root)
-            .env("HOME", &root)
+            .env("EON_C38_STARTUP_ROOT", root)
+            .env("HOME", root)
             .env("EON_C38_GENERATION", &generation)
             .env("XDG_STATE_HOME", root.join("state"))
             .env("EON_RUNTIME_DIR", root.join("runtime"))
-            .current_dir(&root)
+            .current_dir(root)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -106,7 +130,6 @@ impl Window {
             command.env("EON_UPDATE_TEST_FAULT", fault);
         }
         let mut window = Self {
-            root,
             runtime,
             generation,
             child: Some(command.spawn().unwrap()),
@@ -186,7 +209,7 @@ impl Window {
     }
 
     fn orbit_alive(&self) -> bool {
-        rustix::process::test_kill_process(Pid::from_raw(self.orbit).unwrap()).is_ok()
+        rustix::process::test_kill_process(self.orbit.0.unwrap()).is_ok()
     }
 
     fn update_socket(&self) -> PathBuf {
@@ -198,7 +221,7 @@ impl Window {
         let mut child = self.child.take().unwrap();
         let _ = child.kill();
         let output = child.wait_with_output().unwrap();
-        self.reap_orbit();
+        self.orbit.reap();
         panic!(
             "{why}: {} {}",
             String::from_utf8_lossy(&output.stdout),
@@ -206,19 +229,13 @@ impl Window {
         );
     }
 
-    fn reap_orbit(&self) {
-        let pid = Pid::from_raw(self.orbit).unwrap();
-        let _ = kill_process(pid, Signal::KILL);
-        let _ = rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty());
-    }
-
     /// Stops the window as a person would, then requires a clean exit.
-    fn stop(self) -> PathBuf {
-        self.stop_with_stderr().0
+    fn stop(self) {
+        self.stop_with_stderr();
     }
 
     /// `stop`, also returning what the window wrote on stderr.
-    fn stop_with_stderr(mut self) -> (PathBuf, String) {
+    fn stop_with_stderr(mut self) -> String {
         let stopped = control::send_stop_on(
             UnixStream::connect(self.runtime.join("eon.sock")).unwrap(),
             &self.generation,
@@ -237,11 +254,8 @@ impl Window {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        self.reap_orbit();
-        (
-            self.root.clone(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        )
+        self.orbit.reap();
+        String::from_utf8_lossy(&output.stderr).into_owned()
     }
 
     fn pid(&self) -> u32 {
@@ -264,7 +278,8 @@ impl Window {
 
 #[test]
 fn the_window_serves_update_sock_beside_eon_sock_and_removes_both() {
-    let window = Window::start(|_| {}, None);
+    let root = TempDir::private();
+    let window = Window::start(&root, |_| {}, None);
     let socket = window.update_socket();
     let metadata = fs::symlink_metadata(&socket).unwrap();
     assert!(std::os::unix::fs::FileTypeExt::is_socket(
@@ -273,10 +288,9 @@ fn the_window_serves_update_sock_beside_eon_sock_and_removes_both() {
     assert_eq!(metadata.mode() & 0o777, 0o600);
     assert!(window.orbit_alive());
     let runtime = window.runtime.clone();
-    let root = window.stop();
+    window.stop();
     assert!(!runtime.join("eon.sock").exists());
     assert!(!runtime.join(update::SOCKET).exists());
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -284,7 +298,9 @@ fn a_failed_update_bind_never_stops_the_window() {
     // A foreign object at the path, and an injected bind failure: the window
     // starts, serves eon.sock, keeps its terminal and stops cleanly.
     for case in ["object", "fault"] {
+        let root = TempDir::private();
         let window = Window::start(
+            &root,
             |runtime| {
                 if case == "object" {
                     fs::write(runtime.join(update::SOCKET), b"not a socket").unwrap();
@@ -298,15 +314,15 @@ fn a_failed_update_bind_never_stops_the_window() {
         }
         assert!(window.control_answers(), "{case}");
         assert!(window.orbit_alive(), "{case}");
-        let root = window.stop();
-        fs::remove_dir_all(root).unwrap();
+        window.stop();
     }
 }
 
 #[test]
 fn a_real_window_answers_inspect_and_keeps_serving_eonw() {
     use eon_workspace_protocol::update::{self as eonu, Code, Direction, Refused};
-    let window = Window::start(|_| {}, None);
+    let root = TempDir::private();
+    let window = Window::start(&root, |_| {}, None);
     let inspected = update::inspect(&window.runtime, Instant::now() + Duration::from_secs(10))
         .unwrap_or_else(|refusal| panic!("{refusal}"));
     assert_eq!(inspected.lifetime, window.generation);
@@ -375,13 +391,13 @@ fn a_real_window_answers_inspect_and_keeps_serving_eonw() {
     assert_eq!(window.state(), before);
     assert!(window.control_answers());
     assert!(window.orbit_alive());
-    let root = window.stop();
-    fs::remove_dir_all(root).unwrap();
+    window.stop();
 }
 
 #[test]
 fn a_failing_update_accept_never_stops_the_window() {
-    let window = Window::start(|_| {}, Some("accept"));
+    let root = TempDir::private();
+    let window = Window::start(&root, |_| {}, Some("accept"));
     for _ in 0..3 {
         let result = update::inspect(&window.runtime, Instant::now() + Duration::from_millis(300));
         assert!(
@@ -391,11 +407,10 @@ fn a_failing_update_accept_never_stops_the_window() {
     }
     assert!(window.control_answers());
     assert!(window.orbit_alive());
-    let (root, stderr) = window.stop_with_stderr();
+    let stderr = window.stop_with_stderr();
     assert_eq!(
         stderr.matches("cannot accept an Eon Update client").count(),
         1,
         "logged once: {stderr}"
     );
-    fs::remove_dir_all(root).unwrap();
 }
