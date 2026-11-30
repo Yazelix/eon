@@ -5,6 +5,8 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- On macOS, `eon update`'s `[y/N]` question waits for the answer instead of
+  keeping a CPU core busy (`eon-n7gc3`).
 - An empty or relative `XDG_RUNTIME_DIR` no longer puts Orbit's default socket
   in the current directory: `yazelix-orbit serve` and standalone Venus both use
   `/tmp/yazelix-orbit-UID`, as when it is unset. Likewise `eon agent` ignores

@@ -38,7 +38,7 @@ only for tests.
 | `runtime/crates/eon-runtime/src/platform.rs` | 28 blocks, 2 test blocks | none | Inspecting and taking exact inherited descriptors, CLOEXEC auditing and fresh-launch isolation (`PROC_PIDLISTFDS`, `F_GETFD`, `F_SETFD`), child-only display descriptor inheritance, same-PID execve, Darwin listener inspection. Signal handlers and dispositions, `_exit` from a handler, and a new session before `exec`. Peer credentials. A macOS monotonic clock and libproc queries. `localtime_r`. The unsent-bytes `ioctl`. The home-directory lookup (`getpwuid_r`). |
 | `eon/crates/eon/src/main.rs` | 1 block | mod platform, in fn main: 1 statement | Declares the platform module, and clears launch variables once at single-threaded startup. |
 | `eon/crates/eon/src/launch.rs` | 1 block, 1 unsafe fn | fn clear_capture | Removes those variables. `std::env::remove_var` is unsafe because another thread could read the environment at the same time. |
-| `eon/crates/eon/src/platform.rs` | 4 blocks | none | Signal handlers. |
+| `eon/crates/eon/src/platform.rs` | 5 blocks | none | Signal handlers. `select` for the update question on `/dev/tty`, which macOS `poll` cannot wait on. |
 | `eon/crates/eon-process/src/lib.rs` | none | mod platform | Declares the child-output crate's platform module. |
 | `eon/crates/eon-process/src/platform.rs` | 1 block | none | A parent-death signal set up before `exec`, which needs `pre_exec`. |
 | `eon/crates/eon-agent/src/lib.rs` | none | mod platform | Declares rota's platform module. |

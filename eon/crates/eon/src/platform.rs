@@ -46,3 +46,17 @@ impl Drop for Signals {
         }
     }
 }
+
+/// Waits up to `timeout` for `input` to be readable. Not poll: macOS poll
+/// reports /dev/tty invalid at once (rustix 1.1.4 `event::poll` docs).
+pub(crate) fn readable(
+    input: std::os::fd::BorrowedFd<'_>,
+    timeout: &rustix::event::Timespec,
+) -> rustix::io::Result<bool> {
+    use rustix::event::{FdSetElement, fd_set_insert, fd_set_num_elements, select};
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&input);
+    let mut set = vec![FdSetElement::default(); fd_set_num_elements(1, fd + 1)];
+    fd_set_insert(&mut set, fd);
+    // SAFETY: the set holds only `input`, which its borrow keeps open through the call.
+    Ok(unsafe { select(fd + 1, Some(&mut set), None, None, Some(timeout)) }? > 0)
+}

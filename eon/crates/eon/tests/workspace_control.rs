@@ -6361,12 +6361,27 @@ esac
                 let _ =
                     rustix::process::kill_process(Pid::from_child(&child.guard.0), Signal::STOP);
             }
-            for _ in 0..10 {
+            // A prompt that spins, as macOS poll on /dev/tty did, never waits twice in a
+            // row; a loaded runner only delays the two samples, within their own bound.
+            let (mut waits, bound) = (0, Instant::now() + Duration::from_secs(5));
+            for round in 0.. {
                 assert_eq!(
                     status_flags(&device),
                     flags,
                     "{ending}: inherited stdin flags changed during prompt"
                 );
+                if ending != "stopped" && waits < 2 {
+                    let sample = process::waits(child.guard.0.id()).unwrap();
+                    assert!(sample.is_some(), "{ending}: helper exited at the prompt");
+                    waits = if sample == Some(true) { waits + 1 } else { 0 };
+                    assert!(
+                        waits >= 2 || Instant::now() < bound,
+                        "{ending}: prompt spun {sample:?}"
+                    );
+                }
+                if round >= 9 && (waits >= 2 || ending == "stopped") {
+                    break;
+                }
                 thread::sleep(Duration::from_millis(20));
             }
             match ending {
@@ -6386,8 +6401,9 @@ esac
                 }
             }
         }
+        // A fresh bound, so a slow wait sample above cannot shorten the exit.
         let status = child
-            .exit(deadline)
+            .exit(Instant::now() + Duration::from_secs(10))
             .unwrap_or_else(|| panic!("{ending}: helper did not finish"));
         assert_eq!(
             status_flags(&device),

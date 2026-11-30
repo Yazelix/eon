@@ -24,10 +24,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::event::Timespec;
 use serde_json::{Value, json};
 
-use crate::platform::{INTERRUPTED, Signals};
+use crate::platform::{self, INTERRUPTED, Signals};
 
 mod direct;
 
@@ -2323,15 +2323,12 @@ fn confirmation(input: &impl AsFd) -> std::io::Result<bool> {
         if INTERRUPTED.load(Ordering::Relaxed) {
             return Err(std::io::ErrorKind::Interrupted.into());
         }
-        let mut polled = [PollFd::new(input, PollFlags::IN)];
-        match rustix::event::poll(
-            &mut polled,
-            Some(&Timespec {
-                tv_sec: 0,
-                tv_nsec: 100_000_000,
-            }),
-        ) {
-            Ok(0) => continue,
+        let wait = Timespec {
+            tv_sec: 0,
+            tv_nsec: 100_000_000,
+        };
+        match platform::readable(input.as_fd(), &wait) {
+            Ok(false) => continue,
             Err(error) => {
                 let error = std::io::Error::from(error);
                 if error.kind() == std::io::ErrorKind::Interrupted {
@@ -3041,18 +3038,12 @@ mod tests {
         input.set_nonblocking(true).unwrap();
         let flags = rustix::fs::fcntl_getfl(&input).unwrap();
         output.write_all(b"y\n").unwrap();
-        let mut polled = [PollFd::new(&input, PollFlags::IN)];
-        assert_eq!(
-            rustix::event::poll(
-                &mut polled,
-                Some(&Timespec {
-                    tv_sec: 0,
-                    tv_nsec: 0
-                }),
-            ),
-            Ok(1)
-        );
-        // Reproduce a terminal flushing its line after poll reported readiness.
+        let now = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        assert_eq!(platform::readable(input.as_fd(), &now), Ok(true));
+        // Reproduce a terminal flushing its line after select reported readiness.
         input.read_exact(&mut [0; 2]).unwrap();
         assert!(flags.contains(rustix::fs::OFlags::NONBLOCK));
         let count = input.read(&mut [0]);
@@ -3066,6 +3057,39 @@ mod tests {
         assert_eq!(rustix::fs::fcntl_getfl(&input).unwrap(), flags);
         assert!(!confirmation(&input).unwrap());
         assert_eq!(rustix::fs::fcntl_getfl(&input).unwrap(), flags);
+    }
+
+    #[test]
+    fn readable_waits_for_input_or_eof_on_any_descriptor_number() {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        use std::os::unix::net::UnixStream;
+        let (mut input, mut output) = UnixStream::pair().unwrap();
+        input.set_nonblocking(true).unwrap();
+        // select's set grows with the descriptor, so one past FD_SETSIZE still fits.
+        let limit = getrlimit(Resource::Nofile);
+        if limit.current.is_some_and(|soft| soft <= 1100) {
+            let (current, maximum) = (Some(1101), limit.maximum);
+            setrlimit(Resource::Nofile, Rlimit { current, maximum })
+                .expect("descriptor 1100 needs a hard open-file limit above 1100");
+        }
+        let high = rustix::io::fcntl_dupfd_cloexec(&input, 1100).unwrap();
+        let wait = Timespec {
+            tv_sec: 0,
+            tv_nsec: 20_000_000,
+        };
+        for fd in [input.as_fd(), high.as_fd()] {
+            assert_eq!(platform::readable(fd, &wait), Ok(false));
+        }
+        output.write_all(b"y").unwrap();
+        for fd in [input.as_fd(), high.as_fd()] {
+            assert_eq!(platform::readable(fd, &wait), Ok(true));
+        }
+        input.read_exact(&mut [0]).unwrap();
+        assert_eq!(platform::readable(high.as_fd(), &wait), Ok(false));
+        output.shutdown(std::net::Shutdown::Write).unwrap();
+        for fd in [input.as_fd(), high.as_fd()] {
+            assert_eq!(platform::readable(fd, &wait), Ok(true));
+        }
     }
 
     #[test]
