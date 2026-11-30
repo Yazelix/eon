@@ -1214,21 +1214,27 @@ fn live_output_keeps_application_input_admitted_before_repaint() {
                         CursorIcon::Default,
                     ),
                     (ModifiersState::CONTROL, CursorIcon::Pointer),
+                    (ModifiersState::CONTROL, CursorIcon::Pointer),
                 ] {
-                    // An expired age lets us observe refresh even when hover does not change.
-                    app.next_age = Some(Instant::now());
+                    let previous = app.input.modifiers();
                     let generation = app.presentation.generation;
-                    app.window_event(
-                        event_loop,
-                        id,
-                        WindowEvent::ModifiersChanged(modifiers.into()),
+                    app.native_requests.redraw = false;
+                    app.handle_window_event(id, WindowEvent::ModifiersChanged(modifiers.into()));
+                    assert_eq!(
+                        app.native_requests.redraw,
+                        app.input.modifiers() != previous,
+                        "only a modifier change refreshes the view"
                     );
-                    assert!(
-                        app.presentation.generation > generation,
-                        "modifiers must refresh the view"
+                    assert_eq!(
+                        app.presentation.generation, generation,
+                        "modifiers alone change no presented content"
                     );
                     assert_eq!(app.links.focus, focus, "modifiers keep the hovered target");
-                    assert_eq!(app.pointer_icon(false, None), expected);
+                    assert_eq!(
+                        app.window.as_ref().unwrap().effects.cursor,
+                        Some(expected),
+                        "the window cursor follows modifiers"
+                    );
                 }
                 app.links.focus = None;
                 assert_eq!(app.pointer_icon(false, None), CursorIcon::Default);
@@ -1869,12 +1875,15 @@ fn live_output_keeps_application_input_admitted_before_repaint() {
             assert_eq!(app.workspace_focus, WorkspaceFocus::Terminal);
             app.set_workspace_focus(WorkspaceFocus::Tabs);
             attached.active_tab.clone_from(&attached.tabs[1].id);
-            app.handle_workspace(snapshot_event(attached));
+            app.handle_workspace(snapshot_event(attached.clone()));
             streams.push(listeners[1].accept().unwrap().0);
             assert_eq!(app.workspace_focus, WorkspaceFocus::Tabs);
             app.handle_workspace(snapshot_event(popup_only));
             streams.push(listeners[2].accept().unwrap().0);
             assert_eq!(app.workspace_focus, WorkspaceFocus::Terminal);
+            // An offline pane leaves no reconnect cause once these Orbit sockets go.
+            attached.tabs[1].columns[0].panes[0].live = false;
+            app.handle_workspace(snapshot_event(attached));
             drop(streams);
             drop(listeners);
             for socket in sockets {
