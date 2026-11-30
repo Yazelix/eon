@@ -415,8 +415,7 @@ fn wrap(text: &str, indent: usize) -> String {
 
 /// Runs every scenario step, each also requiring `after`.
 pub fn steps(runner: &mut Runner, scenario: &mut Scenario, after: &[&str]) -> io::Result<()> {
-    // DIAG eon-octk1: only `session` (rune-preview's focus failure belongs to eon-bohoi).
-    for spec in &STEPS[..1] {
+    for spec in STEPS {
         let requires: Vec<&str> = after.iter().chain(spec.requires).copied().collect();
         runner.step(
             scenario,

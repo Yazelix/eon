@@ -510,16 +510,25 @@ fn appkit_events(
     gui_avail: &Result<(), String>,
     keys_avail: &Result<(), String>,
 ) -> std::io::Result<()> {
-    // DIAG eon-octk1: cgevent venus then rune, 16 baseline pairs, 8 RUNE_LAUNCH_PLAIN, 8
-    // RUNE_WINDOW_AFTER_LAUNCH, the boundary two edge runs failed at.
-    let names: Vec<String> = [("b", 16), ("p", 8), ("a", 8)]
-        .into_iter()
-        .flat_map(|(arm, n)| (0..n).map(move |i| format!("{arm}{i:02}")))
+    // DIAG eon-octk1 R3: after every scenario step (both recent hits followed them), the real
+    // ime then cgevent order, 6 rounds, each round baseline (b) then RUNE_WINDOW_AFTER_LAUNCH (a),
+    // interleaved so load drifts hit both arms alike.
+    let names: Vec<(String, &str, bool)> = (0..6)
+        .flat_map(|r| {
+            ["b", "a"].into_iter().flat_map(move |arm| {
+                [
+                    (
+                        format!("{arm}{r}ime"),
+                        "static-echo,moving-caret-30,moving-caret-60,configure-storm",
+                        false,
+                    ),
+                    (format!("{arm}{r}cg"), "held-repeat,modifier-storm", true),
+                ]
+            })
+        })
         .collect();
-    let groups: Vec<(&str, &str, bool)> = names
-        .iter()
-        .map(|g| (g.as_str(), "held-repeat,modifier-storm", true))
-        .collect();
+    let groups: Vec<(&str, &str, bool)> =
+        names.iter().map(|(g, f, k)| (g.as_str(), *f, *k)).collect();
     let mut idx = 0usize;
     for (group, fixtures, needs_keys) in groups {
         for (host, rune) in [("venus", false), ("rune", true)] {

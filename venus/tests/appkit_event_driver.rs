@@ -755,9 +755,11 @@ mod appkit {
                 )})
             };
             if !ready {
-                // DIAG eon-octk1: after the original 15 s failure and its report; the cell
-                // still fails whatever the ladder finds.
-                diag_stuck(out_metrics.parent().unwrap_or(Path::new(".")), &pid);
+                // DIAG eon-octk1: after the original 15 s failure; its report is kept on its own
+                // first, and the cell still fails whatever the ladder finds.
+                let cell = out_metrics.parent().unwrap_or(Path::new("."));
+                let _ = fs::write(cell.join("startup-report.json"), metrics.to_string());
+                diag_stuck(cell, &pid);
             }
             let _ = fs::write(&out_metrics, serde_json::to_string(&metrics).unwrap());
             on_main(|m| match main_window(m) {
@@ -952,12 +954,20 @@ mod appkit {
     /// After a startup timeout: capture first (external stack, Launch Services), then whether
     /// AppKit's queue makes progress, then one bounded recovery ladder; 30 s in all.
     fn diag_stuck(cell: &Path, pid: &str) {
-        let capture_end = Instant::now() + sec(20);
+        let end = Instant::now() + sec(25);
+        let over = |what: &str| {
+            let past = Instant::now() >= end;
+            if past {
+                eprintln!("diag: 25 s bound reached before {what}");
+            }
+            past
+        };
+        let capture_end = Instant::now() + sec(14);
         let left = |end: Instant| end.saturating_duration_since(Instant::now());
         let sample = cell.join("diag-sample.txt");
         let sample = sample.to_string_lossy();
         let args = [pid, "1", "-mayDie", "-file", &sample];
-        let limit = left(capture_end).min(sec(12));
+        let limit = left(capture_end).min(sec(9));
         diag_run(cell, "diag-sample.log", limit, "/usr/bin/sample", &args);
         let limit = left(capture_end).min(sec(5));
         diag_run(
@@ -967,17 +977,23 @@ mod appkit {
             "/usr/bin/lsappinfo",
             &["list"],
         );
+        if over("state") {
+            return;
+        }
         eprintln!("diag stuck: {} {}", diag_launch(), on_main(diag_state));
         // Progress: whether the same event is still first after the main queue turned 2 s.
-        let q0 = on_main(diag_queue);
-        thread::sleep(left(capture_end).min(sec(2)));
-        let q1 = on_main(diag_queue);
-        let stalled = q0.0 != "none" && q0.0 == q1.0;
+        let (q0, t) = (on_main(diag_queue), Instant::now());
+        thread::sleep(sec(2));
+        let (q1, waited) = (on_main(diag_queue), t.elapsed().as_millis());
+        let stalled = q0.0 != "none" && q0.0 == q1.0 && waited >= 2000;
         let (a, b, c, d) = (&q0.0, &q1.0, &q0.1, &q1.1);
-        eprintln!("diag queue: first {a} -> {b} current {c} -> {d} stalled={stalled}");
-        let keyed = || on_main(|m| matches!(focus_window(m, true), Ok(true)));
-        if keyed() {
-            return eprintln!("diag rung none: active and key before the ladder");
+        eprintln!(
+            "diag queue: first {a} -> {b} current {c} -> {d} waited={waited}ms stalled={stalled}"
+        );
+        // Observation only: active, not made key.
+        let active = || on_main(|m| NSApplication::sharedApplication(m).isActive());
+        if active() {
+            return eprintln!("diag rung none: active before the ladder");
         }
         type Rung = (&'static str, fn(MainThreadMarker));
         #[allow(deprecated)]
@@ -996,13 +1012,17 @@ mod appkit {
             ("click", diag_click),
         ];
         for (name, rung) in rungs {
+            if over(name) {
+                return;
+            }
             let before = on_main(diag_state);
             on_main(rung);
-            let ok = wait_until(ms(1500), ms(50), keyed);
+            let ok = wait_until(ms(1500), ms(50), active);
             let after = on_main(diag_state);
-            eprintln!("diag rung {name}: active_and_key={ok} before=({before}) after=({after})");
+            eprintln!("diag rung {name}: active={ok} before=({before}) after=({after})");
             if ok {
-                return;
+                let key = on_main(|m| matches!(focus_window(m, true), Ok(true)));
+                return eprintln!("diag rung {name}: key after makeKeyAndOrderFront={key}");
             }
         }
     }
