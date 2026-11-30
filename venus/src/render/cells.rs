@@ -1,7 +1,7 @@
 //! Terminal cell drawing: cell fonts and text runs, and the cell, preview and cursor
 //! rectangles drawn from a scene.
 
-use super::palette::{blend_to_contrast, linear_channel};
+use super::palette::blend_to_contrast;
 use super::{
     CellMetrics, RectangleBatch, SceneColor, images::BandItem, preview_row_top, preview_rows,
     row_intersects_clip, shaping, valid_rect, vertex_count,
@@ -619,33 +619,6 @@ pub(super) fn push_cursor(
     }
 }
 
-/// Match the premultiplied attachment before the compositor adds the encoded desktop.
-pub(super) fn card_surfaces(card: SceneColor, opacity: f32, srgb_target: bool) -> [SceneColor; 2] {
-    let opacity = f64::from(opacity);
-    [0.0, 255.0].map(|desktop| {
-        let channel = |value| {
-            let premultiplied = if srgb_target {
-                let linear = linear_channel(value) * opacity;
-                if linear <= 0.0031308 {
-                    linear * 12.92
-                } else {
-                    1.055 * linear.powf(1.0 / 2.4) - 0.055
-                }
-            } else {
-                f64::from(value) / 255.0 * opacity
-            };
-            (premultiplied * 255.0 + desktop * (1.0 - opacity))
-                .round()
-                .clamp(0.0, 255.0) as u8
-        };
-        SceneColor {
-            r: channel(card.r),
-            g: channel(card.g),
-            b: channel(card.b),
-        }
-    })
-}
-
 pub(super) fn cursor_outline(fill: SceneColor) -> SceneColor {
     blend_to_contrast(fill, fill, 3.0)
 }
@@ -653,7 +626,7 @@ pub(super) fn cursor_outline(fill: SceneColor) -> SceneColor {
 #[cfg(test)]
 pub(super) mod tests {
     use super::super::cursor_trail::inset_cursor_quad;
-    use super::super::palette::{blend_to_contrast_pair, contrast_ratio, relative_luminance};
+    use super::super::palette::{blend_to_contrast_pair, contrast_ratio, grey, relative_luminance};
     use super::super::*;
     use super::*;
     use crate::{DrawCell, SceneGraphics};
@@ -1224,7 +1197,6 @@ pub(super) mod tests {
 
     #[test]
     fn two_surface_contrast_finds_middle_tones_and_only_rejects_impossible_pairs() {
-        let grey = |v| SceneColor { r: v, g: v, b: v };
         let source = SceneColor {
             r: 178,
             g: 7,

@@ -4,11 +4,11 @@ use crate::scene::{
 use eon_workspace_protocol::v51::{
     AttentionState, Column, Pane, Popup, Response as WorkspaceResponse, Snapshot, Tab,
 };
+use orbit_protocol::FrameReducer;
 use orbit_protocol::session::{
     ClipboardLocation, FailureCode, PixelFormat, PreviewOutcome, RESOURCE_CHUNK_BYTES,
     ResourceAnnounce, ResourceChunk, ScrollOutcome, ServerMessage, WheelOutcome,
 };
-use orbit_protocol::{FrameReducer, Rgb};
 use std::{
     collections::{HashMap, HashSet},
     error::Error,
@@ -690,10 +690,11 @@ impl WorkspaceModel {
         let Some(tab) = self.active_tab() else {
             return Vec::new();
         };
-        let fallback = tab.selected_popup.is_some().then(|| Rgb::BLACK.into());
-        let leftmost = fallback
-            .and_then(|_| self.leftmost_backgrounds.get(&tab.id).copied())
-            .or(fallback);
+        // Under a popup the leftmost column keeps its former color; render owns the fallback.
+        let leftmost = tab
+            .selected_popup
+            .as_ref()
+            .and_then(|_| self.leftmost_backgrounds.get(&tab.id).copied());
         tab.columns
             .iter()
             .enumerate()
@@ -702,7 +703,7 @@ impl WorkspaceModel {
             })
             .map(|(index, column)| {
                 self.pane_background(column)
-                    .or(if index == 0 { leftmost } else { fallback })
+                    .or(leftmost.filter(|_| index == 0))
             })
             .collect()
     }

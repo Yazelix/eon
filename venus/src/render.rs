@@ -969,6 +969,11 @@ fn workspace_paint<'a>(
     workspace.with_displayed_grids(metrics, selected.into_iter().chain(peers))
 }
 
+/// The one background assumed for a terminal that has not reported its own (or is hidden).
+fn backdrop(color: Option<SceneColor>) -> SceneColor {
+    color.unwrap_or(palette::DARK.terminal_fallback)
+}
+
 /// Each card behind the workspace's terminals with its background: the selected column's, the
 /// other columns', then the agent sidebar's last.
 fn card_backdrops(
@@ -979,7 +984,6 @@ fn card_backdrops(
     stroke_width: f32,
 ) -> Vec<(Option<CardFill>, SceneColor)> {
     let popup = workspace.popup_label().is_some();
-    let fallback = palette::DARK.terminal_fallback;
     let backgrounds = workspace.column_backgrounds.borrow();
     let column = |index| backgrounds.get(index).copied().flatten();
     let scenes = std::iter::once(scene).chain(columns.iter().copied());
@@ -992,13 +996,13 @@ fn card_backdrops(
             let color = scene
                 .map(|scene| scene.background)
                 .or_else(|| (!popup).then(|| column(index)).flatten());
-            (card, color.unwrap_or(fallback))
+            (card, backdrop(color))
         })
         .collect();
     // The agent sidebar's card takes the background of the card beside it (VEN-C30),
     // so it reads like the panes and blur shows through it as through them.
     if workspace.sidebar().is_some() {
-        let beside = if popup {
+        let beside = backdrop(if popup {
             column(0)
         } else {
             cards
@@ -1006,8 +1010,7 @@ fn card_backdrops(
                 .filter_map(|(card, background)| card.map(|card| (card, background)))
                 .min_by(|left, right| left.0.bounds.left.total_cmp(&right.0.bounds.left))
                 .map(|(_, background)| *background)
-        }
-        .unwrap_or(fallback);
+        });
         cards.push((
             Some(CardFill {
                 bounds: workspace.card_rect(
@@ -1157,7 +1160,7 @@ fn push_frameless_backdrop(
         let content_width = width - workspace.sidebar().map_or(0.0, SceneRect::right);
         let colors = backgrounds.iter().copied().chain([None]);
         strips = crate::scene::column_rects(workspace.pane_viewport, content_width, count, metrics)
-            .zip(colors.map(|color| color.unwrap_or(palette::DARK.terminal_fallback)))
+            .zip(colors.map(backdrop))
             .collect::<Vec<_>>();
         title.map_or_else(
             || fill.bands().collect(),
@@ -1959,9 +1962,7 @@ impl Renderer {
         }
         if workspace.is_none() {
             #[cfg(feature = "candidate-rune")]
-            self.prepare_hosted_backdrop(
-                scene.map_or(palette::DARK.terminal_fallback, |scene| scene.background),
-            );
+            self.prepare_hosted_backdrop(backdrop(scene.map(|scene| scene.background)));
         } else {
             self.clear_standalone_backdrop();
         }
@@ -4412,13 +4413,10 @@ fn surface_alpha_mode(
 
 fn clear_color(color: SceneColor, background_opacity: f32, srgb_target: bool) -> wgpu::Color {
     let channel = |value| {
-        let value = f64::from(value) / 255.0;
-        let linear = if !srgb_target {
-            value
-        } else if value <= 0.04045 {
-            value / 12.92
+        let linear = if srgb_target {
+            palette::linear_channel(value)
         } else {
-            ((value + 0.055) / 1.055).powf(2.4)
+            f64::from(value) / 255.0
         };
         linear * f64::from(background_opacity)
     };

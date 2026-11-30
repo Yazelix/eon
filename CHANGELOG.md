@@ -17,6 +17,10 @@ installation, and proven contract changes.
 - Copied selections keep a combining mark, such as a decomposed accent, that
   sits on a trailing space, and no longer end in a stray line feed after a row
   of spaces (`eon-0nn1p.14`).
+- The popup card title and the empty Agents sidebar hint adapt to light and
+  dark terminal backgrounds, and a column whose terminal colour is not yet
+  known under a popup uses the same dark fallback as everywhere else
+  (`eon-zcvbh`, `eon-57t2p.10`).
 - `eon agent slot ls` unions eight `/proc/locks` reads to avoid dropping live
   slot holders and waiters when concurrent lock churn shifts `/proc/locks`
   across page boundaries (`eon-3vomn`).
@@ -83,8 +87,8 @@ installation, and proven contract changes.
 - Venus pane labels adapt to light and dark terminal backgrounds set with
   OSC 11 (`eon-4vtmu`).
 - The Agents sidebar keeps the tab's terminal background when its leftmost
-  pane closes behind a popup. An unseen tab uses the default terminal black
-  until its pane supplies a background (`eon-r9vnp`).
+  pane closes behind a popup. An unseen tab uses the default dark terminal
+  fallback until its pane supplies a background (`eon-r9vnp`).
 - Venus stops sending typing, input-method commits and keyboard paste to
   Orbit after GPU device loss. To keep an Eon workspace's terminals running,
   turn off input lock if active, then detach with Alt+Shift+D

@@ -625,20 +625,113 @@ impl Oklch {
     }
 }
 
+pub(super) const fn grey(value: u8) -> Color {
+    Color {
+        r: value,
+        g: value,
+        b: value,
+    }
+}
+/// Black or white, whichever contrasts more with `color`.
+pub(super) fn contrast_extreme(color: Color) -> Color {
+    grey(
+        if contrast_ratio(color, grey(0)) >= contrast_ratio(color, grey(255)) {
+            0
+        } else {
+            255
+        },
+    )
+}
+
+/// What chrome ink sits on, and the ink that reads there. Eon's bar and notice bar stay on their
+/// fixed opaque palette surfaces; cards take their terminal's background.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Backing {
+    /// An opaque bar pill and the darker bar around its overhanging badge.
+    BarPill(Color),
+    /// An opaque surface of this color, already painted.
+    Surface(Color),
+    /// A translucent card's nominal color; its painted color also depends on the desktop.
+    Translucent(Color, f32, bool),
+}
+
+impl Backing {
+    /// A card in `fill` at the terminal-background `opacity`.
+    pub(super) fn card(fill: Color, opacity: f32, srgb_target: bool) -> Self {
+        if opacity >= 1.0 {
+            Self::Surface(fill)
+        } else {
+            Self::Translucent(fill, opacity, srgb_target)
+        }
+    }
+
+    pub(super) fn nominal(self) -> Color {
+        match self {
+            Self::BarPill(c) | Self::Surface(c) | Self::Translucent(c, ..) => c,
+        }
+    }
+
+    /// The painted colors. A translucent card's premultiplied attachment over a black and over a
+    /// white desktop, as the compositor adds the encoded desktop.
+    pub(super) fn surfaces(self) -> [Color; 2] {
+        let Self::Translucent(card, opacity, srgb_target) = self else {
+            return [self.nominal(); 2];
+        };
+        let opacity = f64::from(opacity);
+        [0.0, 255.0].map(|desktop| {
+            let channel = |value| {
+                let premultiplied = if srgb_target {
+                    encoded_channel(linear_channel(value) * opacity)
+                } else {
+                    f64::from(value) / 255.0 * opacity
+                };
+                (premultiplied * 255.0 + desktop * (1.0 - opacity))
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            };
+            Color {
+                r: channel(card.r),
+                g: channel(card.g),
+                b: channel(card.b),
+            }
+        })
+    }
+
+    /// The generated palette whose surfaces match this one's lightness.
+    pub(super) fn palette(self) -> &'static Palette {
+        Palette::builtin(if contrast_extreme(self.nominal()).r == 255 {
+            PaletteMode::Dark
+        } else {
+            PaletteMode::Light
+        })
+    }
+
+    /// `color` adapted to `ratio` on what is painted: past the dark bar first for a bar pill, on
+    /// both desktop extremes for a translucent card; `None` when no colour reads on both.
+    pub(super) fn ink(self, color: Color, ratio: f64) -> Option<Color> {
+        match self {
+            Self::BarPill(pill) => Some(blend_to_contrast(
+                blend_to_contrast(color, DARK.bar_background, ratio),
+                pill,
+                ratio,
+            )),
+            Self::Surface(fill) => Some(blend_to_contrast(color, fill, ratio)),
+            Self::Translucent(..) => blend_to_contrast_pair(color, self.surfaces(), ratio),
+        }
+    }
+
+    /// Title ink on both painted surfaces that, when the title `crosses_bar`, also reads on the
+    /// opaque frame; `None` means only an opaque bar patch behind the title reads.
+    pub(super) fn title_ink(self, color: Color, ratio: f64, crosses_bar: bool) -> Option<Color> {
+        blend_to_contrast_pair(color, self.surfaces(), ratio)
+            .filter(|&ink| !crosses_bar || contrast_ratio(ink, DARK.bar_background) >= ratio)
+    }
+}
+
 /// `color` blended toward black or white, whichever contrasts more with `against`, by the least
 /// that reaches `ratio` against it; black or white itself when no blend does.
 pub(super) fn blend_to_contrast(color: Color, against: Color, ratio: f64) -> Color {
-    let black = Color { r: 0, g: 0, b: 0 };
-    let white = Color {
-        r: 255,
-        g: 255,
-        b: 255,
-    };
-    let target = if contrast_ratio(against, black) >= contrast_ratio(against, white) {
-        black
-    } else {
-        white
-    };
+    let target = contrast_extreme(against);
     (0..=255)
         .map(|amount| {
             let blend = |source: u8, target: u8| {
@@ -697,15 +790,8 @@ pub(super) fn blend_to_contrast_pair(
             }
         }
     }
-    for channel in 0..=255 {
-        let grey = Color {
-            r: channel,
-            g: channel,
-            b: channel,
-        };
-        if valid(grey) {
-            return Some(grey);
-        }
+    if let Some(grey) = (0..=255).map(grey).find(|&grey| valid(grey)) {
+        return Some(grey);
     }
     // Very narrow feasible intervals may contain a coloured RGB value but no grey or tint.
     let levels: [f64; 256] = std::array::from_fn(|channel| linear_channel(channel as u8));
@@ -735,6 +821,50 @@ pub(super) fn blend_to_contrast_pair(
 #[cfg(test)]
 mod generated_tests {
     use super::*;
+
+    #[test]
+    fn backing_ink_reads_on_every_painted_surface() {
+        for palette in [&*DARK, &*LIGHT] {
+            let fills = [
+                palette.terminal_fallback,
+                palette.dialog_background,
+                grey(128),
+            ];
+            for (fill, opacity, srgb) in fills
+                .map(|f| [(f, 1.0, true), (f, 0.8, true), (f, 0.1, false)])
+                .concat()
+            {
+                for surface in [Backing::BarPill(fill), Backing::card(fill, opacity, srgb)] {
+                    let opaque = !matches!(surface, Backing::Translucent(..));
+                    for (color, ratio) in
+                        [(palette.primary_text, 4.5), (palette.attention_error, 3.0)]
+                    {
+                        let reads = |ink| {
+                            surface
+                                .surfaces()
+                                .iter()
+                                .all(|&s| contrast_ratio(ink, s) >= ratio)
+                        };
+                        assert!(
+                            surface.ink(color, ratio).map_or(!opaque, reads),
+                            "{surface:?}"
+                        );
+                        for crosses in [false, true] {
+                            let bar =
+                                |ink| !crosses || contrast_ratio(ink, DARK.bar_background) >= ratio;
+                            let title = surface.title_ink(color, ratio, crosses);
+                            assert!(
+                                title.is_none_or(|ink| reads(ink) && bar(ink)),
+                                "{surface:?}"
+                            );
+                        }
+                    }
+                }
+            }
+            let own = Backing::Surface(palette.terminal_fallback).palette();
+            assert_eq!(own.mode, palette.mode);
+        }
+    }
 
     #[test]
     fn generated_palettes_meet_all_declared_contrasts() {
@@ -917,11 +1047,7 @@ mod generated_tests {
     #[test]
     fn color_math_matches_known_values_and_maps_gamut() {
         let black = Color { r: 0, g: 0, b: 0 };
-        let white = Color {
-            r: 255,
-            g: 255,
-            b: 255,
-        };
+        let white = grey(255);
         assert_eq!(contrast_ratio(black, white), 21.0);
         assert_eq!(contrast_ratio(black, black), 1.0);
         for (_, color) in Palette::builtin(PaletteMode::Dark).snapshot() {

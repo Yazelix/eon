@@ -590,10 +590,11 @@ request, and the window still opens.
 
 ## Agents sidebar
 
-The Agents card heading adapts its text colour to the sidebar's terminal
-background and opacity. It uses an opaque bar fill when one text colour
-cannot stay legible across the translucent backdrop or the compact framed
-title's edge.
+The Agents card heading and the popup card title adapt their text colour to
+their card's terminal background and opacity. Each uses an opaque bar fill
+when one text colour cannot stay legible across the translucent backdrop or
+the compact framed title's edge. The empty-sidebar hint adapts to the
+sidebar's terminal background like the row text.
 
 Sidebar and attention inbox rows identify Claude Code with Anthropic's standalone
 Clawd symbol, Codex with a colour vector of Codex's symbol, OpenCode

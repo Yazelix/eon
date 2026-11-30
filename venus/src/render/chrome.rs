@@ -10,9 +10,8 @@ use crate::contour::{
 use super::{
     CellFont, CellMetrics, CursorPoint, DrawStyleKind, PlacedText, RectangleBatch, Renderer,
     SceneColor,
-    cells::card_surfaces,
     palette::{
-        self, Palette, PaletteMode, blend_to_contrast, blend_to_contrast_pair, contrast_ratio,
+        self, Backing, blend_to_contrast, contrast_extreme, contrast_ratio, grey,
         relative_luminance,
     },
     shape_styled_text, shaping,
@@ -884,41 +883,6 @@ pub(super) struct Spinners {
     focus: SceneColor,
 }
 
-/// What an attention badge's glyph sits on.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Backing {
-    /// An opaque bar pill and the darker bar around its overhanging badge.
-    BarPill(SceneColor),
-    /// An opaque surface of this color, already painted.
-    Surface(SceneColor),
-    /// A translucent card's nominal color; its painted color also depends on the desktop.
-    Translucent(SceneColor, f32, bool),
-}
-
-impl Backing {
-    /// A card in `fill` at the terminal-background `opacity`.
-    fn card(fill: SceneColor, opacity: f32, srgb_target: bool) -> Self {
-        if opacity >= 1.0 {
-            Self::Surface(fill)
-        } else {
-            Self::Translucent(fill, opacity, srgb_target)
-        }
-    }
-
-    fn nominal(self) -> SceneColor {
-        match self {
-            Self::BarPill(c) | Self::Surface(c) | Self::Translucent(c, ..) => c,
-        }
-    }
-
-    fn surfaces(self) -> [SceneColor; 2] {
-        match self {
-            Self::BarPill(c) | Self::Surface(c) => [c; 2],
-            Self::Translucent(c, opacity, srgb) => card_surfaces(c, opacity, srgb),
-        }
-    }
-}
-
 /// Whether Working and Background badges animate: only on a hardware adapter, and only while
 /// `--animate-working-badge` is true (VEN-C21).
 pub(super) fn spinners_turn(device: wgpu::DeviceType, animate: bool) -> bool {
@@ -951,22 +915,9 @@ impl Spinners {
             AttentionState::Working | AttentionState::Background => self.focus,
             AttentionState::Idle | AttentionState::Unavailable => palette::DARK.attention_idle,
         };
-        let (color, outline) = match backing {
-            Backing::BarPill(color) => (
-                blend_to_contrast(
-                    blend_to_contrast(base, palette::DARK.bar_background, 3.0),
-                    color,
-                    3.0,
-                ),
-                None,
-            ),
-            Backing::Surface(color) => (blend_to_contrast(base, color, 3.0), None),
-            Backing::Translucent(color, opacity, srgb) => {
-                match blend_to_contrast_pair(base, card_surfaces(color, opacity, srgb), 3.0) {
-                    Some(color) => (color, None),
-                    None => (base, Some(contrast_outline(base))),
-                }
-            }
+        let (color, outline) = match backing.ink(base, 3.0) {
+            Some(color) => (color, None),
+            None => (base, Some(contrast_extreme(base))),
         };
         let offset = rectangles.bytes.len();
         push_badge_glyph(rectangles, badge, self.phase, color, outline, row);
@@ -1073,10 +1024,10 @@ fn push_attention_row_surface(
     hovered: bool,
     radius: f32,
     surface: Backing,
-    background: SceneColor,
     spinners: &mut Spinners,
     rectangles: &mut RectangleBatch,
 ) -> (SceneColor, SceneColor, SceneColor) {
+    let background = surface.nominal();
     let fill = if row.focused || hovered {
         let hover = palette::DARK.chrome_highlight;
         Some(if contrast_ratio(hover, background) >= 1.5 {
@@ -1960,6 +1911,10 @@ impl Renderer {
         fit_header_text(&mut self.fonts.font_system, self.metrics, label, width)
     }
 
+    fn card_backing(&self, fill: SceneColor) -> Backing {
+        Backing::card(fill, self.background_opacity, self.config.format.is_srgb())
+    }
+
     /// Draws one sidebar or inbox row over `surface`, what its badge sits on unless the row is
     /// highlighted.
     fn push_attention_row(
@@ -1968,7 +1923,6 @@ impl Renderer {
         list: SceneRect,
         hovered: bool,
         surface: Backing,
-        background: SceneColor,
         rectangles: &mut RectangleBatch,
     ) {
         let line = self.metrics.height;
@@ -1980,7 +1934,6 @@ impl Renderer {
             hovered,
             tokens::inner_radius(self.metrics),
             surface,
-            background,
             &mut self.spinners,
             rectangles,
         );
@@ -2612,7 +2565,6 @@ impl Renderer {
                 viewer.content,
                 false,
                 Backing::Surface(palette::DARK.dialog_background),
-                palette::DARK.dialog_background,
                 rectangles,
             );
         }
@@ -2739,15 +2691,8 @@ impl Renderer {
         );
         if let Some(sidebar) = workspace.sidebar() {
             // The card's translucent background and outline are drawn with the pane cards'.
-            let background = backgrounds
-                .last()
-                .copied()
-                .unwrap_or(palette::DARK.terminal_fallback);
-            let backing = Backing::card(
-                background,
-                self.background_opacity,
-                self.config.format.is_srgb(),
-            );
+            let background = super::backdrop(backgrounds.last().copied());
+            let backing = self.card_backing(background);
             let primary = palette::DARK.primary_text;
             let padding = self.metrics.padding;
             let text_height = chrome_title_metrics(self.metrics).text_height;
@@ -2763,8 +2708,7 @@ impl Renderer {
             let bar = palette::DARK.bar_background;
             // A compact framed title crosses from the opaque frame into the card.
             let crosses_frame = self.pane_frames && tab.is_none();
-            let adapted = blend_to_contrast_pair(primary, backing.surfaces(), 4.5)
-                .filter(|&ink| !crosses_frame || contrast_ratio(ink, bar) >= 4.5);
+            let adapted = backing.title_ink(primary, 4.5, crosses_frame);
             let title_color = adapted.unwrap_or(primary);
             let gap = if let Some(tab) = tab {
                 self.build_frame_title(&tab.title, row, area, title_color, stroke)
@@ -2830,7 +2774,7 @@ impl Renderer {
                     width,
                     width,
                     list.height,
-                    palette::DARK.secondary_text,
+                    blend_to_contrast(palette::DARK.secondary_text, background, 4.5),
                     DrawStyleKind::Status(Wrap::WordOrGlyph),
                     sidebar,
                 );
@@ -2861,7 +2805,7 @@ impl Renderer {
             }
             for row in workspace.sidebar_rows() {
                 let hovered = self.header.hovers(WorkspaceFocus::Sidebar, &row.target);
-                self.push_attention_row(row, list, hovered, backing, background, rectangles);
+                self.push_attention_row(row, list, hovered, backing, rectangles);
             }
             rectangles.clip = None;
             if let Some(track) = workspace.sidebar_scroll_track(self.metrics, stroke) {
@@ -3243,6 +3187,8 @@ impl Renderer {
             let stroke = physical_outline_width(self.border_width, self.metrics.scale);
             let card =
                 workspace.card_fill(workspace.chrome, self.metrics, self.card_stroke_width());
+            let (primary, bar) = (palette::DARK.primary_text, palette::DARK.bar_background);
+            let background = super::backdrop(backgrounds.first().copied());
             let mut clip = workspace.chrome;
             let mut gaps = Vec::new();
             #[cfg(feature = "candidate-rune")]
@@ -3275,6 +3221,9 @@ impl Renderer {
                 #[cfg(not(feature = "candidate-rune"))]
                 let tab = fit_tab();
                 let cut = card.bounds.top + super::rounded_radius(card.bounds, card.radius);
+                let backing = self.card_backing(background);
+                // Like the Agents heading, a compact framed title also crosses the opaque frame.
+                let adapted = backing.title_ink(primary, 4.5, self.pane_frames && tab.is_none());
                 let title = if let Some(tab) = tab {
                     #[cfg(feature = "candidate-rune")]
                     if migrating {
@@ -3321,13 +3270,16 @@ impl Renderer {
                 };
                 #[cfg(feature = "candidate-rune")]
                 let before = self.text.len();
-                self.build_frame_title(
+                let gap = self.build_frame_title(
                     &title,
                     row,
                     workspace.chrome,
-                    palette::DARK.primary_text,
+                    adapted.unwrap_or(primary),
                     stroke,
                 );
+                if adapted.is_none() && gap.width > self.metrics.padding {
+                    rectangles.push_rounded(gap, tokens::inner_radius(self.metrics), bar);
+                }
                 #[cfg(feature = "candidate-rune")]
                 if migrating && self.text.len() > before {
                     let text = self.text.pop().expect("popup title was just placed");
@@ -3340,12 +3292,9 @@ impl Renderer {
                     rectangles,
                     crate::HeadingAction::HidePopup,
                     "–",
-                    palette::DARK.primary_text,
+                    primary,
                     workspace.chrome,
-                    backgrounds
-                        .first()
-                        .copied()
-                        .unwrap_or(palette::DARK.terminal_fallback),
+                    background,
                 );
             }
             rectangles.clip = Some(clip);
@@ -3377,16 +3326,9 @@ impl Renderer {
             if panes.is_empty() {
                 continue;
             }
-            let background = backgrounds
-                .get(column_index)
-                .copied()
-                .unwrap_or(palette::DARK.terminal_fallback);
-            let surfaces = Backing::card(
-                background,
-                self.background_opacity,
-                self.config.format.is_srgb(),
-            )
-            .surfaces();
+            let background = super::backdrop(backgrounds.get(column_index).copied());
+            let backing = self.card_backing(background);
+            let surfaces = backing.surfaces();
             let empty_gap = SceneRect {
                 left: card.right(),
                 ..SceneRect::default()
@@ -3444,16 +3386,14 @@ impl Renderer {
                 let mut pill_fill = hovered.then_some(palette::DARK.chrome_highlight);
                 let title_color = if let Some(fill) = pill_fill {
                     blend_to_contrast(color, fill, 4.5)
+                } else if let Some(ink) = backing.title_ink(color, 4.5, bottom_edge) {
+                    ink
+                } else if bottom_edge {
+                    // The bottom title spans the card and the opaque frame.
+                    pill_fill = Some(palette::DARK.bar_background);
+                    blend_to_contrast(color, palette::DARK.bar_background, 4.5)
                 } else {
-                    let adapted = blend_to_contrast_pair(color, surfaces, 4.5);
-                    let bar = palette::DARK.bar_background;
-                    if bottom_edge && adapted.is_none_or(|ink| contrast_ratio(ink, bar) < 4.5) {
-                        // The bottom title spans the card and the opaque frame.
-                        pill_fill = Some(bar);
-                        blend_to_contrast(color, bar, 4.5)
-                    } else {
-                        adapted.unwrap_or_else(|| blend_to_contrast(color, background, 4.5))
-                    }
+                    blend_to_contrast(color, background, 4.5)
                 };
                 let title_surfaces = pill_fill.map_or(surfaces, |fill| [fill; 2]);
                 let row = if bottom_edge {
@@ -3838,30 +3778,12 @@ fn pilot_title(
         size: text.buffer.metrics().font_size,
         weight: f32::from(text.buffer.lines[0].attrs_list().defaults().weight.0),
         line_height: chrome_title_metrics(metrics).text_height,
-        color: palette::DARK.primary_text,
+        color: SceneColor {
+            r: text.color.r(),
+            g: text.color.g(),
+            b: text.color.b(),
+        },
     }
-}
-
-const fn grey(v: u8) -> SceneColor {
-    SceneColor { r: v, g: v, b: v }
-}
-
-fn mix(a: SceneColor, b: SceneColor, s: u16) -> SceneColor {
-    palette::interpolate(a, b, f32::from(s) / 255.0)
-}
-
-fn contrast_outline(c: SceneColor) -> SceneColor {
-    let dark = contrast_ratio(c, grey(0)) >= contrast_ratio(c, grey(255));
-    grey(if dark { 0 } else { 255 })
-}
-
-fn palette_for(c: SceneColor) -> &'static Palette {
-    let mode = if contrast_outline(c).r == 255 {
-        PaletteMode::Dark
-    } else {
-        PaletteMode::Light
-    };
-    Palette::builtin(mode)
 }
 
 /// Nearest blend of `source` toward black or white reaching `ratio` outside `backing`'s desktop range.
@@ -3873,12 +3795,12 @@ fn adapt_outside(source: SceneColor, backing: Backing, ratio: f64) -> Option<Sce
         (l <= low && contrast_ratio(c, dark) >= ratio)
             || (l >= high && contrast_ratio(c, light) >= ratio)
     };
-    let first = contrast_outline(backing.nominal());
+    let first = contrast_extreme(backing.nominal());
     let order = [first, grey(255 - first.r)];
     order.into_iter().any(ok).then_some(())?;
-    (0..=255).find_map(|s| {
+    (0..=255u8).find_map(|s| {
         order
-            .map(|e| mix(source, e, s))
+            .map(|e| palette::interpolate(source, e, f32::from(s) / 255.0))
             .into_iter()
             .find(|&c| ok(c))
     })
@@ -3887,8 +3809,8 @@ fn adapt_outside(source: SceneColor, backing: Backing, ratio: f64) -> Option<Sce
 /// Pull `color` toward `to` while keeping `>= min` contrast and never raising contrast.
 fn dim_toward(color: SceneColor, to: SceneColor, s: [SceneColor; 2], min: f64) -> SceneColor {
     let max = s.map(|bg| contrast_ratio(color, bg));
-    (1..=255)
-        .map(|i| mix(color, to, i))
+    (1..=255u8)
+        .map(|i| palette::interpolate(color, to, f32::from(i) / 255.0))
         .take_while(|&c| s.into_iter().all(|g| contrast_ratio(c, g) >= min))
         .filter(|&c| s.iter().zip(max).all(|(&g, m)| contrast_ratio(c, g) <= m))
         .last()
@@ -3898,16 +3820,16 @@ fn dim_toward(color: SceneColor, to: SceneColor, s: [SceneColor; 2], min: f64) -
 /// Neutral tile and letter colours adapted to the row's resolved backing and stale state.
 fn monogram_colors(backing: Backing, current: bool, dimmed: bool) -> (SceneColor, SceneColor) {
     let nom = backing.nominal();
-    let seed = palette_for(nom).chrome_highlight;
+    let seed = backing.palette().chrome_highlight;
     let tile =
         adapt_outside(seed, backing, 1.5).unwrap_or_else(|| blend_to_contrast(seed, nom, 1.5));
-    let letter = blend_to_contrast(palette_for(tile).primary_text, tile, 4.5);
+    let letter = blend_to_contrast(Backing::Surface(tile).palette().primary_text, tile, 4.5);
     if current || !dimmed {
         return (tile, letter);
     }
     let ceil = contrast_ratio(letter, tile);
     let mut st = dim_toward(tile, nom, backing.surfaces(), 1.5);
-    let mut sl = blend_to_contrast(palette_for(st).secondary_text, st, 4.5);
+    let mut sl = blend_to_contrast(Backing::Surface(st).palette().secondary_text, st, 4.5);
     if contrast_ratio(sl, st) > ceil {
         sl = dim_toward(letter, st, [st; 2], 4.5);
         if contrast_ratio(sl, st) > ceil {
@@ -3919,7 +3841,7 @@ fn monogram_colors(backing: Backing, current: bool, dimmed: bool) -> (SceneColor
 
 /// Contrast-adapted, stale-aware neutral ink and optional 1px contour for the generic agent mask.
 fn generic_icon_style(b: Backing, cur: bool, dim: bool) -> (SceneColor, Option<SceneColor>) {
-    let (nom, pal) = (b.nominal(), palette_for(b.nominal()));
+    let (nom, pal) = (b.nominal(), b.palette());
     let adapt = |c| adapt_outside(c, b, 4.5);
     let (fresh, out, refs, stale, to) = match adapt(pal.primary_text) {
         Some(f) => {
@@ -3928,11 +3850,11 @@ fn generic_icon_style(b: Backing, cur: bool, dim: bool) -> (SceneColor, Option<S
         }
         None => {
             // Black contour covers >= #757575 (4.56:1), white <= #767676 (4.54:1); ink covers the rest.
-            let dark = contrast_outline(nom) == grey(255);
+            let dark = contrast_extreme(nom) == grey(255);
             let cut = grey(if dark { 117 } else { 118 });
             let fit = |c| blend_to_contrast(blend_to_contrast(c, nom, 4.5), cut, 4.5);
             let (f, s) = (fit(pal.primary_text), fit(pal.secondary_text));
-            let o = contrast_outline(f);
+            let o = contrast_extreme(f);
             (f, Some(o), [nom, cut], s, o)
         }
     };
@@ -4064,8 +3986,8 @@ impl RectangleBatch {
 
 #[cfg(test)]
 mod tests {
-    use super::super::cells::NERD_FONT_FAMILY;
-    use super::super::*;
+    use super::super::palette::blend_to_contrast_pair;
+    use super::super::{cells::NERD_FONT_FAMILY, *};
     use super::*;
     use glyphon::{cosmic_text::SubpixelBin, fontdb};
     #[cfg(target_os = "linux")]
@@ -4111,15 +4033,15 @@ mod tests {
             DEFAULT_FOCUS,
             palette::DARK.accent,
             SceneColor { r: 0, g: 0, b: 0 },
-            SceneColor {
-                r: 255,
-                g: 255,
-                b: 255,
-            },
+            grey(255),
             SceneColor { r: 255, g: 0, b: 0 },
             SceneColor { r: 0, g: 255, b: 0 },
             SceneColor { r: 0, g: 0, b: 255 },
         ]
+    }
+
+    fn card_surfaces(card: SceneColor, opacity: f32, srgb: bool) -> [SceneColor; 2] {
+        Backing::Translucent(card, opacity, srgb).surfaces()
     }
 
     fn vertex_color(vertex: &[u8]) -> SceneColor {
@@ -5119,19 +5041,14 @@ mod tests {
 
     #[test]
     fn stack_labels_keep_primary_text_unless_a_light_background_needs_contrast() {
-        let gray = |value| SceneColor {
-            r: value,
-            g: value,
-            b: value,
-        };
         // Dark terminals keep primary text at any `background_opacity`: the label is judged
         // against the terminal's own colour, so a black terminal at 0.5, or the default at 0.3,
         // over a dark desktop never darkens it.
-        for fill in [palette::DARK.terminal_fallback, gray(0), gray(40)] {
+        for fill in [palette::DARK.terminal_fallback, grey(0), grey(40)] {
             assert_eq!(stack_label_color(fill), palette::DARK.primary_text);
         }
         // Light ones darken the label just enough to read at 4.5:1.
-        for fill in [gray(255), gray(244), gray(170)] {
+        for fill in [grey(255), grey(244), grey(170)] {
             let color = stack_label_color(fill);
             assert_ne!(color, palette::DARK.primary_text);
             assert!(contrast_ratio(color, fill) >= 4.5, "{fill:?}");
@@ -5161,7 +5078,8 @@ mod tests {
     fn agents_heading_contrasts_with_its_own_card() {
         let size = PhysicalSize::new(1280, 800);
         let mut renderer = title_contrast_renderer(size);
-        let snapshot = popup_sidebar_snapshot();
+        let mut snapshot = popup_sidebar_snapshot();
+        snapshot.tabs[0].selected_popup = Some("u1".into());
         let metrics = renderer.metrics();
         let workspace =
             WorkspaceScene::from_snapshot(&snapshot, size, metrics, 0.0, 0.0, |_, text| {
@@ -5227,6 +5145,20 @@ mod tests {
                 if sidebar_fill == dark {
                     assert_eq!(ink, palette::DARK.primary_text);
                 }
+                // The popup card title adapts to the popup terminal's background (eon-zcvbh).
+                let popup = renderer.text.iter().find(|text| {
+                    (text.buffer.layout_runs()).any(|run| Some(run.text) == workspace.popup_label())
+                });
+                let (ink, top) = popup.map(|text| (rgb(text.color), text.top)).unwrap();
+                let rule = crate::contour::title_rule_y(top, metrics.height);
+                let left = popup.unwrap().left + 8.0;
+                let surfaces = paint_at(&batch, (left, rule - 2.5))
+                    .map_or_else(|| card_surfaces(pane_fill, opacity, true), |fill| [fill; 2]);
+                assert!(
+                    surfaces
+                        .iter()
+                        .all(|&fill| contrast_ratio(ink, fill) >= 4.5)
+                );
             }
         }
     }
@@ -5240,7 +5172,7 @@ mod tests {
         let panes = &mut snapshot.tabs[0].columns[0].panes;
         panes[0].label = "p1  Upper pane".into();
         panes[1].label = "p2  Lower pane".into();
-        let [dark, middle, light] = [8, 160, 244].map(|v| SceneColor { r: v, g: v, b: v });
+        let [dark, middle, light] = [8, 160, 244].map(grey);
         let palette = &palette::DARK;
         for (frames, selected, hovered, background) in [
             (true, "p1", false, grey(255)),
@@ -5476,11 +5408,7 @@ mod tests {
                     g: 42,
                     b: 54,
                 },
-                SceneColor {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                },
+                grey(255),
             ] {
                 let identity = blend_to_contrast(palette::DARK.pane_id, background, 4.5);
                 let name = blend_to_contrast(palette::DARK.primary_text, background, 4.5);
@@ -6261,7 +6189,7 @@ mod tests {
             expanded: selected.id.clone(),
             panes: vec![selected],
         });
-        let [left, right, popup] = [240, 60, 9].map(|r| SceneColor { r, g: r, b: r });
+        let [left, right, popup] = [240, 60, 9].map(grey);
         let [left_scene, right_scene, popup_scene] =
             [left, right, popup].map(|background| crate::Scene {
                 background,
@@ -6383,12 +6311,11 @@ mod tests {
         let size = PhysicalSize::new(1280, 800);
         let mut renderer = popup_sidebar_renderer();
         let metrics = renderer.metrics();
-        let shade = |r| SceneColor { r, g: r, b: r };
         let scene = |background| crate::Scene {
             background,
             ..super::super::tests::padding_scene()
         };
-        let popup = scene(shade(90));
+        let popup = scene(grey(90));
         let mut generation = 0;
         let mut render = |model: &mut crate::WorkspaceModel| {
             let snapshot = model.snapshot().unwrap();
@@ -6427,7 +6354,7 @@ mod tests {
         let mut failures = Vec::new();
         let mut check = |stage, model: &mut crate::WorkspaceModel, background| {
             let ink = blend_to_contrast(palette::DARK.primary_text, background, 4.5);
-            let expected = (shade(90), background, Color::rgb(ink.r, ink.g, ink.b));
+            let expected = (grey(90), background, Color::rgb(ink.r, ink.g, ink.b));
             let actual = render(model);
             if actual != expected {
                 failures.push((stage, actual, expected));
@@ -6452,26 +6379,26 @@ mod tests {
             snapshot.workspaces[0].tab_count = 2;
             let mut model = crate::WorkspaceModel::default();
             model.apply(Response::Snapshot(snapshot.clone()));
-            model.record_pane_background(Some(b"/tmp/p2.sock"), Some(&scene(shade(level))));
+            model.record_pane_background(Some(b"/tmp/p2.sock"), Some(&scene(grey(level))));
             snapshot.tabs[0].selected_popup = Some("u1".into());
             model.apply(Response::Snapshot(snapshot.clone()));
-            check("before close", &mut model, shade(level));
+            check("before close", &mut model, grey(level));
 
             let first = &mut snapshot.tabs[0];
             first.columns[0].panes.pop().unwrap();
             first.columns[0].expanded = "p1".into();
             first.selected_pane = Some("p1".into());
             model.apply(Response::Snapshot(snapshot.clone()));
-            check("after close", &mut model, shade(level));
+            check("after close", &mut model, grey(level));
 
             snapshot.active_tab = "t2".into();
             model.apply(Response::Snapshot(snapshot.clone()));
-            check("unseen tab", &mut model, shade(0));
+            check("unseen tab", &mut model, palette::DARK.terminal_fallback);
             snapshot.active_tab = "t1".into();
             model.apply(Response::Snapshot(snapshot));
-            check("return to tab", &mut model, shade(level));
-            model.record_pane_background(Some(b"/tmp/p1.sock"), Some(&scene(shade(70))));
-            check("replacement frame", &mut model, shade(70));
+            check("return to tab", &mut model, grey(level));
+            model.record_pane_background(Some(b"/tmp/p1.sock"), Some(&scene(grey(70))));
+            check("replacement frame", &mut model, grey(70));
         }
         assert!(failures.is_empty(), "{failures:#?}");
     }
@@ -6498,11 +6425,7 @@ mod tests {
                 row.focused = focused;
                 row.current = current;
                 row.glyph.dimmed = dimmed;
-                let white = SceneColor {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                };
+                let white = grey(255);
                 for (surface, background) in [
                     (
                         Backing::card(palette::DARK.terminal_fallback, 0.8, true),
@@ -6522,7 +6445,6 @@ mod tests {
                             hovered,
                             metrics.padding / 2.0,
                             surface,
-                            background,
                             &mut Spinners::new(false, focus),
                             &mut rectangles,
                         );
@@ -6589,7 +6511,6 @@ mod tests {
                         hovered,
                         tokens::inner_radius(metrics),
                         Backing::Surface(background),
-                        background,
                         &mut Spinners::new(false, DEFAULT_FOCUS),
                         &mut batch,
                     );
@@ -6651,26 +6572,10 @@ mod tests {
                 palette::DARK.bar_background,
                 palette::DARK.chrome_highlight,
                 SceneColor { r: 4, g: 5, b: 7 },
-                SceneColor {
-                    r: 80,
-                    g: 80,
-                    b: 80,
-                },
-                SceneColor {
-                    r: 100,
-                    g: 100,
-                    b: 100,
-                },
-                SceneColor {
-                    r: 128,
-                    g: 128,
-                    b: 128,
-                },
-                SceneColor {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                },
+                grey(80),
+                grey(100),
+                grey(128),
+                grey(255),
             ] {
                 for focus in focus_colors() {
                     let current_color = blend_to_contrast(focus, background, 3.0);
@@ -6708,7 +6613,6 @@ mod tests {
                                     hovered,
                                     tokens::inner_radius(metrics),
                                     surface,
-                                    background,
                                     &mut Spinners::new(false, focus),
                                     &mut batch,
                                 );
@@ -6776,15 +6680,9 @@ mod tests {
                                         "{background:?}, {text:?}"
                                     );
                                 }
-                                let surfaces = match backing {
-                                    Backing::Surface(color) | Backing::BarPill(color) => [color; 2],
-                                    Backing::Translucent(color, opacity, srgb) => {
-                                        card_surfaces(color, opacity, srgb)
-                                    }
-                                };
                                 for vertex in vertex_chunks(&badge.bytes) {
                                     let color = vertex_color(vertex);
-                                    for under in surfaces {
+                                    for under in backing.surfaces() {
                                         assert!(
                                             contrast_ratio(color, under) >= 3.0,
                                             "{state:?}: {color:?} on {under:?}"
@@ -6997,16 +6895,8 @@ mod tests {
                     palette::DARK.tab_idle,
                     palette::DARK.tab_hover,
                     palette::DARK.tab_selected,
-                    SceneColor {
-                        r: 119,
-                        g: 119,
-                        b: 119,
-                    },
-                    SceneColor {
-                        r: 255,
-                        g: 255,
-                        b: 255,
-                    },
+                    grey(119),
+                    grey(255),
                     SceneColor {
                         r: 10,
                         g: 80,
@@ -7064,11 +6954,7 @@ mod tests {
                                             | AttentionState::Unavailable
                                     ) {
                                         let black = SceneColor { r: 0, g: 0, b: 0 };
-                                        let white = SceneColor {
-                                            r: 255,
-                                            g: 255,
-                                            b: 255,
-                                        };
+                                        let white = grey(255);
                                         let outline = if contrast_ratio(source, black)
                                             >= contrast_ratio(source, white)
                                         {
@@ -7125,11 +7011,7 @@ mod tests {
 
     #[test]
     fn card_surfaces_match_native_srgb_premultiplication() {
-        let white = SceneColor {
-            r: 255,
-            g: 255,
-            b: 255,
-        };
+        let white = grey(255);
         assert_eq!(
             card_surfaces(white, 0.3, true),
             [
@@ -7261,11 +7143,7 @@ mod tests {
                 ],
             ),
             (
-                SceneColor {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                },
+                grey(255),
                 [
                     (0.06, false),
                     (0.08, true),
@@ -7307,11 +7185,7 @@ mod tests {
     #[test]
     fn glyph_contours_preserve_gaps_alpha_clipping_and_spinner_rewrites() {
         let core = DEFAULT_FOCUS;
-        let outline = SceneColor {
-            r: 255,
-            g: 255,
-            b: 255,
-        };
+        let outline = grey(255);
         for size in [1.0, 6.0, 10.0, 12.0, 16.0, 20.0, 24.0, 32.0] {
             for state in [
                 AttentionState::Working,
@@ -7588,11 +7462,6 @@ mod tests {
 
     #[test]
     fn focus_color_adaptation_reaches_three_to_one_without_unnecessary_blending() {
-        let gray = |value| SceneColor {
-            r: value,
-            g: value,
-            b: value,
-        };
         // Any focus color, black and white included, reads at 3:1 on any surface: one that
         // already does is kept, any other blends no further than it needs, which the search over
         // increasing blends guarantees.
@@ -7605,9 +7474,9 @@ mod tests {
                         palette::DARK.bar_background,
                         palette::DARK.chrome_highlight,
                         palette::DARK.dialog_background,
-                        gray(25),
-                        gray(119),
-                        gray(255),
+                        grey(25),
+                        grey(119),
+                        grey(255),
                     ] {
                         let color = blend_to_contrast(focus, surface, 3.0);
                         let ratio = contrast_ratio(color, surface);
@@ -7828,11 +7697,7 @@ mod tests {
                 g: 241,
                 b: 245,
             },
-            SceneColor {
-                r: 255,
-                g: 255,
-                b: 255,
-            },
+            grey(255),
             SceneColor {
                 r: 48,
                 g: 58,
@@ -7865,7 +7730,6 @@ mod tests {
                         clip,
                         hovered,
                         Backing::Surface(background),
-                        background,
                         &mut RectangleBatch::new(size.width, size.height),
                     );
                     let mark = renderer
@@ -8245,11 +8109,7 @@ mod tests {
                                 && state == AttentionState::Idle
                                 && adapter == wgpu::DeviceType::Cpu
                             {
-                                let white = SceneColor {
-                                    r: 255,
-                                    g: 255,
-                                    b: 255,
-                                };
+                                let white = grey(255);
                                 for (background, hovered, focused, expected) in [
                                     (
                                         palette::DARK.terminal_fallback,
@@ -8271,7 +8131,6 @@ mod tests {
                                             row.rect,
                                             hovered,
                                             Backing::Surface(background),
-                                            background,
                                             &mut RectangleBatch::new(size.width, size.height),
                                         );
                                         let mark = renderer
@@ -8516,7 +8375,7 @@ mod tests {
             r.text.clear();
             let mut b = RectangleBatch::new(1280, 800);
             b.clip = Some(clip);
-            r.push_attention_row(row, clip, hov, surface, surface.nominal(), &mut b);
+            r.push_attention_row(row, clip, hov, surface, &mut b);
             b.bytes
         };
         let plain = |s| (s, false, false);
@@ -8573,7 +8432,7 @@ mod tests {
                 assert!(gs.iter().all(|g| (g.left, g.top) == (slot.left, slot.top)));
                 let (ink, out) = if ids == [GENERIC_AGENT_OUTLINE_ID, GENERIC_AGENT_ID] {
                     let (o, i) = (rgb(gs[0].color), rgb(gs[1].color));
-                    assert!(o == contrast_outline(i) && cr(i, o) >= 4.5 && cr(i, nom) >= 4.5);
+                    assert!(o == contrast_extreme(i) && cr(i, o) >= 4.5 && cr(i, nom) >= 4.5);
                     (i, Some(o))
                 } else {
                     assert_eq!(ids, [GENERIC_AGENT_ID]);
@@ -9573,14 +9432,7 @@ mod tests {
                 |_, text| renderer.fit_tab_text(text),
                 Some(hints),
             );
-            for background in [
-                SceneColor { r: 4, g: 5, b: 7 },
-                SceneColor {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                },
-            ] {
+            for background in [SceneColor { r: 4, g: 5, b: 7 }, grey(255)] {
                 renderer.text.clear();
                 let title_tabs = renderer.workspace_title_tabs(&workspace);
                 let pane_tabs = renderer.workspace_pane_tabs(&workspace);
@@ -10415,7 +10267,6 @@ mod tests {
                         workspace.sidebar_list,
                         false,
                         Backing::card(palette::DARK.terminal_fallback, 0.8, true),
-                        palette::DARK.terminal_fallback,
                         &mut RectangleBatch::new(1600, 900),
                     );
                     let lines: Vec<_> = renderer
