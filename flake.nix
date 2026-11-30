@@ -1464,7 +1464,7 @@
               nushellPackage # Runtime command round-trips.
               pkgs.jq # Test inventory in preCheck.
             ] ++ testTools.common;
-            cargoNextestExtraArgs = ''--config-file ${./.config/nextest.toml} --no-fail-fast --no-tests fail --test-threads "$NIX_BUILD_CORES"'';
+            cargoNextestExtraArgs = ''--config-file ${./.config/nextest.toml} --profile nix-eon-check --no-fail-fast --no-tests fail --test-threads "$NIX_BUILD_CORES"'';
             preCheck = ''
               eonTestBuildTmpdir="$TMPDIR"
               export TMPDIR=/dev/shm
@@ -1472,7 +1472,7 @@
               (
                 set -o pipefail
                 cargo nextest list --cargo-profile "$CARGO_PROFILE" ${eonTestArgs.cargoExtraArgs} \
-                  --config-file ${./.config/nextest.toml} --message-format json | jq -ce '
+                  --config-file ${./.config/nextest.toml} --profile nix-eon-check --message-format json | jq -ce '
                     (."rust-build-meta".platforms | .host.libdir, .targets[].libdir) =
                       {status: "unavailable", reason: "build-only"}
                   '

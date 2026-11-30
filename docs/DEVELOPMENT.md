@@ -1631,6 +1631,9 @@ profile's executable tests for Eon, Runtime, Rota and Boat under the workspace p
 then selected ignored tests one at a time against packaged release Orbit. Cargo runs their
 doctests separately. The check retains `test-list.json`. Build it directly with
 `nix build --out-link result-eon-tests .#checks.x86_64-linux.eon-tests`.
+The Linux Nix check uses the `nix-eon-check` profile to allow up to four
+independent Boat slot tests at a time. The default profile serializes them
+to limit subprocess contention in development runs.
 
 Eon's Linux package compiles the release executable with thin LTO.
 The `eon-rust` derivation builds that executable independently of the selected
