@@ -3864,17 +3864,26 @@ fn wait_for_process_removal(process_id: u32, failure: &str) {
 
 fn generation_runtime(root: &Path) -> PathBuf {
     let parent = root.join("generations");
-    poll_until("one generation directory", WAIT, |_| {
-        let mut paths = fs::read_dir(&parent)
-            .map_err(|error| format!("{}: {error}", parent.display()))?
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.is_dir());
-        match (paths.next(), paths.next()) {
-            (Some(path), None) => Ok(path),
-            paths => Err(format!("{}: {paths:?}", parent.display())),
-        }
+    poll_until("one live generation directory", WAIT, |_| {
+        lone_generation(&parent)
     })
     .unwrap()
+}
+
+fn lone_generation(parent: &Path) -> Result<PathBuf, String> {
+    let mut paths = fs::read_dir(parent)
+        .map_err(|error| format!("{}: {error}", parent.display()))?
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir());
+    match (paths.next(), paths.next()) {
+        // The launch sweep can leave one empty dead lifetime alone (eon-zljul).
+        (Some(path), None)
+            if fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_some()) =>
+        {
+            Ok(path)
+        }
+        paths => Err(format!("{}: {paths:?}", parent.display())),
+    }
 }
 
 fn generation_runtime_for_build(root: &Path, build: &str) -> PathBuf {
@@ -13648,20 +13657,17 @@ fn retained_lifetime_attach_recovers_exact_hosts_with_distinct_build_roles() {
 #[test]
 fn launch_sweeps_257_dead_lifetimes_and_exact_stop_survives_retained_overflow() {
     let window = PairWindow::new();
+    let generations = window.runtime.join("generations");
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(window.runtime.join("generations"))
+        .create(generations.join("g1-ffffffffffffffffffffffffffffffff"))
         .unwrap();
+    assert!(
+        lone_generation(&generations).is_err(),
+        "a swept lifetime is never live"
+    );
     overfill_generation_directory(&window.runtime);
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(
-            window
-                .runtime
-                .join("generations/g1-ffffffffffffffffffffffffffffffff"),
-        )
-        .unwrap();
     let mut supervisor = window.spawn(&[]);
     let runtime = window.generation();
     let lifetime = runtime.file_name().unwrap().to_str().unwrap();
