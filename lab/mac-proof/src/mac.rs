@@ -5,13 +5,13 @@
 
 #[cfg(not(target_os = "macos"))]
 pub use elsewhere::{
-    Switched, activate, backdrop, displays, grants, in_mirror_set, mirror, modifiers, press,
-    repeat, switch, virtual_display, windows,
+    Switched, activate, backdrop, displays, grants, in_mirror_set, is_active, mirror, modifiers,
+    press, repeat, switch, virtual_display, windows,
 };
 #[cfg(target_os = "macos")]
 pub use native::{
-    Switched, activate, backdrop, displays, grants, in_mirror_set, mirror, modifiers, press,
-    repeat, switch, virtual_display, windows,
+    Switched, activate, backdrop, displays, grants, in_mirror_set, is_active, mirror, modifiers,
+    press, repeat, switch, virtual_display, windows,
 };
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -384,6 +384,18 @@ mod native {
         activate_pid(pid)?;
         thread::sleep(Duration::from_millis(500));
         Ok(())
+    }
+
+    /// Whether process `pid` is the active application. AppKit updates that state only as the
+    /// main run loop turns, so this turns it briefly first, and so runs on the main thread only.
+    pub fn is_active(pid: u32) -> Result<bool, String> {
+        MainThreadMarker::new().ok_or("is_active needs the main thread")?;
+        let mode = CFString::from_static_str("kCFRunLoopDefaultMode");
+        CFRunLoop::run_in_mode(Some(&mode), 0.05, false);
+        let pid = i32::try_from(pid).map_err(|error| format!("pid {pid}: {error}"))?;
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .ok_or_else(|| format!("no application with pid {pid}"))?;
+        Ok(app.isActive())
     }
 
     fn post_key(pid: i32, code: u16, flags: u64, down: bool) -> Result<(), String> {
@@ -813,6 +825,10 @@ mod elsewhere {
     }
 
     pub fn activate(_pid: u32) -> Result<(), String> {
+        Err(MACOS.to_owned())
+    }
+
+    pub fn is_active(_pid: u32) -> Result<bool, String> {
         Err(MACOS.to_owned())
     }
 

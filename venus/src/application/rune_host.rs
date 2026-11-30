@@ -16,12 +16,10 @@
 //! - `AppSpec::poll`, which runs at every frame and wake, ends the turn as `about_to_wait` does,
 //!   and asks a wake only for the next deadline, so Venus sleeps at rest;
 //! - presentation control runs on its own thread and calls the session window's handle
-//!   itself: Present is `WindowHandle::focus` and EOF `WindowHandle::close` on the same handle,
-//!   whose requests run in order, each stamped as it is sent, under `App::attention_wait`
-//!   (VEN-C14). Rune's `focus` only requests attention on Wayland, Eon's Linux backend.
-//!   Elsewhere it activates and unminimizes, so VEN-C14 requires Venus to refuse Present
-//!   ([`FOCUS_IS_ATTENTION`]) until Rune has an attention-only
-//!   request (eon-yp6vg.71 and .54 bring the candidate to macOS).
+//!   itself: Present is `WindowHandle::request_attention` and EOF `WindowHandle::close` on the
+//!   same handle, whose requests run in order, each stamped as it is sent, under
+//!   `App::attention_wait` (VEN-C14). Rune makes no focus, raise or restore call for
+//!   `request_attention`; on Wayland its effect is the compositor's policy.
 //!
 //! Venus supplies snapped workspace constraints to Rune's terminal, popup and chrome slots.
 //! The host admits input from attested effects and rebuilds Venus's renderer on Rune's replacement
@@ -198,19 +196,15 @@ pub(super) fn complete_clipboard(app: &mut Application, result: Clipboard) {
 }
 
 /// One window's ordered native request lane: Rune's `WindowHandle`.
-/// Whether Rune's `WindowHandle::focus` only requests attention here, as Present must (VEN-C14:
-/// no direct focus or unminimize). It does on Wayland, Eon's Linux backend. On macOS and Windows
-/// it activates the window.
-pub(super) const FOCUS_IS_ATTENTION: bool = cfg!(target_os = "linux");
-
 pub(super) trait Lane: Send + Sync + 'static {
-    fn focus(&self);
+    /// An attention request with no direct focus or unminimize, as Present must (VEN-C14).
+    fn request_attention(&self);
     fn close(&self);
 }
 
 impl Lane for WindowHandle {
-    fn focus(&self) {
-        WindowHandle::focus(self);
+    fn request_attention(&self) {
+        WindowHandle::request_attention(self);
     }
 
     fn close(&self) {
@@ -223,8 +217,6 @@ impl Lane for WindowHandle {
 /// stamped when it is read and none waits for the UI thread (VEN-C14's bound).
 pub(super) struct Control<L> {
     lane: Mutex<Option<L>>,
-    /// Whether the lane's `focus` only requests attention, so Present may send it.
-    focus_is_attention: bool,
     /// `present_admitted` for the window now, kept by the UI thread after every callback.
     admitted: AtomicBool,
     /// A committed exit takes precedence over late renderer failures.
@@ -235,16 +227,8 @@ pub(super) struct Control<L> {
 
 impl<L: Lane> Control<L> {
     pub(super) fn new(quit: impl Fn() + Send + Sync + 'static) -> Self {
-        Self::with_focus(FOCUS_IS_ATTENTION, quit)
-    }
-
-    pub(super) fn with_focus(
-        focus_is_attention: bool,
-        quit: impl Fn() + Send + Sync + 'static,
-    ) -> Self {
         Self {
             lane: Mutex::new(None),
-            focus_is_attention,
             admitted: AtomicBool::new(false),
             exiting: AtomicBool::new(false),
             quit: Box::new(quit),
@@ -287,12 +271,14 @@ impl<L: Lane> Control<L> {
         }
     }
 
-    /// Asks for attention on the lane, where its `focus` asks for nothing more.
+    /// Asks for attention on the lane, and for nothing more.
     fn present(&self) {
-        if !self.focus_is_attention {
-            report("Present refused: this host has no attention-only request");
-        } else if let Some(lane) = &*self.lane() {
-            lane.focus();
+        // `report` ignores write errors, so a closed stderr cannot panic this reader before EOF;
+        // the relay behind it only appends to files (the window's `launch.log`), so the write
+        // cannot wait on a reader. It runs after the lane lock is released all the same.
+        // mac-proof's `attention_after` and the Linux Present observation match this text.
+        if self.lane().as_ref().map(L::request_attention).is_some() {
+            report("Present: attention requested");
         }
     }
 

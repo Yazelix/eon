@@ -386,16 +386,17 @@ dependency decision does not establish public-distribution proof.
   (eon-yp6vg.54) removes the feature.
   `gpu-recovery-proof` enables the isolated native fault-injection harness.
 - **Source:** `https://github.com/Yazelix/eon-rune` at
-  `3bff644993496050357eb7f8a7985bf80811244b` (tree
-  `47582a50413e0b55b70721dec444be54f930bc0c`, protected branch
-  `eon-pin-yp6vg-83`), based on the upstream `5986ab76` rebase from eon-yp6vg.67.
+  `ffe132809e0f5bbf805ed1e48accb6b5677b2b96` (tree
+  `e4c746815f65914d2b8eb5717196543b6789f073`, protected branch
+  `eon-pin-yp6vg-78-v2`), a direct child of `3bff6449`
+  (`eon-pin-yp6vg-83`) and based on the upstream `5986ab76` rebase from eon-yp6vg.67.
   The AccessKit projection supports opt-in clip viewports, read-only scroll
   metadata, and explicit selection and expansion state (eon-yp6vg.79).
   Ancestor `a521039c57e61715f0d4eecdee45b94383c003c1` (protected branch
   `eon-pin-yp6vg-74`) carries the per-device GPU loss signal for eon-yp6vg.74.
   Views can mount native accessibility proxies while an assistive client is
   active and delegate Click and Focus through Rune (`0ec56152`, eon-yp6vg.81).
-  `3bff6449` is a direct child of `0ec56152`. The current pin lets a Wayland
+  `3bff6449` is a direct child of `0ec56152` and lets a Wayland
   window present on the replacement GPU while a frame callback the lost
   frame requested is still outstanding (eon-yp6vg.83).
   On all platforms, `render.rs` gates submission through `admits_present`,
@@ -404,6 +405,11 @@ dependency decision does not establish public-distribution proof.
   The turn-end recovery paint is Wayland-specific. Darwin's native Metal
   recovery proof uses the post-landing `mac-proof` `appkit-events-recovery:rune`
   scenario.
+  `WindowHandle::request_attention` (eon-yp6vg.78) is the attention-only
+  request Venus sends for Present (VEN-C14). Rune makes no focus, raise or
+  restore call for it, and on Wayland the compositor decides its effect.
+  Upstream anomalyco/rune has no attention-only request. The patch drops
+  at the weekly rebase once upstream carries one.
   Venus uses the `rune` facade for the compositor, input and window lifecycle.
   It pulls the split core, text, GPU, edit, media, image and spell crates from
   that same source. The rebase retains the typed `FrameEncoded::skipped()`

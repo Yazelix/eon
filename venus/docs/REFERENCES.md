@@ -36,8 +36,8 @@ and Salsa's tracked graph were rejected (eon-33cww.1).
 
 ## Rune GPU recovery
 
-The `3bff6449` Rune pin owns device replacement, retry and fallback. Its
-ancestor `a521039c` introduced the per-device loss signal. Venus reads it
+Rune owns device replacement, retry and fallback. `a521039c` introduced
+the per-device loss signal. Venus reads it
 before consuming receipts and rebuilds GPU resources with its existing CPU
 fonts. Venus reuses its VEN-C31 attachment resync. Rune's surface skip
 and adapter-start events alone leave a gap before the next frame, and a

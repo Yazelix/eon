@@ -27,8 +27,8 @@ impl Recorder {
 }
 
 impl Lane for Recorder {
-    fn focus(&self) {
-        self.push("focus");
+    fn request_attention(&self) {
+        self.push("attention");
     }
 
     fn close(&self) {
@@ -38,7 +38,7 @@ impl Lane for Recorder {
 
 fn new_control(recorder: &Recorder) -> Control<Recorder> {
     let quit = recorder.clone();
-    Control::with_focus(true, move || quit.push("quit"))
+    Control::new(move || quit.push("quit"))
 }
 
 /// Feeds `input` to the production presentation control reader through `control`.
@@ -53,24 +53,11 @@ fn present_present_eof_reach_one_lane_in_order() {
     control.bind(recorder.clone());
     control.admit(true);
     feed(&control, b"present\npresent\n");
-    assert_eq!(recorder.calls(), ["focus", "focus", "close"]);
+    assert_eq!(recorder.calls(), ["attention", "attention", "close"]);
 }
 
 #[test]
-fn present_never_activates_where_focus_is_more_than_attention() {
-    // macOS and Windows: Rune's focus activates and unminimizes, which VEN-C14 rules out.
-    let recorder = Recorder::default();
-    let quit = recorder.clone();
-    let control = Control::with_focus(false, move || quit.push("quit"));
-    control.bind(recorder.clone());
-    control.admit(true);
-    feed(&control, b"present\n");
-    assert_eq!(recorder.calls(), ["close"]);
-    assert_eq!(FOCUS_IS_ATTENTION, cfg!(target_os = "linux"));
-}
-
-#[test]
-fn an_unadmitted_or_partial_present_never_focuses_and_eof_still_closes() {
+fn an_unadmitted_or_partial_present_never_requests_attention_and_eof_still_closes() {
     let recorder = Recorder::default();
     let control = new_control(&recorder);
     control.bind(recorder.clone());
@@ -86,7 +73,7 @@ fn an_unadmitted_or_partial_present_never_focuses_and_eof_still_closes() {
     feed(&control, b"present\npres");
     assert_eq!(
         recorder.calls(),
-        ["focus", "close"],
+        ["attention", "close"],
         "a partial command is EOF"
     );
 }
@@ -109,7 +96,7 @@ fn venus_follows_presents_with_its_own_exit_on_the_same_lane() {
     control.admit(true);
     assert!(control.control(UserEvent::Present));
     control.exit();
-    assert_eq!(recorder.calls(), ["focus", "close"]);
+    assert_eq!(recorder.calls(), ["attention", "close"]);
 }
 
 pub(super) fn host_before_window(

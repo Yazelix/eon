@@ -121,8 +121,10 @@ const STEPS: &[Spec] = &[
         proves: "`eon window new --no-anima --rune-preview` launches venus-rune-candidate \
                  (client `rune-preview`), captures a scale-1 PNG + capture-geometry.json \
                  (skipped for Yu without Screen Recording or on an immediate System Events \
-                 Automation -1743 refusal, recording resize_error), survives kill+attach and \
-                 reload with live terminal round trips, and stops cleanly",
+                 Automation -1743 refusal, recording resize_error), survives kill+attach, \
+                 answers a Present to its live window, while Finder is active, with a Venus \
+                 attention request that takes no focus, survives reload with live terminal \
+                 round trips, and stops cleanly",
         window: false,
         timeout: Duration::from_secs(3 * 60),
         body: rune_preview,
@@ -2354,7 +2356,7 @@ fn rune_preview_body(
         (e, _) => e,
     })?;
     let reattached = terms(p, log, &detached, false)?;
-    preview_live(p, &pane0, "attach", log, end)?;
+    present_live(p, &id, pid2, &pane0, log, end)?;
     let r_end = end.min(Instant::now() + Duration::from_secs(30));
     let reload = until(r_end, || {
         mac::activate(pid2).map_err(Failure::Check)?;
@@ -2384,6 +2386,68 @@ fn rune_preview_body(
         Ok(()) => auto_skip,
     };
     skip.map_or(Ok(()), |why| Err(Failure::Unavailable(why)))
+}
+
+/// A Present to the live preview while Finder is active (VEN-C14): Venus asks for attention,
+/// as its window's `launch.log` says after this probe starts, and the preview neither takes
+/// focus nor restarts. Its terminal round trip also proves the reattached preview is live.
+fn present_live(
+    p: &mut Scenario,
+    id: &str,
+    pid: u32,
+    pane: &str,
+    log: &mut Log,
+    end: Instant,
+) -> Outcome {
+    let active = |pid| mac::is_active(pid).map_err(Failure::Check);
+    let finder = listing(log, end)?
+        .into_iter()
+        .find(|q| q.command.split_whitespace().next() == Some(FINDER));
+    let finder = finder.ok_or_else(|| Failure::Check(format!("no {FINDER} to hold focus")))?;
+    let launch = owned_window(&p.runtime, id).map(|d| d.join("launch.log"));
+    let launch = launch.ok_or_else(|| Failure::Check(format!("no window directory for {id}")))?;
+    let seen = fs::metadata(&launch).map_or(0, |m| m.len());
+    let p_end = end.min(Instant::now() + Duration::from_secs(15));
+    // macOS 14+ decides activation itself, so ask again until Finder holds focus.
+    until(p_end, || {
+        mac::activate(finder.pid).map_err(Failure::Check)?;
+        Ok((active(finder.pid)? && !active(pid)?).then_some(()))
+    })
+    .map_err(|e| failed_while("Finder never took focus from the preview", e))?;
+    // Venus admits a Present only once its window has lost focus, and drops it silently before.
+    until(p_end, || {
+        succeed(log, &mut p.eon(&["window", "attach", id]), p_end, false)?;
+        let diagnostics = fs::read(&launch).unwrap_or_default();
+        Ok(attention_after(&diagnostics, seen))
+    })
+    .map_err(|e| failed_while("Venus logged no attention request for the Present", e))?;
+    thread::sleep(Duration::from_secs(1));
+    let (preview, holder) = (active(pid)?, active(finder.pid)?);
+    check(!preview && holder, || {
+        format!("focus after Present: preview {preview}, Finder {holder}")
+    })?;
+    let now = p.preview(0, log, end)?;
+    check(now == Some(pid), || {
+        format!("Present replaced the preview {pid}: {now:?}")
+    })?;
+    preview_live(p, pane, "present", log, end)
+}
+
+const FINDER: &str = "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder";
+
+/// Whether the diagnostics written after the first `seen` bytes show an attention request.
+fn attention_after(diagnostics: &[u8], seen: u64) -> Option<()> {
+    let fresh = diagnostics.get(usize::try_from(seen).ok()?..)?;
+    String::from_utf8_lossy(fresh)
+        .contains("venus: Present: attention requested")
+        .then_some(())
+}
+
+fn failed_while(what: &str, e: Failure) -> Failure {
+    match e {
+        Failure::Timeout => Failure::Check(what.to_owned()),
+        e => e,
+    }
 }
 
 fn rune_preview(scenario: &mut Scenario, log: &mut Log, end: Instant) -> Outcome {
@@ -3811,6 +3875,22 @@ mod tests {
                 .unwrap_err()
                 .contains("sysadminctl -autologin")
         );
+    }
+
+    #[test]
+    fn attention_counts_only_lines_after_the_probe_starts() {
+        let before = b"venus: Present: attention requested\n";
+        let log = [
+            &before[..],
+            b"eon: started\n\xff\nvenus: Present: attention requested\n",
+        ]
+        .concat();
+        let seen = before.len() as u64;
+        assert_eq!(attention_after(&log, seen), Some(()));
+        assert_eq!(attention_after(&log[..seen as usize + 16], seen), None);
+        assert_eq!(attention_after(before, seen), None);
+        assert_eq!(attention_after(before, seen + 1), None);
+        assert!(matches!(failed_while("why", Failure::Timeout), Failure::Check(w) if w == "why"));
     }
 
     #[test]

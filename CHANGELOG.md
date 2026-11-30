@@ -118,8 +118,11 @@ installation, and proven contract changes.
 - The packaged Rune preview displays split workspace columns, popups, and
   workspace controls, including the window menu and confirmation dialogs
   (`eon-yp6vg.9`).
-- The packaged Rune preview uses the rebased Rune engine at `7d7bd5e4`, including
-  Rune's upstream window-close handling (`eon-yp6vg.67`).
+- The packaged Rune preview uses the rebased Rune engine, including Rune's
+  upstream window-close handling (`eon-yp6vg.67`).
+- On macOS, `eon window attach` of an open, unfocused Rune preview window
+  requests informational attention (a Dock bounce) without taking focus, as
+  the shipping client does; before, the preview ignored it (`eon-yp6vg.78`).
 - The Rune preview draws the configured Venus cursor tail and lets the
   window rest once the tail settles (`eon-qofz0`).
 - The Agents sidebar shows a pane's tag (`eon pane rename PANE NAME --tag TAG`)
