@@ -415,7 +415,11 @@ fn wrap(text: &str, indent: usize) -> String {
 
 /// Runs every scenario step, each also requiring `after`.
 pub fn steps(runner: &mut Runner, scenario: &mut Scenario, after: &[&str]) -> io::Result<()> {
-    for spec in STEPS {
+    // DIAG eon-octk1: only `session` and `rune-preview`.
+    for spec in STEPS
+        .iter()
+        .filter(|s| matches!(s.name, "session" | "rune-preview"))
+    {
         let requires: Vec<&str> = after.iter().chain(spec.requires).copied().collect();
         runner.step(
             scenario,
@@ -2358,8 +2362,31 @@ fn rune_preview_body(
     let reattached = terms(p, log, &detached, false)?;
     present_live(p, &id, pid2, &pane0, log, end)?;
     let r_end = end.min(Instant::now() + Duration::from_secs(30));
+    let mut diag_tries = 0u32;
     let reload = until(r_end, || {
+        // DIAG eon-octk1: the respawned preview's activation, and its state once stuck.
+        let before = mac::is_active(pid2);
         mac::activate(pid2).map_err(Failure::Check)?;
+        log.line(&format!(
+            "diag: preview {pid2} active before={before:?} after={:?}",
+            mac::is_active(pid2)
+        ));
+        diag_tries += 1;
+        if diag_tries == 3 {
+            let dir = p.evidence.clone();
+            let file = dir.join("diag-preview-sample.txt");
+            let mut sample = Command::new("/usr/bin/sample");
+            sample
+                .args([pid2.to_string().as_str(), "1", "-mayDie", "-file"])
+                .arg(&file);
+            let _ = execute(log, &mut sample, r_end, false);
+            let _ = execute(
+                log,
+                Command::new("/usr/bin/lsappinfo").arg("list"),
+                r_end,
+                false,
+            );
+        }
         let mut rel = p.eon(&["window", "reload", &id, "--json"]);
         let (st, out) = execute(log, &mut rel, r_end, true)?;
         let r: Value = serde_json::from_slice(&out).map_err(|e| Failure::Check(e.to_string()))?;

@@ -462,10 +462,13 @@ mod appkit {
         sel,
     };
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
-        NSResponder, NSRunningApplication, NSView, NSWindow, NSWorkspace,
+        NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSEvent,
+        NSEventModifierFlags, NSEventType, NSResponder, NSRunningApplication, NSView, NSWindow,
+        NSWorkspace,
     };
-    use objc2_core_graphics::{CGEvent, CGEventField};
+    use objc2_core_graphics::{
+        CGEvent, CGEventField, CGEventTapLocation, CGEventType, CGMouseButton,
+    };
     use objc2_foundation::{
         NSNotFound, NSNotificationCenter, NSPoint, NSProcessInfo, NSRange, NSRect, NSSize, NSString,
     };
@@ -662,7 +665,8 @@ mod appkit {
                         let left = startup_deadline.saturating_duration_since(Instant::now());
                         activation_step(front, after_open, left >= ms(500))
                     });
-                    if step == Some(Activation::Hide) {
+                    // DIAG eon-octk1: the second Hide is replaced by the stuck probe and ladder.
+                    if step == Some(Activation::Hide) && hides != 1 {
                         app.hide(None);
                     }
                     (matches!(ok, Ok(true)), step)
@@ -692,6 +696,9 @@ mod appkit {
                         result => eprintln!("activate worker with open: {result:?}"),
                     }
                 }
+                if step == Some(Activation::Hide) && hides == 1 {
+                    diag_stuck(out_metrics.parent().unwrap_or(Path::new(".")), &pid);
+                }
                 hides += u32::from(step == Some(Activation::Hide));
                 if let Some(step) = step {
                     (paced, after_open) = (Some(Instant::now()), step == Activation::Open);
@@ -701,6 +708,7 @@ mod appkit {
             if hides > 0 {
                 eprintln!("startup: hid {hides}x to resync activation");
             }
+            eprintln!("diag end ready={ready}: {}", on_main(diag_state));
             let metrics = if ready {
                 let res = match fixture.as_str() {
                     "static-echo" => drive_echo(&dir),
@@ -746,6 +754,157 @@ mod appkit {
             return ExitCode::FAILURE;
         }
         ExitCode::SUCCESS
+    }
+
+    // DIAG eon-octk1 (not for landing): what a worker stuck with Launch Services front and
+    // `NSApp.isActive` false looks like, and which activation path, if any, recovers it.
+    fn diag_state(m: MainThreadMarker) -> String {
+        let app = NSApplication::sharedApplication(m);
+        let me = NSRunningApplication::currentApplication();
+        let front = NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .map(|f| f.processIdentifier());
+        let win = main_window(m).map(|w| {
+            format!(
+                "visible={} key={} main={} can_key={} active_space={} level={} mini={}",
+                w.isVisible(),
+                w.isKeyWindow(),
+                w.isMainWindow(),
+                w.canBecomeKeyWindow(),
+                w.isOnActiveSpace(),
+                w.level(),
+                w.isMiniaturized()
+            )
+        });
+        #[allow(unsafe_code)]
+        // SAFETY: main thread; NSRunLoop and NSApplication selectors with their documented types;
+        // `subtype` is read only for the event types that have one.
+        let (mode, peek, current) = unsafe {
+            let desc = |ev: *mut AnyObject| -> String {
+                if ev.is_null() {
+                    return "none".into();
+                }
+                let t: usize = msg_send![ev, type];
+                let st: i16 = if (13..=15).contains(&t) {
+                    msg_send![ev, subtype]
+                } else {
+                    -1
+                };
+                format!("{t}/{st}")
+            };
+            let rl: *mut AnyObject = msg_send![objc2::class!(NSRunLoop), currentRunLoop];
+            let mode: *mut NSString = msg_send![rl, currentMode];
+            let mode = mode
+                .as_ref()
+                .map_or_else(|| "nil".into(), |s| s.to_string());
+            let dm = NSString::from_str("kCFRunLoopDefaultMode");
+            let nil: *mut AnyObject = std::ptr::null_mut();
+            let any = u64::MAX;
+            let ev: *mut AnyObject = msg_send![&*app, nextEventMatchingMask: any, untilDate: nil, inMode: &*dm, dequeue: false];
+            let cur: *mut AnyObject = msg_send![&*app, currentEvent];
+            (mode, desc(ev), desc(cur))
+        };
+        format!(
+            "app_active={} ls_active={} hidden={} ls_hidden={} running={} policy={:?} front={front:?} self={} windows={} key_window={} menu={} modal={} mode={mode} peek={peek} current={current} launched={} win=({})",
+            app.isActive(),
+            me.isActive(),
+            app.isHidden(),
+            me.isHidden(),
+            app.isRunning(),
+            app.activationPolicy(),
+            std::process::id(),
+            app.windows().count(),
+            app.keyWindow().is_some(),
+            app.mainMenu().is_some(),
+            app.modalWindow().is_some(),
+            me.isFinishedLaunching(),
+            win.unwrap_or_default()
+        )
+    }
+
+    fn diag_run(dir: &Path, name: &str, prog: &str, args: &[&str]) {
+        let Ok(out) = fs::File::create(dir.join(name)) else {
+            return;
+        };
+        let err = out.try_clone().map_or(Stdio::null(), Stdio::from);
+        let mut cmd = Command::new(prog);
+        cmd.args(args).stdin(Stdio::null()).stdout(out).stderr(err);
+        let Ok(mut child) = cmd.spawn() else {
+            return eprintln!("diag: could not run {prog}");
+        };
+        let mut st = None;
+        wait_until(sec(15), ms(50), || {
+            st = st.or_else(|| child.try_wait().ok().flatten());
+            st.is_some()
+        });
+        if st.is_none() {
+            let _ = child.kill();
+        }
+        eprintln!("diag: {prog} {args:?} -> {:?}", child.wait());
+    }
+
+    fn diag_click(m: MainThreadMarker) {
+        let Some(w) = main_window(m) else { return };
+        let f = w.frame();
+        #[allow(unsafe_code)]
+        // SAFETY: `+[NSScreen screens]` is never empty while a window is on screen; `frame` is an NSRect.
+        let h = unsafe {
+            let screens: *mut AnyObject = msg_send![objc2::class!(NSScreen), screens];
+            let first: *mut AnyObject = msg_send![screens, firstObject];
+            if first.is_null() {
+                return;
+            }
+            let r: NSRect = msg_send![first, frame];
+            r.size.height
+        };
+        let pt = NSPoint::new(
+            f.origin.x + f.size.width / 2.0,
+            h - (f.origin.y + f.size.height / 2.0),
+        );
+        for ty in [CGEventType::LeftMouseDown, CGEventType::LeftMouseUp] {
+            if let Some(ev) = CGEvent::new_mouse_event(None, ty, pt, CGMouseButton::Left) {
+                CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
+            }
+        }
+    }
+
+    fn diag_stuck(cell: &Path, pid: &str) {
+        eprintln!("diag stuck: {}", on_main(diag_state));
+        diag_run(cell, "diag-lsappinfo.txt", "/usr/bin/lsappinfo", &["list"]);
+        let sample = cell.join("diag-sample.txt");
+        let sample = sample.to_string_lossy();
+        diag_run(
+            cell,
+            "diag-sample.log",
+            "/usr/bin/sample",
+            &[pid, "1", "-mayDie", "-file", &sample],
+        );
+        eprintln!("diag after sample: {}", on_main(diag_state));
+        type Rung = (&'static str, fn(MainThreadMarker));
+        #[allow(deprecated)]
+        let rungs: [Rung; 4] = [
+            ("activate", |m| {
+                NSApplication::sharedApplication(m).activate()
+            }),
+            ("ignoring", |m| {
+                NSApplication::sharedApplication(m).activateIgnoringOtherApps(true)
+            }),
+            ("running", |_| {
+                let o = NSApplicationActivationOptions::ActivateIgnoringOtherApps
+                    | NSApplicationActivationOptions::ActivateAllWindows;
+                NSRunningApplication::currentApplication().activateWithOptions(o);
+            }),
+            ("click", diag_click),
+        ];
+        for (name, rung) in rungs {
+            on_main(rung);
+            let active = || on_main(|m| NSApplication::sharedApplication(m).isActive());
+            let ok = wait_until(ms(1500), ms(50), active);
+            eprintln!("diag rung {name}: active={ok} {}", on_main(diag_state));
+            if ok {
+                return;
+            }
+        }
     }
 
     fn drive_echo(dir: &Path) -> Result<Value, String> {
