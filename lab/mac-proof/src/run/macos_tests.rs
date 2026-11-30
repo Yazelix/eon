@@ -666,7 +666,13 @@ mod tests {
                 }
             }
         }
-        assert_eq!(outside, [r#""mac-proof" -> "orbit-protocol""#]); // lab's root inputs
+        let root_inputs = [
+            r#""agent-bench" -> "eon-process""#,
+            r#""agent-jail" -> "eon-process""#,
+            r#""mac-proof" -> "eon-process""#,
+            r#""mac-proof" -> "orbit-protocol""#,
+        ];
+        assert_eq!(outside, root_inputs);
         assert!(all.len() > 10, "{all:?}");
         assert_eq!(
             problems(&all, LINUX_ONLY_TEST_PACKAGES),

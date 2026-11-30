@@ -38,7 +38,6 @@ pub fn system_profiler(log: &mut Log, types: &[&str], deadline: Instant) -> Resu
         Command::new("system_profiler").arg("-json").args(types),
         deadline,
         true,
-        true,
         |bytes| {
             let value = serde_json::from_slice(&bytes)
                 .map_err(|error| Failure::Check(format!("system_profiler JSON: {error}")))?;

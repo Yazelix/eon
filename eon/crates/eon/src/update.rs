@@ -809,6 +809,7 @@ fn collect(child: Child, deadline: Option<Duration>, max_output: usize) -> Resul
         max_output,
         grace: Some(TERMINATION_GRACE),
         cancel: &|| INTERRUPTED.load(Ordering::Relaxed),
+        eof: false,
     };
     eon_process::collect(child, &limits).map_err(|error| match error {
         eon_process::Error::Spawn(error) => Bounded::Spawn(error),

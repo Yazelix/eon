@@ -569,7 +569,6 @@ fn test_packages(runner: &mut Runner, context: &mut Context) -> std::io::Result<
                         .args(["--manifest-path", manifest]),
                     deadline,
                     false,
-                    true,
                 )?;
                 let listed = LINUX_ONLY_TEST_PACKAGES.contains(&name.as_str());
                 if listed {
@@ -676,7 +675,6 @@ fn host(context: &mut Context, log: &mut Log, deadline: Instant) -> Outcome {
             Command::new(arguments[0]).args(&arguments[1..]),
             deadline,
             false,
-            true,
         )?;
     }
     retina::system_profiler(log, &["SPHardwareDataType", "SPDisplaysDataType"], deadline)?;
@@ -687,7 +685,6 @@ fn host(context: &mut Context, log: &mut Log, deadline: Instant) -> Outcome {
         &mut context.nix(&["config", "show", "sandbox"]),
         deadline,
         false,
-        true,
     )?;
     // Directories Eon's Darwin tests take as TMPDIR; a failed build leaves its own.
     context.private_dirs = private_dirs();
@@ -856,14 +853,12 @@ fn terminfo(context: &mut Context, log: &mut Log, deadline: Instant) -> Outcome 
         &mut ncurses(None, None, "/usr/bin/infocmp", &["-V"]),
         deadline,
         false,
-        true,
     )?;
     let (without, _) = execute(
         log,
         &mut ncurses(None, None, "/usr/bin/infocmp", &["eon"]),
         deadline,
         false,
-        true,
     )?;
     check(!without.success(), || {
         "infocmp found eon without the package's terminfo".to_owned()
@@ -958,7 +953,6 @@ fn check_inputs(context: &mut Context, log: &mut Log, deadline: Instant) -> Outc
                     log,
                     &mut context.nix(&["eval", "--raw", &attribute]),
                     deadline,
-                    true,
                     true,
                 ) {
                     Ok((status, drv)) if status.success() => {

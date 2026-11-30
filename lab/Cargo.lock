@@ -6,6 +6,7 @@ version = 4
 name = "agent-bench"
 version = "0.1.0"
 dependencies = [
+ "eon-process",
  "rustix",
  "serde",
  "serde_json",
@@ -17,6 +18,7 @@ dependencies = [
 name = "agent-jail"
 version = "0.1.0"
 dependencies = [
+ "eon-process",
  "rustix",
  "serde",
  "serde_json",
@@ -82,6 +84,13 @@ checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags",
  "objc2",
+]
+
+[[package]]
+name = "eon-process"
+version = "0.1.0"
+dependencies = [
+ "rustix",
 ]
 
 [[package]]
@@ -165,6 +174,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 name = "mac-proof"
 version = "0.1.0"
 dependencies = [
+ "eon-process",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",

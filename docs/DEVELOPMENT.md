@@ -97,9 +97,9 @@ Cargo finds a package's workspace as the nearest enclosing `[workspace]`, and
 `--manifest-path` selects one ([The Cargo Book: Workspaces](https://doc.rust-lang.org/cargo/reference/workspaces.html)).
 Root `eon-test`, Clippy and `eon-darwin-clippy` therefore skip these crates,
 and their source and lock stay out of Eon's crate inputs and audited
-dependency graphs. A change to `lab/`, or to `orbit/crates/protocol` and
-`eon/crates/eon-agent/tests/fixtures`, which `mac-proof` and `agent-bench`
-read, is proved with:
+dependency graphs. A change to `lab/`, or to `orbit/crates/protocol`,
+`eon/crates/eon-process` and `eon/crates/eon-agent/tests/fixtures`, which lab
+crates read, is proved with:
 
 ```sh
 nix develop -c eon-test --manifest-path lab/Cargo.toml --workspace
@@ -111,7 +111,15 @@ nix develop -c eon-darwin-clippy --manifest-path lab/Cargo.toml --workspace
 `eon-test` fetches `lab/Cargo.lock` before its offline run, and its
 no-argument run includes mac-proof's `linux_only_list_matches_this_workspace`,
 which reads both workspaces and checks that lab reaches the root tree only
-through `mac-proof`'s `orbit-protocol` path dependency. Darwin's
+through `mac-proof`'s `orbit-protocol` path dependency and the `eon-process`
+path dependency of `agent-bench`, `agent-jail` and `mac-proof`. Their batch
+children (usage reads, jail hooks and probes, mac-proof steps) run through
+`eon-process`: the child leads its own process group, its exit decides even
+while a descendant holds its pipes (usage reads also wait for both pipes'
+end, failing closed at the deadline), every return stops that group, a clean
+exit included, and the caller is its only waiter. `mac-proof remote`'s own
+children, the run over ssh (or a local shell) and the transfers, stay in
+mac-proof's group, so a terminal's Ctrl-C reaches them. Darwin's
 `workspace-tests` job runs the lab suite too, and `mac-proof run` tests each
 root and lab package with its own manifest. Run review-tier as
 `nix develop -c cargo run --locked -q --manifest-path lab/Cargo.toml -p review-tier -- …`.

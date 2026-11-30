@@ -210,6 +210,7 @@ impl Client {
                 max_output: 1 << 20,
                 grace: None,
                 cancel: &cancel,
+                eof: false,
             };
             let saved = eon_process::collect(child, &limits).map_err(|error| match error {
                 eon_process::Error::Cancelled if interrupted.get() => "interrupted",

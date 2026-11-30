@@ -1675,7 +1675,7 @@
             inherit ((builtins.fromTOML (builtins.readFile ./lab/mac-proof/Cargo.toml)).package) version;
             src = lib.fileset.toSource {
               root = ./.;
-              fileset = lib.fileset.unions [ ./lab ./orbit/crates/protocol ];
+              fileset = lib.fileset.unions [ ./lab ./orbit/crates/protocol ./eon/crates/eon-process ];
             };
             cargoRoot = "lab";
             buildAndTestSubdir = "lab";

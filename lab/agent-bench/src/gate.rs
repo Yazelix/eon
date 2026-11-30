@@ -45,10 +45,9 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const NOTICE_SCHEMA: &str = "eon-bench-notice/1";
 pub const GATE_STATE_SCHEMA: &str = "eon-bench-gate-state/1";
@@ -64,7 +63,6 @@ const COORD_LOCK_FILE: &str = ".coord.lock";
 const GATE_STATE_FILE: &str = "gate-state.json";
 const GATE_STATE_LOCK_FILE: &str = ".gate-state.lock";
 const LEASES_SUBDIR: &str = "leases";
-const REAP_TIMEOUT: Duration = Duration::from_secs(1);
 const NOTICE_ACTION_REQUIRED: &str =
     "lane held after rate-limit retry failed; lead must inspect pool and clear hold";
 
@@ -544,13 +542,49 @@ pub trait UsageCommandRunner {
     fn run(&self, command: &[String], timeout: Duration) -> Result<CommandOutput>;
 }
 
-/// Production runner executing `command[0]` directly with bounded pipes and deadline enforcement.
+/// Production runner executing `command[0]` directly through eon-process, within the deadline
+/// and a joint output cap: its exit and both pipes' end decide, so a descendant's output is never
+/// cut short and one holding a pipe fails closed; its process group is stopped.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemUsageCommandRunner;
 
 impl UsageCommandRunner for SystemUsageCommandRunner {
     fn run(&self, command: &[String], timeout: Duration) -> Result<CommandOutput> {
-        run_usage_command(command, timeout)
+        let Some((program, args)) = command.split_first() else {
+            fail!("usage_read command must not be empty");
+        };
+        if timeout.is_zero() {
+            fail!("usage_read timeout must be greater than zero");
+        }
+        let mut child = Command::new(program);
+        child.args(args).stdin(Stdio::null());
+        child.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let limits = eon_process::Limits {
+            eof: true,
+            ..eon_process::Limits::new(timeout, MAX_USAGE_OUTPUT_BYTES)
+        };
+        let output = eon_process::run(&mut child, &limits).map_err(|error| {
+            let why = match error {
+                eon_process::Error::Spawn(err) => format!("failed to spawn: {err}"),
+                eon_process::Error::Timeout => format!("timed out after {}ms", timeout.as_millis()),
+                eon_process::Error::TooLarge => format!("exceeded {MAX_USAGE_OUTPUT_BYTES} bytes"),
+                other => format!("failed: {other:?}"),
+            };
+            Error(format!("usage_read command {program:?} {why}"))
+        })?;
+        let text = |bytes, stream| {
+            String::from_utf8(bytes).map_err(|err| {
+                Error(format!(
+                    "usage_read command {program:?} produced non-UTF-8 {stream}: {err}"
+                ))
+            })
+        };
+        Ok(CommandOutput {
+            success: output.status.success(),
+            status_code: output.status.code(),
+            stdout: text(output.stdout, "stdout")?,
+            stderr: text(output.stderr, "stderr")?,
+        })
     }
 }
 
@@ -1454,239 +1488,6 @@ fn parse_slot_filename(name: &str) -> Option<u64> {
         return None;
     }
     digits.parse().ok()
-}
-
-// ---------------------------------------------------------------------------
-// Deadline-bound usage command runner (non-blocking pipes + process-group kill)
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Copy)]
-enum StreamKind {
-    Stdout,
-    Stderr,
-}
-
-impl StreamKind {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Stdout => "stdout",
-            Self::Stderr => "stderr",
-        }
-    }
-}
-
-fn set_pipe_nonblocking(
-    fd: &impl std::os::fd::AsFd,
-    program: &str,
-    kind: StreamKind,
-) -> Result<()> {
-    let flags = rustix::fs::fcntl_getfl(fd).map_err(|err| {
-        Error(format!(
-            "usage_read command {program:?} {} fcntl(F_GETFL) failed: {err}",
-            kind.label()
-        ))
-    })?;
-    rustix::fs::fcntl_setfl(fd, flags | rustix::fs::OFlags::NONBLOCK).map_err(|err| {
-        Error(format!(
-            "usage_read command {program:?} {} fcntl(F_SETFL) failed: {err}",
-            kind.label()
-        ))
-    })
-}
-
-/// Sends SIGKILL to the unreaped child's process group (killing wrapper subprocesses as well as
-/// the direct child) and performs a bounded reap so even a D-state process cannot hang the gate.
-fn kill_group_and_reap(child: &mut Child) -> Option<ExitStatus> {
-    let _ = rustix::process::kill_process_group(
-        rustix::process::Pid::from_child(child),
-        rustix::process::Signal::KILL,
-    );
-    let _ = child.kill();
-    let until = Instant::now() + REAP_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) => {}
-            Err(_) => return None,
-        }
-        if Instant::now() >= until {
-            return None;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// Drains all immediately available bytes from a non-blocking pipe into `dest`.
-/// Returns `Ok(true)` if any bytes or EOF were observed on this poll.
-fn drain_nonblocking_pipe<R: Read>(
-    reader: &mut R,
-    dest: &mut Vec<u8>,
-    eof: &mut bool,
-    program: &str,
-    kind: StreamKind,
-) -> Result<bool> {
-    if *eof {
-        return Ok(false);
-    }
-    let mut made_progress = false;
-    let mut buf = [0u8; 4096];
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) => {
-                *eof = true;
-                return Ok(true);
-            }
-            Ok(n) => {
-                made_progress = true;
-                if dest.len().saturating_add(n) > MAX_USAGE_OUTPUT_BYTES {
-                    fail!(
-                        "usage_read command {program:?} {} exceeded {MAX_USAGE_OUTPUT_BYTES} bytes",
-                        kind.label()
-                    );
-                }
-                dest.extend_from_slice(&buf[..n]);
-            }
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => return Ok(made_progress),
-            Err(err) => {
-                fail!(
-                    "usage_read command {program:?} {} read failed: {err}",
-                    kind.label()
-                );
-            }
-        }
-    }
-}
-
-fn run_usage_command(command: &[String], timeout: Duration) -> Result<CommandOutput> {
-    use std::os::unix::process::CommandExt;
-
-    let Some((program, args)) = command.split_first() else {
-        fail!("usage_read command must not be empty");
-    };
-    if timeout.is_zero() {
-        fail!("usage_read timeout must be greater than zero");
-    }
-
-    let mut child = Command::new(program)
-        .args(args)
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| {
-            Error(format!(
-                "usage_read command {program:?} failed to spawn: {err}"
-            ))
-        })?;
-
-    let mut stdout_pipe = match child.stdout.take() {
-        Some(pipe) => pipe,
-        None => {
-            kill_group_and_reap(&mut child);
-            fail!("usage_read command {program:?} missing stdout pipe");
-        }
-    };
-    let mut stderr_pipe = match child.stderr.take() {
-        Some(pipe) => pipe,
-        None => {
-            kill_group_and_reap(&mut child);
-            fail!("usage_read command {program:?} missing stderr pipe");
-        }
-    };
-    if let Err(err) = set_pipe_nonblocking(&stdout_pipe, program, StreamKind::Stdout)
-        .and_then(|()| set_pipe_nonblocking(&stderr_pipe, program, StreamKind::Stderr))
-    {
-        kill_group_and_reap(&mut child);
-        return Err(err);
-    }
-
-    let deadline = Instant::now() + timeout;
-    let mut stdout_bytes = Vec::new();
-    let mut stderr_bytes = Vec::new();
-    let mut stdout_eof = false;
-    let mut stderr_eof = false;
-
-    loop {
-        let stdout_progress = match drain_nonblocking_pipe(
-            &mut stdout_pipe,
-            &mut stdout_bytes,
-            &mut stdout_eof,
-            program,
-            StreamKind::Stdout,
-        ) {
-            Ok(progress) => progress,
-            Err(err) => {
-                kill_group_and_reap(&mut child);
-                return Err(err);
-            }
-        };
-        let stderr_progress = match drain_nonblocking_pipe(
-            &mut stderr_pipe,
-            &mut stderr_bytes,
-            &mut stderr_eof,
-            program,
-            StreamKind::Stderr,
-        ) {
-            Ok(progress) => progress,
-            Err(err) => {
-                kill_group_and_reap(&mut child);
-                return Err(err);
-            }
-        };
-
-        let both_eof = stdout_eof && stderr_eof;
-        // Keep the child unreaped while either pipe is still open so its PID/PGID cannot be
-        // recycled before process-group cleanup runs on timeout or error.
-        if both_eof {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    let stdout = String::from_utf8(stdout_bytes).map_err(|err| {
-                        Error(format!(
-                            "usage_read command {program:?} produced non-UTF-8 stdout: {err}"
-                        ))
-                    })?;
-                    let stderr = String::from_utf8(stderr_bytes).map_err(|err| {
-                        Error(format!(
-                            "usage_read command {program:?} produced non-UTF-8 stderr: {err}"
-                        ))
-                    })?;
-                    return Ok(CommandOutput {
-                        success: status.success(),
-                        status_code: status.code(),
-                        stdout,
-                        stderr,
-                    });
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    kill_group_and_reap(&mut child);
-                    fail!("usage_read command {program:?} wait failed: {err}");
-                }
-            }
-        }
-
-        let now = Instant::now();
-        if now >= deadline {
-            let reaped = kill_group_and_reap(&mut child);
-            if !both_eof && reaped.is_some_and(|status| status.code().is_some()) {
-                fail!(
-                    "usage_read command {program:?} output pipes did not close within {}ms timeout",
-                    timeout.as_millis()
-                );
-            }
-            fail!(
-                "usage_read command {program:?} timed out after {}ms",
-                timeout.as_millis()
-            );
-        }
-
-        if !stdout_progress && !stderr_progress {
-            let remaining = deadline.saturating_duration_since(now);
-            thread::sleep(remaining.min(Duration::from_millis(5)));
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4336,130 +4137,27 @@ claude-gpt\tweek\t40%
         assert_eq!(out.pool_reading.after.as_ref().unwrap().other_live_runs, 0);
     }
 
+    /// The OS boundary as the gate sees it; eon-process's own test proves the group cleanup.
     #[test]
     fn system_usage_runner_handles_success_timeout_overflow_and_inherited_pipes() {
-        let runner = SystemUsageCommandRunner;
-
-        // 1. Missing binary fails cleanly.
-        assert!(
-            runner
-                .run(
-                    &["/nonexistent/agent-bench-missing-usage-cmd".to_owned()],
-                    Duration::from_secs(1)
-                )
-                .is_err()
-        );
-
-        // 2. Normal command captures stdout.
-        let ok = runner
-            .run(
-                &[
-                    "/bin/sh".to_owned(),
-                    "-c".to_owned(),
-                    "printf 'five_hour_pct=85\\n'".to_owned(),
-                ],
-                Duration::from_secs(5),
-            )
-            .unwrap();
+        let run = |script: &str, timeout_ms| {
+            let command = ["/bin/sh", "-c", script].map(str::to_owned);
+            SystemUsageCommandRunner.run(&command, Duration::from_millis(timeout_ms))
+        };
+        let missing = ["/nonexistent/agent-bench-missing-usage-cmd".to_owned()];
+        let err = SystemUsageCommandRunner.run(&missing, Duration::from_secs(1));
+        assert!(err.unwrap_err().0.contains("failed to spawn"));
+        let ok = run("printf 'five_hour_pct=85\\n'", 20_000).unwrap();
         assert!(ok.success);
         assert_eq!(ok.stdout, "five_hour_pct=85\n");
-
-        // 3. Inherited pipe regression: direct child exits immediately while a background
-        //    descendant keeps stdout/stderr open. Bounded process-group cleanup must kill the
-        //    descendant and return within the deadline WITHOUT any manual test cleanup.
-        let dir = TempDir::new().unwrap();
-        let pid_file = dir.path().join("descendant.pid");
-        let start = Instant::now();
-        let err = runner
-            .run(
-                &[
-                    "/bin/sh".to_owned(),
-                    "-c".to_owned(),
-                    "sleep 30 & pid=$!; printf '%s\\n' \"$pid\" > \"$1\"; printf 'five_hour_pct=85\\n'; exit 0".to_owned(),
-                    "_".to_owned(),
-                    pid_file.to_string_lossy().into_owned(),
-                ],
-                Duration::from_secs(5),
-            )
-            .unwrap_err()
-            .0;
-        let elapsed = start.elapsed();
-        assert!(
-            err.contains("output pipes did not close"),
-            "unexpected error: {err}"
-        );
-        assert!(
-            elapsed < Duration::from_secs(20),
-            "pipe draining blocked past deadline: {elapsed:?}"
-        );
-        let descendant_pid: i32 = fs::read_to_string(&pid_file)
-            .expect("descendant pid file must be written before timeout")
-            .trim()
-            .parse()
-            .unwrap();
-        let descendant = rustix::process::Pid::from_raw(descendant_pid).unwrap();
-        let mut gone = false;
-        for _ in 0..200 {
-            if rustix::process::test_kill_process(descendant) == Err(rustix::io::Errno::SRCH) {
-                gone = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
+        // A descendant holding its pipes fails closed, as does the command itself.
+        for held in ["sleep 30 & printf 'five_hour_pct=85\\n'", "exec sleep 30"] {
+            let err = run(held, 300).unwrap_err().0;
+            assert!(err.contains("timed out after 300ms"), "{held}: {err}");
         }
-        assert!(
-            gone,
-            "descendant {descendant_pid} survived process-group timeout cleanup"
-        );
-
-        // 4. Live wrapper spawning a subprocess: timeout kills both wrapper and descendant.
-        let wrapper_pid_file = dir.path().join("wrapper-child.pid");
-        let start = Instant::now();
-        let err = runner
-            .run(
-                &[
-                    "/bin/sh".to_owned(),
-                    "-c".to_owned(),
-                    "sleep 30 & pid=$!; printf '%s\\n' \"$pid\" > \"$1\"; wait".to_owned(),
-                    "_".to_owned(),
-                    wrapper_pid_file.to_string_lossy().into_owned(),
-                ],
-                Duration::from_secs(5),
-            )
-            .unwrap_err()
-            .0;
-        assert!(err.contains("timed out"), "{err}");
-        assert!(start.elapsed() < Duration::from_secs(20));
-        let wrapper_child_pid: i32 = fs::read_to_string(&wrapper_pid_file)
-            .expect("wrapper child pid file must be written before timeout")
-            .trim()
-            .parse()
-            .unwrap();
-        let wrapper_child = rustix::process::Pid::from_raw(wrapper_child_pid).unwrap();
-        let mut wrapper_child_gone = false;
-        for _ in 0..200 {
-            if rustix::process::test_kill_process(wrapper_child) == Err(rustix::io::Errno::SRCH) {
-                wrapper_child_gone = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            wrapper_child_gone,
-            "wrapper descendant {wrapper_child_pid} survived timeout cleanup"
-        );
-
-        // 5. Output exceeding MAX_USAGE_OUTPUT_BYTES is refused without buffering unbounded memory.
-        let err = runner
-            .run(
-                &[
-                    "/bin/sh".to_owned(),
-                    "-c".to_owned(),
-                    "dd if=/dev/zero bs=1024 count=300 2>/dev/null | tr '\\0' 'a'".to_owned(),
-                ],
-                Duration::from_secs(5),
-            )
-            .unwrap_err()
-            .0;
+        // Output past MAX_USAGE_OUTPUT_BYTES is refused without buffering it all.
+        let flood = "dd if=/dev/zero bs=1024 count=300 2>/dev/null | tr '\\0' 'a'";
+        let err = run(flood, 20_000).unwrap_err().0;
         assert!(err.contains("exceeded"), "{err}");
     }
 

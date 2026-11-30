@@ -6,6 +6,8 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
+# Step commands: deadline, grace, output cap and process-group cleanup.
+eon-process = { path = "../../eon/crates/eon-process" }
 orbit-protocol = { path = "../../orbit/crates/protocol" }
 serde_json = "=1.0.151"
 

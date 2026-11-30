@@ -1,8 +1,8 @@
 //! Runs a short-lived child as the leader of its own process group and collects its output
 //! within a deadline and a size cap, on Linux and macOS.
 //!
-//! The child's exit decides, not the end of its output: what its pipes hold when it exits is
-//! drained, so a descendant that keeps a pipe open, or keeps writing, never delays the return.
+//! The child's exit decides, not the end of its output (unless `eof` asks for both): what its
+//! pipes hold when it exits is drained, so a descendant holding a pipe never delays the return.
 //! One loop checks the exit with `waitid(WNOWAIT)`, reads each pipe without blocking and then
 //! polls them for a tick that backs off from 1 ms to 20 ms. The child stays unreaped until the
 //! end, so its group ID stays its own: every return signals the group and the child, then
@@ -38,6 +38,9 @@ pub struct Limits<'a> {
     pub grace: Option<Duration>,
     /// Asked once a pass, before its reads; `true` stops the child with [`Error::Cancelled`].
     pub cancel: &'a dyn Fn() -> bool,
+    /// After the exit, also wait for both pipes' end: what a descendant still writes is kept,
+    /// and one that holds a pipe past the deadline is [`Error::Timeout`].
+    pub eof: bool,
 }
 
 impl Limits<'static> {
@@ -48,6 +51,7 @@ impl Limits<'static> {
             max_output,
             grace: None,
             cancel: &|| false,
+            eof: false,
         }
     }
 }
@@ -132,9 +136,9 @@ impl Leader {
         Ok(())
     }
 
-    /// Reads the child's pipes until it exits, then returns what they held. A pipe at its end is
-    /// closed and never polled again; all are dropped on return, so a writer stopping on a closed
-    /// pipe gets no further.
+    /// Reads the child's pipes until it exits (with `eof`, also until both end), then returns what
+    /// they held. A pipe at its end is closed and never polled again; all are dropped on return, so
+    /// a writer stopping on a closed pipe gets no further.
     fn gather(&mut self, child: &mut Child, limits: &Limits) -> Result<[Vec<u8>; 2], Error> {
         let pipes = [
             child.stdout.take().map(OwnedFd::from),
@@ -162,7 +166,7 @@ impl Leader {
                 let Some(file) = pipe else { continue };
                 // After the exit, only what the pipe holds now, so a writer left behind cannot
                 // extend the call; before it, one chunk, so the loop asks again between reads.
-                let budget = match done {
+                let budget = match done && !limits.eof {
                     true => rustix::io::ioctl_fionread(&*file).map_err(|e| Error::Io(e.into()))?,
                     false => CHUNK,
                 };
@@ -177,7 +181,7 @@ impl Leader {
             if output.iter().map(Vec::len).sum::<usize>() > limits.max_output {
                 return Err(Error::TooLarge);
             }
-            if done {
+            if done && (!limits.eof || pipes.iter().all(Option::is_none)) {
                 return Ok(output);
             }
             wait(&pipes, tick.min(left)).map_err(Error::Io)?;

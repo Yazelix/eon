@@ -4,7 +4,7 @@ use crate::step::{self, Log, POLL, format_duration, progress};
 use std::{
     fs::{self, File},
     path::{Path, PathBuf},
-    process::{Command, ExitStatus, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -134,6 +134,31 @@ fn identify(
     ))
 }
 
+/// Runs `command` in this process's group, so a terminal's Ctrl-C reaches it
+/// too, with its output in `log`; None when it cannot start or outlives `deadline`.
+fn foreground(log: &mut Log, command: &mut Command, deadline: Instant) -> Option<ExitStatus> {
+    log.line(&format!("$ {command:?}"));
+    let (out, err) = (log.stdio().ok()?, log.stdio().ok()?);
+    let child = command.stdin(Stdio::null()).stdout(out).stderr(err).spawn();
+    let mut child = child.ok()?;
+    let why = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => thread::sleep(POLL),
+            Ok(None) => break "deadline passed".to_owned(),
+            Err(error) => break format!("cannot wait: {error}"),
+        }
+    };
+    log.line(&format!("mac-proof: {why}; stopping it"));
+    stop(&mut child);
+    None
+}
+
+fn stop(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Pipes `from`'s stdout into `to` until both exit, one fails or the
 /// deadline passes.
 fn pipe(
@@ -162,7 +187,7 @@ fn pipe(
     let mut sink = match sink {
         Ok(sink) => sink,
         Err(error) => {
-            step::stop(&mut source, false);
+            stop(&mut source);
             return Err(format!("cannot start {to:?}: {error}"));
         }
     };
@@ -173,13 +198,13 @@ fn pipe(
         match (sent, received) {
             (Some(a), Some(b)) if a.success() && b.success() => return Ok(()),
             (Some(a), _) | (_, Some(a)) if !a.success() => {
-                step::stop(&mut source, false);
-                step::stop(&mut sink, false);
+                stop(&mut source);
+                stop(&mut sink);
                 return Err(format!("transfer failed ({a}); see remote.log"));
             }
             _ if Instant::now() >= deadline => {
-                step::stop(&mut source, false);
-                step::stop(&mut sink, false);
+                stop(&mut source);
+                stop(&mut sink);
                 return Err("transfer timed out".to_owned());
             }
             _ => thread::sleep(POLL),
@@ -271,21 +296,18 @@ pub fn remote(options: Options) -> Result<bool, String> {
         format_duration(options.timeout),
         out.join("remote.log").display()
     ));
-    let ran = step::execute(
+    let ran = foreground(
         &mut log,
         &mut options.host.shell(&format!(
             "cd {run}/src || exit 2; {tool} run --out ../evidence --expect-tree {tree} --timeout {}s{dry_run}",
             options.timeout.as_secs()
         )),
         Instant::now() + options.timeout + MARGIN,
-        false,
-        false,
     );
     // ssh exits 255 when the connection fails or drops.
-    let finished = match ran {
-        Ok((status, _)) => status.code().filter(|code| *code != 255),
-        Err(_) => None,
-    };
+    let finished = ran
+        .and_then(|status| status.code())
+        .filter(|code| *code != 255);
 
     progress("fetching the evidence");
     let fetch = format!("COPYFILE_DISABLE=1 tar -c -f - -C {run}/evidence .");

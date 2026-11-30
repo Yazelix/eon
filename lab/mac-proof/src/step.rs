@@ -4,16 +4,17 @@
 use serde_json::json;
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Write},
     os::unix::fs::FileExt,
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
-    thread,
+    process::{Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
 /// How long a killed child gets between TERM and KILL.
 const GRACE: Duration = Duration::from_secs(10);
+/// The most a command's captured stdout may hold: a memory bound only.
+const MAX_OUTPUT: usize = 64 << 20;
 pub const POLL: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,17 +102,16 @@ impl Log {
     }
 }
 
-/// Runs `command` with no stdin until it exits or `deadline` passes, with its
-/// output in `log`. With `capture`, stdout is returned and also logged.
-/// `group` starts it in its own process group, which a timeout kills whole.
+/// Runs `command` with no stdin, as the leader of its own process group, until
+/// it exits or `deadline` passes, with its output in `log`; either way its group
+/// is stopped (eon-process). With `capture`, stdout is returned and also logged.
 pub fn execute(
     log: &mut Log,
     command: &mut Command,
     deadline: Instant,
     capture: bool,
-    group: bool,
 ) -> Result<(ExitStatus, Vec<u8>), Failure> {
-    execute_filtered(log, command, deadline, capture, group, Ok)
+    execute_filtered(log, command, deadline, capture, Ok)
 }
 
 /// Filters captured stdout before either returning or logging it.
@@ -120,7 +120,6 @@ pub fn execute_filtered(
     command: &mut Command,
     deadline: Instant,
     capture: bool,
-    group: bool,
     filter: impl FnOnce(Vec<u8>) -> Result<Vec<u8>, Failure>,
 ) -> Result<(ExitStatus, Vec<u8>), Failure> {
     execute_output(
@@ -128,8 +127,7 @@ pub fn execute_filtered(
         command,
         deadline,
         capture,
-        group,
-        GRACE,
+        Some(GRACE),
         |log, stdout| {
             let stdout = filter(stdout)?;
             log.line(&String::from_utf8_lossy(&stdout));
@@ -148,26 +146,13 @@ pub fn probe(
     deadline: Instant,
     logged: bool,
 ) -> Result<Vec<u8>, Failure> {
-    let program = command.get_program().to_string_lossy().into_owned();
-    let (status, stdout) = execute_output(
-        log,
-        command,
-        deadline,
-        true,
-        true,
-        Duration::ZERO,
-        |log, stdout| {
-            if logged {
-                log.line(&String::from_utf8_lossy(&stdout));
-            }
-            Ok(stdout)
-        },
-    )?;
-    if status.success() {
+    let ran = execute_output(log, command, deadline, true, None, |log, stdout| {
+        if logged {
+            log.line(&String::from_utf8_lossy(&stdout));
+        }
         Ok(stdout)
-    } else {
-        Err(Failure::Command(format!("{program} exited with {status}")))
-    }
+    })?;
+    success(command, ran)
 }
 
 /// Like `succeed` with capture, but stdout stays out of the log.
@@ -176,16 +161,8 @@ pub fn capture_stdout(
     command: &mut Command,
     deadline: Instant,
 ) -> Result<Vec<u8>, Failure> {
-    let program = command.get_program().to_string_lossy().into_owned();
-    let (status, stdout) =
-        execute_output(log, command, deadline, true, true, GRACE, |_, stdout| {
-            Ok(stdout)
-        })?;
-    if status.success() {
-        Ok(stdout)
-    } else {
-        Err(Failure::Command(format!("{program} exited with {status}")))
-    }
+    let ran = execute_output(log, command, deadline, true, Some(GRACE), |_, out| Ok(out))?;
+    success(command, ran)
 }
 
 fn execute_output(
@@ -193,52 +170,39 @@ fn execute_output(
     command: &mut Command,
     deadline: Instant,
     capture: bool,
-    group: bool,
-    grace: Duration,
+    grace: Option<Duration>,
     filter: impl FnOnce(&mut Log, Vec<u8>) -> Result<Vec<u8>, Failure>,
 ) -> Result<(ExitStatus, Vec<u8>), Failure> {
     log.line(&format!("$ {command:?}"));
-    let started = (|| {
+    let stdio = (|| {
         command.stdin(Stdio::null()).stderr(log.stdio()?);
         command.stdout(if capture {
             Stdio::piped()
         } else {
             log.stdio()?
         });
-        if group {
-            std::os::unix::process::CommandExt::process_group(command, 0);
-        }
-        command.spawn()
+        io::Result::Ok(())
     })();
-    let mut child = started.map_err(|error| Failure::Command(format!("cannot start: {error}")))?;
-    let reader = child.stdout.take().map(|mut stdout| {
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = stdout.read_to_end(&mut bytes);
-            bytes
-        })
-    });
-    let Some(status) = wait(&mut child, deadline) else {
-        log.line("mac-proof: deadline passed; stopping it");
-        stop_within(&mut child, group, grace);
-        return Err(Failure::Timeout);
+    stdio.map_err(|error| Failure::Command(format!("cannot start: {error}")))?;
+    let limits = eon_process::Limits {
+        deadline: Some(deadline),
+        grace,
+        ..eon_process::Limits::new(Duration::ZERO, MAX_OUTPUT)
     };
-    let mut stdout = Vec::new();
-    if let Some(reader) = reader {
-        // A descendant that outlives the command can hold stdout open.
-        while !reader.is_finished() {
-            if Instant::now() >= deadline {
-                log.line("mac-proof: deadline passed with stdout still open; stopping its group");
-                if group {
-                    let _ = signal("KILL", child.id());
-                }
-                return Err(Failure::Timeout);
-            }
-            thread::sleep(POLL);
+    let output = eon_process::run(command, &limits).map_err(|error| match error {
+        eon_process::Error::Timeout => {
+            log.line("mac-proof: deadline passed; stopping it");
+            Failure::Timeout
         }
-        stdout = filter(log, reader.join().unwrap_or_default())?;
-    }
-    Ok((status, stdout))
+        eon_process::Error::Spawn(error) => Failure::Command(format!("cannot start: {error}")),
+        eon_process::Error::TooLarge => Failure::Command(format!("output over {MAX_OUTPUT} bytes")),
+        error => Failure::Command(format!("{error:?}")),
+    })?;
+    let stdout = match capture {
+        true => filter(log, output.stdout)?,
+        false => Vec::new(),
+    };
+    Ok((output.status, stdout))
 }
 
 /// Like `execute`, but a nonzero exit fails the step.
@@ -248,72 +212,17 @@ pub fn succeed(
     deadline: Instant,
     capture: bool,
 ) -> Result<Vec<u8>, Failure> {
-    let program = command.get_program().to_string_lossy().into_owned();
-    let (status, stdout) = execute(log, command, deadline, capture, true)?;
+    let ran = execute(log, command, deadline, capture)?;
+    success(command, ran)
+}
+
+/// Returns stdout, or fails the step naming `command`'s program on a nonzero exit.
+fn success(command: &Command, (status, stdout): (ExitStatus, Vec<u8>)) -> Result<Vec<u8>, Failure> {
     if status.success() {
-        Ok(stdout)
-    } else {
-        Err(Failure::Command(format!("{program} exited with {status}")))
+        return Ok(stdout);
     }
-}
-
-fn wait(child: &mut Child, deadline: Instant) -> Option<ExitStatus> {
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) if Instant::now() < deadline => thread::sleep(POLL),
-            _ => return None,
-        }
-    }
-}
-
-/// Sends the child's process group TERM, then KILL once the child exits or
-/// the grace period ends, so no member outlives it; without `group`, kills
-/// the child alone.
-pub fn stop(child: &mut Child, group: bool) {
-    stop_within(child, group, GRACE);
-}
-
-/// Whether `pid` is an exited, unreaped zombie (holding its PID/PGID pinned).
-fn leader_zombie(pid: u32) -> bool {
-    Command::new("ps")
-        .args(["-o", "stat=", "-p", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim().starts_with('Z'))
-}
-
-/// `stop` with `grace` between TERM and KILL.
-/// Keeps the process-group leader unreaped until after the final group KILL so
-/// its PID/PGID cannot be recycled while group signals are in flight.
-fn stop_within(child: &mut Child, group: bool, grace: Duration) {
-    if group {
-        let pgid = child.id();
-        if pgid > 1 {
-            let _ = signal("TERM", pgid);
-            let end = Instant::now() + grace;
-            while Instant::now() < end && !leader_zombie(pgid) {
-                thread::sleep(POLL);
-            }
-            let _ = signal("KILL", pgid);
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// Signals process group `group` through the shell's `kill`, whose `--` and
-/// negative pids Linux and macOS read alike.
-fn signal(name: &str, group: u32) -> io::Result<ExitStatus> {
-    Command::new("/bin/sh")
-        .args(["-c", r#"kill -s "$0" -- "-$1""#, name, &group.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
+    let program = command.get_program().to_string_lossy();
+    Err(Failure::Command(format!("{program} exited with {status}")))
 }
 
 struct Record {
@@ -975,9 +884,10 @@ mod tests {
         assert!(matches!(result, Err(Failure::Timeout)));
         // Far inside the grace period a step's command gets.
         assert!(started.elapsed() < GRACE / 4, "{:?}", started.elapsed());
+        // Fails when output waits for EOF: the leader's exit decides, not the sleep holding stdout.
         let ran = probe(
             &mut log,
-            Command::new("sh").args(["-c", "echo found"]),
+            Command::new("sh").args(["-c", "sleep 600 & echo found"]),
             Instant::now() + GRACE,
             false,
         );
@@ -985,61 +895,6 @@ mod tests {
         let text = fs::read_to_string(evidence.join("log")).unwrap();
         assert!(!text.contains("\nfound\n"), "{text}");
         fs::remove_dir_all(evidence).unwrap();
-    }
-
-    #[test]
-    fn a_timeout_leaves_no_member_of_the_process_group() {
-        let evidence = scratch("timeout");
-        fs::create_dir_all(&evidence).unwrap();
-        let pid_file = evidence.join("pid");
-        let mut log = Log {
-            file: File::create(evidence.join("log")).unwrap(),
-        };
-        // The shell dies of TERM but its worker ignores it; the shell exits
-        // at once while its worker holds the captured stdout open; both
-        // ignore TERM, so only KILL after the grace period ends them.
-        for script in [
-            "(trap '' TERM; exec sleep 600) & echo $! > \"$0\"; wait",
-            "sleep 600 & echo $! > \"$0\"",
-            "trap '' TERM; sleep 600 & echo $! > \"$0\"; wait",
-        ] {
-            let started = Instant::now();
-            let result = execute_output(
-                &mut log,
-                Command::new("sh").args(["-c", script]).arg(&pid_file),
-                started + Duration::from_secs(1),
-                true,
-                true,
-                POLL * 5,
-                |_, stdout| Ok(stdout),
-            );
-            assert!(matches!(result, Err(Failure::Timeout)), "{script}");
-            assert!(started.elapsed() < Duration::from_secs(5), "{script}");
-            let pid = fs::read_to_string(&pid_file).unwrap();
-            let gone = (0..50).any(|_| {
-                let alive = Command::new("kill")
-                    .args(["-0", pid.trim()])
-                    .stderr(Stdio::null())
-                    .status()
-                    .unwrap()
-                    .success();
-                thread::sleep(POLL);
-                !alive
-            });
-            assert!(gone, "{script}: the worker {pid} outlived the timeout");
-        }
-        fs::remove_dir_all(evidence).unwrap();
-    }
-
-    #[test]
-    fn leader_zombie_sees_only_an_unreaped_exit() {
-        let mut done = Command::new("true").spawn().unwrap();
-        let end = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < end && !leader_zombie(done.id()) {
-            thread::sleep(Duration::from_millis(20));
-        }
-        assert!(leader_zombie(done.id()) && done.wait().unwrap().success());
-        assert!(!leader_zombie(done.id()));
     }
 
     #[test]

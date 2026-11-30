@@ -530,11 +530,16 @@ mod tests {
             deny: true,
         }];
         assert!(hooks_live(&checks, "sh").is_ok());
-        checks.hooks[0].command = "cat >/dev/null; exit 0".into();
-        assert_eq!(hooks_live(&checks, "sh").unwrap_err().condition, 3);
-        // An allow check fails on a crash or a missing hook, not only a deny.
+        // No verdict: none printed, or one in malformed UTF-8.
+        for command in ["exit 0", r#"printf '{"decision":"block","reason":"\377"}'"#] {
+            checks.hooks[0].command = format!("cat >/dev/null; {command}");
+            assert_eq!(hooks_live(&checks, "sh").unwrap_err().condition, 3);
+        }
+        // A background process holding the hook's pipes must not hold the check (it hung).
         checks.hooks[0].deny = false;
+        checks.hooks[0].command = "cat >/dev/null; sleep 600 & exit 0".into();
         assert!(hooks_live(&checks, "sh").is_ok());
+        // An allow check fails on a crash or a missing hook, not only a deny.
         for command in ["cat >/dev/null; exit 1", "/nonexistent/hook"] {
             checks.hooks[0].command = command.into();
             assert_eq!(

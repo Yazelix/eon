@@ -101,51 +101,40 @@ pub fn free_bytes(path: &std::path::Path) -> Result<u64> {
     Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
 }
 
-/// Runs `command` with `input` on its standard input, killing it after
-/// `timeout`; returns its exit code, standard output and standard error.
+/// The most a captured command's stdout and stderr may hold together: a memory bound only.
+const MAX_CAPTURE: usize = 64 << 20;
+
+/// Runs `command` with `input` on its standard input as the leader of its own process group,
+/// stopping the group at its exit or after `timeout`; returns its exit code, standard output (empty
+/// unless UTF-8) and standard error. The caller must be its only waiter (init calls it first).
 pub fn capture(
     command: &mut std::process::Command,
     input: &[u8],
     timeout: std::time::Duration,
 ) -> Result<(i32, String, String)> {
-    use std::io::{Read, Write};
+    use std::io::Write;
+    use std::os::unix::process::CommandExt;
     use std::process::Stdio;
     let mut child = command
+        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| err.to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(input);
-    }
-    let mut stdout = child.stdout.take().ok_or("no stdout")?;
-    let mut stderr = child.stderr.take().ok_or("no stderr")?;
-    let reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stdout.read_to_string(&mut text);
-        text
-    });
-    let error_reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stderr.read_to_string(&mut text);
-        text
-    });
-    let deadline = std::time::Instant::now() + timeout;
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
-            break status;
-        }
-        if std::time::Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("timed out".into());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    };
-    let text = reader.join().unwrap_or_default();
-    let errors = error_reader.join().unwrap_or_default();
-    Ok((crate::wrapper::exit_code(status), text, errors))
+    // Written apart, so a child that never reads holds neither the deadline nor the return;
+    // the write ends with EPIPE once the group is stopped.
+    let (stdin, input) = (child.stdin.take(), input.to_vec());
+    std::thread::spawn(move || stdin.map(|mut stdin| stdin.write_all(&input)));
+    let limits = eon_process::Limits::new(timeout, MAX_CAPTURE);
+    let output = eon_process::collect(child, &limits).map_err(|err| match err {
+        eon_process::Error::Timeout => "timed out".to_owned(),
+        err => format!("{err:?}"),
+    })?;
+    // Stdout carries verdicts, so it is strict UTF-8 or nothing; stderr is diagnostics only.
+    let stdout = String::from_utf8(output.stdout).unwrap_or_default();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    Ok((crate::wrapper::exit_code(output.status), stdout, stderr))
 }
 
 /// A fresh directory for one test, under the target directory's tmp.
@@ -178,4 +167,25 @@ pub(crate) fn mknod(path: &std::path::Path, kind: rustix::fs::FileType, rdev: u6
         rdev,
     )
     .map_err(|err| format!("{}: {err}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    /// The OS boundary: stdin past a pipe's capacity to a child that never reads holds neither
+    /// the deadline nor a thread (the old synchronous write blocked forever).
+    #[test]
+    fn unread_input_neither_holds_the_deadline_nor_a_thread() {
+        let threads = || std::fs::read_dir("/proc/self/task").unwrap().count();
+        let before = threads();
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "exec sleep 600"]);
+        let input = vec![b'x'; 1 << 20];
+        let result = super::capture(&mut command, &input, std::time::Duration::from_millis(300));
+        assert_eq!(result, Err("timed out".to_owned()));
+        let settled = (0..500).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            threads() == before
+        });
+        assert!(settled, "the stdin writer outlived the call");
+    }
 }

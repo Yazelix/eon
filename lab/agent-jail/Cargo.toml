@@ -13,6 +13,8 @@ serde_json = "=1.0.151"
 # Pins, manifest and allowlist digests.
 sha2 = "=0.10.9"
 toml = { version = "=1.1.4", default-features = false, features = ["parse", "serde", "std"] }
+# `capture`: deadline, output cap and process-group cleanup for hooks and probes.
+eon-process = { path = "../../eon/crates/eon-process" }
 # Peer credentials on the proxy socket, statvfs for the guard, waitpid for init.
 rustix = { version = "=1.1.4", default-features = false, features = ["fs", "mount", "net", "process", "std", "thread"] }
 

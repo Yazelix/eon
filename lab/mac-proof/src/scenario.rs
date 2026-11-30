@@ -1111,7 +1111,7 @@ impl Scenario {
         until(deadline, || {
             self.supervisor_alive()?;
             let mut command = self.eon(&["session", "--json"]);
-            let (status, output) = execute(log, &mut command, deadline, true, true)?;
+            let (status, output) = execute(log, &mut command, deadline, true)?;
             Ok(status
                 .success()
                 .then(|| serde_json::from_slice(&output).ok())
@@ -2287,7 +2287,7 @@ fn rune_preview_body(
             let t = end.min(Instant::now() + Duration::from_secs(10));
             let pos = log.text().map_or(0, |s| s.len());
             let mut osa = Command::new("osascript");
-            match execute(log, osa.args(["-e", &s]), t, false, true) {
+            match execute(log, osa.args(["-e", &s]), t, false) {
                 Ok((st, _)) if st.success() => thread::sleep(Duration::from_millis(500)),
                 Ok((st, _)) => {
                     let out = log.text().unwrap_or_default();
@@ -2343,7 +2343,7 @@ fn rune_preview_body(
             return Ok(ok.then_some(pid));
         }
         let mut att = p.eon(&["window", "attach", &id]);
-        match execute(log, &mut att, a_end, false, true) {
+        match execute(log, &mut att, a_end, false) {
             Ok((st, _)) if st.success() => attach_err = None,
             Ok((st, _)) => attach_err = Some(format!("window attach {id} exited {st}")),
             Err(Failure::Timeout) => return Err(Failure::Timeout),
@@ -2361,7 +2361,7 @@ fn rune_preview_body(
     let reload = until(r_end, || {
         mac::activate(pid2).map_err(Failure::Check)?;
         let mut rel = p.eon(&["window", "reload", &id, "--json"]);
-        let (st, out) = execute(log, &mut rel, r_end, true, true)?;
+        let (st, out) = execute(log, &mut rel, r_end, true)?;
         let r: Value = serde_json::from_slice(&out).map_err(|e| Failure::Check(e.to_string()))?;
         match st.success() {
             true => Ok(Some(r)),

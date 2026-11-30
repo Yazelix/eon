@@ -1186,7 +1186,6 @@ pub fn final_check(options: Options) -> Result<bool, String> {
             Command::new("screencapture").arg("-x").arg(&screen_access),
             Instant::now() + MINUTE,
             false,
-            true,
         ) {
             Ok((status, _)) => status.to_string(),
             Err(error) => failure(error),
@@ -1207,7 +1206,6 @@ pub fn final_check(options: Options) -> Result<bool, String> {
             ]),
             Instant::now() + MINUTE,
             false,
-            true,
         ) {
             Ok((status, _)) => status.to_string(),
             Err(error) => failure(error),

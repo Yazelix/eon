@@ -43,6 +43,20 @@ fn a_child_is_bounded_by_its_exit_deadline_cap_and_cancel_and_leaves_no_group() 
     assert!(output.status.success());
     assert_eq!([output.stdout, output.stderr], [b"out\n", b"err\n"]);
     gone(group);
+    // Fails when `eof` still returns at the exit: a descendant's later output is kept, and one
+    // that holds a pipe to the deadline is a timeout, its group stopped (eon-57t2p.20).
+    let eof = |deadline| Limits {
+        eof: true,
+        ..limits(deadline, 1024)
+    };
+    let output = run(
+        &mut sh("echo early; (sleep 0.2; echo late) &"),
+        &eof(20_000),
+    );
+    assert_eq!(output.unwrap().stdout, b"early\nlate\n");
+    let (child, group) = spawned("sleep 30 & echo early");
+    assert!(matches!(collect(child, &eof(300)), Err(Error::Timeout)));
+    gone(group);
     // Bytes read before a pipe's end are kept when the child exits later.
     let output = run(&mut sh("printf ok; exec >&-; sleep 0.2"), &limits(9_000, 9));
     assert_eq!(output.unwrap().stdout, b"ok");
