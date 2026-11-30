@@ -265,16 +265,12 @@ pub(crate) fn open_pty(cols: u16, rows: u16) -> io::Result<(File, File)> {
         .or_else(|_| open_slave())?;
     #[cfg(target_os = "macos")]
     let slave = open_slave()?;
-    // Both libc openpty implementations ignore the initial resize's error.
-    let _ = rustix::termios::tcsetwinsize(
-        &slave,
-        rustix::termios::Winsize {
-            ws_row: rows,
-            ws_col: cols,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        },
-    );
+    finish_pty(master, slave, cols, rows)
+}
+
+/// Sizes a new PTY, then sets its master nonblocking and both ends close-on-exec.
+fn finish_pty(master: OwnedFd, slave: OwnedFd, cols: u16, rows: u16) -> io::Result<(File, File)> {
+    set_window_size(&slave, cols, rows, 0, 0)?;
     set_fd_flags(&master, OFlags::NONBLOCK)?;
     set_fd_flags(&slave, OFlags::empty())?;
     Ok((File::from(master), File::from(slave)))
@@ -891,6 +887,13 @@ mod descriptor_tests {
                 .local_modes
                 .contains(rustix::termios::LocalModes::ICANON | rustix::termios::LocalModes::ECHO)
         );
+    }
+
+    /// A child must not start at a size the terminal does not have.
+    #[test]
+    fn a_pty_that_cannot_be_sized_fails() {
+        let null = || OwnedFd::from(File::open("/dev/null").unwrap());
+        assert!(finish_pty(null(), null(), 80, 24).is_err());
     }
 
     #[test]

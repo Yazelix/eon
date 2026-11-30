@@ -177,7 +177,10 @@ there, Rust first claims it with an exclusive lock and marks it, so a run
 whose claim is held stops before publishing anything. When the child exits,
 and when a termination signal stops the run, a tombstone replaces the live
 record, carrying the natural or explicit reason and the child's exact exit
-code or signal; then both sockets are removed and the record stays. A record
+code or signal; then both sockets are removed and the record stays. A
+signal's stop whose tombstone cannot be written exits 1 after one stderr line
+naming the error and the run, and attempts to remove its own live record,
+which stays if removal fails, as in a read-only directory. A record
 that is no longer this run's is left alone, and so is a socket pathname that
 another endpoint has replaced: the run still exits
 with the child's code.
@@ -185,7 +188,9 @@ with the child's code.
 The real-PTY management-record check decodes the live record with the
 canonical management codec, checks every identity and mode and that the
 child inherits neither socket, reads the natural and explicit tombstones,
-replaces the socket pathname with another listener before the child exits 5
+finds that a SIGTERM with the runtime directory made read-only exits 1 with
+that one line and keeps the live record, replaces the socket pathname with
+another listener before the child exits 5
 and finds the server exits 5, the replacement intact, the management socket
 gone and the natural tombstone,
 refuses a start whose retained record is locked and claims it once it is
@@ -1852,7 +1857,8 @@ group, when distinct, get SIGHUP, then after 500 ms SIGKILL, with the
 foreground group read again, and the direct child must be reaped within two
 seconds. It checks the socket's recorded identity before unlinking and leaves
 an observed replacement. A termination signal is an orderly stop, so the host
-then exits 0 once the child is reaped, or 128 plus the signal if it is not; a
+then exits 0 once the child is reaped and any tombstone written, 1 if the
+tombstone fails, or 128 plus the signal if the child is not reaped; a
 dead worker's status is the host's. Before it exits with that status, the host
 writes one stderr line naming how the worker ended, the error the host saw,
 and the run: a managed run's Session and run IDs, otherwise the socket

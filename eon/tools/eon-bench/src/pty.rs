@@ -5,6 +5,7 @@
 use std::{
     fs::File,
     io::{ErrorKind, Read, Write},
+    os::fd::OwnedFd,
     path::Path,
     process::{Command, Stdio},
 };
@@ -228,11 +229,11 @@ impl QueryAtEnd {
 
 /// A PTY of `rows` x `cols` with both descriptors closed on exec and a
 /// nonblocking master; the kernel's default line discipline, so output gets
-/// ONLCR. The steps are the libc openpty ones (glibc's on Linux).
+/// ONLCR. The steps are the libc openpty ones (glibc's on Linux), except
+/// that a failed resize fails.
 pub fn open(rows: u16, cols: u16) -> std::io::Result<(File, File)> {
     use rustix::{
         fs::{Mode, OFlags},
-        io::FdFlags,
         pty::{self, OpenptFlags},
     };
     // As glibc's getpt; rustix's openpt would turn ENOSPC into EAGAIN.
@@ -251,8 +252,13 @@ pub fn open(rows: u16, cols: u16) -> std::io::Result<(File, File)> {
         .or_else(|_| open_slave())?;
     #[cfg(not(target_os = "linux"))]
     let slave = open_slave()?;
-    // Both libc openpty implementations ignore this resize's error.
-    let _ = rustix::termios::tcsetwinsize(
+    finish(master, slave, rows, cols)
+}
+
+/// Sizes a new PTY, then sets both ends close-on-exec and its master nonblocking.
+fn finish(master: OwnedFd, slave: OwnedFd, rows: u16, cols: u16) -> std::io::Result<(File, File)> {
+    use rustix::{fs::OFlags, io::FdFlags};
+    rustix::termios::tcsetwinsize(
         &slave,
         rustix::termios::Winsize {
             ws_row: rows,
@@ -260,7 +266,7 @@ pub fn open(rows: u16, cols: u16) -> std::io::Result<(File, File)> {
             ws_xpixel: 0,
             ws_ypixel: 0,
         },
-    );
+    )?;
     for fd in [&master, &slave] {
         rustix::io::fcntl_setfd(fd, FdFlags::CLOEXEC)?;
     }
@@ -325,6 +331,8 @@ mod tests {
             read == b"a\r\n" || (cfg!(target_os = "macos") && read == b"a\r\r\n"),
             "{read:?}"
         );
+        let null = || std::os::fd::OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
+        assert!(super::finish(null(), null(), 24, 80).is_err());
     }
 
     #[test]

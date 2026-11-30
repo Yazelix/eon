@@ -1924,11 +1924,12 @@ pub fn run(worker: &Path, arguments: &[OsString]) -> io::Result<u32> {
             // reaped, a live observer hears its exit, and then a managed run's
             // tombstone records the stop. The interactive
             // client closes without Exited.
+            let mut recorded = Ok(());
             if number != 0 && reaped {
                 if let Ok(Some(code)) = host.orbit.try_reap() {
                     host.finish_observer(code as i32);
                 }
-                let _ = host.finish_management(TerminationReason::ExplicitStop);
+                recorded = host.finish_management(TerminationReason::ExplicitStop);
             }
             drop(host);
             // A stalled worker will not exit on its own, so it is killed at
@@ -1946,8 +1947,14 @@ pub fn run(worker: &Path, arguments: &[OsString]) -> io::Result<u32> {
                 let _ = bend.worker.wait();
             }
             // A termination signal is an orderly stop: it succeeds once the
-            // child is reaped.
+            // child is reaped and its tombstone is written.
             if number != 0 {
+                recorded.map_err(|error| {
+                    io::Error::new(
+                        error.kind(),
+                        format!("the stop's tombstone failed: {error}; {run}"),
+                    )
+                })?;
                 return Ok(if reaped { 0 } else { 128 + number as u32 });
             }
             match died {
