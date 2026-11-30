@@ -135,6 +135,9 @@ installation, and proven contract changes.
 - On macOS, `eon window attach` of an open, unfocused Rune preview window
   requests informational attention (a Dock bounce) without taking focus, as
   the shipping client does; before, the preview ignored it (`eon-yp6vg.78`).
+- On Linux, a Rune preview paste from a clipboard owner that stops sending
+  ends after 5 s with the "Native clipboard text is unavailable" notice, and
+  later copies and pastes work; before, it blocked them (`eon-yp6vg.68`).
 - The Rune preview draws the configured Venus cursor tail and lets the
   window rest once the tail settles (`eon-qofz0`).
 - The Agents sidebar shows a pane's tag (`eon pane rename PANE NAME --tag TAG`)

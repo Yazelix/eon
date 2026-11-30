@@ -397,10 +397,14 @@ dependency decision does not establish public-distribution proof.
   (eon-yp6vg.54) removes the feature.
   `gpu-recovery-proof` enables the isolated native fault-injection harness.
 - **Source:** `https://github.com/Yazelix/eon-rune` at
-  `ffe132809e0f5bbf805ed1e48accb6b5677b2b96` (tree
-  `e4c746815f65914d2b8eb5717196543b6789f073`, protected branch
-  `eon-pin-yp6vg-78-v2`), a direct child of `3bff6449`
+  `a865358c1cbab00e54bbc1ef585c5dcf55c4a7a5` (tree
+  `9f2a0ab2226a74541d128710ab77325de73bc77e`, protected branch
+  `eon-pin-yp6vg-68-v2`), a direct child of `ffe13280`
+  (`eon-pin-yp6vg-78-v2`), itself a direct child of `3bff6449`
   (`eon-pin-yp6vg-83`) and based on the upstream `5986ab76` rebase from eon-yp6vg.67.
+  `a865358c` bounds every Wayland pipe one clipboard worker call reads by a
+  fixed 5 s deadline, so a stalled provider ends that read with
+  `HostFailure` instead of holding later reads and writes (eon-yp6vg.68).
   The AccessKit projection supports opt-in clip viewports, read-only scroll
   metadata, and explicit selection and expansion state (eon-yp6vg.79).
   Ancestor `a521039c57e61715f0d4eecdee45b94383c003c1` (protected branch
@@ -416,7 +420,7 @@ dependency decision does not establish public-distribution proof.
   The turn-end recovery paint is Wayland-specific. Darwin's native Metal
   recovery proof uses the post-landing `mac-proof` `appkit-events-recovery:rune`
   scenario.
-  `WindowHandle::request_attention` (eon-yp6vg.78) is the attention-only
+  `ffe13280` adds `WindowHandle::request_attention` (eon-yp6vg.78), the attention-only
   request Venus sends for Present (VEN-C14). Rune makes no focus, raise or
   restore call for it, and on Wayland the compositor decides its effect.
   Upstream anomalyco/rune has no attention-only request. The patch drops

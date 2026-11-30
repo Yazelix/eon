@@ -51,6 +51,14 @@ loop turn once the retry is due, even with an outstanding frame callback.
 [Lost-frame accounting](https://github.com/Yazelix/eon-rune/blob/3bff644993496050357eb7f8a7985bf80811244b/crates/rune/src/window/host/render.rs#L511-L535)
 and [Wayland turn-end paint](https://github.com/Yazelix/eon-rune/blob/3bff644993496050357eb7f8a7985bf80811244b/crates/rune/src/window/host/any_host.rs#L128-L146).
 
+## Rune clipboard read deadline
+
+Rune's clipboard worker serves reads and writes in order, so a Wayland
+provider that opens a transfer and stops sending would hold later writes.
+Rune bounds every pipe one worker call reads by one deadline and reports
+`HostFailure`, which Venus shows as its existing unavailable-text notice.
+[Read deadline](https://github.com/Yazelix/eon-rune/blob/a865358c1cbab00e54bbc1ef585c5dcf55c4a7a5/crates/rune/src/clipboard/wayland.rs#L29-L65).
+
 ## Rune list dialogs
 
 At the `3bff6449` pin, Rune's
