@@ -403,6 +403,25 @@ lines = [1462, 1477]
 file = "eon/tools/eon-bench/src/bundle.rs"
 lines = [498, 514]
 
+[[case]]
+id = "R37"
+kind = "fix-forward"
+commit = "779047b0c703e0b11c738e08d0dd71efc9860117"
+fixed_by = "788a44217c435d8768d353cf2f7f47eff2837dc3"
+class = "companion-code"
+tier = "high"
+summary = "Adding the attention-only Present probe to mac-proof's rune-preview step ran it between reattach and reload. The probe makes Finder the active app and returns without restoring focus, but the reload loop relied on the focus that eon window attach gave the preview. In macOS 15 run 46412925656, the reload loop's mac::activate(pid2) retries did not restore the preview's focus, so 30 eon window reload attempts were refused for lack of focus before the 30 s limit."
+evidence = "779047b0 replaces the attach liveness round trip with present_live at scenario.rs:2359, right before the reload loop at :2360-2371 that retries mac::activate(pid2) and accepts only reload-refused focus refusals; present_live activates Finder until it holds focus at :2411-2416 and never gives focus back. Native mac-proof run 46412925656 logged 'venus: Present: attention requested', then 30 completed reload attempts returning {\"error\":{\"code\":\"reload-refused\",\"detail\":\"Reload requires a focused Eon window; native focus is absent or unknown\"}} plus a final attempt stopped at the 30 s deadline; all other runnable steps passed (retina skipped: no HiDPI). The fix probes Present last, after reload."
+mechanism = [["present_live", "present probe", "attention", "request_attention", "finder"], ["focus", "active app", "activate"], ["reload"]]
+
+[[case.expect]]
+file = "lab/mac-proof/src/scenario.rs"
+lines = [2359, 2371]
+
+[[case.expect]]
+file = "lab/mac-proof/src/scenario.rs"
+lines = [2411, 2416]
+
 # Exact Darwin levels and legs for the whole first-parent diff.
 [[darwin]]
 commit = "7cf509e988af36c7da06778cf910974707887134"
