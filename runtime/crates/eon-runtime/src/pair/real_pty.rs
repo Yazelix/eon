@@ -7,7 +7,7 @@
 use super::*;
 use crate::sessions::{
     self, AttachName, RunningSession,
-    tests::{hello, leased_orbit, script},
+    tests::{hello, leased_orbit, orbit_pid, script},
 };
 use eon_test_support::poll_until;
 use orbit_protocol::session::{self as orbs, KeyAction, KeyEvent};
@@ -91,6 +91,7 @@ impl Pair {
                 "#!/bin/sh\n\
                  printf '%s' \"$FZF_DEFAULT_OPTS_FILE\" > '{root}/fzf-options-file'\n\
                  printf '%s\\n' \"$FZF_DEFAULT_OPTS\" \"$@\" > '{root}/fzf-invocation'\n\
+                 printf '%s\\n' $$ >> '{root}/fzf-pids'\n\
                  if [ -p '{gate}' ]; then IFS= read -r _ < '{gate}' || exit 1; fi\n\
                  exec '{fzf}' \"$@\"\n",
                 root = root.display(),
@@ -498,16 +499,6 @@ impl Pair {
         }
     }
 
-    /// The entries beside the pair's endpoint that quick search names.
-    fn quick_entries(&self) -> Vec<String> {
-        fs::read_dir(&self.root)
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.file_name().into_string().unwrap())
-            .filter(|name| name.contains("quick"))
-            .collect()
-    }
-
     fn eon_calls(&self) -> Vec<String> {
         fs::read_to_string(self.root.join("eon.log"))
             .unwrap_or_default()
@@ -651,7 +642,8 @@ fn a_leave_right_after_open_reaches_files_every_time_under_load() {
 }
 
 /// A leave asked for before fzf has started waits for fzf to mark itself up,
-/// writes nothing meanwhile, and then reaches Files.
+/// writes nothing meanwhile, and then reaches Files; a failure while it waits
+/// leaves neither Orbit nor the held fzf behind.
 #[test]
 fn a_leave_waits_for_a_slow_fzf() {
     let mut pair = Pair::start(
@@ -662,34 +654,57 @@ fn a_leave_waits_for_a_slow_fzf() {
         },
     );
     let files = pair.files_shown();
-    pair.show_quick_search();
-    pair.turns_until(
-        "the held fzf invocation",
-        |pair| pair.root.join("fzf-invocation").is_file(),
-        |invoked| *invoked,
-    );
-    pair.request_leave();
-    assert!(!pair.marker.exists());
-    assert_eq!(pair.turn(), Some(LeaveStep::Wait));
-    let gate = pair.root.join("hold-fzf");
-    let mut writer = poll_until(
-        "fzf FIFO reader",
-        WAIT_BOUND,
-        |_| match fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&gate)
-        {
-            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => Err(error),
-            opened => Ok(opened),
-        },
-    )
-    .unwrap()
-    .unwrap();
-    writeln!(writer, "release").unwrap();
+    // The held fzf's pid and, once it waits for the gate, the gate's writer:
+    // fzf stays held until the writer writes or closes.
+    let hold = |pair: &mut Pair, invocations: usize| {
+        pair.show_quick_search();
+        let pids = pair.turns_until(
+            "the held fzf invocation",
+            |pair| fs::read_to_string(pair.root.join("fzf-pids")).unwrap_or_default(),
+            |pids| pids.lines().count() == invocations,
+        );
+        pair.request_leave();
+        assert!(!pair.marker.exists());
+        assert_eq!(pair.turn(), Some(LeaveStep::Wait));
+        let gate = pair.root.join("hold-fzf");
+        let writer = poll_until(
+            "fzf FIFO reader",
+            WAIT_BOUND,
+            |_| match fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&gate)
+            {
+                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => Err(error),
+                opened => Ok(opened),
+            },
+        );
+        let pid = pids.lines().last().unwrap().parse::<u32>().unwrap();
+        (pid, writer.unwrap().unwrap())
+    };
+    // The writer closes at the end of this statement.
+    writeln!(hold(&mut pair, 1).1, "release").unwrap();
     let copies = pair.finish_leave("held fzf", Some(&files));
     assert!(copies >= 1);
     pair.back_to("Files as it was", &files);
+
+    let (fzf, writer) = hold(&mut pair, 2);
+    // A running process's start, which tells it from a later one on its pid.
+    let running = |pid| crate::platform::process(pid).unwrap().filter(|p| !p.ended);
+    let held = [orbit_pid(&pair.session).cast_unsigned(), fzf].map(|pid| (pid, running(pid)));
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        // Unwinding stops the pair first, then closes the gate.
+        let _gate = writer;
+        let _pair = pair;
+        panic!("a forced failure while the leave waits");
+    }));
+    assert!(failed.is_err());
+    for (pid, process) in held {
+        let start = process.expect("a held process").start;
+        let gone = || (!running(pid).is_some_and(|p| p.start == start)).then_some(());
+        let what = format!("pid {pid} (Orbit, then the held fzf) outlived the forced failure");
+        poll_until(&what, WAIT_BOUND, |_| gone().ok_or("running")).unwrap();
+    }
 }
 
 /// The leave key reaching Files after fzf has ended, or written by anyone
@@ -892,7 +907,14 @@ fn quick_search_keys_pick_browse_close_and_leave_with_a_query() {
         text.contains("Tutor header fixture")
     });
     let mut keyboard = pair.keyboard();
-    assert_eq!(pair.quick_entries(), ["orbit.quick"]);
+    let quick = fs::read_dir(&pair.root)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name());
+    let quick: Vec<_> = quick
+        .filter(|name| name.to_string_lossy().contains("quick"))
+        .collect();
+    assert_eq!(quick, ["orbit.quick"]);
     assert!(fs::symlink_metadata(&pair.marker).unwrap().is_file());
     let invocation = fs::read_to_string(pair.root.join("fzf-invocation")).unwrap();
     assert!(invocation.lines().any(|arg| arg == fzf_arguments()[2]));
