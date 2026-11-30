@@ -4,12 +4,8 @@
 //! terminal, viewport, selection or presentation state changes, and nothing
 //! reaches the PTY.
 
-use crate::frame::title_and_directory;
-use libghostty_vt::{
-    Terminal,
-    fmt::{Format, Formatter},
-    screen::Screen as GhosttyScreen,
-};
+use crate::frame::{plain_text, title_and_directory};
+use libghostty_vt::{Terminal, screen::Screen as GhosttyScreen};
 use orbit_protocol::{
     management::{HistoryText, MAX_HISTORY_TEXT_BYTES, Screen},
     session::MAX_METADATA_BYTES,
@@ -31,18 +27,7 @@ pub(crate) fn read(terminal: &Terminal<'static, '_>, revision: u64) -> Option<Hi
         GhosttyScreen::Alternate => Screen::Alternate,
         _ => Screen::Primary,
     };
-    // The formatter's own trim treats a blank cell that carries a combining
-    // mark as blank and drops the mark, so only real spaces are trimmed here.
-    let mut formatter = Formatter::new(terminal).ok()?;
-    formatter
-        .set_format(Format::Plain)
-        .ok()?
-        .set_unwrap(true)
-        .ok()?
-        .set_trim(false)
-        .ok()?;
-    let bytes = formatter.format_alloc(None).ok()?;
-    let text = trimmed(std::str::from_utf8(&bytes).ok()?);
+    let text = plain_text(terminal, None, true)?;
     let (omitted_lines, cut_bytes, text) = fit(&text, MAX_HISTORY_TEXT_BYTES);
     let title = title_and_directory(terminal).0.to_owned();
     let directory = terminal.pwd().ok()?.to_vec();
@@ -61,22 +46,6 @@ pub(crate) fn read(terminal: &Terminal<'static, '_>, revision: u64) -> Option<Hi
         lossy: true,
         text: text.to_owned(),
     })
-}
-
-/// The text with each line's trailing spaces and the trailing blank lines
-/// trimmed, and every control character but line feeds as U+FFFD.
-fn trimmed(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for line in text.split('\n') {
-        out.extend(
-            line.trim_end_matches(' ')
-                .chars()
-                .map(|c| if c.is_control() { '\u{fffd}' } else { c }),
-        );
-        out.push('\n');
-    }
-    out.truncate(out.trim_end_matches('\n').len());
-    out
 }
 
 /// The last whole lines of `text` that fit within `bound` bytes, how many

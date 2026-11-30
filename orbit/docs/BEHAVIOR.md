@@ -323,11 +323,15 @@ sends a client nothing. A request that arrives while a synchronized update is
 held waits for its release or the watchdog ([HOST.md](HOST.md#decisions)), and
 one still waiting when the run ends gets no text. A request that arrives while
 it waits is in flight beside it and gets `Refused(InvalidRequest)`; the read
-stays held. Orbit trims only real trailing spaces, since the formatter's own
-trim drops a combining mark that sits on a blank cell. The unit tests in
+stays held. Visible text, history text and selection copy all go through
+`plain_text` in [src/frame.rs](../src/frame.rs), which trims only real
+trailing spaces, since the formatter's own trim drops a combining mark that
+sits on a blank cell; its unit test
+`plain_lines_trim_spaces_and_replace_controls` covers the trimming and the
+replacement of control characters. The unit tests in
 [src/visible.rs](../src/visible.rs) cover the row layout, a combining mark on
 a space inside and at the end of a row, a viewport scrolled into history, the
-alternate screen, the 1 MiB cut and the replacement of control characters.
+alternate screen and the 1 MiB cut.
 
 The real-PTY visible-text check, with no client attached, reads a title, a
 directory, trailing blanks, wide and combining text and a soft-wrapped row,
@@ -1669,6 +1673,12 @@ triple-clicks punctuation, a space run, which selects and copies as empty,
 the text after a tab and the unwritten cells the tab skips, which select
 nothing, a non-breaking space and a combining mark; making the non-breaking
 space a boundary made it fail.
+`a_copy_keeps_a_combining_mark_on_a_trailing_space` copies rows that end in a
+space carrying a combining mark, real trailing spaces and a row of spaces, and
+gets the marks without the spaces or a trailing line feed; the formatter's own
+trim, the code before `eon-0nn1p.14`, made it fail.
+`the_copy_bound_counts_trimmed_text` copies rows whose padding passes 1 MiB
+but whose trimmed text does not, and refuses a copy whose text passes it.
 `a_drag_back_to_the_press_cell_clears_the_selection` drags away and back and
 finds nothing presented or highlighted; keeping the last selection when a drag
 selects nothing made it fail.

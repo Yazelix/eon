@@ -14,6 +14,9 @@ installation, and proven contract changes.
   (`eon-57t2p.4`).
 - The Rune preview shows the Window menu and close and quit confirmations.
   Quitting another window requires a fresh Enter after the prompt appears.
+- Copied selections keep a combining mark, such as a decomposed accent, that
+  sits on a trailing space, and no longer end in a stray line feed after a row
+  of spaces (`eon-0nn1p.14`).
 - `eon agent slot ls` unions eight `/proc/locks` reads to avoid dropping live
   slot holders and waiters when concurrent lock churn shifts `/proc/locks`
   across page boundaries (`eon-3vomn`).

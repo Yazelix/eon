@@ -90,8 +90,9 @@ Mars, Mars Next, or another project by default.
   The current upstream git pin builds Ghostty vt-1.0.2 `573c4a21`;
   `Formatter::set_selection` takes a snapshot of `Terminal::selection` or a
   row-local `Terminal::select`, and refuses one from another terminal.
-  Orbit explicitly disables formatter trimming for visible/history reads to
-  preserve combining marks on spaces (`eon-9rtt.9`).
+  Orbit explicitly disables formatter trimming for every plain-text read
+  (visible, history and copy, through `frame::plain_text`) to preserve
+  combining marks on spaces (`eon-9rtt.9`, `eon-0nn1p.14`).
   The Formatter proof records why hidden terminal state cannot form an exact
   checkpoint. Study the public read-only surface for dimensions, styled cells
   and graphemes, cursor, title, working directory, hyperlinks, images, and
