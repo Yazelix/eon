@@ -606,7 +606,7 @@ mod appkit {
     fn wait_until(limit: Duration, step: Duration, mut pred: impl FnMut() -> bool) -> bool {
         let end = Instant::now() + limit;
         while Instant::now() < end && !pred() {
-            thread::sleep(step);
+            thread::sleep(end.saturating_duration_since(Instant::now()).min(step));
         }
         pred()
     }
@@ -655,24 +655,34 @@ mod appkit {
         );
         let host = env::var("EON_APPKIT_HOST").unwrap_or_else(|_| "venus".into());
         thread::spawn(move || {
-            let (pid, mut last_open) = (std::process::id().to_string(), None);
-            let bundle = dir.join("Worker.app");
-            let startup_deadline = Instant::now() + sec(15);
+            let (pid, mut paced, mut after_open) = (std::process::id().to_string(), None, false);
+            let (bundle, startup_deadline) = (dir.join("Worker.app"), Instant::now() + sec(15));
+            let mut hides = 0u32;
             let ready = wait_until(sec(15), ms(25), || {
-                let want = last_open.is_none_or(|t: Instant| t.elapsed() >= ms(400));
-                let (focused, reopen) = on_main(|m| {
+                let want = paced.is_none_or(|t: Instant| t.elapsed() >= ms(400));
+                let (focused, step) = on_main(|m| {
                     let ok = focus_window(m, true);
                     let app = NSApplication::sharedApplication(m);
-                    let reopen = want && matches!(ok, Ok(false)) && !app.isActive() && {
+                    let step = (want && matches!(ok, Ok(false)) && !app.isActive() && {
                         let running = NSRunningApplication::currentApplication();
                         running.isFinishedLaunching()
                             && running.bundleIdentifier().is_some()
                             && (app.activationPolicy() == NSApplicationActivationPolicy::Regular
                                 || app.setActivationPolicy(NSApplicationActivationPolicy::Regular))
-                    };
-                    (matches!(ok, Ok(true)), reopen)
+                    })
+                    .then(|| {
+                        let front = NSWorkspace::sharedWorkspace()
+                            .frontmostApplication()
+                            .is_some_and(|f| f.processIdentifier() == std::process::id() as i32);
+                        let left = startup_deadline.saturating_duration_since(Instant::now());
+                        activation_step(front, after_open, left >= ms(500))
+                    });
+                    if step == Some(Activation::Hide) {
+                        app.hide(None);
+                    }
+                    (matches!(ok, Ok(true)), step)
                 });
-                if reopen && Instant::now() < startup_deadline {
+                if step == Some(Activation::Open) && Instant::now() < startup_deadline {
                     // Launch Services supplies activation context for the registered worker.
                     // If it starts a new instance, --list makes that invocation exit immediately.
                     match Command::new("/usr/bin/open")
@@ -682,27 +692,30 @@ mod appkit {
                         .stdin(Stdio::null())
                         .spawn()
                         .and_then(|mut open| {
-                            let end = startup_deadline.min(Instant::now() + ms(400));
-                            loop {
-                                if let Ok(Some(status)) = open.try_wait() {
-                                    return Ok(status);
-                                }
-                                let rest = end.saturating_duration_since(Instant::now());
-                                if rest.is_zero() {
-                                    break;
-                                }
-                                thread::sleep(rest.min(ms(10)));
+                            let limit = startup_deadline.saturating_duration_since(Instant::now());
+                            let mut status = None;
+                            wait_until(limit.min(ms(400)), ms(10), || {
+                                status = status.or_else(|| open.try_wait().ok().flatten());
+                                status.is_some()
+                            });
+                            if status.is_none() {
+                                let _ = open.kill();
                             }
-                            let _ = open.kill();
-                            open.wait()
+                            status.map_or_else(|| open.wait(), Ok)
                         }) {
                         Ok(status) if status.success() => {}
                         result => eprintln!("activate worker with open: {result:?}"),
                     }
-                    last_open = Some(Instant::now());
+                }
+                hides += u32::from(step == Some(Activation::Hide));
+                if let Some(step) = step {
+                    (paced, after_open) = (Some(Instant::now()), step == Activation::Open);
                 }
                 focused
             });
+            if hides > 0 {
+                eprintln!("startup: hid {hides}x to resync activation");
+            }
             let metrics = if ready {
                 let res = match fixture.as_str() {
                     "static-echo" => drive_echo(&dir),
@@ -726,9 +739,9 @@ mod appkit {
                         front.and_then(|app| app.bundleIdentifier().map(|id| id.to_string()));
                     (d, a, v, front_pid, front_bundle)
                 });
-                let requested = last_open.is_some();
                 json!({"driver_error": format!(
-                    "startup timeout (15s): {d} (active={a}, visible={v}, reopen_requested={requested}, worker_pid={pid}, frontmost_pid={front_pid:?}, frontmost_bundle={front_bundle:?})"
+                    "startup timeout (15s): {d} (active={a}, visible={v}, reopen_requested={}, hides={hides}, worker_pid={pid}, frontmost_pid={front_pid:?}, frontmost_bundle={front_bundle:?})",
+                    paced.is_some()
                 )})
             };
             let _ = fs::write(&out_metrics, serde_json::to_string(&metrics).unwrap());
