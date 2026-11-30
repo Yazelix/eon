@@ -297,7 +297,8 @@ fn google_collection_projects_all_groups_independently_of_selection() {
     assert!(snapshot.codex_quota.is_none() && snapshot.claude_quota.is_none());
     assert!(quotas.codex.worker.is_none() && quotas.claude.worker.is_none());
     assert_eq!(snapshot.google_quota.as_ref().unwrap().windows.len(), 4);
-    let json: Value = serde_json::from_str(&crate::workspace::json(&snapshot)).unwrap();
+    let json = crate::workspace::json_text(&crate::workspace::json(&snapshot));
+    let json = serde_json::from_str::<serde_json::Value>(&json).unwrap();
     assert_eq!(json["google_quota"]["windows"].as_array().unwrap().len(), 4);
     assert_eq!(
         json["google_quota"]["observed_at"],

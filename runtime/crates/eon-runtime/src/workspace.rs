@@ -7,15 +7,16 @@ use eon_workspace_protocol::shortcuts::{
     EffectiveBinding, EffectiveKeymap, EffectivePopup, ReservedChord,
 };
 use eon_workspace_protocol::v51::{
-    Action, Attention, AttentionKind, AttentionState, BusyTerminals, ClaudeQuota, ClaudeQuotaState,
-    CloseEnd, CodexQuota, CodexQuotaState, Column as SnapshotColumn, Direction, Editing,
-    FILES_ENTRY, Failure, GoogleQuotaState, InputLock, InvokeIntent, MAX_COLUMNS,
+    Action, Attention, AttentionKind, AttentionState, BusyTerminal, BusyTerminals, ClaudeQuota,
+    ClaudeQuotaState, CloseEnd, CodexQuota, CodexQuotaState, Column as SnapshotColumn, Direction,
+    Editing, FILES_ENTRY, Failure, GoogleQuotaState, InputLock, InvokeIntent, MAX_COLUMNS,
     MAX_DIRECTORY_BYTES, MAX_SESSIONS, MAX_TABS, PROJECT_ENTRY, Pane as SnapshotPane,
     Popup as SnapshotPopup, PopupEntry as SnapshotEntry, PopupKey, PopupTarget, QuotaFailure,
     QuotaWindow, Screen, Sent, Side, Sidebar, Snapshot, Tab as SnapshotTab, TargetId,
     TerminalHistory, TerminalTarget, TerminalText, WorkspaceAction, WorkspaceTarget,
     check_popup_action,
 };
+use serde::Serialize;
 use std::{
     collections::VecDeque,
     ffi::OsString,
@@ -3689,9 +3690,13 @@ pub(crate) fn human_attention(attention: Option<&Attention>) -> String {
     )
 }
 
-/// The calling terminal's JSON envelope field or human header line.
-pub(crate) fn caller_output(snapshot: &Snapshot, session: Option<&str>, json: bool) -> String {
-    let caller = session.and_then(|session| {
+/// The calling terminal's terminal, tab, and pane or popup, when `session`
+/// names one in the snapshot.
+pub(crate) fn find_caller<'a>(
+    snapshot: &'a Snapshot,
+    session: Option<&'a str>,
+) -> Option<(&'a str, &'a str, Option<&'a str>, Option<&'a str>)> {
+    session.and_then(|session| {
         snapshot.tabs.iter().find_map(|tab| {
             if let Some((_, _, pane)) =
                 column_panes(tab).find(|(_, _, pane)| pane.session == session)
@@ -3704,154 +3709,98 @@ pub(crate) fn caller_output(snapshot: &Snapshot, session: Option<&str>, json: bo
                     .map(|popup| (session, tab.id.as_str(), None, Some(popup.id.as_str())))
             }
         })
-    });
-    let Some((terminal, tab, pane, popup)) = caller else {
-        return if json {
-            "\"caller\":null,".into()
-        } else {
-            String::new()
-        };
-    };
-    if json {
-        let mut output = format!(
-            "\"caller\":{{\"terminal\":\"{}\",\"tab\":\"{}\",\"pane\":",
-            json_escape(terminal),
-            json_escape(tab)
-        );
-        json_option(&mut output, pane);
-        output.push_str(",\"popup\":");
-        json_option(&mut output, popup);
-        output.push_str("},");
-        output
-    } else {
-        format!(
-            "caller terminal={terminal} tab={tab} pane={} popup={}\n",
-            pane.unwrap_or("none"),
-            popup.unwrap_or("none")
-        )
+    })
+}
+
+fn screen_name(screen: Screen) -> &'static str {
+    match screen {
+        Screen::Primary => "primary",
+        Screen::Alternate => "alternate",
     }
 }
 
 /// `eon pane read --json` without the generation and window the CLI puts in
 /// front (EON-C35).
-pub(crate) fn terminal_text_json(read: &TerminalText) -> String {
-    format!(
-        "{{{},\"revision\":{},\"screen\":\"{}\",\"rows\":{},\"columns\":{},\"title\":\"{}\",\"directory\":{},\"text\":\"{}\",\"omitted_rows\":{},\"lossy\":true}}\n",
-        terminal_json(&read.target, read.caller.as_ref()),
-        read.revision,
-        match read.screen {
-            Screen::Primary => "primary",
-            Screen::Alternate => "alternate",
-        },
-        read.rows,
-        read.columns,
-        json_escape(&read.title),
-        json_path(&read.directory),
-        json_escape(&read.text),
-        read.omitted_rows,
-    )
+pub(crate) fn terminal_text_json(read: &TerminalText) -> impl Serialize {
+    object! {
+        #[serde(flatten)] target: terminal_json(&read.target, read.caller.as_ref()),
+        revision: read.revision, screen: screen_name(read.screen), rows: read.rows,
+        columns: read.columns, title: &read.title, directory: path_json(&read.directory),
+        text: &read.text, omitted_rows: read.omitted_rows, lossy: true,
+    }
 }
 
 /// `eon pane history --json` without the generation and window the CLI puts
 /// in front (EON-C35): `eon pane read`'s fields, with `omitted_lines` and
 /// `cut_bytes` in place of `omitted_rows`.
-pub(crate) fn terminal_history_json(history: &TerminalHistory) -> String {
-    format!(
-        "{{{},\"revision\":{},\"screen\":\"{}\",\"rows\":{},\"columns\":{},\"title\":\"{}\",\"directory\":{},\"text\":\"{}\",\"omitted_lines\":{},\"cut_bytes\":{},\"lossy\":true}}\n",
-        terminal_json(&history.target, history.caller.as_ref()),
-        history.revision,
-        match history.screen {
-            Screen::Primary => "primary",
-            Screen::Alternate => "alternate",
-        },
-        history.rows,
-        history.columns,
-        json_escape(&history.title),
-        json_path(&history.directory),
-        json_escape(&history.text),
-        history.omitted_lines,
-        history.cut_bytes,
-    )
+pub(crate) fn terminal_history_json(history: &TerminalHistory) -> impl Serialize {
+    object! {
+        #[serde(flatten)] target: terminal_json(&history.target, history.caller.as_ref()),
+        revision: history.revision, screen: screen_name(history.screen), rows: history.rows,
+        columns: history.columns, title: &history.title, directory: path_json(&history.directory),
+        text: &history.text, omitted_lines: history.omitted_lines, cut_bytes: history.cut_bytes,
+        lossy: true,
+    }
 }
 
 /// `eon pane history --edit --json` without the generation and window the
 /// CLI puts in front (EON-C35): the target, then the Scrollback popup that
 /// opened its snapshot in the target's tab.
-pub(crate) fn terminal_editing_json(editing: &Editing) -> String {
-    let popup = match &editing.popup.id {
-        TargetId::Popup(id) | TargetId::Pane(id) => id,
-    };
-    format!(
-        "{{{},\"scrollback\":{{\"popup\":\"{}\",\"terminal\":\"{}\"}}}}\n",
-        terminal_json(&editing.target, editing.caller.as_ref()),
-        json_escape(popup),
-        json_escape(&editing.popup.terminal),
-    )
+pub(crate) fn terminal_editing_json(editing: &Editing) -> impl Serialize {
+    let (TargetId::Popup(popup) | TargetId::Pane(popup)) = &editing.popup.id;
+    object! {
+        #[serde(flatten)] target: terminal_json(&editing.target, editing.caller.as_ref()),
+        scrollback: object! { popup, terminal: &editing.popup.terminal },
+    }
 }
 
 /// `eon pane send --json` without the generation and window the CLI puts in
 /// front (EON-C36): what reached the target, `keys` acknowledged `--key`
 /// requests, and the failure of the Enter after the paste or of the key after
 /// `keys`. No bytes means no paste, so `bracketed` is null.
-pub(crate) fn terminal_sent_json(
-    sent: &Sent,
+pub(crate) fn terminal_sent_json<'a>(
+    sent: &'a Sent,
     bytes: usize,
     enter: bool,
     keys: usize,
-    error: Option<&Failure>,
-) -> String {
-    let bracketed = if bytes == 0 {
-        "null".into()
-    } else {
-        sent.bracketed.to_string()
-    };
-    let error = error.map_or_else(String::new, |error| {
-        format!(
-            ",\"error\":{{\"code\":\"{}\",\"detail\":\"{}\"}}",
-            json_escape(&error.code),
-            json_escape(&error.detail)
-        )
-    });
-    format!(
-        "{{{},\"bytes\":{bytes},\"bracketed\":{bracketed},\"enter\":{enter},\"keys\":{keys}{error}}}\n",
-        terminal_json(&sent.target, sent.caller.as_ref())
-    )
+    error: Option<&'a Failure>,
+) -> impl Serialize {
+    object! {
+        #[serde(flatten)] target: terminal_json(&sent.target, sent.caller.as_ref()),
+        bytes, bracketed: (bytes != 0).then_some(sent.bracketed), enter, keys,
+        #[serde(flatten)] error: error.map(|error| object! { error: failure_object(error) }),
+    }
 }
 
 /// A target's `session`, `tab`, `pane`, `popup` and `terminal`, then the
 /// calling terminal as `eon session` reports `caller`.
-fn terminal_json(target: &TerminalTarget, caller: Option<&TerminalTarget>) -> String {
-    let caller = caller.map_or_else(
-        || "null".into(),
-        |caller| {
-            format!(
-                "{{\"terminal\":\"{}\",\"tab\":\"{}\",{}}}",
-                json_escape(&caller.terminal),
-                json_escape(&caller.tab),
-                target_id_json(&caller.id)
-            )
-        },
-    );
-    format!(
-        "\"session\":\"{}\",\"tab\":\"{}\",{},\"terminal\":\"{}\",\"caller\":{caller}",
-        json_escape(&target.workspace),
-        json_escape(&target.tab),
-        target_id_json(&target.id),
-        json_escape(&target.terminal)
-    )
+fn terminal_json<'a>(
+    target: &'a TerminalTarget,
+    caller: Option<&'a TerminalTarget>,
+) -> impl Serialize {
+    object! { #[serde(flatten)] target: target_json(target), caller: caller.map(caller_json) }
 }
 
-/// `pane` and `popup`, one of them null, as `caller` reports them.
-pub(crate) fn target_id_json(id: &TargetId) -> String {
-    let (pane, popup) = match id {
-        TargetId::Pane(id) => (Some(id.as_str()), None),
-        TargetId::Popup(id) => (None, Some(id.as_str())),
-    };
-    let mut output = "\"pane\":".to_owned();
-    json_option(&mut output, pane);
-    output.push_str(",\"popup\":");
-    json_option(&mut output, popup);
-    output
+/// A target's `session`, `tab`, `pane`, `popup` and `terminal`.
+pub(crate) fn target_json(target: &TerminalTarget) -> impl Serialize {
+    let (pane, popup) = target_ids(&target.id);
+    object! {
+        session: &target.workspace, tab: &target.tab, pane, popup, terminal: &target.terminal,
+    }
+}
+
+/// The calling terminal as `eon session` reports `caller`.
+pub(crate) fn caller_json(caller: &TerminalTarget) -> impl Serialize {
+    let (pane, popup) = target_ids(&caller.id);
+    object! { terminal: &caller.terminal, tab: &caller.tab, pane, popup }
+}
+
+/// `pane` and `popup`, one of them null.
+fn target_ids(id: &TargetId) -> (Option<&str>, Option<&str>) {
+    match id {
+        TargetId::Pane(id) => (Some(id), None),
+        TargetId::Popup(id) => (None, Some(id)),
+    }
 }
 
 pub(crate) fn human(snapshot: &Snapshot) -> String {
@@ -3955,226 +3904,117 @@ pub(crate) fn human_busy(busy: Option<&BusyTerminals>) -> String {
     output
 }
 
-/// The window's busy terminals as `busy`, null when unknown (EON-C10); each
-/// terminal's name only with `names`.
-pub(crate) fn json_busy(output: &mut String, busy: Option<&BusyTerminals>, names: bool) {
-    let Some(busy) = busy else {
-        output.push_str("null");
-        return;
-    };
-    output.push_str("{\"terminals\":[");
-    for (index, terminal) in busy.terminals.iter().enumerate() {
-        if index != 0 {
-            output.push(',');
-        }
-        let (pane, popup) = match &terminal.target.id {
-            TargetId::Pane(id) => (Some(id.as_str()), None),
-            TargetId::Popup(id) => (None, Some(id.as_str())),
-        };
-        output.push_str(&format!(
-            "{{\"session\":\"{}\",\"tab\":\"{}\",\"pane\":",
-            json_escape(&terminal.target.workspace),
-            json_escape(&terminal.target.tab),
-        ));
-        json_option(output, pane);
-        output.push_str(",\"popup\":");
-        json_option(output, popup);
-        output.push_str(&format!(
-            ",\"terminal\":\"{}\"",
-            json_escape(&terminal.target.terminal)
-        ));
-        if names {
-            output.push_str(&format!(",\"name\":\"{}\"", json_escape(&terminal.name)));
-        }
-        output.push('}');
+/// The window's busy terminals as `busy` (EON-C10); each terminal's name only
+/// with `names`.
+pub(crate) fn busy_json(terminals: &[BusyTerminal], omitted: u16, names: bool) -> impl Serialize {
+    object! {
+        terminals: terminals.iter().map(|terminal| object! {
+            #[serde(flatten)] target: target_json(&terminal.target),
+            #[serde(flatten)] name: names.then(|| object! { name: &terminal.name }),
+        }).collect::<Vec<_>>(),
+        omitted,
     }
-    output.push_str(&format!("],\"omitted\":{}}}", busy.omitted));
 }
 
-pub(crate) fn json_pane(output: &mut String, pane: &SnapshotPane, column: usize, expanded: bool) {
-    output.push_str(&format!(
-        "{{\"id\":\"{}\",\"column\":{},\"expanded\":{},\"terminal\":\"{}\",\"endpoint\":{},\"live\":{},\"label\":\"{}\",\"pinned_name\":",
-        json_escape(&pane.id),
-        column,
-        expanded,
-        json_escape(&pane.session),
-        json_path(&pane.endpoint),
-        pane.live,
-        json_escape(&pane.label),
-    ));
-    json_option(output, pane.pinned_name.as_deref());
-    output.push_str(",\"tag\":");
-    json_option(output, pane.tag.as_deref());
-    output.push_str(",\"attention\":");
-    json_attention(output, pane.attention.as_ref());
-    output.push('}');
-}
-
-pub(crate) fn json_popup(output: &mut String, popup: &SnapshotPopup, chosen: bool) {
-    output.push_str(&format!(
-        "{{\"id\":\"{}\",\"entry\":\"{}\",\"terminal\":\"{}\",\"endpoint\":{},\"chosen\":{},\"attention\":",
-        json_escape(&popup.id), json_escape(&popup.entry), json_escape(&popup.session),
-        json_path(&popup.endpoint), chosen
-    ));
-    json_attention(output, popup.attention.as_ref());
-    output.push('}');
-}
-
-pub(crate) fn json_tab(output: &mut String, tab: &SnapshotTab) {
-    output.push_str(&format!(
-        "{{\"id\":\"{}\",\"directory\":{},\"pending\":{},\"selected_pane\":",
-        json_escape(&tab.id),
-        json_path(&tab.directory),
-        tab.pending
-    ));
-    json_option(output, tab.selected_pane.as_deref());
-    output.push_str(",\"selected_popup\":");
-    json_option(output, tab.selected_popup.as_deref());
-    output.push_str(",\"attention_rollup\":");
-    json_option(output, tab.attention_rollup.map(attention_name));
-    output.push_str(",\"panes\":[");
-    for (index, (column, expanded, pane)) in column_panes(tab).enumerate() {
-        if index != 0 {
-            output.push(',');
-        }
-        json_pane(output, pane, column + 1, expanded);
+pub(crate) fn pane_json(pane: &SnapshotPane, column: usize, expanded: bool) -> impl Serialize {
+    object! {
+        id: &pane.id, column, expanded, terminal: &pane.session,
+        endpoint: path_json(&pane.endpoint), live: pane.live, label: &pane.label,
+        pinned_name: &pane.pinned_name, tag: &pane.tag,
+        attention: attention_json(pane.attention.as_ref()),
     }
-    output.push_str("],\"popups\":[");
-    for (index, popup) in tab.popups.iter().enumerate() {
-        if index != 0 {
-            output.push(',');
-        }
-        json_popup(
-            output,
-            popup,
-            tab.selected_popup.as_deref() == Some(&popup.id),
-        );
-    }
-    output.push_str("]}");
 }
 
-pub(crate) fn json_inventory(hosts: &[eon_workspace_protocol::v51::TerminalInventory]) -> String {
+pub(crate) fn snapshot_popup_json(popup: &SnapshotPopup, chosen: bool) -> impl Serialize {
+    object! {
+        id: &popup.id, entry: &popup.entry, terminal: &popup.session,
+        endpoint: path_json(&popup.endpoint), chosen,
+        attention: attention_json(popup.attention.as_ref()),
+    }
+}
+
+pub(crate) fn tab_json(tab: &SnapshotTab) -> impl Serialize {
+    object! {
+        id: &tab.id, directory: path_json(&tab.directory), pending: tab.pending,
+        selected_pane: &tab.selected_pane, selected_popup: &tab.selected_popup,
+        attention_rollup: tab.attention_rollup.map(attention_name),
+        panes: column_panes(tab)
+            .map(|(column, expanded, pane)| pane_json(pane, column + 1, expanded))
+            .collect::<Vec<_>>(),
+        popups: tab.popups.iter()
+            .map(|popup| {
+                snapshot_popup_json(popup, tab.selected_popup.as_deref() == Some(&popup.id))
+            })
+            .collect::<Vec<_>>(),
+    }
+}
+
+pub(crate) fn json_inventory(
+    hosts: &[eon_workspace_protocol::v51::TerminalInventory],
+) -> serde_json::Value {
     serde_json::Value::Array(hosts.iter().map(|host| serde_json::json!({
         "terminal": host.terminal, "run": host.run, "origin_build": host.origin_build,
         "management_version": host.management_version, "record_generation": host.record_generation,
         "orbs": host.orbs, "orbf": host.orbf,
-    })).collect()).to_string()
+    })).collect())
 }
 
-pub(crate) fn json(snapshot: &Snapshot) -> String {
+pub(crate) fn json(snapshot: &Snapshot) -> impl Serialize {
     let focus = snapshot.focus.as_ref().map(|focus| serde_json::json!({
         "window_focused": focus.window_focused,
         "target": focus.target.as_ref().map(|target| {
-            let (pane, popup) = match &target.id {
-                TargetId::Pane(id) => (Some(id), None),
-                TargetId::Popup(id) => (None, Some(id)),
-            };
+            let (pane, popup) = target_ids(&target.id);
             serde_json::json!({"session": target.workspace, "tab": target.tab, "pane": pane, "popup": popup, "terminal": target.terminal})
         }),
     }));
-    let mut output = format!(
-        "{{\"focus\":{},\"created_build\":\"{}\",\"active_build\":\"{}\",\"active_tab\":\"{}\",\"input_locked\":{},\"geometry\":{{\"side_margin\":{},\"vertical_margin\":{}}},\"entries\":[",
-        serde_json::to_string(&focus).expect("focus JSON is representable"),
-        json_escape(&snapshot.created_build),
-        json_escape(&snapshot.active_build),
-        json_escape(&snapshot.active_tab),
-        snapshot.input_locked,
-        snapshot.geometry.side_margin,
-        snapshot.geometry.vertical_margin
-    );
-    for (index, entry) in snapshot.entries.iter().enumerate() {
-        if index != 0 {
-            output.push(',');
-        }
-        output.push_str(&format!(
-            "{{\"id\":\"{}\",\"label\":\"{}\",\"keybinding\":",
-            json_escape(&entry.id),
-            json_escape(&entry.label),
-        ));
-        let (keybinding, overridden_by, default) = match &entry.shortcut {
-            PopupKey::Bound(shortcut) => (Some(shortcut_text(shortcut)), None, None),
-            PopupKey::Unbound => (None, None, None),
-            PopupKey::Overridden { default, by } => {
-                (None, Some(by.as_str()), Some(shortcut_text(default)))
-            }
+    let google_quota = snapshot.google_quota.as_ref().map(|quota| {
+        let state = match quota.state {
+            GoogleQuotaState::Fresh => "fresh",
+            GoogleQuotaState::Stale => "stale",
         };
-        json_option(&mut output, keybinding.as_deref());
-        output.push_str(",\"overridden_by\":");
-        json_option(&mut output, overridden_by);
-        output.push_str(",\"default_keybinding\":");
-        json_option(&mut output, default.as_deref());
-        output.push('}');
-    }
-    output.push_str("],\"tabs\":[");
-    for (tab_index, tab) in snapshot.tabs.iter().enumerate() {
-        if tab_index != 0 {
-            output.push(',');
-        }
-        json_tab(&mut output, tab);
-    }
-    output.push_str(&format!(
-        "],\"sidebar\":\"{}\",\"codex_quota\":",
-        sidebar_name(snapshot.sidebar)
-    ));
-    json_codex_quota(&mut output, snapshot.codex_quota.as_ref());
-    output.push_str(",\"claude_quota\":");
-    json_claude_quota(&mut output, snapshot.claude_quota.as_ref());
-    output.push_str(",\"google_quota\":");
-    json_quota(
-        &mut output,
-        snapshot.google_quota.as_ref().map(|quota| {
-            let state = match quota.state {
-                GoogleQuotaState::Fresh => "fresh",
-                GoogleQuotaState::Stale => "stale",
-            };
-            (state, quota.observed_at, quota.windows.as_slice())
-        }),
-    );
-    output.push_str(",\"codex_quota_failure\":");
-    json_quota_failure(&mut output, snapshot.codex_quota_failure);
-    output.push_str(",\"claude_quota_failure\":");
-    json_quota_failure(&mut output, snapshot.claude_quota_failure);
-    output.push_str(",\"google_quota_failure\":");
-    json_quota_failure(&mut output, snapshot.google_quota_failure);
-    output.push_str(",\"attention_queue\":[");
-    for (index, entry) in snapshot.attention_queue.iter().enumerate() {
-        if index != 0 {
-            output.push(',');
-        }
-        output.push_str(&format!(
-            "{{\"session\":\"{}\",\"tab\":\"{}\",\"target\":\"{}\",\"attention\":",
-            json_escape(&entry.workspace),
-            json_escape(&entry.tab),
-            json_escape(&entry.target),
-        ));
-        json_attention(&mut output, Some(&entry.attention));
-        output.push('}');
-    }
-    output.push_str("],\"running\":");
-    if let Some(running) = &snapshot.running {
-        output.push_str("{\"this\":");
-        json_window(&mut output, &running.this, false);
-        output.push_str(",\"others\":");
-        if let Some(others) = &running.others {
-            output.push('[');
-            for (index, entry) in others.iter().enumerate() {
-                if index != 0 {
-                    output.push(',');
+        quota_json(state, quota.observed_at, &quota.windows)
+    });
+    object! {
+        focus, created_build: &snapshot.created_build, active_build: &snapshot.active_build,
+        active_tab: &snapshot.active_tab, input_locked: snapshot.input_locked,
+        geometry: object! {
+            side_margin: snapshot.geometry.side_margin,
+            vertical_margin: snapshot.geometry.vertical_margin,
+        },
+        entries: snapshot.entries.iter().map(|entry| {
+            let (keybinding, overridden_by, default_keybinding) = match &entry.shortcut {
+                PopupKey::Bound(shortcut) => (Some(shortcut_text(shortcut)), None, None),
+                PopupKey::Unbound => (None, None, None),
+                PopupKey::Overridden { default, by } => {
+                    (None, Some(by.as_str()), Some(shortcut_text(default)))
                 }
-                json_window(&mut output, entry, true);
+            };
+            object! {
+                id: &entry.id, label: &entry.label, keybinding, overridden_by, default_keybinding,
             }
-            output.push(']');
-        } else {
-            output.push_str("null");
-        }
-        output.push_str(&format!(",\"omitted\":{}}}", running.omitted));
-    } else {
-        output.push_str("null");
+        }).collect::<Vec<_>>(),
+        tabs: snapshot.tabs.iter().map(tab_json).collect::<Vec<_>>(),
+        sidebar: sidebar_name(snapshot.sidebar),
+        codex_quota: codex_quota_json(snapshot.codex_quota.as_ref()),
+        claude_quota: claude_quota_json(snapshot.claude_quota.as_ref()),
+        google_quota,
+        codex_quota_failure: snapshot.codex_quota_failure.map(quota_failure_json),
+        claude_quota_failure: snapshot.claude_quota_failure.map(quota_failure_json),
+        google_quota_failure: snapshot.google_quota_failure.map(quota_failure_json),
+        attention_queue: snapshot.attention_queue.iter().map(|entry| object! {
+            session: &entry.workspace, tab: &entry.tab, target: &entry.target,
+            attention: attention_json(Some(&entry.attention)),
+        }).collect::<Vec<_>>(),
+        running: snapshot.running.as_ref().map(|running| object! {
+            this: window_json(&running.this, false),
+            others: running.others.as_ref()
+                .map(|others| {
+                    others.iter().map(|entry| window_json(entry, true)).collect::<Vec<_>>()
+                }),
+            omitted: running.omitted,
+        }),
+        busy: snapshot.busy.as_ref().map(|busy| busy_json(&busy.terminals, busy.omitted, true)),
     }
-    output.push_str(",\"busy\":");
-    json_busy(&mut output, snapshot.busy.as_ref(), true);
-    output.push_str("}\n");
-    output
 }
 
 fn window_state(state: eon_workspace_protocol::v51::WindowState) -> &'static str {
@@ -4186,78 +4026,40 @@ fn window_state(state: eon_workspace_protocol::v51::WindowState) -> &'static str
     }
 }
 
-fn json_window(
-    output: &mut String,
+fn window_json(
     entry: &eon_workspace_protocol::v51::WindowEntry,
     include_state: bool,
-) {
-    output.push_str("{\"window\":");
-    json_option(output, entry.window.as_deref());
-    output.push_str(&format!(
-        ",\"generation\":\"{}\",\"created_build\":",
-        json_escape(&entry.generation)
-    ));
-    json_option(output, entry.created_build.as_deref());
-    output.push_str(",\"active_build\":");
-    json_option(output, entry.active_build.as_deref());
-    output.push_str(",\"name\":");
-    json_option(output, entry.name.as_deref());
-    output.push_str(&format!(
-        ",\"started_at\":{},\"live_terminals\":{}",
-        entry
-            .started_at
-            .map_or_else(|| "null".into(), |v| v.to_string()),
-        entry
-            .live_terminals
-            .map_or_else(|| "null".into(), |v| v.to_string())
-    ));
-    // Read here from the window's own root, not from the EONW entry (eon-yp6vg.7.4).
-    output.push_str(&format!(
-        ",\"client\":\"{}\"",
-        super::windows::client(entry.window.as_deref())
-    ));
-    if include_state {
-        output.push_str(&format!(",\"state\":\"{}\"", window_state(entry.state)));
+) -> impl Serialize {
+    object! {
+        window: &entry.window, generation: &entry.generation,
+        created_build: &entry.created_build, active_build: &entry.active_build, name: &entry.name,
+        started_at: entry.started_at, live_terminals: entry.live_terminals,
+        // Read here from the window's own root, not from the EONW entry (eon-yp6vg.7.4).
+        client: super::windows::client(entry.window.as_deref()),
+        #[serde(flatten)]
+        state: include_state.then(|| object! { state: window_state(entry.state) }),
     }
-    output.push('}');
 }
 
 /// The full attention record, or `null` without attention.
-pub(crate) fn json_attention(output: &mut String, attention: Option<&Attention>) {
+pub(crate) fn attention_json(attention: Option<&Attention>) -> Option<impl Serialize> {
     let (Some(state), app, name) = attention_fields(attention) else {
-        output.push_str("null");
-        return;
+        return None;
     };
-    output.push_str(&format!("{{\"state\":\"{state}\",\"app\":"));
-    json_option(output, app);
-    output.push_str(",\"name\":");
-    json_option(output, name);
-    if let Some(record) = attention.and_then(|attention| attention.record.as_ref()) {
-        output.push_str(",\"kind\":");
-        json_option(output, record.kind.map(attention_kind_name));
-        output.push_str(&format!(
-            ",\"progress\":{},\"title\":",
-            record
-                .progress
-                .map_or_else(|| "null".into(), |progress| progress.to_string())
-        ));
-        json_option(
-            output,
-            Some(record.title.as_str()).filter(|text| !text.is_empty()),
-        );
-        output.push_str(",\"message\":");
-        json_option(
-            output,
-            Some(record.message.as_str()).filter(|text| !text.is_empty()),
-        );
-        output.push_str(&format!(
-            ",\"changed_at\":{},\"stale\":{},\"others\":{}",
-            record.changed_at, record.stale, record.others
-        ));
-    } else {
-        output.push_str(",\"kind\":null,\"progress\":null,\"title\":null,\"message\":null,\"changed_at\":null,\"stale\":null,\"others\":null");
+    let record = attention.and_then(|attention| attention.record.as_ref());
+    fn text(text: &str) -> Option<&str> {
+        Some(text).filter(|text| !text.is_empty())
     }
-    output.push('}');
+    Some(object! {
+        state, app, name,
+        kind: record.and_then(|record| record.kind.map(attention_kind_name)),
+        progress: record.and_then(|record| record.progress),
+        title: record.and_then(|record| text(&record.title)),
+        message: record.and_then(|record| text(&record.message)),
+        changed_at: record.map(|record| record.changed_at),
+        stale: record.map(|record| record.stale),
+        others: record.map(|record| record.others),
+    })
 }
 
 /// `eon agent`'s quota facts (EON-C40): the session JSON's Codex and Claude keys, then where
@@ -4268,93 +4070,59 @@ pub(crate) fn quota_facts_json(
     sources: serde_json::Map<String, serde_json::Value>,
     unreadable: serde_json::Map<String, serde_json::Value>,
 ) -> String {
-    let mut output = String::from("{\"codex_quota\":");
-    json_codex_quota(&mut output, codex.0);
-    output.push_str(",\"claude_quota\":");
-    json_claude_quota(&mut output, claude.0);
-    output.push_str(",\"codex_quota_failure\":");
-    json_quota_failure(&mut output, codex.1);
-    output.push_str(",\"claude_quota_failure\":");
-    json_quota_failure(&mut output, claude.1);
-    output.push_str(&format!(
-        ",\"quota_source\":{},\"quota_unreadable\":{}}}",
-        serde_json::Value::Object(sources),
-        serde_json::Value::Object(unreadable)
-    ));
-    output
+    let facts = object! {
+        codex_quota: codex_quota_json(codex.0), claude_quota: claude_quota_json(claude.0),
+        codex_quota_failure: codex.1.map(quota_failure_json),
+        claude_quota_failure: claude.1.map(quota_failure_json),
+        quota_source: sources, quota_unreadable: unreadable,
+    };
+    // serde_json's own escaping, which the sources and reasons always had: the quota
+    // facts carry no control characters (EON-C27).
+    serde_json::to_string(&facts).expect("quota facts JSON is representable")
 }
 
-fn json_codex_quota(output: &mut String, quota: Option<&CodexQuota>) {
-    json_quota(
-        output,
-        quota.map(|quota| {
-            let state = match quota.state {
-                CodexQuotaState::Fresh => "fresh",
-                CodexQuotaState::Stale => "stale",
-                CodexQuotaState::Blocked => "blocked",
-                CodexQuotaState::Unknown => "unknown",
-            };
-            (state, quota.observed_at, quota.windows.as_slice())
-        }),
-    );
+fn codex_quota_json(quota: Option<&CodexQuota>) -> Option<impl Serialize> {
+    quota.map(|quota| {
+        let state = match quota.state {
+            CodexQuotaState::Fresh => "fresh",
+            CodexQuotaState::Stale => "stale",
+            CodexQuotaState::Blocked => "blocked",
+            CodexQuotaState::Unknown => "unknown",
+        };
+        quota_json(state, quota.observed_at, &quota.windows)
+    })
 }
 
-fn json_claude_quota(output: &mut String, quota: Option<&ClaudeQuota>) {
-    json_quota(
-        output,
-        quota.map(|quota| {
-            let state = match quota.state {
-                ClaudeQuotaState::Fresh => "fresh",
-                ClaudeQuotaState::Stale => "stale",
-            };
-            (state, quota.observed_at, quota.windows.as_slice())
-        }),
-    );
+fn claude_quota_json(quota: Option<&ClaudeQuota>) -> Option<impl Serialize> {
+    quota.map(|quota| {
+        let state = match quota.state {
+            ClaudeQuotaState::Fresh => "fresh",
+            ClaudeQuotaState::Stale => "stale",
+        };
+        quota_json(state, quota.observed_at, &quota.windows)
+    })
 }
 
 fn quota_milliseconds(seconds: u64) -> u128 {
     u128::from(seconds) * 1000
 }
 
-fn json_quota(output: &mut String, quota: Option<(&str, u64, &[QuotaWindow])>) {
-    let Some((state, observed_at, windows)) = quota else {
-        output.push_str("null");
-        return;
-    };
-    output.push_str(&format!(
-        "{{\"state\":\"{state}\",\"observed_at\":{},\"windows\":[",
-        quota_milliseconds(observed_at)
-    ));
-    for (index, window) in windows.iter().enumerate() {
-        if index != 0 {
-            output.push(',');
-        }
-        output.push_str(&format!(
-            "{{\"duration_minutes\":{},\"remaining_percent\":{},\"resets_at\":{},\"scope\":",
-            window.duration_minutes,
-            window.remaining_percent,
-            window.resets_at.map_or_else(
-                || "null".into(),
-                |time| quota_milliseconds(time).to_string()
-            )
-        ));
-        json_option(output, window.scope.as_deref());
-        output.push('}');
+fn quota_json(state: &'static str, observed_at: u64, windows: &[QuotaWindow]) -> impl Serialize {
+    object! {
+        state, observed_at: quota_milliseconds(observed_at),
+        windows: windows.iter().map(|window| object! {
+            duration_minutes: window.duration_minutes, remaining_percent: window.remaining_percent,
+            resets_at: window.resets_at.map(quota_milliseconds), scope: &window.scope,
+        }).collect::<Vec<_>>(),
     }
-    output.push_str("]}");
 }
 
-/// The provider's last failed read (EON-C27), or `null`.
-fn json_quota_failure(output: &mut String, failure: Option<QuotaFailure>) {
-    let Some(failure) = failure else {
-        output.push_str("null");
-        return;
-    };
-    let reason = super::quota::failure_reason(failure.reason);
-    output.push_str(&format!(
-        "{{\"at\":{},\"reason\":\"{reason}\"}}",
-        quota_milliseconds(failure.at)
-    ));
+/// The provider's last failed read (EON-C27).
+fn quota_failure_json(failure: QuotaFailure) -> impl Serialize {
+    object! {
+        at: quota_milliseconds(failure.at),
+        reason: super::quota::failure_reason(failure.reason),
+    }
 }
 
 /// The window's sessions in order, one line each (`eon session ls`).
@@ -4380,60 +4148,35 @@ pub(crate) fn list_human(snapshot: &Snapshot) -> String {
 }
 
 /// One session object, shared by inspection and event output.
-pub(crate) fn json_workspace(
-    output: &mut String,
+pub(crate) fn workspace_json(
     workspace: &eon_workspace_protocol::v51::WorkspaceInfo,
     shown: bool,
-) {
-    output.push_str(&format!(
-        "{{\"id\":\"{}\",{},\"name\":",
-        json_escape(&workspace.id),
-        registration_json(workspace),
-    ));
-    json_option(output, workspace.name.as_deref());
-    output.push_str(&format!(
-        ",\"shown\":{},\"tabs\":{},\"attention\":",
-        shown, workspace.tab_count
-    ));
-    json_option(output, workspace.attention.map(attention_name));
-    output.push_str(&format!(",\"recency\":{}}}", workspace.recency));
+) -> impl Serialize {
+    object! {
+        id: &workspace.id, #[serde(flatten)] registration: registration_json(workspace),
+        name: &workspace.name, shown, tabs: workspace.tab_count,
+        attention: workspace.attention.map(attention_name), recency: workspace.recency,
+    }
 }
 
-pub(crate) fn registration_json(workspace: &eon_workspace_protocol::v51::WorkspaceInfo) -> String {
-    let mut output = String::from("\"persistent_id\":");
-    json_option(&mut output, workspace.persistent_id.as_deref());
-    output.push_str(",\"registration_error\":");
-    match &workspace.registration_error {
-        Some(error) => output.push_str(&format!(
-            "{{\"code\":\"{}\",\"detail\":\"{}\"}}",
-            json_escape(&error.code),
-            json_escape(&error.detail)
-        )),
-        None => output.push_str("null"),
+pub(crate) fn registration_json(
+    workspace: &eon_workspace_protocol::v51::WorkspaceInfo,
+) -> impl Serialize {
+    object! {
+        persistent_id: &workspace.persistent_id,
+        registration_error: workspace.registration_error.as_ref().map(failure_object),
     }
-    output
 }
 
 /// The local handles, persistent IDs, names and summaries of this window's members.
 /// (`eon session ls --json`).
-pub(crate) fn list_json(snapshot: &Snapshot) -> String {
-    let mut output = format!(
-        "{{\"created_build\":\"{}\",\"active_build\":\"{}\",\"sessions\":[",
-        json_escape(&snapshot.created_build),
-        json_escape(&snapshot.active_build)
-    );
-    for (index, workspace) in snapshot.workspaces.iter().enumerate() {
-        if index != 0 {
-            output.push(',');
-        }
-        json_workspace(
-            &mut output,
-            workspace,
-            workspace.id == snapshot.active_workspace,
-        );
+pub(crate) fn list_json(snapshot: &Snapshot) -> impl Serialize {
+    object! {
+        created_build: &snapshot.created_build, active_build: &snapshot.active_build,
+        sessions: snapshot.workspaces.iter()
+            .map(|workspace| workspace_json(workspace, workspace.id == snapshot.active_workspace))
+            .collect::<Vec<_>>(),
     }
-    output.push_str("]}\n");
-    output
 }
 
 /// Every effect `action` may have in the current state (EON-C10 Control
@@ -4628,11 +4371,11 @@ pub(crate) fn terminal_text(text: &str) -> String {
 }
 
 pub(crate) fn failure_json(failure: &Failure) -> String {
-    format!(
-        "{{\"error\":{{\"code\":\"{}\",\"detail\":\"{}\"}}}}\n",
-        json_escape(&failure.code),
-        json_escape(&failure.detail)
-    )
+    json_line(&object! { error: failure_object(failure) })
+}
+
+pub(crate) fn failure_object(failure: &Failure) -> impl Serialize {
+    object! { code: &failure.code, detail: &failure.detail }
 }
 
 pub(crate) fn validate_initial_directory(directory: &Path) -> Result<(), String> {
@@ -4768,44 +4511,94 @@ fn shortcut_text(shortcut: &eon_workspace_protocol::v51::Shortcut) -> String {
     eon_workspace_protocol::shortcuts::config_chord(shortcut.modifiers, &shortcut.key)
 }
 
-pub(crate) fn json_option(output: &mut String, value: Option<&str>) {
-    match value {
-        Some(value) => output.push_str(&format!("\"{}\"", json_escape(value))),
-        None => output.push_str("null"),
-    }
+/// A CLI JSON object with its keys in the order written: `key: value`, `key`
+/// for the variable of that name, and `#[serde(flatten)] key: value` for
+/// another object's keys, none from a `None`. Each field's type is a type
+/// parameter, so serde writes the fields in declaration order where a
+/// `serde_json::Map` (no `preserve_order`) would sort them.
+macro_rules! object {
+    ($($(#[$attribute:meta])* $key:ident $(: $value:expr)?),* $(,)?) => {{
+        #[derive(::serde::Serialize)]
+        struct Object<$(#[allow(non_camel_case_types)] $key),*> {
+            $($(#[$attribute])* $key: $key),*
+        }
+        Object { $($key $(: $value)?),* }
+    }};
 }
+pub(crate) use object;
 
-/// UTF-8 paths become JSON strings; other paths keep their exact bytes as an array.
-pub(crate) fn json_path(bytes: &[u8]) -> String {
-    match std::str::from_utf8(bytes) {
-        Ok(path) => format!("\"{}\"", json_escape(path)),
-        Err(_) => format!(
-            "[{}]",
-            bytes
-                .iter()
-                .map(u8::to_string)
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
+/// serde_json's compact output, except that every control character but line
+/// feed, carriage return and tab is `\u00xx`, so DEL and C1 cannot drive a
+/// terminal, and popup margins print as Rust writes them (`8`, not `8.0`).
+struct CliFormatter;
+
+impl serde_json::ser::Formatter for CliFormatter {
+    fn write_string_fragment<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        mut fragment: &str,
+    ) -> std::io::Result<()> {
+        while let Some((index, control)) = fragment.char_indices().find(|(_, c)| c.is_control()) {
+            write!(
+                writer,
+                "{}\\u{:04x}",
+                &fragment[..index],
+                u32::from(control)
+            )?;
+            fragment = &fragment[index + control.len_utf8()..];
+        }
+        writer.write_all(fragment.as_bytes())
     }
-}
 
-pub(crate) fn json_escape(value: &str) -> String {
-    let mut escaped = String::new();
-    for character in value.chars() {
-        match character {
-            '"' => escaped.push_str("\\\""),
-            '\\' => escaped.push_str("\\\\"),
-            '\n' => escaped.push_str("\\n"),
-            '\r' => escaped.push_str("\\r"),
-            '\t' => escaped.push_str("\\t"),
-            character if character.is_control() => {
-                escaped.push_str(&format!("\\u{:04x}", character as u32));
-            }
-            character => escaped.push(character),
+    fn write_char_escape<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        escape: serde_json::ser::CharEscape,
+    ) -> std::io::Result<()> {
+        use serde_json::ser::{CharEscape, CompactFormatter};
+        match escape {
+            CharEscape::Backspace => writer.write_all(b"\\u0008"),
+            CharEscape::FormFeed => writer.write_all(b"\\u000c"),
+            escape => CompactFormatter.write_char_escape(writer, escape),
         }
     }
-    escaped
+
+    fn write_f32<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        value: f32,
+    ) -> std::io::Result<()> {
+        write!(writer, "{value}")
+    }
+}
+
+/// `value` as CLI JSON text.
+pub(crate) fn json_text(value: &(impl Serialize + ?Sized)) -> String {
+    let mut text = Vec::new();
+    value
+        .serialize(&mut serde_json::Serializer::with_formatter(
+            &mut text,
+            CliFormatter,
+        ))
+        .expect("CLI JSON is representable");
+    String::from_utf8(text).expect("serde_json writes UTF-8")
+}
+
+/// `value` as one line of CLI JSON.
+pub(crate) fn json_line(value: &(impl Serialize + ?Sized)) -> String {
+    json_text(value) + "\n"
+}
+
+/// A path as JSON: a string when its bytes are UTF-8, else its exact bytes.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum PathJson<'a> {
+    Text(&'a str),
+    Bytes(&'a [u8]),
+}
+
+pub(crate) fn path_json(bytes: &[u8]) -> PathJson<'_> {
+    std::str::from_utf8(bytes).map_or(PathJson::Bytes(bytes), PathJson::Text)
 }
 
 fn binding_json(binding: &EffectiveBinding) -> serde_json::Value {
@@ -4988,6 +4781,26 @@ pub(crate) mod tests {
     }
     use super::*;
     use crate::test_support::TempDir;
+
+    /// The snapshot's `eon session --json` keys as the CLI prints them.
+    fn json(snapshot: &Snapshot) -> String {
+        json_line(&super::json(snapshot))
+    }
+
+    fn one_terminal_set() -> WorkspaceSet {
+        let session = Session {
+            id: "terminal-1".into(),
+            endpoint: "/runtime/orbit.sock".into(),
+        };
+        WorkspaceSet::with_recovered_sessions(
+            "/runtime".into(),
+            "/".into(),
+            None,
+            vec![(1, session)],
+            catalog(),
+        )
+        .unwrap()
+    }
 
     /// A default pane in the caller's or the active tab.
     pub(crate) fn new_pane(focus: bool) -> Action {
@@ -7017,19 +6830,11 @@ pub(crate) mod tests {
             attention: None,
         });
         assert_eq!(
-            super::caller_output(&snapshot, Some("terminal-9"), true),
-            "\"caller\":{\"terminal\":\"terminal-9\",\"tab\":\"t1\",\"pane\":null,\"popup\":\"u9\"},"
-        );
-        assert_eq!(
-            super::caller_output(&snapshot, Some("terminal-9"), false),
-            "caller terminal=terminal-9 tab=t1 pane=none popup=u9\n"
+            super::find_caller(&snapshot, Some("terminal-9")),
+            Some(("terminal-9", "t1", None, Some("u9")))
         );
         for session in [None, Some("terminal-999")] {
-            assert_eq!(
-                super::caller_output(&snapshot, session, true),
-                "\"caller\":null,"
-            );
-            assert_eq!(super::caller_output(&snapshot, session, false), "");
+            assert_eq!(super::find_caller(&snapshot, session), None);
         }
     }
 
@@ -7048,27 +6853,26 @@ pub(crate) mod tests {
         };
         let target = "\"session\":\"s2\",\"tab\":\"t3\",\"pane\":\"p4\",\"popup\":null,\
                       \"terminal\":\"terminal-5\",\"caller\":null";
-        assert_eq!(
-            super::terminal_sent_json(&sent, 0, true, 0, None),
-            format!("{{{target},\"bytes\":0,\"bracketed\":null,\"enter\":true,\"keys\":0}}\n")
-        );
-        let failure = Failure {
-            code: "terminal-ended".into(),
-            detail: "terminal \"x\" has ended".into(),
+        let json = |bytes, enter, keys, error| {
+            json_line(&super::terminal_sent_json(&sent, bytes, enter, keys, error))
         };
         assert_eq!(
-            super::terminal_sent_json(&sent, 5, false, 0, Some(&failure)),
+            json(0, true, 0, None),
+            format!("{{{target},\"bytes\":0,\"bracketed\":null,\"enter\":true,\"keys\":0}}\n")
+        );
+        let failure = crate::control::failure("terminal-ended", "terminal \"x\" has ended");
+        let error = r#""error":{"code":"terminal-ended","detail":"terminal \"x\" has ended"}"#;
+        assert_eq!(
+            json(5, false, 0, Some(&failure)),
             format!(
-                "{{{target},\"bytes\":5,\"bracketed\":false,\"enter\":false,\"keys\":0,\
-                 \"error\":{{\"code\":\"terminal-ended\",\"detail\":\"terminal \\\"x\\\" has ended\"}}}}\n"
+                "{{{target},\"bytes\":5,\"bracketed\":false,\"enter\":false,\"keys\":0,{error}}}\n"
             )
         );
         // Keys after the first failed: one was acknowledged.
         assert_eq!(
-            super::terminal_sent_json(&sent, 0, false, 1, Some(&failure)),
+            json(0, false, 1, Some(&failure)),
             format!(
-                "{{{target},\"bytes\":0,\"bracketed\":null,\"enter\":false,\"keys\":1,\
-                 \"error\":{{\"code\":\"terminal-ended\",\"detail\":\"terminal \\\"x\\\" has ended\"}}}}\n"
+                "{{{target},\"bytes\":0,\"bracketed\":null,\"enter\":false,\"keys\":1,{error}}}\n"
             )
         );
     }
@@ -7093,13 +6897,17 @@ pub(crate) mod tests {
             omitted_rows: 1,
             text: "one\ntwo".into(),
         };
+        let json_head =
+            r#"{"session":"s2","tab":"t2","pane":null,"popup":"u3","terminal":"terminal-4","#;
+        let caller = r#""caller":{"terminal":"terminal-4","tab":"t2","pane":"p1","popup":null},"#;
+        let screen =
+            r#""rows":2,"columns":10,"title":"vim \"a\"","directory":[47,116,109,112,47,255],"#;
         assert_eq!(
-            super::terminal_text_json(&read),
-            "{\"session\":\"s2\",\"tab\":\"t2\",\"pane\":null,\"popup\":\"u3\",\
-             \"terminal\":\"terminal-4\",\"caller\":{\"terminal\":\"terminal-4\",\"tab\":\"t2\",\
-             \"pane\":\"p1\",\"popup\":null},\"revision\":7,\"screen\":\"alternate\",\"rows\":2,\
-             \"columns\":10,\"title\":\"vim \\\"a\\\"\",\"directory\":[47,116,109,112,47,255],\
-             \"text\":\"one\\ntwo\",\"omitted_rows\":1,\"lossy\":true}\n"
+            json_line(&super::terminal_text_json(&read)),
+            format!(
+                "{json_head}{caller}\"revision\":7,\"screen\":\"alternate\",{screen}\
+                 \"text\":\"one\\ntwo\",\"omitted_rows\":1,\"lossy\":true}}\n"
+            )
         );
         let history = TerminalHistory {
             target: read.target,
@@ -7115,12 +6923,11 @@ pub(crate) mod tests {
             text: read.text,
         };
         assert_eq!(
-            super::terminal_history_json(&history),
-            "{\"session\":\"s2\",\"tab\":\"t2\",\"pane\":null,\"popup\":\"u3\",\
-             \"terminal\":\"terminal-4\",\"caller\":{\"terminal\":\"terminal-4\",\"tab\":\"t2\",\
-             \"pane\":\"p1\",\"popup\":null},\"revision\":7,\"screen\":\"primary\",\"rows\":2,\
-             \"columns\":10,\"title\":\"vim \\\"a\\\"\",\"directory\":[47,116,109,112,47,255],\
-             \"text\":\"one\\ntwo\",\"omitted_lines\":2,\"cut_bytes\":3,\"lossy\":true}\n"
+            json_line(&super::terminal_history_json(&history)),
+            format!(
+                "{json_head}{caller}\"revision\":7,\"screen\":\"primary\",{screen}\
+                 \"text\":\"one\\ntwo\",\"omitted_lines\":2,\"cut_bytes\":3,\"lossy\":true}}\n"
+            )
         );
         let editing = Editing {
             target: history.target,
@@ -7128,17 +6935,20 @@ pub(crate) mod tests {
             popup: target("s2", TargetId::Popup("u5".into())),
         };
         assert_eq!(
-            super::terminal_editing_json(&editing),
-            "{\"session\":\"s2\",\"tab\":\"t2\",\"pane\":null,\"popup\":\"u3\",\
-             \"terminal\":\"terminal-4\",\"caller\":null,\
-             \"scrollback\":{\"popup\":\"u5\",\"terminal\":\"terminal-4\"}}\n"
+            json_line(&super::terminal_editing_json(&editing)),
+            format!(
+                "{json_head}\"caller\":null,\"scrollback\":{{\"popup\":\"u5\",\"terminal\":\"terminal-4\"}}}}\n"
+            )
         );
     }
 
     #[test]
-    fn json_paths_are_strings_unless_their_bytes_are_not_utf8() {
-        assert_eq!(json_path(b"/home/a \"b\""), "\"/home/a \\\"b\\\"\"");
-        assert_eq!(json_path(b"/tmp/\xff"), "[47,116,109,112,47,255]");
+    fn cli_json_escapes_controls_and_prints_margins_as_rust() {
+        assert_eq!(
+            json_text("\"\\\n\r\t\0\x08\x0c\x1b\x7f\u{85}\u{9f}\u{a0}\u{2028}/é"),
+            "\"\\\"\\\\\\n\\r\\t\\u0000\\u0008\\u000c\\u001b\\u007f\\u0085\\u009f\u{a0}\u{2028}/é\""
+        );
+        assert_eq!(json_text(&[8.5f32, 4.0, 0.000_001]), "[8.5,4,0.000001]");
     }
 
     #[test]
@@ -7175,27 +6985,7 @@ pub(crate) mod tests {
     #[test]
     fn cli_json_carries_running_windows() {
         use eon_workspace_protocol::v51::{RunningWindows, WindowEntry, WindowState};
-        let set = WorkspaceSet::with_recovered_sessions(
-            "/runtime".into(),
-            "/".into(),
-            None,
-            vec![(
-                1,
-                Session {
-                    id: "terminal-1".into(),
-                    endpoint: "/runtime/orbit.sock".into(),
-                },
-            )],
-            catalog(),
-        )
-        .unwrap();
-        let mut snapshot = set.snapshot();
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&json(&snapshot))
-                .unwrap()
-                .get("running"),
-            Some(&serde_json::Value::Null)
-        );
+        let mut snapshot = one_terminal_set().snapshot();
         let this = WindowEntry {
             created_build: Some("g1-00000000000000000000000000000001".into()),
             active_build: Some("g1-00000000000000000000000000000001".into()),
@@ -7211,8 +7001,7 @@ pub(crate) mod tests {
             others: None,
             omitted: 0,
         });
-        let initial: serde_json::Value = serde_json::from_str(&json(&snapshot)).unwrap();
-        assert!(initial["running"]["others"].is_null());
+        assert!(json(&snapshot).contains(r#""client":"shipping"},"others":null,"omitted":0}"#));
         snapshot.running.as_mut().unwrap().others = Some(vec![WindowEntry {
             created_build: None,
             active_build: None,
@@ -7224,55 +7013,77 @@ pub(crate) mod tests {
             state: WindowState::Incompatible,
         }]);
         snapshot.running.as_mut().unwrap().omitted = 7;
-        let value: serde_json::Value = serde_json::from_str(&json(&snapshot)).unwrap();
-        assert_eq!(value["running"]["this"]["window"], serde_json::Value::Null);
-        assert_eq!(value["running"]["this"]["name"], this.name.unwrap());
-        assert_eq!(value["running"]["this"]["started_at"], 123);
-        assert_eq!(value["running"]["this"]["live_terminals"], 1);
-        assert_eq!(value["running"]["others"][0]["state"], "incompatible");
-        assert!(value["running"]["others"][0]["name"].is_null());
-        assert!(value["running"]["others"][0]["started_at"].is_null());
-        assert!(value["running"]["others"][0]["live_terminals"].is_null());
-        assert_eq!(value["running"]["omitted"], 7);
+        assert!(json(&snapshot).contains(concat!(
+            r#""running":{"this":{"window":null,"generation":"g1-00000000000000000000000000000001","#,
+            r#""created_build":"g1-00000000000000000000000000000001","#,
+            r#""active_build":"g1-00000000000000000000000000000001","#,
+            r#""name":"a\"\n🦀","started_at":123,"live_terminals":1,"client":"shipping"},"#,
+            r#""others":[{"window":"1234abcd","generation":"g1-00000000000000000000000000000002","#,
+            r#""created_build":null,"active_build":null,"name":null,"started_at":null,"#,
+            r#""live_terminals":null,"client":"shipping","state":"incompatible"}],"omitted":7}"#
+        )));
         let human = human(&snapshot);
-        assert_eq!(
-            human
-                .lines()
-                .filter(|line| line.starts_with("running "))
-                .count(),
-            2
-        );
+        assert_eq!(human.matches("\nrunning ").count(), 2, "{human}");
         assert!(human.contains("a\\\"\\n🦀"), "{human}");
     }
 
     #[test]
-    fn cli_json_carries_busy_terminals() {
-        use eon_workspace_protocol::v51::{BusyTerminal, BusyTerminals};
-        let set = WorkspaceSet::with_recovered_sessions(
-            "/runtime".into(),
-            "/".into(),
-            None,
-            vec![(
-                1,
-                Session {
-                    id: "terminal-1".into(),
-                    endpoint: "/runtime/orbit.sock".into(),
-                },
-            )],
-            catalog(),
-        )
-        .unwrap();
-        let mut snapshot = set.snapshot();
-        let value = |snapshot: &Snapshot| {
-            serde_json::from_str::<serde_json::Value>(&json(snapshot)).unwrap()["busy"].clone()
-        };
-        assert!(value(&snapshot).is_null());
+    fn cli_json_pins_session_list_failure_and_busy_bytes() {
+        use eon_workspace_protocol::v51::{BusyTerminal, BusyTerminals, Focus};
         let target = |id| TerminalTarget {
             workspace: "s1".into(),
             tab: "t1".into(),
             id,
             terminal: "terminal-2".into(),
         };
+        let mut snapshot = one_terminal_set().snapshot();
+        snapshot.focus = Some(Focus {
+            window_focused: Some(true),
+            target: Some(target(TargetId::Pane("p2".into()))),
+        });
+        snapshot.geometry.side_margin = 8.5;
+        snapshot.geometry.vertical_margin = 4.0;
+        snapshot.entries.truncate(1);
+        snapshot.entries[0].label = "Agent\u{1b}\u{7f}".into();
+        snapshot.tabs[0].columns[0].panes[0].endpoint = b"/run/\xff.sock".to_vec();
+        assert_eq!(
+            json(&snapshot),
+            concat!(
+                r#"{"focus":{"target":{"pane":"p2","popup":null,"session":"s1","tab":"t1","terminal":"terminal-2"},"#,
+                r#""window_focused":true},"created_build":"","active_build":"","active_tab":"t1","#,
+                r#""input_locked":false,"geometry":{"side_margin":8.5,"vertical_margin":4},"#,
+                r#""entries":[{"id":"project","label":"Agent\u001b\u007f","keybinding":"Alt+Z","#,
+                r#""overridden_by":null,"default_keybinding":null}],"tabs":[{"id":"t1","directory":"/","#,
+                r#""pending":false,"selected_pane":"p1","selected_popup":null,"attention_rollup":null,"#,
+                r#""panes":[{"id":"p1","column":1,"expanded":true,"terminal":"terminal-1","endpoint":[47,114,117,"#,
+                r#"110,47,255,46,115,111,99,107],"live":true,"label":"p1  unavailable","pinned_name":null,"#,
+                r#""tag":null,"attention":null}],"popups":[]}],"sidebar":"off","codex_quota":null,"#,
+                r#""claude_quota":null,"google_quota":null,"codex_quota_failure":null,"claude_quota_failure":null,"#,
+                r#""google_quota_failure":null,"attention_queue":[],"running":null,"busy":null}"#,
+                "\n"
+            )
+        );
+        assert_eq!(
+            json_line(&list_json(&snapshot)).replace(
+                snapshot.workspaces[0].persistent_id.as_deref().unwrap(),
+                "ID"
+            ),
+            concat!(
+                r#"{"created_build":"","active_build":"","sessions":[{"id":"s1","persistent_id":"ID","#,
+                r#""registration_error":null,"name":null,"shown":true,"tabs":1,"attention":null,"recency":0}]}"#,
+                "\n"
+            )
+        );
+        assert_eq!(
+            failure_json(&crate::control::failure(
+                "no-such-pane",
+                "pane \"p9\"\u{85}\n"
+            )),
+            concat!(
+                r#"{"error":{"code":"no-such-pane","detail":"pane \"p9\"\u0085\n"}}"#,
+                "\n"
+            )
+        );
         snapshot.busy = Some(BusyTerminals {
             terminals: vec![
                 BusyTerminal {
@@ -7286,18 +7097,12 @@ pub(crate) mod tests {
             ],
             omitted: 3,
         });
-        assert_eq!(
-            value(&snapshot),
-            serde_json::json!({
-                "terminals": [
-                    {"session": "s1", "tab": "t1", "pane": "p2", "popup": null,
-                     "terminal": "terminal-2", "name": "p2  \"vim\""},
-                    {"session": "s1", "tab": "t1", "pane": null, "popup": "u1",
-                     "terminal": "terminal-2", "name": "Agent"},
-                ],
-                "omitted": 3,
-            })
-        );
+        assert!(json(&snapshot).ends_with(concat!(
+            r#","busy":{"terminals":[{"session":"s1","tab":"t1","pane":"p2","popup":null,"#,
+            r#""terminal":"terminal-2","name":"p2  \"vim\""},{"session":"s1","tab":"t1","#,
+            r#""pane":null,"popup":"u1","terminal":"terminal-2","name":"Agent"}],"omitted":3}}"#,
+            "\n"
+        )));
         assert_eq!(
             human_busy(snapshot.busy.as_ref()),
             "busy session=s1 tab=t1 pane=p2 terminal=terminal-2 name=p2  \\\"vim\\\"\n\
@@ -7483,10 +7288,6 @@ pub(crate) mod tests {
             r#","attention_queue":[{"session":"s1","tab":"t1","target":"p1","attention":{"state":"needs-input","app":"codex","name":"eon \"9a\"","kind":"permission","progress":40,"title":"secret \"title\"","message":"secret \"message\"\\path","changed_at":1720000000123,"stale":true,"others":3}},{"session":"s2","tab":"t\"2","target":"p\\2","attention":{"state":"finished","app":null,"name":null,"kind":null,"progress":null,"title":null,"message":null,"changed_at":1720000000456,"stale":false,"others":0}}],"running":null,"busy":null}"#,
             "\n"
         )));
-        assert!(
-            json(&workspace.snapshot())
-                .ends_with("\"sidebar\":\"off\",\"codex_quota\":null,\"claude_quota\":null,\"google_quota\":null,\"codex_quota_failure\":null,\"claude_quota_failure\":null,\"google_quota_failure\":null,\"attention_queue\":[],\"running\":null,\"busy\":null}\n")
-        );
         snapshot.codex_quota.as_mut().unwrap().windows[0].resets_at = Some(18_446_744_073_709_552);
         assert!(json(&snapshot).contains(r#""resets_at":18446744073709552000"#));
         let google = snapshot.google_quota.as_mut().unwrap();

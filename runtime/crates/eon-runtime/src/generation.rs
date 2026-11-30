@@ -13,12 +13,13 @@ use super::supervisor::{
 use super::windows::{
     DEFAULT_WINDOW, WINDOW_RUNTIME, Window, default_namespace_id, missing_default, runtime_window,
 };
-use super::workspace::{json_escape, terminal_text};
+use super::workspace::{busy_json, json_inventory, json_line, json_text, object, terminal_text};
 use eon_workspace_protocol::stop;
 use eon_workspace_protocol::v51::{
     Action, Availability, BusyTerminals, Failure, MAX_RUNNING_WINDOWS, Response, WindowEntry,
     WindowState, WorkspaceAction,
 };
+use serde::Serialize;
 use std::{
     env,
     ffi::OsString,
@@ -1467,61 +1468,28 @@ fn generations_human(records: &[GenerationRecord]) -> String {
 }
 
 fn generations_json(records: &[GenerationRecord]) -> String {
-    let mut output = String::from("{\"generations\":[");
-    for (index, record) in records.iter().enumerate() {
-        if index != 0 {
-            output.push(',');
-        }
-        output.push_str(&format!(
-            "{{\"id\":\"{}\",\"kind\":\"{}\",\"state\":\"{}\",\"name\":{},\"started_at\":{},\"eon_version\":{},\"workspace_protocol\":{},\"component_report\":{},\"executable\":{},\"terminals\":[",
-            json_escape(&record.id),
-            record.kind,
-            record.state,
-            json_option(record.name.as_deref()),
-            record.started_at.map_or_else(|| "null".into(), |value| value.to_string()),
-            json_option(record.eon_version.as_deref()),
-            record.workspace_protocol.map_or_else(|| "null".into(), |value| value.to_string()),
-            json_option(record.component_report.as_deref()),
-            json_option(
-                record
-                    .launcher
-                    .as_ref()
-                    .map(|eon| eon.to_string_lossy())
-                    .as_deref()
-            ),
-        ));
-        for (session_index, session) in record.sessions.iter().enumerate() {
-            if session_index != 0 {
-                output.push(',');
-            }
-            output.push_str(&format!("\"{}\"", json_escape(session)));
-        }
-        output.push_str(&format!(
-            "],\"created_build\":{},\"active_build\":{},\"terminal_inventory\":{},\"busy\":",
-            json_option(record.created_build.as_deref()),
-            json_option(record.active_build.as_deref()),
-            super::workspace::json_inventory(&record.terminal_inventory)
-        ));
-
-        super::workspace::json_busy(&mut output, record.busy.as_ref(), true);
-        output.push_str(&format!(
-            ",\"attach\":{{\"available\":{},\"reason\":\"{}\"}},\"stop\":{{\"available\":{},\"reason\":\"{}\"}},\"detail\":\"{}\"}}",
-            record.attach.available,
-            json_escape(&record.attach.reason),
-            record.stop.available,
-            json_escape(&record.stop.reason),
-            json_escape(&record.detail),
-        ));
-    }
-    output.push_str("]}\n");
-    output
+    json_line(&object! {
+        generations: records.iter().map(|record| object! {
+            id: &record.id, kind: record.kind, state: record.state, name: &record.name,
+            started_at: record.started_at, eon_version: &record.eon_version,
+            workspace_protocol: record.workspace_protocol,
+            component_report: &record.component_report, executable: launcher_json(record),
+            terminals: &record.sessions, created_build: &record.created_build,
+            active_build: &record.active_build,
+            terminal_inventory: json_inventory(&record.terminal_inventory),
+            busy: record.busy.as_ref().map(|busy| busy_json(&busy.terminals, busy.omitted, true)),
+            attach: availability_json(&record.attach), stop: availability_json(&record.stop),
+            detail: &record.detail,
+        }).collect::<Vec<_>>(),
+    })
 }
 
-fn json_option(value: Option<&str>) -> String {
-    value.map_or_else(
-        || "null".into(),
-        |value| format!("\"{}\"", json_escape(value)),
-    )
+fn launcher_json(record: &GenerationRecord) -> Option<std::borrow::Cow<'_, str>> {
+    record.launcher.as_ref().map(|eon| eon.to_string_lossy())
+}
+
+fn availability_json(availability: &Availability) -> impl Serialize {
+    object! { available: availability.available, reason: &availability.reason }
 }
 
 /// One `eon window ls --json` window (EON-C23), with no trailing newline.
@@ -1534,54 +1502,19 @@ pub(super) fn window_json(
     short_id: &str,
     labels: bool,
 ) -> String {
-    let mut output = format!(
-        "{{\"id\":\"{}\",\"short_id\":\"{}\",\"name\":{},\"current\":{},\"generation\":\"{}\",\"state\":\"{}\",\"compatible\":{},\"eon_version\":{},\"workspace_protocol\":{},\"started_at\":{},\"terminals\":[",
-        json_escape(id),
-        json_escape(short_id),
-        json_option(record.name.as_deref().filter(|_| labels)),
-        record.current(),
-        json_escape(&record.id),
-        record.state,
-        record.compatible(),
-        json_option(record.eon_version.as_deref()),
-        record
-            .workspace_protocol
-            .map_or_else(|| "null".into(), |value| value.to_string()),
-        record
-            .started_at
-            .map_or_else(|| "null".into(), |value| value.to_string()),
-    );
-    for (index, session) in record.sessions.iter().enumerate() {
-        if index != 0 {
-            output.push(',');
-        }
-        output.push_str(&format!("\"{}\"", json_escape(session)));
-    }
-    output.push_str(&format!(
-        "],\"venus\":{},\"created_build\":{},\"active_build\":{},\"terminal_inventory\":{},\"busy\":",
-        json_option(record.venus.as_deref()),
-        json_option(record.created_build.as_deref()),
-        json_option(record.active_build.as_deref()),
-        super::workspace::json_inventory(&record.terminal_inventory)
-    ));
-    super::workspace::json_busy(&mut output, record.busy.as_ref(), labels);
-    output.push_str(&format!(
-        ",\"attach\":{{\"available\":{},\"reason\":\"{}\"}},\"stop\":{{\"available\":{},\"reason\":\"{}\"}},\"executable\":{},\"detail\":\"{}\",\"component_report\":{}}}",
-        record.attach.available,
-        json_escape(&record.attach.reason),
-        record.stop.available,
-        json_escape(&record.stop.reason),
-        json_option(
-            record
-                .launcher
-                .as_ref()
-                .map(|eon| eon.to_string_lossy())
-                .as_deref()
-        ),
-        json_escape(&record.detail),
-        json_option(record.component_report.as_deref()),
-    ));
-    output
+    json_text(&object! {
+        id, short_id, name: record.name.as_deref().filter(|_| labels),
+        current: record.current(), generation: &record.id, state: record.state,
+        compatible: record.compatible(), eon_version: &record.eon_version,
+        workspace_protocol: record.workspace_protocol, started_at: record.started_at,
+        terminals: &record.sessions, venus: &record.venus, created_build: &record.created_build,
+        active_build: &record.active_build,
+        terminal_inventory: json_inventory(&record.terminal_inventory),
+        busy: record.busy.as_ref().map(|busy| busy_json(&busy.terminals, busy.omitted, labels)),
+        attach: availability_json(&record.attach), stop: availability_json(&record.stop),
+        executable: launcher_json(record), detail: &record.detail,
+        component_report: &record.component_report,
+    })
 }
 
 /// A window's `eon window ls` cells after its ID: NAME, VERSION, STARTED,
@@ -2198,18 +2131,7 @@ pub(super) fn stop_generations(
 }
 
 fn stopped_json(generation: &str, terminals: &[String]) -> String {
-    let mut output = format!(
-        "{{\"stopped\":{{\"generation\":\"{}\",\"terminals\":[",
-        json_escape(generation)
-    );
-    for (index, session) in terminals.iter().enumerate() {
-        if index != 0 {
-            output.push(',');
-        }
-        output.push_str(&format!("\"{}\"", json_escape(session)));
-    }
-    output.push_str("]}}\n");
-    output
+    json_line(&object! { stopped: object! { generation, terminals } })
 }
 
 #[cfg(test)]
@@ -2563,15 +2485,19 @@ mod tests {
     #[test]
     fn generations_json_carries_name_and_started_at() {
         let mut record = super::dead_generation("g1", "previous", "/runtime".into(), "ended");
-        let value: serde_json::Value =
-            serde_json::from_str(&super::generations_json(std::slice::from_ref(&record))).unwrap();
+        let generations = |head: &str, busy: &str| {
+            format!(
+                "{{\"generations\":[{{\"id\":\"g1\",\"kind\":\"previous\",{head},\
+                 \"eon_version\":null,\"workspace_protocol\":null,\"component_report\":null,\
+                 \"executable\":null,\"terminals\":[],\"created_build\":null,\"active_build\":null,\
+                 \"terminal_inventory\":[],\"busy\":{busy},\"attach\":{{\"available\":false,\
+                 \"reason\":\"ended\"}},\"stop\":{{\"available\":false,\"reason\":\"ended\"}},\
+                 \"detail\":\"ended\"}}]}}\n"
+            )
+        };
         assert_eq!(
-            value["generations"][0].get("name"),
-            Some(&serde_json::Value::Null)
-        );
-        assert_eq!(
-            value["generations"][0].get("started_at"),
-            Some(&serde_json::Value::Null)
+            super::generations_json(std::slice::from_ref(&record)),
+            generations(r#""state":"dead","name":null,"started_at":null"#, "null")
         );
         record.state = "live";
         record.name = Some("quoted \"name\"".into());
@@ -2580,18 +2506,16 @@ mod tests {
             terminals: Vec::new(),
             omitted: 0,
         });
-        let value: serde_json::Value =
-            serde_json::from_str(&super::generations_json(std::slice::from_ref(&record))).unwrap();
-        assert_eq!(value["generations"][0]["name"], "quoted \"name\"");
-        assert_eq!(value["generations"][0]["started_at"], 123);
+        let live = r#""state":"live","name":"quoted \"name\"","started_at":123"#;
         assert_eq!(
-            value["generations"][0]["busy"],
-            serde_json::json!({"terminals": [], "omitted": 0})
+            super::generations_json(std::slice::from_ref(&record)),
+            generations(live, r#"{"terminals":[],"omitted":0}"#)
         );
         record.busy = None;
-        let value: serde_json::Value =
-            serde_json::from_str(&super::generations_json(&[record])).unwrap();
-        assert!(value["generations"][0]["busy"].is_null());
+        assert_eq!(
+            super::generations_json(&[record]),
+            generations(live, "null")
+        );
     }
 
     #[test]
@@ -2674,26 +2598,25 @@ mod tests {
             }],
             omitted: 2,
         });
-        let listed: serde_json::Value =
-            serde_json::from_str(&super::window_json(&record, "default", "default", true)).unwrap();
-        assert_eq!(listed["name"], "client-acme-window");
-        assert_eq!(listed["busy"]["terminals"][0]["name"], "p3  ~/client-acme");
-        let reported = super::window_json(&record, "default", "default", false);
-        assert!(!reported.contains("client-acme"), "{reported}");
-        let reported: serde_json::Value = serde_json::from_str(&reported).unwrap();
-        assert_eq!(reported["name"], serde_json::Value::Null);
+        let window = |name: &str, busy_name: &str| {
+            format!(
+                "{{\"id\":\"default\",\"short_id\":\"default\",\"name\":{name},\"current\":true,\
+                 \"generation\":\"g1\",\"state\":\"dead\",\"compatible\":false,\"eon_version\":null,\
+                 \"workspace_protocol\":null,\"started_at\":null,\"terminals\":[],\"venus\":null,\
+                 \"created_build\":null,\"active_build\":null,\"terminal_inventory\":[],\
+                 \"busy\":{{\"terminals\":[{{\"session\":\"s1\",\"tab\":\"t1\",\"pane\":\"p3\",\
+                 \"popup\":null,\"terminal\":\"terminal-3\"{busy_name}}}],\"omitted\":2}},\
+                 \"attach\":{{\"available\":false,\"reason\":\"ended\"}},\"stop\":{{\"available\":false,\
+                 \"reason\":\"ended\"}},\"executable\":null,\"detail\":\"ended\",\"component_report\":null}}"
+            )
+        };
         assert_eq!(
-            reported["busy"],
-            serde_json::json!({
-                "terminals": [{
-                    "session": "s1",
-                    "tab": "t1",
-                    "pane": "p3",
-                    "popup": null,
-                    "terminal": "terminal-3",
-                }],
-                "omitted": 2,
-            })
+            super::window_json(&record, "default", "default", true),
+            window(r#""client-acme-window""#, r#","name":"p3  ~/client-acme""#)
+        );
+        assert_eq!(
+            super::window_json(&record, "default", "default", false),
+            window("null", "")
         );
     }
 

@@ -16,7 +16,9 @@ use super::{
         prepare_runtime, probe_supervisor, request_id, runtime_directory,
         validate_private_directory,
     },
-    workspace::{failure_json, json_escape, terminal_text, validate_initial_directory},
+    workspace::{
+        failure_object, json_line, json_text, object, terminal_text, validate_initial_directory,
+    },
 };
 use eon_workspace_protocol::v51::Failure;
 use std::{
@@ -1018,15 +1020,10 @@ pub(super) fn reload_window(
             if runtime.generation == generation =>
         {
             if json {
-                write_stdout(format!(
-                    "{{\"window\":\"{}\",\"generation\":\"{}\",\"venus\":{},\"accepted\":true,\"replaced\":null,\"config_reloaded\":null}}\n",
-                    json_escape(&full_id),
-                    json_escape(&runtime.generation),
-                    runtime.venus.as_deref().map_or_else(
-                        || "null".into(),
-                        |path| format!("\"{}\"", json_escape(path))
-                    )
-                ))?;
+                write_stdout(json_line(&object! {
+                    window: &full_id, generation: &runtime.generation, venus: &runtime.venus,
+                    accepted: true, replaced: (), config_reloaded: (),
+                }))?;
             } else {
                 write_stdout(format!(
                     "Reload accepted for window {}; presenting Venus {}\n\
@@ -1056,10 +1053,9 @@ pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Resu
         Err(error) if argument == DEFAULT_WINDOW && error.code == "supervisor-unavailable" => {
             let error = failure("stop-failed", error.detail);
             if json {
-                write_stdout(format!(
-                    "[{{\"window\":\"default\",\"results\":[{}]}}]\n",
-                    failure_json(&error).trim_end()
-                ))?;
+                write_stdout(json_line(&[object! {
+                    window: DEFAULT_WINDOW, results: [object! { error: failure_object(&error) }],
+                }]))?;
                 return Ok(1);
             }
             return Ok(report_failure(&error, false)?);
@@ -1105,16 +1101,13 @@ pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Resu
     if !json {
         return Ok(stop()?);
     }
-    write_stdout(format!(
-        "[{{\"window\":\"{}\",\"results\":",
-        json_escape(&id)
-    ))?;
+    write_stdout(format!("[{{\"window\":{},\"results\":", json_text(&id)))?;
     // A namespace that cannot be listed still completes the result array.
     let status = match stop() {
         Ok(status) => status,
         Err(error) => {
-            let report = failure_json(&failure("stop-failed", error));
-            write_stdout(format!("[{}]", report.trim_end()))?;
+            let error = failure("stop-failed", error);
+            write_stdout(json_text(&[object! { error: failure_object(&error) }]))?;
             1
         }
     };
@@ -1286,9 +1279,9 @@ pub(super) fn stop_windows(inputs: &Inputs, bulk: Bulk, json: bool) -> Result<i3
     {
         if json {
             write_stdout(format!(
-                "{}{{\"window\":\"{}\",\"results\":[",
+                "{}{{\"window\":{},\"results\":[",
                 if index == 0 { "" } else { "," },
-                json_escape(id)
+                json_text(id)
             ))?;
         }
         // Scripts keep full IDs; people read the IDs `eon window ls` shows.

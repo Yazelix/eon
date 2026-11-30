@@ -300,6 +300,16 @@ The composed product is proved on x86_64 Linux native Wayland. On Apple Silicon
 macOS, Eon is a preview; the [README](../README.md#status-and-limits) lists its
 known issues.
 
+The CLI writes JSON with serde. `workspace.rs`'s `object!` macro writes an
+object as an anonymous `#[derive(Serialize)]` struct, so its keys keep the
+written order (serde_json's `Map` sorts them, since `preserve_order` is off).
+`json_text` serializes through a `Formatter` that writes every control
+character except line feed, carriage return and tab as `\u00xx`, so DEL and C1
+in its output cannot drive a terminal, and writes popup margins as Rust prints
+them. The quota facts, set-aside's `validation_error`, `eon keys --json` and
+the column-close refusal keep serde_json's default escaping, which passes DEL
+and C1 through.
+
 ## License
 
 [Apache-2.0](LICENSE), with the attribution in [NOTICE](NOTICE).

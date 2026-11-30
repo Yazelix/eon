@@ -1340,8 +1340,8 @@ pub(super) mod tests {
         let Event::Pane(PaneChange::Renamed, item) = &events[0] else {
             panic!()
         };
-        let mut json = String::new();
-        crate::workspace::json_pane(&mut json, &item.pane, item.column, item.expanded);
+        let json = crate::workspace::pane_json(&item.pane, item.column, item.expanded);
+        let json = crate::workspace::json_text(&json);
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&json).unwrap()["tag"],
             "work \"🦀\""

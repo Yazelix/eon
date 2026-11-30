@@ -18,10 +18,10 @@ use super::{
     },
     windows,
     workspace::{
-        caller_output, failure_human, human as human_output, json as json_output, json_escape,
-        keys_human, keys_json, list_human, list_json, registration_json, resolve_target,
-        tab_number, terminal_editing_json, terminal_history_json, terminal_sent_json,
-        terminal_text_json,
+        failure_human, find_caller, human as human_output, json as json_output, json_line,
+        json_text, keys_human, keys_json, list_human, list_json, object, path_json,
+        registration_json, resolve_target, tab_number, terminal_editing_json,
+        terminal_history_json, terminal_sent_json, terminal_text_json,
     },
 };
 use eon_workspace_protocol::v51::{
@@ -31,6 +31,7 @@ use eon_workspace_protocol::v51::{
     VERSION, WorkspaceAction, WorkspaceInfo, WorkspaceTarget as SessionTarget, entry_popup,
     pane_label_character, valid_caller, validate_paste,
 };
+use serde::Serialize;
 use std::{
     cmp::Ordering,
     env,
@@ -1185,6 +1186,20 @@ fn registry_command(arguments: &[OsString]) -> Result<i32, Error> {
     Ok(0)
 }
 
+/// `eon session registry set-aside --json`: paths as all CLI JSON writes them, and
+/// `validation_error` with serde_json's own escaping, as it always had.
+fn set_aside_json(status: &str, root: &Path, moved: Option<(&Path, &Failure)>) -> String {
+    let path = |path: &Path| json_text(&path_json(path.as_os_str().as_bytes()));
+    let (set_aside, error) = moved.map_or(("null".into(), "null".into()), |(to, error)| {
+        let error = serde_json::json!({"code": error.code, "detail": error.detail});
+        (path(to), error.to_string())
+    });
+    format!(
+        "{{\"status\":\"{status}\",\"registry\":{},\"set_aside\":{set_aside},\"validation_error\":{error}}}\n",
+        path(root)
+    )
+}
+
 /// `eon session registry set-aside [--json]` (EON-C38): no window or supervisor.
 fn set_aside_command(arguments: &[OsString]) -> Result<i32, Error> {
     use super::session_registry::{Registry, SetAside};
@@ -1204,7 +1219,6 @@ fn set_aside_command(arguments: &[OsString]) -> Result<i32, Error> {
         Err(error) => return Ok(report_failure(&error.bounded(usize::MAX), json)?),
     };
     let root = registry.root();
-    let path = |path: &Path| super::workspace::json_path(path.as_os_str().as_bytes());
     let (status, moved) = match outcome {
         SetAside::Moved {
             destination,
@@ -1217,13 +1231,10 @@ fn set_aside_command(arguments: &[OsString]) -> Result<i32, Error> {
         SetAside::Absent => ("absent", None),
     };
     write_stdout(if json {
-        let (set_aside, error) = moved.map_or(("null".into(), "null".into()), |(to, error)| {
-            let error = serde_json::json!({"code": error.code, "detail": error.detail});
-            (path(&to), error.to_string())
-        });
-        format!(
-            "{{\"status\":\"{status}\",\"registry\":{},\"set_aside\":{set_aside},\"validation_error\":{error}}}\n",
-            path(root)
+        set_aside_json(
+            status,
+            root,
+            moved.as_ref().map(|(to, error)| (to.as_path(), error)),
         )
     } else if let Some((to, error)) = moved {
         format!(
@@ -2042,7 +2053,7 @@ fn control(
             return report_failure(&unreachable_supervisor(error, &resolved.label), json);
         }
     };
-    let window = window_json(resolved.window.as_deref());
+    let window = resolved.window.as_deref();
     match response {
         ControlResponse::Workspace(Response::Snapshot(snapshot)) => {
             let edit_popup = editing
@@ -2060,38 +2071,28 @@ fn control(
                 .find(|item| item.id == snapshot.workspace)
                 .expect("a snapshot projects a live session");
             let persistent_id = member.persistent_id.as_deref().unwrap_or("null");
-            let caller = if inspecting {
-                // Explicit inspection describes the target, not the caller's session.
-                let caller_snapshot = if explicit_inspection && caller.is_some() {
-                    match inspect(socket, caller.as_deref(), &resolved.label) {
-                        Ok(snapshot) => Some(snapshot),
-                        Err(error) => return report_failure(&error, json),
-                    }
-                } else {
-                    None
-                };
-                caller_output(
+            // Explicit inspection describes the target, not the caller's session.
+            let caller_snapshot = if inspecting && explicit_inspection && caller.is_some() {
+                match inspect(socket, caller.as_deref(), &resolved.label) {
+                    Ok(snapshot) => Some(snapshot),
+                    Err(error) => return report_failure(&error, json),
+                }
+            } else {
+                None
+            };
+            let caller = inspecting.then(|| {
+                find_caller(
                     caller_snapshot.as_ref().unwrap_or(&snapshot),
                     caller.as_deref().and_then(terminal_session),
-                    json,
                 )
-            } else {
-                String::new()
-            };
+            });
             // The reply projects the caller's workspace, where a tab or pane
             // creation acts. sN, tN and pN identities rise window-wide and are
             // never reused, and the supervisor builds the reply in the same
             // request step that creates one, so the highest is the new one.
-            let terminal = |tab: &Tab, pane: Option<&Pane>| {
-                format!(
-                    "{{\"tab\":\"{}\",\"pane\":{}}}",
-                    json_escape(&tab.id),
-                    pane.map_or_else(
-                        || "null".into(),
-                        |pane| format!("\"{}\"", json_escape(&pane.id))
-                    )
-                )
-            };
+            fn terminal<'a>(tab: &'a Tab, pane: Option<&'a Pane>) -> impl Serialize {
+                object! { tab: &tab.id, pane: pane.map(|pane| &pane.id) }
+            }
             // The JSON value, and the human line only a new workspace prints.
             // A pending tab has no pane until its directory is picked.
             let created_workspace = match creation {
@@ -2102,26 +2103,27 @@ fn control(
                 Ok(id) => id,
                 Err(error) => return report_failure(&error, json),
             };
-            let (created, created_line) = match creation {
-                Some(Creation::Workspace) => created_workspace
-                    .zip(created_id)
-                    .map(|(item, persistent_id)| {
-                        (
-                            format!("\"{}\"", json_escape(&item.id)),
-                            format!(
-                                "created {}\ncreated_persistent_id {}\n",
-                                item.id, persistent_id
-                            ),
-                        )
-                    })
-                    .unzip(),
+            let (created_session, created_terminal, created_line) = match creation {
+                Some(Creation::Workspace) => match created_workspace.zip(created_id) {
+                    Some((item, persistent_id)) => (
+                        Some(&item.id),
+                        None,
+                        Some(format!(
+                            "created {}\ncreated_persistent_id {}\n",
+                            item.id, persistent_id
+                        )),
+                    ),
+                    None => (None, None, None),
+                },
                 Some(Creation::Tab) => (
+                    None,
                     newest(&snapshot.tabs, 't', |tab| &tab.id)
                         .map(|tab| terminal(tab, newest(tab.panes(), 'p', |pane| &pane.id))),
                     None,
                 ),
-                Some(Creation::Pane) if edit_popup => (None, None),
+                Some(Creation::Pane) if edit_popup => (None, None, None),
                 Some(Creation::Pane) => (
+                    None,
                     newest(
                         snapshot
                             .tabs
@@ -2133,32 +2135,45 @@ fn control(
                     .map(|(tab, pane)| terminal(tab, Some(pane))),
                     None,
                 ),
-                None => (None, None),
+                None => (None, None, None),
             };
             write_stdout(if json {
-                format!(
-                    "{{\"generation\":\"{}\",\"window\":{window},\"session\":\"{}\",{},{caller}{}{}{}",
-                    json_escape(generation),
-                    json_escape(&snapshot.workspace),
-                    registration_json(member),
-                    created.map_or_else(String::new, |value| format!("\"created\":{value},")),
-                    created_id.map_or_else(String::new, |id| format!(
-                        "\"created_persistent_id\":\"{}\",",
-                        json_escape(id)
-                    )),
-                    &if list {
-                        list_json(&snapshot)
-                    } else {
-                        json_output(&snapshot)
-                    }[1..]
+                reply_json(
+                    generation,
+                    window,
+                    object! {
+                        session: &snapshot.workspace,
+                        #[serde(flatten)] registration: registration_json(member),
+                        #[serde(flatten)] caller: caller.map(|caller| object! {
+                            caller: caller.map(|(terminal, tab, pane, popup)| {
+                                object! { terminal, tab, pane, popup }
+                            }),
+                        }),
+                        #[serde(flatten)]
+                        session_created: created_session.map(|created| object! { created }),
+                        #[serde(flatten)]
+                        terminal_created: created_terminal.map(|created| object! { created }),
+                        #[serde(flatten)]
+                        persistent_id: created_id.map(|id| object! { created_persistent_id: id }),
+                        #[serde(flatten)] sessions: list.then(|| list_json(&snapshot)),
+                        #[serde(flatten)] state: (!list).then(|| json_output(&snapshot)),
+                    },
                 )
             } else {
                 format!(
-                    "generation {generation}\ncreated_build {}\nactive_build {}\nwindow {}\nsession {}\n{caller}{}{}{}",
+                    "generation {generation}\ncreated_build {}\nactive_build {}\nwindow {}\nsession {}\n{}{}{}{}",
                     snapshot.created_build,
                     snapshot.active_build,
                     resolved.window.as_deref().unwrap_or("default"),
                     snapshot.workspace,
+                    caller.flatten().map_or_else(
+                        String::new,
+                        |(terminal, tab, pane, popup)| format!(
+                            "caller terminal={terminal} tab={tab} pane={} popup={}\n",
+                            pane.unwrap_or("none"),
+                            popup.unwrap_or("none")
+                        )
+                    ),
                     if list {
                         String::new()
                     } else {
@@ -2187,11 +2202,9 @@ fn control(
         ControlResponse::Workspace(Response::Failure(failure)) => report_failure(&failure, json),
         ControlResponse::Workspace(Response::Ended(ended)) => {
             write_stdout(if json {
-                format!(
-                    "{{\"ended\":{{\"generation\":\"{}\"}},\"generation\":\"{}\",\"window\":{window}}}\n",
-                    json_escape(&ended.generation),
-                    json_escape(generation),
-                )
+                json_line(&object! {
+                    ended: object! { generation: &ended.generation }, generation, window,
+                })
             } else {
                 format!("Eon window {} closed\n", resolved.label)
             })?;
@@ -2202,11 +2215,7 @@ fn control(
         }
         ControlResponse::Workspace(Response::Text(read)) => {
             write_stdout(if json {
-                format!(
-                    "{{\"generation\":\"{}\",\"window\":{window},{}",
-                    json_escape(generation),
-                    &terminal_text_json(&read)[1..]
-                )
+                reply_json(generation, window, terminal_text_json(&read))
             } else {
                 format!("{}\n", read.text)
             })?;
@@ -2214,11 +2223,7 @@ fn control(
         }
         ControlResponse::Workspace(Response::History(history)) => {
             write_stdout(if json {
-                format!(
-                    "{{\"generation\":\"{}\",\"window\":{window},{}",
-                    json_escape(generation),
-                    &terminal_history_json(&history)[1..]
-                )
+                reply_json(generation, window, terminal_history_json(&history))
             } else {
                 format!("{}\n", history.text)
             })?;
@@ -2230,10 +2235,10 @@ fn control(
         // `eon pane history --edit` prints nothing but its JSON (EON-C35).
         ControlResponse::Workspace(Response::Editing(editing)) => {
             if json {
-                write_stdout(format!(
-                    "{{\"generation\":\"{}\",\"window\":{window},{}",
-                    json_escape(generation),
-                    &terminal_editing_json(&editing)[1..]
+                write_stdout(reply_json(
+                    generation,
+                    window,
+                    terminal_editing_json(&editing),
                 ))?;
             }
             Ok(0)
@@ -2328,9 +2333,10 @@ fn newest<T>(
     })
 }
 
-/// A result's `window`: its ID, or null for the default namespace.
-fn window_json(window: Option<&str>) -> String {
-    window.map_or_else(|| "null".into(), |id| format!("\"{}\"", json_escape(id)))
+/// A reply's `generation` and `window` (its ID, or null for the default
+/// namespace), then `body`'s keys.
+fn reply_json(generation: &str, window: Option<&str>, body: impl Serialize) -> String {
+    json_line(&object! { generation, window, #[serde(flatten)] body })
 }
 
 /// `eon pane send` (EON-C36): checks TEXT or every key before anything is
@@ -2452,11 +2458,7 @@ fn send_terminal(inputs: &Inputs, send: PaneSend, target: WorkspaceTarget) -> Re
             Err((failure, dispatched))
         }
     };
-    let header = format!(
-        "{{\"generation\":\"{}\",\"window\":{},",
-        json_escape(&resolved.generation),
-        window_json(resolved.window.as_deref()),
-    );
+    let reply = |sent| reply_json(&resolved.generation, resolved.window.as_deref(), sent);
     if !keys.is_empty() {
         // Keys after the first stay on the terminal that took it, so a
         // `focused` send stops if focus moves.
@@ -2477,8 +2479,7 @@ fn send_terminal(inputs: &Inputs, send: PaneSend, target: WorkspaceTarget) -> Re
         let sent = acknowledged.expect("the first key either failed or was acknowledged");
         let error = failed.as_ref().map(|(failure, _)| failure);
         if json {
-            let sent = terminal_sent_json(&sent, 0, false, count, error);
-            write_stdout(format!("{header}{}", &sent[1..]))?;
+            write_stdout(reply(terminal_sent_json(&sent, 0, false, count, error)))?;
         } else if let Some((failure, uncertain)) = &failed {
             let next = match uncertain {
                 true => "whether the next key arrived is uncertain",
@@ -2521,8 +2522,7 @@ fn send_terminal(inputs: &Inputs, send: PaneSend, target: WorkspaceTarget) -> Re
     let enter = send.enter && enter_failure.is_none();
     if json {
         let error = enter_failure.as_ref().map(|(failure, _)| failure);
-        let sent = terminal_sent_json(&sent, bytes, enter, 0, error);
-        write_stdout(format!("{header}{}", &sent[1..]))?;
+        write_stdout(reply(terminal_sent_json(&sent, bytes, enter, 0, error)))?;
     } else if let Some((failure, uncertain)) = &enter_failure {
         let enter = match uncertain {
             true => "whether Enter arrived is uncertain",
@@ -4326,6 +4326,17 @@ mod parity;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_aside_json_keeps_cli_path_escaping_beside_serde_detail_escaping() {
+        let odd = "/r\u{7f}\u{85}\x08";
+        let error = failure("invalid-registry", odd);
+        assert_eq!(
+            set_aside_json("set-aside", Path::new(odd), Some((Path::new("/m"), &error))),
+            "{\"status\":\"set-aside\",\"registry\":\"/r\\u007f\\u0085\\u0008\",\"set_aside\":\"/m\",\
+             \"validation_error\":{\"code\":\"invalid-registry\",\"detail\":\"/r\u{7f}\u{85}\\b\"}}\n"
+        );
+    }
 
     #[test]
     fn startup_notice_fails_closed_if_supervision_is_lost_while_waiting_for_peers() {
