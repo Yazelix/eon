@@ -17,6 +17,10 @@ installation, and proven contract changes.
   guards. Output past a fixed limit is an error instead of growing without
   bound or being cut off silently (`eon update`: 17 MiB; Boat: 1 MiB)
   (`eon-57t2p.4`).
+- On macOS, a Rune window that a parent process starts, rather than Launch
+  Services, opens after AppKit finishes launching and becomes active and key;
+  before, it could be left front but inactive, its window never key
+  (`eon-octk1`).
 - The Rune preview shows the Window menu and close and quit confirmations.
   Quitting another window requires a fresh Enter after the prompt appears.
 - Copied selections keep a combining mark, such as a decomposed accent, that
