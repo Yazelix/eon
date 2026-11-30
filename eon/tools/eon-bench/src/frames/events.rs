@@ -41,7 +41,7 @@ const REPEAT_DELAY: u64 = 300;
 const REPEAT_RATE: u64 = 25;
 // evdev key codes.
 const KEY_X: u32 = 45;
-const KEY_ENTER: u32 = 28;
+const KEY_ESC: u32 = 1;
 const KEY_LEFTSHIFT: u32 = 42;
 const KEY_LEFTCTRL: u32 = 29;
 
@@ -515,8 +515,7 @@ fn drive<'a>(
     })?;
     // As in P0: focus away, start the input method, focus back, so keyboard
     // focus and the text input's enter arrive together once attached (Sway
-    // enters text inputs only while an input method exists; 0.1.28 enables
-    // its IME only on that focus).
+    // enters text inputs only while an input method exists).
     wait(deadline, "the Venus window", || {
         if let Some(nested) = nested {
             return Ok(nested.fullscreen(launch, deadline).is_some());
@@ -565,14 +564,23 @@ fn drive<'a>(
         "workspace back_and_forth",
         r#"hl.dsp.focus({ workspace = "1" })"#,
     )?;
-    // 0.1.28 applies IME focus only when it draws (P0's pane was streaming),
-    // so one echoed Enter makes it draw before any window opens.
-    keyboard.key(KEY_ENTER, true)?;
-    keyboard.key(KEY_ENTER, false)?;
     // Startup readiness: the IME is active and Venus has published its caret.
-    wait(deadline, "active input method", || match &mut echo {
-        Some(echo) => echo.active(),
-        None => Ok(fs::read_to_string(dir.join("fcitx5.log")).is_ok_and(|t| activated(&t))),
+    // Builds before 30dde7b1 leave keyboard focus on the tabs when the pane
+    // attaches after their first snapshot, which keeps IME off; Escape returns
+    // it to the terminal, as P0 did, and repeats while Venus may not have
+    // applied the attachment yet (elsewhere the pane gets one ESC byte).
+    let mut escaped: Option<Instant> = None;
+    wait(deadline, "active input method", || {
+        let active = match &mut echo {
+            Some(echo) => echo.active()?,
+            None => fs::read_to_string(dir.join("fcitx5.log")).is_ok_and(|t| activated(&t)),
+        };
+        if !active && escaped.is_none_or(|at| at.elapsed() >= Duration::from_millis(500)) {
+            keyboard.key(KEY_ESC, true)?;
+            keyboard.key(KEY_ESC, false)?;
+            escaped = Some(Instant::now());
+        }
+        Ok(active)
     })?;
     wait(deadline, "Venus caret publication", || Ok(log()?.ready()))?;
     if let Some(nested) = nested.filter(|_| fixture == "configure-storm") {
