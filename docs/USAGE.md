@@ -1622,7 +1622,10 @@ needs `--yes`.
 An Eon terminal's supplied PATH initially puts its creation build first as `eon`, so
 `eon` keeps acting on its own window after you install a newer profile. That
 includes `eon` and `eon window new` typed there, which open that same build;
-open the newer build from the launcher or from a shell outside Eon. A session
+open the newer build from the launcher or from a shell outside Eon.
+`eon window reload ID` typed there presents that same build's Venus or Rune
+preview client; to present the newer profile's with the same EONW version, run
+its `eon` by path, such as `~/.nix-profile/bin/eon window reload ID`. A session
 command from another compatible build still finds the caller's supervisor in
 the inherited namespace. Discovery validates private directories and endpoints,
 has a bounded candidate count and timeout, and refuses ambiguous or incomplete
