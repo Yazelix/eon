@@ -1642,11 +1642,7 @@ pub(crate) mod tests {
         session::FocusEvent,
     };
 
-    use std::{
-        fs,
-        os::unix::net::UnixListener,
-        time::{Duration, Instant, SystemTime},
-    };
+    use std::{fs, os::unix::net::UnixListener};
 
     #[test]
     fn local_failures_name_their_owner() {
@@ -2537,6 +2533,8 @@ pub(crate) mod tests {
         let refused = TestSocket::new();
         // Its file stays after the listener closes, so connecting is refused.
         drop(UnixListener::bind(&refused.path).unwrap());
+        let directory = refused.path.parent().unwrap().to_owned();
+        fs::write(directory.join("stray"), "").unwrap();
         for socket in [missing, refused] {
             let (transport, receiver) = worker(&socket.path, quick_waits(Duration::from_secs(10)));
             let events = take(&transport, &receiver, 1);
@@ -2552,6 +2550,7 @@ pub(crate) mod tests {
                 "{events:?}"
             );
         }
+        assert!(!directory.try_exists().unwrap(), "{directory:?} stayed");
     }
 
     fn refused(name: &str) -> io::Error {
@@ -3308,17 +3307,14 @@ pub(crate) mod tests {
             drop(subscription);
             // Refreshes go on while Venus waits a second before it subscribes again.
             let closed = Instant::now();
-            let deadline = closed + Duration::from_secs(5);
             let mut refreshes = 0;
-            while eon.subscriptions.is_empty() {
+            eon.until(|eon| {
                 if let Some((mut stream, _)) = eon.exchanges.pop_front() {
                     write_response(&mut stream, &snapshot);
                     refreshes += 1;
-                } else if !eon.accept(deadline) {
-                    assert!(Instant::now() < deadline);
-                    thread::sleep(Duration::from_millis(1));
                 }
-            }
+                (!eon.subscriptions.is_empty()).then_some(())
+            });
             assert!(closed.elapsed() >= Duration::from_millis(900));
             assert!(refreshes >= 10, "{refreshes} refreshes");
         }
@@ -3348,14 +3344,13 @@ pub(crate) mod tests {
         // The worker finishes an exchange already begun, then makes no more.
         let dropped = Instant::now();
         let mut last = Instant::now();
-        while dropped.elapsed() < Duration::from_millis(500) {
+        eon.until(|eon| {
             if let Some((mut stream, _)) = eon.exchanges.pop_front() {
                 write_response(&mut stream, &workspace_snapshot());
                 last = Instant::now();
-            } else if !eon.accept(dropped + Duration::from_secs(5)) {
-                thread::sleep(Duration::from_millis(1));
             }
-        }
+            (dropped.elapsed() >= Duration::from_millis(500)).then_some(())
+        });
         assert!(eon.subscriptions.is_empty());
         assert!(
             last.duration_since(dropped) < Duration::from_millis(100),
@@ -3439,7 +3434,7 @@ pub(crate) mod tests {
                     return item;
                 }
                 if !self.accept(deadline) {
-                    assert!(Instant::now() < deadline, "no client within 5 s");
+                    assert!(Instant::now() < deadline, "condition unmet within 5 s");
                     thread::sleep(Duration::from_millis(1));
                 }
             }
@@ -3785,13 +3780,19 @@ pub(crate) mod tests {
 
     impl TestSocket {
         pub(crate) fn new() -> Self {
-            let nonce = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let directory = std::env::temp_dir()
-                .join(format!("venus-transport-{}-{nonce}", std::process::id()));
-            fs::create_dir(&directory).unwrap();
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let directory = loop {
+                let directory = std::env::temp_dir().join(format!(
+                    "venus-transport-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                // A killed test with this process ID may have left one: skip it.
+                match fs::create_dir(&directory) {
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                    created => break created.map(|()| directory).unwrap(),
+                }
+            };
             let path = directory.join("orbit.sock");
             Self { directory, path }
         }
@@ -3799,8 +3800,7 @@ pub(crate) mod tests {
 
     impl Drop for TestSocket {
         fn drop(&mut self) {
-            let _ = fs::remove_file(&self.path);
-            let _ = fs::remove_dir(&self.directory);
+            let _ = fs::remove_dir_all(&self.directory);
         }
     }
 }
