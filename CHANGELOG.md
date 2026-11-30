@@ -5,6 +5,11 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- An empty or relative `XDG_RUNTIME_DIR` no longer puts Orbit's default socket
+  in the current directory: `yazelix-orbit serve` and standalone Venus both use
+  `/tmp/yazelix-orbit-UID`, as when it is unset. Likewise `eon agent` ignores
+  an empty or relative `XDG_CONFIG_HOME` and uses `~/.config/rota/config.toml`
+  (`eon-57t2p.14`).
 - Short helper commands end when the command exits, even when a background
   process it started still holds its output, and that process is stopped:
   `eon update`'s nix and curl calls, `eon doctor`'s checks, the quota readers,

@@ -1751,7 +1751,7 @@ fn tab_directory_labels_use_current_position_and_bounded_path_context() {
 
 #[test]
 fn rounded_chip_percentages_select_the_shown_grade() {
-    use crate::{CpuReadings, CpuTimes, DiskUse, Load, LoadLevels, RamUse};
+    use crate::{CpuReadings, CpuTimes, DEFAULT_LOAD, DiskUse, Load, RamUse};
     use std::time::{Duration, Instant};
 
     for (busy, shown, grade) in [
@@ -1760,7 +1760,7 @@ fn rounded_chip_percentages_select_the_shown_grade() {
         (895, 90, Load::Critical),
     ] {
         let now = Instant::now();
-        let levels = LoadLevels::default();
+        let levels = DEFAULT_LOAD;
         let times = |busy, idle| {
             CpuTimes::parse(&format!(
                 "cpu {busy} 0 0 {idle} 0 0 0 0\ncpu0 0 0 0 0 0 0 0 0"
@@ -1802,11 +1802,11 @@ fn rounded_chip_percentages_select_the_shown_grade() {
 
 #[test]
 fn cpu_ram_and_disk_share_three_inclusive_use_levels() {
-    use crate::{BarItem, CpuReadings, CpuTimes, DiskUse, Load, LoadLevels, RamUse};
+    use crate::{BarItem, CpuReadings, CpuTimes, DEFAULT_LOAD, DiskUse, Load, RamUse};
     use std::time::{Duration, Instant};
 
     let snapshot = one_pane_snapshot();
-    let levels = LoadLevels::default();
+    let levels = DEFAULT_LOAD;
     for (percent, load, cpu_words, ram_words, disk_words) in [
         (59, Load::Normal, "", "", ""),
         (
@@ -1914,11 +1914,11 @@ fn cpu_ram_and_disk_share_three_inclusive_use_levels() {
 
 #[test]
 fn cpu_and_ram_chips_colour_under_load_and_say_so() {
-    use crate::{CpuReadings, CpuTimes, Load, LoadLevels, RamUse};
+    use crate::{BarLoad, CpuReadings, CpuTimes, DEFAULT_LOAD, Load, RamUse};
     use eon_workspace_protocol::v51::{Pane, PopupGeometry, Tab};
     use std::time::{Duration, Instant};
 
-    let levels = LoadLevels::default();
+    let levels = DEFAULT_LOAD;
     let ram = |percent: u64, levels| {
         RamUse::parse(&format!(
             "MemTotal: 10000000 kB\nMemAvailable: {} kB\n",
@@ -1965,10 +1965,8 @@ fn cpu_and_ram_chips_colour_under_load_and_say_so() {
             format!("RAM\n{used} GiB used of 9.5 GiB{line}")
         );
     }
-    let configured = LoadLevels {
-        ram_notice_percent: 50,
-        ram_warning_percent: 50,
-        ram_critical_percent: 50,
+    let configured = BarLoad {
+        ram: [50, 50, 50],
         ..levels
     };
     assert_eq!(ram(49, configured).load, Load::Normal);
@@ -2093,11 +2091,9 @@ fn cpu_and_ram_chips_colour_under_load_and_say_so() {
             .is_none()
     );
     // Configured levels and windows apply.
-    let quick = LoadLevels {
-        cpu_notice_percent: 50,
-        cpu_warning_percent: 50,
-        cpu_critical_percent: 50,
-        cpu_average: Duration::from_secs(4),
+    let quick = BarLoad {
+        cpu: [50, 50, 50],
+        cpu_average_seconds: 4,
         ..levels
     };
     let mut readings = CpuReadings::default();
@@ -2110,10 +2106,9 @@ fn cpu_and_ram_chips_colour_under_load_and_say_so() {
     // an idle interval then a busy one is 67% over the last 3 of 4 seconds, and 50% over the last
     // 4 of 4.5 seconds when the idle interval took 2.5 of them.
     for (window, busy_at, average) in [(3, [2.0, 4.0], 67), (4, [2.5, 4.5], 50)] {
-        let levels = LoadLevels {
-            cpu_notice_percent: 1,
-            cpu_warning_percent: 1,
-            cpu_average: Duration::from_secs(window),
+        let levels = BarLoad {
+            cpu: [1, 1, levels.cpu[2]],
+            cpu_average_seconds: window,
             ..levels
         };
         let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
@@ -2225,10 +2220,10 @@ fn cpu_and_ram_chips_colour_under_load_and_say_so() {
 
 #[test]
 fn a_failed_cpu_reading_restarts_the_average_window() {
-    use crate::{CpuReadings, CpuTimes, LoadLevels};
+    use crate::{CpuReadings, CpuTimes, DEFAULT_LOAD};
     use std::time::{Duration, Instant};
 
-    let levels = LoadLevels::default();
+    let levels = DEFAULT_LOAD;
     let start = Instant::now();
     let gap = Duration::from_secs(3);
     let (mut busy, mut idle) = (0, 0);
@@ -2265,10 +2260,10 @@ fn a_failed_cpu_reading_restarts_the_average_window() {
 
 #[test]
 fn disk_chip_shows_filesystem_use_and_colours_only_when_filling_up() {
-    use crate::{BarItem, DiskUse, Load, LoadLevels};
+    use crate::{BarItem, BarLoad, DEFAULT_LOAD, DiskUse, Load};
     use eon_workspace_protocol::v51::{Pane, PopupGeometry, Tab};
 
-    let levels = LoadLevels::default();
+    let levels = DEFAULT_LOAD;
     // A 1000 GiB filesystem with no root reserve, `percent` used.
     let disk = |percent: u64, levels| {
         let gib = 1 << 18;
@@ -2309,10 +2304,8 @@ fn disk_chip_shows_filesystem_use_and_colours_only_when_filling_up() {
             )
         );
     }
-    let configured = LoadLevels {
-        disk_notice_percent: 50,
-        disk_warning_percent: 50,
-        disk_critical_percent: 70,
+    let configured = BarLoad {
+        disk: [50, 50, 70],
         ..levels
     };
     assert_eq!(disk(49, configured).load, Load::Normal);
@@ -2448,7 +2441,7 @@ fn eon_icon_leads_the_bar_and_survives_tab_overflow() {
     };
     let used = crate::RamUse::parse("MemTotal: 100000 kB\nMemAvailable: 50000 kB\n")
         .unwrap()
-        .rated(crate::LoadLevels::default());
+        .rated(crate::DEFAULT_LOAD);
     let mut states = [false; 2];
     for scale in [1.0, 1.25, 2.0] {
         let metrics = CellMetrics::for_scale(scale);
@@ -2634,10 +2627,10 @@ fn reading_slots_only_grow_and_reflow_at_one_hundred_percent() {
                     (100 - ram_percent) * 1000
                 ))
                 .unwrap()
-                .rated(crate::LoadLevels::default());
+                .rated(crate::DEFAULT_LOAD);
                 let disk = DiskUse::of(100, 100 - disk_percent, 100 - disk_percent, 4096, "/")
                     .unwrap()
-                    .rated(crate::LoadLevels::default());
+                    .rated(crate::DEFAULT_LOAD);
                 let scene = WorkspaceScene::from_snapshot_with_bar(
                     &snapshot,
                     EonBar {
@@ -2770,7 +2763,7 @@ fn live_items_never_show_or_hide_the_icon_or_move_the_tabs() {
         sidebar: eon_workspace_protocol::v51::Sidebar::Open,
         attention_queue: Vec::new(),
     };
-    let levels = crate::LoadLevels::default();
+    let levels = crate::DEFAULT_LOAD;
     let ram = |available: u32| {
         crate::RamUse::parse(&format!(
             "MemTotal: 100000 kB\nMemAvailable: {available} kB\n"
@@ -3132,7 +3125,7 @@ fn a_full_bar_with_room_shows_the_icon() {
         observed_at,
         windows: vec![weekly(None), weekly(Some("Fable"))],
     };
-    let levels = crate::LoadLevels::default();
+    let levels = crate::DEFAULT_LOAD;
     let ram = crate::RamUse::parse("MemTotal: 100000 kB\nMemAvailable: 50000 kB\n")
         .unwrap()
         .rated(levels);
@@ -3279,7 +3272,7 @@ fn shortcuts_and_close_end_the_bar_one_edge_from_the_corner() {
     let snapshot = one_pane_snapshot();
     let used = crate::RamUse::parse("MemTotal: 100000 kB\nMemAvailable: 50000 kB\n")
         .unwrap()
-        .rated(crate::LoadLevels::default());
+        .rated(crate::DEFAULT_LOAD);
     for scale in [1.0, 1.25, 2.0] {
         let metrics = CellMetrics::for_scale(scale);
         let width = 1280.0 * scale as f32;

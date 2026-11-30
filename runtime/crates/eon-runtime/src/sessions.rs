@@ -2118,10 +2118,10 @@ impl RunningSession {
 }
 
 /// A popup terminal's owning tab identity when it started.
-pub(super) use super::launch_environment::TAB_VARIABLE;
+pub(super) use eon_workspace_protocol::launch::TAB_VARIABLE;
 /// Names the calling terminal for `eon` commands. Only Orbit terminals carry
 /// it; the supervisor's other children never inherit the launching terminal's.
-pub(super) use super::launch_environment::TERMINAL_VARIABLE;
+pub(super) use eon_workspace_protocol::launch::TERMINAL_VARIABLE;
 /// Runtime-private marker on the default shell the supervisor starts, after it read
 /// the configuration through its log; the managed shell launcher removes it.
 pub(super) const CONFIG_WARNED_VARIABLE: &str = "EON_CONFIG_WARNED";

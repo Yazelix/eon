@@ -75,13 +75,16 @@ fn usage(host: &Host<'_>) -> String {
     }
 }
 
-fn fallback_config_path() -> Result<PathBuf, String> {
-    env::var_os("ROTA_CONFIG")
+fn fallback_config_path(
+    var: impl Fn(&'static str) -> Option<std::ffi::OsString>,
+) -> Result<PathBuf, String> {
+    var("ROTA_CONFIG")
         .map(PathBuf::from)
         .or_else(|| {
-            env::var_os("XDG_CONFIG_HOME")
+            var("XDG_CONFIG_HOME")
                 .map(PathBuf::from)
-                .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+                .filter(|root| root.is_absolute())
+                .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".config")))
                 .map(|root| root.join("rota/config.toml"))
         })
         .ok_or_else(|| "cannot locate config: set ROTA_CONFIG".into())
@@ -100,7 +103,7 @@ pub fn config_source(primary: Option<&Path>, directory: &Path) -> Result<Option<
     {
         return Ok(Some(path.to_owned()));
     }
-    let Ok(path) = fallback_config_path() else {
+    let Ok(path) = fallback_config_path(env::var_os) else {
         return Ok(None);
     };
     Ok(exists(&path)?.then_some(path))
@@ -127,7 +130,7 @@ fn parse_config(text: &str, host: &Host<'_>) -> Result<(Config, Vec<String>), St
 fn load_config(primary: Option<&Path>, host: &Host<'_>) -> Result<Loaded, String> {
     let path = match config_source(primary, Path::new("."))? {
         Some(path) => path,
-        None => fallback_config_path()?,
+        None => fallback_config_path(env::var_os)?,
     };
     let (config, warnings) = parse_config(
         &fs::read_to_string(&path).map_err(|e| format!("cannot read config: {e}"))?,
@@ -345,6 +348,27 @@ pub(crate) fn write_json(value: &serde_json::Value) {
 mod tests {
     use super::*;
     use crate::slots::{Listing, Local, Placement, Remote, Request, Route, Stage};
+
+    #[test]
+    fn fallback_config_ignores_empty_and_relative_xdg_config_home() {
+        for (xdg, expected) in [
+            (None, "/h/.config/rota/config.toml"),
+            (Some(""), "/h/.config/rota/config.toml"),
+            (Some("rel"), "/h/.config/rota/config.toml"),
+            (Some("/x"), "/x/rota/config.toml"),
+        ] {
+            let var = |name: &str| match name {
+                "HOME" => Some("/h".into()),
+                "XDG_CONFIG_HOME" => xdg.map(Into::into),
+                _ => None,
+            };
+            assert_eq!(
+                fallback_config_path(var).unwrap(),
+                Path::new(expected),
+                "{xdg:?}"
+            );
+        }
+    }
 
     /// A route that answers only for its own keys: `check_config` fails when the file
     /// names `refuse`, and warns when it names `warn`.

@@ -34,12 +34,11 @@ impl FontSettings {
             || !self.line_height.is_finite()
             || !(1.0..=3.0).contains(&self.line_height)
             || self.fallbacks.len() > 8
-            || self.family.iter().chain(&self.fallbacks).any(|name| {
-                name.is_empty()
-                    || name.len() > 128
-                    || name.trim() != name
-                    || name.chars().any(char::is_control)
-            })
+            || !self
+                .family
+                .iter()
+                .chain(&self.fallbacks)
+                .all(|name| eon_workspace_protocol::launch::font_family(name))
         {
             return Err(RenderError("invalid terminal typography: font size must be 6..96, line height 1..3, with at most eight fallback families and nonempty trimmed family names up to 128 bytes without controls".into()));
         }

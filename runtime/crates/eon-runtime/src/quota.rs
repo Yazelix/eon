@@ -1149,7 +1149,7 @@ impl Quotas {
             if !widgets.iter().any(|widget| {
                 slot.widgets.contains(&widget.as_str())
                     || (slot.provider == "google"
-                        && super::managed_environment::google_quota_widget(widget))
+                        && eon_workspace_protocol::launch::google_quota(widget).is_some())
             }) {
                 slot.worker = None;
             } else if slot.worker.is_none() {

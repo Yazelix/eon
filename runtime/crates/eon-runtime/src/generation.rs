@@ -67,7 +67,7 @@ pub(super) fn generation_directory(root: &Path, generation: &str) -> PathBuf {
 const LAUNCHER: &str = "eon";
 /// Set on a delegated attach to the generation it presents, and removed from
 /// everything Eon starts.
-pub(super) use super::launch_environment::DELEGATION_MARKER;
+pub(super) use eon_workspace_protocol::launch::DELEGATION_MARKER;
 
 /// How this build runs another build's recorded `eon` to present one of that
 /// build's generations (EON-C11, Delegation).
@@ -140,7 +140,7 @@ pub(super) fn delegated_elsewhere(shown: &str) -> Error {
 
 /// Set on a routed session command to the generation it was routed to, and
 /// removed from everything Eon starts (EON-C11, Routing).
-pub(super) use super::launch_environment::ROUTE_MARKER;
+pub(super) use eon_workspace_protocol::launch::ROUTE_MARKER;
 
 /// A routing hop narrows its namespace to the generation already selected.
 pub(super) fn routed_generation(

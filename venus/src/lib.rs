@@ -76,7 +76,8 @@ pub use scene::{
 };
 pub(crate) use system::Load;
 pub use system::{
-    CpuReadings, CpuTimes, CpuUse, DiskUse, GpuDevice, GpuStatus, GpuUse, LoadLevels, RamUse,
+    BarLoad, CpuReadings, CpuTimes, CpuUse, DEFAULT_LOAD, DiskUse, GpuDevice, GpuStatus, GpuUse,
+    RamUse,
 };
 pub use transport::{
     BenchTrace, Outgoing, SendError, Transport, TransportEvent, WorkspaceEvent, WorkspaceTransport,

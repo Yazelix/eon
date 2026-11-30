@@ -2,6 +2,8 @@
 //! (`docs/PRESENTATION.md`): on Linux from `/proc/stat`'s aggregate and per-CPU lines and
 //! `/proc/meminfo`, on macOS from the Mach host statistics, and on both from `statvfs`.
 
+pub use eon_workspace_protocol::launch::BarLoad;
+use eon_workspace_protocol::launch::Levels;
 use std::collections::VecDeque;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -25,7 +27,7 @@ pub(crate) enum Load {
 
 impl Load {
     /// Inclusive whole-percent levels; equal levels select the stronger grade.
-    fn of(percent: u64, notice: u8, warning: u8, critical: u8) -> Self {
+    fn of(percent: u64, [notice, warning, critical]: Levels) -> Self {
         if percent >= u64::from(critical) {
             Self::Critical
         } else if percent >= u64::from(warning) {
@@ -38,42 +40,14 @@ impl Load {
     }
 }
 
-/// When the CPU, RAM and disk chips colour, and the CPU hover's averaging window, as Eon's `[bar]`
-/// configuration resolves them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LoadLevels {
-    pub ram_notice_percent: u8,
-    pub ram_warning_percent: u8,
-    pub ram_critical_percent: u8,
-    pub cpu_notice_percent: u8,
-    pub cpu_warning_percent: u8,
-    pub cpu_critical_percent: u8,
-    pub cpu_average: Duration,
-    pub cpu_temperature_warning_celsius: u8,
-    pub cpu_temperature_critical_celsius: u8,
-    pub disk_notice_percent: u8,
-    pub disk_warning_percent: u8,
-    pub disk_critical_percent: u8,
-}
-
-impl Default for LoadLevels {
-    fn default() -> Self {
-        Self {
-            ram_notice_percent: 60,
-            ram_warning_percent: 75,
-            ram_critical_percent: 90,
-            cpu_notice_percent: 60,
-            cpu_warning_percent: 75,
-            cpu_critical_percent: 90,
-            cpu_average: Duration::from_secs(30),
-            cpu_temperature_warning_celsius: 85,
-            cpu_temperature_critical_celsius: 95,
-            disk_notice_percent: 60,
-            disk_warning_percent: 75,
-            disk_critical_percent: 90,
-        }
-    }
-}
+/// The levels Venus rates the CPU, RAM and disk chips by when Eon passes none.
+pub const DEFAULT_LOAD: BarLoad = BarLoad {
+    ram: [60, 75, 90],
+    cpu: [60, 75, 90],
+    disk: [60, 75, 90],
+    cpu_average_seconds: 30,
+    cpu_temperature_celsius: [85, 95],
+};
 
 /// `part` of `whole` in whole percent, rounded to nearest; `whole` must be positive.
 fn percent(part: u64, whole: u64) -> u64 {
@@ -882,7 +856,7 @@ impl CpuReadings {
         now: Instant,
         times: Option<CpuTimes>,
         gap: Duration,
-        levels: LoadLevels,
+        levels: BarLoad,
     ) -> Option<CpuUse> {
         let shown = self
             .readings
@@ -904,7 +878,7 @@ impl CpuReadings {
         let temperature = times.temperature;
         let load_average = times.load_average.clone();
         self.readings.push_back((now, times));
-        let window = levels.cpu_average;
+        let window = Duration::from_secs(levels.cpu_average_seconds.into());
         while self
             .readings
             .get(1)
@@ -913,12 +887,7 @@ impl CpuReadings {
             self.readings.pop_front();
         }
         let mut shown = shown?;
-        shown.load = Load::of(
-            shown.percent,
-            levels.cpu_notice_percent,
-            levels.cpu_warning_percent,
-            levels.cpu_critical_percent,
-        );
+        shown.load = Load::of(shown.percent, levels.cpu);
         let (words, line) = match shown.load {
             Load::Normal => ("", ""),
             Load::Notice => (": elevated use", "\nElevated use"),
@@ -951,12 +920,8 @@ impl CpuReadings {
         }
         shown.tooltip.push_str(line);
         if let Some(temperature) = temperature {
-            let thermal = Load::of(
-                temperature,
-                levels.cpu_temperature_warning_celsius,
-                levels.cpu_temperature_warning_celsius,
-                levels.cpu_temperature_critical_celsius,
-            );
+            let [warning, critical] = levels.cpu_temperature_celsius;
+            let thermal = Load::of(temperature, [warning, warning, critical]);
             if thermal != Load::Normal {
                 shown.load = shown.load.max(thermal);
                 shown.tooltip.push_str("\nRunning hot");
@@ -1064,13 +1029,8 @@ impl RamUse {
 
     /// This reading judged against the configured levels, with the pressure named in words.
     #[must_use]
-    pub fn rated(mut self, levels: LoadLevels) -> Self {
-        self.load = Load::of(
-            self.percent,
-            levels.ram_notice_percent,
-            levels.ram_warning_percent,
-            levels.ram_critical_percent,
-        );
+    pub fn rated(mut self, levels: BarLoad) -> Self {
+        self.load = Load::of(self.percent, levels.ram);
         let (words, line) = match self.load {
             Load::Normal => ("", ""),
             Load::Notice => (": elevated use", "\nElevated use"),
@@ -1147,13 +1107,8 @@ impl DiskUse {
 
     /// This reading judged against the configured levels, with how full it is named in words.
     #[must_use]
-    pub fn rated(mut self, levels: LoadLevels) -> Self {
-        self.load = Load::of(
-            self.percent,
-            levels.disk_notice_percent,
-            levels.disk_warning_percent,
-            levels.disk_critical_percent,
-        );
+    pub fn rated(mut self, levels: BarLoad) -> Self {
+        self.load = Load::of(self.percent, levels.disk);
         let (words, line) = match self.load {
             Load::Normal => ("", ""),
             Load::Notice => (": elevated use", "\nElevated use"),
@@ -1990,7 +1945,7 @@ mod tests {
         let now = Instant::now();
         let mut readings = CpuReadings::default();
         let gap = Duration::from_secs(3);
-        let levels = LoadLevels::default();
+        let levels = DEFAULT_LOAD;
         readings.push(now, Some(before), gap, levels);
         let shown = readings
             .push(now + Duration::from_secs(2), Some(after), gap, levels)
@@ -2013,7 +1968,7 @@ mod tests {
                 now + Duration::from_secs(step * 2),
                 Some(times),
                 Duration::from_secs(3),
-                LoadLevels::default(),
+                DEFAULT_LOAD,
             );
             if step > 0 {
                 assert!(shown.unwrap().tooltip.ends_with("CPU 0 at 50%"));
@@ -2034,9 +1989,9 @@ mod tests {
     fn cpu_details_follow_title_detail_layout_and_thermal_levels() {
         let now = Instant::now();
         let gap = Duration::from_secs(3);
-        let levels = LoadLevels {
-            cpu_average: Duration::from_secs(2),
-            ..LoadLevels::default()
+        let levels = BarLoad {
+            cpu_average_seconds: 2,
+            ..DEFAULT_LOAD
         };
         let first = CpuTimes::parse("cpu 0 0 0 0 0 0 0 0\ncpu0 0 0 0 0 0 0 0 0").unwrap();
         let mut later = CpuTimes::parse("cpu 5 0 0 95 0 0 0 0\ncpu0 5 0 0 95 0 0 0 0").unwrap();
@@ -2096,14 +2051,9 @@ mod tests {
             .unwrap();
             later.temperature = Some(temperature);
             let mut readings = CpuReadings::default();
-            readings.push(now, Some(first.clone()), gap, LoadLevels::default());
+            readings.push(now, Some(first.clone()), gap, DEFAULT_LOAD);
             let shown = readings
-                .push(
-                    now + Duration::from_secs(2),
-                    Some(later),
-                    gap,
-                    LoadLevels::default(),
-                )
+                .push(now + Duration::from_secs(2), Some(later), gap, DEFAULT_LOAD)
                 .unwrap();
             assert_eq!(shown.load, load, "{percent}% {temperature} °C");
             assert_eq!(shown.description.contains("running hot"), temperature >= 85);

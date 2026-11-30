@@ -144,15 +144,13 @@ fn parse_colors<const N: usize>(value: &str, option: &str) -> Result<[RgbColor; 
     Ok(colors)
 }
 
-/// The default socket: `orbit.sock` in a private `yazelix-orbit`
-/// directory under `$XDG_RUNTIME_DIR`, or `/tmp/yazelix-orbit-UID`. The
-/// listener refuses a live server's pathname, so the two never share one.
+/// The default socket: `orbit.sock` in the private `default_socket_directory`. The listener
+/// refuses a live server's pathname, so the two never share one.
 fn default_socket_path() -> Result<PathBuf, String> {
     let uid = crate::platform::effective_uid();
-    let directory = env::var_os("XDG_RUNTIME_DIR").map_or_else(
-        || PathBuf::from(format!("/tmp/yazelix-orbit-{uid}")),
-        |root| PathBuf::from(root).join("yazelix-orbit"),
-    );
+    let runtime_dir = env::var_os("XDG_RUNTIME_DIR");
+    let directory =
+        orbit_protocol::session::default_socket_directory(runtime_dir, || Ok::<_, String>(uid))?;
     if !directory.exists() {
         fs::DirBuilder::new()
             .mode(0o700)

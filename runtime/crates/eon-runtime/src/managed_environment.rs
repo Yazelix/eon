@@ -6,6 +6,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs,
     io::{self, Write},
+    ops::RangeInclusive,
     os::unix::{ffi::OsStrExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -16,6 +17,8 @@ use std::{
     time::Duration,
 };
 
+pub use eon_workspace_protocol::launch::BarLoad;
+use eon_workspace_protocol::launch::{self, BAR_WIDGETS, CHIPS, GOOGLE_QUOTA_PERIODS, LEVELS};
 use eon_workspace_protocol::shortcuts::{
     PopupPolicy, RELEASE_CHOICES, ReleasedShortcuts, config_chord, popup_policy,
     validate_input_lock,
@@ -232,35 +235,6 @@ pub struct StartupAnimation {
     pub duration_seconds: u64,
 }
 
-/// When the Eon Bar's CPU, RAM and disk chips colour (`[bar]`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BarLoad {
-    /// RAM use, in whole percent, from which the chip is yellow.
-    pub ram_notice_percent: u8,
-    /// RAM use, in whole percent, from which the RAM chip is orange.
-    pub ram_warning_percent: u8,
-    /// RAM use, in whole percent, from which the RAM chip is red.
-    pub ram_critical_percent: u8,
-    /// CPU use, in whole percent, from which the chip is yellow.
-    pub cpu_notice_percent: u8,
-    /// CPU use over the last 2 seconds, in whole percent, from which the CPU chip is orange.
-    pub cpu_warning_percent: u8,
-    /// CPU use, in whole percent, from which the CPU chip is red.
-    pub cpu_critical_percent: u8,
-    /// How many seconds of CPU use the average in the CPU chip's hover covers.
-    pub cpu_average_seconds: u16,
-    /// CPU temperature in Celsius from which the CPU chip is orange.
-    pub cpu_temperature_warning_celsius: u8,
-    /// CPU temperature in Celsius from which the CPU chip is red.
-    pub cpu_temperature_critical_celsius: u8,
-    /// Disk use, in whole percent, from which the chip is yellow.
-    pub disk_notice_percent: u8,
-    /// Disk use, in whole percent, from which the disk chip is orange.
-    pub disk_warning_percent: u8,
-    /// Disk use, in whole percent, from which the disk chip is red.
-    pub disk_critical_percent: u8,
-}
-
 /// The window's `[bar]` settings, read when it opens.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Bar {
@@ -307,37 +281,8 @@ struct BarSettings {
     unknown: BTreeMap<String, toml::Value>,
 }
 
-const BAR_WIDGETS: [&str; 11] = [
-    "codex_quota_5h",
-    "codex_quota_7d",
-    "claude_quota_5h",
-    "claude_quota_7d",
-    "claude_quota_scoped",
-    "cpu",
-    "ram",
-    "disk",
-    "gpu",
-    "clock",
-    "version",
-];
-const GOOGLE_QUOTA_PERIODS: [&str; 2] = ["5h", "7d"];
-
 fn bar_widget(name: &str) -> bool {
-    if BAR_WIDGETS.contains(&name) {
-        return true;
-    }
-    google_quota_widget(name)
-}
-
-pub(crate) fn google_quota_widget(name: &str) -> bool {
-    name.strip_prefix("google_quota:")
-        .and_then(|selector| selector.rsplit_once(':'))
-        .is_some_and(|(scope, period)| {
-            !scope.is_empty()
-                && scope.len() <= MAX_QUOTA_SCOPE_BYTES
-                && !scope.chars().any(char::is_control)
-                && GOOGLE_QUOTA_PERIODS.contains(&period)
-        })
+    BAR_WIDGETS.contains(&name) || launch::google_quota(name).is_some()
 }
 
 /// The absolute path `value` names: itself when absolute, or under `home` for `~` and `~/...`.
@@ -372,124 +317,68 @@ pub(crate) fn bar(
     resolve_bar(read_config(root, defaults, log)?.bar, defaults)
 }
 
-fn resolve_bar(settings: BarSettings, defaults: &Defaults) -> Result<Bar, String> {
-    let percent = |key: &str, value: Option<u64>, default: u8| {
-        value.map_or(Ok(default), |value| {
-            u8::try_from(value)
+/// `bar.{key}`, when set, as a whole number within `range`.
+fn bounded<T>(key: &str, value: Option<u64>, range: RangeInclusive<T>) -> Result<Option<T>, String>
+where
+    T: TryFrom<u64> + PartialOrd + std::fmt::Display,
+{
+    let (start, end) = (range.start(), range.end());
+    value
+        .map(|value| {
+            T::try_from(value)
                 .ok()
-                .filter(|value| (1..=100).contains(value))
-                .ok_or_else(|| format!("bar.{key} must be from 1 through 100"))
+                .filter(|value| range.contains(value))
+                .ok_or_else(|| format!("bar.{key} must be from {start} through {end}"))
         })
-    };
-    let levels =
-        |chip: &str, input: [Option<u64>; 3], defaults: [u8; 3]| -> Result<[u8; 3], String> {
-            let [notice, warning, critical] = input;
-            let mut notice_level = percent(&format!("{chip}_notice_percent"), notice, defaults[0])?;
-            let mut warning_level =
-                percent(&format!("{chip}_warning_percent"), warning, defaults[1])?;
-            let mut critical_level =
-                percent(&format!("{chip}_critical_percent"), critical, defaults[2])?;
-            if warning.is_none() {
-                if notice.is_some() && critical.is_some() && notice_level > critical_level {
-                    return Err(format!(
-                        "bar.{chip}_critical_percent must not be below bar.{chip}_notice_percent"
-                    ));
-                }
-                if notice.is_some() {
-                    warning_level = warning_level.max(notice_level);
-                }
-                if critical.is_some() {
-                    warning_level = warning_level.min(critical_level);
-                }
-            }
-            if notice.is_none() {
-                notice_level = notice_level.min(warning_level);
-            }
-            if critical.is_none() {
-                critical_level = critical_level.max(warning_level);
-            }
-            if notice_level > warning_level {
-                return Err(format!(
-                    "bar.{chip}_warning_percent must not be below bar.{chip}_notice_percent"
-                ));
-            }
-            if warning_level > critical_level {
-                return Err(format!(
-                    "bar.{chip}_critical_percent must not be below bar.{chip}_warning_percent"
-                ));
-            }
-            Ok([notice_level, warning_level, critical_level])
-        };
-    let [
-        ram_notice_percent,
-        ram_warning_percent,
-        ram_critical_percent,
-    ] = levels(
-        "ram",
+        .transpose()
+}
+
+fn resolve_bar(settings: BarSettings, defaults: &Defaults) -> Result<Bar, String> {
+    let given = [
         [
             settings.ram_notice_percent,
             settings.ram_warning_percent,
             settings.ram_critical_percent,
         ],
         [
-            defaults.bar_load.ram_notice_percent,
-            defaults.bar_load.ram_warning_percent,
-            defaults.bar_load.ram_critical_percent,
-        ],
-    )?;
-    let [
-        cpu_notice_percent,
-        cpu_warning_percent,
-        cpu_critical_percent,
-    ] = levels(
-        "cpu",
-        [
             settings.cpu_notice_percent,
             settings.cpu_warning_percent,
             settings.cpu_critical_percent,
         ],
         [
-            defaults.bar_load.cpu_notice_percent,
-            defaults.bar_load.cpu_warning_percent,
-            defaults.bar_load.cpu_critical_percent,
-        ],
-    )?;
-    let [
-        disk_notice_percent,
-        disk_warning_percent,
-        disk_critical_percent,
-    ] = levels(
-        "disk",
-        [
             settings.disk_notice_percent,
             settings.disk_warning_percent,
             settings.disk_critical_percent,
         ],
-        [
-            defaults.bar_load.disk_notice_percent,
-            defaults.bar_load.disk_warning_percent,
-            defaults.bar_load.disk_critical_percent,
-        ],
-    )?;
-    let temperature = |key: &str, value: Option<u64>, default: u8| {
-        value.map_or(Ok(default), |value| {
-            u8::try_from(value)
-                .ok()
-                .filter(|value| (30..=120).contains(value))
-                .ok_or_else(|| format!("bar.{key} must be from 30 through 120"))
-        })
-    };
-    let cpu_temperature_warning_celsius = temperature(
-        "cpu_temperature_warning_celsius",
-        settings.cpu_temperature_warning_celsius,
-        defaults.bar_load.cpu_temperature_warning_celsius,
-    )?;
-    let cpu_temperature_critical_celsius = temperature(
-        "cpu_temperature_critical_celsius",
-        settings.cpu_temperature_critical_celsius,
-        defaults.bar_load.cpu_temperature_critical_celsius,
-    )?;
-    if cpu_temperature_critical_celsius < cpu_temperature_warning_celsius {
+    ];
+    let base = &defaults.bar_load;
+    let mut chips = [base.ram, base.cpu, base.disk];
+    for ((chip, given), levels) in CHIPS.into_iter().zip(given).zip(&mut chips) {
+        let mut checked = [None; 3];
+        for ((slot, value), level) in checked.iter_mut().zip(given).zip(LEVELS) {
+            *slot = bounded(&format!("{chip}_{level}_percent"), value, 1..=100)?;
+        }
+        *levels = launch::levels(checked, *levels).map_err(|[lower, higher]| {
+            format!("bar.{chip}_{higher}_percent must not be below bar.{chip}_{lower}_percent")
+        })?;
+    }
+    let [ram, cpu, disk] = chips;
+    let [warning, critical] = base.cpu_temperature_celsius;
+    let cpu_temperature_celsius = [
+        bounded(
+            "cpu_temperature_warning_celsius",
+            settings.cpu_temperature_warning_celsius,
+            30..=120,
+        )?
+        .unwrap_or(warning),
+        bounded(
+            "cpu_temperature_critical_celsius",
+            settings.cpu_temperature_critical_celsius,
+            30..=120,
+        )?
+        .unwrap_or(critical),
+    ];
+    if cpu_temperature_celsius[1] < cpu_temperature_celsius[0] {
         return Err("bar.cpu_temperature_critical_celsius must not be below bar.cpu_temperature_warning_celsius".into());
     }
     let disk_path = disk_path(
@@ -500,36 +389,19 @@ fn resolve_bar(settings: BarSettings, defaults: &Defaults) -> Result<Bar, String
         nonempty_environment_path("HOME"),
     )?;
     let load = BarLoad {
-        cpu_temperature_warning_celsius,
-        cpu_temperature_critical_celsius,
-        ram_notice_percent,
-        ram_warning_percent,
-        ram_critical_percent,
-        cpu_notice_percent,
-        cpu_warning_percent,
-        cpu_critical_percent,
-        cpu_average_seconds: settings.cpu_average_seconds.map_or(
-            Ok(defaults.bar_load.cpu_average_seconds),
-            |seconds| {
-                u16::try_from(seconds)
-                    .ok()
-                    .filter(|seconds| (2..=600).contains(seconds))
-                    .ok_or("bar.cpu_average_seconds must be from 2 through 600")
-            },
-        )?,
-        disk_notice_percent,
-        disk_warning_percent,
-        disk_critical_percent,
+        ram,
+        cpu,
+        disk,
+        cpu_average_seconds: bounded("cpu_average_seconds", settings.cpu_average_seconds, 2..=600)?
+            .unwrap_or(base.cpu_average_seconds),
+        cpu_temperature_celsius,
     };
-    let gpu_interval_seconds =
-        settings
-            .gpu_interval_seconds
-            .map_or(Ok(defaults.bar_gpu_interval_seconds), |value| {
-                u16::try_from(value)
-                    .ok()
-                    .filter(|value| (5..=3600).contains(value))
-                    .ok_or("bar.gpu_interval_seconds must be from 5 through 3600")
-            })?;
+    let gpu_interval_seconds = bounded(
+        "gpu_interval_seconds",
+        settings.gpu_interval_seconds,
+        5..=3600,
+    )?
+    .unwrap_or(defaults.bar_gpu_interval_seconds);
     let Some(names) = settings.widgets else {
         return Ok(Bar {
             widgets: defaults
@@ -1415,7 +1287,7 @@ fn schema_keys(defaults: &Defaults) -> Result<Vec<ConfigKey>, String> {
                     .iter()
                     .map(|name| serde_json::json!(name))
                     .collect();
-                key.element_forms = GOOGLE_QUOTA_PERIODS.iter().map(|period| serde_json::json!({
+                key.element_forms = GOOGLE_QUOTA_PERIODS.iter().map(|(period, _)| serde_json::json!({
                     "prefix": "google_quota:", "suffix": format!(":{period}"),
                     "min_length": 1, "max_length": MAX_QUOTA_SCOPE_BYTES, "control_free": true,
                 })).collect();
@@ -1552,22 +1424,22 @@ fn all_defaults_config(defaults: &Defaults) -> Result<serde_json::Value, String>
                     .map(|widget| (*widget).into())
                     .collect(),
             ),
-            ram_notice_percent: Some(u64::from(defaults.bar_load.ram_notice_percent)),
-            ram_warning_percent: Some(u64::from(defaults.bar_load.ram_warning_percent)),
-            ram_critical_percent: Some(u64::from(defaults.bar_load.ram_critical_percent)),
-            cpu_notice_percent: Some(u64::from(defaults.bar_load.cpu_notice_percent)),
-            cpu_warning_percent: Some(u64::from(defaults.bar_load.cpu_warning_percent)),
-            cpu_critical_percent: Some(u64::from(defaults.bar_load.cpu_critical_percent)),
-            cpu_average_seconds: Some(u64::from(defaults.bar_load.cpu_average_seconds)),
-            cpu_temperature_warning_celsius: Some(u64::from(
-                defaults.bar_load.cpu_temperature_warning_celsius,
-            )),
-            cpu_temperature_critical_celsius: Some(u64::from(
-                defaults.bar_load.cpu_temperature_critical_celsius,
-            )),
-            disk_notice_percent: Some(u64::from(defaults.bar_load.disk_notice_percent)),
-            disk_warning_percent: Some(u64::from(defaults.bar_load.disk_warning_percent)),
-            disk_critical_percent: Some(u64::from(defaults.bar_load.disk_critical_percent)),
+            ram_notice_percent: Some(defaults.bar_load.ram[0].into()),
+            ram_warning_percent: Some(defaults.bar_load.ram[1].into()),
+            ram_critical_percent: Some(defaults.bar_load.ram[2].into()),
+            cpu_notice_percent: Some(defaults.bar_load.cpu[0].into()),
+            cpu_warning_percent: Some(defaults.bar_load.cpu[1].into()),
+            cpu_critical_percent: Some(defaults.bar_load.cpu[2].into()),
+            cpu_average_seconds: Some(defaults.bar_load.cpu_average_seconds.into()),
+            cpu_temperature_warning_celsius: Some(
+                defaults.bar_load.cpu_temperature_celsius[0].into(),
+            ),
+            cpu_temperature_critical_celsius: Some(
+                defaults.bar_load.cpu_temperature_celsius[1].into(),
+            ),
+            disk_notice_percent: Some(defaults.bar_load.disk[0].into()),
+            disk_warning_percent: Some(defaults.bar_load.disk[1].into()),
+            disk_critical_percent: Some(defaults.bar_load.disk[2].into()),
             disk_path: Some(defaults.bar_disk_path.into()),
             unknown: BTreeMap::new(),
         },
@@ -2223,11 +2095,7 @@ fn resolve_terminal(
                 .map(|family| ("font_fallbacks", family)),
         )
     {
-        if family.is_empty()
-            || family.trim() != family
-            || family.len() > 128
-            || family.chars().any(char::is_control)
-        {
+        if !launch::font_family(family) {
             return Err(format!(
                 "terminal.{field} requires nonempty trimmed family names of at most 128 UTF-8 bytes without controls"
             ));
@@ -3294,11 +3162,13 @@ pub fn diagnostic_configuration(inputs: &super::cli::Inputs) -> DiagnosticConfig
         };
         let updates = config.updates.clone().resolve(false);
         let google_quota = match &config.bar.widgets {
-            Some(names) => names.iter().any(|name| google_quota_widget(name)),
+            Some(names) => names
+                .iter()
+                .any(|name| launch::google_quota(name).is_some()),
             None => defaults
                 .bar_widgets
                 .iter()
-                .any(|name| google_quota_widget(name)),
+                .any(|name| launch::google_quota(name).is_some()),
         };
         DiagnosticConfiguration {
             valid: validate_config(config, path, defaults).is_ok(),
@@ -4154,55 +4024,6 @@ mod tests {
     }
 
     #[test]
-    fn chip_percent_defaults_follow_explicit_levels() {
-        let root = TempDir::new();
-        let defaults = crate::fixtures::inputs().defaults;
-        for chip in ["cpu", "ram", "disk"] {
-            for (notice, warning, critical, expected) in [
-                (None, Some(50_u8), None, [50, 50, 90]),
-                (None, Some(95), None, [60, 95, 95]),
-                (Some(80), None, None, [80, 80, 90]),
-                (Some(95), None, None, [95, 95, 95]),
-                (None, None, Some(40), [40, 40, 40]),
-                (Some(50), None, Some(85), [50, 75, 85]),
-                (Some(80), None, Some(85), [80, 80, 85]),
-                (None, Some(50), Some(85), [50, 50, 85]),
-                (Some(1), None, Some(100), [1, 75, 100]),
-            ] {
-                let mut source = String::from("[bar]\n");
-                for (tier, value) in ["notice", "warning", "critical"]
-                    .into_iter()
-                    .zip([notice, warning, critical])
-                {
-                    if let Some(value) = value {
-                        source.push_str(&format!("{chip}_{tier}_percent = {value}\n"));
-                    }
-                }
-                fs::write(root.join("config.toml"), &source).unwrap();
-                let load = super::bar(&root, &defaults, None).unwrap().load;
-                let actual = match chip {
-                    "cpu" => [
-                        load.cpu_notice_percent,
-                        load.cpu_warning_percent,
-                        load.cpu_critical_percent,
-                    ],
-                    "ram" => [
-                        load.ram_notice_percent,
-                        load.ram_warning_percent,
-                        load.ram_critical_percent,
-                    ],
-                    _ => [
-                        load.disk_notice_percent,
-                        load.disk_warning_percent,
-                        load.disk_critical_percent,
-                    ],
-                };
-                assert_eq!(actual, expected, "{source}");
-            }
-        }
-    }
-
-    #[test]
     fn chip_use_levels_validate_all_three_tiers() {
         let root = TempDir::new();
         let defaults = crate::fixtures::inputs().defaults;
@@ -4210,26 +4031,9 @@ mod tests {
             fs::write(root.join("config.toml"), format!("[bar]\n{settings}")).unwrap();
             super::bar(&root, &defaults, None)
         };
-        for chip in ["cpu", "ram", "disk"] {
+        for (index, chip) in super::CHIPS.into_iter().enumerate() {
             let load = read(&format!("{chip}_notice_percent = 20\n{chip}_warning_percent = 40\n{chip}_critical_percent = 80")).unwrap().load;
-            let values = match chip {
-                "cpu" => (
-                    load.cpu_notice_percent,
-                    load.cpu_warning_percent,
-                    load.cpu_critical_percent,
-                ),
-                "ram" => (
-                    load.ram_notice_percent,
-                    load.ram_warning_percent,
-                    load.ram_critical_percent,
-                ),
-                _ => (
-                    load.disk_notice_percent,
-                    load.disk_warning_percent,
-                    load.disk_critical_percent,
-                ),
-            };
-            assert_eq!(values, (20, 40, 80));
+            assert_eq!([load.ram, load.cpu, load.disk][index], [20, 40, 80]);
             for value in [1, 100] {
                 assert!(read(&format!("{chip}_notice_percent = {value}\n{chip}_warning_percent = {value}\n{chip}_critical_percent = {value}")).is_ok());
             }
@@ -4274,19 +4078,12 @@ mod tests {
             fs::write(root.join("config.toml"), format!("[bar]\n{settings}")).unwrap();
             super::bar(&root, &defaults, None)
         };
-        assert_eq!(read("").unwrap().load.cpu_temperature_warning_celsius, 85);
-        assert_eq!(read("").unwrap().load.cpu_temperature_critical_celsius, 95);
+        assert_eq!(read("").unwrap().load.cpu_temperature_celsius, [85, 95]);
         let valid =
             read("cpu_temperature_warning_celsius = 30\ncpu_temperature_critical_celsius = 120\n")
                 .unwrap()
                 .load;
-        assert_eq!(
-            (
-                valid.cpu_temperature_warning_celsius,
-                valid.cpu_temperature_critical_celsius
-            ),
-            (30, 120)
-        );
+        assert_eq!(valid.cpu_temperature_celsius, [30, 120]);
         assert!(
             read("cpu_temperature_warning_celsius = 95\ncpu_temperature_critical_celsius = 95\n")
                 .is_ok()
@@ -4967,6 +4764,18 @@ nested = { value = true }
             )
             .unwrap();
             assert_eq!(!bar.widgets.is_empty(), case["scope"].is_string(), "{case}");
+            let parsed = eon_workspace_protocol::launch::google_quota(name);
+            assert_eq!(
+                parsed.map(|(scope, _)| scope),
+                case["scope"].as_str(),
+                "{case}"
+            );
+            if let Some((_, minutes)) = parsed {
+                assert_eq!(
+                    u64::from(minutes),
+                    case["duration_minutes"].as_u64().unwrap()
+                );
+            }
             if !bar.widgets.is_empty() {
                 assert_eq!(bar.widgets, [name]);
             }

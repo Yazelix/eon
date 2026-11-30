@@ -1359,3 +1359,22 @@ fn return_to_live_has_zero_payload() {
         HEADER_BYTES
     );
 }
+
+#[test]
+fn default_socket_directory_ignores_empty_and_relative_runtime_dir() {
+    for (runtime_dir, expected) in [
+        (None, "/tmp/yazelix-orbit-1000"),
+        (Some(""), "/tmp/yazelix-orbit-1000"),
+        (Some("relative"), "/tmp/yazelix-orbit-1000"),
+        (Some("/run/user/1000"), "/run/user/1000/yazelix-orbit"),
+    ] {
+        let directory = default_socket_directory(runtime_dir.map(Into::into), || {
+            assert!(
+                !expected.starts_with("/run"),
+                "an absolute value needs no UID"
+            );
+            Ok::<_, ()>(1000)
+        });
+        assert_eq!(directory, Ok(expected.into()), "{runtime_dir:?}");
+    }
+}

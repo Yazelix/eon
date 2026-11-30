@@ -32,6 +32,11 @@ const INDIRECT_RUSTC_SOURCES: &[(&str, &str, &str)] = &[
         "nix/update-launch-environment-check.rs",
     ),
     (
+        "nix/update-launch-environment-check.nix",
+        "${protocolSource}/lib.rs",
+        "runtime/crates/eon-workspace-protocol/src/lib.rs",
+    ),
+    (
         "nix/orbit-checks.nix",
         "${boundarySource}/tools/boundary.rs",
         "orbit/tools/boundary.rs",

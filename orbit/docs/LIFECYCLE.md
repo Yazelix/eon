@@ -33,7 +33,8 @@ session exit.
 ### Local socket and management
 
 The default socket is `$XDG_RUNTIME_DIR/yazelix-orbit/orbit.sock`, falling back
-to `/tmp/yazelix-orbit-$UID/orbit.sock`. Its directory is private and user-owned;
+to `/tmp/yazelix-orbit-$UID/orbit.sock` when `$XDG_RUNTIME_DIR` is unset, empty
+or relative. Its directory is private and user-owned;
 the socket mode is `0600`. Orbit:
 
 - removes a stale socket nobody listens on, keeps a live listener even while its

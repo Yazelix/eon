@@ -6,8 +6,14 @@ let
       [ "${../runtime/crates/eon-runtime/src/launch_environment.rs}" "${../venus/src/native_command.rs}" ]
       (builtins.readFile ./update-launch-environment-check.rs)
   );
+  # Both modules use the launch codec of the dependency-free workspace protocol.
+  protocolSource = ../runtime/crates/eon-workspace-protocol/src;
+  protocol = pkgs.runCommand "eon-workspace-protocol-rlib" { nativeBuildInputs = [ rustToolchain ]; } ''
+    mkdir "$out"
+    rustc --edition=2024 --crate-type rlib --crate-name eon_workspace_protocol ${protocolSource}/lib.rs -o "$out/libeon_workspace_protocol.rlib"
+  '';
   probe = pkgs.runCommand "eon-update-launch-probe" { nativeBuildInputs = [ rustToolchain ]; } ''
-    rustc --edition=2024 ${source} -o "$out"
+    rustc --edition=2024 --extern eon_workspace_protocol=${protocol}/libeon_workspace_protocol.rlib ${source} -o "$out"
   '';
   fixture = name: full: legacy:
     let
@@ -54,7 +60,7 @@ assert lib.all (name: !(builtins.tryEval (eonLaunchWrapper {
   environment.set = { ${name} = "invalid"; };
 })).success) [ "_" "PWD" "SHLVL" ];
 pkgs.runCommand "eon-update-launch-environment" { nativeBuildInputs = [ rustToolchain ]; } ''
-  rustc --edition=2024 --test ${../runtime/crates/eon-runtime/src/launch_environment.rs} -o unit-check
+  rustc --edition=2024 --extern eon_workspace_protocol=${protocol}/libeon_workspace_protocol.rlib --test ${../runtime/crates/eon-runtime/src/launch_environment.rs} -o unit-check
   ./unit-check
   ${probe} driver ${pkgs.bash}/bin/bash ${lib.escapeShellArgs (map (root: "${root}/bin/eon") fixtures)} ${native}/bin/venus
   touch "$out"

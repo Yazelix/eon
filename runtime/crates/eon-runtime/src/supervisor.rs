@@ -29,6 +29,9 @@ use super::{
     update::UpdateListener,
     workspace::{self, LaunchCommand, SessionEnd, SessionOperation, WorkspaceSet},
 };
+use eon_workspace_protocol::launch::{
+    LEVELS, Levels, NEW_WINDOW_EXECUTABLE, NEW_WINDOW_PREFIX, remove_inherited,
+};
 use eon_workspace_protocol::v51::{
     Action, Availability, BusyTerminals, CloseConsent, CloseEnd, CloseScope, CloseTerminal,
     Editing, Ended, FILES_ENTRY, Failure, Focus, InvokeIntent, LifecycleResponse, Request,
@@ -729,29 +732,25 @@ fn venus_command(
             command.arg("--eon-icon").arg(icon);
         }
         let load = &bar.load;
+        let levels = |command: &mut Command, chip: &str, levels: Levels| {
+            for (level, value) in LEVELS.into_iter().zip(levels) {
+                command
+                    .arg(format!("--{chip}-{level}-percent"))
+                    .arg(value.to_string());
+            }
+        };
         if shown("ram") {
-            command
-                .arg("--ram-notice-percent")
-                .arg(load.ram_notice_percent.to_string())
-                .arg("--ram-warning-percent")
-                .arg(load.ram_warning_percent.to_string())
-                .arg("--ram-critical-percent")
-                .arg(load.ram_critical_percent.to_string());
+            levels(&mut command, "ram", load.ram);
         }
         if shown("cpu") {
+            levels(&mut command, "cpu", load.cpu);
             command
-                .arg("--cpu-notice-percent")
-                .arg(load.cpu_notice_percent.to_string())
-                .arg("--cpu-warning-percent")
-                .arg(load.cpu_warning_percent.to_string())
-                .arg("--cpu-critical-percent")
-                .arg(load.cpu_critical_percent.to_string())
                 .arg("--cpu-average-seconds")
                 .arg(load.cpu_average_seconds.to_string())
                 .arg("--cpu-temperature-warning-celsius")
-                .arg(load.cpu_temperature_warning_celsius.to_string())
+                .arg(load.cpu_temperature_celsius[0].to_string())
                 .arg("--cpu-temperature-critical-celsius")
-                .arg(load.cpu_temperature_critical_celsius.to_string());
+                .arg(load.cpu_temperature_celsius[1].to_string());
         }
         if shown("gpu") {
             command
@@ -759,13 +758,7 @@ fn venus_command(
                 .arg(bar.gpu_interval_seconds.to_string());
         }
         if shown("disk") {
-            command
-                .arg("--disk-notice-percent")
-                .arg(load.disk_notice_percent.to_string())
-                .arg("--disk-warning-percent")
-                .arg(load.disk_warning_percent.to_string())
-                .arg("--disk-critical-percent")
-                .arg(load.disk_critical_percent.to_string());
+            levels(&mut command, "disk", load.disk);
             if let Some(path) = &bar.disk_path {
                 command.arg("--disk-path").arg(path);
             }
@@ -810,11 +803,11 @@ fn venus_process_command(
     {
         launch.native_window_environment(&mut command, config, &runtime_directory("eon"));
     } else {
-        super::launch_environment::clear_native_window_environment(&mut command);
+        remove_inherited(&mut command, NEW_WINDOW_PREFIX);
         if mode == LaunchMode::Workspace
             && let Ok(executable) = env::current_exe()
         {
-            command.env("EON_NEW_WINDOW_EXECUTABLE", executable);
+            command.env(NEW_WINDOW_EXECUTABLE, executable);
         }
     }
     command

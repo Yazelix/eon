@@ -1,6 +1,6 @@
 //! Versioned, bounded messages for one local Orbit client session.
 
-use std::fmt;
+use std::{ffi::OsString, fmt, path::PathBuf};
 
 use crate::{FRAME_BUDGET_BYTES, Frame, MAX_FRAME_BYTES, Row};
 
@@ -44,6 +44,18 @@ pub const MAX_SCROLL_ROWS: i16 = 1024;
 /// Whether a presentation socket basename belongs to Orbit's publication namespace (ORB-C3).
 pub fn reserved_presentation_basename(basename: &[u8]) -> bool {
     basename.starts_with(b"~")
+}
+
+/// The default `orbit.sock` directory, which Orbit serves and Venus dials: `yazelix-orbit` under
+/// an absolute `$XDG_RUNTIME_DIR`, else `/tmp/yazelix-orbit-UID` (only this calls `uid`).
+pub fn default_socket_directory<E>(
+    runtime_dir: Option<OsString>,
+    uid: impl FnOnce() -> std::result::Result<u32, E>,
+) -> std::result::Result<PathBuf, E> {
+    Ok(match runtime_dir.map(PathBuf::from) {
+        Some(root) if root.is_absolute() => root.join("yazelix-orbit"),
+        _ => PathBuf::from(format!("/tmp/yazelix-orbit-{}", uid()?)),
+    })
 }
 
 /// A local-session validation or framing failure.

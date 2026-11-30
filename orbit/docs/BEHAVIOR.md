@@ -62,8 +62,9 @@ yazelix-orbit serve [SOCKET] [--management-v10 SESSION_ID RUN_ID COMPONENT_GENER
 
 It runs COMMAND, or `$SHELL`, or `/bin/sh`, as its PTY child, and peers may
 connect as soon as the child starts. Without SOCKET it listens on
-`orbit.sock` in a private `yazelix-orbit` directory under
-`$XDG_RUNTIME_DIR` (or `/tmp/yazelix-orbit-UID`). The palette replaces the
+`orbit.sock` in a private `yazelix-orbit` directory under an absolute
+`$XDG_RUNTIME_DIR` (or `/tmp/yazelix-orbit-UID`), as
+`default_socket_directory_ignores_empty_and_relative_runtime_dir` checks. The palette replaces the
 terminal's 16 default ANSI colors, which a palette reset restores. After the
 child exits, the server exits with the child's code, 1 for a child killed by a
 signal, the code `Exited` carries; it prints nothing on success. A bad command

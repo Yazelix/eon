@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 
 use crate::{
-    Accessibility, AccessibilityTarget, AttentionFilter, BarItem, BenchTrace, CellMetrics,
+    Accessibility, AccessibilityTarget, AttentionFilter, BarItem, BarLoad, BenchTrace, CellMetrics,
     CellText, ClipboardEffect, Color, ConnectionState, CpuReadings, CpuTimes, CpuUse, DialogKind,
     DialogScene, DialogText, DiskUse, EonBar, FontSettings, FontSetup, FrameTimings, GpuUse,
-    HeaderText, HeadingAction, Hyperlink, ImageKey, ImageResync, InputState, LoadLevels,
-    LocalClock, LocalNoticeSource, MAX_LINK_BYTES, ModelEffect, ModelError, Outgoing, PaddingColor,
+    HeaderText, HeadingAction, Hyperlink, ImageKey, ImageResync, InputState, LocalClock,
+    LocalNoticeSource, MAX_LINK_BYTES, ModelEffect, ModelError, Outgoing, PaddingColor,
     PaneHeaderAction, PresentOutcome, RamUse, ReleaseStage, Renderer, Scene, SceneRect, SendError,
     SessionModel, ShortcutHintsScene, SidebarView, Transport, TransportEvent, WindowMenuAction,
     WorkspaceEvent, WorkspaceFocus, WorkspaceHeaderControl, WorkspaceHit, WorkspaceModel,
@@ -2024,7 +2024,7 @@ struct Application {
     /// The Eon icon's RGBA image, read once at startup; none when Eon supplied no readable one.
     eon_icon: Option<Arc<[u8]>>,
     bar_items: Vec<BarItem>,
-    load_levels: LoadLevels,
+    load_levels: BarLoad,
     gpu_interval: Duration,
     /// The absolute path whose filesystem the disk chip measures, if any.
     disk_path: Option<PathBuf>,
@@ -2194,10 +2194,12 @@ impl Application {
             frame_timings: FrameTimings::from_environment(),
             links: LinkInteraction::default(),
             workspace_socket,
-            new_window_executable: std::env::var_os("EON_NEW_WINDOW_EXECUTABLE")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|path| WindowCommand::new(path, std::env::vars_os())),
+            new_window_executable: std::env::var_os(
+                eon_workspace_protocol::launch::NEW_WINDOW_EXECUTABLE,
+            )
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .map(|path| WindowCommand::new(path, std::env::vars_os())),
             supervised,
             startup_admission,
             decorations,
