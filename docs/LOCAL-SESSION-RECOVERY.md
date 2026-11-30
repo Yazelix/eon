@@ -384,10 +384,12 @@ can be removed when no reservation is in force.
 
 An independent cleaner must enumerate the entire directory under the lifecycle
 lock and establish that both supervisor sockets are absent or safely removed
-as dead. Apart from `identity` and `eon`, every entry must match the archive writer's exact preserved-name
-grammar and pass `lstat` as a user-owned mode-0600 regular file. Revalidate
-the parent and inspected objects before unlinking metadata. Retain the
-archive directory and files. A live host, the canonical checkpoint, a temp
+as dead. Apart from `identity` and `eon`, every entry must match the archive
+writer's exact preserved-name grammar and pass `lstat` as a user-owned
+mode-0600 regular file. Revalidate the parent and inspected objects, unlink
+`eon` and `identity` if present, and fsync the generation directory before
+reporting the lifetime released. Retain the archive directory and files.
+A live host, the canonical checkpoint, a temp
 or pending marker, `snapshots/`, an unknown entry, or any inspection error
 blocks release. Build lookup must apply the same test to an identity-less
 directory before ignoring it as an archive. Test with the directory actually
