@@ -462,10 +462,13 @@ mod appkit {
         sel,
     };
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
-        NSResponder, NSRunningApplication, NSView, NSWindow, NSWorkspace,
+        NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSEvent,
+        NSEventModifierFlags, NSEventType, NSResponder, NSRunningApplication, NSView, NSWindow,
+        NSWorkspace,
     };
-    use objc2_core_graphics::{CGEvent, CGEventField};
+    use objc2_core_graphics::{
+        CGEvent, CGEventField, CGEventTapLocation, CGEventType, CGMouseButton,
+    };
     use objc2_foundation::{
         NSNotFound, NSNotificationCenter, NSPoint, NSProcessInfo, NSRange, NSRect, NSSize, NSString,
     };
@@ -643,6 +646,7 @@ mod appkit {
             let (pid, mut paced, mut after_open) = (std::process::id().to_string(), None, false);
             let (bundle, startup_deadline) = (dir.join("Worker.app"), Instant::now() + sec(15));
             let mut hides = 0u32;
+            let (t0, mut last_seen, mut seen_log) = (Instant::now(), (None, false), Vec::new());
             let ready = wait_until(sec(15), ms(25), || {
                 let want = paced.is_none_or(|t: Instant| t.elapsed() >= ms(400));
                 let (focused, step) = on_main(|m| {
@@ -664,6 +668,21 @@ mod appkit {
                     });
                     if step == Some(Activation::Hide) {
                         app.hide(None);
+                    }
+                    // DIAG eon-octk1: observation only; it changes no decision.
+                    let seen = (
+                        NSWorkspace::sharedWorkspace()
+                            .frontmostApplication()
+                            .map(|f| f.processIdentifier()),
+                        app.isActive(),
+                    );
+                    if seen != last_seen {
+                        let t = t0.elapsed().as_millis();
+                        seen_log.push(format!("{t}ms front={:?} active={}", seen.0, seen.1));
+                        last_seen = seen;
+                    }
+                    if let Some(step) = step {
+                        seen_log.push(format!("{}ms {step:?}", t0.elapsed().as_millis()));
                     }
                     (matches!(ok, Ok(true)), step)
                 });
@@ -701,6 +720,12 @@ mod appkit {
             if hides > 0 {
                 eprintln!("startup: hid {hides}x to resync activation");
             }
+            eprintln!("diag transitions: {}", seen_log.join(", "));
+            eprintln!(
+                "diag end ready={ready}: {} {}",
+                diag_launch(),
+                on_main(diag_state)
+            );
             let metrics = if ready {
                 let res = match fixture.as_str() {
                     "static-echo" => drive_echo(&dir),
@@ -729,6 +754,11 @@ mod appkit {
                     paced.is_some()
                 )})
             };
+            if !ready {
+                // DIAG eon-octk1: after the original 15 s failure and its report; the cell
+                // still fails whatever the ladder finds.
+                diag_stuck(out_metrics.parent().unwrap_or(Path::new(".")), &pid);
+            }
             let _ = fs::write(&out_metrics, serde_json::to_string(&metrics).unwrap());
             on_main(|m| match main_window(m) {
                 Some(w) => w.performClose(None),
@@ -746,6 +776,235 @@ mod appkit {
             return ExitCode::FAILURE;
         }
         ExitCode::SUCCESS
+    }
+
+    // DIAG eon-octk1 (not for landing): what a worker stuck with Launch Services front and
+    // `NSApp.isActive` false looks like, and which activation path, if any, recovers it.
+    fn diag_state(m: MainThreadMarker) -> String {
+        let app = NSApplication::sharedApplication(m);
+        let me = NSRunningApplication::currentApplication();
+        let front = NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .map(|f| f.processIdentifier());
+        let win = main_window(m).map(|w| {
+            format!(
+                "visible={} key={} main={} can_key={} active_space={} level={} mini={}",
+                w.isVisible(),
+                w.isKeyWindow(),
+                w.isMainWindow(),
+                w.canBecomeKeyWindow(),
+                w.isOnActiveSpace(),
+                w.level(),
+                w.isMiniaturized()
+            )
+        });
+        #[allow(unsafe_code)]
+        // SAFETY: main thread; `+[NSRunLoop currentRunLoop]` and `currentMode` (NSString or nil).
+        let mode = unsafe {
+            let rl: *mut AnyObject = msg_send![objc2::class!(NSRunLoop), currentRunLoop];
+            let mode: *mut NSString = msg_send![rl, currentMode];
+            mode.as_ref()
+                .map_or_else(|| "nil".into(), |s| s.to_string())
+        };
+        format!(
+            "app_active={} ls_active={} hidden={} ls_hidden={} running={} policy={:?} front={front:?} self={} windows={} key_window={} menu={} modal={} mode={mode} launched={} win=({})",
+            app.isActive(),
+            me.isActive(),
+            app.isHidden(),
+            me.isHidden(),
+            app.isRunning(),
+            app.activationPolicy(),
+            std::process::id(),
+            app.windows().count(),
+            app.keyWindow().is_some(),
+            app.mainMenu().is_some(),
+            app.modalWindow().is_some(),
+            me.isFinishedLaunching(),
+            win.unwrap_or_default()
+        )
+    }
+
+    fn diag_run(dir: &Path, name: &str, limit: Duration, prog: &str, args: &[&str]) {
+        let Ok(out) = fs::File::create(dir.join(name)) else {
+            return eprintln!("diag: {name} not created");
+        };
+        let err = out.try_clone().map_or(Stdio::null(), Stdio::from);
+        let mut cmd = Command::new(prog);
+        cmd.args(args).stdin(Stdio::null()).stdout(out).stderr(err);
+        let Ok(mut child) = cmd.spawn() else {
+            return eprintln!("diag: could not run {prog}");
+        };
+        let mut st = None;
+        wait_until(limit, ms(50), || {
+            st = st.or_else(|| child.try_wait().ok().flatten());
+            st.is_some()
+        });
+        if st.is_none() {
+            let _ = child.kill();
+        }
+        let res = st.map_or_else(
+            || format!("killed after {limit:?}: {:?}", child.wait()),
+            |s| format!("{s}"),
+        );
+        eprintln!("diag: {prog} -> {res}");
+    }
+
+    /// The first queued event (no dequeue) and `currentEvent`, each as type/subtype@timestamp.
+    fn diag_queue(m: MainThreadMarker) -> (String, String) {
+        let app = NSApplication::sharedApplication(m);
+        #[allow(unsafe_code)]
+        // SAFETY: main thread; NSApplication/NSEvent selectors with their documented types;
+        // `subtype` is read only for the event types that have one.
+        unsafe {
+            let desc = |ev: *mut AnyObject| -> String {
+                if ev.is_null() {
+                    return "none".into();
+                }
+                let t: usize = msg_send![ev, type];
+                let st: i16 = if (13..=15).contains(&t) {
+                    msg_send![ev, subtype]
+                } else {
+                    -1
+                };
+                let ts: f64 = msg_send![ev, timestamp];
+                format!("{t}/{st}@{ts:.3}")
+            };
+            let dm = NSString::from_str("kCFRunLoopDefaultMode");
+            let nil: *mut AnyObject = std::ptr::null_mut();
+            let any = u64::MAX;
+            let ev: *mut AnyObject = msg_send![&*app, nextEventMatchingMask: any, untilDate: nil, inMode: &*dm, dequeue: false];
+            let cur: *mut AnyObject = msg_send![&*app, currentEvent];
+            (desc(ev), desc(cur))
+        }
+    }
+
+    /// Which of Rune's launch mechanisms could run: its launch threads need a graphic audit
+    /// session and no RUNE_LAUNCH_PLAIN; the task role decides its role raise.
+    fn diag_launch() -> String {
+        #[repr(C)]
+        struct AuditInfo {
+            auid: u32,
+            mask: [u32; 2],
+            port: i32,
+            kind: u32,
+            addr: [u32; 4],
+            asid: i32,
+            flags: u64,
+        }
+        #[allow(unsafe_code)]
+        unsafe extern "C" {
+            static mach_task_self_: u32;
+            fn getaudit_addr(info: *mut AuditInfo, length: i32) -> i32;
+            fn task_policy_get(t: u32, f: u32, i: *mut i32, c: *mut u32, d: *mut i32) -> i32;
+        }
+        let mut info = AuditInfo {
+            auid: 0,
+            mask: [0; 2],
+            port: 0,
+            kind: 0,
+            addr: [0; 4],
+            asid: 0,
+            flags: 0,
+        };
+        let (mut role, mut count, mut default) = (0i32, 1u32, 0i32);
+        #[allow(unsafe_code)]
+        // SAFETY: the kernel fills structs whose sizes are passed; this task's own port.
+        let (audit, policy) = unsafe {
+            (
+                getaudit_addr(&mut info, std::mem::size_of::<AuditInfo>() as i32),
+                task_policy_get(mach_task_self_, 1, &mut role, &mut count, &mut default),
+            )
+        };
+        let var = |k| env::var_os(k).is_some();
+        format!(
+            "graphic={} audit_rc={audit} role={role} role_rc={policy} plain={} after_launch={}",
+            info.flags & 0x10 != 0,
+            var("RUNE_LAUNCH_PLAIN"),
+            var("RUNE_WINDOW_AFTER_LAUNCH")
+        )
+    }
+
+    fn diag_click(m: MainThreadMarker) {
+        let Some(w) = main_window(m) else { return };
+        let f = w.frame();
+        #[allow(unsafe_code)]
+        // SAFETY: `+[NSScreen screens]` is never empty while a window is on screen; `frame` is an NSRect.
+        let h = unsafe {
+            let screens: *mut AnyObject = msg_send![objc2::class!(NSScreen), screens];
+            let first: *mut AnyObject = msg_send![screens, firstObject];
+            if first.is_null() {
+                return;
+            }
+            let r: NSRect = msg_send![first, frame];
+            r.size.height
+        };
+        let pt = NSPoint::new(
+            f.origin.x + f.size.width / 2.0,
+            h - (f.origin.y + f.size.height / 2.0),
+        );
+        for ty in [CGEventType::LeftMouseDown, CGEventType::LeftMouseUp] {
+            if let Some(ev) = CGEvent::new_mouse_event(None, ty, pt, CGMouseButton::Left) {
+                CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
+            }
+        }
+    }
+
+    /// After a startup timeout: capture first (external stack, Launch Services), then whether
+    /// AppKit's queue makes progress, then one bounded recovery ladder; 30 s in all.
+    fn diag_stuck(cell: &Path, pid: &str) {
+        let capture_end = Instant::now() + sec(20);
+        let left = |end: Instant| end.saturating_duration_since(Instant::now());
+        let sample = cell.join("diag-sample.txt");
+        let sample = sample.to_string_lossy();
+        let args = [pid, "1", "-mayDie", "-file", &sample];
+        let limit = left(capture_end).min(sec(12));
+        diag_run(cell, "diag-sample.log", limit, "/usr/bin/sample", &args);
+        let limit = left(capture_end).min(sec(5));
+        diag_run(
+            cell,
+            "diag-lsappinfo.txt",
+            limit,
+            "/usr/bin/lsappinfo",
+            &["list"],
+        );
+        eprintln!("diag stuck: {} {}", diag_launch(), on_main(diag_state));
+        // Progress: whether the same event is still first after the main queue turned 2 s.
+        let q0 = on_main(diag_queue);
+        thread::sleep(left(capture_end).min(sec(2)));
+        let q1 = on_main(diag_queue);
+        let stalled = q0.0 != "none" && q0.0 == q1.0;
+        let (a, b, c, d) = (&q0.0, &q1.0, &q0.1, &q1.1);
+        eprintln!("diag queue: first {a} -> {b} current {c} -> {d} stalled={stalled}");
+        let keyed = || on_main(|m| matches!(focus_window(m, true), Ok(true)));
+        if keyed() {
+            return eprintln!("diag rung none: active and key before the ladder");
+        }
+        type Rung = (&'static str, fn(MainThreadMarker));
+        #[allow(deprecated)]
+        let rungs: [Rung; 4] = [
+            ("activate", |m| {
+                NSApplication::sharedApplication(m).activate()
+            }),
+            ("ignoring", |m| {
+                NSApplication::sharedApplication(m).activateIgnoringOtherApps(true)
+            }),
+            ("running", |_| {
+                let o = NSApplicationActivationOptions::ActivateIgnoringOtherApps
+                    | NSApplicationActivationOptions::ActivateAllWindows;
+                NSRunningApplication::currentApplication().activateWithOptions(o);
+            }),
+            ("click", diag_click),
+        ];
+        for (name, rung) in rungs {
+            let before = on_main(diag_state);
+            on_main(rung);
+            let ok = wait_until(ms(1500), ms(50), keyed);
+            let after = on_main(diag_state);
+            eprintln!("diag rung {name}: active_and_key={ok} before=({before}) after=({after})");
+            if ok {
+                return;
+            }
+        }
     }
 
     fn drive_echo(dir: &Path) -> Result<Value, String> {

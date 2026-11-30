@@ -1,4 +1,6 @@
 //! `run`: the native steps on the Mac.
+// DIAG eon-octk1: the skipped steps leave their helpers unused.
+#![allow(dead_code)]
 
 use crate::{
     retina,
@@ -259,24 +261,7 @@ fn steps(runner: &mut Runner, context: &mut Context, personal_mac: bool) -> std:
     }
     runner.write(false)?;
     runner.step(context, "package", 3 * HOUR, &["source"], false, package)?;
-    runner.step(
-        context,
-        "terminfo",
-        5 * MINUTE,
-        &["package"],
-        false,
-        terminfo,
-    )?;
-    checks(runner, context)?;
-    runner.step(
-        context,
-        "workspace",
-        30 * MINUTE,
-        &["source"],
-        false,
-        workspace,
-    )?;
-    test_packages(runner, context)?;
+    // DIAG eon-octk1: no terminfo, checks, workspace or test packages.
     // Dropped before leftovers, so that it has stopped whatever it started.
     let mut gui = Scenario::new(
         context.package.clone(),
@@ -488,6 +473,16 @@ fn run_appkit_step(
     if let Some(dirs) = font_dirs {
         cmd.env("EON_VENUS_FONT_DIRS", dirs);
     }
+    // DIAG eon-octk1: arm p launches Rune plain, arm a makes its window after the launch.
+    match group.as_bytes().first() {
+        Some(b'p') => {
+            cmd.env("RUNE_LAUNCH_PLAIN", "1");
+        }
+        Some(b'a') => {
+            cmd.env("RUNE_WINDOW_AFTER_LAUNCH", "1");
+        }
+        _ => {}
+    }
     let run_res = succeed(log, &mut cmd, deadline, false);
     let clean_res = cleanup_appkit_root(&run_root, life, log);
     match (run_res, clean_res) {
@@ -515,21 +510,19 @@ fn appkit_events(
     gui_avail: &Result<(), String>,
     keys_avail: &Result<(), String>,
 ) -> std::io::Result<()> {
-    let groups = [
-        (
-            "ime",
-            "static-echo,moving-caret-30,moving-caret-60,configure-storm",
-            false,
-        ),
-        ("cgevent", "held-repeat,modifier-storm", true),
-        ("recovery", "", false),
-    ];
+    // DIAG eon-octk1: cgevent venus then rune, 16 baseline pairs, 8 RUNE_LAUNCH_PLAIN, 8
+    // RUNE_WINDOW_AFTER_LAUNCH, the boundary two edge runs failed at.
+    let names: Vec<String> = [("b", 16), ("p", 8), ("a", 8)]
+        .into_iter()
+        .flat_map(|(arm, n)| (0..n).map(move |i| format!("{arm}{i:02}")))
+        .collect();
+    let groups: Vec<(&str, &str, bool)> = names
+        .iter()
+        .map(|g| (g.as_str(), "held-repeat,modifier-storm", true))
+        .collect();
     let mut idx = 0usize;
     for (group, fixtures, needs_keys) in groups {
         for (host, rune) in [("venus", false), ("rune", true)] {
-            if group == "recovery" && !rune {
-                continue;
-            }
             let (step_idx, name) = (idx, format!("appkit-events-{group}:{host}"));
             idx += 1;
             runner.step(
