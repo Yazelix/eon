@@ -121,10 +121,10 @@ const STEPS: &[Spec] = &[
         proves: "`eon window new --no-anima --rune-preview` launches venus-rune-candidate \
                  (client `rune-preview`), captures a scale-1 PNG + capture-geometry.json \
                  (skipped for Yu without Screen Recording or on an immediate System Events \
-                 Automation -1743 refusal, recording resize_error), survives kill+attach, \
-                 answers a Present to its live window, while Finder is active, with a Venus \
-                 attention request that takes no focus, survives reload with live terminal \
-                 round trips, and stops cleanly",
+                 Automation -1743 refusal, recording resize_error), survives kill+attach and \
+                 reload with live terminal round trips, then answers a Present to its live \
+                 window, while Finder is active, with a Venus attention request that takes no \
+                 focus, and stops cleanly",
         window: false,
         timeout: Duration::from_secs(3 * 60),
         body: rune_preview,
@@ -2356,7 +2356,7 @@ fn rune_preview_body(
         (e, _) => e,
     })?;
     let reattached = terms(p, log, &detached, false)?;
-    present_live(p, &id, pid2, &pane0, log, end)?;
+    preview_live(p, &pane0, "attach", log, end)?;
     let r_end = end.min(Instant::now() + Duration::from_secs(30));
     let reload = until(r_end, || {
         mac::activate(pid2).map_err(Failure::Check)?;
@@ -2373,7 +2373,7 @@ fn rune_preview_body(
     let pid3 = p.wait_for_window(log, end, |p, log| p.preview(pid2, log, end))?;
     log.line(&format!("mac-proof: preview pids {pid1}->{pid2}->{pid3}"));
     terms(p, log, &reattached, false)?;
-    preview_live(p, &pane0, "reload", log, end)?;
+    present_live(p, &id, pid3, &pane0, log, end)?;
     p.processes(log, end)?;
     let sr = p.act(&["window", "stop", &id], log, end)?;
     check_stop_reply(&sr, &format!("eon window stop {id}"))?;
@@ -2388,9 +2388,9 @@ fn rune_preview_body(
     skip.map_or(Ok(()), |why| Err(Failure::Unavailable(why)))
 }
 
-/// A Present to the live preview while Finder is active (VEN-C14): Venus asks for attention,
-/// as its window's `launch.log` says after this probe starts, and the preview neither takes
-/// focus nor restarts. Its terminal round trip also proves the reattached preview is live.
+/// A Present to the live preview while Finder is active (VEN-C14), run after reload, which needs
+/// the focus this leaves with Finder: Venus logs a fresh attention request in `launch.log`, the
+/// preview neither takes focus nor restarts, and its round trip proves the reloaded preview live.
 fn present_live(
     p: &mut Scenario,
     id: &str,
