@@ -1,6 +1,6 @@
 # Slice 2b: recover original local sessions and layout
 
-**Draft for review, revised 2026-11-27.** This proposes amendments, not changes
+**Draft for review, revised 2026-11-30.** This proposes amendments, not changes
 to accepted [CONTRACTS.md](CONTRACTS.md). Yu approved visible safe degraded
 recovery, original structure and safe selected state, and local same-boot
 recovery without cross-version takeover. This revision incorporates Lucca's
@@ -9,8 +9,9 @@ recovery without cross-version takeover. This revision incorporates Lucca's
 This revision also incorporates the [inline review](https://github.com/Yazelix/eon/pull/7#pullrequestreview-5896772508).
 The startup, Stop and archive clauses below incorporate
 [Lucca's decisions on the private store](https://github.com/Yazelix/eon/pull/13#issuecomment-7191553933).
-How the CLI proves the outcome of its own Stop during competing cleanup
-remains open. Production wiring waits for the reviewed amendment on `edge`.
+The CLI's rule for reporting a durable clear follows
+[Lucca's decision on concurrent cleanup](https://github.com/Yazelix/eon/pull/14#issuecomment-7210230809).
+Production wiring waits for the reviewed amendment on `edge`.
 The full slice 2b acceptance rows below are **NOT RUN**.
 
 ## Verified baseline and ownership
@@ -353,14 +354,19 @@ new Starts additionally wait for confirmed C38 registration; the recovery diagno
 and preserved path remain visible for this recovered window's lifetime.
 
 A close/Stop can have a real process effect despite failed persistence. Report
-exact stopped targets and durability, not a fictitious live result. Completed
-canonical Stop finishes shutdown with `checkpoint_cleared: false` when clearing
-failed/was uncertain (true only after durable removal). **No persistence-retry
+exact stopped targets and durability. After a completed canonical Stop, the
+CLI reports `checkpoint_cleared: false` whenever it lacks evidence of a durable
+clear for that request, even if clearing succeeded. **No persistence-retry
 supervisor remains.** Only unfinished process cleanup keeps C15's current
 cleanup owner/lease and retry rules. A stale surviving checkpoint never starts
 those stopped processes again. No one else's registration is removed.
 
 ### Stop completion and archive-only lifetimes (C15/C10)
+
+Before sending Stop, the CLI reserves the target generation for inspection
+after that request. Cooperating exit cleanup, attach/discovery cleanup and
+inventory sweeps leave the directory and any metadata retained by Stop in
+place. Lifetime reuse also waits until the CLI releases its reservation.
 
 Under the lifecycle lock, finish stopping the processes, close the writer to
 new work and drain its completions. Unlink `recovery.checkpoint` (already
@@ -373,7 +379,8 @@ it revalidates the parent and inspected objects, unlinks `identity` and `eon`,
 and syncs the directory before replying on the still-open Stop connection.
 Other residue or an inspection error keeps the metadata. A completed process Stop
 returns the existing Reserved Stop bytes, `Stopped { generation, terminals }`,
-then the supervisor finishes socket teardown and removes the directory if empty.
+then the supervisor finishes socket teardown. An empty generation directory
+can be removed when no reservation is in force.
 
 An independent cleaner must enumerate the entire directory under the lifecycle
 lock and establish that both supervisor sockets are absent or safely removed
@@ -388,30 +395,21 @@ named for build B: an occupied B blocks A→B, a stopped B holding only valid
 archives permits it, and an identity-less B holding an archive and an unknown
 entry still blocks it.
 
-**Open decision for Lucca — observing one Stop across cleanup.** After
-`Stopped`, the CLI takes the released lifecycle lock and checks the exact
-generation. A present checkpoint or identity, other residue or an inspection
-error yields `checkpoint_cleared: false`. A missing directory, or both names
-absent with only validated archives remaining, can prove success only if
-another cleanup could not have removed this Stop's evidence first.
+After receiving `Stopped`, the CLI acquires the lifecycle lock for that
+generation without holding `launch.lock`. It reports `checkpoint_cleared: true`
+only if its reservation for this Stop is intact, both `recovery.checkpoint`
+and `identity` are absent, and inspection finds the directory empty or
+containing only validated archives.
+A bare `ENOENT` for the directory, a missing or foreign reservation, either
+file still present, other residue, or any inspection error yields `false`.
+After inspection the CLI releases any reservation it owns for this Stop.
 
-Consider a generation with no archives. Unlink succeeds, directory sync
-fails, and the supervisor leaves `identity` and exits. Before the CLI takes
-the lock, an older `window attach` takes it and removes the dead generation's
-remaining metadata and empty directory. The CLI now sees the same `ENOENT`
-as after a durable clear. The current lifecycle lock orders the inspections
-but cannot distinguish those two histories. Holding `launch.lock` while
-waiting for the lifecycle lock would violate C10's lock order.
-
-We propose reserving the observation before sending Stop, so exit cleanup,
-attach/discovery cleanup, inventory sweeps and lifetime reuse cannot erase
-its evidence before the CLI reads it. A cooperating cleaner would defer
-deletion of that generation. An older cleaner has no such obligation.
-For supported mixed builds, should a CLI without positive evidence report
-`false` even for a possibly successful clear, or must it obtain affirmative
-confirmation of that individual Stop? This needs a decision before production
-wiring. R9 must distinguish the failed-sync race from an observed durable
-success, with one Stop request, the existing reply bytes and no retry owner.
+For example, unlink can succeed and directory sync fail in a generation
+with no archives. Stop leaves `identity` behind. An older `window attach`
+can acquire the lock first and remove that metadata and the directory.
+The requesting CLI sees `ENOENT` and reports `false`. An older cleaner can
+also erase evidence of a successful clear. The CLI reports `false` in that
+case too. Both outcomes use a single Stop request.
 
 ## Proposed C10/C39 projection and outcomes
 
@@ -510,7 +508,7 @@ installed platform, commands, artifacts and observed identities/counters.
 | R6 | Sibling exit preserves stopped slots; final live exit ends window; no-live acquisition opens no recovered window and preserves diagnostic |
 | R7 | Inject failures at file write/fsync/rename/parent-sync and registry-then-checkpoint; report real effects/durability; stale worker/picker completion cannot republish after Stop |
 | R8 | Every enumerated structural action commits before success; selection coalescing bounded under continuous changes; control-loop I/O, Inspect and Stop stay serviceable |
-| R9 | Full/partial Stop, exact stopped targets, retained owner only for unfinished process cleanup. Pause an in-flight publication after rename: no unlink or reply until drain. Then fail directory sync after unlink and race attach cleanup before CLI inspection: false. Observed durable clear: true. Reserved Stop bytes remain identical. |
+| R9 | Full/partial Stop reports the exact stopped targets. Only unfinished process cleanup retains a retry owner. Pause publication after rename and verify Stop waits for drain before unlink or reply. Fail directory sync after unlink and let an older attach remove the directory before inspection (`false`). With a durable clear and the CLI's own reservation intact, an empty or validated archive-only directory yields `true`. A missing or foreign reservation yields `false` even after a durable clear. Each case uses one request and the existing Reserved Stop reply bytes. |
 | R10 | Invalid/missing/mixed run kinds and fields, confirmation crash before/after commit, duplicate/cross-session refs, wrong generation, exhausted revision/IDs/size, replacement local-ID ranges and terminal intent high-water. Exercise a real next Start with the saved high-water above and below the highest acquired number. Neither case reuses an ID. |
 | R11 | Registry pending/failure/retry preserves exact IDs and old registrations; extras follow originals; failed/pending registration with a successfully written fresh checkpoint still refuses Start while existing terminals remain usable; only exact registration confirmation opens Start; lost launch-directory evidence cannot certify C42 worktree non-use |
 | R12 | Inspect/list, initial/gap/live C39 projection and exit codes agree; null stopped endpoints, distinct diagnostics, fresh STREAM and no event/input replay |
