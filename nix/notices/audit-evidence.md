@@ -54,6 +54,27 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Shared `eon-process` workspace leaf crate (eon-57t2p.4)
+
+For `eon-57t2p.4` over `779047b0`, workspace-internal leaf crate
+`eon/crates/eon-process` (`Apache-2.0`, depending only on existing
+`rustix 1.1.4` and dev-dep `eon-test-support`) joins the root workspace;
+`Cargo.lock` gains only the local `eon-process 0.1.0` stanza and local
+dependency edges from `eon`, `eon-bench`, `eon-boat`, `eon-runtime`, and
+`yazelix-venus` (zero external packages, versions, checksums, or features
+change). `nix/notices/about.toml` adds `[eon-process.clarify]` pointing at
+`../../../LICENSE` (`Apache-2.0`, SHA-256 `c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4`),
+matching `[eon-boat.clarify]` and `[eon-manifest.clarify]`.
+`archive-notices propose-audit-renewal` against realized notice input
+`/nix/store/sma4v87l58hrarc9dm3zh7is499r5q2j-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `d1d2a630` → `77886461` for Eon, `d62e42de` →
+`8367446c` for Orbit, `f6d1ad54` → `dfed5a55` for Venus, and `82d98483` →
+`4d78c990` for `venus-rune-preview`. The other producers' graphs in
+`audit-exceptions.json` are unchanged. This records no new license decision.
+
 ### Rune attention-only `request_attention` pin bump (eon-yp6vg.78)
 
 For `eon-yp6vg.78` Step 2 R2 over `b258fce6`, `Cargo.toml`, `venus/Cargo.toml`,

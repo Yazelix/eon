@@ -509,7 +509,7 @@ fn transact(
         "eon update: downloading, verifying and selecting with the installed helper; Ctrl+C cancels"
     );
     let mut command = Command::new(before.helper.as_ref().unwrap());
-    let child = owned_child(&mut command)
+    command
         .env("EON_INSTALLER_FOREGROUND_CHECK", "1")
         .arg("install")
         .arg(&report.candidate_release.as_ref().unwrap().archive_url)
@@ -519,11 +519,8 @@ fn transact(
         .arg(&before.prefix)
         .stdin(Stdio::null())
         .stdout(Stdio::from(std::io::stderr()))
-        .stderr(Stdio::inherit())
-        .spawn();
-    let result = child
-        .map_err(Bounded::Spawn)
-        .and_then(|mut child| wait_child(&mut child, None, true, &mut []));
+        .stderr(Stdio::inherit());
+    let result = spawn(&mut command).and_then(|child| Ok(collect(child, None, 0)?.status));
     match result {
         Ok(status) if status.success() => (),
         Ok(status) => match status.code() {
@@ -764,7 +761,10 @@ fn refresh(report: &mut Report, host: &dyn Host) {
 mod tests {
     use super::super::tests::{BUILD, Fake, Tree, at, invoked};
     use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::{
+        os::unix::fs::{PermissionsExt, symlink},
+        thread,
+    };
 
     const HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 

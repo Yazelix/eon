@@ -22,10 +22,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use eon_process::die_with_parent;
+
 use crate::{
     environment::{self, monotonic_ns},
     json::Value,
-    sys::die_with_parent,
 };
 
 type Result<T = ()> = std::result::Result<T, String>;

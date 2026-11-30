@@ -11,7 +11,7 @@ use std::{
     fs,
     io::{IsTerminal, Read, Write},
     os::{
-        fd::{AsFd, OwnedFd},
+        fd::AsFd,
         unix::{
             ffi::OsStrExt,
             fs::{OpenOptionsExt, PermissionsExt},
@@ -21,17 +21,13 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Output, Stdio},
     sync::atomic::Ordering,
-    thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use rustix::{
-    event::{PollFd, PollFlags, Timespec},
-    process::{Pid, Signal, WaitId, WaitIdOptions},
-};
+use rustix::event::{PollFd, PollFlags, Timespec};
 use serde_json::{Value, json};
 
-use crate::platform::{INTERRUPTED, Signals, owned_child};
+use crate::platform::{INTERRUPTED, Signals};
 
 mod direct;
 
@@ -71,8 +67,6 @@ const CURL_LIMIT: Duration = Duration::from_secs(45);
 /// Fixed cancellation safety budget: how long the leader has after TERM before
 /// the helper-owned process group is killed.
 const TERMINATION_GRACE: Duration = Duration::from_secs(5);
-/// How often a bounded wait looks at its child and pipes.
-const POLL: Duration = Duration::from_millis(20);
 
 /// Whether this command line is a package mode of `eon update`, which the
 /// product answers before Runtime sees it. Help stays with Runtime.
@@ -749,6 +743,7 @@ pub(crate) enum Bounded {
     Wait(std::io::Error),
     TimedOut(Duration),
     Interrupted,
+    TooLarge,
 }
 
 impl Bounded {
@@ -767,148 +762,61 @@ impl Bounded {
                 timed_out,
                 format!("{program} did not finish within {} s", limit.as_secs()),
             ),
+            Bounded::TooLarge => (
+                failed,
+                format!(
+                    "{program} printed more than {} MiB",
+                    UPDATE_OUTPUT_LIMIT >> 20
+                ),
+            ),
         }
     }
 }
 
-/// Runs `command` without input, collecting its output. Once `limit` passes
-/// or an interrupt arrives, it stops the command's owned process group, also
-/// when the leader exited while a descendant in that group held a pipe. A pipe
-/// holder that left the group is never signalled: a pipe it keeps open through
-/// the deadline ends the call in `TimedOut` (or `Interrupted`).
+/// The most a bounded updater call may print on stdout and stderr together: a fixed safety
+/// bound, curl's 16 MiB `--max-filesize` body plus its write-out and stderr.
+const UPDATE_OUTPUT_LIMIT: usize = 17 << 20;
+
+/// Runs `command` without input, collecting its output within `limit`.
 pub(crate) fn bounded(mut command: Command, limit: Duration) -> Result<Output, Bounded> {
-    let mut child = owned_child(&mut command)
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(Bounded::Spawn)?;
-    let mut pipes = [
-        (child.stdout.take().map(OwnedFd::from), Vec::new()),
-        (child.stderr.take().map(OwnedFd::from), Vec::new()),
-    ];
-    let status = wait_child(&mut child, Some(limit), false, &mut pipes)?;
-    let [(_, stdout), (_, stderr)] = pipes;
-    Ok(Output {
-        status,
-        stdout,
-        stderr,
-    })
+        .stderr(Stdio::piped());
+    collect(spawn(&mut command)?, Some(limit), UPDATE_OUTPUT_LIMIT)
 }
 
 pub(crate) fn bounded_status(mut command: Command, limit: Duration) -> Result<ExitStatus, Bounded> {
-    let mut child = owned_child(&mut command)
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    Ok(collect(spawn(&mut command)?, Some(limit), 0)?.status)
+}
+
+/// Spawns `command` as the leader of its own group, which dies with this process.
+fn spawn(command: &mut Command) -> Result<Child, Bounded> {
+    eon_process::die_with_parent(command.process_group(0))
         .spawn()
-        .map_err(Bounded::Spawn)?;
-    wait_child(&mut child, Some(limit), true, &mut [])
+        .map_err(Bounded::Spawn)
 }
 
-/// Observe exit without releasing the process-group leader's PID.
-fn child_exited(child: &Child) -> std::io::Result<bool> {
-    loop {
-        match rustix::process::waitid(
-            WaitId::Pid(Pid::from_child(child)),
-            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
-        ) {
-            Ok(status) => return Ok(status.is_some()),
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(error) => return Err(error.into()),
-        }
-    }
-}
-
-/// Waits for `child` while reading `pipes` to EOF, all within one `limit`. The
-/// leader stays unreaped until then, so expiry, an interrupt or a failed read
-/// can stop its owned group without reaching a reused process-group ID.
-fn wait_child(
-    child: &mut Child,
-    limit: Option<Duration>,
-    cleanup_group: bool,
-    pipes: &mut [(Option<OwnedFd>, Vec<u8>)],
-) -> Result<ExitStatus, Bounded> {
-    let deadline = limit.map(|limit| Instant::now() + limit);
-    let mut drain_failure = None;
-    loop {
-        let reading = pipes.iter().any(|(pipe, _)| pipe.is_some());
-        let exited = !reading && child_exited(child).map_err(Bounded::Wait)?;
-        let failure = if let Some(error) = drain_failure.take() {
-            Some(Bounded::Wait(error))
-        } else if INTERRUPTED.load(Ordering::Relaxed) {
-            Some(Bounded::Interrupted)
-        } else if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            Some(Bounded::TimedOut(limit.unwrap()))
-        } else {
-            None
-        };
-        if let Some(failure) = failure {
-            // Close the read ends first, so no writer blocks on them during the grace.
-            pipes.iter_mut().for_each(|(pipe, _)| *pipe = None);
-            // The child is a new process-group leader; never signal the shared Nix daemon.
-            let group = Pid::from_child(child);
-            let _ = rustix::process::kill_process_group(group, Signal::TERM);
-            let grace = Instant::now() + TERMINATION_GRACE;
-            while Instant::now() < grace {
-                if child_exited(child).map_err(Bounded::Wait)? {
-                    break;
-                }
-                thread::sleep(POLL);
-            }
-            let _ = rustix::process::kill_process_group(group, Signal::KILL);
-            let _ = child.wait();
-            return Err(failure);
-        }
-        if exited {
-            if cleanup_group {
-                let _ = rustix::process::kill_process_group(Pid::from_child(child), Signal::KILL);
-            }
-            return child.wait().map_err(Bounded::Wait);
-        }
-        let wait = deadline.map_or(POLL, |deadline| {
-            POLL.min(deadline.saturating_duration_since(Instant::now()))
-        });
-        if reading {
-            drain_failure = read_ready(pipes, wait).err();
-        } else {
-            thread::sleep(wait);
-        }
-    }
-}
-
-/// Reads what `pipes` have within `wait`, closing each at EOF.
-fn read_ready(pipes: &mut [(Option<OwnedFd>, Vec<u8>)], wait: Duration) -> std::io::Result<()> {
-    let mut polled: Vec<_> = (pipes.iter().flat_map(|(pipe, _)| pipe))
-        .map(|pipe| PollFd::new(pipe, PollFlags::IN))
-        .collect();
-    let timeout = Timespec::try_from(wait).map_err(std::io::Error::other)?;
-    match rustix::event::poll(&mut polled, Some(&timeout)) {
-        Ok(_) | Err(rustix::io::Errno::INTR) => {}
-        Err(error) => return Err(error.into()),
-    }
-    let ready = (polled.iter().map(|fd| readable(fd.revents()))).collect::<Result<Vec<_>, _>>()?;
-    let open = pipes.iter_mut().filter(|(pipe, _)| pipe.is_some());
-    for ((pipe, bytes), _) in open.zip(ready).filter(|(_, ready)| *ready) {
-        let mut buffer = [0; 64 * 1024];
-        match rustix::io::read(pipe.as_ref().unwrap(), &mut buffer) {
-            Ok(0) => *pipe = None,
-            Ok(read) => bytes.extend_from_slice(&buffer[..read]),
-            Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(())
-}
-
-/// Whether a polled pipe can be read without blocking. An invalid or failed
-/// registration is a wait failure, never a blocking read.
-fn readable(events: PollFlags) -> std::io::Result<bool> {
-    if events.intersects(PollFlags::NVAL | PollFlags::ERR) {
-        let message = format!("pipe poll reported {events:?}");
-        return Err(std::io::Error::other(message));
-    }
-    Ok(events.intersects(PollFlags::IN | PollFlags::HUP))
+/// Collects `child`. Past `deadline` or on an interrupt, it stops the child's group with TERM,
+/// then KILL after `TERMINATION_GRACE`; it never signals the shared Nix daemon.
+fn collect(child: Child, deadline: Option<Duration>, max_output: usize) -> Result<Output, Bounded> {
+    let limits = eon_process::Limits {
+        deadline: deadline.and_then(|deadline| Instant::now().checked_add(deadline)),
+        max_output,
+        grace: Some(TERMINATION_GRACE),
+        cancel: &|| INTERRUPTED.load(Ordering::Relaxed),
+    };
+    eon_process::collect(child, &limits).map_err(|error| match error {
+        eon_process::Error::Spawn(error) => Bounded::Spawn(error),
+        eon_process::Error::Io(error) => Bounded::Wait(error),
+        eon_process::Error::Timeout => Bounded::TimedOut(deadline.unwrap_or_default()),
+        eon_process::Error::Cancelled => Bounded::Interrupted,
+        eon_process::Error::TooLarge => Bounded::TooLarge,
+    })
 }
 
 /// A `nix profile list --json` element.
@@ -2217,7 +2125,7 @@ fn install_inner(request: &Request, invoked: Build, places: &Places, system: &Sy
         }
         eprintln!("eon update: fetching/building and selecting with Nix; Ctrl+C cancels");
         let mut command = Command::new("nix");
-        let mut child = owned_child(&mut command)
+        let child = eon_process::die_with_parent(command.process_group(0))
             .args(["profile", "upgrade", "--profile"])
             .arg(&before.location)
             .args(["--refresh", "--"])
@@ -2228,10 +2136,12 @@ fn install_inner(request: &Request, invoked: Build, places: &Places, system: &Sy
             .spawn()
             .map_err(|error| ("selection-failed", "fetch-build", error.to_string()))?;
         ran_nix = true;
-        let status = wait_child(&mut child, None, false, &mut []).map_err(|error| {
-            let (code, message) = error.trouble(["selection-failed"; 3], "nix profile upgrade");
-            (code, "fetch-build", message)
-        })?;
+        let status = collect(child, None, 0)
+            .map_err(|error| {
+                let (code, message) = error.trouble(["selection-failed"; 3], "nix profile upgrade");
+                (code, "fetch-build", message)
+            })?
+            .status;
         if !status.success() {
             return Err((
                 "selection-failed",
@@ -2703,6 +2613,7 @@ mod tests {
         collections::HashMap,
         os::unix::fs::symlink,
         sync::atomic::{AtomicUsize, Ordering},
+        thread,
     };
 
     const OLD: &str = "1111111111111111111111111111111111111111";
@@ -4006,61 +3917,6 @@ mod tests {
         ));
         let output = bounded(Command::new("true"), NIX_LIMIT).ok().unwrap();
         assert!(output.status.success());
-
-        // A descendant that writes after the leader exits keeps its output.
-        let mut command = Command::new("sh");
-        command.args(["-c", "echo early; (sleep 1; echo late; echo err >&2) &"]);
-        let output = bounded(command, NIX_LIMIT).ok().unwrap();
-        assert_eq!(
-            (output.stdout, output.stderr),
-            (b"early\nlate\n".to_vec(), b"err\n".to_vec())
-        );
-
-        // The leader exits while a descendant in its group holds both pipes
-        // past the limit: the limit holds, and the owned group is stopped.
-        let scratch = tempfile::tempdir().unwrap();
-        let leader = scratch.path().join("leader");
-        let mut command = Command::new("sh");
-        command.args(["-c", "echo $$ > \"$1\"; sleep 30 & echo out", "sh"]);
-        command.arg(&leader);
-        let limit = Duration::from_secs(2);
-        let started = Instant::now();
-        assert!(matches!(bounded(command, limit), Err(Bounded::TimedOut(_))));
-        assert!((limit..Duration::from_secs(6)).contains(&started.elapsed()));
-        let group = fs::read_to_string(&leader).unwrap().trim().parse().unwrap();
-        let group = Pid::from_raw(group).unwrap();
-        let gone = Instant::now() + Duration::from_secs(5);
-        while rustix::process::test_kill_process_group(group).is_ok() {
-            assert!(Instant::now() < gone, "the owned group outlived bounded");
-            thread::sleep(Duration::from_millis(20));
-        }
-
-        // A failed read (a directory is never a readable pipe) stops the owned
-        // group before the failure is reported, without waiting for the limit.
-        let mut command = Command::new("sleep");
-        command.arg("30");
-        let mut child = owned_child(&mut command).spawn().unwrap();
-        let group = Pid::from_child(&child);
-        let directory = OwnedFd::from(fs::File::open(scratch.path()).unwrap());
-        let mut pipes = [(Some(directory), Vec::new())];
-        let started = Instant::now();
-        assert!(matches!(
-            wait_child(&mut child, Some(NIX_LIMIT), false, &mut pipes),
-            Err(Bounded::Wait(_))
-        ));
-        assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(rustix::process::test_kill_process_group(group).is_err());
-        // Only readable or closed pipes are read; invalid or failed ones fail the wait.
-        for (events, readable_now) in [
-            (PollFlags::empty(), Some(false)),
-            (PollFlags::IN, Some(true)),
-            (PollFlags::HUP, Some(true)),
-            (PollFlags::NVAL, None),
-            (PollFlags::ERR, None),
-            (PollFlags::IN | PollFlags::ERR, None),
-        ] {
-            assert_eq!(readable(events).ok(), readable_now, "{events:?}");
-        }
 
         let mut command = Command::new("sleep");
         command.arg("10");

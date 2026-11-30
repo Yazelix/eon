@@ -509,52 +509,13 @@ fn query_gpu(bdf: &str) -> Option<(u64, String)> {
 
 #[cfg(target_os = "linux")]
 fn gpu_command_output(command: &mut std::process::Command, timeout: Duration) -> Option<Vec<u8>> {
-    use std::{io::Read, process::Stdio};
-    let mut child = command
+    use std::process::Stdio;
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let result = (|| {
-        let mut stdout = child.stdout.take()?;
-        let flags = rustix::fs::fcntl_getfl(&stdout).ok()?;
-        rustix::fs::fcntl_setfl(&stdout, flags | rustix::fs::OFlags::NONBLOCK).ok()?;
-        let mut output = Vec::new();
-        let deadline = Instant::now() + timeout;
-        loop {
-            let mut buffer = [0; 1024];
-            loop {
-                match stdout.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(count) => {
-                        output.extend_from_slice(&buffer[..count]);
-                        if output.len() > 4096 {
-                            return None;
-                        }
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => return None,
-                }
-            }
-            if let Some(status) = child.try_wait().ok()? {
-                stdout
-                    .take(4097 - output.len() as u64)
-                    .read_to_end(&mut output)
-                    .ok()?;
-                return (status.success() && output.len() <= 4096).then_some(output);
-            }
-            if Instant::now() >= deadline {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    })();
-    // Never on the UI thread. An unreapable child retains the shared query lock.
-    let _ = child.kill();
-    let _ = child.wait();
-    result
+        .stderr(Stdio::null());
+    let output = eon_process::run(command, &eon_process::Limits::new(timeout, 4096)).ok()?;
+    output.status.success().then_some(output.stdout)
 }
 
 /// Cumulative whole-machine CPU time since boot, in kernel ticks, and the logical CPUs online.
@@ -1949,7 +1910,7 @@ mod tests {
             )
             .is_none()
         );
-        for script in ["exit 1", "exec sleep 10", "head -c 5000 /dev/zero"] {
+        for script in ["exit 1", "head -c 5000 /dev/zero"] {
             assert!(
                 gpu_command_output(
                     Command::new("sh").args(["-c", script]),

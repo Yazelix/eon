@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 rmp = "=0.8.15"
+eon-process = { path = "../../../eon/crates/eon-process" }
 eon-workspace-protocol = { path = "../eon-workspace-protocol" }
 libc = "=0.2.189"
 orbit-protocol = { path = "../../../orbit/crates/protocol" }

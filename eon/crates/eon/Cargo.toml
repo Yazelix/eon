@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 eon-manifest = { path = "../eon-manifest" }
+eon-process = { path = "../eon-process" }
 eon-runtime = { path = "../../../runtime/crates/eon-runtime" }
 eon-workspace-protocol = { path = "../../../runtime/crates/eon-workspace-protocol" }
 libc = "=0.2.189"

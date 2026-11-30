@@ -1,3 +1,4 @@
+use crate::child::Why;
 use crate::command::{self, valid_name};
 use crate::config::{Backend, Config, Role, Run, RunEnv, Stdin};
 use crate::launch::{
@@ -227,42 +228,22 @@ fn leader_exited(leader: i32) -> bool {
     )
 }
 
-/// Runs `cmd` with stdin and stdout closed. If it has not finished within `limit`, `kill`
-/// ends it and rota waits up to `REAP` for it to exit, then gives up on it either way. Its
-/// stderr goes to a temporary file, so a process it leaves behind cannot hold rota up.
+/// Runs `cmd` in its own process group with stdin and stdout null, returning its status and
+/// stderr. Past `limit`, `kill` ends it and rota waits a bounded time for it to exit.
 fn bounded(
     cmd: &mut Command,
     limit: Duration,
     kill: fn(&mut std::process::Child),
 ) -> Result<(ExitStatus, String), String> {
-    let mut stderr = tempfile::tempfile().map_err(|e| e.to_string())?;
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(stderr.try_clone().map_err(|e| e.to_string())?)
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let until = Instant::now() + limit;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                use std::io::{Read, Seek};
-                let mut text = String::new();
-                let _ = stderr.rewind();
-                let _ = stderr.read_to_string(&mut text);
-                return Ok((status, text));
-            }
-            Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
-            _ => {
-                kill(&mut child);
-                let ms = limit.as_millis();
-                return Err(match readings::reap_within(&mut child, readings::REAP) {
-                    true => format!("no answer within {ms} ms"),
-                    false => format!("no answer within {ms} ms, and still running after SIGKILL"),
-                });
-            }
-        }
-    }
+    let (status, stderr) = crate::child::run(cmd, limit, true, kill).map_err(|(why, gone)| {
+        let problem = match why {
+            Why::Spawn(e) | Why::Io(e) => e.to_string(),
+            Why::TooLarge => "stderr exceeds 1 MiB".into(),
+            Why::Timeout => format!("no answer within {} ms", limit.as_millis()),
+        };
+        crate::child::report(gone, &problem, ", and ")
+    })?;
+    Ok((status, String::from_utf8_lossy(&stderr).into_owned()))
 }
 
 /// Sends `signal` to every process in the scope. Each PID read from `cgroup.procs` is pinned
@@ -748,9 +729,7 @@ fn start(
     let probe = bounded(
         &mut command(&config.run, backend, &scoped(None, probe)),
         PROBE,
-        |child| {
-            let _ = child.kill();
-        },
+        crate::child::kill_group,
     );
     if let Some(detail) = match &probe {
         Ok((status, _)) if status.success() => None,
@@ -1183,9 +1162,7 @@ mod tests {
     #[test]
     fn bounded_kills_a_stalled_helper() {
         let start = Instant::now();
-        let kill: fn(&mut std::process::Child) = |child| {
-            let _ = child.kill();
-        };
+        let kill = crate::child::kill_group;
         let result = bounded(
             Command::new("sleep").arg("30"),
             Duration::from_millis(200),

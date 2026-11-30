@@ -1,16 +1,14 @@
 use crate::admissions::Ledger;
+use crate::child::{self, Why};
 use crate::config::{Backend, Cap, Config, Parser, Reader, STALE_BOUND_SECONDS};
 use crate::decision::Reading;
 use crate::quota::{self, now_ms};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Read;
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
-use std::thread;
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 pub fn command(backend: &Backend, argv: &[String]) -> Command {
@@ -21,34 +19,6 @@ pub fn command(backend: &Backend, argv: &[String]) -> Command {
     }
     cmd.envs(&backend.env);
     cmd
-}
-
-/// How long rota waits for a process it killed to exit before giving up on it, so a process
-/// stuck in uninterruptible I/O cannot hold rota up.
-pub const REAP: Duration = Duration::from_secs(1);
-
-/// Whether `child`, already sent SIGKILL, exits within `limit`.
-pub fn reap_within(child: &mut Child, limit: Duration) -> bool {
-    let until = Instant::now() + limit;
-    loop {
-        if let Ok(Some(_)) = child.try_wait() {
-            return true;
-        }
-        if Instant::now() >= until {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// SIGKILLs the process group a check runs in.
-fn kill_group(child: &mut Child) {
-    // The unreaped child's PID identifies only the process group we created.
-    let _ = rustix::process::kill_process_group(
-        rustix::process::Pid::from_raw(child.id() as i32).unwrap(),
-        rustix::process::Signal::KILL,
-    );
-    let _ = child.kill();
 }
 
 pub fn probe(
@@ -62,73 +32,32 @@ pub fn probe(
 
 /// A configured check with the same bounded output and cleanup as backend probes.
 pub fn probe_command(cmd: Command, seconds: u64, cwd: &Path) -> Result<String, String> {
-    probe_killing(cmd, seconds, cwd, kill_group)
+    probe_killing(cmd, seconds, cwd, child::kill_group)
 }
 
-/// `probe`, ending the check with `kill` when it must stop early.
+/// `probe`, ending the check with `kill`.
 fn probe_killing(
     mut command: Command,
     seconds: u64,
     cwd: &Path,
     kill: fn(&mut Child),
 ) -> Result<String, String> {
-    let deadline = Instant::now()
-        .checked_add(Duration::from_secs(seconds))
+    let limit = Duration::from_secs(seconds);
+    Instant::now()
+        .checked_add(limit)
         .ok_or("check timeout too large")?;
-    let mut child = command
-        .process_group(0)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|_| "could not execute check")?;
-    let stdout = child.stdout.take().unwrap();
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = stdout
-            .take(1_048_577)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes);
-        let _ = sender.send(result);
-    });
-    let stop = |child: &mut Child, problem: &str| -> String {
-        kill(child);
-        match reap_within(child, REAP) {
-            true => problem.to_string(),
-            false => format!("{problem}; still running after SIGKILL"),
-        }
-    };
-    let mut bytes = None;
-    loop {
-        if bytes.is_none() {
-            match receiver.try_recv() {
-                Ok(Ok(output)) if output.len() <= 1_048_576 => bytes = Some(output),
-                Ok(_) | Err(mpsc::TryRecvError::Disconnected) => {
-                    return Err(stop(&mut child, "check output unreadable or exceeds 1 MiB"));
-                }
-                Err(mpsc::TryRecvError::Empty) => (),
-            }
-        }
-        // Keep the PID unreaped while a descendant may still hold stdout open.
-        if let Some(output) = &mut bytes {
-            match child.try_wait() {
-                Ok(Some(status)) if status.success() => {
-                    return String::from_utf8(std::mem::take(output))
-                        .map_err(|_| "check returned non-UTF-8 output".into());
-                }
-                Ok(Some(status)) => return Err(format!("check failed ({status})")),
-                Ok(None) => (),
-                Err(_) => {
-                    return Err(stop(&mut child, "cannot wait for check"));
-                }
-            }
-        }
-        if Instant::now() >= deadline {
-            return Err(stop(&mut child, "check timed out"));
-        }
-        thread::sleep(Duration::from_millis(10));
+    let (status, bytes) =
+        child::run(command.current_dir(cwd), limit, false, kill).map_err(|(why, gone)| {
+            let problem = match why {
+                Why::Spawn(_) => "could not execute check",
+                Why::Timeout => "check timed out",
+                Why::TooLarge | Why::Io(_) => "check output unreadable or exceeds 1 MiB",
+            };
+            child::report(gone, problem, "; ")
+        })?;
+    match status.success() {
+        true => String::from_utf8(bytes).map_err(|_| "check returned non-UTF-8 output".into()),
+        false => Err(format!("check failed ({status})")),
     }
 }
 
@@ -149,61 +78,26 @@ pub fn reason_line(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// Runs a project guard in `cwd` in its own process group, with stdin and stdout null and
-/// stderr in an anonymous file, so a descendant holding stderr open cannot block it. Exit 0
+/// Runs a project guard in `cwd` in its own process group, with stdin and stdout null. Exit 0
 /// passes; otherwise the error says why, with the first stderr line when there is one.
 pub fn guard(argv: &[String], seconds: u64, cwd: &Path) -> Result<(), String> {
-    guard_killing(argv, seconds, cwd, kill_group)
-}
-
-fn guard_killing(
-    argv: &[String],
-    seconds: u64,
-    cwd: &Path,
-    kill: fn(&mut Child),
-) -> Result<(), String> {
-    let stderr = tempfile::tempfile().map_err(|e| format!("could not start: {e}"))?;
-    let mut child = Command::new(&argv[0])
-        .args(&argv[1..])
-        .process_group(0)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(
-            stderr
-                .try_clone()
-                .map_err(|e| format!("could not start: {e}"))?,
-        )
-        .spawn()
-        .map_err(|e| format!("could not start: {e}"))?;
-    let deadline = Instant::now() + Duration::from_secs(seconds);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-            Ok(None) => {
-                kill(&mut child);
-                let reaped = reap_within(&mut child, REAP);
-                return Err(match reaped {
-                    true => format!("timed out after {seconds}s"),
-                    false => format!("timed out after {seconds}s; still running after SIGKILL"),
-                });
-            }
-            Err(e) => {
-                kill(&mut child);
-                let _ = reap_within(&mut child, REAP);
-                return Err(format!("cannot wait: {e}"));
-            }
-        }
-    };
+    let mut command = Command::new(&argv[0]);
+    command.args(&argv[1..]).current_dir(cwd);
+    let limit = Duration::from_secs(seconds);
+    let (status, stderr) =
+        child::run(&mut command, limit, true, child::kill_group).map_err(|(why, gone)| {
+            let problem = match why {
+                Why::Spawn(e) => format!("could not start: {e}"),
+                Why::Timeout => format!("timed out after {seconds}s"),
+                Why::TooLarge => "stderr exceeds 1 MiB".into(),
+                Why::Io(e) => format!("cannot wait: {e}"),
+            };
+            child::report(gone, &problem, "; ")
+        })?;
     if status.success() {
         return Ok(());
     }
-    let mut head = Vec::new();
-    let mut file = stderr;
-    let _ = std::io::Seek::rewind(&mut file);
-    let _ = file.take(4096).read_to_end(&mut head);
-    let line = reason_line(&head);
+    let line = reason_line(&stderr[..stderr.len().min(4096)]);
     let how = match (status.code(), status.signal()) {
         (Some(code), _) => format!("failed (exit {code})"),
         (None, Some(signal)) => format!("killed by signal {signal}"),
@@ -1765,6 +1659,8 @@ mod tests {
         assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
         let result = probe(&backend, &argv, 0, Path::new("."));
         assert_eq!(result.unwrap_err(), "check timed out");
+        let result = probe(&backend, &argv, u64::MAX, Path::new("."));
+        assert_eq!(result.unwrap_err(), "check timeout too large");
     }
     #[test]
     fn process_caps_include_all_roles_and_exclude_usage() {
@@ -1821,16 +1717,16 @@ mod tests {
         );
     }
     #[test]
-    fn timeout_includes_descendant_output_drain() {
+    fn a_descendant_holding_stdout_does_not_hold_the_probe() {
         let config = Config::parse(include_str!("../config.example.toml"), "rota").unwrap();
         let start = Instant::now();
         let result = probe(
             &config.backends[0],
             &["sh".into(), "-c".into(), "sleep 8 & printf '25 25'".into()],
-            1,
+            15,
             Path::new("."),
         );
-        assert!(result.unwrap_err().contains("timed out"));
+        assert_eq!(result, Ok("25 25".into()));
         assert!(start.elapsed() < Duration::from_secs(5));
     }
     fn scan_cap() -> Cap {
@@ -1972,22 +1868,9 @@ mod guard_tests {
         let started = Instant::now();
         // The background sleep keeps the guard's stderr open after the guard exits.
         assert_eq!(
-            guard(
-                &sh("echo held >&2; sleep 20 & echo $! > pid; exit 3"),
-                15,
-                cwd.path()
-            ),
+            guard(&sh("echo held >&2; sleep 20 & exit 3"), 15, cwd.path()),
             Err("failed (exit 3): held".into())
         );
         assert!(started.elapsed() < Duration::from_secs(10));
-        let pid: i32 = fs::read_to_string(cwd.path().join("pid"))
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let _ = rustix::process::kill_process(
-            rustix::process::Pid::from_raw(pid).unwrap(),
-            rustix::process::Signal::KILL,
-        );
     }
 }

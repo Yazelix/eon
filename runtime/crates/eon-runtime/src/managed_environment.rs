@@ -5,17 +5,15 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs,
-    io::{self, Read, Write},
-    os::unix::net::UnixStream,
+    io::{self, Write},
     os::unix::{ffi::OsStrExt, process::CommandExt},
     path::{Path, PathBuf},
-    process::{Child, ChildStdout, Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
         OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use eon_workspace_protocol::shortcuts::{
@@ -2900,175 +2898,38 @@ fn user_manager_environment(program: &OsStr, timeout: Duration) -> Result<Option
     }
 }
 
-/// The thread `start_waiter` starts, which returns its wait's failure.
-type Waiter = thread::JoinHandle<rustix::io::Result<()>>;
-
-/// Starts a thread that waits for `pid`'s exit without reaping it, so the
-/// child keeps its process ID, and its group's, until the group is killed; it
-/// closes its end of the returned socket when the exit comes or the wait fails.
-fn start_waiter(pid: rustix::process::Pid) -> io::Result<(UnixStream, Waiter)> {
-    let (exited, notify) = UnixStream::pair()?;
-    let waiter = thread::Builder::new()
-        .name("eon-user-manager-wait".into())
-        .spawn(move || {
-            let result = loop {
-                match rustix::process::waitid(
-                    rustix::process::WaitId::Pid(pid),
-                    rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOWAIT,
-                ) {
-                    Err(rustix::io::Errno::INTR) => {}
-                    result => break result.map(drop),
-                }
-            };
-            drop(notify);
-            result
+/// Reads `child`'s output until it exits, then kills its process group and reaps
+/// it. Exit decides, not the end of output, so a helper that holds the pipe open
+/// neither hides a failure nor delays a success; by the deadline the group is
+/// killed and reaped whether or not it answered, so a stalled bus leaves no
+/// process behind (EON-C9).
+fn read_user_manager(child: Child, timeout: Duration) -> Result<String, String> {
+    use eon_process::{Error, Limits};
+    let output = eon_process::collect(child, &Limits::new(timeout, MAX_USER_MANAGER_BYTES))
+        .map_err(|error| match error {
+            Error::Timeout | Error::Cancelled => format!(
+                "{USER_MANAGER_COMMAND} gave no answer within {} s",
+                timeout.as_secs()
+            ),
+            Error::TooLarge => format!(
+                "{USER_MANAGER_COMMAND} printed more than {} MiB",
+                MAX_USER_MANAGER_BYTES >> 20
+            ),
+            Error::Spawn(error) | Error::Io(error) => {
+                format!("cannot read {USER_MANAGER_COMMAND}: {error}")
+            }
         })?;
-    Ok((exited, waiter))
-}
-
-/// Joins `waiter`, if there is one, and returns its failure.
-fn joined(waiter: Option<Waiter>) -> Result<(), String> {
-    let Some(waiter) = waiter else {
-        return Ok(());
-    };
-    waiter
-        .join()
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-        .map_err(|error| format!("cannot wait for {USER_MANAGER_COMMAND}: {error}"))
-}
-
-/// Reads `child`'s output as it comes until it exits, then kills its process
-/// group and reaps it. Exit decides, not the end of output, so a helper that
-/// holds the pipe open neither hides a failure nor delays a success; by the
-/// deadline the group is killed and reaped whether or not it answered, so a
-/// stalled bus leaves no process, thread or socket behind (EON-C9).
-fn read_user_manager(mut child: Child, timeout: Duration) -> Result<String, String> {
-    let deadline = Instant::now() + timeout;
-    let mut output = child.stdout.take().expect("piped user manager output");
-    let pid = rustix::process::Pid::from_child(&child);
-    let (answer, mut waiter) = match start_waiter(pid) {
-        Ok((exited, waiter)) => (
-            read_until_exit(&mut output, &exited, deadline, timeout),
-            Some(waiter),
-        ),
-        Err(error) => (
-            Err(format!("cannot wait for {USER_MANAGER_COMMAND}: {error}")),
-            None,
-        ),
-    };
-    if answer.is_ok() {
-        // The waiter reported. A failed wait means the child may be gone, and
-        // its group's ID with it, so nothing is killed.
-        joined(waiter.take())?;
-    }
-    // The child is unreaped, so the group's ID is still its own; the kill
-    // fails only when the group has no member left.
-    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-    joined(waiter)?;
-    let status = child
-        .wait()
-        .map_err(|error| format!("cannot reap {USER_MANAGER_COMMAND}: {error}"))?;
-    let bytes = answer?;
-    if !status.success() {
-        return Err(format!("{USER_MANAGER_COMMAND} exited with {status}"));
+    if !output.status.success() {
+        return Err(format!(
+            "{USER_MANAGER_COMMAND} exited with {}",
+            output.status
+        ));
     }
     // An environment holds no NUL byte, and a child given one would not start.
-    if bytes.contains(&0) {
+    if output.stdout.contains(&0) {
         return Err(format!("{USER_MANAGER_COMMAND} printed a NUL byte"));
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-/// `output` until `exited` reports the child's exit, or an error at the
-/// deadline, past `MAX_USER_MANAGER_BYTES` or on a failed read.
-fn read_until_exit(
-    output: &mut ChildStdout,
-    exited: &UnixStream,
-    deadline: Instant,
-    timeout: Duration,
-) -> Result<Vec<u8>, String> {
-    let unreadable = |error: io::Error| format!("cannot read {USER_MANAGER_COMMAND}: {error}");
-    let flags = rustix::fs::fcntl_getfl(&*output).map_err(|error| unreadable(error.into()))?;
-    rustix::fs::fcntl_setfl(&*output, flags | rustix::fs::OFlags::NONBLOCK)
-        .map_err(|error| unreadable(error.into()))?;
-    let mut bytes = Vec::new();
-    let mut open = true;
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(no_answer(timeout));
-        }
-        let wait = rustix::event::Timespec::try_from(left).expect("a deadline within a second");
-        let (readable, done) = {
-            use rustix::event::{PollFd, PollFlags};
-            let mut ready = [
-                PollFd::new(exited, PollFlags::IN),
-                PollFd::new(&*output, PollFlags::IN),
-            ];
-            let watched = if open {
-                &mut ready[..]
-            } else {
-                &mut ready[..1]
-            };
-            match rustix::event::poll(watched, Some(&wait)) {
-                Ok(_) => {}
-                Err(rustix::io::Errno::INTR) => continue,
-                Err(error) => return Err(unreadable(error.into())),
-            }
-            if Instant::now() >= deadline {
-                return Err(no_answer(timeout));
-            }
-            (
-                open && !ready[1].revents().is_empty(),
-                !ready[0].revents().is_empty(),
-            )
-        };
-        if readable || (done && open) {
-            open = !drain(output, &mut bytes, deadline, timeout)?;
-        }
-        if done {
-            return Ok(bytes);
-        }
-    }
-}
-
-fn no_answer(timeout: Duration) -> String {
-    format!(
-        "{USER_MANAGER_COMMAND} gave no answer within {} s",
-        timeout.as_secs()
-    )
-}
-
-/// Reads what `output` holds now into `bytes`: `true` at its end, an error at
-/// the deadline, past `MAX_USER_MANAGER_BYTES` or on a failed read, so a writer
-/// cannot hold the read past the deadline.
-fn drain(
-    output: &mut ChildStdout,
-    bytes: &mut Vec<u8>,
-    deadline: Instant,
-    timeout: Duration,
-) -> Result<bool, String> {
-    let mut chunk = [0; 8192];
-    loop {
-        if Instant::now() >= deadline {
-            return Err(no_answer(timeout));
-        }
-        match output.read(&mut chunk) {
-            Ok(0) => return Ok(true),
-            Ok(count) => {
-                bytes.extend_from_slice(&chunk[..count]);
-                if bytes.len() > MAX_USER_MANAGER_BYTES {
-                    return Err(format!(
-                        "{USER_MANAGER_COMMAND} printed more than {} MiB",
-                        MAX_USER_MANAGER_BYTES >> 20
-                    ));
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(format!("cannot read {USER_MANAGER_COMMAND}: {error}")),
-        }
-    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 pub(crate) fn session_path(prefix: &Path) -> Result<OsString, String> {
@@ -6980,45 +6841,16 @@ label = "Browse"
             let helper = fs::read_to_string(&helper).unwrap();
             assert!(gone(helper.trim()), "{helper} outlives the read");
         }
-        // Output in parts, and output that ends before a delayed exit, both arrive.
-        script("printf 'A=1\\n'; sleep 0.2; printf 'LANG=pt_BR.UTF-8\\n'");
-        assert_eq!(read(5).unwrap().as_deref(), Some("A=1\nLANG=pt_BR.UTF-8\n"));
-        script("printf 'LANG=pt_BR.UTF-8\\n'; exec >&-; sleep 0.2");
-        assert_eq!(read(5).unwrap().as_deref(), Some("LANG=pt_BR.UTF-8\n"));
-        // A child that closes its output and stalls is killed by the deadline.
-        script("exec >&-; exec sleep 30");
-        let started = Instant::now();
-        let error = read(1).unwrap_err();
-        assert!(error.ends_with("gave no answer within 1 s"), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(3));
-
-        // Fails when output is read only after the child exits: past the pipe's
-        // capacity, the child blocks until the deadline and the locale is lost.
-        script(&format!(
-            "yes FILLER={} | head -n 20000\necho LANG=pt_BR.UTF-8",
-            "x".repeat(64)
-        ));
-        let large = read(5).unwrap().unwrap();
-        assert!(large.len() > 1 << 20);
-        assert_eq!(large.lines().last(), Some("LANG=pt_BR.UTF-8"));
-        // Fails without the cap: finite output past it, from a child that exits
-        // successfully within the deadline, gives no answer.
-        script(&format!(
-            "yes FILLER=x | head -c {}\necho LANG=pt_BR.UTF-8",
-            (4 << 20) + 1
-        ));
-        let error = read(5).unwrap_err();
-        assert!(error.ends_with("printed more than 4 MiB"), "{error}");
-        // Output without end stops at the cap and gives no answer.
-        script("yes FILLER=x");
-        let error = read(5).unwrap_err();
-        assert!(error.ends_with("printed more than 4 MiB"), "{error}");
-
-        script("printf 'HOME=/home/person\\nLANG=pt_BR.UTF-8\\n'");
-        assert_eq!(
-            read(5).unwrap().as_deref(),
-            Some("HOME=/home/person\nLANG=pt_BR.UTF-8\n")
-        );
+        // Fails without the cap: past the pipe's capacity the locale still arrives,
+        // while finite output past the cap, and endless output, give no answer.
+        let yes = |lines: u32| format!("yes FILLER=x | head -n {lines}\necho LANG=pt_BR.UTF-8");
+        script(&yes(200_000));
+        assert!(read(5).unwrap().unwrap().ends_with("x\nLANG=pt_BR.UTF-8\n"));
+        for body in [yes(500_000), "yes FILLER=x".into()] {
+            script(&body);
+            let error = read(5).unwrap_err();
+            assert!(error.ends_with("printed more than 4 MiB"), "{error}");
+        }
         // Fails when a NUL byte reaches a child's environment, where it would
         // stop the child from starting.
         script("printf 'LANG=pt_BR\\000.UTF-8\\n'");

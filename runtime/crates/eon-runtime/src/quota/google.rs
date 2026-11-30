@@ -82,7 +82,6 @@ pub(super) fn version_check_on(path: Option<&OsStr>, limit: Duration) -> AgyChec
             deadline,
             &mut remaining,
             &stop,
-            super::readable,
         )
     });
     match report {
@@ -165,7 +164,7 @@ pub(super) fn fetch(
 ) -> Result<Option<Vec<u8>>, Failure> {
     let deadline = Instant::now() + timeout;
     fetch_with(program, move |command, remaining| {
-        super::run_command(command, deadline, remaining, stop, super::readable)
+        super::run_command(command, deadline, remaining, stop)
     })
 }
 

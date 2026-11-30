@@ -516,7 +516,7 @@ impl<'a> Session<'a> {
         if let Some(v) = std::env::var_os("TERMINFO_DIRS") {
             c.env("TERMINFO_DIRS", v);
         }
-        crate::sys::die_with_parent(&mut c);
+        eon_process::die_with_parent(&mut c);
         c
     }
     fn owned(&self) -> Vec<Process> {

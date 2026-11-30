@@ -1315,7 +1315,7 @@ fn fetch(
         return google::fetch(program, timeout, stop);
     }
     fetch_with(program, provider, move |command, remaining| {
-        run_command(command, Instant::now() + timeout, remaining, stop, readable)
+        run_command(command, Instant::now() + timeout, remaining, stop)
     })
 }
 
@@ -1345,72 +1345,41 @@ fn consume_output(remaining: &mut usize, count: usize) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Drains bounded output and always cleans up the command's process group, waiting through
-/// `wait` ([`readable`]) on output and `stop`; past EOF, which polls ready, on `stop` alone.
+/// Runs `command` within `deadline` and the shared output budget `remaining`; a stop gives
+/// `None`.
 fn run_command(
     mut command: Command,
     deadline: Instant,
     remaining: &mut usize,
     stop: &PipeReader,
-    mut wait: impl FnMut(&[BorrowedFd<'_>], Duration) -> io::Result<bool>,
 ) -> CommandResult {
-    use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+    use eon_process::{Error, Limits};
     if stopped(stop) {
         return Ok(None);
     }
-    if Instant::now() >= deadline {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
         return Err(Failure::Deadline);
     }
     crate::platform::require_waitable_children().map_err(|_| Failure::Start)?;
-    let mut child = command.spawn().map_err(|_| Failure::Start)?;
-    let pid = Pid::from_child(&child);
-    let check = || loop {
-        let flags = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-        match waitid(WaitId::Pid(pid), flags) {
-            Err(rustix::io::Errno::INTR) => {}
-            result => break result.map_err(|_| Failure::Start),
+    let cancel = || stopped(stop);
+    match eon_process::run(
+        &mut command,
+        &Limits {
+            deadline: Some(deadline),
+            cancel: &cancel,
+            ..Limits::new(left, *remaining)
+        },
+    ) {
+        Ok(output) => {
+            consume_output(remaining, output.stdout.len())?;
+            Ok(Some((output.stdout, output.status)))
         }
-    };
-    let mut output = child.stdout.take().expect("piped quota output");
-    let result = (|| {
-        let flags = rustix::fs::fcntl_getfl(&output).map_err(|_| Failure::Start)?;
-        rustix::fs::fcntl_setfl(&output, flags | rustix::fs::OFlags::NONBLOCK)
-            .map_err(|_| Failure::Start)?;
-        let (mut bytes, mut pause) = (Vec::new(), Duration::ZERO);
-        loop {
-            if stopped(stop) {
-                return Ok(None);
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(Failure::Deadline);
-            }
-            let mut chunk = [0; 8192];
-            match output.read(&mut chunk) {
-                Ok(0) if check()?.is_some() => return Ok(Some(bytes)),
-                Ok(0) => {
-                    pause = crate::platform::next_pause(pause);
-                    wait(&[stop.as_fd()], pause.min(left)).map_err(|_| Failure::Start)?;
-                }
-                Ok(count) => {
-                    consume_output(remaining, count)?;
-                    bytes.extend_from_slice(&chunk[..count]);
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    wait(&[output.as_fd(), stop.as_fd()], left).map_err(|_| Failure::Start)?;
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return Err(Failure::Start),
-            }
-        }
-    })();
-    // Observe without reaping so no other process can take this group ID
-    // before cleanup. ECHILD (or any failed identity check) forbids a signal.
-    if check().is_ok() {
-        let _ = kill_process_group(pid, Signal::KILL);
+        Err(Error::Cancelled) => Ok(None),
+        Err(Error::Timeout) => Err(Failure::Deadline),
+        Err(Error::TooLarge) => Err(Failure::OutputLimit),
+        Err(Error::Spawn(_) | Error::Io(_)) => Err(Failure::Start),
     }
-    let status = child.wait().map_err(|_| Failure::Start)?;
-    result.map(|bytes| bytes.map(|bytes| (bytes, status)))
 }
 
 #[cfg(test)]
@@ -2058,58 +2027,6 @@ mod tests {
         assert!(snapshot.codex_quota_failure.is_none());
         assert!(snapshot.codex_quota.is_some());
         drop(quotas);
-    }
-
-    /// Each wait polls the output beside the stop until the output ends, then the stop alone
-    /// for positive, capped, growing pauses; a stop ends either phase and kills the group.
-    #[test]
-    fn run_command_polls_output_and_stop_then_only_stop_after_eof() {
-        use std::os::fd::AsRawFd;
-        let root = TempDir::new();
-        let (program, pid) = (root.join("collector"), root.join("pid"));
-        let command = || {
-            let mut command = Command::new(&program);
-            command.stdout(Stdio::piped()).process_group(0);
-            command
-        };
-        // The collector ends its output but not itself; the stop follows its sixth wait.
-        script(
-            &program,
-            &format!("echo $$ > {}; printf x; exec sleep 30 >&-", pid.display()),
-        );
-        let (stop, mut writer) = io::pipe().unwrap();
-        let (mut waits, deadline) = (Vec::new(), Instant::now() + Duration::from_secs(10));
-        let mut wait = |fds: &[BorrowedFd<'_>], timeout| {
-            assert!(fds.iter().any(|fd| fd.as_raw_fd() == stop.as_raw_fd()));
-            waits.push((fds.len() == 2, timeout));
-            let ready = readable(fds, timeout);
-            if waits.len() == 6 {
-                writer.write_all(&[0]).unwrap();
-            }
-            ready
-        };
-        let result = run_command(command(), deadline, &mut { MAX_BYTES }, &stop, &mut wait);
-        assert_eq!(result.map(|read| read.is_some()), Ok(false));
-        assert_eq!(waits.len(), 6, "a stop ends the read at once: {waits:?}");
-        let eof = waits.iter().position(|w| !w.0).expect("no wait after EOF");
-        assert!(waits[..eof].iter().all(|w| !w.1.is_zero()), "{waits:?}");
-        let pauses: Vec<_> = waits[eof..].iter().map(|w| (!w.0).then_some(w.1)).collect();
-        let ceiling = Duration::from_millis(100);
-        let capped = |p: &Option<Duration>| p.is_some_and(|p| !p.is_zero() && p <= ceiling);
-        assert!(pauses.iter().all(capped) && pauses.is_sorted(), "{waits:?}");
-        let group = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
-        let group = rustix::process::Pid::from_raw(group).unwrap();
-        let gone = rustix::process::test_kill_process_group(group);
-        assert_eq!(
-            gone,
-            Err(rustix::io::Errno::SRCH),
-            "the group outlived its read"
-        );
-        // A collector that ends its output but not itself still meets the deadline.
-        let (stop, _writer) = io::pipe().unwrap();
-        let deadline = Instant::now() + Duration::from_millis(200);
-        let result = run_command(command(), deadline, &mut { MAX_BYTES }, &stop, readable);
-        assert_eq!(result.map(|read| read.is_some()), Err(Failure::Deadline));
     }
 
     /// Virtual time for the provider workers of one `Quotas`: it moves only when a test calls

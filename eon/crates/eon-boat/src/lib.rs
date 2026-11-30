@@ -19,12 +19,13 @@ use rota::slots::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::cell::Cell;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -109,7 +110,7 @@ struct Client {
 
 /// Where a provider call's output goes.
 enum Output<'a> {
-    /// Keep up to 1 MiB of stdout for the caller; stderr is drained.
+    /// Keep stdout for the caller; past 1 MiB of stdout and stderr together the call fails.
     Saved,
     /// Stream both pipes to the live log and rota's stdout/stderr, under `Guard`.
     Log(&'a File, &'a attach::Guard),
@@ -174,17 +175,6 @@ impl Client {
         if !creating && now() >= self.deadline {
             return Err("boat-client-timeout".into());
         }
-        let logs = match &output {
-            Output::Log(file, _) => Some([
-                file.try_clone().map_err(|_| "boat-live-log")?,
-                file.try_clone().map_err(|_| "boat-live-log")?,
-            ]),
-            _ => None,
-        };
-        let guard = match &output {
-            Output::Saved => None,
-            Output::Log(_, guard) | Output::Attach(_, _, guard, _) => Some(*guard),
-        };
         let attach = matches!(output, Output::Attach(..));
         let mut command = self.command(json || attach, args);
         #[cfg(test)]
@@ -201,56 +191,60 @@ impl Client {
         } else {
             command.spawn().map_err(|_| "boat-unreachable")?
         };
+        if let Output::Saved = output {
+            // A control call is short and bounded: a signal or its CONTROL deadline stops it.
+            let interrupted = Cell::new(false);
+            #[cfg(test)]
+            let group = child.id();
+            let deadline = self.deadline.min(now() + Duration::from_secs(CONTROL));
+            let cancel = || {
+                #[cfg(test)]
+                if tests::sim::polled(group) {
+                    return true;
+                }
+                interrupted.set(self.canceled());
+                interrupted.get() || now() >= deadline
+            };
+            let limits = eon_process::Limits {
+                deadline: None,
+                max_output: 1 << 20,
+                grace: None,
+                cancel: &cancel,
+            };
+            let saved = eon_process::collect(child, &limits).map_err(|error| match error {
+                eon_process::Error::Cancelled if interrupted.get() => "interrupted",
+                eon_process::Error::Cancelled | eon_process::Error::Timeout => {
+                    "boat-client-timeout"
+                }
+                eon_process::Error::TooLarge => "boat-client-output",
+                eon_process::Error::Spawn(_) | eon_process::Error::Io(_) => "boat-client-wait",
+            })?;
+            return Ok((code(saved.status), saved.stdout));
+        }
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         std::thread::scope(|scope| {
-            let (stdout, stderr) = match (output, logs) {
-                (Output::Attach(stream, evidence, guard, attempt), _) => (
-                    scope.spawn(move || {
-                        attach::frames(stdout, stream, evidence, guard, attempt);
-                        Vec::new()
-                    }),
-                    scope.spawn(move || {
-                        attach::cli_stderr(stderr, evidence, &mut terminal());
-                        Vec::new()
-                    }),
+            // A streamed call runs under its guard.
+            let (stdout, stderr, guard) = match output {
+                Output::Attach(stream, evidence, guard, attempt) => (
+                    scope.spawn(move || attach::frames(stdout, stream, evidence, guard, attempt)),
+                    scope.spawn(move || attach::cli_stderr(stderr, evidence, &mut terminal())),
+                    guard,
                 ),
-                (_, Some([out_log, err_log])) => (
-                    scope.spawn(move || raw(stdout, Some((out_log, false)), guard)),
-                    scope.spawn(move || raw(stderr, Some((err_log, true)), guard)),
+                Output::Log(log, guard) => (
+                    scope.spawn(move || raw(stdout, log, false, guard)),
+                    scope.spawn(move || raw(stderr, log, true, guard)),
+                    guard,
                 ),
-                _ => (
-                    scope.spawn(move || raw(stdout, None, None)),
-                    scope.spawn(move || {
-                        raw(stderr, None, None);
-                        Vec::new()
-                    }),
-                ),
+                Output::Saved => unreachable!("a saved call is collected above"),
             };
-            let deadline = self.deadline.min(now() + Duration::from_secs(CONTROL));
             let result: Result<u8, String> = loop {
                 match child.try_wait() {
-                    Ok(Some(status)) => {
-                        break Ok(status
-                            .code()
-                            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
-                            as u8);
-                    }
+                    Ok(Some(status)) => break Ok(code(status)),
                     Ok(None) => (),
                     Err(_) => break Err("boat-client-wait".into()),
                 }
-                #[cfg(test)]
-                if tests::sim::polled(child.id()) {
-                    break Err("boat-client-timeout".into());
-                }
-                // A streamed call runs under its guard; a control call is short and bounded.
-                let stop = match guard {
-                    Some(guard) => guard.check(self).err(),
-                    None if self.canceled() => Some("interrupted".into()),
-                    None if now() >= deadline => Some("boat-client-timeout".into()),
-                    None => None,
-                };
-                if let Some(reason) = stop {
+                if let Err(reason) = guard.check(self) {
                     break Err(reason);
                 }
                 std::thread::sleep(Duration::from_millis(100));
@@ -263,9 +257,9 @@ impl Client {
                 );
                 let _ = child.wait();
             }
-            let saved = stdout.join().map_err(|_| "boat-client-output")?;
+            stdout.join().map_err(|_| "boat-client-output")?;
             let _ = stderr.join();
-            Ok((result?, saved))
+            Ok((result?, Vec::new()))
         })
     }
 
@@ -309,35 +303,28 @@ fn status_ok(code: u8) -> Result<(), String> {
     }
 }
 
-/// Copies one pipe: to a log and rota's matching stream (any output is progress for the
-/// guard), or, without a log, keeps up to 1 MiB of it.
-fn raw(mut input: impl Read, log: Option<(File, bool)>, guard: Option<&attach::Guard>) -> Vec<u8> {
-    let mut saved = Vec::new();
+/// Copies one pipe to a log and rota's matching stream; any output is progress for the guard.
+fn raw(mut input: impl Read, mut log: &File, stderr: bool, guard: &attach::Guard) {
     let mut buffer = [0u8; 16384];
-    let mut log = log;
     while let Ok(n) = input.read(&mut buffer) {
         if n == 0 {
             break;
         }
-        if let Some(guard) = guard {
-            guard.output();
-        }
-        match &mut log {
-            Some((log, stderr)) => {
-                let _ = log.write_all(&buffer[..n]);
-                if *stderr {
-                    let _ = io::stderr().write_all(&buffer[..n]);
-                } else {
-                    let _ = io::stdout().write_all(&buffer[..n]);
-                }
-            }
-            None if saved.len() < 1024 * 1024 => {
-                saved.extend_from_slice(&buffer[..n.min(1024 * 1024 - saved.len())]);
-            }
-            None => (),
+        guard.output();
+        let _ = log.write_all(&buffer[..n]);
+        if stderr {
+            let _ = io::stderr().write_all(&buffer[..n]);
+        } else {
+            let _ = io::stdout().write_all(&buffer[..n]);
         }
     }
-    saved
+}
+
+/// An exit's code, or 128 plus the signal that ended it.
+fn code(status: ExitStatus) -> u8 {
+    status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)) as u8
 }
 
 fn decode(code: u8, bytes: &[u8], operation: &str) -> Result<Value, String> {

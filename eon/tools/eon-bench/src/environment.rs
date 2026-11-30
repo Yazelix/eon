@@ -5,10 +5,11 @@ use std::{
     process::Command,
 };
 
+use eon_process::die_with_parent;
+
 use crate::{
     result::{Build, Source},
     sha256::Sha256,
-    sys::die_with_parent,
 };
 
 /// Nanoseconds on the system's monotonic clock, which every process reads

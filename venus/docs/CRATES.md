@@ -93,6 +93,17 @@ for one zero-payload semantic action without a new dependency or adapter.
   The dependency/build shape stays unchanged; `eon-codexbar-quota-backend-ioqy`
   records its installed native producer and consumer proof.
 
+### Eon process consumer
+
+- **Selected shape:** The in-tree path dependency on the publish-false,
+  Apache-2.0 `eon-process` 0.1.0 leaf package (`rustix` only), in the
+  Linux-only target section: its one caller is the Linux-only `nvidia-smi`
+  reader behind the bar's GPU reading.
+- **Status:** Active
+- **Owner consequence:** Eon owns bounded child output (deadline, size cap,
+  process-group cleanup); Venus keeps only the reader's command and parsing.
+- **Darwin consequence:** None. macOS builds do not link the package.
+
 ### Orbit protocol consumer
 
 - **Selected shape:** The in-tree path dependency on the dependency-free,

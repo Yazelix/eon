@@ -151,14 +151,15 @@ impl HostSet {
 
     /// Adds every library `loader --list` resolves for `file`.
     fn add_libraries(&mut self, loader: &Path, file: &Path) -> Result {
-        let listed = Command::new("timeout")
-            .arg("10s")
-            .arg(loader)
-            .arg("--list")
-            .arg(file)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(failure)?;
+        let mut command = Command::new(loader);
+        command.arg("--list").arg(file).stdin(Stdio::null());
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let limits = eon_process::Limits::new(Duration::from_secs(10), 4 << 20);
+        let listed = eon_process::run(&mut command, &limits).map_err(|error| match error {
+            eon_process::Error::Spawn(error) | eon_process::Error::Io(error) => failure(error),
+            eon_process::Error::TooLarge => format!("{}: output too large", loader.display()),
+            _ => format!("{}: timed out", loader.display()),
+        })?;
         if !listed.status.success() {
             return Err(format!(
                 "{} --list {} failed: {}",

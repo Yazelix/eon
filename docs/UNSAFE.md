@@ -38,7 +38,9 @@ only for tests.
 | `runtime/crates/eon-runtime/src/platform.rs` | 28 blocks, 2 test blocks | none | Inspecting and taking exact inherited descriptors, CLOEXEC auditing and fresh-launch isolation (`PROC_PIDLISTFDS`, `F_GETFD`, `F_SETFD`), child-only display descriptor inheritance, same-PID execve, Darwin listener inspection. Signal handlers and dispositions, `_exit` from a handler, and a new session before `exec`. Peer credentials. A macOS monotonic clock and libproc queries. `localtime_r`. The unsent-bytes `ioctl`. The home-directory lookup (`getpwuid_r`). |
 | `eon/crates/eon/src/main.rs` | 1 block | mod platform, in fn main: 1 statement | Declares the platform module, and clears launch variables once at single-threaded startup. |
 | `eon/crates/eon/src/launch.rs` | 1 block, 1 unsafe fn | fn clear_capture | Removes those variables. `std::env::remove_var` is unsafe because another thread could read the environment at the same time. |
-| `eon/crates/eon/src/platform.rs` | 5 blocks | none | Signal handlers, and a parent-death signal set up before `exec`. |
+| `eon/crates/eon/src/platform.rs` | 4 blocks | none | Signal handlers. |
+| `eon/crates/eon-process/src/lib.rs` | none | mod platform | Declares the child-output crate's platform module. |
+| `eon/crates/eon-process/src/platform.rs` | 1 block | none | A parent-death signal set up before `exec`, which needs `pre_exec`. |
 | `eon/crates/eon-agent/src/lib.rs` | none | mod platform | Declares rota's platform module. |
 | `eon/crates/eon-agent/src/platform.rs` | 10 blocks | none | Signal handlers, and terminal foreground setup and a nice level before `exec`. A `close` that reports its error. An effective-ID access check on Linux older than 5.8. `pidfd_send_signal` for signal 0 and realtime signals. |
 | `venus/src/system.rs` | 8 blocks | fn cpu_load, fn cpu_name, fn load_average, fn memory, fn per_cpu_load, fn port | macOS Mach and sysctl calls for the bar's CPU and memory readings. |
@@ -60,7 +62,7 @@ only for tests.
 | File | Sites | Allowances | Why |
 | --- | --- | --- | --- |
 | `eon/tools/eon-bench/src/lib.rs` | none | mod sys | Declares the benchmark's system module. |
-| `eon/tools/eon-bench/src/sys.rs` | 7 blocks, 2 test blocks | none | Child setup before `exec`, signal handlers, `getrusage`, and the macOS load average. |
+| `eon/tools/eon-bench/src/sys.rs` | 6 blocks, 2 test blocks | none | Session setup before `exec`, signal handlers, `getrusage`, and the macOS load average. |
 | `lab/mac-proof/src/mac.rs` | 33 blocks, 1 extern block | extern block, in fn backdrop: 2 statements, in fn configure: 4 statements, in fn configure_mirror: 6 statements, in fn displays: 1 statement, in fn modes: 3 statements, in fn virtual_display: 15 statements, in fn windows: 2 statements | The macOS proof harness: Objective-C messages to the private virtual-display classes, CoreGraphics display configuration, and libdispatch. |
 
 ## Kept by choice

@@ -135,7 +135,7 @@ pub(crate) fn run(command: &mut Command) -> Result<(), String> {
 pub(crate) fn run_until(command: &mut Command, deadline: Option<Instant>) -> Result<(), String> {
     command.stdin(Stdio::null());
     suite::interrupt::install()?;
-    let mut child = crate::sys::die_with_parent(command)
+    let mut child = eon_process::die_with_parent(command)
         .spawn()
         .map_err(|e| e.to_string())?;
     loop {

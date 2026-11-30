@@ -683,6 +683,8 @@
                 ./venus
                 ./orbit/crates/protocol
                 ./runtime/crates/eon-workspace-protocol
+                ./eon/crates/eon-process
+                ./eon/crates/eon-test-support
               ];
               cargoLock = workspaceCargoLock;
               cargoBuildFlags = [
@@ -1436,7 +1438,7 @@
             doIncludeCrossToolchainEnv = false;
             CARGO_PROFILE = "dev";
             CARGO_PROFILE_DEV_DEBUG = "line-tables-only";
-            cargoExtraArgs = "--locked --offline --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget} -p eon -p eon-runtime -p rota-cli -p eon-boat";
+            cargoExtraArgs = "--locked --offline --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget} -p eon -p eon-runtime -p rota-cli -p eon-boat -p eon-process";
             nativeBuildInputs = [ rustPlatform.cargoSetupHook ];
           };
           # Release artifacts cannot cover dev-profile tests; cache their dependencies separately.
@@ -1707,6 +1709,8 @@
             src = packageSource [
               ./eon/tools/eon-bench
               ./orbit/crates/protocol
+              ./eon/crates/eon-process
+              ./eon/crates/eon-test-support
             ];
             cargoLock = workspaceCargoLock;
             cargoBuildFlags = [

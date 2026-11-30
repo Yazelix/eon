@@ -900,6 +900,7 @@ version = "0.1.29"
 dependencies = [
  "eon-boat",
  "eon-manifest",
+ "eon-process",
  "eon-runtime",
  "eon-test-support",
  "eon-workspace-protocol",
@@ -917,6 +918,7 @@ dependencies = [
 name = "eon-bench"
 version = "0.1.0"
 dependencies = [
+ "eon-process",
  "libc",
  "orbit-protocol",
  "rustix 1.1.4",
@@ -929,6 +931,7 @@ dependencies = [
 name = "eon-boat"
 version = "0.1.0"
 dependencies = [
+ "eon-process",
  "eon-test-support",
  "fs2",
  "libc",
@@ -950,9 +953,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "eon-process"
+version = "0.1.0"
+dependencies = [
+ "eon-test-support",
+ "rustix 1.1.4",
+]
+
+[[package]]
 name = "eon-runtime"
 version = "0.1.0"
 dependencies = [
+ "eon-process",
  "eon-test-support",
  "eon-workspace-protocol",
  "libc",
@@ -4680,6 +4692,7 @@ dependencies = [
  "accesskit_winit",
  "arboard",
  "dispatch2",
+ "eon-process",
  "eon-workspace-protocol",
  "glyphon",
  "jiff",

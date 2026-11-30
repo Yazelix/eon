@@ -5,6 +5,13 @@ see.
 
 ## Unreleased
 
+- Probes, guards and the run probe end when their command exits, even when a
+  background process it started still holds the output, which no longer turns
+  a probe into "check timed out". Their whole process group is then killed,
+  including after a clean exit, so a guard's background process no longer
+  survives it. Guard stderr past 1 MiB fails the guard. The library no longer
+  exports `readings::REAP` or `readings::reap_within` (`eon-57t2p.4`).
+
 - `run` writes started and finished JSON receipts to stdout. The finished
   receipt carries the run's outcome and exit code. `run --json` and ordinary
   `launch --json` include JSON admission errors for holds and refusals.

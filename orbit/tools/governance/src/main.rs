@@ -756,17 +756,19 @@ mod dependency_direction {
     use std::{collections::BTreeSet, fs, path::PathBuf, process::Command};
 
     const PROTOCOLS: &[&str] = &["orbit-protocol", "eon-workspace-protocol"];
+    const WITH_PROCESS: &[&str] = &["orbit-protocol", "eon-workspace-protocol", "eon-process"];
     const ALLOWED_WORKSPACE_DEPENDENCIES: &[(&str, &[&str])] = &[
         ("archive-notices", &[]),
         ("orbit-protocol", &[]),
         ("eon-workspace-protocol", &[]),
         ("yazelix-orbit", &["orbit-protocol"]),
         ("orbit-governance", &[]),
-        ("eon-bench", &["orbit-protocol"]),
-        ("yazelix-venus", PROTOCOLS),
-        ("eon-runtime", PROTOCOLS),
+        ("eon-bench", &["orbit-protocol", "eon-process"]),
+        ("yazelix-venus", WITH_PROCESS),
+        ("eon-runtime", WITH_PROCESS),
         ("rota-cli", &[]),
-        ("eon-boat", &["rota-cli"]),
+        ("eon-boat", &["rota-cli", "eon-process"]),
+        ("eon-process", &[]),
         ("eon-test-support", &[]),
         (
             "eon-manifest",
@@ -779,6 +781,7 @@ mod dependency_direction {
                 "eon-manifest",
                 "eon-boat",
                 "rota-cli",
+                "eon-process",
                 "orbit-protocol",
                 "eon-workspace-protocol",
             ],

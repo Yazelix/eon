@@ -5,6 +5,13 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- Short helper commands end when the command exits, even when a background
+  process it started still holds its output, and that process is stopped:
+  `eon update`'s nix and curl calls, `eon doctor`'s checks, the quota readers,
+  Venus's GPU reading, Boat's control calls and `eon agent`'s checks and
+  guards. Output past a fixed limit is an error instead of growing without
+  bound or being cut off silently (`eon update`: 17 MiB; Boat: 1 MiB)
+  (`eon-57t2p.4`).
 - `eon agent slot ls` unions eight `/proc/locks` reads to avoid dropping live
   slot holders and waiters when concurrent lock churn shifts `/proc/locks`
   across page boundaries (`eon-3vomn`).
