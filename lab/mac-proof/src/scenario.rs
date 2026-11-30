@@ -413,7 +413,8 @@ fn wrap(text: &str, indent: usize) -> String {
 
 /// Runs every scenario step, each also requiring `after`.
 pub fn steps(runner: &mut Runner, scenario: &mut Scenario, after: &[&str]) -> io::Result<()> {
-    for spec in STEPS {
+    // DIAG eon-bdf7a 5b: only `session`, which records GUI and Accessibility availability.
+    for spec in &STEPS[..1] {
         let requires: Vec<&str> = after.iter().chain(spec.requires).copied().collect();
         runner.step(
             scenario,

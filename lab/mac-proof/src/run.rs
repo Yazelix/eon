@@ -1,4 +1,6 @@
 //! `run`: the native steps on the Mac.
+// DIAG eon-bdf7a 5b: the skipped steps leave their helpers unused.
+#![allow(dead_code)]
 
 use crate::{
     retina,
@@ -259,24 +261,7 @@ fn steps(runner: &mut Runner, context: &mut Context, personal_mac: bool) -> std:
     }
     runner.write(false)?;
     runner.step(context, "package", 3 * HOUR, &["source"], false, package)?;
-    runner.step(
-        context,
-        "terminfo",
-        5 * MINUTE,
-        &["package"],
-        false,
-        terminfo,
-    )?;
-    checks(runner, context)?;
-    runner.step(
-        context,
-        "workspace",
-        30 * MINUTE,
-        &["source"],
-        false,
-        workspace,
-    )?;
-    test_packages(runner, context)?;
+    // DIAG eon-bdf7a 5b: no terminfo, checks, workspace or test packages.
     // Dropped before leftovers, so that it has stopped whatever it started.
     let mut gui = Scenario::new(
         context.package.clone(),
@@ -488,6 +473,9 @@ fn run_appkit_step(
     if let Some(dirs) = font_dirs {
         cmd.env("EON_VENUS_FONT_DIRS", dirs);
     }
+    if group == "forced" {
+        cmd.env("EON_APPKIT_FORCE_HIDE", "1");
+    }
     let run_res = succeed(log, &mut cmd, deadline, false);
     let clean_res = cleanup_appkit_root(&run_root, life, log);
     match (run_res, clean_res) {
@@ -509,25 +497,21 @@ fn run_appkit_step(
     })
 }
 
+const IME: &str = "static-echo,moving-caret-30,moving-caret-60,configure-storm";
+
 fn appkit_events(
     runner: &mut Runner,
     context: &mut Context,
     gui_avail: &Result<(), String>,
     keys_avail: &Result<(), String>,
 ) -> std::io::Result<()> {
-    let groups = [
-        (
-            "ime",
-            "static-echo,moving-caret-30,moving-caret-60,configure-storm",
-            false,
-        ),
-        ("cgevent", "held-repeat,modifier-storm", true),
-        ("recovery", "", false),
-    ];
+    // DIAG eon-bdf7a 5b: rune stress (the IME fixtures x8) and a forced hide on both hosts.
+    let stress = [IME; 8].join(",");
+    let groups = [("stress", stress.as_str(), false), ("forced", IME, false)];
     let mut idx = 0usize;
     for (group, fixtures, needs_keys) in groups {
         for (host, rune) in [("venus", false), ("rune", true)] {
-            if group == "recovery" && !rune {
+            if group == "stress" && !rune {
                 continue;
             }
             let (step_idx, name) = (idx, format!("appkit-events-{group}:{host}"));

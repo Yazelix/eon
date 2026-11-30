@@ -180,3 +180,12 @@ fn trace_integrity_and_receipt_schema_fail_closed() {
     assert_eq!(res["result"], "pass");
     assert_eq!(res["conditions"]["worker_flags"], json!(wf));
 }
+
+#[test]
+fn startup_hides_when_launch_services_already_counts_the_worker_front() {
+    use Activation::*;
+    assert_eq!(activation_step(true, true, true), Hide);
+    assert_eq!(activation_step(true, false, true), Open);
+    assert_eq!(activation_step(false, true, true), Open);
+    assert_eq!(activation_step(true, true, false), Open);
+}
