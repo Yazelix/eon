@@ -188,7 +188,7 @@ impl Model {
         self.terminals[0].apply(frame).unwrap();
     }
 
-    fn step(&mut self, step: Step) -> (Option<usize>, Size, f32) {
+    fn step(&mut self, step: Step) -> (Option<usize>, Size, f32, WorkspaceScene) {
         match step.1 {
             Op::Hold => {}
             Op::Split(index) => {
@@ -238,7 +238,7 @@ impl Model {
             })
             .filter(|&(w, h)| w > 0 && h > 0);
         assert_eq!(size.is_some(), selected.is_some());
-        (selected, size.unwrap_or((0, 0)), scale)
+        (selected, size.unwrap_or((0, 0)), scale, layout)
     }
 }
 
@@ -416,7 +416,7 @@ fn replay(
     let mut targets = None;
     let mut previous = SlotGeometry::new([0.0, 0.0, 1.0, 1.0], 1.0);
     for (index, &step) in steps.iter().enumerate() {
-        let (selected, size, scale) = model.step(step);
+        let (selected, size, scale, _) = model.step(step);
         let scene = selected.and_then(|index| model.terminals[index].scene());
         let image = model.image.as_ref().filter(|_| selected == Some(0));
         let visible = scene.is_some();
@@ -677,4 +677,77 @@ fn rune_differential_reports_injected_divergence() {
         assert!(report.contains(expected), "{report}");
     }
     eprintln!("seed={seed} original=3 reduced={reduced:?}: one-pixel clip divergence");
+}
+
+/// eon-q8q5d: through the scripted trace (tab, tab-back, zoom, restore, selection, popup), Rune's
+/// slots rebuild when Winit's full painter does, place the same text per slot part and reshape the
+/// same rows. Not modelled: `Layout::project` snapping and target clipping (clips come straight
+/// from `workspace_terminal_clip`), renderer resizes, and the popup header pilot.
+#[test]
+fn workspace_slots_shape_the_rows_the_full_painter_shapes() {
+    let (d, q) = wgpu::Device::noop(&DeviceDescriptor::default());
+    let fonts = clipping_test_fonts;
+    let new = || Renderer::hosted(d.clone(), q.clone(), OFFSCREEN, (512, 416), 1.0, fonts());
+    let [mut winit, mut rune] = [new().unwrap(), new().unwrap()];
+    rune.enable_workspace_slots(None);
+    let (mut model, mut shaped, mut generation) = (Model::new(), 0, 0);
+    for (id, op) in trace(0, 16) {
+        let (selected, _, _, layout) = model.step((id, op));
+        generation += u64::from(op != Op::Hold);
+        let scene = selected.and_then(|index| model.terminals[index].scene());
+        // Only the split tab has columns, and its column i shows terminal i.
+        let columns: Vec<_> = (layout.other_columns.iter())
+            .map(|c| model.terminals[c.index].scene())
+            .collect();
+        let mut clips = [None; PARTS];
+        clips[SELECTED as usize] =
+            rune.workspace_terminal_clip(&layout, layout.chrome, layout.terminal);
+        for (offset, c) in layout.other_columns.iter().enumerate() {
+            clips[FIRST_PEER as usize + offset] =
+                rune.workspace_terminal_clip(&layout, c.chrome, c.terminal);
+        }
+        // Whether it rebuilt, its text by part in painting order, and each row with whether it
+        // was shaped anew.
+        let prepare = |r: &mut Renderer, clips| {
+            let before: Vec<_> =
+                (r.row_text.rows.values().filter_map(|w| w.shaped.clone())).collect();
+            let reused = |row: &Arc<_>| before.iter().any(|old| Arc::ptr_eq(old, row));
+            let focus = WorkspaceFocus::Terminal;
+            let (rebuilt, ..) = r
+                .prepare_workspace_slots(
+                    scene,
+                    (None, 0.0),
+                    Some(&layout),
+                    &columns,
+                    None,
+                    focus,
+                    "",
+                    (true, Some(0.0)),
+                    "",
+                    generation,
+                    clips,
+                )
+                .unwrap();
+            // Painting order: backdrop, the peers FIRST_PEER..OVERLAY, selected, overlay.
+            let order = [BACKDROP, 2, 3, 4, SELECTED, OVERLAY];
+            let ranges = match &r.hosted_paint {
+                Some(p) => order
+                    .map(|m| &p.parts[m as usize])
+                    .map(|x| x.start.text..x.end.text),
+                None => [0..r.text.len(), 0..0, 0..0, 0..0, 0..0, 0..0],
+            };
+            let text: Vec<_> = (ranges.into_iter().flatten().map(|i| &r.text[i]))
+                .map(|t| (t.bound_left, t.bound_top, t.right, t.bottom))
+                .collect();
+            let mut rows: Vec<_> = (r.row_text.rows.iter())
+                .map(|(k, row)| (k.terminal, k.row, !row.shaped.as_ref().is_some_and(reused)))
+                .collect();
+            rows.sort_unstable();
+            (rebuilt, text, rows)
+        };
+        let expected = prepare(&mut winit, [None; PARTS]);
+        shaped += expected.2.iter().filter(|row| row.2).count();
+        assert_eq!(prepare(&mut rune, clips), expected, "{op:?}");
+    }
+    assert!(shaped > 0, "the trace reshapes rows");
 }
