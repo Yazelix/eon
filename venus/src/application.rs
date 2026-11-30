@@ -89,8 +89,6 @@ use shortcuts::{
 use eon_workspace_protocol::v51::Direction as WorkspaceDirection;
 #[cfg(test)]
 use shortcuts::{copy_paste_modifiers, native_key_shortcut_for};
-#[cfg(test)]
-use std::path::Path;
 
 const BLINK_INTERVAL: Duration = Duration::from_millis(500);
 /// A working badge steps one braille frame at most 10 times a second (VEN-C21, AP-PERF-001).
@@ -810,6 +808,43 @@ enum RuneRecovery {
     WaitingForTerminal,
 }
 
+#[cfg(feature = "candidate-rune")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DialogKindTag {
+    Shortcuts,
+    AttentionInbox,
+    WindowMenu,
+    QuitOtherWindow,
+    CloseLastTab,
+    CloseLastPane,
+    QuitWindow,
+    CloseStack,
+}
+
+#[cfg(feature = "candidate-rune")]
+impl DialogKindTag {
+    fn of(kind: &DialogKind) -> Self {
+        match kind {
+            DialogKind::Shortcuts { .. } => Self::Shortcuts,
+            DialogKind::AttentionInbox => Self::AttentionInbox,
+            DialogKind::WindowMenu => Self::WindowMenu,
+            DialogKind::QuitOtherWindow { .. } => Self::QuitOtherWindow,
+            DialogKind::CloseLastTab { .. } => Self::CloseLastTab,
+            DialogKind::CloseLastPane { .. } => Self::CloseLastPane,
+            DialogKind::QuitWindow { .. } => Self::QuitWindow,
+            DialogKind::CloseStack { .. } => Self::CloseStack,
+        }
+    }
+}
+
+#[cfg(feature = "candidate-rune")]
+#[derive(Clone, Copy, Debug)]
+struct DialogReceipt {
+    generation: u64,
+    bounds: SceneRect,
+    kind: DialogKindTag,
+}
+
 /// Venus's side of the Rune window. Rune takes title and redraw only from a callback's `Tx`, so
 /// Application's requests wait here until the callback returns.
 #[cfg(any(test, feature = "candidate-rune"))]
@@ -842,7 +877,7 @@ struct RuneWindow {
     #[cfg(feature = "candidate-rune")]
     dialog_generation: Cell<u64>,
     #[cfg(feature = "candidate-rune")]
-    dialog_bounds: Cell<Option<(u64, SceneRect)>>,
+    dialog_receipt: Cell<Option<DialogReceipt>>,
 }
 
 #[cfg(any(test, feature = "candidate-rune"))]
@@ -861,7 +896,7 @@ impl RuneWindow {
     #[cfg(feature = "candidate-rune")]
     fn forget_draw(&self) {
         self.drawn.set(0);
-        self.dialog_bounds.set(None);
+        self.dialog_receipt.set(None);
     }
 
     #[cfg(feature = "candidate-rune")]
@@ -1476,6 +1511,12 @@ impl ClosePrompt {
                     PromptTarget::CloseTab { .. },
                     Some(DialogKind::CloseLastTab { .. })
                 ) | (
+                    PromptTarget::CloseTab {
+                        action: WorkspaceAction::ClosePane { .. },
+                        ..
+                    },
+                    Some(DialogKind::CloseLastPane { .. })
+                ) | (
                     PromptTarget::QuitWindow,
                     Some(DialogKind::QuitWindow { .. })
                 ) | (
@@ -1506,8 +1547,15 @@ impl ClosePrompt {
         match &self.target {
             PromptTarget::CloseColumn { .. } => enter_approves(now, self.shown, turns),
             PromptTarget::CloseTab { .. } | PromptTarget::QuitWindow => self.shown.is_some(),
-            PromptTarget::QuitOtherWindow(_) => true,
+            PromptTarget::QuitOtherWindow(_) => self.shown.is_some(),
         }
+    }
+
+    fn confirm_turn_deadline(&self, turns: u64) -> Option<Instant> {
+        let shown = self.shown?;
+        (matches!(self.target, PromptTarget::CloseColumn { .. })
+            && turns.wrapping_sub(shown.turn) < 2)
+            .then_some(shown.at + CONFIRM_DELAY)
     }
 
     /// Whether the snapshot still holds what the prompt names: the tab and pane of a close, or
@@ -2541,10 +2589,10 @@ impl Application {
             || self.attention_inbox.open
     }
 
-    /// The open dialog: the close prompt, else the shortcut viewer.
+    /// The open dialog, using the cached Rune layout for hosted dialogs.
     fn dialog_scene(&self) -> Option<Rc<DialogScene>> {
         #[cfg(feature = "candidate-rune")]
-        if self.rune_shortcuts_open()
+        if self.rune_dialog_open()
             && self
                 .window
                 .as_ref()
@@ -2559,7 +2607,7 @@ impl Application {
 
     fn prepare_dialog(&mut self) -> Option<Rc<DialogScene>> {
         #[cfg(feature = "candidate-rune")]
-        if self.rune_shortcuts_open()
+        if self.rune_dialog_open()
             && self
                 .window
                 .as_ref()
@@ -2815,20 +2863,18 @@ impl Application {
     /// The inbox and the close prompt draw over it, as in `dialog_scene`.
     fn pointer_outside_viewer(&self) -> bool {
         #[cfg(feature = "candidate-rune")]
-        if let Some(WindowState {
-            native: NativeWindow::Rune(window),
-            ..
-        }) = &self.window
+        if self
+            .window
+            .as_ref()
+            .is_some_and(|state| state.native.is_rune())
         {
-            return self.rune_shortcuts_open()
-                && self.dialog.is_some()
-                && window
-                    .dialog_bounds
-                    .get()
-                    .is_some_and(|(generation, bounds)| {
-                        generation == window.dialog_generation.get()
-                            && !bounds.contains(self.cursor.x as f32, self.cursor.y as f32)
-                    });
+            return self
+                .presented_rune_dialog(DialogKindTag::Shortcuts)
+                .is_some_and(|receipt| {
+                    !receipt
+                        .bounds
+                        .contains(self.cursor.x as f32, self.cursor.y as f32)
+                });
         }
         self.shortcut_viewer.open
             && self.dialog_scene().is_some_and(|dialog| {
@@ -2839,15 +2885,28 @@ impl Application {
             })
     }
 
-    fn rune_shortcuts_open(&self) -> bool {
-        self.shortcut_viewer.open
-            && !self.window_menu.open
-            && !self.attention_inbox.open
-            && self.close_prompt.is_none()
+    fn rune_dialog_open(&self) -> bool {
+        self.window_menu.open
+            || (!self.attention_inbox.open
+                && (self.close_prompt.is_some() || self.shortcut_viewer.open))
     }
 
     #[cfg(feature = "candidate-rune")]
-    fn prepare_rune_shortcuts(&mut self) -> bool {
+    fn presented_rune_dialog(&self, kind: DialogKindTag) -> Option<DialogReceipt> {
+        let NativeWindow::Rune(window) = &self.window.as_ref()?.native else {
+            return None;
+        };
+        let receipt = window.dialog_receipt.get()?;
+        (receipt.generation == window.dialog_generation.get()
+            && receipt.kind == kind
+            && DialogKindTag::of(self.dialog.as_deref()?.kind()) == kind
+            && !self.window_occluded
+            && window.output.get())
+        .then_some(receipt)
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    fn prepare_rune_dialog(&mut self) -> bool {
         use crate::rune_candidate::dialog::Paint;
         let Some(WindowState {
             native: NativeWindow::Rune(window),
@@ -2857,9 +2916,9 @@ impl Application {
         else {
             return false;
         };
-        if !self.rune_shortcuts_open() {
+        if !self.rune_dialog_open() {
             window.dialog_paint.take();
-            window.dialog_bounds.set(None);
+            window.dialog_receipt.set(None);
             return false;
         }
         let mut font = window.dialog_font.borrow_mut();
@@ -2877,20 +2936,20 @@ impl Application {
         let scene = if valid {
             self.dialog_scene_with(&font.measure(metrics))
         } else {
-            Some(DialogScene::new(
-                DialogKind::Shortcuts {
-                    locked: self.input_locked(),
-                },
-                Vec::new(),
-                size,
-                metrics,
-                0.0,
-                &CellText(metrics),
-            ))
+            self.dialog_scene_with(&CellText(metrics)).map(|scene| {
+                DialogScene::new(
+                    scene.kind,
+                    Vec::new(),
+                    size,
+                    metrics,
+                    0.0,
+                    &CellText(metrics),
+                )
+            })
         };
         let generation = window.dialog_generation.get().wrapping_add(1);
         window.dialog_generation.set(generation);
-        window.dialog_bounds.set(None);
+        window.dialog_receipt.set(None);
         window.dialog_paint.replace(scene.as_ref().map(|scene| {
             Paint::new(
                 format!("dialog-frame-{generation}"),
@@ -2903,6 +2962,9 @@ impl Application {
             )
         }));
         self.dialog = scene.map(Rc::new);
+        if !valid && let Some(prompt) = &mut self.close_prompt {
+            prompt.shown = None;
+        }
         bench_trace("dialog_layout_end", generation);
         true
     }
@@ -2934,11 +2996,47 @@ impl Application {
         });
     }
 
-    fn select_window_action(&mut self, action: WindowMenuAction) {
-        self.window_menu.highlighted = Some(action.clone());
-        if let Some(dialog) = self.dialog_scene() {
-            self.window_menu.scroll = dialog.menu_action_scroll(&action);
+    fn hover_window_action(&mut self, action: WindowMenuAction) {
+        if let Some(dialog) = &mut self.dialog {
+            Rc::make_mut(dialog).set_menu_focus(&action);
         }
+        self.window_menu.hover(action);
+        self.refresh_client_view();
+    }
+
+    fn window_menu_hit_scene(&self) -> Option<(Rc<DialogScene>, SceneRect)> {
+        if !self.window_menu.open {
+            return None;
+        }
+        let scene = self.dialog_scene()?;
+        let bounds = if self
+            .window
+            .as_ref()
+            .is_some_and(|state| state.native.is_rune())
+        {
+            #[cfg(feature = "candidate-rune")]
+            {
+                self.presented_rune_dialog(DialogKindTag::WindowMenu)?
+                    .bounds
+            }
+            #[cfg(not(feature = "candidate-rune"))]
+            return None;
+        } else {
+            scene.bounds
+        };
+        Some((scene, bounds))
+    }
+
+    fn select_window_action(&mut self, action: WindowMenuAction) {
+        if let Some(dialog) = self.dialog_scene() {
+            let scroll = dialog.menu_action_scroll(&action);
+            if scroll == self.window_menu.scroll {
+                self.hover_window_action(action);
+                return;
+            }
+            self.window_menu.scroll = scroll;
+        }
+        self.window_menu.hover(action);
         self.dialog = None;
         self.refresh_client_view();
     }
@@ -3166,7 +3264,7 @@ impl Application {
         self.cancel_terminal_scroll();
         self.cancel_pointer_sequence();
         let inbox = self.attention_inbox.open;
-        let held_dialog = self.dialog_open() && !self.rune_shortcuts_open();
+        let held_dialog = self.dialog_open() && !self.rune_dialog_open();
         change(self);
         self.dialog = None;
         self.next_dialog_age = None;
@@ -3179,7 +3277,7 @@ impl Application {
         }
         if inbox_changed
             || cfg!(feature = "candidate-rune")
-                && (held_dialog || self.dialog_open() && !self.rune_shortcuts_open())
+                && (held_dialog || self.dialog_open() && !self.rune_dialog_open())
                 && self
                     .window
                     .as_ref()
@@ -4657,6 +4755,20 @@ impl Application {
             .map_or_else(Vec::new, WorkspaceTransport::drain_events)
     }
 
+    fn confirm_turn_deadline(&self) -> Option<Instant> {
+        self.close_prompt
+            .as_ref()?
+            .confirm_turn_deadline(self.turns)
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    fn pending_deadline(&self) -> Option<Instant> {
+        [self.terminal.input_deadline(), self.confirm_turn_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
     /// Advance before sleep, then wait until the returned deadline or indefinitely on None.
     fn advance_deadlines(&mut self, now: Instant) -> Option<Instant> {
         let deferred = std::mem::replace(&mut self.defer_refresh, true);
@@ -4840,6 +4952,7 @@ impl Application {
             self.next_age,
             quota_deadline,
             self.next_dialog_age,
+            self.confirm_turn_deadline(),
             self.next_reading,
             self.next_disk,
             self.next_gpu,
@@ -6449,7 +6562,7 @@ impl Application {
             .is_some_and(|state| state.native.is_rune());
         #[cfg(feature = "candidate-rune")]
         if hosted {
-            self.prepare_rune_shortcuts();
+            self.prepare_rune_dialog();
         }
         // The compositor measures held Rune dialogs at draw.
         let dialog = (!hosted).then(|| self.prepare_dialog()).flatten();
@@ -7442,20 +7555,14 @@ impl Application {
             .as_ref()
             .is_some_and(|state| state.native.chrome_drawn());
         if let WindowEvent::MouseInput { state, button, .. } = &event {
-            let menu_drawn = chrome_drawn && (!hosted || presentation_current);
-            let window_menu_scene = (self.window_menu.open && (!hosted || menu_drawn))
-                .then(|| self.dialog_scene())
-                .flatten();
-            let outside_menu = menu_drawn
-                && window_menu_scene.as_ref().is_some_and(|dialog| {
-                    !dialog
-                        .bounds
-                        .contains(self.cursor.x as f32, self.cursor.y as f32)
-                });
+            let window_menu_scene = self.window_menu_hit_scene();
+            let outside_menu = window_menu_scene.as_ref().is_some_and(|(_, bounds)| {
+                !bounds.contains(self.cursor.x as f32, self.cursor.y as f32)
+            });
             let target = window_menu_scene
                 .as_ref()
-                .filter(|_| chrome_drawn && presentation_current)
-                .and_then(|dialog| {
+                .filter(|_| hosted || presentation_current)
+                .and_then(|(dialog, _)| {
                     dialog
                         .menu_target_at(self.cursor.x as f32, self.cursor.y as f32)
                         .cloned()
@@ -7637,8 +7744,8 @@ impl Application {
                     self.terminal.selection_scroll.cancel();
                     self.cursor = position;
                     self.links.pointer_inside = true;
-                    if self.window_menu.open && chrome_drawn && (!hosted || presentation_current) {
-                        let action = self.dialog_scene().and_then(|dialog| {
+                    if self.window_menu.open {
+                        let action = self.window_menu_hit_scene().and_then(|(dialog, _)| {
                             dialog
                                 .menu_target_at(position.x as f32, position.y as f32)
                                 .cloned()
@@ -7652,9 +7759,7 @@ impl Application {
                         if let Some(action) = action
                             && self.window_menu.highlighted.as_ref() != Some(&action)
                         {
-                            self.window_menu.hover(action);
-                            self.dialog = None;
-                            self.refresh_client_view();
+                            self.hover_window_action(action);
                         }
                     }
                     return;

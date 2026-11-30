@@ -2,7 +2,7 @@ use super::*;
 use eon_workspace_protocol::v51::{Popup, PopupKey, Shortcut, Snapshot};
 use std::os::unix::{fs::DirBuilderExt, net::UnixListener};
 
-mod chrome;
+pub(super) mod chrome;
 pub(super) mod native;
 mod retry;
 mod selection;
@@ -160,6 +160,32 @@ pub(super) fn show_test_popup(snapshot: &mut Snapshot) {
 }
 
 pub(super) const PEER_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(super) struct TestScript(pub(super) PathBuf);
+
+impl Drop for TestScript {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub(super) fn script(name: &str, body: &str) -> TestScript {
+    use std::time::SystemTime;
+    let stamp = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let filename = format!("venus-{}-{stamp}-{name}", std::process::id());
+    let path = TestScript(std::env::temp_dir().join(filename));
+    // A child writes the script so parallel tests cannot inherit a writable descriptor.
+    let save = "umask 077; printf '%s' \"$1\" > \"$0\" && chmod 700 \"$0\"";
+    let status = Command::new("/bin/sh")
+        .args(["-c", save])
+        .arg(&path.0)
+        .arg(body)
+        .stdin(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "{status}");
+    path
+}
 
 /// A canonical Orbit peer on a private socket with bounded reads.
 pub(super) struct OrbitPeer {

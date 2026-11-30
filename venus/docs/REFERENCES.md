@@ -51,15 +51,19 @@ loop turn once the retry is due, even with an outstanding frame callback.
 [Lost-frame accounting](https://github.com/Yazelix/eon-rune/blob/3bff644993496050357eb7f8a7985bf80811244b/crates/rune/src/window/host/render.rs#L511-L535)
 and [Wayland turn-end paint](https://github.com/Yazelix/eon-rune/blob/3bff644993496050357eb7f8a7985bf80811244b/crates/rune/src/window/host/any_host.rs#L128-L146).
 
-## Rune Shortcuts dialog
+## Rune list dialogs
 
-At `7d7bd5e4555a5a7aee4cadbd9f94b9de2bda21e2`, Rune's
+At the `3bff6449` pin, Rune's
 `TextSystem::layout_rich_with` supplies the shaped lines and title clusters.
 Venus reuses `DialogScene` fitting, the registered UI sans and the existing
 contour geometry. Rune's `El::modal_trap` supplies native focus containment
 and accessibility. Venus retains dismissal, scroll and input pairing.
 Clipped semantic row bounds come from the scene's body intersections.
-Rune's frame completion publishes dialog bounds independently of Orbit's grid.
+Rune's frame completion publishes a kind-specific dialog receipt independently
+of Orbit's grid. The Window menu uses stable action keys and Rune's
+`El::on_press_tx` and `El::on_focus_change` for native accessibility. Both hosts
+read dialog roles and descriptions from `DialogScene`. Venus confirms close
+and quit from its existing policy after a successful present.
 Stock modal dismissal and list scrolling would change the existing capture
 and scroll rules, so the preview uses only Rune's element and drawing APIs.
 

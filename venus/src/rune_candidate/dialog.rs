@@ -7,14 +7,16 @@ use rune::{
 };
 
 use crate::{
-    CellMetrics, DialogScene, DialogText, Palette, PaletteMode, PanelHeading, SceneRect,
+    CellMetrics, DialogKind, DialogScene, DialogText, Palette, PaletteMode, PanelHeading,
+    SceneRect, WindowMenuAction,
+    application::rune_host::Host,
     contour::{
         CardFill, FrameTitle, FrameTitleTab, chrome_title_metrics, fit_clusters,
         physical_outline_width, rounded_outline_rects, rounded_radius, title_tab_bands,
         title_tab_outline_rects,
     },
     render::scroll_thumb,
-    scene::tokens::{dialog_padding, dialog_radius},
+    scene::tokens::{WRAPPED_LINE_ROWS, dialog_padding, dialog_radius, dialog_row_radius},
 };
 
 pub(crate) const FRAME: u32 = 4;
@@ -37,7 +39,138 @@ pub(crate) struct Paint {
 
 impl Paint {
     pub(crate) fn view(&self, scene: &DialogScene) -> El {
-        super::shortcuts_viewer::view(self, scene)
+        let scale = self.metrics.scale;
+        let content = scene.content;
+        let hidden = SceneRect {
+            width: 0.0,
+            height: 0.0,
+            ..content
+        };
+        let clip = |rect: SceneRect| rect.intersection(content).unwrap_or(hidden);
+        let mut body = Vec::new();
+        if self.family.is_some() {
+            let palette = Palette::builtin(PaletteMode::Dark);
+            let small = style(self.family, self.metrics, true);
+            let height = if matches!(scene.kind(), DialogKind::Shortcuts { .. }) {
+                self.metrics.height
+            } else {
+                self.metrics.height * WRAPPED_LINE_ROWS
+            };
+            let normal = style(self.family, self.metrics, false).lh(height / scale);
+            let mut visual = at(el(), content, scene.bounds, scale)
+                .clip_rounded(0.0)
+                .a11y_hidden();
+            let headings = scene
+                .groups
+                .iter()
+                .map(|group| (&group.title, group.heading))
+                .chain(
+                    scene
+                        .continued
+                        .iter()
+                        .map(|&(group, rect)| (&scene.groups[group].title, rect)),
+                );
+            for (title, rect) in headings
+                .filter(|(title, rect)| !title.is_empty() && rect.intersection(content).is_some())
+            {
+                visual = visual.child(ink(
+                    title,
+                    rect,
+                    content,
+                    scale,
+                    small,
+                    palette.secondary_text,
+                ));
+            }
+            for row in scene
+                .groups
+                .iter()
+                .flat_map(|group| &group.rows)
+                .filter(|row| row.rect.intersection(content).is_some())
+            {
+                let key = SceneRect {
+                    width: row.label_width,
+                    ..row.rect
+                };
+                let left = key.right() + scene.label_gap;
+                let action = SceneRect {
+                    left,
+                    width: (row.rect.right() - left).max(1.0),
+                    ..row.rect
+                };
+                if row.focused {
+                    visual = visual.child(
+                        at(el(), row.rect, content, scale)
+                            .mark(PAINT)
+                            .radius(dialog_row_radius(self.metrics) / scale)
+                            .fill(linear(palette.control_hover)),
+                    );
+                }
+                if !row.shortcut.is_empty() {
+                    visual = visual.child(
+                        ink(
+                            &row.shortcut,
+                            key,
+                            content,
+                            scale,
+                            normal,
+                            palette.shortcut_key_text,
+                        )
+                        .wrap_anywhere(),
+                    );
+                }
+                visual = visual.child(
+                    ink(
+                        &row.action,
+                        action,
+                        content,
+                        scale,
+                        normal,
+                        palette.shortcut_action_text,
+                    )
+                    .wrap_anywhere(),
+                );
+            }
+            body.push(visual);
+        }
+        for (group_index, group) in scene.groups.iter().enumerate() {
+            let heading = clip(group.heading);
+            let titled = !group.title.is_empty();
+            let origin = if titled { heading } else { scene.bounds };
+            let rows = group.rows.iter().enumerate().map(|(row_index, row)| {
+                let node = at(el(), clip(row.rect), origin, scale);
+                let label = scene.row_accessible_value(row);
+                if let Some(action) = &row.menu_action {
+                    let pick = action.clone();
+                    let focus = action.clone();
+                    node.key(menu_action_key(action))
+                        .role("button")
+                        .label(label)
+                        .focusable(true)
+                        .no_focus_ring()
+                        .on_press_tx(move |host: &mut Host, tx| host.menu_press(&pick, tx))
+                        .on_focus_change(move |host: &mut Host, focused, tx| {
+                            host.menu_focus(&focus, focused, tx)
+                        })
+                } else {
+                    node.key(format!("binding-{group_index}-{row_index}"))
+                        .role("label")
+                        .a11y_value(label)
+                }
+            });
+            if titled {
+                body.push(
+                    at(el(), heading, scene.bounds, scale)
+                        .key(format!("group-{group_index}"))
+                        .role("group")
+                        .label(group.title.clone())
+                        .children(rows),
+                );
+            } else {
+                body.extend(rows);
+            }
+        }
+        self.shell(scene, body)
     }
 
     pub(crate) fn new(
@@ -95,13 +228,8 @@ impl Paint {
         }
     }
 
-    pub(crate) fn shell(
-        &self,
-        scene: &DialogScene,
-        name: &str,
-        description: String,
-        body: Vec<El>,
-    ) -> El {
+    fn shell(&self, scene: &DialogScene, body: Vec<El>) -> El {
+        let metadata = scene.accessibility();
         let bounds = scene.bounds;
         let scale = self.metrics.scale;
         let palette = Palette::builtin(PaletteMode::Dark);
@@ -111,9 +239,13 @@ impl Paint {
             .instant_changes()
             .clip_rounded(0.0)
             .modal_trap()
-            .role("dialog")
-            .label(name)
-            .description(description)
+            .role(if metadata.alert {
+                "alertdialog"
+            } else {
+                "dialog"
+            })
+            .label(metadata.label.into_owned())
+            .description(metadata.description)
             .focusable(true)
             .no_focus_ring()
             .child(
@@ -194,7 +326,18 @@ impl Paint {
     }
 }
 
-pub(super) fn at(element: El, rect: SceneRect, origin: SceneRect, scale: f32) -> El {
+pub(crate) fn menu_action_key(action: &WindowMenuAction) -> String {
+    match action {
+        WindowMenuAction::Detach => "window-menu-detach".into(),
+        WindowMenuAction::Quit => "window-menu-quit".into(),
+        WindowMenuAction::Updates => "window-menu-updates".into(),
+        WindowMenuAction::QuitOther { id, generation } => {
+            format!("window-menu-peer-{generation}-{id}")
+        }
+    }
+}
+
+fn at(element: El, rect: SceneRect, origin: SceneRect, scale: f32) -> El {
     element
         .absolute(
             (rect.left - origin.left) / scale,
@@ -203,7 +346,7 @@ pub(super) fn at(element: El, rect: SceneRect, origin: SceneRect, scale: f32) ->
         .size(rect.width.max(0.0) / scale, rect.height.max(0.0) / scale)
 }
 
-pub(super) fn ink(
+fn ink(
     label: &str,
     rect: SceneRect,
     origin: SceneRect,
@@ -328,7 +471,7 @@ impl Measure<'_> {
     }
 }
 
-pub(super) fn style(family: Option<&'static str>, metrics: CellMetrics, small: bool) -> TextStyle {
+fn style(family: Option<&'static str>, metrics: CellMetrics, small: bool) -> TextStyle {
     let title = chrome_title_metrics(metrics);
     let (size, height) = if small {
         (11.0, 12.0)

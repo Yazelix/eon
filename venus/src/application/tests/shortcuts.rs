@@ -104,6 +104,8 @@ fn workspace_shortcuts_dispatch_before_repaint() {
         scale_factor: 1.0,
         native: NativeWindow::Rune(Box::new(RuneWindow {
             output: Cell::new(true),
+            #[cfg(feature = "candidate-rune")]
+            dialog_font: RefCell::new(Some(crate::rune_candidate::dialog::test_font().1)),
             ..RuneWindow::default()
         })),
         effects: NativeEffects::default(),
@@ -338,8 +340,7 @@ fn rapid_sessions_key_confirms_the_exact_picker_before_its_first_paint() {
 
 #[test]
 fn new_window_shortcut_invokes_the_supplied_eon_command() {
-    let native = |path: &Path| WindowCommand::new(path.into(), []);
-    use std::{fs, os::unix::fs::PermissionsExt, time::SystemTime};
+    let native = |script: &TestScript| WindowCommand::new(script.0.clone(), []);
 
     let shortcut = native_key_shortcut_for(
         NativePlatform::Linux,
@@ -361,29 +362,6 @@ fn new_window_shortcut_invokes_the_supplied_eon_command() {
         .any(|row| row.shortcut == "Alt+Shift+N" && row.action == "Open new Eon window")
     );
 
-    // A child shell writes each script to a fresh path. Had this process
-    // opened it for writing, a child forked meanwhile by a parallel test
-    // would inherit that descriptor, and exec would fail with ETXTBSY.
-    let script = |name: &str, body: &str| {
-        let path = std::env::temp_dir().join(format!(
-            "venus-new-window-{}-{}-{name}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let status = Command::new("/bin/sh")
-            .args(["-c", "printf '%s' \"$1\" > \"$0\""])
-            .arg(&path)
-            .arg(body)
-            .stdin(Stdio::null())
-            .status()
-            .unwrap();
-        assert!(status.success(), "{status}");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    };
     let failing = script(
         "failing",
         "#!/bin/sh\nprintf '%s|%s' \"$1\" \"$2\" >&2\nexit 7\n",
@@ -430,7 +408,6 @@ fn new_window_shortcut_invokes_the_supplied_eon_command() {
             error.contains("fresh inventory") && error.contains("eon window ls"),
             "{error}"
         );
-        fs::remove_file(fresh).unwrap();
     }
     let error = stop_other_window(&native(&failing), &snapshot, &action).unwrap_err();
     assert!(
@@ -501,12 +478,8 @@ fn new_window_shortcut_invokes_the_supplied_eon_command() {
             .unwrap_err()
             .contains("the supervisor refused Stop")
     );
-    fs::remove_file(json_failure).unwrap();
-    fs::remove_file(peer).unwrap();
     let succeeding = script("succeeding", "#!/bin/sh\nexit 0\n");
     assert_eq!(run_new_window(&native(&succeeding)), Ok(()));
-    fs::remove_file(failing).unwrap();
-    fs::remove_file(succeeding).unwrap();
 }
 
 #[test]

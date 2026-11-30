@@ -14,7 +14,6 @@
 pub(crate) mod dialog;
 pub(crate) mod fixtures;
 pub(crate) mod header_pilot;
-mod shortcuts_viewer;
 
 #[cfg(test)]
 pub(crate) use fixtures::messages as fixture_messages;

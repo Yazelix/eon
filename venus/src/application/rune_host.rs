@@ -23,7 +23,8 @@
 //!
 //! Venus supplies snapped workspace constraints to Rune's terminal, popup and chrome slots.
 //! The host admits input from attested effects and rebuilds Venus's renderer on Rune's replacement
-//! GPU. Rune draws Shortcuts. The other dialogs retain Venus paint.
+//! GPU. Rune draws Shortcuts, the Window menu and close and quit prompts.
+//! The Attention inbox retains Venus paint.
 
 use super::*;
 use crate::render::{RenderTimings, slot_scene};
@@ -333,7 +334,6 @@ struct FrameWork {
 }
 
 struct PaintedView {
-    dialog: Option<Rc<DialogScene>>,
     unshifted: bool,
     shown: Option<LinkFocus>,
 }
@@ -361,8 +361,8 @@ struct FrameHandoff {
     completed: Cell<Option<Completion>>,
     queued: Cell<bool>,
     animating: Cell<bool>,
-    dialog_staged: Cell<Option<(u64, SceneRect)>>,
-    dialog_completed: Cell<Option<(u64, SceneRect)>>,
+    dialog_staged: Cell<Option<DialogReceipt>>,
+    dialog_completed: Cell<Option<DialogReceipt>>,
     work: RefCell<Option<FrameWork>>,
     slot_scenes: Option<RefCell<Vec<String>>>,
     view: RefCell<Option<PaintedView>>,
@@ -502,7 +502,7 @@ impl PopupHeader {
 }
 
 /// The Rune app's state: Venus's `Application` and the host's own bookkeeping.
-pub(super) struct Host {
+pub(crate) struct Host {
     app: Application,
     handle: AppHandle<Self>,
     control: Arc<Control<WindowHandle>>,
@@ -583,7 +583,7 @@ impl Host {
     }
 
     fn finish(&mut self, tx: &mut Tx) -> bool {
-        self.finish_with_deadline(tx, self.app.terminal.input_deadline())
+        self.finish_with_deadline(tx, self.app.pending_deadline())
     }
 
     /// The end of a Rune callback: applies Venus's native requests, records a fatal error
@@ -603,7 +603,7 @@ impl Host {
         {
             self.frames.animating.set(false);
         }
-        if self.app.rune_shortcuts_open() && self.app.prepare_rune_shortcuts() {
+        if self.app.rune_dialog_open() && self.app.prepare_rune_dialog() {
             self.app.native_requests.redraw = true;
         }
         while let Some(request) = self.app.native_requests.take() {
@@ -638,6 +638,58 @@ impl Host {
         }
     }
 
+    fn live_menu_action(&self, action: &WindowMenuAction) -> bool {
+        self.app.window_menu.open
+            && self.app.dialog.as_ref().is_some_and(|scene| {
+                scene
+                    .menu_rows()
+                    .any(|row| row.menu_action.as_ref() == Some(action))
+            })
+    }
+
+    fn menu_focus_key(&self) -> String {
+        self.app
+            .window_menu
+            .highlighted
+            .as_ref()
+            .filter(|action| self.live_menu_action(action))
+            .map_or_else(|| "eon-dialog".into(), dialog::menu_action_key)
+    }
+
+    fn admits_menu_action(&mut self, action: &WindowMenuAction) -> bool {
+        self.begin()
+            && self
+                .app
+                .presented_rune_dialog(DialogKindTag::WindowMenu)
+                .is_some()
+            && self.live_menu_action(action)
+    }
+
+    pub(crate) fn menu_press(&mut self, action: &WindowMenuAction, tx: &mut Tx) {
+        if self.admits_menu_action(action) {
+            self.app.activate_window_action(action.clone());
+        }
+        self.finish_live(tx);
+    }
+
+    pub(crate) fn menu_focus(&mut self, action: &WindowMenuAction, focused: bool, tx: &mut Tx) {
+        if !focused
+            || self.live_menu_action(action)
+                && self.app.window_menu.highlighted.as_ref() == Some(action)
+        {
+            tx.live_only();
+            return;
+        }
+        if self.admits_menu_action(action) {
+            self.app.select_window_action(action.clone());
+        } else if self.app.dialog_open() {
+            tx.focus(self.menu_focus_key(), false);
+        } else {
+            tx.blur();
+        }
+        self.finish_live(tx);
+    }
+
     fn window_event(&mut self, event: WindowEvent) {
         self.app.handle_window_event(window_id(), event);
     }
@@ -668,7 +720,14 @@ impl Host {
             {
                 self.early.modifiers = Some(*modifiers);
             } else {
+                let was_open = self.app.window_menu.open;
+                let highlighted = self.app.window_menu.highlighted.clone();
                 self.window_event(event.clone());
+                if self.app.window_menu.open
+                    && (!was_open || self.app.window_menu.highlighted != highlighted)
+                {
+                    tx.focus(self.menu_focus_key(), false);
+                }
             }
         }
         self.finish_live(tx);
@@ -731,14 +790,21 @@ impl Host {
             && let Some(window) = self.rune_window()
             && (receipt.is_some() || window.recovery.get() != RuneRecovery::WaitingForDraw)
         {
-            window.dialog_bounds.set(dialog.filter(|(generation, _)| {
-                self.app.dialog.is_some()
-                    && self.app.rune_shortcuts_open()
-                    && *generation == window.dialog_generation.get()
+            let kind = self.app.dialog.as_deref().map(DialogScene::kind);
+            let same_frame = dialog.filter(|receipt| {
+                kind.map(DialogKindTag::of) == Some(receipt.kind)
+                    && self.app.rune_dialog_open()
+                    && receipt.generation == window.dialog_generation.get()
                     && !self.app.window_occluded
                     && self.raw.is_none()
                     && self.geometry.is_some_and(|geometry| geometry.has_output)
-            }));
+            });
+            window.dialog_receipt.set(same_frame);
+            if same_frame.is_some()
+                && let Some(prompt) = &mut self.app.close_prompt
+            {
+                prompt.presented(kind, Instant::now(), self.app.turns);
+            }
         }
         match completion {
             Some(Completion::Drawn(Some(Receipt {
@@ -792,19 +858,7 @@ impl Host {
                 if reopen && let Some(focus) = self.app.input.latest_focus() {
                     self.app.send(focus);
                 }
-                if let Some(PaintedView {
-                    dialog,
-                    unshifted,
-                    shown,
-                }) = self.frames.view.take()
-                {
-                    if let Some(prompt) = &mut self.app.close_prompt {
-                        prompt.presented(
-                            dialog.as_deref().map(DialogScene::kind),
-                            Instant::now(),
-                            self.app.turns,
-                        );
-                    }
+                if let Some(PaintedView { unshifted, shown }) = self.frames.view.take() {
                     self.app.links.unshifted = unshifted && drawn & (1 << SELECTED) != 0;
                     self.app.links.shown = if self.app.links.unshifted {
                         shown
@@ -870,7 +924,14 @@ impl Host {
         }) {
             self.app.presentation.withdraw();
         }
+        // A dialog-only draw keeps its own presented controls live.
+        let menu_press = self.app.window_menu.pressed.take().filter(|_| {
+            self.app
+                .presented_rune_dialog(DialogKindTag::WindowMenu)
+                .is_some()
+        });
         self.app.cancel_native_pointer_sequence(true);
+        self.app.window_menu.pressed = menu_press;
         self.app.input.reset_scroll();
         self.app.cancel_terminal_scroll();
     }
@@ -896,7 +957,7 @@ impl Host {
         if size_changed || scale_changed {
             self.frames.discard();
             if let Some(window) = self.rune_window() {
-                window.dialog_bounds.set(None);
+                window.dialog_receipt.set(None);
             }
         } else if had_output && !geometry.has_output {
             self.withdraw_surface(false);
@@ -1205,7 +1266,7 @@ impl Host {
         };
         let status = app.status_for(scroll.1 == 0.0, candidate);
         let scrollback = app.visible_scrollback_label(workspace.as_deref());
-        let held_dialog = dialog.as_deref().filter(|_| !app.rune_shortcuts_open());
+        let held_dialog = dialog.as_deref().filter(|_| !app.rune_dialog_open());
         let scene_ns = crate::frame_elapsed(started);
         let window = app
             .window
@@ -1247,11 +1308,9 @@ impl Host {
             candidate.generation,
             clips,
         )?;
-        self.frames.view.replace(Some(PaintedView {
-            dialog,
-            unshifted,
-            shown,
-        }));
+        self.frames
+            .view
+            .replace(Some(PaintedView { unshifted, shown }));
         if started.is_some() {
             let mut work = self.frames.work.take().unwrap_or_default();
             work.revision = candidate.revision;
@@ -1421,7 +1480,7 @@ impl Host {
             self.app
                 .dialog
                 .as_deref()
-                .filter(|_| self.app.rune_shortcuts_open())
+                .filter(|_| self.app.rune_dialog_open())
                 .zip(paint.as_ref())
                 .map(|(scene, paint)| paint.view(scene))
         }))
@@ -1607,7 +1666,8 @@ impl HostCompositor {
                         && paint.size == size
                         && paint.metrics.scale == scale
                         && host.app.dialog.is_some()
-                        && host.app.rune_shortcuts_open()
+                        && host.app.rune_dialog_open()
+                        && !host.app.window_occluded
                         && host.raw.is_none()
                         && host.geometry.is_some_and(|geo| {
                             geo.has_output && geo.size == size && geo.scale as f32 == scale
@@ -1625,15 +1685,17 @@ impl HostCompositor {
                         return None;
                     }
                     let [left, top, width, height] = rect.map(|value| value * scale);
-                    dialog_receipt = Some((
-                        native.dialog_generation.get(),
-                        SceneRect {
+                    let kind = DialogKindTag::of(host.app.dialog.as_deref()?.kind());
+                    dialog_receipt = paint.family.map(|_| DialogReceipt {
+                        generation: native.dialog_generation.get(),
+                        bounds: SceneRect {
                             left,
                             top,
                             width,
                             height,
                         },
-                    ));
+                        kind,
+                    });
                     Some(paint)
                 });
             let header = &window.renderer.header_paint;
@@ -1648,7 +1710,7 @@ impl HostCompositor {
                 dialog_receipt = None;
             }
             if dialog_receipt.is_none() {
-                native.dialog_bounds.set(None);
+                native.dialog_receipt.set(None);
                 host.frames.dialog_completed.take();
             }
             self.instances.as_slice()
@@ -1768,10 +1830,10 @@ impl HostCompositor {
             host.frames.dialog_staged.set(dialog_receipt);
         }
         let reprepare = mounted
-            && host.app.rune_shortcuts_open()
+            && host.app.rune_dialog_open()
             && host.app.dialog.is_none()
             && host.raw.is_none()
-            && host.app.prepare_rune_shortcuts();
+            && host.app.prepare_rune_dialog();
         if retry || reprepare {
             f.rt.invalidate();
         }
@@ -2168,4 +2230,4 @@ fn storm_writer(mut write: impl FnMut(&[u8]) + Send + 'static) -> mpsc::SyncSend
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

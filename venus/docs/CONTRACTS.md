@@ -741,6 +741,8 @@ re-proved when that platform or feature is next touched.
   Amended on 2026-11-23 by `eon-ici95.1` (approved by Lucca, relayed by
   eon-lead): EONW v48 and terminal routing for released shortcuts.
   `eon-mpnuk` clarified prompt confirmation on 2026-11-28 (delegated Eon Desk).
+  `eon-yp6vg.15` extended the first-present Enter rule to peer-window Quit and
+  retired the Rune deferral on 2026-11-28 (Option A, delegated Eon Desk).
 - **Consumer:** One Venus surface controlled by an Eon workspace.
 - **Trigger:** Outside visible `VEN-C18` popup presentation, Eon supplies
   durable topology, a workspace action changes tab, pane, focus, order,
@@ -1067,9 +1069,9 @@ re-proved when that platform or feature is next touched.
     terminal. When admitted, Alt+Shift+D still detaches. Venus consumes
     each intercepted shortcut press and matching release. With no Eon binding
     on them, Ctrl+T, Ctrl+Shift+W, and lowercase Ctrl+W remain terminal input.
-    Final-close (Alt+W, Alt+Shift+W) and current-window Quit (Alt+Shift+Q)
-    prompts consume early Enter and require a fresh Enter after the first
-    successful present. Rune confirmation awaits dialogs (`eon-yp6vg.15`).
+    Final-close (Alt+W, Alt+Shift+W), current-window Quit (Alt+Shift+Q) and
+    peer-window Quit prompts consume early Enter and require a fresh Enter
+    after the first successful present.
     Escape, detach and the CLI remain available.
   - Compatible terminal output does not withdraw tab/pane focus actions or
     presented header hit targets while a repaint is pending.

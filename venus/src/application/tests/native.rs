@@ -609,7 +609,7 @@ fn live_output_keeps_application_input_admitted_before_repaint() {
     fn check_host_drain_and_deadlines(
         app: &mut Application,
         event_loop: &ActiveEventLoop,
-        root: &Path,
+        root: &std::path::Path,
     ) {
         app.apply_native_requests(|app, request| app.apply_winit_request(event_loop, request));
         let socket = root.join("column.sock");

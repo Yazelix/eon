@@ -782,7 +782,7 @@ fn activating_a_tab_returns_to_its_panes_only_when_it_is_already_shown() {
 }
 
 /// Runtime's answer to a column close naming `pane`: one idle pane terminal.
-fn close_scope(pane: &str) -> CloseScope {
+pub(in crate::application) fn close_scope(pane: &str) -> CloseScope {
     use eon_workspace_protocol::v51::{CloseTerminal, TargetId, TerminalTarget};
     CloseScope {
         generation: "g7".into(),
@@ -1313,8 +1313,16 @@ fn window_menu_navigation_keeps_peer_identity_and_rejects_ended_targets() {
     peer.generation = "g1-11111111111111111111111111111111".into();
     let action = WindowMenuAction::peer(&peer);
     snapshot.running.as_mut().unwrap().others = Some(vec![peer]);
-    let prompt = ClosePrompt::new(PromptTarget::QuitOtherWindow(action.clone()));
-    assert!(prompt.accepts_enter(Instant::now(), 0));
+    #[cfg(feature = "candidate-rune")]
+    rune_host::tests::peer_quit_after_first_present(action.clone());
+    let mut prompt = ClosePrompt::new(PromptTarget::QuitOtherWindow(action.clone()));
+    let now = Instant::now();
+    assert!(!prompt.accepts_enter(now, 0));
+    let scene = DialogKind::QuitOtherWindow {
+        name: "peer".into(),
+    };
+    prompt.presented(Some(&scene), now, 0);
+    assert!(prompt.accepts_enter(now, 0));
     assert!(prompt.names_live_target(&snapshot));
     let actions = [
         WindowMenuAction::Detach,
@@ -1750,6 +1758,24 @@ fn enter_approves_only_after_the_delay_and_a_full_turn() {
     let wrapped = Some(Shown { at, turn: u64::MAX });
     assert!(!enter_approves(at + ms(400), wrapped, 0));
     assert!(enter_approves(at + ms(400), wrapped, 1));
+
+    let arguments = crate::launch::launch_arguments(["orbit.sock".into()], None).unwrap();
+    let mut app = Application::new(arguments, EventSink::Host(Arc::new(|_| true)));
+    let mut prompt = ClosePrompt::new(PromptTarget::CloseColumn {
+        scope: close_scope("p3"),
+        changed: false,
+    });
+    prompt.shown = shown;
+    app.close_prompt = Some(prompt);
+    for (turn, deadline) in [
+        (10, Some(at + ms(400))),
+        (11, Some(at + ms(400))),
+        (12, None),
+    ] {
+        app.turns = turn;
+        assert_eq!(app.advance_deadlines(at + ms(399)), deadline);
+        assert!(!app.native_requests.redraw);
+    }
 }
 
 #[test]
@@ -1805,6 +1831,10 @@ fn a_stack_close_prompt_waits_for_its_own_frame_and_discards_early_enters() {
         DialogKind::QuitOtherWindow {
             name: "peer".into(),
         },
+        DialogKind::CloseLastPane {
+            detach: None,
+            workspace: None,
+        },
         DialogKind::WindowMenu,
     ];
     let tab = "t1".to_string();
@@ -1822,7 +1852,7 @@ fn a_stack_close_prompt_waits_for_its_own_frame_and_discards_early_enters() {
     ];
     for (expected, target) in targets.into_iter().enumerate() {
         let mut prompt = ClosePrompt::new(target);
-        assert_eq!(prompt.accepts_enter(t0 + ms(5_000), 100), expected == 3);
+        assert!(!prompt.accepts_enter(t0 + ms(5_000), 100));
         prompt.presented(None, t0, 5);
         let matching = &kinds[expected];
         for kind in kinds.iter().filter(|kind| *kind != matching) {
@@ -1842,6 +1872,13 @@ fn a_stack_close_prompt_waits_for_its_own_frame_and_discards_early_enters() {
             assert!(prompt.accepts_enter(t0, 6));
         }
     }
+    let mut pane = ClosePrompt::new(PromptTarget::CloseTab {
+        tab: "t1".into(),
+        action: WorkspaceAction::ClosePane { pane: "p3".into() },
+    });
+    assert!(!pane.accepts_enter(t0, 5));
+    pane.presented(Some(&kinds[4]), t0, 5);
+    assert!(pane.accepts_enter(t0, 5));
     let mut second = ClosePrompt::new(stack(true));
     assert!(!second.accepts_enter(t0 + ms(5_000), 100));
     second.presented(Some(&kinds[0]), t0 + ms(500), 20);

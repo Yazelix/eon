@@ -149,8 +149,9 @@ Snapshot-based workspace shortcuts work during redraw. `Ctrl+Alt+M`,
 `Ctrl+Alt+H/L` and a fresh Sessions invocation are consumed and ignored until
 the next frame presents (`eon-e8wgd`).
 A final close reads `Enter Close` and identifies the session by name or `sN`
-when others remain. Final-close and current-window Quit require a fresh Enter
-after the first draw. Escape, detach and the CLI remain available.
+when others remain. Final-close, current-window Quit and peer-window Quit
+prompts require a fresh Enter after the first draw. Escape, detach and the
+CLI remain available.
 
 | Keys | Action |
 |---|---|

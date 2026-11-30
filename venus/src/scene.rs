@@ -1580,7 +1580,69 @@ pub struct DialogScene {
     pub(crate) continued: Vec<(usize, SceneRect)>,
 }
 
+pub(crate) struct DialogAccessibility<'a> {
+    pub alert: bool,
+    pub label: Cow<'a, str>,
+    pub description: String,
+}
+
 impl DialogScene {
+    pub(crate) fn accessibility(&self) -> DialogAccessibility<'_> {
+        use DialogKind::*;
+        let (alert, detach, enter) = match &self.kind {
+            Shortcuts { locked } => {
+                return DialogAccessibility {
+                    alert: false,
+                    label: "Eon shortcuts".into(),
+                    description: shortcuts_description(*locked),
+                };
+            }
+            AttentionInbox | WindowMenu => (false, None, ""),
+            QuitOtherWindow { .. } => (true, None, "quit"),
+            CloseLastTab { detach, .. }
+            | CloseLastPane { detach, .. }
+            | QuitWindow { detach, .. }
+            | CloseStack { detach, .. } => (
+                true,
+                detach.as_deref(),
+                if self.kind.enter_closes() {
+                    "close it"
+                } else {
+                    "quit"
+                },
+            ),
+        };
+        let subtitle = self.kind.subtitle();
+        let description = match (alert, detach) {
+            (false, _) => self.footer().join(" · "),
+            (true, Some(chord)) => format!(
+                "{subtitle} Press Enter to {enter}, Escape to cancel, or {chord} to keep it running instead."
+            ),
+            (true, None) => format!("{subtitle} Press Enter to {enter} or Escape to cancel."),
+        };
+        DialogAccessibility {
+            alert,
+            label: self.kind.title(),
+            description,
+        }
+    }
+
+    pub(crate) fn row_accessible_value(&self, row: &ShortcutRow) -> String {
+        let sep = match self.kind {
+            DialogKind::Shortcuts { .. } | DialogKind::AttentionInbox | DialogKind::WindowMenu => {
+                " — "
+            }
+            _ => " ",
+        };
+        format!("{}{sep}{}", row.shortcut, row.action)
+    }
+
+    pub(crate) fn set_menu_focus(&mut self, action: &WindowMenuAction) {
+        for row in self.groups.iter_mut().flat_map(|group| &mut group.rows) {
+            row.focused = row.menu_action.as_ref() == Some(action);
+        }
+    }
+
     #[must_use]
     pub fn quit_other_window(
         window: &eon_workspace_protocol::v51::WindowEntry,

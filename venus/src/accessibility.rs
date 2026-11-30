@@ -294,49 +294,14 @@ impl Snapshot {
         root.set_bounds(bounds(self.size));
         if let Some(viewer) = &self.dialog {
             root.set_children(vec![DIALOG]);
-            let mut dialog = match &viewer.kind {
-                DialogKind::AttentionInbox | DialogKind::WindowMenu => {
-                    let mut dialog = Node::new(Role::Dialog);
-                    dialog.set_label(viewer.kind.title());
-                    dialog.set_description(viewer.footer().join(" · "));
-                    dialog
-                }
-                DialogKind::Shortcuts { locked } => {
-                    let mut dialog = Node::new(Role::Dialog);
-                    dialog.set_label("Eon shortcuts");
-                    dialog.set_description(crate::scene::shortcuts_description(*locked));
-                    dialog
-                }
-                DialogKind::QuitOtherWindow { .. } => {
-                    let mut dialog = Node::new(Role::AlertDialog);
-                    dialog.set_label(viewer.kind.title());
-                    dialog.set_description(format!(
-                        "{} Press Enter to quit or Escape to cancel.",
-                        viewer.kind.subtitle()
-                    ));
-                    dialog
-                }
-                DialogKind::CloseLastTab { detach, .. }
-                | DialogKind::CloseLastPane { detach, .. }
-                | DialogKind::QuitWindow { detach, .. }
-                | DialogKind::CloseStack { detach, .. } => {
-                    let mut dialog = Node::new(Role::AlertDialog);
-                    dialog.set_label(viewer.kind.title());
-                    let subtitle = viewer.kind.subtitle();
-                    let enter = if viewer.kind.enter_closes() {
-                        "close it"
-                    } else {
-                        "quit"
-                    };
-                    dialog.set_description(match detach {
-                        Some(chord) => format!(
-                            "{subtitle} Press Enter to {enter}, Escape to cancel, or {chord} to keep it running instead."
-                        ),
-                        None => format!("{subtitle} Press Enter to {enter} or Escape to cancel."),
-                    });
-                    dialog
-                }
-            };
+            let metadata = viewer.accessibility();
+            let mut dialog = Node::new(if metadata.alert {
+                Role::AlertDialog
+            } else {
+                Role::Dialog
+            });
+            dialog.set_label(metadata.label);
+            dialog.set_description(metadata.description);
             dialog.set_bounds(rect(viewer.bounds));
             dialog.set_modal();
             dialog.set_clips_children();
@@ -412,29 +377,16 @@ impl Snapshot {
                     } else {
                         Role::Label
                     });
-                    let label = format!("{} — {}", row.shortcut, row.action);
+                    let label = viewer.row_accessible_value(row);
                     if row.menu_action.is_some() {
-                        node.set_label(label);
+                        node.set_label(label.as_str());
                         node.add_action(Action::Click);
                         node.add_action(Action::Focus);
                         if row.focused {
                             focus = id;
                         }
                     }
-                    node.set_value(match viewer.kind {
-                        DialogKind::Shortcuts { .. }
-                        | DialogKind::AttentionInbox
-                        | DialogKind::WindowMenu => {
-                            format!("{} — {}", row.shortcut, row.action)
-                        }
-                        DialogKind::QuitOtherWindow { .. }
-                        | DialogKind::CloseLastTab { .. }
-                        | DialogKind::CloseLastPane { .. }
-                        | DialogKind::QuitWindow { .. }
-                        | DialogKind::CloseStack { .. } => {
-                            format!("{} {}", row.shortcut, row.action)
-                        }
-                    });
+                    node.set_value(label);
                     if let Some(bounds) = row.rect.intersection(viewer.content) {
                         node.set_bounds(rect(bounds));
                     }

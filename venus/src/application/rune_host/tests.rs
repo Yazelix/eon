@@ -1,4 +1,5 @@
 use super::*;
+use crate::application::tests::script;
 use crate::application::tests::{
     OrbitPeer, PEER_TIMEOUT, busy_window_snapshot, noop_renderer, show_test_popup,
 };
@@ -534,6 +535,10 @@ fn unrelated_snapshots_preserve_warm_dialogs_and_the_next_sidebar_scroll() {
 #[test]
 fn peer_updates_leave_closed_menu_geometry_published() {
     let mut host = busy_host(|| {});
+    host.rune_window()
+        .unwrap()
+        .dialog_font
+        .replace(Some(dialog::test_font().1));
     let app = &mut host.app;
     app.initial_scale_pending = false;
     app.presentation.publish(app.presentation.candidate(None));
@@ -544,7 +549,6 @@ fn peer_updates_leave_closed_menu_geometry_published() {
     assert!(app.presentation.has_presented_geometry());
     assert!(Rc::ptr_eq(&scene, &app.workspace_scene().unwrap()));
     app.set_window_menu(true);
-    app.dialog = app.dialog_scene();
     let before = app.dialog.as_ref().unwrap().menu_rows().count();
     let running = next.running.as_mut().unwrap();
     running.others = Some(vec![running.this.clone()]);
@@ -1302,6 +1306,350 @@ fn left(host: &mut Host, state: ElementState) {
     });
 }
 
+fn dialog_runtime() -> (rune::Runtime<Host>, wgpu::Device, wgpu::Queue) {
+    let (host, device, queue) = dialog_host(FULL);
+    (dialog_test_runtime(host, FULL.size), device, queue)
+}
+
+fn dialog_host(geometry: Geometry) -> (Host, wgpu::Device, wgpu::Queue) {
+    let mut host = busy_host(|| panic!("dialog probe must keep preview alive"));
+    let (device, queue) = wgpu::Device::noop(&Default::default());
+    let (fonts, font) = dialog::test_font();
+    let size = geometry.size;
+    let mut renderer = Renderer::hosted(
+        device.clone(),
+        queue.clone(),
+        rune::render::OFFSCREEN_FORMAT,
+        size,
+        geometry.scale,
+        fonts,
+    )
+    .unwrap();
+    renderer.enable_workspace_slots(None);
+    host.app.window.as_mut().unwrap().renderer = renderer;
+    host.rune_window().unwrap().dialog_font.replace(Some(font));
+    host.apply_geometry(geometry);
+    (host, device, queue)
+}
+
+fn dialog_test_runtime(host: Host, size: (u32, u32)) -> rune::Runtime<Host> {
+    let mut rt = rune::Runtime::new(
+        host,
+        view,
+        (size.0 as f32, size.1 as f32),
+        rune::Env::new(true, 1.0),
+    );
+    rt.set_srgb_blend(false);
+    rt.track_marks = true;
+    rt.window_focus(true);
+    rt
+}
+
+fn encode_dialog(
+    rt: &mut rune::Runtime<Host>,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    refuse: bool,
+) {
+    let size = rt.state.geometry.unwrap().size;
+    let format = rune::render::OFFSCREEN_FORMAT;
+    let mut ui = rune::render::Renderer::new(device, format);
+    ui.set_srgb_blend(false);
+    let target = rune::render::Offscreen::with_format(device, size.0, size.1, format);
+    let mut compositor = HostCompositor::new(&rt.state.frames);
+    rt.state.finish(&mut Tx::default());
+    rt.invalidate();
+    rt.frame(0.0);
+    offscreen_frame(
+        (device, queue),
+        &mut ui,
+        rt,
+        (size, &target),
+        (0.0, false),
+        |frame| {
+            frame.rt.state.identity = Some((frame.device_key(), format));
+            compositor.render(frame);
+            if refuse {
+                assert!(frame.rt.state.frames.dialog_staged.get().is_some());
+                assert!(frame.rt.marks.pop().is_some());
+                compositor.render(frame);
+            }
+        },
+    );
+}
+
+fn complete_dialog(host: &mut Host) {
+    host.frames.report(FrameOutcome::Drawn, None);
+    host.complete_frame();
+}
+
+fn dialog_enter(app: &mut Application) {
+    for state in [ElementState::Pressed, ElementState::Released] {
+        assert!(app.handle_shortcut_key(&ShortcutKey {
+            physical_key: PhysicalKey::Code(KeyCode::Enter),
+            state,
+            repeat: false,
+        }));
+    }
+}
+
+pub(in crate::application) fn peer_quit_after_first_present(action: WindowMenuAction) {
+    let (mut rt, device, queue) = dialog_runtime();
+    let generation = "g1-11111111111111111111111111111111";
+    let peer = set_menu_peer(&mut rt.state, generation, 1);
+    assert_eq!(peer, action);
+    let body = format!(
+        "#!/bin/sh\nif [ \"$*\" = 'window ls --json' ]; then\n  printf '%s\\n' '{{\"windows\":[{{\"id\":\"12345678\",\"generation\":\"{generation}\"}}]}}'\nelse\n  printf '%s\\n' \"$*\" >&2\n  exit 1\nfi\n"
+    );
+    let executable = script("peer-quit", &body);
+    rt.state.app.new_window_executable = Some(WindowCommand::new(executable.0.clone(), []));
+    let (send, receive) = mpsc::channel();
+    rt.state.app.events = EventSink::Host(Arc::new(move |event| send.send(event).is_ok()));
+    rt.state.app.set_window_menu(true);
+    encode_dialog(&mut rt, &device, &queue, false);
+    complete_dialog(&mut rt.state);
+    rt.state.app.activate_window_action(peer);
+    for (index, valid) in [false, true, false, true].into_iter().enumerate() {
+        let mut font = rt.state.rune_window().unwrap().dialog_font.borrow_mut();
+        font.as_mut().unwrap().reject_face_for_test();
+        drop(font);
+        rt.state.finish(&mut Tx::default());
+        encode_dialog(&mut rt, &device, &queue, false);
+        assert_eq!(rt.state.frames.dialog_staged.get().is_some(), valid);
+        complete_dialog(&mut rt.state);
+        if !valid {
+            dialog_enter(&mut rt.state.app);
+            let prompt_open = rt.state.app.close_prompt.is_some();
+            assert!(prompt_open, "early peer Quit at {index}");
+            assert!(receive.try_recv().is_err());
+        }
+    }
+    dialog_enter(&mut rt.state.app);
+    assert!(rt.state.app.close_prompt.is_none());
+    let event = receive.recv_timeout(PEER_TIMEOUT).unwrap();
+    assert!(
+        matches!(&event, UserEvent::WindowCommandFailed(detail) if detail.ends_with("window stop 12345678 --json"))
+    );
+    rt.state.user_event(event, &mut Tx::default());
+    assert!(rt.state.app.terminal.model.notice().is_some());
+    rt.state.app.set_window_menu(true);
+    assert!(rt.state.app.window_menu.open);
+}
+
+#[test]
+fn rune_close_receipt_admits_only_the_drawn_prompt() {
+    use accesskit::{Action::Click, Role::AlertDialog};
+    let (mut rt, device, queue) = dialog_runtime();
+    let mut scope = super::super::tests::chrome::close_scope("p1");
+    scope.terminals.resize(257, scope.terminals[0].clone());
+    let mut snapshot = busy_window_snapshot(b"p1.sock".to_vec());
+    let busy = snapshot.busy.as_mut().unwrap();
+    busy.terminals.resize(32, busy.terminals[0].clone());
+    busy.omitted = 1;
+    rt.state
+        .app
+        .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snapshot)));
+    let tab = "t1".to_string();
+    for (target, kind) in [
+        (
+            PromptTarget::CloseTab {
+                tab: tab.clone(),
+                action: WorkspaceAction::Workspace(CommonAction::CloseTab { tab }),
+            },
+            DialogKindTag::CloseLastTab,
+        ),
+        (PromptTarget::QuitWindow, DialogKindTag::QuitWindow),
+        (
+            PromptTarget::CloseColumn {
+                scope,
+                changed: true,
+            },
+            DialogKindTag::CloseStack,
+        ),
+    ] {
+        rt.state
+            .app
+            .change_dialog(|app| app.close_prompt = Some(ClosePrompt::new(target)));
+        assert!(rt.state.rune_window().unwrap().ime_area.get().is_none());
+        encode_dialog(&mut rt, &device, &queue, false);
+        let receipt = rt.state.frames.dialog_staged.get().unwrap();
+        assert_eq!(receipt.kind, kind);
+        let tree = rt.accessibility_tree();
+        let mut nodes = tree.nodes.iter();
+        assert!(nodes.clone().any(|(_, node)| node.role() == AlertDialog));
+        assert!(!nodes.any(|(_, node)| node.supports_action(Click)));
+        for (outcome, skip, tag) in [
+            (FrameOutcome::Unchanged, None, kind),
+            (FrameOutcome::Skipped, Some(FrameSkip::Timeout), kind),
+            (FrameOutcome::Drawn, None, DialogKindTag::WindowMenu),
+            (FrameOutcome::Drawn, None, kind),
+            (FrameOutcome::Skipped, Some(FrameSkip::Timeout), kind),
+            (FrameOutcome::Unchanged, None, kind),
+        ] {
+            let host = &mut rt.state;
+            let before = host.app.close_prompt.as_ref().unwrap().shown;
+            host.frames.dialog_staged.set(Some(DialogReceipt {
+                kind: tag,
+                ..receipt
+            }));
+            host.frames.report(outcome, skip);
+            host.complete_frame();
+            let after = host.app.close_prompt.as_ref().unwrap().shown;
+            let drawn = outcome == FrameOutcome::Drawn && tag == kind;
+            assert_eq!(after.is_some(), before.is_some() || drawn);
+            if before.is_some() {
+                assert_eq!(before, after);
+                assert!(host.app.presented_rune_dialog(kind).is_some());
+            } else if after.is_none() || kind == DialogKindTag::CloseStack {
+                dialog_enter(&mut host.app);
+                assert!(host.app.close_prompt.is_some());
+            }
+        }
+        let host = &mut rt.state;
+        let shown = host.app.close_prompt.as_ref().unwrap().shown.unwrap();
+        if kind == DialogKindTag::CloseStack {
+            let due = shown.at + CONFIRM_DELAY;
+            for turn in 0..=2 {
+                host.app.turns = shown.turn.wrapping_add(turn);
+                let prompt = host.app.close_prompt.as_ref().unwrap();
+                assert!(!prompt.accepts_enter(due - Duration::from_millis(1), host.app.turns));
+                assert_eq!(prompt.accepts_enter(due, host.app.turns), turn == 2);
+                assert_eq!(host.app.pending_deadline(), (turn < 2).then_some(due));
+            }
+        }
+        escape(&mut host.app);
+    }
+}
+
+fn set_menu_peer(host: &mut Host, generation: &str, count: usize) -> WindowMenuAction {
+    let mut snapshot = host.app.workspace_model.snapshot().unwrap().clone();
+    let running = snapshot.running.as_mut().unwrap();
+    let mut peer = running.this.clone();
+    peer.window = Some("12345678".into());
+    peer.generation = generation.into();
+    let action = WindowMenuAction::peer(&peer);
+    let mut peers = vec![peer.clone()];
+    peers.extend(
+        (1..count).map(|i| eon_workspace_protocol::v51::WindowEntry {
+            window: Some(format!("{i:08x}")),
+            generation: format!("g1-{i:032x}"),
+            ..peer.clone()
+        }),
+    );
+    running.others = Some(peers);
+    running.omitted = u16::from(count > 1);
+    snapshot.entries = vec![eon_workspace_protocol::v51::PopupEntry {
+        id: "commands".into(),
+        label: "Commands".into(),
+        shortcut: eon_workspace_protocol::v51::PopupKey::Unbound,
+    }];
+    host.app
+        .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snapshot)));
+    action
+}
+
+#[test]
+fn rune_menu_keeps_pointer_and_accessible_actions_on_the_drawn_identity() {
+    use accesskit::{Action, Role};
+    let (mut rt, device, queue) = dialog_runtime();
+    let peer = set_menu_peer(&mut rt.state, "g1-11111111111111111111111111111111", 32);
+    let key = dialog::menu_action_key(&peer);
+    rt.state.app.set_window_menu(true);
+    encode_dialog(&mut rt, &device, &queue, false);
+    let tree = rt.accessibility_tree();
+    for key in [key.as_str(), "window-menu-updates"] {
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.author_id() == Some(key)
+                && node.role() == Role::Button
+                && node.supports_action(Action::Click)
+        }));
+    }
+    let check_focus = |rt: &rune::Runtime<Host>, key: &str, action: &WindowMenuAction| {
+        let tree = rt.accessibility_tree();
+        let focused = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        assert_eq!(focused.1.author_id(), Some(key));
+        assert_eq!(rt.state.app.window_menu.highlighted.as_ref(), Some(action));
+    };
+    for action in [Action::Click, Action::Focus] {
+        assert!(rt.accessibility_action(&key, action, None));
+        rt.frame(0.0);
+        assert!(rt.state.app.window_menu.open);
+    }
+    check_focus(&rt, "window-menu-detach", &WindowMenuAction::Detach);
+    complete_dialog(&mut rt.state);
+    assert!(rt.accessibility_action(&key, Action::Focus, None));
+    rt.frame(0.0);
+    check_focus(&rt, &key, &peer);
+    assert!(rt.accessibility_action("window-menu-quit", Action::Focus, None));
+    rt.update(|host, tx| on_visibility(host, false, tx));
+    rt.frame(0.0);
+    check_focus(&rt, &key, &peer);
+    rt.update(|host, tx| on_visibility(host, true, tx));
+    encode_dialog(&mut rt, &device, &queue, false);
+    complete_dialog(&mut rt.state);
+    let generation = |host: &Host| {
+        host.app
+            .presented_rune_dialog(DialogKindTag::WindowMenu)
+            .unwrap()
+            .generation
+    };
+    let before = generation(&rt.state);
+    let dialog = rt.state.app.dialog_scene().unwrap();
+    let point = |action| {
+        let r = dialog
+            .menu_rows()
+            .find(|row| row.menu_action.as_ref() == Some(action))
+            .unwrap()
+            .rect;
+        PhysicalPosition::new(f64::from(r.left + 1.0), f64::from(r.top + 1.0))
+    };
+    DIALOG_BUILDS.with(|calls| calls.set(0));
+    let hover = WindowEvent::CursorMoved {
+        device_id: DeviceId::dummy(),
+        position: point(&WindowMenuAction::Quit),
+    };
+    rt.update(|host, tx| assert!(host.native_event(&hover, tx)));
+    rt.frame(0.0);
+    check_focus(&rt, "window-menu-quit", &WindowMenuAction::Quit);
+    assert_eq!(DIALOG_BUILDS.with(Cell::get), 0);
+    assert_eq!(generation(&rt.state), before);
+    rt.state.app.cursor = point(&peer);
+    left(&mut rt.state, ElementState::Pressed);
+    encode_dialog(&mut rt, &device, &queue, false);
+    complete_dialog(&mut rt.state);
+    assert_eq!(rt.state.app.window_menu.pressed.as_ref(), Some(&peer));
+    assert!(rt.accessibility_action(&key, Action::Click, None));
+    let replacement = set_menu_peer(&mut rt.state, "g1-22222222222222222222222222222222", 32);
+    rt.frame(0.0);
+    encode_dialog(&mut rt, &device, &queue, false);
+    complete_dialog(&mut rt.state);
+    left(&mut rt.state, ElementState::Released);
+    assert!(rt.state.app.window_menu.open);
+    assert!(!rt.accessibility_action(&key, Action::Click, None));
+    assert!(rt.accessibility_action(&dialog::menu_action_key(&replacement), Action::Click, None));
+    rt.frame(0.0);
+    assert!(matches!(
+        &rt.state.app.close_prompt.as_ref().unwrap().target,
+        PromptTarget::QuitOtherWindow(action) if *action == replacement
+    ));
+    escape(&mut rt.state.app);
+    rt.state.app.set_window_menu(true);
+    let scene = rt.state.app.dialog_scene().unwrap();
+    let row = scene.menu_rows().last().unwrap();
+    let action = row.menu_action.as_ref().unwrap();
+    let reveal = scene.menu_action_scroll(action);
+    assert!(reveal > row.rect.height);
+    rt.state.app.scroll_dialog(reveal - row.rect.height / 2.0);
+    encode_dialog(&mut rt, &device, &queue, false);
+    complete_dialog(&mut rt.state);
+    let key = dialog::menu_action_key(action);
+    assert!(rt.accessibility_action(&key, Action::Focus, None));
+    rt.frame(0.0);
+    check_focus(&rt, &key, action);
+    let scroll = rt.state.app.window_menu.scroll;
+    assert_eq!(scroll, reveal, "AT Focus must reveal the row");
+}
+
 #[test]
 fn shortcut_viewer_dismissal_requires_a_draw_even_without_a_terminal_slot() {
     let mut host = busy_host(|| panic!("dialog must keep the preview alive"));
@@ -1322,12 +1670,16 @@ fn shortcut_viewer_dismissal_requires_a_draw_even_without_a_terminal_slot() {
     left(&mut host, ElementState::Pressed);
     left(&mut host, ElementState::Released);
     assert!(
-        host.app.rune_shortcuts_open(),
+        host.app.rune_dialog_open(),
         "prepared geometry cannot dismiss"
     );
 
     let generation = host.rune_window().unwrap().dialog_generation.get();
-    let receipt = (generation, scene.bounds);
+    let receipt = DialogReceipt {
+        generation,
+        bounds: scene.bounds,
+        kind: DialogKindTag::Shortcuts,
+    };
     for (outcome, skip) in [
         (FrameOutcome::Skipped, Some(FrameSkip::Timeout)),
         (FrameOutcome::Skipped, Some(FrameSkip::Covered)),
@@ -1343,7 +1695,7 @@ fn shortcut_viewer_dismissal_requires_a_draw_even_without_a_terminal_slot() {
     assert!(host.app.pointer_outside_viewer());
     assert!(!host.app.presentation.has_presented_geometry());
     left(&mut host, ElementState::Pressed);
-    assert!(!host.app.rune_shortcuts_open());
+    assert!(!host.app.rune_dialog_open());
     assert_eq!(host.app.shortcut_viewer.dismissal, Some(MouseButton::Left));
     left(&mut host, ElementState::Released);
     assert_eq!(host.app.shortcut_viewer.dismissal, None);
@@ -1374,25 +1726,15 @@ fn shortcut_viewer_dismissal_requires_a_draw_even_without_a_terminal_slot() {
     host.app.input.set_modifiers(ModifiersState::ALT);
     slash(&mut host.app, ElementState::Pressed, false);
     slash(&mut host.app, ElementState::Released, false);
-    assert!(!host.app.rune_shortcuts_open());
+    assert!(!host.app.rune_dialog_open());
     host.app
         .activate_workspace_header(WorkspaceHeaderControl::Shortcuts);
-    assert!(host.app.rune_shortcuts_open());
+    assert!(host.app.rune_dialog_open());
 }
 
 #[test]
 fn a_refused_dialog_splice_keeps_the_live_grid_and_captures_the_press() {
-    let mut host = busy_host(|| panic!("paint failure must stay local"));
-    let size = NATIVE.size;
-    let (device, queue) = wgpu::Device::noop(&Default::default());
-    let format = rune::render::OFFSCREEN_FORMAT;
-    let (fonts, font) = dialog::test_font();
-    let mut renderer =
-        Renderer::hosted(device.clone(), queue.clone(), format, size, 1.0, fonts).unwrap();
-    renderer.enable_workspace_slots(None);
-    host.app.window.as_mut().unwrap().renderer = renderer;
-    host.rune_window().unwrap().dialog_font.replace(Some(font));
-    host.apply_geometry(NATIVE);
+    let (mut host, device, queue) = dialog_host(NATIVE);
     let peer = Peer::new(&mut host, "dialog-splice");
     let stream = peer.orbit.accept();
     host.app.prepare_workspace();
@@ -1404,45 +1746,15 @@ fn a_refused_dialog_splice_keeps_the_live_grid_and_captures_the_press() {
     host.app
         .activate_workspace_header(WorkspaceHeaderControl::Shortcuts);
 
-    let mut rt = rune::Runtime::new(
-        host,
-        view,
-        (size.0 as f32, size.1 as f32),
-        rune::Env::new(true, 1.0),
-    );
-    rt.set_srgb_blend(false);
-    rt.track_marks = true;
-    rt.window_focus(true);
-    rt.frame(0.0);
-    assert!(rt.presented("eon-dialog").is_some());
+    let mut rt = dialog_test_runtime(host, NATIVE.size);
+    encode_dialog(&mut rt, &device, &queue, true);
     let tree = rt.accessibility_tree();
-    assert_eq!(rt.presented_focus_key(), Some("eon-dialog"));
     assert!(
         tree.nodes
             .iter()
             .any(|(id, node)| { *id == tree.focus && node.role() == accesskit::Role::Dialog })
     );
-    let mut ui = rune::render::Renderer::new(&device, format);
-    ui.set_srgb_blend(false);
-    let target = rune::render::Offscreen::with_format(&device, size.0, size.1, format);
-    let mut compositor = HostCompositor::new(&rt.state.frames);
-    offscreen_frame(
-        (&device, &queue),
-        &mut ui,
-        &mut rt,
-        (size, &target),
-        (0.0, false),
-        |frame| {
-            frame.rt.state.identity = Some((frame.device_key(), format));
-            compositor.render(frame);
-            assert!(frame.rt.state.frames.dialog_staged.get().is_some());
-            assert!(frame.rt.marks.pop().is_some());
-            compositor.render(frame);
-        },
-    );
-
     let host = &mut rt.state;
-    assert!(!host.failed);
     assert!(host.frames.dialog_staged.get().is_none());
     assert!(host.frames.staged.get().is_some());
     assert!(host.frames.report(FrameOutcome::Drawn, None));
@@ -1451,7 +1763,7 @@ fn a_refused_dialog_splice_keeps_the_live_grid_and_captures_the_press() {
     move_to_terminal(host);
     left(host, ElementState::Pressed);
     left(host, ElementState::Released);
-    assert!(host.app.rune_shortcuts_open());
+    assert!(host.app.rune_dialog_open());
     assert!(actions_until_marker(host, &stream).is_empty());
     host.rune_window()
         .unwrap()
@@ -1461,10 +1773,10 @@ fn a_refused_dialog_splice_keeps_the_live_grid_and_captures_the_press() {
         .unwrap()
         .reject_face_for_test();
     host.finish(&mut Tx::default());
-    assert!(host.rune_window().unwrap().dialog_bounds.get().is_none());
+    assert!(host.rune_window().unwrap().dialog_receipt.get().is_none());
     assert!(host.app.dialog.as_ref().unwrap().groups.is_empty());
     escape(&mut host.app);
-    assert!(!host.app.rune_shortcuts_open());
+    assert!(!host.app.rune_dialog_open());
     left(host, ElementState::Pressed);
     assert!(actions_until_marker(host, &stream).iter().any(|message| {
         matches!(
@@ -1474,7 +1786,6 @@ fn a_refused_dialog_splice_keeps_the_live_grid_and_captures_the_press() {
     }));
     rt.invalidate();
     rt.frame(0.0);
-    assert!(rt.presented_focus_key().is_none());
     let tree = rt.accessibility_tree();
     assert_eq!(tree.focus, tree.tree.unwrap().root);
 }
@@ -1482,6 +1793,10 @@ fn a_refused_dialog_splice_keeps_the_live_grid_and_captures_the_press() {
 #[test]
 fn an_undrawn_inbox_captures_pointer_without_activating_a_filter() {
     let mut host = busy_host(|| {});
+    host.rune_window()
+        .unwrap()
+        .dialog_font
+        .replace(Some(dialog::test_font().1));
     host.apply_geometry(NATIVE);
     host.app.set_attention_inbox(true);
     let dialog = host.app.dialog_scene().unwrap();
@@ -1708,26 +2023,12 @@ fn compose_test_workspace(mut host: Host, setup: impl FnOnce(&mut Host)) -> Host
 }
 
 #[test]
-fn rune_draws_the_menu_and_admits_its_click_only_after_the_overlay_receipt() {
-    let mut host = compose_test_workspace(busy_host(|| {}), |host| {
-        let layout = host.rune_window().unwrap().layout.borrow().clone();
-        host.admit_drawn(
-            &layout,
-            host.app.presentation.candidate(None),
-            1 << OVERLAY,
-            host.attachments(&layout),
-        );
-        assert!(host.frames.report(FrameOutcome::Drawn, None));
-        host.receive_frame(&mut Tx::default());
-        host.app.set_window_menu(true);
-    });
-    let dialog = host
-        .frames
-        .view
-        .borrow()
-        .as_ref()
-        .and_then(|view| view.dialog.clone())
-        .expect("drawn dialog");
+fn rune_draws_the_menu_and_admits_its_click_only_after_the_dialog_receipt() {
+    let (mut rt, device, queue) = dialog_runtime();
+    rt.state.app.set_window_menu(true);
+    encode_dialog(&mut rt, &device, &queue, false);
+    let host = &mut rt.state;
+    let dialog = host.app.dialog_scene().unwrap();
     let rect = dialog
         .menu_rows()
         .find(|row| row.menu_action == Some(WindowMenuAction::Quit))
@@ -1742,11 +2043,12 @@ fn rune_draws_the_menu_and_admits_its_click_only_after_the_overlay_receipt() {
         left(host, ElementState::Released);
     };
     assert_ne!(host.frames.staged.get().unwrap().drawn & (1 << OVERLAY), 0);
-    click(&mut host);
+    assert!(host.frames.dialog_staged.get().is_some());
+    click(host);
     assert!(host.app.window_menu.open);
     assert!(host.frames.report(FrameOutcome::Drawn, None));
     host.receive_frame(&mut Tx::default());
-    click(&mut host);
+    click(host);
     assert!(quit_prompt_open(&host.app));
 }
 

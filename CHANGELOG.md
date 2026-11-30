@@ -12,6 +12,8 @@ installation, and proven contract changes.
   guards. Output past a fixed limit is an error instead of growing without
   bound or being cut off silently (`eon update`: 17 MiB; Boat: 1 MiB)
   (`eon-57t2p.4`).
+- The Rune preview shows the Window menu and close and quit confirmations.
+  Quitting another window requires a fresh Enter after the prompt appears.
 - `eon agent slot ls` unions eight `/proc/locks` reads to avoid dropping live
   slot holders and waiters when concurrent lock churn shifts `/proc/locks`
   across page boundaries (`eon-3vomn`).
