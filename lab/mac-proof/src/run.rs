@@ -483,8 +483,35 @@ fn run_appkit_step(
         }
         _ => {}
     }
+    let started = Instant::now();
     let run_res = succeed(log, &mut cmd, deadline, false);
     let clean_res = cleanup_appkit_root(&run_root, life, log);
+    // DIAG eon-octk1 R6: this step's workers' window server connections and CPS registrations.
+    let last = format!("{}s", started.elapsed().as_secs() + 5);
+    let pred = "process == \"appkit_event_driver-worker\" AND (eventMessage CONTAINS \"New connection\" \
+                OR eventMessage CONTAINS \"FAILED TO REGISTER PROCESS\" OR eventMessage CONTAINS \"SignalReady\")";
+    let shown = Command::new("/usr/bin/log")
+        .args([
+            "show",
+            "--last",
+            &last,
+            "--info",
+            "--style",
+            "compact",
+            "--predicate",
+            pred,
+        ])
+        .output();
+    let text = shown.map_or_else(
+        |e| format!("log show: {e}\n"),
+        |o| String::from_utf8_lossy(&o.stdout).into_owned(),
+    );
+    let _ = fs::create_dir_all(&out).and_then(|()| fs::write(out.join("connections.log"), &text));
+    let cps = text.matches("FAILED TO REGISTER PROCESS").count();
+    let mains = text.matches("New connection").count();
+    log.line(&format!(
+        "diag connections: {mains} new-connection lines, {cps} CPS registration failures"
+    ));
     match (run_res, clean_res) {
         (Ok(_), Ok(())) => {}
         (Err(e), Ok(())) => return Err(e),
@@ -493,6 +520,9 @@ fn run_appkit_step(
             return Err(Failure::Check(format!("{} (cleanup: {c})", failure_msg(e))));
         }
     }
+    check(cps == 0, || {
+        format!("diag: {cps} CPS registration failures")
+    })?;
     if recovery {
         return Ok(());
     }
@@ -510,12 +540,12 @@ fn appkit_events(
     gui_avail: &Result<(), String>,
     keys_avail: &Result<(), String>,
 ) -> std::io::Result<()> {
-    // DIAG eon-octk1 R5: after every scenario step, the real ime then cgevent order, 6 rounds,
-    // each round baseline (b), RUNE_LAUNCH_PLAIN (p) and RUNE_MENU_BEFORE_WINDOW (m) on the
-    // candidate Rune pin, interleaved; Venus runs before Rune in every arm, as in R4.
-    let names: Vec<(String, &str, bool)> = (0..6)
+    // DIAG eon-octk1 R6: after every scenario step, the real ime then cgevent order, 12 rounds,
+    // each round baseline (b) and RUNE_MENU_BEFORE_WINDOW (m) on Rune 887d7322, interleaved;
+    // Venus runs before Rune in every arm, as in R4.
+    let names: Vec<(String, &str, bool)> = (0..12)
         .flat_map(|r| {
-            ["b", "p", "m"].into_iter().flat_map(move |arm| {
+            ["b", "m"].into_iter().flat_map(move |arm| {
                 [
                     (
                         format!("{arm}{r}ime"),
