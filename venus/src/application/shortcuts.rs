@@ -18,16 +18,6 @@ use winit::{
     keyboard::{KeyCode, PhysicalKey},
 };
 
-pub(super) fn paste_shortcut(
-    physical_key: PhysicalKey,
-    modifiers: session::Modifiers,
-    entries: &[PopupEntry],
-) -> bool {
-    physical_key == PhysicalKey::Code(KeyCode::Paste)
-        || native_key_shortcut(physical_key, modifiers, entries)
-            .is_some_and(|shortcut| shortcut.action == NativeShortcutAction::Paste)
-}
-
 #[cfg(test)]
 pub(super) const ALT_SHIFT: session::Modifiers =
     session::Modifiers::ALT.union(session::Modifiers::SHIFT);

@@ -1529,6 +1529,62 @@ fn ordinary_shortcuts_keep_exact_modifiers_and_native_paste_stays_unconditional(
 }
 
 #[test]
+fn paste_while_scrolled_sends_one_unchanged_paste_per_gesture() {
+    use ElementState::{Pressed, Released};
+    use ModifiersState as M;
+    use orbit_protocol::{Screen, ScrollPosition};
+
+    let (chord, modifiers) = match NATIVE_PLATFORM {
+        NativePlatform::Linux => ("Ctrl+Shift+V", M::CONTROL | M::SHIFT),
+        NativePlatform::Macos => ("Command+V", M::SUPER),
+    };
+    for (gesture, code, modifiers) in [
+        (chord, KeyCode::KeyV, modifiers),
+        ("Native Paste with Alt", KeyCode::Paste, M::ALT),
+    ] {
+        let mut app = shortcut_application();
+        let sent = Transport::capture_next();
+        app.start_orbit("unused-orbit.sock".into());
+        app.handle_transport(TransportEvent::Server(ServerMessage::Attached));
+        let TransportEvent::Server(ServerMessage::Frame(mut frame)) =
+            super::native::frame(1, Screen::Primary)
+        else {
+            unreachable!();
+        };
+        frame.scroll_position = ScrollPosition {
+            rows_from_live: 3,
+            history_rows: 10,
+        };
+        app.handle_transport(TransportEvent::Server(ServerMessage::Frame(frame)));
+        assert!(app.terminal.scrolled_back(), "{gesture}");
+        sent.try_iter().for_each(drop);
+        app.input.set_modifiers(modifiers);
+
+        let bytes = "paste é界\nsecond line".as_bytes();
+        let mut reads = 0;
+        let handled =
+            [(Pressed, false), (Pressed, true), (Released, false)].map(|(state, repeat)| {
+                let event = ShortcutKey {
+                    physical_key: PhysicalKey::Code(code),
+                    state,
+                    repeat,
+                };
+                app.handle_keyboard_shortcut(&event, false, || {
+                    reads += 1;
+                    Ok(bytes)
+                })
+            });
+        assert_eq!(
+            sent.try_iter().collect::<Vec<_>>(),
+            [ClientMessage::Paste(bytes.to_vec())],
+            "{gesture}"
+        );
+        assert_eq!(handled, [true; 3], "{gesture}");
+        assert_eq!(reads, 1, "{gesture}");
+    }
+}
+
+#[test]
 fn input_lock_respects_key_ownership_and_the_focused_surface() {
     use eon_workspace_protocol::v51::{ALT, Response, SHIFT};
 
