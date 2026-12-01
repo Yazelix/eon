@@ -5,6 +5,8 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- The Agents sidebar updates its row highlight as the pointer enters, moves
+  between rows, or leaves them (`eon-uydra`).
 - On macOS, `eon update`'s `[y/N]` question waits for the answer instead of
   keeping a CPU core busy (`eon-n7gc3`).
 - Eon's private state files and locks are opened without following links or

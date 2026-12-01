@@ -1077,6 +1077,50 @@ fn sidebar_rows_take_f6_focus_step_by_arrow_and_follow_their_jump() {
     assert_eq!(step_sidebar_row(rows, Some("p2"), false), None);
     assert_eq!(step_sidebar_row(rows, None, true), None);
 
+    let point = |rect: SceneRect| {
+        PhysicalPosition::new(rect.left + rect.width / 2.0, rect.top + rect.height / 2.0)
+            .cast::<f64>()
+    };
+    let neutral = point(scene.terminal);
+    let hit = scene.hit_test(neutral.x as f32, neutral.y as f32);
+    assert_eq!(hit, Some(WorkspaceHit::Terminal));
+    let (a, b) = (point(rows[0].rect), point(rows[1].rect));
+    let arguments = crate::launch::launch_arguments(["orbit.sock".into()], None).unwrap();
+    let mut app = Application::new(arguments, EventSink::Host(Arc::new(|_| true)));
+    super::install_noop_window(&mut app);
+    app.workspace = Some(Rc::new(scene));
+    app.window_focused = true;
+    app.cursor = neutral;
+    #[cfg(feature = "candidate-rune")]
+    if let NativeWindow::Rune(window) = &app.window.as_ref().unwrap().native {
+        window.drawn.set(1 << rune_host::layout::OVERLAY);
+    }
+    let within_a = PhysicalPosition::new(a.x + 1.0, a.y);
+    let device_id = winit::event::DeviceId::dummy();
+    let moved = |position| WindowEvent::CursorMoved {
+        device_id,
+        position,
+    };
+    let mut mismatches = Vec::new();
+    for (case, event, expected) in [
+        ("enter over terminal", moved(neutral), false),
+        ("enter row A", moved(a), true),
+        ("move within A", moved(within_a), false),
+        ("move A to B", moved(b), true),
+        ("leave B", moved(neutral), true),
+        ("enter row B", moved(b), true),
+        ("leave window", WindowEvent::CursorLeft { device_id }, true),
+        ("re-enter window on B", moved(b), true),
+    ] {
+        app.handle_window_event(WindowId::dummy(), event);
+        let direct = matches!(&app.window.as_ref().unwrap().native,
+            NativeWindow::Rune(window) if window.redraw.replace(false));
+        if (std::mem::take(&mut app.native_requests.redraw) || direct) != expected {
+            mismatches.push(case);
+        }
+    }
+    assert_eq!(mismatches, Vec::<&str>::new());
+
     // A jump focuses the terminal on any snapshot that focuses its exact target; only its
     // own answer gives focus to the visible terminal when it selected just the target's tab.
     let jump = AttentionJump {
