@@ -163,14 +163,14 @@ let
     value = goReport producer;
   }) goProducers);
   ownLicenses = {
-    yazelix-orbit = [ "Apache-2.0" ];
-    yazelix-venus = [ "Apache-2.0" ];
+    eon-orbit = [ "Apache-2.0" ];
+    eon-venus = [ "Apache-2.0" ];
     venus-rune-preview = [ "Apache-2.0" ];
     helix-term = [ "MPL-2.0" ];
   };
   ownNotices = {
-    yazelix-orbit = [ ../../orbit/LICENSE ];
-    yazelix-venus = [ ../../venus/LICENSE ../../venus/THIRD_PARTY_NOTICES.md ];
+    eon-orbit = [ ../../orbit/LICENSE ];
+    eon-venus = [ ../../venus/LICENSE ../../venus/THIRD_PARTY_NOTICES.md ];
     eon = [ ../../LICENSE ../../THIRD_PARTY_NOTICES.md ../../runtime/LICENSE ../../runtime/NOTICE ];
     eon-install = [ ../../LICENSE ];
     helix-term = [ "${helixSource}/LICENSE" ];

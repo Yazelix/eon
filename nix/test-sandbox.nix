@@ -127,13 +127,13 @@ let
     # Eon Runtime's lease tests run the Orbit at ORBIT_BIN: this workspace's,
     # unless the caller names another.
     if [ -z "''${ORBIT_BIN:-}" ]; then
-      isolated cargo build --locked --offline --package yazelix-orbit
+      isolated cargo build --locked --offline --package eon-orbit
       target=''${CARGO_TARGET_DIR:-''${CARGO_BUILD_TARGET_DIR:-target}}
       case $target in
         /*) ;;
         *) target=$root/$target ;;
       esac
-      environment+=(ORBIT_BIN="$target/debug/yazelix-orbit")
+      environment+=(ORBIT_BIN="$target/debug/eon-orbit")
     fi
 
     ${tests "isolated" false}
@@ -333,13 +333,13 @@ let
     # Eon Runtime's lease tests run the Orbit at ORBIT_BIN: this workspace's,
     # unless the caller names another.
     if [ -z "''${ORBIT_BIN:-}" ]; then
-      sandbox cargo build --locked --offline --package yazelix-orbit
+      sandbox cargo build --locked --offline --package eon-orbit
       target=''${CARGO_TARGET_DIR:-''${CARGO_BUILD_TARGET_DIR:-target}}
       case $target in
         /*) ;;
         *) target=$root/$target ;;
       esac
-      environment+=(--setenv ORBIT_BIN "$target/debug/yazelix-orbit")
+      environment+=(--setenv ORBIT_BIN "$target/debug/eon-orbit")
     fi
 
     ${tests "sandbox" true}

@@ -6,6 +6,15 @@ remain canonical in `docs/CONTRACTS.md`, dependency decisions in
 
 ## Unreleased
 
+- The Orbit host ships as `eon-orbit` with its worker at
+  `libexec/eon-orbit/eon-orbit-worker`. The default standalone endpoint is
+  `$XDG_RUNTIME_DIR/eon-orbit/orbit.sock` for an absolute runtime directory,
+  or `/tmp/eon-orbit-UID/orbit.sock` otherwise (`eon-e3zjn`).
+  The new default breaks implicit pairing across the rename. A compatible
+  mixed pair can use an explicit socket path. ORBS, ORBF and management stay
+  unchanged. Venus follows the new default. Eon Runtime and Eon already pass
+  explicit managed sockets.
+
 - Orbit publishes a private presentation socket after it starts listening and
   reserves basenames beginning with `~` for that setup (ORB-C3, `eon-fsxwy`).
   ORBS v15, ORBF v3 and management v10 stay unchanged. `orbit-protocol` adds

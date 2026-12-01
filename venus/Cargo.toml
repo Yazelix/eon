@@ -1,13 +1,13 @@
 [package]
-name = "yazelix-venus"
+name = "eon-venus"
 version = "0.1.0"
 edition = "2024"
 publish = false
 # The private Rune candidate binary must not make a bare `cargo run` ambiguous.
-default-run = "yazelix-venus"
+default-run = "eon-venus"
 
 [[bin]]
-name = "yazelix-venus"
+name = "eon-venus"
 path = "src/main.rs"
 
 # Private Rune host candidate entry (eon-yp6vg.7.7); see docs/DEVELOPMENT.md.

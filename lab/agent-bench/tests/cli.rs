@@ -418,7 +418,7 @@ fn trial_check_expands_and_refuses_invalid_inputs() {
     );
     assert_eq!(
         runs[0]["task_hash"],
-        "4b99405a84bf4646a1dddc5013b03778d7e4bafd0dafd887fa4de6bb3154f430"
+        "78efaa723c7800a15d7cbc4ded905810ccaf1658ded32a4813d94c6b7ce2d6f1"
     );
     assert_eq!(runs[0]["repeat"], 1);
     assert_eq!(runs[0]["effective_wall_cap_s"], 5400);

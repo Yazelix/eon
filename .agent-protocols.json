@@ -108,7 +108,7 @@
   "nested": [
     {
       "path": "orbit",
-      "sha256": "03cd767189273ab54078be8073e00435c7d3d804ba64513e0151d5e4012e9bbf"
+      "sha256": "4da281602bc0b1d762f0786397db8a59d35ea8f6fcf816c31907cf5446414b5a"
     },
     {
       "path": "runtime",
@@ -116,7 +116,7 @@
     },
     {
       "path": "venus",
-      "sha256": "8818b4d846361b91adcce59e81e0ba5a7af9948366ad2f0069d07d2fc274a5d5"
+      "sha256": "e70fed280ca42745966c43ad638a1dd87ff112a3871bc5003651978d2305a549"
     }
   ],
   "protocol_file": "docs/AGENT-PROTOCOLS.md"

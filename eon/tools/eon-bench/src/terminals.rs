@@ -52,8 +52,8 @@ fn help() -> String {
         "{USAGE}\n\nCompare native-VT status-reply completion or one-window process memory.\n\
 Memory seconds are rollup collection time; byte counters/window-memory.md hold memory.\n\
 No pixel-latency claim.\n\
-  --eon PATH       out-link-built Nix Eon candidate from this bench's tree (required)\n\
-  --source-tree HASH  exact git write-tree used for candidate and bench builds (required)\n\
+  --eon PATH       out-link-built Nix Eon to measure (required)\n\
+  --source-tree HASH  exact git write-tree used for the measured Eon build (required)\n\
   --renderer MODE  lavapipe (default) or /dev/dri/renderD<N>\n\
   --subject NAME   eon, foot, alacritty, kitty, ghostty, wezterm, herdr-app; repeat\n\
                    opt-in: foot-tmux, foot-zellij (one pane inside foot)\n\
@@ -777,7 +777,7 @@ pub fn run_inner(options: &Options) -> Result {
             ("failures".into(), Value::Array(failures.clone())),
             ("incomplete_cells".into(), Value::Array(incomplete)),
             ("source_tree".into(), options.source_tree.as_str().into()),
-            ("source_tree_origin".into(), "Declared --source-tree: git write-tree used for candidate and bench package builds".into()),
+            ("source_tree_origin".into(), "Declared --source-tree: git write-tree used for the measured Eon build".into()),
             ("invocation".into(), std::env::var("EON_BENCH_INVOCATION").ok().map(|s| Value::parse(&s)).transpose()?.unwrap_or(Value::Null)),
             ("eon_passed".into(), std::env::var("EON_BENCH_EON_PASSED").unwrap_or_else(|_| options.eon.display().to_string()).into()),
             ("eon_canonical".into(), options.eon.display().to_string().into()),

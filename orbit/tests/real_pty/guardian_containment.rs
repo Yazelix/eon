@@ -210,7 +210,7 @@ fn silent_worker(then: &str) -> (Finished, Duration) {
     let pid_file = directory.join("worker.pid");
     executable(
         &directory,
-        "yazelix-orbit-worker",
+        "eon-orbit-worker",
         &format!(
             "#!/bin/sh\necho $$ > '{}'\n{then}\nexec sleep 60\n",
             pid_file.display()

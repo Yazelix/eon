@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use yazelix_venus::{Color, Palette, PaletteMode, contrast_ratio};
+use eon_venus::{Color, Palette, PaletteMode, contrast_ratio};
 
 #[test]
 fn palette_contrast_is_available_to_other_consumers() {

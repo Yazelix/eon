@@ -1363,10 +1363,10 @@ fn return_to_live_has_zero_payload() {
 #[test]
 fn default_socket_directory_ignores_empty_and_relative_runtime_dir() {
     for (runtime_dir, expected) in [
-        (None, "/tmp/yazelix-orbit-1000"),
-        (Some(""), "/tmp/yazelix-orbit-1000"),
-        (Some("relative"), "/tmp/yazelix-orbit-1000"),
-        (Some("/run/user/1000"), "/run/user/1000/yazelix-orbit"),
+        (None, "/tmp/eon-orbit-1000"),
+        (Some(""), "/tmp/eon-orbit-1000"),
+        (Some("relative"), "/tmp/eon-orbit-1000"),
+        (Some("/run/user/1000"), "/run/user/1000/eon-orbit"),
     ] {
         let directory = default_socket_directory(runtime_dir.map(Into::into), || {
             assert!(

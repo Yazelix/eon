@@ -25,8 +25,8 @@ fn fixture(suite: &str) -> Value {
             .iter()
             .flat_map(|c| {
                 [
-                    cell(c.id, "orbit-detached", "yazelix-orbit"),
-                    cell(c.id, "orbit-attached", "yazelix-orbit"),
+                    cell(c.id, "orbit-detached", "eon-orbit"),
+                    cell(c.id, "orbit-attached", "eon-orbit"),
                 ]
             })
             .collect()
@@ -178,21 +178,23 @@ fn snapshot_rejects_partial_settings_bad_samples_and_failed_suites() {
     assert!(snapshot(&original[..1], "test machine").is_err());
 }
 #[test]
-fn conditions_refuse_changed_vulkan_icd_compositor_or_machine_before_timing() {
+fn preflight_refuses_changed_cell_keys_or_conditions_before_timing() {
     let snapshot = snapshot(&[fixture("orbit"), fixture("terminals")], "test machine").unwrap();
     let expected = field(&snapshot, "conditions").unwrap();
     check_conditions(expected, expected).unwrap();
     for path in [
-        vec!["terminals", "adapter", "vulkan_icd"],
-        vec!["terminals", "adapter", "compositor_version"],
-        vec!["orbit", "kernel"],
+        vec!["conditions", "terminals", "adapter", "vulkan_icd"],
+        vec!["conditions", "terminals", "adapter", "compositor_version"],
+        vec!["conditions", "orbit", "kernel"],
+        vec!["cells", "0", "key"],
     ] {
-        let mut changed = expected.clone();
+        let mut changed = snapshot.clone();
         *at(&mut changed, &path) = "different".into();
         assert!(
-            check_conditions(&changed, expected)
-                .unwrap_err()
-                .contains("conditions differ")
+            cells(&changed)
+                .and_then(|_| check_conditions(field(&changed, "conditions")?, expected))
+                .is_err(),
+            "accepted {path:?}"
         );
     }
 }

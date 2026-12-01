@@ -71,7 +71,7 @@ pub(super) const BUNDLE_AUDITS: &[(&str, &[&str])] = &[
     ("picker-ready", &["yazi", "fzf"]),
     (
         "first-shell",
-        &[".eon-wrapped", crate::bundle::VENUS, "yazelix-orbit", "nu"],
+        &[".eon-wrapped", crate::bundle::VENUS, "eon-orbit", "nu"],
     ),
 ];
 

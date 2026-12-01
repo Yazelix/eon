@@ -121,7 +121,7 @@ The focused Orbit terminal conformance cases of the black-box suite
 run under one filter:
 
 ```sh
-nix develop -c eon-test -p yazelix-orbit conformance_
+nix develop -c eon-test -p eon-orbit conformance_
 ```
 
 They cover parser continuation and terminal replies, semantic input and

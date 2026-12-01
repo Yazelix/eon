@@ -759,7 +759,7 @@ pub(crate) mod tests {
     const GOLDEN_JUDGE_V1: &str =
         "5b0e5dd30093f54cb9ab26b19bc448dfcf9743ae263ca9fcb9e167a6f5c4a789";
     pub(crate) const GOLDEN_TASK: &str =
-        "4b99405a84bf4646a1dddc5013b03778d7e4bafd0dafd887fa4de6bb3154f430";
+        "78efaa723c7800a15d7cbc4ded905810ccaf1658ded32a4813d94c6b7ce2d6f1";
 
     fn value(text: &str) -> Value {
         serde_json::from_str(text).unwrap()

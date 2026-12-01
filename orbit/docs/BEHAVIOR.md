@@ -52,18 +52,18 @@ blind to the schema.
 
 ## Command line
 
-`yazelix-orbit` takes this command line:
+`eon-orbit` takes this command line:
 
 ```sh
-yazelix-orbit serve [SOCKET] [--management-v10 SESSION_ID RUN_ID COMPONENT_GENERATION]
-                  [--ansi-palette-v1 RGB,...] [--default-colors-v1 FG,BG]
-                  [-- COMMAND ...]
+eon-orbit serve [SOCKET] [--management-v10 SESSION_ID RUN_ID COMPONENT_GENERATION]
+                [--ansi-palette-v1 RGB,...] [--default-colors-v1 FG,BG]
+                [-- COMMAND ...]
 ```
 
 It runs COMMAND, or `$SHELL`, or `/bin/sh`, as its PTY child, and peers may
 connect as soon as the child starts. Without SOCKET it listens on
-`orbit.sock` in a private `yazelix-orbit` directory under an absolute
-`$XDG_RUNTIME_DIR` (or `/tmp/yazelix-orbit-UID`), as
+`orbit.sock` in a private `eon-orbit` directory under an absolute
+`$XDG_RUNTIME_DIR` (or `/tmp/eon-orbit-UID`), as
 `default_socket_directory_ignores_empty_and_relative_runtime_dir` checks. The palette replaces the
 terminal's 16 default ANSI colors, which a palette reset restores. After the
 child exits, the server exits with the child's code, 1 for a child killed by a
@@ -1961,7 +1961,7 @@ ORB-C14's accepted native proof is `mac-proof final` at `0e47d26`, on an
 Apple M2 Mac mini with macOS 27.2, every `checks.aarch64-darwin` output
 built on that Mac. At that revision `orbit-laws` passed; the 49 real-PTY
 checks its macOS build compiled, all but `orbit-unreaped-stop`, passed; and
-native `cargo test` passed `yazelix-orbit`'s 55 unit tests and 15 of
+native `cargo test` passed Orbit's 55 unit tests and 15 of
 `tests/lifecycle.rs`'s tests.
 [ORB-C14](CONTRACTS.md) holds the environment, the earlier runs of the
 previous Rust server and of bend-orbit, and the open items; changes after
@@ -1977,7 +1977,7 @@ polls before it peeks and ignores a refused timeout.
 `eon-bench orbit` ([Benchmark harness](../../docs/DEVELOPMENT.md#benchmark-harness);
 `nix run .#bench -- orbit --out DIR` from the repository root) measures a
 release Orbit to completion without a desktop. Each sample runs a fresh
-`yazelix-orbit serve` whose child holds the workload until the harness is
+`eon-orbit serve` whose child holds the workload until the harness is
 ready: the corpora, vtebench's benchmarks, or `kitten __benchmark__`. It runs
 detached, the harness's client closed once attached, and attached, with a
 client that decodes and discards every message as fast as it can. Time runs
@@ -2261,9 +2261,9 @@ against a cargo-built host, which runs its build's worker, and take each child
 script from the source tree:
 
 ```sh
-cargo build --release --locked -p yazelix-orbit
-ORBIT_BIN=$PWD/target/release/yazelix-orbit \
-  eon-test --release -p yazelix-orbit --test real_pty --run-ignored only
+cargo build --release --locked -p eon-orbit
+ORBIT_BIN=$PWD/target/release/eon-orbit \
+  eon-test --release -p eon-orbit --test real_pty --run-ignored only
 ```
 
 The terminal-identity check also needs the `eon` entry in `share/terminfo`
@@ -2286,5 +2286,5 @@ The black-box suite, [tests/lifecycle.rs](../tests/lifecycle.rs),
 runs unmodified against Orbit with Eon's workspace suites, or alone:
 
 ```sh
-nix develop -c eon-test -p yazelix-orbit --test lifecycle
+nix develop -c eon-test -p eon-orbit --test lifecycle
 ```

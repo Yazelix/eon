@@ -13,7 +13,7 @@
 ```sh
 cargo fmt --check
 cargo check --locked
-nix develop -c eon-test -p yazelix-venus
+nix develop -c eon-test -p eon-venus
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
@@ -99,9 +99,9 @@ timeout 60s cargo test --locked --lib images_draw_in_panes_and_popups_and_refusa
 `venus-rune-candidate` is the private Rune host candidate (eon-yp6vg.7.7). It
 draws the canonical Venus grid with the hosted renderer inside one Rune
 device and frame pass. Without arguments it shows fixed fixture frames. Given
-`yazelix-venus`'s launch arguments (eon-yp6vg.7.9), it runs Venus's own
+`eon-venus`'s launch arguments (eon-yp6vg.7.9), it runs Venus's own
 application with Rune as the native host. Building the entry requires the
-non-default `candidate-rune` feature. The shipping `yazelix-venus` package
+non-default `candidate-rune` feature. The shipping `eon-venus` package
 leaves the feature off, and the Nix graph check resolves it separately. Eon's
 package also ships the entry on Linux and Apple Silicon macOS as the separate
 `venus-rune-preview` package, which `eon window new --rune-preview` opens
@@ -185,7 +185,7 @@ in `crates/rune/src/el/tx.rs`.
 Build it into a directory of its own:
 
 ```sh
-nix develop -c cargo build --locked --release -p yazelix-venus \
+nix develop -c cargo build --locked --release -p eon-venus \
   --features candidate-rune --bin venus-rune-candidate --target-dir DIR
 ```
 
@@ -215,7 +215,7 @@ frame on a second device. Set `EON_RUNE_PROOF_DIR` to keep every image pair:
 
 ```sh
 VK_ICD_FILENAMES=<mesa>/share/vulkan/icd.d/lvp_icd.x86_64.json \
-  timeout 600s cargo test --locked -p yazelix-venus --features candidate-rune \
+  timeout 600s cargo test --locked -p eon-venus --features candidate-rune \
   --lib rune_hosted_grid_matches_the_venus_parent -- --ignored
 ```
 
@@ -255,7 +255,7 @@ On Apple Silicon use a native dev shell with Metal. The forced clip test
 requires a real one-pixel difference and decodes both reported PNGs.
 
 ```sh
-cargo test --locked -p yazelix-venus --features candidate-rune \
+cargo test --locked -p eon-venus --features candidate-rune \
   --lib rune_differential -- --ignored --nocapture --test-threads=1
 ```
 
@@ -270,4 +270,4 @@ empty value uses the system temporary directory.
 
 ## AppKit event-path driver
 
-`venus/tests/appkit_event_driver.rs` (`harness = false`, paired with Linux `eon-bench events` under `eon-33cww.4.2`) runs 2-process isolated AppKit event-path proofs (`static-echo`, `moving-caret-30`, `moving-caret-60`, `held-repeat`, `configure-storm`, `modifier-storm`) against both `run_venus()` and `run_rune_candidate()` using `NSTextInputClient`, `dispatch2` main-queue dispatch, `mac-proof`'s `CGEvent` helpers, and Venus's `EON_BENCH_TRACE` stream (`present_revision`, `rebuild_begin`, `rebuild_end`, `resized`, `input`, `input_end`, `input_rejected`, `key_released`). Shared verdicts live in `venus/tests/appkit_event_driver/judge.rs` and run everywhere via `venus/tests/appkit_event_judge.rs`. On Apple Silicon macOS, `mac-proof run` invokes it automatically via `nix develop --command cargo test --locked -p yazelix-venus [--features candidate-rune] --test appkit_event_driver -- --host <venus|rune> --orbit <yazelix-orbit> --mac-proof <mac-proof> --only <fixtures> --deadline 180` with `EON_APPKIT_PROOF_OUT=<dir>` and `EON_APPKIT_RUN_ROOT=/tmp/ev-<pid>-<step>`.
+`venus/tests/appkit_event_driver.rs` (`harness = false`, paired with Linux `eon-bench events` under `eon-33cww.4.2`) runs 2-process isolated AppKit event-path proofs (`static-echo`, `moving-caret-30`, `moving-caret-60`, `held-repeat`, `configure-storm`, `modifier-storm`) against both `run_venus()` and `run_rune_candidate()` using `NSTextInputClient`, `dispatch2` main-queue dispatch, `mac-proof`'s `CGEvent` helpers, and Venus's `EON_BENCH_TRACE` stream (`present_revision`, `rebuild_begin`, `rebuild_end`, `resized`, `input`, `input_end`, `input_rejected`, `key_released`). Shared verdicts live in `venus/tests/appkit_event_driver/judge.rs` and run everywhere via `venus/tests/appkit_event_judge.rs`. On Apple Silicon macOS, `mac-proof run` invokes it automatically via `nix develop --command cargo test --locked -p eon-venus [--features candidate-rune] --test appkit_event_driver -- --host <venus|rune> --orbit <eon-orbit> --mac-proof <mac-proof> --only <fixtures> --deadline 180` with `EON_APPKIT_PROOF_OUT=<dir>` and `EON_APPKIT_RUN_ROOT=/tmp/ev-<pid>-<step>`.
