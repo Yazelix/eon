@@ -4,6 +4,7 @@ use crate::errno;
 use libghostty_vt::{
     Error as GhosttyError, RenderState, Terminal,
     color::Rgb as RgbColor,
+    fmt::{Format, Formatter},
     grid_ref::GridRef,
     kitty::graphics::{Graphics as Storage, Image, ImageFormat},
     point::{Coordinate, Point},
@@ -12,6 +13,7 @@ use libghostty_vt::{
         Snapshot,
     },
     screen::{CellContentTag, CellWide as GhosttyCellWidth, Screen as GhosttyScreen},
+    selection::Selection,
     style::{Style, StyleColor as GhosttyStyleColor, Underline as GhosttyUnderline},
     terminal::CursorStyle as GhosttyCursorShape,
 };
@@ -565,6 +567,48 @@ pub(crate) fn title_and_directory<'a>(terminal: &'a Terminal<'static, '_>) -> (&
         std::str::from_utf8(bytes.unwrap_or_default()).unwrap_or_default()
     };
     (text(terminal.title()), text(terminal.pwd()))
+}
+
+/// Plain text of `selection`, or of the active screen's retained history and
+/// live area when None: one line per row, or per logical line with `unwrap`,
+/// through [`plain_lines`], with wide-cell spacers omitted. libghostty's own
+/// trim stays off: it treats a blank cell that carries a combining mark as
+/// blank and drops the mark.
+pub(crate) fn plain_text<'t>(
+    terminal: &'t Terminal<'static, '_>,
+    selection: Option<Selection<'t>>,
+    unwrap: bool,
+) -> Option<String> {
+    let mut formatter = Formatter::new(terminal).ok()?;
+    formatter
+        .set_format(Format::Plain)
+        .ok()?
+        .set_unwrap(unwrap)
+        .ok()?
+        .set_trim(false)
+        .ok()?
+        .set_selection(selection)
+        .ok()?;
+    let bytes = formatter.format_alloc(None).ok()?;
+    Some(plain_lines(std::str::from_utf8(&bytes).ok()?))
+}
+
+/// The text with each line's trailing spaces and the trailing blank lines
+/// trimmed, and every control character but line feeds as U+FFFD, holding no
+/// more memory than it needs: a copy keeps it.
+fn plain_lines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split('\n') {
+        out.extend(
+            line.trim_end_matches(' ')
+                .chars()
+                .map(|c| if c.is_control() { '\u{fffd}' } else { c }),
+        );
+        out.push('\n');
+    }
+    out.truncate(out.trim_end_matches('\n').len());
+    out.shrink_to_fit();
+    out
 }
 
 /// Up to one viewport of rows beyond the viewport, nearest first, bounded like a frame.
@@ -1721,6 +1765,16 @@ mod tests {
                 edge_reached: true,
                 rows: Vec::new(),
             }
+        );
+    }
+
+    /// Each line loses its trailing spaces and the text its trailing blank
+    /// lines; every control but line feeds becomes U+FFFD.
+    #[test]
+    fn plain_lines_trim_spaces_and_replace_controls() {
+        assert_eq!(
+            plain_lines("a\u{1b}b\tc\u{85}\r\nd \u{301}  \n  \n\n"),
+            "a\u{fffd}b\u{fffd}c\u{fffd}\u{fffd}\nd \u{301}"
         );
     }
 }

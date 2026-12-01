@@ -1,7 +1,9 @@
 //! Eon-owned EONW workspace protocol: the versioned codec, and the Reserved
 //! Stop, whose bytes and the six-byte prefix of every message (`EONW` and
 //! the little-endian version) no revision changes.
+#![forbid(unsafe_code)]
 
+pub mod launch;
 pub mod shortcuts;
 pub mod stop;
 pub mod update;

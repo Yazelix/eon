@@ -8,13 +8,16 @@ publish = false
 
 [dependencies]
 eon-manifest = { path = "../eon-manifest" }
+eon-process = { path = "../eon-process" }
 eon-runtime = { path = "../../../runtime/crates/eon-runtime" }
 eon-workspace-protocol = { path = "../../../runtime/crates/eon-workspace-protocol" }
 libc = "=0.2.189"
 rustix = { version = "=1.1.4", default-features = false, features = ["event", "fs", "process", "std", "termios"] }
 serde_json = "=1.0.151"
+toml = { version = "=1.1.4", default-features = false, features = ["parse", "serde", "std", "display"] }
 
 [dev-dependencies]
+eon-test-support = { path = "../eon-test-support" }
 rustix = { version = "=1.1.4", default-features = false, features = ["net", "pty"] }
 tempfile = "=3.27.0"
 rmp = "=0.8.15"

@@ -1751,7 +1751,7 @@ fn tab_directory_labels_use_current_position_and_bounded_path_context() {
 
 #[test]
 fn rounded_chip_percentages_select_the_shown_grade() {
-    use crate::{CpuReadings, CpuTimes, DiskUse, Load, LoadLevels, RamUse};
+    use crate::{CpuReadings, CpuTimes, DEFAULT_LOAD, DiskUse, Load, RamUse};
     use std::time::{Duration, Instant};
 
     for (busy, shown, grade) in [
@@ -1760,7 +1760,7 @@ fn rounded_chip_percentages_select_the_shown_grade() {
         (895, 90, Load::Critical),
     ] {
         let now = Instant::now();
-        let levels = LoadLevels::default();
+        let levels = DEFAULT_LOAD;
         let times = |busy, idle| {
             CpuTimes::parse(&format!(
                 "cpu {busy} 0 0 {idle} 0 0 0 0\ncpu0 0 0 0 0 0 0 0 0"
@@ -1802,11 +1802,11 @@ fn rounded_chip_percentages_select_the_shown_grade() {
 
 #[test]
 fn cpu_ram_and_disk_share_three_inclusive_use_levels() {
-    use crate::{BarItem, CpuReadings, CpuTimes, DiskUse, Load, LoadLevels, RamUse};
+    use crate::{BarItem, CpuReadings, CpuTimes, DEFAULT_LOAD, DiskUse, Load, RamUse};
     use std::time::{Duration, Instant};
 
     let snapshot = one_pane_snapshot();
-    let levels = LoadLevels::default();
+    let levels = DEFAULT_LOAD;
     for (percent, load, cpu_words, ram_words, disk_words) in [
         (59, Load::Normal, "", "", ""),
         (
@@ -1914,11 +1914,11 @@ fn cpu_ram_and_disk_share_three_inclusive_use_levels() {
 
 #[test]
 fn cpu_and_ram_chips_colour_under_load_and_say_so() {
-    use crate::{CpuReadings, CpuTimes, Load, LoadLevels, RamUse};
+    use crate::{BarLoad, CpuReadings, CpuTimes, DEFAULT_LOAD, Load, RamUse};
     use eon_workspace_protocol::v51::{Pane, PopupGeometry, Tab};
     use std::time::{Duration, Instant};
 
-    let levels = LoadLevels::default();
+    let levels = DEFAULT_LOAD;
     let ram = |percent: u64, levels| {
         RamUse::parse(&format!(
             "MemTotal: 10000000 kB\nMemAvailable: {} kB\n",
@@ -1965,10 +1965,8 @@ fn cpu_and_ram_chips_colour_under_load_and_say_so() {
             format!("RAM\n{used} GiB used of 9.5 GiB{line}")
         );
     }
-    let configured = LoadLevels {
-        ram_notice_percent: 50,
-        ram_warning_percent: 50,
-        ram_critical_percent: 50,
+    let configured = BarLoad {
+        ram: [50, 50, 50],
         ..levels
     };
     assert_eq!(ram(49, configured).load, Load::Normal);
@@ -2093,11 +2091,9 @@ fn cpu_and_ram_chips_colour_under_load_and_say_so() {
             .is_none()
     );
     // Configured levels and windows apply.
-    let quick = LoadLevels {
-        cpu_notice_percent: 50,
-        cpu_warning_percent: 50,
-        cpu_critical_percent: 50,
-        cpu_average: Duration::from_secs(4),
+    let quick = BarLoad {
+        cpu: [50, 50, 50],
+        cpu_average_seconds: 4,
         ..levels
     };
     let mut readings = CpuReadings::default();
@@ -2110,10 +2106,9 @@ fn cpu_and_ram_chips_colour_under_load_and_say_so() {
     // an idle interval then a busy one is 67% over the last 3 of 4 seconds, and 50% over the last
     // 4 of 4.5 seconds when the idle interval took 2.5 of them.
     for (window, busy_at, average) in [(3, [2.0, 4.0], 67), (4, [2.5, 4.5], 50)] {
-        let levels = LoadLevels {
-            cpu_notice_percent: 1,
-            cpu_warning_percent: 1,
-            cpu_average: Duration::from_secs(window),
+        let levels = BarLoad {
+            cpu: [1, 1, levels.cpu[2]],
+            cpu_average_seconds: window,
             ..levels
         };
         let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
@@ -2225,10 +2220,10 @@ fn cpu_and_ram_chips_colour_under_load_and_say_so() {
 
 #[test]
 fn a_failed_cpu_reading_restarts_the_average_window() {
-    use crate::{CpuReadings, CpuTimes, LoadLevels};
+    use crate::{CpuReadings, CpuTimes, DEFAULT_LOAD};
     use std::time::{Duration, Instant};
 
-    let levels = LoadLevels::default();
+    let levels = DEFAULT_LOAD;
     let start = Instant::now();
     let gap = Duration::from_secs(3);
     let (mut busy, mut idle) = (0, 0);
@@ -2265,10 +2260,10 @@ fn a_failed_cpu_reading_restarts_the_average_window() {
 
 #[test]
 fn disk_chip_shows_filesystem_use_and_colours_only_when_filling_up() {
-    use crate::{BarItem, DiskUse, Load, LoadLevels};
+    use crate::{BarItem, BarLoad, DEFAULT_LOAD, DiskUse, Load};
     use eon_workspace_protocol::v51::{Pane, PopupGeometry, Tab};
 
-    let levels = LoadLevels::default();
+    let levels = DEFAULT_LOAD;
     // A 1000 GiB filesystem with no root reserve, `percent` used.
     let disk = |percent: u64, levels| {
         let gib = 1 << 18;
@@ -2309,10 +2304,8 @@ fn disk_chip_shows_filesystem_use_and_colours_only_when_filling_up() {
             )
         );
     }
-    let configured = LoadLevels {
-        disk_notice_percent: 50,
-        disk_warning_percent: 50,
-        disk_critical_percent: 70,
+    let configured = BarLoad {
+        disk: [50, 50, 70],
         ..levels
     };
     assert_eq!(disk(49, configured).load, Load::Normal);
@@ -2448,7 +2441,7 @@ fn eon_icon_leads_the_bar_and_survives_tab_overflow() {
     };
     let used = crate::RamUse::parse("MemTotal: 100000 kB\nMemAvailable: 50000 kB\n")
         .unwrap()
-        .rated(crate::LoadLevels::default());
+        .rated(crate::DEFAULT_LOAD);
     let mut states = [false; 2];
     for scale in [1.0, 1.25, 2.0] {
         let metrics = CellMetrics::for_scale(scale);
@@ -2634,10 +2627,10 @@ fn reading_slots_only_grow_and_reflow_at_one_hundred_percent() {
                     (100 - ram_percent) * 1000
                 ))
                 .unwrap()
-                .rated(crate::LoadLevels::default());
+                .rated(crate::DEFAULT_LOAD);
                 let disk = DiskUse::of(100, 100 - disk_percent, 100 - disk_percent, 4096, "/")
                     .unwrap()
-                    .rated(crate::LoadLevels::default());
+                    .rated(crate::DEFAULT_LOAD);
                 let scene = WorkspaceScene::from_snapshot_with_bar(
                     &snapshot,
                     EonBar {
@@ -2770,7 +2763,7 @@ fn live_items_never_show_or_hide_the_icon_or_move_the_tabs() {
         sidebar: eon_workspace_protocol::v51::Sidebar::Open,
         attention_queue: Vec::new(),
     };
-    let levels = crate::LoadLevels::default();
+    let levels = crate::DEFAULT_LOAD;
     let ram = |available: u32| {
         crate::RamUse::parse(&format!(
             "MemTotal: 100000 kB\nMemAvailable: {available} kB\n"
@@ -3132,7 +3125,7 @@ fn a_full_bar_with_room_shows_the_icon() {
         observed_at,
         windows: vec![weekly(None), weekly(Some("Fable"))],
     };
-    let levels = crate::LoadLevels::default();
+    let levels = crate::DEFAULT_LOAD;
     let ram = crate::RamUse::parse("MemTotal: 100000 kB\nMemAvailable: 50000 kB\n")
         .unwrap()
         .rated(levels);
@@ -3279,7 +3272,7 @@ fn shortcuts_and_close_end_the_bar_one_edge_from_the_corner() {
     let snapshot = one_pane_snapshot();
     let used = crate::RamUse::parse("MemTotal: 100000 kB\nMemAvailable: 50000 kB\n")
         .unwrap()
-        .rated(crate::LoadLevels::default());
+        .rated(crate::DEFAULT_LOAD);
     for scale in [1.0, 1.25, 2.0] {
         let metrics = CellMetrics::for_scale(scale);
         let width = 1280.0 * scale as f32;
@@ -4378,93 +4371,287 @@ fn gpu_yields_before_disk_in_reversed_display_order() {
     assert!(saw_disk_without_gpu && saw_all);
 }
 
-#[test]
-fn quota_shortfall_requires_minimum_history_across_window_durations() {
-    let observed_at = 2_000_000;
-    let window = |duration_minutes: u32, elapsed_seconds: u64, remaining_percent: u8| {
-        let total = u64::from(duration_minutes) * 60;
-        QuotaWindow {
-            duration_minutes,
-            remaining_percent,
-            resets_at: Some(observed_at + total.saturating_sub(elapsed_seconds)),
-            scope: None,
-        }
-    };
-    // Case 1 (Google Ultra 7d, ~10m old, 99% remaining) and Case 2 stateless (Gemini 7d, ~20m, 97%).
-    assert_eq!(
-        quota_shortfall(&window(10_080, 10 * 60, 99), observed_at, None),
-        None
-    );
-    assert_eq!(
-        quota_shortfall(&window(10_080, 20 * 60, 97), observed_at, None),
-        None
-    );
+const PACE_PROVIDERS: [QuotaProvider; 3] = [
+    QuotaProvider::Codex,
+    QuotaProvider::Claude,
+    QuotaProvider::Google,
+];
 
-    // Exact boundary table: min_elapsed = min(duration / 10, 4h), min_used = 5%.
-    for (duration_minutes, elapsed_seconds, remaining_percent, expected) in [
-        // 5h (300m -> gate 30m = 1_800s)
-        (300, 1_799, 90, None),
-        (300, 1_800, 96, None),
-        (300, 1_800, 95, Some(-1.0)),
-        (300, 1_800, 85, Some(1.0 / 3.0)),
-        // 7d (10_080m -> gate capped at 4h = 14_400s)
-        (10_080, 14_399, 85, None),
-        (10_080, 14_400, 96, None),
-        (10_080, 14_400, 95, Some(11.0 / 21.0)),
-        // eon-7aw48 regression guard: 5h into 7d with 15% used stays judged red (~5d15h early).
-        (10_080, 18_000, 85, Some(101.0 / 126.0)),
-        // Arbitrary durations: 1m (6s), 1h (6m), 1d (2h24m), 30d (capped at 4h).
-        (1, 5, 80, None),
-        (1, 6, 96, None),
-        (1, 6, 90, Some(0.0)),
-        (60, 359, 80, None),
-        (60, 360, 96, None),
-        (60, 360, 90, Some(0.0)),
-        (1_440, 8_639, 80, None),
-        (1_440, 8_640, 96, None),
-        (1_440, 8_640, 90, Some(0.0)),
-        (43_200, 14_399, 80, None),
-        (43_200, 14_400, 96, None),
-        (
-            43_200,
-            14_400,
-            95,
-            Some(1.0 - (14_400.0 / 2_592_000.0) / 0.05),
+/// A window's length, reset-move tolerance `min(T / 20, 5m)` and history gate `min(T / 10, 4h)`.
+fn pace_bounds(minutes: u32) -> (u64, u64, u64) {
+    let total = u64::from(minutes) * 60;
+    (total, (total / 20).min(300), (total / 10).min(4 * 3600))
+}
+
+/// PRESENTATION.md's pace: exhausted quota is always judged; otherwise only after the history
+/// gate and 5% used since the window start, or since the re-anchoring `(time, remaining)`.
+fn spec_pace(minutes: u32, t: u64, reset: u64, rem: u8, rebase: Option<(u64, u8)>) -> Option<f64> {
+    let (total, _, gate) = pace_bounds(minutes);
+    let left = reset.saturating_sub(t).min(total);
+    if rem == 0 {
+        return Some(left as f64 / total as f64);
+    }
+    let (elapsed, used) = rebase.map_or((total - left, 100 - rem), |(at, from)| {
+        (t - at, from.saturating_sub(rem))
+    });
+    (elapsed >= gate && used >= 5).then(|| {
+        let empty_in = f64::from(rem) * elapsed as f64 / f64::from(used);
+        ((left as f64 - empty_in) / total as f64).max(-1.0)
+    })
+}
+
+type SpecTrack = Option<(u64, Option<(u64, u8)>)>;
+
+/// PRESENTATION.md's re-anchoring of one window's `(anchor, rebase)`: a reset within tolerance of
+/// the anchor is the same window (a rise lifts the rebase), a later reset at or after expiry rolls
+/// over, and any other move drops prior usage from this reading.
+fn spec_observe(track: &mut SpecTrack, minutes: u32, t: u64, rem: u8, reset: u64) {
+    let tolerance = pace_bounds(minutes).1;
+    *track = Some(match *track {
+        None => (reset, None),
+        Some((anchor, rebase)) if reset.abs_diff(anchor) <= tolerance => (
+            anchor,
+            rebase.map(|(at, from)| if rem > from { (t, rem) } else { (at, from) }),
         ),
-    ] {
-        let actual = quota_shortfall(
-            &window(duration_minutes, elapsed_seconds, remaining_percent),
-            observed_at,
-            None,
-        );
-        match (actual, expected) {
-            (None, None) => {}
-            (Some(a), Some(e)) => assert!(
-                (a - e).abs() < 1e-3,
-                "dur={duration_minutes}m elapsed={elapsed_seconds}s rem={remaining_percent}%: {a} != {e}"
-            ),
-            _ => panic!(
-                "dur={duration_minutes}m elapsed={elapsed_seconds}s rem={remaining_percent}%: {actual:?} != {expected:?}"
-            ),
+        Some((anchor, _)) if t >= anchor && reset > anchor => (reset, None),
+        Some(_) => (reset, Some((t, rem))),
+    });
+}
+
+fn same_pace(actual: Option<f32>, expected: Option<f64>) -> bool {
+    let close = |(actual, expected): (f64, f64)| (actual - expected).abs() < 1e-3;
+    actual
+        .map(f64::from)
+        .zip(expected)
+        .map_or(actual.is_none() && expected.is_none(), close)
+}
+
+/// Applies a snapshot with `provider`'s reading, or with no quota reading at all.
+fn push_reading(
+    model: &mut crate::WorkspaceModel,
+    provider: Option<QuotaProvider>,
+    observed_at: u64,
+    state: CodexQuotaState,
+    windows: Vec<QuotaWindow>,
+) {
+    use eon_workspace_protocol::v51::{ClaudeQuota, ClaudeQuotaState, Response};
+    let reading = Some((observed_at, state, windows));
+    match provider {
+        Some(QuotaProvider::Codex) => push_q(model, reading, None),
+        Some(QuotaProvider::Google) => push_q(model, None, reading.map(|(at, _, w)| (at, w))),
+        Some(QuotaProvider::Claude) => {
+            let mut snapshot = one_pane_snapshot();
+            snapshot.claude_quota = reading.map(|(observed_at, _, windows)| ClaudeQuota {
+                state: ClaudeQuotaState::Fresh,
+                observed_at,
+                windows,
+            });
+            model.apply(Response::Snapshot(snapshot));
+        }
+        None => push_q(model, None, None),
+    }
+}
+
+/// The pace that `provider`'s chip shows for its `minutes` window.
+fn chip_pace(model: &crate::WorkspaceModel, provider: QuotaProvider, minutes: u32) -> Option<f32> {
+    let item = match (provider, minutes) {
+        (QuotaProvider::Codex, 300) => BarItem::CodexQuota5h,
+        (QuotaProvider::Codex, _) => BarItem::CodexQuota7d,
+        (QuotaProvider::Claude, 300) => BarItem::ClaudeQuota5h,
+        (QuotaProvider::Claude, _) => BarItem::ClaudeQuota7d,
+        (QuotaProvider::Google, _) => BarItem::GoogleQuota {
+            scope: "Gemini Models".into(),
+            duration_minutes: minutes,
+        },
+    };
+    q_paces(model, &[item])[0]
+}
+
+fn pace_scope(provider: QuotaProvider) -> Option<&'static str> {
+    (provider == QuotaProvider::Google).then_some("Gemini Models")
+}
+
+/// Minimum history at each threshold ±1 across durations on both sides of the 4h cap, and
+/// exhausted windows before their start, mid-window, at reset and after expiry (eon-gz0vi).
+#[test]
+fn quota_shortfall_needs_minimum_history_at_every_threshold() {
+    let t = 2_000_000;
+    let mut cells = Vec::new();
+    for minutes in [1, 60, 300, 1_440, 10_080, 43_200] {
+        let (total, _, gate) = pace_bounds(minutes);
+        for reset in [t + total - gate + 1, t + total - gate] {
+            cells.extend([96, 95, 85].map(|rem| (minutes, reset, rem)));
         }
     }
-
-    // Exhausted windows are always judged, even minutes after reset or at/before window start.
-    for (duration_minutes, resets_in, expected) in [
-        (10_080, 604_800 - 600, 604_200.0 / 604_800.0),
-        (300, 18_000 - 60, 17_940.0 / 18_000.0),
-        (300, 18_060, 1.0),
-        (300, 0, 0.0),
-    ] {
-        let exhausted = QuotaWindow {
-            duration_minutes,
-            remaining_percent: 0,
-            resets_at: Some(observed_at + resets_in),
-            scope: None,
-        };
-        let actual = quota_shortfall(&exhausted, observed_at, None).expect("exhausted is judged");
-        assert!((actual - expected).abs() < 1e-3, "{actual} != {expected}");
+    for minutes in [300, 10_080] {
+        let total = pace_bounds(minutes).0;
+        cells.extend([t + total + 60, t + total / 2, t, t - 60].map(|reset| (minutes, reset, 0)));
     }
+    for &(minutes, reset, rem) in &cells {
+        let actual = quota_shortfall(&qw(minutes, rem, Some(reset), None), t, None);
+        let expected = spec_pace(minutes, t, reset, rem, None);
+        let cell = format!("{minutes}m reset {reset} {rem}%: {actual:?} != {expected:?}");
+        assert!(same_pace(actual, expected), "{cell}");
+    }
+    assert_eq!(cells.len(), 6 * 2 * 3 + 2 * 4, "frontier");
+}
+
+/// Reset moves, jitter, drift and rollovers through every provider's chip: each reading's pace
+/// follows the spec's re-anchoring, with heavy prior usage that natural timing would judge.
+#[test]
+fn quota_pace_reanchors_only_on_material_moves() {
+    let a0 = 50_000_000;
+    let (mut cases, mut failures, mut outcomes, mut rollovers) =
+        (0, Vec::new(), [[0_usize; 2]; 3], 0);
+    for (provider, minutes) in PACE_PROVIDERS
+        .into_iter()
+        .flat_map(|p| [(p, 300), (p, 10_080)])
+    {
+        let (total, tol, gate) = pace_bounds(minutes);
+        let (tol, total) = (tol as i64, total as i64);
+        for shifts in [
+            &[0][..],
+            &[tol],
+            &[tol + 1],
+            &[-tol - 1],
+            &[3 * 86_400],
+            &[total],
+            &[tol, tol + 1],
+            &[-tol, tol],
+        ] {
+            for (moved_at, late, used) in [a0 - total as u64 / 4, a0 - 1, a0]
+                .into_iter()
+                .flat_map(|at| [(at, 0, 4), (at, 0, 5), (at, 1, 4), (at, 1, 5)])
+            {
+                let mut readings = vec![(a0 - total as u64 / 2, 60, a0)];
+                for (step, shift) in (0..).zip(shifts) {
+                    readings.push((moved_at + 60 * step, 60, a0.wrapping_add_signed(*shift)));
+                }
+                let (last, _, reset) = readings[readings.len() - 1];
+                let end = last + gate - 1 + late;
+                readings.push((end, 60 - used, reset));
+                let (mut model, mut track) = (crate::WorkspaceModel::default(), None);
+                let mut step = |(t, rem, reset): (u64, u8, u64)| {
+                    let window = qw(minutes, rem, Some(reset), pace_scope(provider));
+                    push_reading(
+                        &mut model,
+                        Some(provider),
+                        t,
+                        CodexQuotaState::Fresh,
+                        vec![window],
+                    );
+                    spec_observe(&mut track, minutes, t, rem, reset);
+                    let expected = spec_pace(minutes, t, reset, rem, track.unwrap().1);
+                    let actual = chip_pace(&model, provider, minutes);
+                    if !same_pace(actual, expected) {
+                        let cell = format!("{provider:?} {minutes}m {shifts:?} moved {moved_at}");
+                        failures.push(format!("{cell} t {t} {rem}%: {actual:?} != {expected:?}"));
+                    }
+                    (expected.is_some(), track.unwrap())
+                };
+                let mut outcome = (false, (0, None));
+                for reading in readings {
+                    outcome = step(reading);
+                }
+                let (judged, (anchor, rebase)) = outcome;
+                if rebase.is_some() {
+                    // A genuine rollover drops the rebase: natural timing judges 43% used,
+                    // where the stale rebase would see only 3%.
+                    let t = (end + gate).max(anchor) + 1;
+                    rollovers += usize::from(step((t, 57, t + total as u64 - gate)).0);
+                }
+                let class = [rebase.is_some(), anchor != a0].iter().position(|c| *c);
+                outcomes[class.unwrap_or(2)][usize::from(judged)] += 1;
+                cases += 1;
+            }
+        }
+    }
+    let shown = &failures[..failures.len().min(20)];
+    assert!(
+        failures.is_empty(),
+        "{} readings: {shown:#?}",
+        failures.len()
+    );
+    // Rebased and rolled-over windows meet both sides of the gate; carried usage is judged, and
+    // every rebased window's genuine rollover is judged by natural timing.
+    let [rebased, rolled, same] = outcomes;
+    let covered = rebased.iter().chain(&rolled).all(|n| *n > 0) && same[1] > 0;
+    assert!(covered, "{outcomes:?}");
+    assert_eq!(rollovers, rebased[0] + rebased[1], "rollovers");
+    assert_eq!(cases, 3 * 2 * 8 * 3 * 4, "frontier");
+}
+
+/// Blips before expiry keep a re-anchored track, so the next reading still measures from the
+/// move; a reading at `anchor + tolerance` prunes it, and a missing provider never does (eon-h1vpr).
+#[test]
+fn quota_tracks_survive_blips_until_expiry() {
+    use CodexQuotaState::{Blocked, Fresh, Unknown};
+    let a0 = 60_000_000;
+    let mut cases = 0;
+    for (provider, minutes) in PACE_PROVIDERS
+        .into_iter()
+        .flat_map(|p| [(p, 300), (p, 10_080)])
+    {
+        let modes = [
+            "missing",
+            "reset-less",
+            "other window",
+            "no windows",
+            "blocked",
+            "unknown",
+        ];
+        let codex = provider == QuotaProvider::Codex;
+        let (total, tol, gate) = pace_bounds(minutes);
+        let (scope, moved_at, a1) = (pace_scope(provider), a0 - total / 4, a0 + 3 * tol);
+        let read = |model: &mut _, t, rem, reset| {
+            push_reading(
+                model,
+                Some(provider),
+                t,
+                Fresh,
+                vec![qw(minutes, rem, reset, scope)],
+            );
+        };
+        // Google's other window is another group's; Codex's and Claude's the other duration.
+        let other = match provider {
+            QuotaProvider::Google => qw(minutes, 60, Some(a1), Some("Claude")),
+            _ => qw(10_380 - minutes, 60, Some(a1), None),
+        };
+        for mode in &modes[..if codex { 6 } else { 4 }] {
+            for at in [a1 - total / 8, a1 + tol - 1, a1 + tol] {
+                let mut model = crate::WorkspaceModel::default();
+                read(&mut model, a0 - total / 2, 60, Some(a0));
+                read(&mut model, moved_at, 60, Some(a1));
+                let (state, windows) = match *mode {
+                    "blocked" => (Blocked, vec![]),
+                    "unknown" => (Unknown, vec![]),
+                    "reset-less" => (Fresh, vec![qw(minutes, 60, None, scope)]),
+                    "other window" => (Fresh, vec![other.clone()]),
+                    _ => (Fresh, vec![]),
+                };
+                let reading = (*mode != "missing").then_some(provider);
+                push_reading(&mut model, reading, at, state, windows);
+                let kept = model.quota_pace().tracks.iter().any(|track| {
+                    let key = &track.key;
+                    (key.provider, key.duration_minutes, key.scope.as_deref())
+                        == (provider, minutes, scope)
+                });
+                let label = format!("{provider:?} {minutes}m {mode} at {at}");
+                assert_eq!(kept, *mode == "missing" || at < a1 + tol, "{label}");
+                if at < a1 {
+                    read(&mut model, at + gate, 56, Some(a1));
+                    let actual = chip_pace(&model, provider, minutes);
+                    let expected = spec_pace(minutes, at + gate, a1, 56, Some((moved_at, 60)));
+                    assert!(
+                        same_pace(actual, expected),
+                        "{label}: {actual:?} != {expected:?}"
+                    );
+                }
+                cases += 1;
+            }
+        }
+    }
+    assert_eq!(cases, (6 + 4 + 4) * 2 * 3, "frontier");
 }
 
 #[test]
@@ -4557,8 +4744,7 @@ fn quota_pace_suppression_applies_to_codex_claude_and_google() {
 fn quota_reset_movement_reanchors_window_and_drops_prior_usage() {
     use crate::WorkspaceModel;
     use eon_workspace_protocol::v51::{
-        ClaudeQuota, ClaudeQuotaState, CodexQuota, GoogleQuota, GoogleQuotaState,
-        Response as WorkspaceResponse,
+        GoogleQuota, GoogleQuotaState, Response as WorkspaceResponse,
     };
 
     let render = |model: &WorkspaceModel, items: &[BarItem]| {
@@ -4577,15 +4763,6 @@ fn quota_reset_movement_reanchors_window_and_drops_prior_usage() {
             None,
         )
     };
-    let window = |duration_minutes: u32,
-                  remaining_percent: u8,
-                  resets_at: Option<u64>,
-                  scope: Option<&str>| QuotaWindow {
-        duration_minutes,
-        remaining_percent,
-        resets_at,
-        scope: scope.map(str::to_owned),
-    };
     let google_items = [
         BarItem::GoogleQuota {
             scope: "Gemini Models".into(),
@@ -4596,9 +4773,6 @@ fn quota_reset_movement_reanchors_window_and_drops_prior_usage() {
             duration_minutes: 10_080,
         },
     ];
-    let codex_claude_items = [BarItem::CodexQuota7d, BarItem::ClaudeQuota7d];
-    let codex_7d = [BarItem::CodexQuota7d];
-    let codex_5h = [BarItem::CodexQuota5h];
     let google_snap = |observed_at, state, windows| {
         let mut s = one_pane_snapshot();
         s.google_quota = Some(GoogleQuota {
@@ -4608,258 +4782,12 @@ fn quota_reset_movement_reanchors_window_and_drops_prior_usage() {
         });
         s
     };
-    let pair_snap = |observed_at, codex_rem, codex_reset, claude_rem, claude_reset| {
-        let mut s = one_pane_snapshot();
-        s.codex_quota = Some(CodexQuota {
-            state: CodexQuotaState::Fresh,
-            observed_at,
-            windows: vec![window(10_080, codex_rem, Some(codex_reset), None)],
-        });
-        s.claude_quota = Some(ClaudeQuota {
-            state: ClaudeQuotaState::Fresh,
-            observed_at,
-            windows: vec![window(10_080, claude_rem, Some(claude_reset), None)],
-        });
-        s
-    };
-    let codex_snap = |obs, dur, rem, reset, state| {
-        let mut s = one_pane_snapshot();
-        s.codex_quota = Some(CodexQuota {
-            state,
-            observed_at: obs,
-            windows: if matches!(state, CodexQuotaState::Fresh | CodexQuotaState::Stale) {
-                vec![window(dur, rem, reset, None)]
-            } else {
-                Vec::new()
-            },
-        });
-        s
-    };
     let apply = |model: &mut WorkspaceModel, snap: Snapshot| {
         model.apply(WorkspaceResponse::Snapshot(snap));
     };
 
-    // 1. Lucca's exact Case 2 timeline (Google Gemini 7d): resets_at shifts +8h29m mid-window.
-    let t_0413 = 1_795_234_380; // 2026-11-21 04:13Z
-    let r_old = t_0413 + 604_800 - 3 * 60; // 28 Nov 04:10Z
-    let t_1259 = t_0413 + 8 * 3600 + 46 * 60; // 12:59Z
-    let r_moved = r_old + 8 * 3600 + 29 * 60; // 28 Nov 12:39Z
-    let t_1700 = t_1259 + 4 * 3600 + 60; // 4h01m after rebase
-    let t_1701 = t_1700 + 60; // 4h02m after rebase
-    let mut model = WorkspaceModel::default();
-    for (obs, rem, reset, msg) in [
-        (t_0413, 99, r_old, "initial young window"),
-        (t_1259, 97, r_moved, "mid-window +8h29m shift re-anchors"),
-        (
-            t_1700,
-            95,
-            r_moved,
-            "prior 3% usage must not count toward post-rebase 5% threshold",
-        ),
-    ] {
-        apply(
-            &mut model,
-            google_snap(
-                obs,
-                GoogleQuotaState::Fresh,
-                vec![window(10_080, rem, Some(reset), Some("Gemini Models"))],
-            ),
-        );
-        assert_eq!(render(&model, &google_items).quotas[0].pace, None, "{msg}");
-    }
-    apply(
-        &mut model,
-        google_snap(
-            t_1701,
-            GoogleQuotaState::Fresh,
-            vec![window(10_080, 92, Some(r_moved), Some("Gemini Models"))],
-        ),
-    );
-    let expected =
-        (((r_moved - t_1701) as f64 - 92.0 * (t_1701 - t_1259) as f64 / 5.0) / 604_800.0) as f32;
-    let actual = render(&model, &google_items).quotas[0]
-        .pace
-        .expect("5% used over >4h since rebase is judged");
-    assert!((actual - expected).abs() < 1e-3, "{actual} != {expected}");
-
-    // 2. Regression: shift occurring 1m (or 1s) BEFORE expiry must NOT be treated as rollover.
-    let r_exp = 3_000_000;
-    let r_shifted = r_exp + 3 * 86_400;
-    let mut near_expiry = WorkspaceModel::default();
-    apply(
-        &mut near_expiry,
-        pair_snap(r_exp - 600, 10, r_exp, 10, r_exp),
-    );
-    assert!(
-        render(&near_expiry, &codex_claude_items).quotas[0]
-            .pace
-            .is_some()
-    );
-    apply(
-        &mut near_expiry,
-        pair_snap(r_exp - 60, 10, r_shifted, 10, r_exp),
-    );
-    assert_eq!(
-        render(&near_expiry, &codex_claude_items).quotas[0].pace,
-        None,
-        "1m before expiry +3d shift with 10% left must re-anchor, not flash red"
-    );
-    apply(
-        &mut near_expiry,
-        pair_snap(r_exp - 1, 10, r_shifted, 10, r_shifted),
-    );
-    assert_eq!(
-        render(&near_expiry, &codex_claude_items).quotas[1].pace,
-        None,
-        "1s before expiry +3d shift with 10% left must re-anchor"
-    );
-    apply(
-        &mut near_expiry,
-        pair_snap(r_exp - 60 + 4 * 3600, 6, r_shifted, 10, r_shifted),
-    );
-    assert_eq!(
-        render(&near_expiry, &codex_claude_items).quotas[0].pace,
-        None
-    );
-    apply(
-        &mut near_expiry,
-        pair_snap(r_exp - 60 + 4 * 3600 + 60, 5, r_shifted, 10, r_shifted),
-    );
-    assert!(
-        render(&near_expiry, &codex_claude_items).quotas[0]
-            .pace
-            .is_some_and(|p| p >= 0.25)
-    );
-
-    // 3. Heavy carried usage (40% used at 4d into 7d) +2d forward shift, and -1d backward shift.
-    let base_obs = 4_000_000;
-    let r_initial = base_obs + 3 * 86_400;
-    let t_shift = base_obs + 60;
-    let r_plus_2d = r_initial + 2 * 86_400;
-    let r_minus_1d = r_initial - 86_400;
-    let mut heavy = WorkspaceModel::default();
-    apply(
-        &mut heavy,
-        pair_snap(base_obs, 60, r_initial, 50, r_initial),
-    );
-    let scene = render(&heavy, &codex_claude_items);
-    assert!(scene.quotas[0].pace.is_some() && scene.quotas[1].pace.is_some());
-    apply(
-        &mut heavy,
-        pair_snap(t_shift, 60, r_plus_2d, 50, r_minus_1d),
-    );
-    let scene = render(&heavy, &codex_claude_items);
-    assert_eq!(scene.quotas[0].pace, None, "forward shift drops 40% usage");
-    assert_eq!(scene.quotas[1].pace, None, "backward shift drops 50% usage");
-    apply(
-        &mut heavy,
-        pair_snap(t_shift + 4 * 3600, 59, r_plus_2d, 50, r_minus_1d),
-    );
-    assert_eq!(render(&heavy, &codex_claude_items).quotas[0].pace, None);
-    apply(
-        &mut heavy,
-        pair_snap(t_shift + 5 * 3600, 55, r_plus_2d, 50, r_minus_1d),
-    );
-    let codex_q = &render(&heavy, &codex_claude_items).quotas[0];
-    assert!(codex_q.pace.is_some_and(|p| p >= 0.25));
-    assert!(
-        codex_q
-            .tooltip
-            .contains("Runs out about 2d12h before reset"),
-        "{}",
-        codex_q.tooltip
-    );
-
-    // 4. Small jitter (<= 5m) ignored; cumulative drift > 5m caught.
-    let r_j = 5_000_000 + 3 * 86_400;
-    let mut jitter = WorkspaceModel::default();
-    apply(
-        &mut jitter,
-        codex_snap(5_000_000, 10_080, 50, Some(r_j), CodexQuotaState::Fresh),
-    );
-    for (step, delta) in [60i64, -120, 300, 120, 240].into_iter().enumerate() {
-        apply(
-            &mut jitter,
-            codex_snap(
-                5_000_000 + (step as u64 + 1) * 60,
-                10_080,
-                50,
-                Some(r_j.checked_add_signed(delta).unwrap()),
-                CodexQuotaState::Fresh,
-            ),
-        );
-        assert!(
-            render(&jitter, &codex_7d).quotas[0].pace.is_some(),
-            "jitter delta={delta}s stays within 5m of anchor"
-        );
-    }
-    apply(
-        &mut jitter,
-        codex_snap(
-            5_000_600,
-            10_080,
-            50,
-            Some(r_j + 360),
-            CodexQuotaState::Fresh,
-        ),
-    );
-    assert_eq!(
-        render(&jitter, &codex_7d).quotas[0].pace,
-        None,
-        "cumulative +6m drift from anchor triggers rebase"
-    );
-
-    // 5. Genuine rollover at/past actual expiry drops old rebase and resumes natural timing.
-    let r5_old = 6_000_000 + 18_000;
-    let r5_rebased = r5_old + 3_600;
-    let r5_new = r5_rebased + 18_000;
-    let r5_next = r5_new + 18_000;
-    let mut rollover = WorkspaceModel::default();
-    apply(
-        &mut rollover,
-        codex_snap(6_000_000, 300, 90, Some(r5_old), CodexQuotaState::Fresh),
-    );
-    apply(
-        &mut rollover,
-        codex_snap(6_000_600, 300, 90, Some(r5_rebased), CodexQuotaState::Fresh),
-    );
-    assert_eq!(render(&rollover, &codex_5h).quotas[0].pace, None);
-    // Laptop wakes 3h into the next 5h window past r5_rebased at 15% remaining -> judged red.
-    apply(
-        &mut rollover,
-        codex_snap(
-            r5_rebased + 3 * 3600,
-            300,
-            15,
-            Some(r5_new),
-            CodexQuotaState::Fresh,
-        ),
-    );
-    assert!(
-        render(&rollover, &codex_5h).quotas[0]
-            .pace
-            .is_some_and(|p| p >= 0.25)
-    );
-    // Exact expiry drops rebase (Fix 1 gates young window); backward shift after expiry re-anchors.
-    apply(
-        &mut rollover,
-        codex_snap(r5_new, 300, 99, Some(r5_next), CodexQuotaState::Fresh),
-    );
-    assert_eq!(render(&rollover, &codex_5h).quotas[0].pace, None);
-    apply(
-        &mut rollover,
-        codex_snap(
-            r5_next + 600,
-            300,
-            50,
-            Some(r5_next - 3_600),
-            CodexQuotaState::Fresh,
-        ),
-    );
-    assert_eq!(render(&rollover, &codex_5h).quotas[0].pace, None);
-
-    // 6. Stale-on-startup detection, idempotence, mark_unavailable, group reorder isolation,
-    //    upward replenishment, and exhaustion after rebase.
+    // Stale-on-startup detection, idempotence, mark_unavailable, group reorder isolation,
+    // upward replenishment, and exhaustion after rebase.
     let r_g1 = 7_000_000 + 3 * 86_400;
     let r_g2 = 7_000_000 + 4 * 86_400;
     let r_g1_moved = r_g1 + 86_400;
@@ -4870,8 +4798,8 @@ fn quota_reset_movement_reanchors_window_and_drops_prior_usage() {
             7_000_000,
             GoogleQuotaState::Stale,
             vec![
-                window(10_080, 60, Some(r_g1), Some("Gemini Models")),
-                window(10_080, 50, Some(r_g2), Some("Claude")),
+                qw(10_080, 60, Some(r_g1), Some("Gemini Models")),
+                qw(10_080, 50, Some(r_g2), Some("Claude")),
             ],
         ),
     );
@@ -4879,8 +4807,8 @@ fn quota_reset_movement_reanchors_window_and_drops_prior_usage() {
         7_000_600,
         GoogleQuotaState::Fresh,
         vec![
-            window(10_080, 60, Some(r_g1_moved), Some("Gemini Models")),
-            window(10_080, 50, Some(r_g2), Some("Claude")),
+            qw(10_080, 60, Some(r_g1_moved), Some("Gemini Models")),
+            qw(10_080, 50, Some(r_g2), Some("Claude")),
         ],
     );
     apply(&mut edge, shifted_snap.clone());
@@ -4914,8 +4842,8 @@ fn quota_reset_movement_reanchors_window_and_drops_prior_usage() {
                 obs,
                 GoogleQuotaState::Fresh,
                 vec![
-                    window(10_080, 50, Some(r_g2), Some("Claude")),
-                    window(10_080, gemini_rem, Some(r_g1_moved), Some("Gemini Models")),
+                    qw(10_080, 50, Some(r_g2), Some("Claude")),
+                    qw(10_080, gemini_rem, Some(r_g1_moved), Some("Gemini Models")),
                 ],
             ),
         );
@@ -5097,19 +5025,6 @@ fn quota_reanchor_survives_blips_and_prunes_after_expiry() {
     assert_eq!(m.quota_pace().tracks.len(), 3);
     push_q(&mut m, Some((r5 + 300, Blocked, vec![])), None);
     assert_eq!(m.quota_pace().tracks.len(), 2);
-
-    // Post-gate reading projects exact re-anchored pace; Google move across None blip re-anchors.
-    let tj = t1 + 5 * 3600;
-    let gw = vec![qw(10_080, 60, Some(rg + 2 * 86_400), Some("Gemini Models"))];
-    push_q(&mut m, c7(tj, 50, r7_mv + 180), Some((tj, gw)));
-    let paces = q_paces(&m, &items);
-    let exp = (((r7_mv + 180 - tj) as f64 - 50.0 * (5 * 3600) as f64 / 10.0) / 604_800.0) as f32;
-    assert!((paces[0].unwrap() - exp).abs() < 1e-3);
-    assert_eq!(paces[1], None);
-
-    // Genuine rollover after r7_mv clears stale rebase and resumes natural red pace.
-    push_q(&mut m, c7(r7_mv + 5 * 3600, 85, r7_mv + 604_800), None);
-    assert!(q_paces(&m, &items)[0].is_some_and(|p| p >= 0.25));
 }
 
 #[test]

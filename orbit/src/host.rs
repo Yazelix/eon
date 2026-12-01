@@ -5,8 +5,8 @@
 use crate::{
     Step, Timer,
     boundary::{
-        Decision, Direction, END, Effect, Fact, FirstMessage, Flags, Foreground, ObserverLoss,
-        Reason, SCHEMA, Selected, SelectionKind, WheelInput,
+        Decision, Direction, END, Effect, Fact, FirstMessage, Flags, Foreground, Reason, SCHEMA,
+        Selected, SelectionKind, WheelInput,
     },
     cli::{self, Serve},
     errno,
@@ -951,29 +951,24 @@ impl Host {
     }
 
     /// Reads the pending peer's first message. A peer that keeps the slot
-    /// past Bend's bound is closed unanswered, so the next connection can
+    /// past Bend's bound, or goes before its first message, is reported
+    /// Unsupported, which Bend drops unanswered, so the next connection can
     /// negotiate (ORB-C3).
     fn negotiate(&mut self) -> io::Result<Option<Fact>> {
         let Some(peer) = self.peer.as_mut() else {
             return Ok(None);
         };
-        if let Some(deadline) = self.peer_deadline.as_mut()
-            && deadline.expired()
-        {
-            self.peer = None;
-            self.peer_deadline = None;
-            return Ok(None);
-        }
-        let message = match peer.recv_role() {
-            Ok(message) => message,
-            // While a client is attached, a failed peer just goes.
-            Err(_) if self.client.is_some() => {
-                self.peer = None;
-                self.peer_deadline = None;
-                return Ok(None);
+        let message = if self.peer_deadline.as_mut().is_some_and(Timer::expired) {
+            Some(FirstMessage::Unsupported)
+        } else {
+            match peer.recv_role() {
+                Ok(message) => message,
+                // While a client is attached, any failed peer just goes.
+                Err(error) if self.client.is_some() || peer_disconnected(&error) => {
+                    Some(FirstMessage::Unsupported)
+                }
+                Err(error) => return Err(error),
             }
-            Err(error) if peer_disconnected(&error) => Some(peer.abort_hello()),
-            Err(error) => return Err(error),
         };
         let Some(message) = message else {
             return Ok(None);
@@ -1044,11 +1039,8 @@ impl Host {
         let observer = self.observer.as_mut()?;
         match observer.observer_input() {
             Ok(ObserverInput::Quiet) => None,
-            Ok(ObserverInput::Closed) => Some(Fact::ObserverGone(ObserverLoss::Closed)),
             Ok(ObserverInput::Message) => Some(Fact::ObserverMessage),
-            Ok(ObserverInput::Unsupported) | Err(_) => {
-                Some(Fact::ObserverGone(ObserverLoss::Failed))
-            }
+            Ok(ObserverInput::Gone) | Err(_) => Some(Fact::ObserverGone),
         }
     }
 
@@ -1059,10 +1051,7 @@ impl Host {
             return Some(gone);
         }
         let observer = self.observer.as_mut()?;
-        observer
-            .flush_observer()
-            .err()
-            .map(|_| Fact::ObserverGone(ObserverLoss::Failed))
+        observer.flush_observer().err().map(|_| Fact::ObserverGone)
     }
 
     /// Queues the observer current metadata at `revision`, `ordered` or
@@ -1080,12 +1069,7 @@ impl Host {
         let observer = self.observer.as_mut().ok_or_else(protocol)?;
         match observer.send_metadata(metadata, ordered) {
             Ok(ObserverSend::Sent) => {}
-            Ok(ObserverSend::Pressured) => self
-                .queued
-                .push_back(Fact::ObserverGone(ObserverLoss::Pressured)),
-            Err(_) => self
-                .queued
-                .push_back(Fact::ObserverGone(ObserverLoss::Failed)),
+            Ok(ObserverSend::Pressured) | Err(_) => self.queued.push_back(Fact::ObserverGone),
         }
         Ok(())
     }
@@ -1109,8 +1093,7 @@ impl Host {
                     return Ok(());
                 }
                 Err(_) => {
-                    self.queued
-                        .push_back(Fact::ObserverGone(ObserverLoss::Failed));
+                    self.queued.push_back(Fact::ObserverGone);
                     return Ok(());
                 }
             }
@@ -1924,11 +1907,12 @@ pub fn run(worker: &Path, arguments: &[OsString]) -> io::Result<u32> {
             // reaped, a live observer hears its exit, and then a managed run's
             // tombstone records the stop. The interactive
             // client closes without Exited.
+            let mut recorded = Ok(());
             if number != 0 && reaped {
                 if let Ok(Some(code)) = host.orbit.try_reap() {
                     host.finish_observer(code as i32);
                 }
-                let _ = host.finish_management(TerminationReason::ExplicitStop);
+                recorded = host.finish_management(TerminationReason::ExplicitStop);
             }
             drop(host);
             // A stalled worker will not exit on its own, so it is killed at
@@ -1946,8 +1930,14 @@ pub fn run(worker: &Path, arguments: &[OsString]) -> io::Result<u32> {
                 let _ = bend.worker.wait();
             }
             // A termination signal is an orderly stop: it succeeds once the
-            // child is reaped.
+            // child is reaped and its tombstone is written.
             if number != 0 {
+                recorded.map_err(|error| {
+                    io::Error::new(
+                        error.kind(),
+                        format!("the stop's tombstone failed: {error}; {run}"),
+                    )
+                })?;
                 return Ok(if reaped { 0 } else { 128 + number as u32 });
             }
             match died {
@@ -2256,7 +2246,7 @@ mod tests {
             Fact::Finished,
             Fact::RoleRepeated,
             Fact::Refused { version: true },
-            Fact::ObserverGone(ObserverLoss::Closed),
+            Fact::ObserverGone,
             Fact::Expired,
             Fact::PreviewVertical {
                 revision: u64::MAX,
@@ -2311,7 +2301,7 @@ mod tests {
                 | Fact::Finished
                 | Fact::RoleRepeated
                 | Fact::Refused { .. }
-                | Fact::ObserverGone(_)
+                | Fact::ObserverGone
                 | Fact::Expired
                 | Fact::PreviewVertical { .. }
                 | Fact::Fault { .. }

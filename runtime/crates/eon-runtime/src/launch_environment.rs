@@ -2,23 +2,21 @@
 
 #![forbid(unsafe_code)]
 
+use eon_workspace_protocol::launch::{
+    LAUNCH_CAPTURE_PREFIX, NEW_WINDOW_ENVIRONMENT, NEW_WINDOW_EXECUTABLE, NEW_WINDOW_PREFIX,
+    TERMINAL_MARKERS, new_window_variable, remove_inherited,
+};
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
-    fmt::Write,
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     process::Command,
 };
 
-pub const CAPTURE_PREFIX: &str = "EON_LAUNCH_";
 pub const FACTS_VARIABLE: &str = "EON_LAUNCH_FACTS";
 pub const FACTS_LIMIT: usize = 65_536;
-pub(crate) const ROUTE_MARKER: &str = "EON_ROUTED";
-pub(crate) const DELEGATION_MARKER: &str = "EON_ATTACH_DELEGATED";
 pub(crate) const WAYLAND_SOCKET: &str = "WAYLAND_SOCKET";
-pub(crate) const TERMINAL_VARIABLE: &str = "EON_TERMINAL";
-pub(crate) const TAB_VARIABLE: &str = "EON_TAB";
 
 #[derive(Clone, Debug)]
 struct Operation {
@@ -61,7 +59,7 @@ impl LaunchFacts {
                 || !name
                     .iter()
                     .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-                || name.starts_with(CAPTURE_PREFIX.as_bytes())
+                || name.starts_with(LAUNCH_CAPTURE_PREFIX.as_bytes())
                 || matches!(name, b"_" | b"PWD" | b"SHLVL")
                 || operations.iter().any(|op| op.name.as_bytes() == name)
             {
@@ -160,8 +158,10 @@ impl LaunchInputs {
             }
         }
         environment.retain(|name, _| {
-            !name.as_bytes().starts_with(CAPTURE_PREFIX.as_bytes())
-                && !name.as_bytes().starts_with(b"EON_NEW_WINDOW_")
+            !name
+                .as_bytes()
+                .starts_with(LAUNCH_CAPTURE_PREFIX.as_bytes())
+                && !name.as_bytes().starts_with(NEW_WINDOW_PREFIX.as_bytes())
                 && !matches!(name.as_bytes(), b"_" | b"PWD" | b"SHLVL")
         });
         if cfg!(target_os = "linux") {
@@ -195,30 +195,17 @@ impl LaunchInputs {
         config: &Path,
         namespace: &Path,
     ) {
-        clear_native_window_environment(command);
-        remove_launch_capture(command);
+        remove_inherited(command, NEW_WINDOW_PREFIX);
+        remove_inherited(command, LAUNCH_CAPTURE_PREFIX);
         let mut baseline = self.environment.clone();
-        baseline.retain(|name, _| {
-            !matches!(
-                name.as_bytes(),
-                b"EON_ROUTED"
-                    | b"EON_ATTACH_DELEGATED"
-                    | b"EON_TERMINAL"
-                    | b"EON_TAB"
-                    | b"EON_WINDOW_RUNTIME_DIR"
-            )
-        });
+        baseline.retain(|name, _| !TERMINAL_MARKERS.iter().any(|marker| name == *marker));
         baseline.insert("EON_CONFIG_HOME".into(), config.into());
         baseline.insert("EON_WINDOW_RUNTIME_DIR".into(), namespace.into());
         command
-            .env("EON_NEW_WINDOW_EXECUTABLE", &self.facts.wrapper)
-            .env("EON_NEW_WINDOW_ENVIRONMENT", "1");
+            .env(NEW_WINDOW_EXECUTABLE, &self.facts.wrapper)
+            .env(NEW_WINDOW_ENVIRONMENT, "1");
         for (name, value) in baseline {
-            let mut key = "EON_NEW_WINDOW_ENV_".to_owned();
-            for byte in name.as_bytes() {
-                write!(key, "{byte:02x}").expect("writing to a String");
-            }
-            command.env(key, value);
+            command.env(new_window_variable(&name), value);
         }
     }
 
@@ -251,38 +238,10 @@ fn prefix_value(prefix: &OsStr, original: Option<&OsStr>) -> OsString {
     value
 }
 
-pub(crate) fn clear_native_window_environment(command: &mut Command) {
-    let names: Vec<_> = std::env::vars_os()
-        .map(|(name, _)| name)
-        .chain(command.get_envs().map(|(name, _)| name.to_owned()))
-        .filter(|name| name.as_bytes().starts_with(b"EON_NEW_WINDOW_"))
-        .collect();
-    for name in names {
-        command.env_remove(name);
-    }
-}
-
-/// Capture is private transport, including on a wrapper's managed-tool dispatch.
-pub fn remove_launch_capture(command: &mut Command) -> &mut Command {
-    let names: Vec<_> = std::env::vars_os()
-        .map(|(name, _)| name)
-        .chain(command.get_envs().map(|(name, _)| name.to_owned()))
-        .filter(|name| name.as_bytes().starts_with(CAPTURE_PREFIX.as_bytes()))
-        .collect();
-    for name in names {
-        command.env_remove(name);
-    }
-    command
-}
-
+/// Removes launch capture (private transport, also on managed-tool dispatch) and terminal markers.
 pub(crate) fn remove_launch_markers(command: &mut Command) -> &mut Command {
-    remove_launch_capture(command);
-    for name in [
-        ROUTE_MARKER,
-        DELEGATION_MARKER,
-        TERMINAL_VARIABLE,
-        TAB_VARIABLE,
-    ] {
+    remove_inherited(command, LAUNCH_CAPTURE_PREFIX);
+    for name in TERMINAL_MARKERS {
         command.env_remove(name);
     }
     command
@@ -299,6 +258,9 @@ pub(crate) fn remove_wayland_socket(command: &mut Command) -> &mut Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eon_workspace_protocol::launch::{
+        DELEGATION_MARKER, ROUTE_MARKER, TAB_VARIABLE, TERMINAL_VARIABLE,
+    };
 
     fn facts() -> LaunchFacts {
         LaunchFacts::decode(b"EON-LAUNCH-1\0/a/bin/eon\0/a/bin/.eon-wrapped\0set\0EON_TOOL\0/a/tool\0prefix\0TERMINFO_DIRS\0/a/info\0unset\0EON_HX\0\0", Path::new("/a/bin/eon"), Path::new("/a/bin/.eon-wrapped")).unwrap()
@@ -367,7 +329,10 @@ mod tests {
                 ) {
                     assert!(value.is_none());
                 }
-                if name.as_bytes().starts_with(CAPTURE_PREFIX.as_bytes()) {
+                if name
+                    .as_bytes()
+                    .starts_with(LAUNCH_CAPTURE_PREFIX.as_bytes())
+                {
                     assert!(value.is_none());
                 }
             }

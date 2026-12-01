@@ -363,6 +363,13 @@ fn restore_tab(
             launch_directory: path_buf(popup.launch_directory.clone()),
         });
     }
+    let selected_popup = extra.selected_popup.clone().or_else(|| {
+        if columns.is_empty() {
+            popups.first().map(|popup| popup.id.clone())
+        } else {
+            None
+        }
+    });
     Ok(Tab {
         id: tab.id.clone(),
         directory: path_buf(tab.directory.clone()),
@@ -378,7 +385,8 @@ fn restore_tab(
         },
         columns,
         popups,
-        selected_popup: extra.selected_popup.clone(),
+        recent_popups: selected_popup.iter().cloned().collect(),
+        selected_popup,
         covered_popup: extra.covered_popup.clone(),
     })
 }

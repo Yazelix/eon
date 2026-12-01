@@ -10,7 +10,8 @@ type FirstMessage is Data:
   FirstMessageObserveMetadata{}
   # A malformed message or another request, which `refuse_peer` answers.
   FirstMessageRefused{}
-  # Another ORBS version, which gets no answer.
+  # Another ORBS version, or a peer that went before its first message or
+  # outlived its bound, which gets no answer.
   FirstMessageUnsupported{}
   # A Hello in a run with management from a peer other than the process the
   # lease holder named: no lease or no name, or credentials or a process start
@@ -26,19 +27,10 @@ type Effect is Data:
   EffectResize{}
   # The PTY input queue could not hold the input, so it took nothing.
   EffectFull{}
-  # A key's bytes were queued for the PTY.
+  # A key's or paste's bytes were queued for the PTY.
   EffectKey{}
   # The PTY is closed, so nothing was applied.
   EffectClosed{}
-
-# Why the observer is gone or behind.
-type ObserverLoss is Data:
-  # It closed.
-  ObserverLossClosed{}
-  # Its send buffer is full.
-  ObserverLossPressured{}
-  # An I/O error or a header of another ORBS version.
-  ObserverLossFailed{}
 
 # A vertical preview's direction.
 type Direction is Data:
@@ -219,9 +211,10 @@ type Fact is Data:
   # The client's request failed to decode: malformed, or of another ORBS
   # version.
   Refused{version: Bool}
-  # The observer is gone or behind. Before an ObserveMetadata peer's fact, the
+  # The observer closed, failed, sent a header of another ORBS version, or is
+  # behind with a full send buffer. Before an ObserveMetadata peer's fact, the
   # host reports a gone observer, or ObserverMessage, this way first.
-  ObserverGone{loss: ObserverLoss}
+  ObserverGone{}
   # Bend's synchronized-output watchdog fired.
   Expired{}
   # A vertical preview from the frame at `revision`, which may be ahead of
@@ -314,7 +307,7 @@ def frame_room(flags: Flags) -> Bool:
     case Flags{held, routed, room, alternate, frame_room, above_live, clipboard, clipboard_overflow, tracking, shift, unanchored, result_frame_room, outside, host_room, terminal_room, pty_full, metadata_changed, metadata_fresh}:
       frame_room
 
-# The primary screen's viewport is above live output (sent with a key).
+# The primary screen's viewport is above live output (sent with a key or paste).
 def above_live(flags: Flags) -> Bool:
   match flags:
     case Flags{held, routed, room, alternate, frame_room, above_live, clipboard, clipboard_overflow, tracking, shift, unanchored, result_frame_room, outside, host_room, terminal_room, pty_full, metadata_changed, metadata_fresh}:
@@ -433,17 +426,6 @@ def decode_effect(arg: U32) -> Maybe<&2, Effect>:
       Some{EffectKey{}}
     case 5:
       Some{EffectClosed{}}
-    case _:
-      None{}
-
-def decode_observer_loss(arg: U32) -> Maybe<&2, ObserverLoss>:
-  match arg:
-    case 1:
-      Some{ObserverLossClosed{}}
-    case 2:
-      Some{ObserverLossPressured{}}
-    case 3:
-      Some{ObserverLossFailed{}}
     case _:
       None{}
 
@@ -655,11 +637,8 @@ def fact_refused(args: List<&2, String>) -> Maybe<&2, Fact>:
 
 def fact_observer_gone(args: List<&2, String>) -> Maybe<&2, Fact>:
   match args:
-    case Con{a0, Nil{}}:
-      do Maybe<&2, Fact>:
-        loss_word : U32 <- U32.read(a0)
-        loss : ObserverLoss <- decode_observer_loss(loss_word)
-        return ObserverGone{loss}
+    case Nil{}:
+      Some{ObserverGone{}}
     case _:
       None{}
 
@@ -1259,4 +1238,4 @@ def encode(decisions: Decisions()) -> String:
 # The line the worker writes before its first answer, naming the schema it
 # was generated from; the host refuses a worker that names another.
 def schema() -> String:
-  "schema c01ccae6d3b0aa9f\n"
+  "schema f7be71d90a8ae51f\n"

@@ -1,0 +1,22 @@
+[package]
+name = "eon-process"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+# Polling, nonblocking pipes, waitid(WNOWAIT), group signals and the parent-death signal;
+# already locked, and pinned as its consumers pin it.
+rustix = { version = "=1.1.4", default-features = false, features = ["event", "process", "std"] }
+
+[dev-dependencies]
+eon-test-support = { path = "../eon-test-support" }
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

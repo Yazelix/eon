@@ -44,7 +44,7 @@ fn read(path: &Path, header: &Header) -> Result<Option<Checkpoint>, Error> {
     validate_private_directory(&root.join("generations")).map_err(Error::Io)?;
     private_file::read(path, MAX_BYTES)
         .map_err(Error::Io)?
-        .map(|bytes| Checkpoint::decode(&bytes, header, &[]).map_err(Error::Codec))
+        .map(|(bytes, _)| Checkpoint::decode(&bytes, header, &[]).map_err(Error::Codec))
         .transpose()
 }
 
@@ -72,7 +72,7 @@ fn commit(
         sections,
     };
     let bytes = checkpoint.encode().map_err(Error::Codec)?;
-    private_file::publish_with(path, &bytes, before).map_err(Error::Publish)
+    private_file::publish_with(path, &bytes, false, before).map_err(Error::Publish)
 }
 
 /// One serial publisher with bounded requests and completions.

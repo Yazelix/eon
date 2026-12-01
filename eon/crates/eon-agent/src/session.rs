@@ -1,15 +1,15 @@
 //! The session registry: one JSON record per agent session under
 //! `<state dir>/sessions/<id>.json`, where the state dir holds `state_file`.
 use crate::config::Role;
-use crate::launch::{atomic_write, ensure_parent};
+use crate::launch::atomic_write;
 use crate::run::cgroup_of;
-use fs2::FileExt;
+use crate::slots::private;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::fs::{self, DirBuilder, File};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const SCHEMA: u32 = 1;
 /// How long `update` retries a busy registry lock before it fails.
@@ -86,38 +86,21 @@ pub fn claim(state_file: &Path, name: &str) -> std::io::Result<(String, PathBuf)
     )))
 }
 
-/// Every record write holds `sessions/.lock`, so a read-modify-write never loses another's fields.
-fn open_lock(state_file: &Path) -> std::io::Result<File> {
+/// Every record write holds `sessions/.lock`, so a read-modify-write never loses another's fields;
+/// `wait` bounds the wait so a stuck holder cannot stall the caller forever.
+fn locked(state_file: &Path, wait: Option<Duration>) -> std::io::Result<File> {
     let path = state_dir(state_file).join("sessions").join(".lock");
-    ensure_parent(&path)?;
-    OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(path)
+    let lock = private::lockfile(&path, private::Access::Create, true)?
+        .ok_or(std::io::ErrorKind::NotFound)?;
+    if !private::lock(&lock, wait)? {
+        return Err(std::io::ErrorKind::WouldBlock.into());
+    }
+    Ok(lock)
 }
 
 /// Waits for the registry lock. Take it before starting anything that must not wait.
 pub fn lock(state_file: &Path) -> std::io::Result<File> {
-    let lock = open_lock(state_file)?;
-    lock.lock_exclusive()?;
-    Ok(lock)
-}
-
-/// Tries the registry lock for up to `wait`, so a stuck holder cannot stall the caller forever.
-fn lock_within(state_file: &Path, wait: Duration) -> std::io::Result<File> {
-    let lock = open_lock(state_file)?;
-    let until = Instant::now() + wait;
-    loop {
-        match lock.try_lock_exclusive() {
-            Ok(()) => return Ok(lock),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(e) => return Err(e),
-        }
-    }
+    locked(state_file, None)
 }
 
 fn store(path: &Path, json: &serde_json::Value) -> std::io::Result<()> {
@@ -141,7 +124,7 @@ pub fn update(
     session: &Session,
     fields: serde_json::Map<String, serde_json::Value>,
 ) -> std::io::Result<()> {
-    let _lock = lock_within(state_file, LOCK_WAIT)?;
+    let _lock = locked(state_file, Some(LOCK_WAIT))?;
     let path = record_path(state_file, &session.id);
     let current = match fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes)?,

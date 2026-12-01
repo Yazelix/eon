@@ -11,28 +11,69 @@ and consequences for ownership, code shape, and the first check.
 
 ## Change-driven refresh
 
-Rune at `c22cc2d459cc6b80a3f4ecf45b136eed1d205507` queues native accessibility
+Rune at `7d7bd5e4555a5a7aee4cadbd9f94b9de2bda21e2` queues native accessibility
 activation and exits its tree update before walking the tree while inactive.
 Venus keeps its workspace, dialog, and quota projection inputs in its own
 reducer. Winit owns the Venus accessibility snapshot and its AccessKit
 adapter. The Rune candidate uses the existing native chrome tree route.
-[Rune activation queue](https://github.com/Yazelix/eon-rune/blob/c22cc2d459cc6b80a3f4ecf45b136eed1d205507/crates/rune/src/a11y/mod.rs#L84-L113)
-and [Rune tree guard](https://github.com/Yazelix/eon-rune/blob/c22cc2d459cc6b80a3f4ecf45b136eed1d205507/crates/rune/src/a11y/tree.rs#L142-L170).
+[Rune activation queue](https://github.com/Yazelix/eon-rune/blob/7d7bd5e4555a5a7aee4cadbd9f94b9de2bda21e2/crates/rune/src/a11y/mod.rs#L107-L128)
+and [Rune tree guard](https://github.com/Yazelix/eon-rune/blob/7d7bd5e4555a5a7aee4cadbd9f94b9de2bda21e2/crates/rune/src/a11y/tree.rs#L271-L286).
 
 Native window settings follow equality at the effect sink: the state owner
 marks real changes and the sink sends a level only when its value changes
-within a window's lifetime, as winit `c1dacc9d455ff836a415fc97e1e1f15b6c50f0c9` already does for
+within a window's lifetime, as winit `c7b36f8a72c1bcb43d21343b02d6b625889a871f` already does for
 input-method permission on
-[Wayland](https://github.com/Yazelix/winit-0.30/blob/c1dacc9d455ff836a415fc97e1e1f15b6c50f0c9/src/platform_impl/linux/wayland/window/mod.rs#L616-L625)
-and [AppKit](https://github.com/Yazelix/winit-0.30/blob/c1dacc9d455ff836a415fc97e1e1f15b6c50f0c9/src/platform_impl/macos/view.rs#L883-L899).
+[Wayland](https://github.com/Yazelix/winit-0.30/blob/c7b36f8a72c1bcb43d21343b02d6b625889a871f/src/platform_impl/linux/wayland/window/mod.rs#L622-L631)
+and [AppKit](https://github.com/Yazelix/winit-0.30/blob/c7b36f8a72c1bcb43d21343b02d6b625889a871f/src/platform_impl/macos/view.rs#L918-L934).
 The same pin sends a
-[Wayland title](https://github.com/Yazelix/winit-0.30/blob/c1dacc9d455ff836a415fc97e1e1f15b6c50f0c9/src/platform_impl/linux/wayland/window/state.rs#L1122-L1139)
-and [pointer icon](https://github.com/Yazelix/winit-0.30/blob/c1dacc9d455ff836a415fc97e1e1f15b6c50f0c9/src/platform_impl/linux/wayland/window/state.rs#L734-L746)
+[Wayland title](https://github.com/Yazelix/winit-0.30/blob/c7b36f8a72c1bcb43d21343b02d6b625889a871f/src/platform_impl/linux/wayland/window/state.rs#L1135-L1152)
+and [pointer icon](https://github.com/Yazelix/winit-0.30/blob/c7b36f8a72c1bcb43d21343b02d6b625889a871f/src/platform_impl/linux/wayland/window/state.rs#L747-L759)
 and invalidates
-[AppKit caret coordinates](https://github.com/Yazelix/winit-0.30/blob/c1dacc9d455ff836a415fc97e1e1f15b6c50f0c9/src/platform_impl/macos/view.rs#L901-L906)
+[AppKit caret coordinates](https://github.com/Yazelix/winit-0.30/blob/c7b36f8a72c1bcb43d21343b02d6b625889a871f/src/platform_impl/macos/view.rs#L936-L941)
 on every call, so Venus keeps one memo per window in front of its host
 (VEN-C2; the feedback table is in `INTERACTION.md`). Elm's virtual-tree diff
 and Salsa's tracked graph were rejected (eon-33cww.1).
+
+## Rune GPU recovery
+
+Rune owns device replacement, retry and fallback. `a521039c` introduced
+the per-device loss signal. Venus reads it
+before consuming receipts and rebuilds GPU resources with its existing CPU
+fonts. Venus reuses its VEN-C31 attachment resync. Rune's surface skip
+and adapter-start events alone leave a gap before the next frame, and a
+Venus-owned adapter would produce resources Rune cannot present.
+[Native replacement](https://github.com/Yazelix/eon-rune/blob/a521039c57e61715f0d4eecdee45b94383c003c1/crates/rune/src/window/host/create.rs)
+and [frame signal](https://github.com/Yazelix/eon-rune/blob/a521039c57e61715f0d4eecdee45b94383c003c1/crates/rune/src/compose.rs).
+
+If a device is lost during presentation, Rune accounts for the aborted
+frame in `lost_present`. On Wayland it can paint at the end of the event
+loop turn once the retry is due, even with an outstanding frame callback.
+[Lost-frame accounting](https://github.com/Yazelix/eon-rune/blob/3bff644993496050357eb7f8a7985bf80811244b/crates/rune/src/window/host/render.rs#L511-L535)
+and [Wayland turn-end paint](https://github.com/Yazelix/eon-rune/blob/3bff644993496050357eb7f8a7985bf80811244b/crates/rune/src/window/host/any_host.rs#L128-L146).
+
+## Rune clipboard read deadline
+
+Rune's clipboard worker serves reads and writes in order, so a Wayland
+provider that opens a transfer and stops sending would hold later writes.
+Rune bounds every pipe one worker call reads by one deadline and reports
+`HostFailure`, which Venus shows as its existing unavailable-text notice.
+[Read deadline](https://github.com/Yazelix/eon-rune/blob/a865358c1cbab00e54bbc1ef585c5dcf55c4a7a5/crates/rune/src/clipboard/wayland.rs#L29-L65).
+
+## Rune list dialogs
+
+At the `3bff6449` pin, Rune's
+`TextSystem::layout_rich_with` supplies the shaped lines and title clusters.
+Venus reuses `DialogScene` fitting, the registered UI sans and the existing
+contour geometry. Rune's `El::modal_trap` supplies native focus containment
+and accessibility. Venus retains dismissal, scroll and input pairing.
+Clipped semantic row bounds come from the scene's body intersections.
+Rune's frame completion publishes a kind-specific dialog receipt independently
+of Orbit's grid. The Window menu uses stable action keys and Rune's
+`El::on_press_tx` and `El::on_focus_change` for native accessibility. Both hosts
+read dialog roles and descriptions from `DialogScene`. Venus confirms close
+and quit from its existing policy after a successful present.
+Stock modal dismissal and list scrolling would change the existing capture
+and scroll rules, so the preview uses only Rune's element and drawing APIs.
 
 ## Generated chrome palettes
 
@@ -101,7 +142,7 @@ and leave only non-tab titlebar areas draggable. These are UX comparisons, not
 dependencies or implementation sources.
 
 Exact patched winit 0.30.13 at
-`c1dacc9d455ff836a415fc97e1e1f15b6c50f0c9` owns native movement. Its
+`c7b36f8a72c1bcb43d21343b02d6b625889a871f` owns native movement. Its
 `Window::drag_window` contract requires an immediately preceding left press;
 the Wayland implementation uses the latest pointer-button serial and requires
 the cursor inside the window. Venus therefore exposes one Scene-owned empty
@@ -345,7 +386,7 @@ space between stacked cards; Renderer paints it once. Popup and sidebar fills
 follow their own rounded outer edges. Above and outside those fills, the gaps
 and footer take the header's opaque color. Hover adds
 a label pill; keyboard focus adds a mint pill outline.
-Pinned winit `c1dacc9d455ff836a415fc97e1e1f15b6c50f0c9`, Wayland
+Pinned winit `c7b36f8a72c1bcb43d21343b02d6b625889a871f`, Wayland
 `window/state.rs::set_blur`, already requests blur over the entire surface; its
 `types/bgr_effects.rs` routes compositor support. The regression uses a colored
 underlay to expose missing paint.
@@ -362,7 +403,7 @@ default/off interaction are the falsifiers. Eon delivery remains separate.
 for cell-authored targets and inspection of the actual URI. The preserved
 2020-05-31 document supplies protocol semantics, not current terminal support
 claims. Current Ghostty and Kitty documentation supplied UX comparisons only.
-The exact selected winit `c1dacc9d455ff836a415fc97e1e1f15b6c50f0c9` cursor and
+The exact selected winit `c7b36f8a72c1bcb43d21343b02d6b625889a871f` cursor and
 event APIs own the native pointer boundary. Foot
 `85655c74a4ded119392ea8b632626c3920042807` (`url-mode.c`, `doc/foot.ini.5.scd`)
 demonstrates explicit keyboard traversal, clipboard activation and a distinct
@@ -415,7 +456,7 @@ and unicode-script 0.5.8's `Script`. Explicit primary names preserve ordered
 fallback before generic family search. Keep the existing font fitter and
 `CellMetrics`; reject another resolver or geometry owner.
 
-Patched winit `c1dacc9d455ff836a415fc97e1e1f15b6c50f0c9` owns native sizing.
+Patched winit `c7b36f8a72c1bcb43d21343b02d6b625889a871f` owns native sizing.
 Its Wayland event loop consumes `ScaleFactorChanged`'s `InnerSizeWriter`
 synchronously; use that one admission to preserve the requested grid when the
 initial output scale arrives after the first buffer. Later user size/scale
@@ -671,7 +712,7 @@ once per successful present when the rectangle changed or text input re-entered.
 Workspace layout is built at geometry consumers. AppKit retains its native caret
 and enable ordering.
 [Alacritty 0.15.1 preedit](https://github.com/alacritty/alacritty/blob/0c405d53e74ace2980fc5e6c6d5b710c144bc075/alacritty/src/event.rs#L1730)
-[Pinned winit Wayland IME](https://github.com/Yazelix/winit-0.30/blob/c1dacc9d455ff836a415fc97e1e1f15b6c50f0c9/src/platform_impl/linux/wayland/window/mod.rs#L605)
+[Pinned winit Wayland IME](https://github.com/Yazelix/winit-0.30/blob/c7b36f8a72c1bcb43d21343b02d6b625889a871f/src/platform_impl/linux/wayland/window/mod.rs#L611)
 
 ## Canonical workspace protocol provider
 
@@ -760,6 +801,15 @@ focus/geometry/accessibility regressions and an isolated native Wayland consumer
 using real Orbit Sessions with a bounded canonical workspace producer. It does
 not establish Eon command/lifetime behavior or composed runtime activation.
 
+`eon-u788h` uses the existing EONW pane-target `FocusId` for activation of the
+already-shown, popup-covered tab. Runtime's `dismiss_for_pane_action` restores
+the selected pane, stops a transient and keeps keep-alive instances hidden.
+Tab selection still uses tab-target `FocusId`. The label shares the passive
+version/clock hover path and AccessKit's static `Role::Label`. The comparison
+is Kitty's exact overlay targeting above and tmux's separate tab and pane
+selection in
+[`cmd-switch-client.c` at `7f2a35a`](https://github.com/tmux/tmux/blob/7f2a35ad3321f9ba57a1062ca73b1f3ff26aca53/cmd-switch-client.c#L127-L151).
+
 ## Required for pixel and kinetic retained-history scrolling
 
 `ven-venus-kinetic-touchpad-scroll-5sl` consumes Orbit `ORB-C8` and `ORB-C9`
@@ -769,7 +819,7 @@ revision-bound nearest-first row window and one signed atomic viewport commit;
 Venus does not infer routing, edges, cells, or revisions.
 
 Patched winit 0.30.13 at
-`c1dacc9d455ff836a415fc97e1e1f15b6c50f0c9` maps Wayland discrete axes to
+`c7b36f8a72c1bcb43d21343b02d6b625889a871f` maps Wayland discrete axes to
 `LineDelta` and precision axes to physical `PixelDelta`. It retains activity
 per pointer and emits `Ended` when the last active precision axis stops.
 A gesture that starts and stops within one frame carries its delta in a
@@ -809,7 +859,7 @@ terminal-state inference, dependency, or unreleased winit API.
 `ven-adopt-orbit-click-selection-ladder-23e` consumes accepted Orbit
 `6bc269c40b18f08b95778939518f77556ba91c67` through unchanged ORBF v2 / ORBS v13
 and package tree `d1151ce365f371cd06498c8d65fbcf6831ee0afe`. Exact patched winit
-`c1dacc9d455ff836a415fc97e1e1f15b6c50f0c9` delivers native button phases;
+`c7b36f8a72c1bcb43d21343b02d6b625889a871f` delivers native button phases;
 Venus forwards position, modifiers and monotonic delivery time through its
 existing release-presentation gate. Orbit owns words at two clicks, punctuation
 spans at three and logical lines at four or later, including drag/upward-tick
@@ -846,7 +896,7 @@ Venus's presentation owner separates content dirtiness from input geometry:
 ordinary frames with unchanged dimensions/screen advance the renderer cache
 without withdrawing the last actually presented revision. Structural changes
 still invalidate publication. Finish retains its authoritative presentation
-gate. Patched winit `c1dacc9d455ff836a415fc97e1e1f15b6c50f0c9`
+gate. Patched winit `c7b36f8a72c1bcb43d21343b02d6b625889a871f`
 `Window::request_redraw` gives no strong ordering guarantee, so input eligibility
 cannot depend on the next output frame being repainted first.
 
@@ -922,7 +972,8 @@ persistent Venus setting is introduced.
 ## Required for compositor-owned background blur
 
 The current exact winit 0.30.13 patch is `Yazelix/winit-0.30` commit
-`c1dacc9d455ff836a415fc97e1e1f15b6c50f0c9`. It retains ancestor
+`c7b36f8a72c1bcb43d21343b02d6b625889a871f`. It retains the Wayland precision
+scroll commit `c1dacc9d455ff836a415fc97e1e1f15b6c50f0c9` and ancestor
 `fb45fbf901fbe70cc9a877b5d651d0b60c206b08`, directly above the v0.30.13 tag
 and an exact backport of verified merged upstream commit
 `c4afadbfabf7b1e7989b40b493db1a4c7bd8ff4e`. That ancestor prefers
@@ -933,7 +984,7 @@ Apache-2.0.
 ## Required for caller-owned application identity
 
 Exact patched winit 0.30.13 commit
-`c1dacc9d455ff836a415fc97e1e1f15b6c50f0c9` documents and implements
+`c7b36f8a72c1bcb43d21343b02d6b625889a871f` documents and implements
 `WindowAttributesExtWayland::with_name`: its general name becomes the Wayland
 application ID and should match the distributed desktop-file ID; its instance
 name is unused on Wayland. VEN-C17 reuses only this existing native window

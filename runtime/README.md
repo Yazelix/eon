@@ -60,12 +60,31 @@ process and original Live record before retiring its exact residue. Healthy
 terminals remain usable; owner loss is a local failure, not a successful Stop
 or a fabricated terminal outcome.
 
+A run that ends on its own while Stop holds it publishes its own `NaturalExit`
+tombstone and closes its lease without a reply (ORB-C13).
+`sessions::stop_managed_sessions` reconciles such a run as an exit and leaves
+it out of the stopped IDs (EON-C15, EON-C8), but only when the lease closed
+before the reply's first byte. A reply cut short, malformed or refused is not
+such a close.
+
 New terminals share a fifteen-second spawn, Ready and lease deadline. A failed
 start gets a fresh five-second rollback deadline. Marked or published runs
 remain management-only: unconfirmed cleanup retains the Child for reaping
 outside workspace topology, and never authorizes fallback signals or automatic
 command replay. The canonical protocol crate supplies the lifecycle budgets
 consumed by Runtime and Venus; EONW and Reserved Stop bytes are unchanged.
+
+Each popup Start consumes its `terminal-N` and endpoint, even on a retarget
+timeout. The shared [`start_popup`](crates/eon-runtime/src/workspace.rs) path
+handles failure. Successful registration assigns the popup instance ID (`uN`).
+
+Runtime gives an ordinary pane close one fifteen-second completion budget for
+Stop and reconciliation. A close of the final tab's last pane uses the
+five-second tab-close budget. Tab close and generation cleanup each retain
+their own five-second budget. Orbit confirms the end of the exact run, and
+Runtime reconciles that result before answering the waiting client. This
+follows the [lifecycle reference route](../docs/REFERENCES.md#how-should-eon-separate-live-terminal-continuity-from-workspace-reconstruction-after-the-terminal-owner-exits)
+and the division of authority in [systemd v257's synchronous job wait](https://github.com/systemd/systemd/blob/v257/src/systemctl/systemctl-start-unit.c).
 
 Eon's `eon/crates/eon/src/product.rs` supplies the concrete inputs; its
 `build.rs` digests the source tree into the assembly contribution.
@@ -280,6 +299,16 @@ tests stay with Eon in `eon/crates/eon/tests`.
 The composed product is proved on x86_64 Linux native Wayland. On Apple Silicon
 macOS, Eon is a preview; the [README](../README.md#status-and-limits) lists its
 known issues.
+
+The CLI writes JSON with serde. `workspace.rs`'s `object!` macro writes an
+object as an anonymous `#[derive(Serialize)]` struct, so its keys keep the
+written order (serde_json's `Map` sorts them, since `preserve_order` is off).
+`json_text` serializes through a `Formatter` that writes every control
+character except line feed, carriage return and tab as `\u00xx`, so DEL and C1
+in its output cannot drive a terminal, and writes popup margins as Rust prints
+them. The quota facts, set-aside's `validation_error`, `eon keys --json` and
+the column-close refusal keep serde_json's default escaping, which passes DEL
+and C1 through.
 
 ## License
 

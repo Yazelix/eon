@@ -1,9 +1,5 @@
 //! Operations without a behavior-equivalent safe std/rustix 1.1.4 API.
-use std::{
-    os::unix::process::CommandExt,
-    process::Command,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
@@ -51,24 +47,16 @@ impl Drop for Signals {
     }
 }
 
-pub(crate) fn owned_child(command: &mut Command) -> &mut Command {
-    command.process_group(0);
-    #[cfg(target_os = "linux")]
-    {
-        use rustix::process::{self, Signal};
-        let parent = process::getpid();
-        // SAFETY: pre_exec has no safe equivalent; the forked child calls only
-        // async-signal-safe prctl/getppid/getpid/kill, without allocation or locks.
-        unsafe {
-            command.pre_exec(move || {
-                process::set_parent_process_death_signal(Some(Signal::KILL))?;
-                // Cover parent death between fork and installing the death signal.
-                if process::getppid() != Some(parent) {
-                    let _ = process::kill_process(process::getpid(), Signal::KILL);
-                }
-                Ok(())
-            });
-        }
-    }
-    command
+/// Waits up to `timeout` for `input` to be readable. Not poll: macOS poll
+/// reports /dev/tty invalid at once (rustix 1.1.4 `event::poll` docs).
+pub(crate) fn readable(
+    input: std::os::fd::BorrowedFd<'_>,
+    timeout: &rustix::event::Timespec,
+) -> rustix::io::Result<bool> {
+    use rustix::event::{FdSetElement, fd_set_insert, fd_set_num_elements, select};
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&input);
+    let mut set = vec![FdSetElement::default(); fd_set_num_elements(1, fd + 1)];
+    fd_set_insert(&mut set, fd);
+    // SAFETY: the set holds only `input`, which its borrow keeps open through the call.
+    Ok(unsafe { select(fd + 1, Some(&mut set), None, None, Some(timeout)) }? > 0)
 }

@@ -1,5 +1,6 @@
 use super::*;
-use crate::supervisor::{prepare_runtime, temporary_directory};
+use crate::supervisor::prepare_runtime;
+use crate::test_support::TempDir;
 use std::os::unix::{
     ffi::OsStringExt,
     fs::{PermissionsExt, symlink},
@@ -22,9 +23,8 @@ fn fixture(path: Option<&[u8]>) -> Vec<u8> {
     bytes
 }
 
-fn runtime() -> (PathBuf, PathBuf) {
-    let root = temporary_directory();
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+fn runtime() -> (TempDir, PathBuf) {
+    let root = TempDir::private();
     prepare_runtime(&root).unwrap();
     let runtime = generation_directory(&root, G);
     prepare_runtime(&runtime).unwrap();
@@ -41,7 +41,7 @@ fn write_identity(runtime: &Path, bytes: &[u8]) {
 
 #[test]
 fn identity_record_build_validation_uses_active_identity() {
-    let (root, runtime) = runtime();
+    let (_root, runtime) = runtime();
     write_identity(&runtime, &fixture(None));
     let identity = Identity::read(&runtime).unwrap().unwrap();
     assert!(
@@ -50,7 +50,6 @@ fn identity_record_build_validation_uses_active_identity() {
     );
     assert!(identity.require_build(G).is_err());
     assert!(identity.require_build(C).is_err());
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -79,13 +78,11 @@ fn namespace_launch_recovers_only_its_active_build_and_refuses_ambiguity() {
         "unknown metadata cannot be classified as unrelated"
     );
     drop(lock);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn namespace_launch_allocation_is_independent_and_exclusive() {
-    let root = temporary_directory();
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let root = TempDir::private();
     prepare_runtime(&root).unwrap();
     let inputs = crate::fixtures::inputs();
     let build = current_generation(&inputs).unwrap();
@@ -106,7 +103,6 @@ fn namespace_launch_allocation_is_independent_and_exclusive() {
         Some(first.as_str())
     );
     drop(lock);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -127,7 +123,6 @@ fn namespace_overflow_sweeps_host_free_entries_before_launch_selection() {
     assert_eq!(lock.select(A).unwrap(), None);
     assert_eq!(generation_inventory(&root).unwrap().count, 0);
     drop(lock);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -161,7 +156,6 @@ fn namespace_overflow_retains_held_lifetimes_and_host_residue() {
     assert_eq!(generation_inventory(&root).unwrap().count, 257);
     drop(held);
     drop(lock);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -234,7 +228,6 @@ fn active_publication_and_launch_serialize_in_both_orders_without_merging_lifeti
             .filter(|(_, runtime)| Identity::read(runtime).unwrap().unwrap().active_build == build)
             .count();
         assert_eq!(active, 1, "two lifetimes acquired the same active build");
-        fs::remove_dir_all(root).unwrap();
     }
 }
 
@@ -270,12 +263,11 @@ fn active_publication_refuses_lifetime_creation_and_stale_record_changes() {
         .unwrap();
     assert_eq!(Identity::read(&runtime).unwrap().unwrap(), next);
     drop((lifecycle, namespace));
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn identity_record_is_launcher_authority() {
-    let (root, runtime) = runtime();
+    let (_root, runtime) = runtime();
     symlink("/decoy", runtime.join("eon")).unwrap();
     let mut failures = Vec::new();
     for path in [
@@ -297,12 +289,11 @@ fn identity_record_is_launcher_authority() {
         "missing projection"
     );
     assert!(failures.is_empty(), "{failures:?}");
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn identity_record_rejections_never_fall_through_to_link() {
-    let (root, runtime) = runtime();
+    let (_root, runtime) = runtime();
     symlink("/decoy", runtime.join("eon")).unwrap();
     let good = fixture(Some(b"/active"));
     let mut cases = Vec::new();
@@ -374,12 +365,11 @@ fn identity_record_rejections_never_fall_through_to_link() {
         accepted.is_empty(),
         "invalid record accepted or routed: {accepted:?}"
     );
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn identity_record_unsafe_files_never_fall_through_to_link() {
-    let (root, runtime) = runtime();
+    let (_root, runtime) = runtime();
     symlink("/decoy", runtime.join("eon")).unwrap();
     let path = runtime.join("identity");
     let mut accepted = Vec::new();
@@ -418,12 +408,11 @@ fn identity_record_unsafe_files_never_fall_through_to_link() {
         accepted.is_empty(),
         "unsafe record accepted or routed: {accepted:?}"
     );
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn identity_record_fresh_publication_exists_even_without_launcher() {
-    let (root, runtime) = runtime();
+    let (_root, runtime) = runtime();
     let mut inputs = crate::fixtures::inputs();
     inputs.managed.shell_bin = None;
     // Fresh publication uses the directory's build-derived identity.
@@ -444,7 +433,6 @@ fn identity_record_fresh_publication_exists_even_without_launcher() {
         fs::metadata(runtime.join("identity")).unwrap().mode() & 0o7777,
         0o600
     );
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -486,7 +474,6 @@ fn identity_record_cleanup_preserves_every_residue() {
             {
                 failures.push(format!("{residue}, link={link}"));
             }
-            fs::remove_dir_all(root).unwrap();
         }
     }
     assert!(
@@ -520,7 +507,6 @@ fn identity_record_cleanup_removes_hostless_identity_with_or_without_link() {
             if runtime.exists() {
                 leaks.push((identity, link));
             }
-            fs::remove_dir_all(root).unwrap();
         }
     }
     assert!(leaks.is_empty(), "hostless metadata leaked: {leaks:?}");
@@ -585,14 +571,13 @@ fn identity_record_cleanup_trust_lock_and_read_only_guards() {
             held.unlock().unwrap();
         }
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::remove_dir_all(root).unwrap();
     }
     assert!(failures.is_empty(), "unsafe cleanup: {failures:?}");
 }
 
 #[test]
 fn identity_record_whole_replacement_and_projection_failure_keep_committed_facts() {
-    let (root, runtime) = runtime();
+    let (_root, runtime) = runtime();
     for path in [
         None,
         Some(b"/".as_slice()),
@@ -623,5 +608,4 @@ fn identity_record_whole_replacement_and_projection_failure_keep_committed_facts
         fs::read_link(runtime.join("eon")).unwrap(),
         record.active_launcher.unwrap()
     );
-    fs::remove_dir_all(root).unwrap();
 }

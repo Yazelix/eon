@@ -46,10 +46,10 @@ those integrations.
   allocated card areas start lower so the tops of the card title tabs sit one
   card gap below the pills. This extra space yields first on
   short windows, before the bar's top gap and pill height. Widgets use filled
-  capsules in the unselected-tab fill, with neutral outlines and status dots. The session
-  label uses the tab hover fill on hover and its own quieter pressed fill;
-  keyboard focus retains its mint outline. The header controls share their centre.
-  Hover and accessibility bounds stay unchanged.
+  capsules in the unselected-tab fill, with neutral outlines and status dots.
+  The read-only session label uses the idle fill with no outline. Its tooltip
+  names the configured Sessions shortcut, and it is static text in the
+  accessibility tree. The header controls share their centre.
 - The Eon logo, in its own colours and two logical pixels shorter than the tab
   pills, leads the bar before the session label and tabs. Its centre is as far
   from the window's left edge as the bar's centre line is below the window top,
@@ -65,8 +65,7 @@ those integrations.
   running windows with their counts and a Quit action each. These are Runtime's
   running-window facts; unknown counts and unresponsive windows say so. The
   menu stays available with shortcut hints and the sidebar off. Its icon keeps
-  the minimum-width rule above. The session pill still opens the Sessions picker;
-  the hints-bar version stays read-only.
+  the minimum-width rule above. The hints-bar version is read-only.
   With Commands enabled, **Updates** opens that configured popup; search
   `update` to check or install through the product CLI's target and consent
   flow. It shares pointer, keyboard and accessible menu activation.
@@ -407,6 +406,9 @@ Popup and Agents headings have a Hide button of their own, and each Stack tab
 a Close button; both are described below.
 Hover and press highlight the individual button. A one-pane tab keeps a dimmed,
 disabled Zoom button in its slot.
+Pane IDs and names adapt to the column's terminal background and opacity. A
+bottom-edge title uses the opaque frame colour when its text needs one backing.
+Hover uses the title pill's opaque fill for text contrast.
 
 F6 cycles to pane chrome. Tab and Shift+Tab cycle the selected pane's title, Zoom
 and Close, skipping disabled Zoom, then the selected Stack's Close while it
@@ -543,9 +545,13 @@ and `, zoomed` accessible name show while zoom is visible, and the pane panel
 is named `Zoomed pane <label>`. Popups cover zoom and hide its marker until they close.
 
 A fresh session or tab can begin with its Files popup, on quick search, and no
-pane. Popups draw as one card over every column, with Eon's
-logical margins around their terminal. Tabs remain available. A tab with only hidden popups has an
-empty body. Focus may rest on the tab until a terminal attaches there.
+pane. Popups draw as one card over every column, with Eon's logical margins
+around their terminal. Tabs remain available. A surviving tab without panes
+shows the popup selected by Runtime. Focus may rest on the tab while its
+terminal attaches. Hiding a keep-alive popup in a tab without panes leaves it
+shown. A last-pane close in the only tab can leave a busy popup running. Its
+confirmation asks whether to close the pane and names the possible effect on
+the session or window.
 Venus recovers retryable socket loss and detaches without ending Sessions.
 
 The cursor tail follows pane, column and tab switches and workspace layout
@@ -583,6 +589,12 @@ whether and how strongly to blur; one that does not support blur ignores the
 request, and the window still opens.
 
 ## Agents sidebar
+
+The Agents card heading and the popup card title adapt their text colour to
+their card's terminal background and opacity. Each uses an opaque bar fill
+when one text colour cannot stay legible across the translucent backdrop or
+the compact framed title's edge. The empty-sidebar hint adapts to the
+sidebar's terminal background like the row text.
 
 Sidebar and attention inbox rows identify Claude Code with Anthropic's standalone
 Clawd symbol, Codex with a colour vector of Codex's symbol, OpenCode

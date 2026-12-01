@@ -1,14 +1,13 @@
 use super::*;
-use crate::application::tests::busy_window_snapshot;
-use crate::rune_candidate::fixture_messages;
-use eon_workspace_protocol::v51::Response;
-use std::{
-    ffi::OsString,
-    io::Read,
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
-    os::unix::net::{UnixListener, UnixStream},
-    sync::mpsc,
+use crate::application::tests::script;
+use crate::application::tests::{
+    OrbitPeer, PEER_TIMEOUT, busy_window_snapshot, noop_renderer, show_test_popup,
 };
+use crate::rune_candidate::fixture_messages;
+use crate::rune_candidate::offscreen_frame;
+use crate::rune_candidate::rune_host::grid_view;
+use eon_workspace_protocol::v51::Response;
+use std::{ffi::OsString, os::unix::fs::PermissionsExt, sync::mpsc};
 use winit::{
     event::{DeviceId, Touch, TouchPhase},
     keyboard::{KeyCode, ModifiersState, PhysicalKey},
@@ -29,8 +28,8 @@ impl Recorder {
 }
 
 impl Lane for Recorder {
-    fn focus(&self) {
-        self.push("focus");
+    fn request_attention(&self) {
+        self.push("attention");
     }
 
     fn close(&self) {
@@ -40,7 +39,7 @@ impl Lane for Recorder {
 
 fn new_control(recorder: &Recorder) -> Control<Recorder> {
     let quit = recorder.clone();
-    Control::with_focus(true, move || quit.push("quit"))
+    Control::new(move || quit.push("quit"))
 }
 
 /// Feeds `input` to the production presentation control reader through `control`.
@@ -55,24 +54,11 @@ fn present_present_eof_reach_one_lane_in_order() {
     control.bind(recorder.clone());
     control.admit(true);
     feed(&control, b"present\npresent\n");
-    assert_eq!(recorder.calls(), ["focus", "focus", "close"]);
+    assert_eq!(recorder.calls(), ["attention", "attention", "close"]);
 }
 
 #[test]
-fn present_never_activates_where_focus_is_more_than_attention() {
-    // macOS and Windows: Rune's focus activates and unminimizes, which VEN-C14 rules out.
-    let recorder = Recorder::default();
-    let quit = recorder.clone();
-    let control = Control::with_focus(false, move || quit.push("quit"));
-    control.bind(recorder.clone());
-    control.admit(true);
-    feed(&control, b"present\n");
-    assert_eq!(recorder.calls(), ["close"]);
-    assert_eq!(FOCUS_IS_ATTENTION, cfg!(target_os = "linux"));
-}
-
-#[test]
-fn an_unadmitted_or_partial_present_never_focuses_and_eof_still_closes() {
+fn an_unadmitted_or_partial_present_never_requests_attention_and_eof_still_closes() {
     let recorder = Recorder::default();
     let control = new_control(&recorder);
     control.bind(recorder.clone());
@@ -88,7 +74,7 @@ fn an_unadmitted_or_partial_present_never_focuses_and_eof_still_closes() {
     feed(&control, b"present\npres");
     assert_eq!(
         recorder.calls(),
-        ["focus", "close"],
+        ["attention", "close"],
         "a partial command is EOF"
     );
 }
@@ -111,11 +97,14 @@ fn venus_follows_presents_with_its_own_exit_on_the_same_lane() {
     control.admit(true);
     assert!(control.control(UserEvent::Present));
     control.exit();
-    assert_eq!(recorder.calls(), ["focus", "close"]);
+    assert_eq!(recorder.calls(), ["attention", "close"]);
 }
 
-/// A Rune host on a GPU-less device, whose first frame has made Venus's window.
-fn host(arguments: &[&str], admission: &str, quit: impl Fn() + Send + Sync + 'static) -> Host {
+pub(super) fn host_before_window(
+    arguments: &[&str],
+    admission: &str,
+    quit: impl Fn() + Send + Sync + 'static,
+) -> Host {
     let arguments = crate::launch::launch_arguments(
         arguments.iter().map(OsString::from),
         Some(admission.into()),
@@ -127,35 +116,22 @@ fn host(arguments: &[&str], admission: &str, quit: impl Fn() + Send + Sync + 'st
         || unreachable!(),
         |_, _| grid_view(),
     ));
-    let mut host = Host {
-        app: Application::new(arguments, EventSink::Host(Arc::new(|_| true))),
-        handle: native.handle(),
-        control: Arc::new(Control::new(quit)),
-        failure: Failure::default(),
-        failed: false,
-        frames: Rc::default(),
-        fonts: None,
-        early: Early::default(),
-        geometry: None,
-        raw: None,
-        identity: None,
-        slot: None,
-        moved: None,
-        closing: false,
-        storms: Storms::default(),
-    };
-    let fonts = FontSetup::with_directories(&FontSettings::default(), None).unwrap();
-    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-    let renderer = Renderer::hosted(
-        device,
-        queue,
-        wgpu::TextureFormat::Rgba8Unorm,
-        (960, 600),
-        1.0,
-        fonts,
+    Host::new(
+        Application::new(arguments, EventSink::Host(Arc::new(|_| true))),
+        native.handle(),
+        Arc::new(Control::new(quit)),
+        Rc::default(),
+        None,
     )
-    .unwrap();
-    host.create_window(renderer, SlotGeometry::new([0.0, 0.0, 960.0, 600.0], 1.0));
+}
+
+/// A Rune host on a GPU-less device, whose first frame has made Venus's window.
+fn host(arguments: &[&str], admission: &str, quit: impl Fn() + Send + Sync + 'static) -> Host {
+    let mut host = host_before_window(arguments, admission, quit);
+    host.create_window(
+        noop_renderer(),
+        SlotGeometry::new([0.0, 0.0, 960.0, 600.0], 1.0),
+    );
     host
 }
 
@@ -336,69 +312,6 @@ fn native_settings_reach_rune_once_per_change() {
 }
 
 #[test]
-fn a_near_slot_draws_the_prepared_grid_pixel_exact_and_fixtures_draw_only_exact_slots() {
-    let prepared = SlotGeometry::new([10.0, 0.0, 978.0, 1080.0], 1.0);
-    let near = SlotGeometry::new([10.0, 0.0, 977.0, 1080.0], 1.0);
-    let target = [1000, 1080];
-    // The prepared size, not the slot's: a 978-pixel grid is never squeezed into 977.
-    assert_eq!(
-        prepared.viewport(near, Fit::Near, [0.0, 0.0], target),
-        Some([10.0, 0.0, 978.0, 1080.0])
-    );
-    assert_eq!(
-        prepared.viewport(near, Fit::Near, [4.0, 0.0], target),
-        Some([6.0, 0.0, 978.0, 1080.0])
-    );
-    // Rounded a pixel past the far edge, as the separately rounded prepared size can be on
-    // every frame (a 987-pixel slot at 13 with a 988-pixel grid in 1000): it shifts back a
-    // pixel, never counting as a move, which three frames running would end the window.
-    assert_eq!(
-        prepared.viewport(near, Fit::Near, [0.0, 0.0], [987, 1080]),
-        Some([9.0, 0.0, 978.0, 1080.0])
-    );
-    let rounded = SlotGeometry::new([13.0, 0.0, 988.0, 1080.0], 1.25);
-    let snapped = SlotGeometry::new([13.0, 0.0, 987.0, 1080.0], 1.25);
-    assert_eq!(
-        rounded.viewport(snapped, Fit::Near, [0.0, 0.0], [1000, 1080]),
-        Some([12.0, 0.0, 988.0, 1080.0])
-    );
-    let shifted = SlotGeometry::new([12.0, 0.0, 988.0, 1080.0], 1.25);
-    assert_eq!(
-        rounded.viewport(shifted, Fit::Near, [0.0, 0.0], [1000, 1080]),
-        Some([12.0, 0.0, 988.0, 1080.0])
-    );
-    // A real resize leaves the prepared grid outside: a move, and the next frame prepares anew.
-    let wide = SlotGeometry::new([0.0, 0.0, 978.0, 1080.0], 1.0);
-    let narrowed = SlotGeometry::new([0.0, 0.0, 977.0, 1080.0], 1.0);
-    assert_eq!(
-        wide.viewport(narrowed, Fit::Near, [0.0, 0.0], [977, 1080]),
-        None
-    );
-    // The fixtures never shift.
-    assert_eq!(
-        rounded.viewport(snapped, Fit::Exact, [0.0, 0.0], [1000, 1080]),
-        None
-    );
-    // The fixtures' window never resizes: any move is refused.
-    assert_eq!(
-        prepared.viewport(near, Fit::Exact, [0.0, 0.0], target),
-        None
-    );
-    assert_eq!(
-        prepared.viewport(prepared, Fit::Exact, [0.0, 0.0], target),
-        Some([10.0, 0.0, 978.0, 1080.0])
-    );
-}
-
-#[test]
-fn a_slot_within_a_device_pixel_is_the_prepared_one() {
-    let prepared = SlotGeometry::new([0.0, 0.0, 978.0, 1080.0], 1.0);
-    assert!(SlotGeometry::new([0.0, 0.0, 977.0, 1080.0], 1.0).same_slot(prepared));
-    assert!(!SlotGeometry::new([0.0, 0.0, 960.0, 1080.0], 1.0).same_slot(prepared));
-    assert!(!SlotGeometry::new([0.0, 0.0, 978.0, 1080.0], 2.0).same_slot(prepared));
-}
-
-#[test]
 fn requests_drained_during_a_user_event_reach_the_host_once() {
     let ended = Recorder::default();
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", {
@@ -519,18 +432,22 @@ fn equal_window_events_leave_refresh_and_pending_close_alone() {
 }
 
 #[test]
-fn a_warm_workspace_is_reused_until_the_compositor_changes_geometry() {
+fn a_warm_workspace_is_reused_until_native_geometry_changes() {
     let mut host = busy_host(|| {});
     let before = host.app.workspace_scene().unwrap();
     host.window_event(WindowEvent::ModifiersChanged(Default::default()));
     host.app.refresh_client_view();
     assert!(Rc::ptr_eq(&before, &host.app.workspace_scene().unwrap()));
 
-    let half = SlotGeometry::new([0.0, 0.0, 480.0, 600.0], 1.0);
-    host.prepare_grid(half);
+    let half = Geometry {
+        size: (480, 600),
+        ..NATIVE
+    };
+    host.apply_geometry(half);
     let resized = host.app.workspace_scene().unwrap();
     assert!(resized.pane_viewport.width < before.pane_viewport.width);
-    host.prepare_grid(half);
+    host.apply_geometry(half);
+    prepare(&mut host);
     assert!(Rc::ptr_eq(&resized, &host.app.workspace_scene().unwrap()));
 }
 
@@ -618,6 +535,10 @@ fn unrelated_snapshots_preserve_warm_dialogs_and_the_next_sidebar_scroll() {
 #[test]
 fn peer_updates_leave_closed_menu_geometry_published() {
     let mut host = busy_host(|| {});
+    host.rune_window()
+        .unwrap()
+        .dialog_font
+        .replace(Some(dialog::test_font().1));
     let app = &mut host.app;
     app.initial_scale_pending = false;
     app.presentation.publish(app.presentation.candidate(None));
@@ -628,7 +549,6 @@ fn peer_updates_leave_closed_menu_geometry_published() {
     assert!(app.presentation.has_presented_geometry());
     assert!(Rc::ptr_eq(&scene, &app.workspace_scene().unwrap()));
     app.set_window_menu(true);
-    app.dialog = app.dialog_scene();
     let before = app.dialog.as_ref().unwrap().menu_rows().count();
     let running = next.running.as_mut().unwrap();
     running.others = Some(vec![running.this.clone()]);
@@ -709,9 +629,12 @@ fn output_loss_withdraws_input_and_regain_redraws_at_the_same_size() {
     };
     host.apply_geometry(on_output);
     host.finish(&mut Tx::default());
-    host.frames
-        .staged
-        .set(Some(host.app.presentation.candidate(Some(1))));
+    host.frames.staged.set(Some(Receipt {
+        identity: host.app.presentation.candidate(Some(1)),
+        target: host.identity,
+        attachments: host.attachments(&host.rune_window().unwrap().layout.borrow()),
+        drawn: 1 << SELECTED,
+    }));
     assert!(host.frames.report(FrameOutcome::Drawn, None));
     host.receive_frame(&mut Tx::default());
     assert!(host.app.presentation.has_presented_geometry());
@@ -763,31 +686,34 @@ const HALF: Geometry = Geometry {
     size: (640, 800),
     ..NATIVE
 };
-const PEER_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn native_slot() -> SlotGeometry {
     SlotGeometry::new([0.0, 0.0, 960.0, 600.0], 1.0)
 }
 
-fn stage(host: &mut Host, identity: PresentationIdentity) {
-    stage_in(host, native_slot(), native_slot(), identity);
+fn prepare(host: &mut Host) -> PresentationIdentity {
+    host.prepare_workspace_frame(0.0).unwrap()
 }
 
-fn stage_in(
-    host: &mut Host,
-    prepared: SlotGeometry,
-    drawn: SlotGeometry,
-    identity: PresentationIdentity,
-) {
-    assert!(!host.finish_slot(
-        Some((prepared, identity)),
-        Drawn {
-            hook_calls: 1,
-            slot: Some(drawn),
-            moved: None,
-            refusal: None
-        },
-    ));
+fn stage(host: &mut Host, identity: PresentationIdentity) {
+    stage_at(host, native_slot(), identity);
+}
+
+/// Simulates an already attested draw receipt at the supplied native target.
+fn stage_at(host: &mut Host, slot: SlotGeometry, identity: PresentationIdentity) {
+    if host.raw.is_none()
+        && host.geometry.is_some_and(|geometry| {
+            geometry.has_output && root_slot(geometry.size, geometry.scale as f32) == slot
+        })
+        && (identity.revision.is_some() || host.app.terminal_scene_for_presentation().is_none())
+    {
+        host.frames.staged.set(Some(Receipt {
+            identity,
+            target: host.identity,
+            attachments: host.attachments(&host.rune_window().unwrap().layout.borrow()),
+            drawn: 1 << SELECTED,
+        }));
+    }
 }
 
 fn present(host: &mut Host, identity: PresentationIdentity) {
@@ -795,16 +721,7 @@ fn present(host: &mut Host, identity: PresentationIdentity) {
 }
 
 fn present_at(host: &mut Host, slot: SlotGeometry, identity: PresentationIdentity) {
-    present_in(host, slot, slot, identity);
-}
-
-fn present_in(
-    host: &mut Host,
-    prepared: SlotGeometry,
-    drawn: SlotGeometry,
-    identity: PresentationIdentity,
-) {
-    stage_in(host, prepared, drawn, identity);
+    stage_at(host, slot, identity);
     assert!(host.frames.report(FrameOutcome::Drawn, None));
     host.receive_frame(&mut Tx::default());
 }
@@ -813,8 +730,11 @@ fn present_in(
 fn skips_withdraw_only_the_input_their_reason_requires() {
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
     host.apply_geometry(NATIVE);
+    host.app.window_focused = true;
+    host.app.initial_scale_pending = false;
     let receipt = host.app.presentation.candidate(Some(1));
     present(&mut host, receipt);
+    host.app.presentation.popup_close = Some(PopupClose::Ready);
     let copy = ClientMessage::Selection(SelectionAction::Copy);
     host.app.terminal.deferred_selection.push_back(copy.clone());
 
@@ -838,6 +758,9 @@ fn skips_withdraw_only_the_input_their_reason_requires() {
     );
     host.receive_frame(&mut Tx::default());
     assert!(!host.app.presentation.has_presented_geometry());
+    assert!(!host.app.workspace_key_admitted(false));
+    assert!(host.app.presentation.popup_close.is_none());
+    assert!(!host.app.presentation.terminal_presented);
     assert_eq!(host.app.terminal.deferred_selection.len(), 1);
     assert!(!host.app.terminal.terminal_scroll.phase_active);
     assert_eq!(
@@ -850,6 +773,8 @@ fn skips_withdraw_only_the_input_their_reason_requires() {
     assert!(!host.app.links.unshifted);
     assert!(host.app.next_animation.is_none());
 
+    host.app.presentation.publish(receipt);
+    host.app.presentation.popup_close = Some(PopupClose::Ready);
     assert!(host.frames.report(FrameOutcome::Skipped, None));
     assert!(
         !host
@@ -857,6 +782,8 @@ fn skips_withdraw_only_the_input_their_reason_requires() {
             .report(FrameOutcome::Skipped, Some(FrameSkip::Covered))
     );
     host.receive_frame(&mut Tx::default());
+    assert!(host.app.presentation.popup_close.is_none());
+    assert!(!host.app.presentation.terminal_presented);
     assert!(
         host.app.terminal.deferred_selection.is_empty(),
         "the surface withdrawal wins"
@@ -876,9 +803,27 @@ fn skips_withdraw_only_the_input_their_reason_requires() {
         !host.app.presentation.has_presented_geometry(),
         "late old receipt"
     );
+    assert!(!host.app.workspace_key_admitted(false));
+    host.app.take_quit_step(Some(QuitStep::Ask));
     let fresh = host.app.presentation.candidate(Some(1));
     present(&mut host, fresh);
     assert!(host.app.presentation.is_current(fresh));
+    assert!(
+        !host
+            .app
+            .close_prompt
+            .as_ref()
+            .unwrap()
+            .accepts_enter(Instant::now(), 0)
+    );
+    host.app.presentation.unpublish();
+    assert!(host.app.workspace_key_admitted(false));
+    host.rune_window().unwrap().output.set(false);
+    assert!(!host.app.workspace_key_admitted(false));
+    host.rune_window().unwrap().output.set(true);
+    assert!(host.app.workspace_key_admitted(false));
+    host.withdraw_surface(false);
+    assert!(!host.app.workspace_key_admitted(false));
 }
 
 #[test]
@@ -913,91 +858,30 @@ fn resize_and_occlusion_supersede_queued_frames_and_moved_slots_never_admit() {
     present(&mut host, current);
     assert!(host.app.presentation.is_current(current));
 
-    for _ in 1..MOVED_FRAMES {
-        assert!(host.finish_slot(
-            Some((native_slot(), current)),
-            Drawn {
-                hook_calls: 1,
-                slot: None,
-                refusal: None,
-                moved: Some(SlotGeometry::new([0.0, 0.0, 800.0, 600.0], 1.0)),
-            },
-        ));
-        assert!(!host.app.presentation.has_presented_geometry());
-    }
-    assert!(!host.finish_slot(
-        Some((native_slot(), current)),
-        Drawn {
-            hook_calls: 1,
-            slot: None,
-            refusal: None,
-            moved: Some(SlotGeometry::new([0.0, 0.0, 800.0, 600.0], 1.0)),
-        },
-    ));
-    assert!(host.failed);
+    let mismatch = || Some("p1 expected viewport [0, 0, 960, 600], drew [0, 0, 800, 600]".into());
+    assert!(host.observe_mismatch(SELECTED, mismatch()));
+    assert!(!host.observe_mismatch(SELECTED, mismatch()));
+    assert!(!host.observe_mismatch(SELECTED, mismatch()));
+    assert!(!host.failed);
+    host.observe_mismatch(SELECTED, None);
+    assert!(host.observe_mismatch(SELECTED, mismatch()));
 }
 
-/// A canonical Orbit peer on a private socket with bounded waits for the candidate's drains.
+/// A canonical Orbit peer with the Rune host's wake lane.
 struct Peer {
-    listener: UnixListener,
-    socket: PathBuf,
+    orbit: OrbitPeer,
     wakes: mpsc::Receiver<()>,
 }
 
 impl Peer {
     fn new(host: &mut Host, name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("vr-{:x}-{name}", std::process::id()));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&root)
-            .unwrap();
-        let socket = root.join("o");
-        let listener = UnixListener::bind(&socket).unwrap_or_else(|error| {
-            let _ = std::fs::remove_dir(&root);
-            panic!("bind private Orbit peer: {error}");
-        });
-        listener.set_nonblocking(true).unwrap();
+        let orbit = OrbitPeer::new(name);
         let (wake, wakes) = mpsc::sync_channel(1);
         host.app.transport_wake = Arc::new(move || {
             let _ = wake.try_send(());
         });
-        host.app.start_orbit(socket.clone());
-        Self {
-            listener,
-            socket,
-            wakes,
-        }
-    }
-
-    fn accept(&self) -> UnixStream {
-        let deadline = Instant::now() + PEER_TIMEOUT;
-        loop {
-            match self.listener.accept() {
-                Ok((stream, _)) => {
-                    // macOS inherits nonblocking mode from the listener.
-                    stream.set_nonblocking(false).unwrap();
-                    stream.set_read_timeout(Some(PEER_TIMEOUT)).unwrap();
-                    assert_eq!(Self::read(&stream), ClientMessage::Hello);
-                    return stream;
-                }
-                Err(error)
-                    if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
-                {
-                    thread::sleep(Duration::from_millis(2));
-                }
-                other => panic!("Orbit client did not connect: {other:?}"),
-            }
-        }
-    }
-
-    fn read(mut stream: &UnixStream) -> ClientMessage {
-        let mut packet = vec![0; session::HEADER_BYTES];
-        stream.read_exact(&mut packet).unwrap();
-        packet.resize(session::client_message_len(&packet).unwrap().unwrap(), 0);
-        stream
-            .read_exact(&mut packet[session::HEADER_BYTES..])
-            .unwrap();
-        session::decode_client_message(&packet).unwrap()
+        host.app.start_orbit(orbit.socket.clone());
+        Self { orbit, wakes }
     }
 
     fn send(
@@ -1019,13 +903,6 @@ impl Peer {
                 .unwrap();
             host.user_event(UserEvent::Transport, &mut Tx::default());
         }
-    }
-}
-
-impl Drop for Peer {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.socket);
-        let _ = std::fs::remove_dir(self.socket.parent().unwrap());
     }
 }
 
@@ -1055,6 +932,63 @@ fn grid_fixture(step: usize, size: SurfaceSize) -> Vec<ServerMessage> {
     messages
 }
 
+#[test]
+fn slot_scene_receipts_follow_submitted_slots_and_keep_pre_resize_dimensions() {
+    let attached = || {
+        let mut model = SessionModel::new();
+        for message in fixture_messages(0) {
+            model.apply(message).unwrap();
+        }
+        model
+    };
+    let terminal = attached();
+    let peer = attached();
+    let peer_mark = layout::FIRST_PEER;
+    let slot = |mark, column| layout::Slot {
+        mark,
+        pane: String::new(),
+        column,
+        viewport: SceneRect {
+            width: 1.0,
+            height: 1.0,
+            ..SceneRect::default()
+        },
+        clip: None,
+        card: None,
+    };
+    let layout = Layout {
+        slots: vec![slot(SELECTED, None), slot(peer_mark, Some(2))],
+        ..Layout::default()
+    };
+    let mut models = [None; PARTS];
+    models[SELECTED as usize] = Some(&terminal);
+    let selected = 1 << SELECTED;
+    let both = selected | (1 << peer_mark);
+    let primary = format!("terminal {} 1 80 24", terminal.image_attachment().unwrap());
+    assert_eq!(
+        slot_scenes(&layout, models, both),
+        [primary.clone(), "column-2 none".into()]
+    );
+    models[peer_mark as usize] = Some(&peer);
+    assert_eq!(
+        slot_scenes(&layout, models, selected),
+        [primary.clone(), "column-2 none".into()]
+    );
+    assert_eq!(
+        slot_scenes(&layout, models, both),
+        [
+            primary,
+            format!("column-2 {} 1 80 24", peer.image_attachment().unwrap())
+        ]
+    );
+    let frames = FrameHandoff {
+        slot_scenes: Some(RefCell::new(slot_scenes(&layout, models, both))),
+        ..FrameHandoff::default()
+    };
+    frames.discard();
+    assert!(frames.slot_scenes.unwrap().into_inner().is_empty());
+}
+
 fn attach_fixture(peer: &Peer, stream: &UnixStream, host: &mut Host, geometry: Geometry) {
     let frames = grid_fixture(0, grid_at(host, geometry));
     peer.send(stream, host, frames, |host| {
@@ -1076,15 +1010,15 @@ fn an_idle_drawn_receipt_flushes_the_new_revision_without_requesting_a_redraw() 
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
     host.apply_geometry(NATIVE);
     let peer = Peer::new(&mut host, "receipt");
-    let private_root = peer.socket.parent().unwrap();
+    let private_root = peer.orbit.socket.parent().unwrap();
     assert_ne!(private_root, std::env::temp_dir());
     assert_eq!(
         private_root.metadata().unwrap().permissions().mode() & 0o777,
         0o700
     );
-    let stream = peer.accept();
+    let stream = peer.orbit.accept();
     attach_fixture(&peer, &stream, &mut host, NATIVE);
-    let candidate = host.prepare_grid(native_slot()).unwrap();
+    let candidate = prepare(&mut host);
     host.finish(&mut Tx::default());
     host.app
         .terminal
@@ -1104,7 +1038,7 @@ fn an_idle_drawn_receipt_flushes_the_new_revision_without_requesting_a_redraw() 
     assert!(host.app.terminal.deferred_selection.is_empty());
     let deadline = Instant::now() + PEER_TIMEOUT;
     loop {
-        let message = Peer::read(&stream);
+        let message = OrbitPeer::read(&stream);
         if let ClientMessage::Selection(_) = message {
             assert_eq!(message, selection_begin(1));
             break;
@@ -1118,9 +1052,9 @@ fn another_withdrawal_discards_intervening_selection_without_sending_another_can
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
     host.apply_geometry(NATIVE);
     let peer = Peer::new(&mut host, "withdraw");
-    let stream = peer.accept();
+    let stream = peer.orbit.accept();
     attach_fixture(&peer, &stream, &mut host, NATIVE);
-    let candidate = host.prepare_grid(native_slot()).unwrap();
+    let candidate = prepare(&mut host);
     present(&mut host, candidate);
     host.app.terminal.selection_gate.finish_sent();
     assert!(host.raw_geometry(Some((800, 600)), None));
@@ -1157,13 +1091,13 @@ fn another_withdrawal_discards_intervening_selection_without_sending_another_can
     on_visibility(&mut host, true, &mut Tx::default());
     host.apply_geometry(NATIVE);
     host.app.terminal.selection_gate = SelectionGate::Ready;
-    let fresh = host.prepare_grid(native_slot()).unwrap();
+    let fresh = prepare(&mut host);
     present(&mut host, fresh);
     assert!(host.app.send(ClientMessage::ReturnToLive));
     let mut selections = Vec::new();
     let deadline = Instant::now() + PEER_TIMEOUT;
     loop {
-        match Peer::read(&stream) {
+        match OrbitPeer::read(&stream) {
             ClientMessage::Selection(selection) => selections.push(selection),
             ClientMessage::ReturnToLive => break,
             _ => {}
@@ -1178,7 +1112,7 @@ fn actions_until_marker(host: &mut Host, stream: &UnixStream) -> Vec<ClientMessa
     assert!(host.app.send(ClientMessage::ReturnToLive));
     let mut actions = Vec::new();
     loop {
-        match Peer::read(stream) {
+        match OrbitPeer::read(stream) {
             ClientMessage::ReturnToLive => return actions,
             message @ (ClientMessage::Resize(_)
             | ClientMessage::PreviewVertical { .. }
@@ -1196,9 +1130,9 @@ fn native_input_keeps_touch_and_cancelled_wheel_phases() {
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
     host.apply_geometry(NATIVE);
     let peer = Peer::new(&mut host, "native-phases");
-    let stream = peer.accept();
+    let stream = peer.orbit.accept();
     attach_fixture(&peer, &stream, &mut host, NATIVE);
-    let candidate = host.prepare_grid(native_slot()).unwrap();
+    let candidate = prepare(&mut host);
     present(&mut host, candidate);
     actions_until_marker(&mut host, &stream);
     let mut tx = Tx::default();
@@ -1263,12 +1197,12 @@ fn ime_caret_uses_logical_points_and_enables_with_a_hidden_cursor() {
 }
 
 #[test]
-fn paste_completion_is_retired_by_focus_or_selected_attachment_changes() {
+fn paste_requires_current_focus_attachment_and_device() {
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
     host.apply_geometry(NATIVE);
     on_focus(&mut host, true, &mut Tx::default());
     let peer = Peer::new(&mut host, "paste-admission");
-    let stream = peer.accept();
+    let stream = peer.orbit.accept();
     attach_fixture(&peer, &stream, &mut host, NATIVE);
     actions_until_marker(&mut host, &stream);
     let arm = |host: &Host| {
@@ -1314,6 +1248,14 @@ fn paste_completion_is_retired_by_focus_or_selected_attachment_changes() {
         assert!(host.app.terminal.model.notice().is_some());
     }
     assert!(actions_until_marker(&mut host, &stream).is_empty());
+
+    // Reaching the native paste path would report the overlapping read.
+    arm(&host);
+    let prior = host.app.terminal.model.notice().map(str::to_owned);
+    let window = host.app.window.as_ref().unwrap();
+    window.renderer.lose_device_for_test();
+    host.app.paste_clipboard();
+    assert_eq!(host.app.terminal.model.notice(), prior.as_deref());
 }
 
 #[test]
@@ -1364,48 +1306,905 @@ fn left(host: &mut Host, state: ElementState) {
     });
 }
 
-#[test]
-fn undrawn_dialogs_capture_pointer_without_activating_targets() {
-    let mut host = busy_host(|| {});
-    host.apply_geometry(NATIVE);
-    let target = |host: &mut Host, rect: SceneRect| {
-        let frame = host.app.presentation.candidate(Some(1));
-        present(host, frame);
-        host.window_event(WindowEvent::CursorMoved {
-            device_id: DeviceId::dummy(),
-            position: PhysicalPosition::new(
-                f64::from(rect.left + rect.width / 2.0),
-                f64::from(rect.top + rect.height / 2.0),
-            ),
-        });
-    };
+fn dialog_runtime() -> (rune::Runtime<Host>, wgpu::Device, wgpu::Queue) {
+    let (host, device, queue) = dialog_host(FULL);
+    (dialog_test_runtime(host, FULL.size), device, queue)
+}
 
-    host.app.set_window_menu(true);
-    let dialog = host.app.dialog_scene().unwrap();
-    let quit = dialog
-        .menu_rows()
-        .find(|row| row.menu_action == Some(WindowMenuAction::Quit))
-        .unwrap();
-    target(&mut host, quit.rect.intersection(dialog.content).unwrap());
+fn dialog_host(geometry: Geometry) -> (Host, wgpu::Device, wgpu::Queue) {
+    let mut host = busy_host(|| panic!("dialog probe must keep preview alive"));
+    let (device, queue) = wgpu::Device::noop(&Default::default());
+    let (fonts, font) = dialog::test_font();
+    let size = geometry.size;
+    let mut renderer = Renderer::hosted(
+        device.clone(),
+        queue.clone(),
+        rune::render::OFFSCREEN_FORMAT,
+        size,
+        geometry.scale,
+        fonts,
+    )
+    .unwrap();
+    renderer.enable_workspace_slots(None);
+    host.app.window.as_mut().unwrap().renderer = renderer;
+    host.rune_window().unwrap().dialog_font.replace(Some(font));
+    host.apply_geometry(geometry);
+    (host, device, queue)
+}
+
+fn dialog_test_runtime(host: Host, size: (u32, u32)) -> rune::Runtime<Host> {
+    let mut rt = rune::Runtime::new(
+        host,
+        view,
+        (size.0 as f32, size.1 as f32),
+        rune::Env::new(true, 1.0),
+    );
+    rt.set_srgb_blend(false);
+    rt.track_marks = true;
+    rt.window_focus(true);
+    rt
+}
+
+fn encode_dialog(
+    rt: &mut rune::Runtime<Host>,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    refuse: bool,
+) {
+    let size = rt.state.geometry.unwrap().size;
+    let format = rune::render::OFFSCREEN_FORMAT;
+    let mut ui = rune::render::Renderer::new(device, format);
+    ui.set_srgb_blend(false);
+    let target = rune::render::Offscreen::with_format(device, size.0, size.1, format);
+    let mut compositor = HostCompositor::new(&rt.state.frames);
+    rt.state.finish(&mut Tx::default());
+    rt.invalidate();
+    rt.frame(0.0);
+    offscreen_frame(
+        (device, queue),
+        &mut ui,
+        rt,
+        (size, &target),
+        (0.0, false),
+        |frame| {
+            frame.rt.state.identity = Some((frame.device_key(), format));
+            compositor.render(frame);
+            if refuse {
+                assert!(frame.rt.state.frames.dialog_staged.get().is_some());
+                assert!(frame.rt.marks.pop().is_some());
+                compositor.render(frame);
+            }
+        },
+    );
+}
+
+fn complete_dialog(host: &mut Host) {
+    host.frames.report(FrameOutcome::Drawn, None);
+    host.complete_frame();
+}
+
+fn dialog_enter(app: &mut Application) {
+    for state in [ElementState::Pressed, ElementState::Released] {
+        assert!(app.handle_shortcut_key(&ShortcutKey {
+            physical_key: PhysicalKey::Code(KeyCode::Enter),
+            state,
+            repeat: false,
+        }));
+    }
+}
+
+pub(in crate::application) fn peer_quit_after_first_present(action: WindowMenuAction) {
+    let (mut rt, device, queue) = dialog_runtime();
+    let generation = "g1-11111111111111111111111111111111";
+    let peer = set_menu_peer(&mut rt.state, generation, 1);
+    assert_eq!(peer, action);
+    let body = format!(
+        "#!/bin/sh\nif [ \"$*\" = 'window ls --json' ]; then\n  printf '%s\\n' '{{\"windows\":[{{\"id\":\"12345678\",\"generation\":\"{generation}\"}}]}}'\nelse\n  printf '%s\\n' \"$*\" >&2\n  exit 1\nfi\n"
+    );
+    let executable = script("peer-quit", &body);
+    rt.state.app.new_window_executable = Some(WindowCommand::new(executable.0.clone(), []));
+    let (send, receive) = mpsc::channel();
+    rt.state.app.events = EventSink::Host(Arc::new(move |event| send.send(event).is_ok()));
+    rt.state.app.set_window_menu(true);
+    encode_dialog(&mut rt, &device, &queue, false);
+    complete_dialog(&mut rt.state);
+    rt.state.app.activate_window_action(peer);
+    for (index, valid) in [false, true, false, true].into_iter().enumerate() {
+        let mut font = rt.state.rune_window().unwrap().dialog_font.borrow_mut();
+        font.as_mut().unwrap().reject_face_for_test();
+        drop(font);
+        rt.state.finish(&mut Tx::default());
+        encode_dialog(&mut rt, &device, &queue, false);
+        assert_eq!(rt.state.frames.dialog_staged.get().is_some(), valid);
+        complete_dialog(&mut rt.state);
+        if !valid {
+            dialog_enter(&mut rt.state.app);
+            let prompt_open = rt.state.app.close_prompt.is_some();
+            assert!(prompt_open, "early peer Quit at {index}");
+            assert!(receive.try_recv().is_err());
+        }
+    }
+    dialog_enter(&mut rt.state.app);
+    assert!(rt.state.app.close_prompt.is_none());
+    let event = receive.recv_timeout(PEER_TIMEOUT).unwrap();
+    assert!(
+        matches!(&event, UserEvent::WindowCommandFailed(detail) if detail.ends_with("window stop 12345678 --json"))
+    );
+    rt.state.user_event(event, &mut Tx::default());
+    assert!(rt.state.app.terminal.model.notice().is_some());
+    rt.state.app.set_window_menu(true);
+    assert!(rt.state.app.window_menu.open);
+}
+
+#[test]
+fn rune_close_receipt_admits_only_the_drawn_prompt() {
+    use accesskit::{Action::Click, Role::AlertDialog};
+    let (mut rt, device, queue) = dialog_runtime();
+    let mut scope = super::super::tests::chrome::close_scope("p1");
+    scope.terminals.resize(257, scope.terminals[0].clone());
+    let mut snapshot = busy_window_snapshot(b"p1.sock".to_vec());
+    let busy = snapshot.busy.as_mut().unwrap();
+    busy.terminals.resize(32, busy.terminals[0].clone());
+    busy.omitted = 1;
+    rt.state
+        .app
+        .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snapshot)));
+    let tab = "t1".to_string();
+    for (target, kind) in [
+        (
+            PromptTarget::CloseTab {
+                tab: tab.clone(),
+                action: WorkspaceAction::Workspace(CommonAction::CloseTab { tab }),
+            },
+            DialogKindTag::CloseLastTab,
+        ),
+        (PromptTarget::QuitWindow, DialogKindTag::QuitWindow),
+        (
+            PromptTarget::CloseColumn {
+                scope,
+                changed: true,
+            },
+            DialogKindTag::CloseStack,
+        ),
+    ] {
+        rt.state
+            .app
+            .change_dialog(|app| app.close_prompt = Some(ClosePrompt::new(target)));
+        assert!(rt.state.rune_window().unwrap().ime_area.get().is_none());
+        encode_dialog(&mut rt, &device, &queue, false);
+        let receipt = rt.state.frames.dialog_staged.get().unwrap();
+        assert_eq!(receipt.kind, kind);
+        let tree = rt.accessibility_tree();
+        let mut nodes = tree.nodes.iter();
+        assert!(nodes.clone().any(|(_, node)| node.role() == AlertDialog));
+        assert!(!nodes.any(|(_, node)| node.supports_action(Click)));
+        for (outcome, skip, tag) in [
+            (FrameOutcome::Unchanged, None, kind),
+            (FrameOutcome::Skipped, Some(FrameSkip::Timeout), kind),
+            (FrameOutcome::Drawn, None, DialogKindTag::WindowMenu),
+            (FrameOutcome::Drawn, None, kind),
+            (FrameOutcome::Skipped, Some(FrameSkip::Timeout), kind),
+            (FrameOutcome::Unchanged, None, kind),
+        ] {
+            let host = &mut rt.state;
+            let before = host.app.close_prompt.as_ref().unwrap().shown;
+            host.frames.dialog_staged.set(Some(DialogReceipt {
+                kind: tag,
+                ..receipt
+            }));
+            host.frames.report(outcome, skip);
+            host.complete_frame();
+            let after = host.app.close_prompt.as_ref().unwrap().shown;
+            let drawn = outcome == FrameOutcome::Drawn && tag == kind;
+            assert_eq!(after.is_some(), before.is_some() || drawn);
+            if before.is_some() {
+                assert_eq!(before, after);
+                assert!(host.app.presented_rune_dialog(kind).is_some());
+            } else if after.is_none() || kind == DialogKindTag::CloseStack {
+                dialog_enter(&mut host.app);
+                assert!(host.app.close_prompt.is_some());
+            }
+        }
+        let host = &mut rt.state;
+        let shown = host.app.close_prompt.as_ref().unwrap().shown.unwrap();
+        if kind == DialogKindTag::CloseStack {
+            let due = shown.at + CONFIRM_DELAY;
+            for turn in 0..=2 {
+                host.app.turns = shown.turn.wrapping_add(turn);
+                let prompt = host.app.close_prompt.as_ref().unwrap();
+                assert!(!prompt.accepts_enter(due - Duration::from_millis(1), host.app.turns));
+                assert_eq!(prompt.accepts_enter(due, host.app.turns), turn == 2);
+                assert_eq!(host.app.pending_deadline(), (turn < 2).then_some(due));
+            }
+        }
+        escape(&mut host.app);
+    }
+}
+
+fn set_menu_peer(host: &mut Host, generation: &str, count: usize) -> WindowMenuAction {
+    let mut snapshot = host.app.workspace_model.snapshot().unwrap().clone();
+    let running = snapshot.running.as_mut().unwrap();
+    let mut peer = running.this.clone();
+    peer.window = Some("12345678".into());
+    peer.generation = generation.into();
+    let action = WindowMenuAction::peer(&peer);
+    let mut peers = vec![peer.clone()];
+    peers.extend(
+        (1..count).map(|i| eon_workspace_protocol::v51::WindowEntry {
+            window: Some(format!("{i:08x}")),
+            generation: format!("g1-{i:032x}"),
+            ..peer.clone()
+        }),
+    );
+    running.others = Some(peers);
+    running.omitted = u16::from(count > 1);
+    snapshot.entries = vec![eon_workspace_protocol::v51::PopupEntry {
+        id: "commands".into(),
+        label: "Commands".into(),
+        shortcut: eon_workspace_protocol::v51::PopupKey::Unbound,
+    }];
+    host.app
+        .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snapshot)));
+    action
+}
+
+#[test]
+fn rune_menu_keeps_pointer_and_accessible_actions_on_the_drawn_identity() {
+    use accesskit::{Action, Role};
+    let (mut rt, device, queue) = dialog_runtime();
+    let peer = set_menu_peer(&mut rt.state, "g1-11111111111111111111111111111111", 32);
+    let key = dialog::menu_action_key(&peer);
+    rt.state.app.set_window_menu(true);
+    encode_dialog(&mut rt, &device, &queue, false);
+    let tree = rt.accessibility_tree();
+    for key in [key.as_str(), "window-menu-updates"] {
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.author_id() == Some(key)
+                && node.role() == Role::Button
+                && node.supports_action(Action::Click)
+        }));
+    }
+    let check_focus = |rt: &rune::Runtime<Host>, key: &str, action: &WindowMenuAction| {
+        let tree = rt.accessibility_tree();
+        let focused = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        assert_eq!(focused.1.author_id(), Some(key));
+        assert_eq!(rt.state.app.window_menu.highlighted.as_ref(), Some(action));
+    };
+    for action in [Action::Click, Action::Focus] {
+        assert!(rt.accessibility_action(&key, action, None));
+        rt.frame(0.0);
+        assert!(rt.state.app.window_menu.open);
+    }
+    check_focus(&rt, "window-menu-detach", &WindowMenuAction::Detach);
+    complete_dialog(&mut rt.state);
+    assert!(rt.accessibility_action(&key, Action::Focus, None));
+    rt.frame(0.0);
+    check_focus(&rt, &key, &peer);
+    assert!(rt.accessibility_action("window-menu-quit", Action::Focus, None));
+    rt.update(|host, tx| on_visibility(host, false, tx));
+    rt.frame(0.0);
+    check_focus(&rt, &key, &peer);
+    rt.update(|host, tx| on_visibility(host, true, tx));
+    encode_dialog(&mut rt, &device, &queue, false);
+    complete_dialog(&mut rt.state);
+    let generation = |host: &Host| {
+        host.app
+            .presented_rune_dialog(DialogKindTag::WindowMenu)
+            .unwrap()
+            .generation
+    };
+    let before = generation(&rt.state);
+    let dialog = rt.state.app.dialog_scene().unwrap();
+    let point = |action| {
+        let r = dialog
+            .menu_rows()
+            .find(|row| row.menu_action.as_ref() == Some(action))
+            .unwrap()
+            .rect;
+        PhysicalPosition::new(f64::from(r.left + 1.0), f64::from(r.top + 1.0))
+    };
+    DIALOG_BUILDS.with(|calls| calls.set(0));
+    let hover = WindowEvent::CursorMoved {
+        device_id: DeviceId::dummy(),
+        position: point(&WindowMenuAction::Quit),
+    };
+    rt.update(|host, tx| assert!(host.native_event(&hover, tx)));
+    rt.frame(0.0);
+    check_focus(&rt, "window-menu-quit", &WindowMenuAction::Quit);
+    assert_eq!(DIALOG_BUILDS.with(Cell::get), 0);
+    assert_eq!(generation(&rt.state), before);
+    rt.state.app.cursor = point(&peer);
+    left(&mut rt.state, ElementState::Pressed);
+    encode_dialog(&mut rt, &device, &queue, false);
+    complete_dialog(&mut rt.state);
+    assert_eq!(rt.state.app.window_menu.pressed.as_ref(), Some(&peer));
+    assert!(rt.accessibility_action(&key, Action::Click, None));
+    let replacement = set_menu_peer(&mut rt.state, "g1-22222222222222222222222222222222", 32);
+    rt.frame(0.0);
+    encode_dialog(&mut rt, &device, &queue, false);
+    complete_dialog(&mut rt.state);
+    left(&mut rt.state, ElementState::Released);
+    assert!(rt.state.app.window_menu.open);
+    assert!(!rt.accessibility_action(&key, Action::Click, None));
+    assert!(rt.accessibility_action(&dialog::menu_action_key(&replacement), Action::Click, None));
+    rt.frame(0.0);
+    assert!(matches!(
+        &rt.state.app.close_prompt.as_ref().unwrap().target,
+        PromptTarget::QuitOtherWindow(action) if *action == replacement
+    ));
+    escape(&mut rt.state.app);
+    rt.state.app.set_window_menu(true);
+    let scene = rt.state.app.dialog_scene().unwrap();
+    let row = scene.menu_rows().last().unwrap();
+    let action = row.menu_action.as_ref().unwrap();
+    let reveal = scene.menu_action_scroll(action);
+    assert!(reveal > row.rect.height);
+    rt.state.app.scroll_dialog(reveal - row.rect.height / 2.0);
+    encode_dialog(&mut rt, &device, &queue, false);
+    complete_dialog(&mut rt.state);
+    let key = dialog::menu_action_key(action);
+    assert!(rt.accessibility_action(&key, Action::Focus, None));
+    rt.frame(0.0);
+    check_focus(&rt, &key, action);
+    let scroll = rt.state.app.window_menu.scroll;
+    assert_eq!(scroll, reveal, "AT Focus must reveal the row");
+}
+
+#[test]
+fn shortcut_viewer_dismissal_requires_a_draw_even_without_a_terminal_slot() {
+    let mut host = busy_host(|| panic!("dialog must keep the preview alive"));
+    host.apply_geometry(FULL);
+    let (_, font) = dialog::test_font();
+    host.rune_window().unwrap().dialog_font.replace(Some(font));
+    host.app
+        .activate_workspace_header(WorkspaceHeaderControl::Shortcuts);
+    let scene = host.app.dialog.clone().unwrap();
+    assert_eq!(
+        scene.max_scroll, 0.0,
+        "the default catalog fits at 1280×800"
+    );
+    DIALOG_BUILDS.with(|calls| calls.set(0));
+    host.finish(&mut Tx::default());
+    assert_eq!(DIALOG_BUILDS.with(|calls| calls.get()), 0);
+    host.app.cursor = PhysicalPosition::new(0.0, 0.0);
     left(&mut host, ElementState::Pressed);
     left(&mut host, ElementState::Released);
-    assert!(host.app.window_menu.open);
-    assert_eq!(
-        host.app.window_menu.highlighted,
-        Some(WindowMenuAction::Detach)
+    assert!(
+        host.app.rune_dialog_open(),
+        "prepared geometry cannot dismiss"
     );
-    assert!(!quit_prompt_open(&host.app));
 
-    host.app.set_window_menu(false);
+    let generation = host.rune_window().unwrap().dialog_generation.get();
+    let receipt = DialogReceipt {
+        generation,
+        bounds: scene.bounds,
+        kind: DialogKindTag::Shortcuts,
+    };
+    for (outcome, skip) in [
+        (FrameOutcome::Skipped, Some(FrameSkip::Timeout)),
+        (FrameOutcome::Skipped, Some(FrameSkip::Covered)),
+    ] {
+        host.frames.dialog_staged.set(Some(receipt));
+        host.frames.report(outcome, skip);
+        host.receive_frame(&mut Tx::default());
+        assert!(!host.app.pointer_outside_viewer());
+    }
+    host.frames.dialog_staged.set(Some(receipt));
+    assert!(host.frames.report(FrameOutcome::Drawn, None));
+    host.receive_frame(&mut Tx::default());
+    assert!(host.app.pointer_outside_viewer());
+    assert!(!host.app.presentation.has_presented_geometry());
+    left(&mut host, ElementState::Pressed);
+    assert!(!host.app.rune_dialog_open());
+    assert_eq!(host.app.shortcut_viewer.dismissal, Some(MouseButton::Left));
+    left(&mut host, ElementState::Released);
+    assert_eq!(host.app.shortcut_viewer.dismissal, None);
+
+    let slash = |app: &mut Application, state, repeat| {
+        app.handle_shortcut_key(&ShortcutKey {
+            physical_key: PhysicalKey::Code(KeyCode::Slash),
+            state,
+            repeat,
+        })
+    };
+    host.app.input.set_modifiers(ModifiersState::ALT);
+    assert!(slash(&mut host.app, ElementState::Pressed, false));
+    host.app.input.set_modifiers(ModifiersState::empty());
+    assert!(slash(&mut host.app, ElementState::Pressed, true));
+    assert!(slash(&mut host.app, ElementState::Released, false));
+    assert_eq!(host.app.dialog.as_ref().unwrap().bounds, scene.bounds);
+
+    let mut locked = host.app.workspace_model.snapshot().unwrap().clone();
+    locked.input_locked = true;
+    host.app
+        .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(locked)));
+    assert!(matches!(
+        host.app.dialog.as_ref().unwrap().kind(),
+        DialogKind::Shortcuts { locked: true }
+    ));
+    escape(&mut host.app);
+    host.app.input.set_modifiers(ModifiersState::ALT);
+    slash(&mut host.app, ElementState::Pressed, false);
+    slash(&mut host.app, ElementState::Released, false);
+    assert!(!host.app.rune_dialog_open());
+    host.app
+        .activate_workspace_header(WorkspaceHeaderControl::Shortcuts);
+    assert!(host.app.rune_dialog_open());
+}
+
+#[test]
+fn a_refused_dialog_splice_keeps_the_live_grid_and_captures_the_press() {
+    let (mut host, device, queue) = dialog_host(NATIVE);
+    let peer = Peer::new(&mut host, "dialog-splice");
+    let stream = peer.orbit.accept();
+    host.app.prepare_workspace();
+    let metrics = host.app.window.as_ref().unwrap().renderer.metrics();
+    let grid = surface_size(host.app.terminal_size().unwrap(), metrics).unwrap();
+    peer.send(&stream, &mut host, grid_fixture(0, grid), |host| {
+        host.app.terminal_scene_for_presentation().is_some()
+    });
+    host.app
+        .activate_workspace_header(WorkspaceHeaderControl::Shortcuts);
+
+    let mut rt = dialog_test_runtime(host, NATIVE.size);
+    encode_dialog(&mut rt, &device, &queue, true);
+    let tree = rt.accessibility_tree();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(id, node)| { *id == tree.focus && node.role() == accesskit::Role::Dialog })
+    );
+    let host = &mut rt.state;
+    assert!(host.frames.dialog_staged.get().is_none());
+    assert!(host.frames.staged.get().is_some());
+    assert!(host.frames.report(FrameOutcome::Drawn, None));
+    host.receive_frame(&mut Tx::default());
+    let _ = actions_until_marker(host, &stream);
+    move_to_terminal(host);
+    left(host, ElementState::Pressed);
+    left(host, ElementState::Released);
+    assert!(host.app.rune_dialog_open());
+    assert!(actions_until_marker(host, &stream).is_empty());
+    host.rune_window()
+        .unwrap()
+        .dialog_font
+        .borrow_mut()
+        .as_mut()
+        .unwrap()
+        .reject_face_for_test();
+    host.finish(&mut Tx::default());
+    assert!(host.rune_window().unwrap().dialog_receipt.get().is_none());
+    assert!(host.app.dialog.as_ref().unwrap().groups.is_empty());
+    escape(&mut host.app);
+    assert!(!host.app.rune_dialog_open());
+    left(host, ElementState::Pressed);
+    assert!(actions_until_marker(host, &stream).iter().any(|message| {
+        matches!(
+            message,
+            ClientMessage::Selection(SelectionAction::Begin { .. })
+        )
+    }));
+    rt.invalidate();
+    rt.frame(0.0);
+    let tree = rt.accessibility_tree();
+    assert_eq!(tree.focus, tree.tree.unwrap().root);
+}
+
+#[test]
+fn an_undrawn_inbox_captures_pointer_without_activating_a_filter() {
+    let mut host = busy_host(|| {});
+    host.rune_window()
+        .unwrap()
+        .dialog_font
+        .replace(Some(dialog::test_font().1));
+    host.apply_geometry(NATIVE);
     host.app.set_attention_inbox(true);
     let dialog = host.app.dialog_scene().unwrap();
-    let chip = dialog.filters.iter().find(|chip| !chip.selected).unwrap();
-    target(&mut host, chip.rect);
+    let rect = dialog
+        .filters
+        .iter()
+        .find(|chip| !chip.selected)
+        .unwrap()
+        .rect;
+    let frame = host.app.presentation.candidate(Some(1));
+    present(&mut host, frame);
+    host.window_event(WindowEvent::CursorMoved {
+        device_id: DeviceId::dummy(),
+        position: PhysicalPosition::new(
+            f64::from(rect.left + rect.width / 2.0),
+            f64::from(rect.top + rect.height / 2.0),
+        ),
+    });
     left(&mut host, ElementState::Pressed);
     left(&mut host, ElementState::Released);
     assert!(host.app.attention_inbox.open);
     assert_eq!(host.app.attention_inbox.filter, AttentionFilter::All);
     assert!(!host.app.input.is_selecting());
+}
+
+fn preview_rows(cols: u16, rows: Vec<orbit_protocol::Row>) -> session::PreviewOutcome {
+    session::PreviewOutcome::Viewport {
+        cols,
+        rows,
+        edge_reached: false,
+    }
+}
+
+fn upward_preview(frame_revision: u64, outcome: session::PreviewOutcome) -> ServerMessage {
+    ServerMessage::VerticalPreview(session::VerticalPreview {
+        frame_revision,
+        direction: session::VerticalDirection::Up,
+        outcome,
+    })
+}
+
+#[test]
+fn hosted_cursor_tail_follows_the_frame_clock() {
+    let mut host = host_before_window(&["orbit.sock"], "stdin-ready-focus-v2", || {});
+    let proof = std::env::var_os("EON_RUNE_PROOF_DIR").map(PathBuf::from);
+    let (device, queue) = proof.as_ref().map_or_else(
+        || wgpu::Device::noop(&wgpu::DeviceDescriptor::default()),
+        |_| {
+            let gpu = rune::render::Gpu::headless();
+            eprintln!("cursor tail capture adapter: {:?}", gpu.adapter.get_info());
+            (gpu.device, gpu.queue)
+        },
+    );
+    let fonts = std::env::var_os("EON_VENUS_FONT_DIRS");
+    host.fonts = Some(FontSetup::with_directories(&host.app.fonts, fonts.as_deref()).unwrap());
+    host.apply_geometry(FULL);
+    on_focus(&mut host, true, &mut Tx::default());
+    let frames = Rc::clone(&host.frames);
+    let mut compositor = HostCompositor::new(&frames);
+    let size @ (width, height) = FULL.size;
+    let mut rt = rune::Runtime::new(
+        host,
+        view,
+        (width as f32, height as f32),
+        rune::Env::new(true, 1.0),
+    );
+    rt.set_srgb_blend(false);
+    rt.track_marks = true;
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let target = rune::render::Offscreen::with_format(&device, width, height, format);
+    let mut ui = rune::render::Renderer::new(&device, format);
+    ui.set_srgb_blend(false);
+    let mut draw = |rt: &mut rune::Runtime<Host>, dt, capture, shift_slot| {
+        rt.invalidate();
+        rt.frame(dt);
+        if shift_slot {
+            let slot = rt
+                .instances
+                .iter_mut()
+                .find(|instance| {
+                    instance.kind() == Some(rune::render::Kind::Effect)
+                        && instance.border[0] == (EFFECT_BASE + SELECTED) as f32
+                })
+                .unwrap();
+            slot.rect[0] += 1.0;
+        }
+        let capture = proof.as_ref().zip(capture);
+        let pixels = offscreen_frame(
+            (&device, &queue),
+            &mut ui,
+            rt,
+            (size, &target),
+            (dt, capture.is_some()),
+            |frame| compositor.render(frame),
+        );
+        if let Some((out, name)) = capture {
+            rune::render::write_png(&out.join(name), width, height, &pixels.unwrap()).unwrap();
+        }
+        let host = &mut rt.state;
+        assert_eq!(host.failure.get(), None);
+        if frames.report(FrameOutcome::Drawn, None) {
+            host.receive_frame(&mut Tx::default());
+        }
+        compositor.animating()
+    };
+    let scheduler = HostCompositor::new(&frames);
+    let mut tx = Tx::default();
+    assert!(!draw(&mut rt, 0.0, None, false));
+    let mut grid = grid_fixture(0, grid_at(&rt.state, FULL)).into_iter();
+    let model = &mut rt.state.app.terminal.model;
+    model.apply(grid.next().unwrap()).unwrap();
+    let ServerMessage::Frame(mut frame) = grid.next().unwrap() else {
+        unreachable!()
+    };
+    frame.scroll_position.history_rows = 10;
+    let (cols, rows) = (frame.dimensions.cols, vec![frame.rows[0].clone()]);
+    let mut jump = |host: &mut Host| {
+        let cursor = frame.cursor.viewport.as_mut().unwrap();
+        cursor.x = if cursor.x == 2 { 4 } else { 2 };
+        frame.revision += 1;
+        let model = &mut host.app.terminal.model;
+        model.apply(ServerMessage::Frame(frame.clone())).unwrap();
+        frame.revision
+    };
+    jump(&mut rt.state);
+    let tick = 1.0 / 120.0;
+    assert!(!draw(&mut rt, tick, None, false));
+    jump(&mut rt.state);
+    assert!(
+        draw(&mut rt, tick, None, false),
+        "a configured hosted cursor must animate after moving"
+    );
+    assert!(draw(&mut rt, 0.016, Some("cursor-motion.png"), false));
+    poll(&mut rt.state, 0.0, &mut tx);
+    assert!(rt.state.app.next_animation.is_none());
+    assert!(!draw(&mut rt, 0.05, Some("cursor-rest.png"), false));
+
+    for skip in [Some(FrameSkip::Covered), Some(FrameSkip::Surface), None] {
+        jump(&mut rt.state);
+        assert!(draw(&mut rt, tick, None, false));
+        if let Some(skip) = skip {
+            assert!(frames.report(FrameOutcome::Skipped, Some(skip)));
+            assert!(!scheduler.animating(), "{skip:?} before any new draw");
+            rt.state.receive_frame(&mut tx);
+        } else {
+            on_visibility(&mut rt.state, false, &mut tx);
+            assert!(!scheduler.animating(), "occlusion before any new draw");
+            on_visibility(&mut rt.state, true, &mut tx);
+        }
+        assert!(!draw(&mut rt, tick, None, false));
+    }
+
+    let frame_revision = jump(&mut rt.state);
+    assert!(draw(&mut rt, tick, None, false));
+    let app = &mut rt.state.app;
+    let height = f64::from(app.window.as_ref().unwrap().renderer.metrics().height);
+    let scroll = &mut app.terminal.terminal_scroll;
+    scroll.push_pixels(height / 8.0, TouchPhase::Started, Instant::now(), height);
+    let preview = upward_preview(frame_revision, preview_rows(cols, rows));
+    app.terminal.model.apply(preview).unwrap();
+    assert_ne!(app.terminal_scroll_offset(), 0.0);
+    assert!(!draw(&mut rt, tick, None, false), "fractional scroll");
+    rt.state.app.cancel_terminal_scroll();
+    assert!(!draw(&mut rt, tick, None, false), "scroll ended");
+
+    let app = &mut rt.state.app;
+    let renderer = &mut app.window.as_mut().unwrap().renderer;
+    renderer.suspend_cursor_animation();
+    app.terminal.model = SessionModel::new();
+    assert!(!draw(&mut rt, tick, None, false));
+    let model = &mut rt.state.app.terminal.model;
+    model.apply(ServerMessage::Attached).unwrap();
+    jump(&mut rt.state);
+    assert!(draw(&mut rt, tick, None, false), "healthy cursor handoff");
+
+    assert!(
+        !draw(&mut rt, tick, None, true),
+        "a moved slot cannot animate"
+    );
+    assert_eq!(rt.state.app.presented_revision(), None);
+}
+
+fn compose_test_workspace(mut host: Host, setup: impl FnOnce(&mut Host)) -> Host {
+    let (size, format) = (NATIVE.size, rune::render::OFFSCREEN_FORMAT);
+    let (device, queue) = wgpu::Device::noop(&Default::default());
+    let mut renderer = Renderer::hosted(
+        device.clone(),
+        queue.clone(),
+        format,
+        size,
+        NATIVE.scale,
+        FontSetup::with_directories(&FontSettings::default(), None).unwrap(),
+    )
+    .unwrap();
+    renderer.enable_workspace_slots(None);
+    host.app.window.as_mut().unwrap().renderer = renderer;
+    host.app.initial_scale_pending = false;
+    host.apply_geometry(NATIVE);
+    setup(&mut host);
+    let mut rt = rune::Runtime::new(
+        host,
+        |host, cx| host.view(cx.env().scale),
+        (size.0 as f32, size.1 as f32),
+        rune::Env::new(true, 1.0),
+    );
+    rt.track_marks = true;
+    rt.frame(0.0);
+    let target = rune::render::Offscreen::with_format(&device, size.0, size.1, format);
+    let mut ui = rune::render::Renderer::new(&device, format);
+    ui.set_srgb_blend(false);
+    let mut compositor = HostCompositor::new(&rt.state.frames);
+    offscreen_frame(
+        (&device, &queue),
+        &mut ui,
+        &mut rt,
+        (size, &target),
+        (0.0, false),
+        |frame| {
+            frame.rt.state.identity = Some((frame.device_key(), format));
+            compositor.render(frame);
+        },
+    );
+    rt.state
+}
+
+#[test]
+fn rune_draws_the_menu_and_admits_its_click_only_after_the_dialog_receipt() {
+    let (mut rt, device, queue) = dialog_runtime();
+    rt.state.app.set_window_menu(true);
+    encode_dialog(&mut rt, &device, &queue, false);
+    let host = &mut rt.state;
+    let dialog = host.app.dialog_scene().unwrap();
+    let rect = dialog
+        .menu_rows()
+        .find(|row| row.menu_action == Some(WindowMenuAction::Quit))
+        .and_then(|row| row.rect.intersection(dialog.content))
+        .unwrap();
+    host.app.cursor = PhysicalPosition::new(
+        f64::from(rect.left + rect.width / 2.0),
+        f64::from(rect.top + rect.height / 2.0),
+    );
+    let click = |host: &mut Host| {
+        left(host, ElementState::Pressed);
+        left(host, ElementState::Released);
+    };
+    assert_ne!(host.frames.staged.get().unwrap().drawn & (1 << OVERLAY), 0);
+    assert!(host.frames.dialog_staged.get().is_some());
+    click(host);
+    assert!(host.app.window_menu.open);
+    assert!(host.frames.report(FrameOutcome::Drawn, None));
+    host.receive_frame(&mut Tx::default());
+    click(host);
+    assert!(quit_prompt_open(&host.app));
+}
+
+#[test]
+fn live_popup_outline_overlap_uses_held_paint_without_quitting() {
+    let host = compose_test_workspace(busy_host(|| {}), |host| {
+        let mut snapshot = busy_window_snapshot(b"p1.sock".to_vec());
+        show_test_popup(&mut snapshot);
+        snapshot.sidebar = eon_workspace_protocol::v51::Sidebar::Closed;
+        host.app
+            .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snapshot)));
+        let workspace = host.app.workspace_scene().unwrap();
+        let renderer = &mut host.app.window.as_mut().unwrap().renderer;
+        renderer.enable_header_pilot(true);
+        // Cache the font decision so this fallback test needs no platform font catalog.
+        let title = header_pilot::Title {
+            source: "Files".into(),
+            origin: [32.0, 100.0],
+            clip: workspace.chrome,
+            scale: 1.0,
+            size: 16.0,
+            weight: 400.0,
+            line_height: 20.0,
+            color: Color::from(orbit_protocol::Rgb::default()),
+        };
+        host.popup_header = Some(PopupHeader {
+            face: glyphon::fontdb::ID::dummy(),
+            bytes: Arc::default(),
+            workspace: Some(workspace),
+            verified: Some(title.clone()),
+            title: Some(title),
+        });
+        prepare(host);
+        let paint = &mut host.app.window.as_mut().unwrap().renderer.header_paint;
+        assert!(!paint.outline.is_empty());
+        paint.title = None;
+        paint.overlap = true;
+    });
+    assert_eq!(host.failure.get(), None);
+    let paint = &host.app.window.as_ref().unwrap().renderer.header_paint;
+    assert!(paint.outline.is_empty() && !paint.overlap);
+    assert!(host.popup_header.unwrap().title.is_none());
+    assert_ne!(host.frames.staged.get().unwrap().drawn & (1 << OVERLAY), 0);
+}
+
+#[test]
+fn fractional_scroll_draws_continuously_through_commit_and_retires_on_withdrawal() {
+    use orbit_protocol::{Rgb, StyleColor};
+    use session::{ScrollOutcome, VerticalDirection};
+
+    let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
+    host.apply_geometry(NATIVE);
+    let peer = Peer::new(&mut host, "fractional-scroll");
+    let stream = peer.orbit.accept();
+    let size = grid_at(&host, NATIVE);
+    let mut messages = grid_fixture(0, size);
+    let Some(ServerMessage::Frame(frame)) = messages.last_mut() else {
+        unreachable!()
+    };
+    frame.scroll_position.history_rows = 10;
+    let mut frame = frame.clone();
+    peer.send(&stream, &mut host, messages, |host| {
+        host.app.terminal.model.rows_from_live() == Some(0)
+    });
+    let shown = prepare(&mut host);
+    present(&mut host, shown);
+    move_to_terminal(&mut host);
+    actions_until_marker(&mut host, &stream);
+
+    fn renderer(host: &Host) -> &Renderer {
+        &host.app.window.as_ref().unwrap().renderer
+    }
+    let metrics = renderer(&host).metrics();
+    let paint = |host: &Host, color| renderer(host).test_text_placement(color);
+    let ink = frame.colors.palette[2];
+    let original = paint(&host, ink).unwrap().0;
+    let rgb = |r, g, b| Rgb { r, g, b };
+    let entering_ink = rgb(0xc7, 0x39, 0x87);
+    let next_ink = rgb(0xf5, 0x32, 0x82);
+    let mut entering = frame.rows[0].clone();
+    let mut next = entering.clone();
+    entering.cells[0].style.foreground = StyleColor::Rgb(entering_ink);
+    next.cells[0].style.foreground = StyleColor::Rgb(next_ink);
+    let cols = frame.dimensions.cols;
+    let viewport = |rows| preview_rows(cols, rows);
+    let step = |host: &mut Host, fraction: f32, phase| {
+        let delta = PhysicalPosition::new(0.0, f64::from(metrics.height * fraction / 2.0));
+        host.window_event(WindowEvent::MouseWheel {
+            device_id: DeviceId::dummy(),
+            delta: MouseScrollDelta::PixelDelta(delta),
+            phase,
+        });
+    };
+    step(&mut host, 0.5, TouchPhase::Started);
+    assert_eq!(
+        actions_until_marker(&mut host, &stream),
+        [ClientMessage::PreviewVertical {
+            frame_revision: 1,
+            direction: VerticalDirection::Up
+        }]
+    );
+    peer.send(
+        &stream,
+        &mut host,
+        [upward_preview(
+            1,
+            viewport(vec![entering.clone(), next.clone()]),
+        )],
+        |host| host.app.terminal.model.scroll_preview().is_some(),
+    );
+    assert_eq!(prepare(&mut host).revision, Some(1));
+    assert_eq!(host.app.presented_revision(), Some(1));
+    assert!(actions_until_marker(&mut host, &stream).is_empty());
+    assert!((paint(&host, ink).unwrap().0 - original - metrics.height / 2.0).abs() < 0.01);
+    let (top, clip_top) = paint(&host, entering_ink).unwrap();
+    assert!(top < metrics.padding);
+    assert_eq!(clip_top, (metrics.padding - 0.5).ceil() as i32);
+
+    step(&mut host, 0.75, TouchPhase::Moved);
+    assert_eq!(
+        OrbitPeer::read(&stream),
+        ClientMessage::ScrollVertical {
+            frame_revision: 1,
+            rows: -1
+        }
+    );
+    assert_eq!(prepare(&mut host).revision, Some(1));
+    let before = paint(&host, entering_ink).unwrap().0;
+    frame.revision = 2;
+    frame.scroll_position.rows_from_live = 1;
+    frame.rows.rotate_right(1);
+    frame.rows[0] = entering;
+    peer.send(
+        &stream,
+        &mut host,
+        [ServerMessage::ScrollOutcome(ScrollOutcome::Viewport {
+            requested_rows: -1,
+            applied_rows: -1,
+            next: viewport(vec![next]),
+            frame,
+        })],
+        |host| host.app.terminal.model.rows_from_live() == Some(1),
+    );
+    assert_eq!(host.app.presented_revision(), None);
+    let replacement = prepare(&mut host);
+    assert_eq!(replacement.revision, Some(2));
+    assert!((paint(&host, entering_ink).unwrap().0 - before).abs() < 0.01);
+    present(&mut host, replacement);
+    assert_eq!(host.app.presented_revision(), Some(2));
+    assert!(paint(&host, next_ink).is_some());
+    host.withdraw_surface(false);
+    assert_eq!(host.app.presented_revision(), None);
+    let readmitted = prepare(&mut host);
+    assert_eq!(readmitted.revision, Some(2));
+    assert!((paint(&host, entering_ink).unwrap().0 - before + metrics.height / 4.0).abs() < 0.01);
+    assert_eq!(paint(&host, next_ink), None);
 }
 
 #[test]
@@ -1422,18 +2221,18 @@ fn withdrawn_frames_stop_scroll_even_after_a_late_preview() {
         host.apply_geometry(NATIVE);
         on_focus(&mut host, true, &mut Tx::default());
         let peer = Peer::new(&mut host, name);
-        let stream = peer.accept();
+        let stream = peer.orbit.accept();
         attach_fixture(&peer, &stream, &mut host, NATIVE);
-        let shown = host.prepare_grid(native_slot()).unwrap();
+        let shown = prepare(&mut host);
         present(&mut host, shown);
         actions_until_marker(&mut host, &stream);
 
         let now = Instant::now();
         let height = f64::from(host.app.window.as_ref().unwrap().renderer.metrics().height);
         let motion = &mut host.app.terminal.terminal_scroll;
-        motion.push_pixels(30.0, TouchPhase::Started, now, height);
+        motion.push_pixels(height / 8.0, TouchPhase::Started, now, height);
         motion.push_pixels(
-            30.0,
+            height / 8.0,
             TouchPhase::Ended,
             now + Duration::from_millis(20),
             height,
@@ -1475,7 +2274,7 @@ fn withdrawn_frames_stop_scroll_even_after_a_late_preview() {
         assert_eq!(host.app.terminal.terminal_scroll.velocity, 0.0);
         assert!(actions_until_marker(&mut host, &stream).is_empty());
 
-        let matching = host.prepare_grid(native_slot()).unwrap();
+        let matching = prepare(&mut host);
         present(&mut host, matching);
         wheel(&mut host);
         assert!(matches!(
@@ -1497,9 +2296,9 @@ fn a_raw_resize_withdraws_input_until_a_draw_of_the_applied_grid() {
     let half_slot = SlotGeometry::new([0.0, 0.0, 640.0, 800.0], 1.0);
     host.apply_geometry(FULL);
     let peer = Peer::new(&mut host, "raw");
-    let stream = peer.accept();
+    let stream = peer.orbit.accept();
     attach_fixture(&peer, &stream, &mut host, FULL);
-    let presented = host.prepare_grid(full_slot).unwrap();
+    let presented = prepare(&mut host);
     present_at(&mut host, full_slot, presented);
     actions_until_marker(&mut host, &stream);
     assert!(
@@ -1513,7 +2312,7 @@ fn a_raw_resize_withdraws_input_until_a_draw_of_the_applied_grid() {
     assert!(host.raw_geometry(Some(HALF.size), None));
     host.app.drive_terminal_scroll();
     wheel(&mut host);
-    let early = host.prepare_grid(half_slot).unwrap();
+    let early = prepare(&mut host);
     present_at(&mut host, half_slot, early);
     assert!(
         !host.app.presentation.has_presented_geometry(),
@@ -1529,7 +2328,7 @@ fn a_raw_resize_withdraws_input_until_a_draw_of_the_applied_grid() {
         actions_until_marker(&mut host, &stream),
         [ClientMessage::Resize(resized)]
     );
-    let old_grid = host.prepare_grid(half_slot).unwrap();
+    let old_grid = prepare(&mut host);
     present_at(&mut host, half_slot, old_grid);
     wheel(&mut host);
     assert_eq!(
@@ -1552,7 +2351,7 @@ fn a_raw_resize_withdraws_input_until_a_draw_of_the_applied_grid() {
     left(&mut host, ElementState::Released);
     assert!(host.app.terminal.deferred_selection.is_empty());
     assert!(actions_until_marker(&mut host, &stream).is_empty());
-    let qualifying = host.prepare_grid(half_slot).unwrap();
+    let qualifying = prepare(&mut host);
     present_at(&mut host, half_slot, qualifying);
     assert!(host.app.presentation.is_current(qualifying));
     wheel(&mut host);
@@ -1566,7 +2365,7 @@ fn a_raw_resize_withdraws_input_until_a_draw_of_the_applied_grid() {
 }
 
 #[test]
-fn a_near_slot_keeps_orbit_and_selection_on_the_applied_grid() {
+fn a_one_pixel_boundary_keeps_orbit_and_selection_on_the_applied_grid() {
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
     let current = grid_at(&host, NATIVE);
     let boundary = u32::from(current.cols) * current.cell_width + current.padding_left * 2;
@@ -1578,12 +2377,14 @@ fn a_near_slot_keeps_orbit_and_selection_on_the_applied_grid() {
         size: (boundary, NATIVE.size.1),
         ..NATIVE
     };
-    let measured = SlotGeometry::new([0.0, 0.0, rounded.size.0 as f32, 600.0], 1.0);
     host.apply_geometry(applied);
-    let prepared = slot_for_target(measured, applied.size);
-    assert!(host.prepare_grid(prepared).is_none());
+    let prepared = root_slot(applied.size, 1.0);
+    assert_eq!(
+        host.app.terminal_size(),
+        Some(PhysicalSize::new(boundary, 600))
+    );
     let peer = Peer::new(&mut host, "rounding");
-    let stream = peer.accept();
+    let stream = peer.orbit.accept();
     attach_fixture(&peer, &stream, &mut host, rounded);
     let required = grid_at(&host, applied);
     assert_eq!(
@@ -1591,15 +2392,15 @@ fn a_near_slot_keeps_orbit_and_selection_on_the_applied_grid() {
         [ClientMessage::Resize(required)]
     );
 
-    let candidate = host.prepare_grid(prepared).unwrap();
-    present_in(&mut host, prepared, measured, candidate);
+    let candidate = prepare(&mut host);
+    present_at(&mut host, prepared, candidate);
     assert_eq!(host.app.presented_revision(), None);
 
     peer.send(&stream, &mut host, grid_fixture(1, required), |host| {
         host.app.terminal.model.scene().unwrap().revision == 2
     });
-    let candidate = host.prepare_grid(prepared).unwrap();
-    present_in(&mut host, prepared, measured, candidate);
+    let candidate = prepare(&mut host);
+    present_at(&mut host, prepared, candidate);
     assert!(host.app.presentation.is_current(candidate));
     host.app.cursor = PhysicalPosition::new(120.0, 300.0);
     left(&mut host, ElementState::Pressed);
@@ -1617,9 +2418,9 @@ fn compatible_output_keeps_the_displayed_selection_revision_until_raw_resize() {
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
     host.apply_geometry(NATIVE);
     let peer = Peer::new(&mut host, "compatible");
-    let stream = peer.accept();
+    let stream = peer.orbit.accept();
     attach_fixture(&peer, &stream, &mut host, NATIVE);
-    let displayed = host.prepare_grid(native_slot()).unwrap();
+    let displayed = prepare(&mut host);
     present(&mut host, displayed);
     actions_until_marker(&mut host, &stream);
 
@@ -1641,7 +2442,7 @@ fn compatible_output_keeps_the_displayed_selection_revision_until_raw_resize() {
 
     assert!(host.raw_geometry(Some((959, 600)), None));
     assert!(host.raw_geometry(Some(NATIVE.size), None));
-    let matching = host.prepare_grid(native_slot()).unwrap();
+    let matching = prepare(&mut host);
     present(&mut host, matching);
     left(&mut host, ElementState::Released);
     assert_eq!(
@@ -1660,7 +2461,7 @@ fn raw_geometry_holds_admission_through_one_pixel_and_returns_with_the_window() 
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
     host.apply_geometry(NATIVE);
     present_current(&mut host, native_slot());
-    // One pixel is within the tolerance of the slot a hosted grid draws at.
+    // Even a one-pixel raw change withdraws the last applied geometry.
     assert!(host.raw_geometry(Some((959, 600)), None));
     present_current(&mut host, SlotGeometry::new([0.0, 0.0, 959.0, 600.0], 1.0));
     assert!(
@@ -1687,13 +2488,487 @@ fn raw_geometry_holds_admission_through_one_pixel_and_returns_with_the_window() 
 }
 
 #[test]
+fn initial_admission_waits_for_current_applied_geometry() {
+    let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
+    host.apply_geometry(NATIVE);
+    let next = Geometry {
+        size: (961, 601),
+        ..NATIVE
+    };
+    assert!(host.raw_geometry(Some(next.size), None));
+    host.app.end_turn();
+    assert!(host.app.initial_scale_pending);
+    assert!(host.app.terminal.transport.is_none());
+    host.apply_geometry(next);
+    host.app.end_turn();
+    assert!(!host.app.initial_scale_pending);
+    assert!(host.app.terminal.transport.is_some());
+}
+
+#[test]
+fn occluded_resize_and_scale_reach_orbit_before_a_new_draw() {
+    let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
+    host.apply_geometry(FULL);
+    host.app.initial_scale_pending = false;
+    let peer = Peer::new(&mut host, "covered-layout");
+    let stream = peer.orbit.accept();
+    attach_fixture(&peer, &stream, &mut host, FULL);
+    let original = prepare(&mut host);
+    let original_slot = root_slot(FULL.size, FULL.scale as f32);
+    present_at(&mut host, original_slot, original);
+    actions_until_marker(&mut host, &stream);
+    on_visibility(&mut host, false, &mut Tx::default());
+    for geom in [
+        Geometry {
+            size: (980, 801),
+            ..FULL
+        },
+        Geometry {
+            size: (980, 801),
+            scale: 1.25,
+            ..FULL
+        },
+    ] {
+        host.apply_geometry(geom);
+        assert_eq!(
+            actions_until_marker(&mut host, &stream),
+            [ClientMessage::Resize(grid_at(&host, geom))]
+        );
+        host.apply_geometry(geom);
+        assert!(actions_until_marker(&mut host, &stream).is_empty());
+        present_at(&mut host, original_slot, original);
+        assert!(!host.app.presentation.has_presented_geometry());
+    }
+}
+
+#[test]
+fn canonical_workspace_slots_follow_snapshot_zoom_and_popup_without_motion() {
+    use eon_workspace_protocol::v51::{Column, Sidebar, decode_response, encode_response};
+    use rune::{
+        Env, Runtime,
+        render::{EffectSite, Kind},
+    };
+
+    for seed in 0_u64..8 {
+        let mut host = busy_host(|| {});
+        let mut state = seed;
+        let mut previous = Layout::default();
+        let mut rt = Runtime::new(
+            previous.clone(),
+            |layout, _| layout.view(|slot| u64::from(slot.mark)),
+            (1.0, 1.0),
+            Env::new(true, 1.0),
+        );
+        host.app.initial_scale_pending = false;
+        let mut history = Vec::new();
+        for step in 0..32 {
+            state = state.wrapping_mul(6364136223846793005_u64).wrapping_add(1);
+            let choice = (state >> 32) as usize;
+            let (count, popup, zoom, expanded) = if seed == 0 && step < 12 {
+                [
+                    (0, false, false, false),
+                    (0, true, false, false),
+                    (1, false, false, false),
+                    (2, false, false, false),
+                    (3, false, false, false),
+                    (4, false, false, false),
+                    (4, false, false, true),
+                    (4, false, true, true),
+                    (4, true, false, true),
+                    (4, false, true, true),
+                    (4, false, false, true),
+                    (3, false, false, false),
+                ][step]
+            } else {
+                let count = choice % 5;
+                let popup = (choice >> 4) & 3 == 0;
+                (
+                    count,
+                    popup,
+                    count > 1 && !popup && choice & 8 != 0,
+                    choice & 64 != 0,
+                )
+            };
+            let scale = [1.0, 1.25, 1.5, 2.0][(choice >> 8) & 3];
+            let geometry = Geometry {
+                size: (4097 + (choice & 1) as u32, 2161),
+                scale,
+                ..FULL
+            };
+            history.push((count, popup, zoom, expanded, geometry));
+            host.apply_geometry(geometry);
+
+            let mut snapshot = busy_window_snapshot(b"/tmp/unused-rune-peer.sock".to_vec());
+            snapshot.sidebar = Sidebar::Closed;
+            snapshot.busy = None;
+            snapshot.running = None;
+            let pane = snapshot.tabs[0].columns[0].panes[0].clone();
+            let mut expected = Vec::new();
+            let tab = &mut snapshot.tabs[0];
+            tab.columns = (0..count)
+                .map(|index| {
+                    let panes = (0..2)
+                        .map(|offset| {
+                            let id = format!("p{}", index * 2 + offset + 1);
+                            eon_workspace_protocol::v51::Pane {
+                                label: id.clone(),
+                                session: format!("s{}", index * 2 + offset + 1),
+                                endpoint: format!("/tmp/unused-rune-{id}.sock").into_bytes(),
+                                id,
+                                ..pane.clone()
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    let expanded = panes[usize::from(expanded && index + 1 == count)]
+                        .id
+                        .clone();
+                    expected.push(expanded.clone());
+                    Column { panes, expanded }
+                })
+                .collect();
+            tab.selected_pane = expected.last().cloned();
+            if popup || count == 0 {
+                show_test_popup(&mut snapshot);
+                if popup {
+                    expected = vec!["u1".into()];
+                } else {
+                    // The tab retains a hidden popup and has no selected terminal.
+                    snapshot.tabs[0].selected_popup = None;
+                }
+            }
+            let bytes = encode_response(&Response::Snapshot(snapshot)).unwrap();
+            host.app
+                .handle_workspace(WorkspaceEvent::Response(decode_response(&bytes).unwrap()));
+            if !popup && host.app.zoomed() != zoom {
+                host.app.toggle_zoom();
+            }
+            if zoom {
+                expected = expected.split_off(expected.len() - 1);
+            }
+            assert_eq!(
+                host.app.column_views.len(),
+                if popup { 0 } else { count.saturating_sub(1) },
+                "seed {seed}, actions {history:?}"
+            );
+            let layout = host.rune_window().unwrap().layout.borrow().as_ref().clone();
+            assert_eq!(
+                layout
+                    .slots
+                    .iter()
+                    .map(|slot| &slot.pane)
+                    .collect::<Vec<_>>(),
+                expected.iter().collect::<Vec<_>>(),
+                "seed {seed}, actions {history:?}"
+            );
+            if layout != previous {
+                assert_eq!(host.rune_window().unwrap().drawn.get(), 0);
+            }
+            let (width, height) = geometry.size;
+            let scale = scale as f32;
+            rt.set_viewport((width as f32 / scale, height as f32 / scale), scale);
+            rt.update(|current, tx| {
+                *current = layout.clone();
+                tx.animated();
+            });
+            rt.frame(0.0);
+            assert!(
+                !rt.instances
+                    .iter()
+                    .any(|instance| instance.kind() == Some(Kind::Layer)),
+                "animating a terminal effect isolates it in a layer, seed {seed}, actions {history:?}"
+            );
+            let mut marks = Vec::new();
+            for (index, instance) in rt.instances.iter().enumerate() {
+                if instance.kind() != Some(Kind::Effect) {
+                    continue;
+                }
+                let mark = instance.border[0] as u32 - EFFECT_BASE;
+                marks.push(mark);
+                let Some(slot) = layout.slots.iter().find(|slot| slot.mark == mark) else {
+                    assert!(matches!(mark, BACKDROP | OVERLAY));
+                    continue;
+                };
+                assert!(
+                    slot.attests(
+                        &EffectSite {
+                            index: index as u32,
+                            instance,
+                            mark: EFFECT_BASE + mark,
+                            data: instance.uv,
+                            scale: instance.params[3],
+                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            origin: [0.0; 2],
+                            size: [width, height],
+                            in_layer: false,
+                            srgb_blend: false,
+                            backdrop: None,
+                            fade_stops: [0.0; 2],
+                        },
+                        u64::from(mark)
+                    ),
+                    "seed {seed}, actions {history:?}, slot {slot:?}, instance {instance:?}"
+                );
+                assert_eq!(instance.params[3], scale);
+            }
+            assert_eq!(
+                marks,
+                std::iter::once(BACKDROP)
+                    .chain(
+                        layout
+                            .slots
+                            .iter()
+                            .filter(|slot| slot.clip.is_some())
+                            .map(|slot| slot.mark)
+                    )
+                    .chain(std::iter::once(OVERLAY))
+                    .collect::<Vec<_>>(),
+                "seed {seed}, actions {history:?}"
+            );
+            previous = layout;
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs an isolated Vulkan or Metal adapter, see venus/docs/DEVELOPMENT.md"]
+fn partitioned_workspace_pixels_match_the_full_venus_painter() {
+    use eon_workspace_protocol::v51::{Column, Sidebar};
+
+    let gpu = rune::render::Gpu::headless();
+    let size = (1280, 800);
+    let format = rune::render::OFFSCREEN_FORMAT;
+    let mut host = busy_host(|| {});
+    let look = crate::render::HostedLook {
+        background_opacity: 0.8,
+        pane_frames: true,
+        ..crate::render::HOSTED_LOOK
+    };
+    let renderer = || {
+        Renderer::hosted_with_look(
+            gpu.device.clone(),
+            gpu.queue.clone(),
+            format,
+            size,
+            1.0,
+            FontSetup::new(&FontSettings::default()).unwrap(),
+            look,
+        )
+        .unwrap()
+    };
+    let mut candidate = renderer();
+    candidate.enable_workspace_slots(None);
+    host.app.window.as_mut().unwrap().renderer = candidate;
+    host.app.initial_scale_pending = false;
+    host.apply_geometry(FULL);
+    let mut snapshot = busy_window_snapshot(b"/tmp/unused-rune-readback-p1.sock".to_vec());
+    snapshot.sidebar = Sidebar::Closed;
+    let pane = snapshot.tabs[0].columns[0].panes[0].clone();
+    snapshot.tabs[0].columns.push(Column {
+        expanded: "p2".into(),
+        panes: vec![eon_workspace_protocol::v51::Pane {
+            id: "p2".into(),
+            label: "p2".into(),
+            session: "s2".into(),
+            endpoint: b"/tmp/unused-rune-readback-p2.sock".to_vec(),
+            ..pane
+        }],
+    });
+    let mut runtime = rune::Runtime::new(
+        host,
+        |host, cx| host.view(cx.env().scale),
+        (1280.0, 800.0),
+        rune::Env::new(true, 1.0),
+    );
+    let mut ui = rune::render::Renderer::new(&gpu.device, format);
+    ui.set_srgb_blend(false);
+    let mut compositor = HostCompositor::new(&runtime.state.frames);
+    let mut parent = renderer();
+    let read = |paint: &mut dyn FnMut(&mut wgpu::CommandEncoder, &wgpu::TextureView)| {
+        let target = rune::render::Offscreen::with_format(&gpu.device, size.0, size.1, format);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        paint(&mut encoder, &target.view);
+        target.copy(&mut encoder);
+        gpu.queue.submit([encoder.finish()]);
+        target.read(&gpu.device)
+    };
+    let mut read_preview = |runtime: &mut rune::Runtime<Host>| {
+        read(&mut |encoder, target| {
+            let mut frame = rune::Frame {
+                device: &gpu.device,
+                queue: &gpu.queue,
+                target,
+                encoder,
+                format,
+                ui: &mut ui,
+                rt: runtime,
+                size,
+                dt: 0.0,
+                update_ms: 0.0,
+            };
+            frame.rt.state.identity = Some((frame.device_key(), format));
+            compositor.render_frame(&mut frame).unwrap();
+        })
+    };
+    for popup in [false, true] {
+        if popup {
+            show_test_popup(&mut snapshot);
+        }
+        let host = &mut runtime.state;
+        host.app
+            .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(
+                snapshot.clone(),
+            )));
+        let revision = host.app.presentation.generation;
+        let layout = host.rune_window().unwrap().layout.borrow().as_ref().clone();
+        let metrics = host.app.window.as_ref().unwrap().renderer.metrics();
+        for slot in &layout.slots {
+            let grid = surface_size(rect_screen(slot.viewport), metrics).unwrap();
+            for mut message in grid_fixture(0, grid)
+                .into_iter()
+                .chain(grid_fixture(4, grid))
+            {
+                if let ServerMessage::Frame(frame) = &mut message
+                    && let Some(graphics) = &mut frame.graphics
+                    && let Some(image) = graphics.placements.first_mut()
+                {
+                    image.col = i32::from(grid.cols) - 1;
+                    image.row = i32::from(grid.rows) - 2;
+                }
+                let model = if slot.column.is_some() {
+                    &mut host.app.column_views[0].model
+                } else {
+                    &mut host.app.terminal.model
+                };
+                if let Some(ModelEffect::Resource(mut resource)) = model.apply(message).unwrap() {
+                    if slot.column.is_some() {
+                        for pixel in resource.pixels.as_chunks_mut::<4>().0 {
+                            pixel.swap(0, 2);
+                        }
+                    }
+                    parent
+                        .upload_image(resource.clone(), &Default::default())
+                        .unwrap();
+                    host.app.apply_image_effect(ModelEffect::Resource(resource));
+                }
+            }
+        }
+        runtime.invalidate();
+        runtime.frame(0.0);
+        let preview = read_preview(&mut runtime);
+        let app = &runtime.state.app;
+        let views = || std::iter::once(&app.terminal).chain(&app.column_views);
+        parent.sweep_images(
+            views()
+                .filter_map(|view| view.model.image_attachment())
+                .collect(),
+            Default::default(),
+            &image_references(views()),
+        );
+        let receipt = runtime.state.frames.staged.get().expect("draw receipt");
+        let peer = if popup { 0 } else { 1 << layout::FIRST_PEER };
+        assert_eq!(receipt.drawn, peer | (1 << SELECTED) | (1 << OVERLAY));
+        let resident = app.window.as_ref().unwrap().renderer.image_resident();
+        assert_eq!(resident, if popup { 1 } else { 2 } * 64 * 64 * 4);
+        let workspace = app.workspace_scene().unwrap();
+        let columns = column_scenes(&app.workspace_model, &app.column_views, Some(&workspace));
+        let status = app.status_for(true, app.presentation_candidate(Some(&workspace)));
+        parent
+            .prepare_workspace_slots(
+                app.terminal.model.scene(),
+                (None, 0.0),
+                Some(&workspace),
+                &columns,
+                None,
+                app.workspace_focus,
+                &status,
+                (app.blink_visible, Some(0.0)),
+                "",
+                revision,
+                [None; PARTS],
+            )
+            .unwrap();
+        let expected = read(&mut |encoder, view| {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            parent.draw_hosted(&mut pass).unwrap();
+        });
+        if let Some(dir) = std::env::var_os("EON_RUNE_PROOF_DIR") {
+            for (host, pixels) in [("rune", &preview), ("winit", &expected)] {
+                let path = PathBuf::from(&dir).join(format!("workspace-{popup}-{host}.png"));
+                rune::render::write_png(&path, size.0, size.1, pixels).unwrap();
+            }
+        }
+        let different = preview
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(expected.as_chunks::<4>().0)
+            .filter(|(rune, parent)| rune != parent)
+            .count();
+        assert_eq!(different, 0, "whole window, popup {popup}");
+        let hit = |host: &Host, slot: &layout::Slot| {
+            let clip = slot.clip.unwrap();
+            let native = &host.app.window.as_ref().unwrap().native;
+            native
+                .workspace_hit(
+                    &workspace,
+                    clip.left + clip.width / 2.0,
+                    clip.top + clip.height / 2.0,
+                )
+                .map(|hit| match hit {
+                    WorkspaceHit::Terminal => "terminal",
+                    WorkspaceHit::ColumnTerminal("p2") => "peer",
+                    _ => "chrome",
+                })
+        };
+        assert!(hit(&runtime.state, layout.selected().unwrap()).is_none());
+        assert!(runtime.state.frames.report(FrameOutcome::Drawn, None));
+        runtime.state.receive_frame(&mut Tx::default());
+        assert_eq!(
+            hit(&runtime.state, layout.selected().unwrap()),
+            Some("terminal")
+        );
+        if let Some(peer) = layout.peer(1) {
+            assert_eq!(hit(&runtime.state, peer), Some("peer"));
+            let before = runtime
+                .instances
+                .iter_mut()
+                .find(|instance| {
+                    instance.kind() == Some(rune::render::Kind::Effect)
+                        && instance.border[0] == (EFFECT_BASE + SELECTED) as f32
+                })
+                .unwrap();
+            before.clip[0] = layout.selected().unwrap().clip.unwrap().left + 1.0;
+            assert!(
+                read_preview(&mut runtime) != expected,
+                "the one-pixel clip red control"
+            );
+            let staged = runtime.state.frames.staged.get().expect("sibling receipt");
+            assert_eq!(staged.drawn, (1 << OVERLAY) | (1 << peer.mark));
+            assert_eq!(staged.identity.revision, None);
+            assert!(!runtime.state.failed);
+        }
+    }
+}
+
+#[test]
 fn refused_image_reattach_presents_only_the_new_attachment_on_the_same_renderer() {
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
     let slot = SlotGeometry::new([0.0, 0.0, 1280.0, 800.0], 1.0);
     host.apply_geometry(FULL);
     let size = grid_at(&host, FULL);
     let peer = Peer::new(&mut host, "resync");
-    let first = peer.accept();
+    let first = peer.orbit.accept();
 
     let mut upload = grid_fixture(4, size);
     let ServerMessage::Frame(mut image_frame) = upload.pop().unwrap() else {
@@ -1731,7 +3006,7 @@ fn refused_image_reattach_presents_only_the_new_attachment_on_the_same_renderer(
             .chain(grid_fixture(4, size)),
         at_revision(5),
     );
-    let old = host.prepare_grid(slot).unwrap();
+    let old = prepare(&mut host);
     present_at(&mut host, slot, old);
     assert_eq!(host.app.presented_revision(), Some(5));
     let old_graphics = host.app.terminal.model.scene().unwrap().graphics.clone();
@@ -1755,7 +3030,7 @@ fn refused_image_reattach_presents_only_the_new_attachment_on_the_same_renderer(
         host.app.window.as_ref().unwrap().renderer.image_resident(),
         0
     );
-    let retained = host.prepare_grid(slot).unwrap();
+    let retained = prepare(&mut host);
     assert!(host.app.terminal.images_resyncing);
     assert_eq!(
         retained.revision, None,
@@ -1766,7 +3041,7 @@ fn refused_image_reattach_presents_only_the_new_attachment_on_the_same_renderer(
     present_at(&mut host, slot, retained);
     assert_eq!(host.app.presented_revision(), None);
 
-    let second = peer.accept();
+    let second = peer.orbit.accept();
     image_frame.revision = 6;
     image_frame.graphics.as_mut().unwrap().placements[0].state = PlacementState::Pending;
     peer.send(
@@ -1778,7 +3053,7 @@ fn refused_image_reattach_presents_only_the_new_attachment_on_the_same_renderer(
         ],
         at_revision(6),
     );
-    let fresh = host.prepare_grid(slot).unwrap();
+    let fresh = prepare(&mut host);
     let pending = host.app.terminal.model.scene().unwrap().graphics.clone();
     assert_ne!(old_graphics.attachment, pending.attachment);
     assert!(
@@ -1812,7 +3087,7 @@ fn refused_image_reattach_presents_only_the_new_attachment_on_the_same_renderer(
             .chain([ServerMessage::Frame(image_frame.clone())]),
         at_revision(7),
     );
-    let fresh = host.prepare_grid(slot).unwrap();
+    let fresh = prepare(&mut host);
     present_at(&mut host, slot, fresh);
     assert_eq!(host.app.presented_revision(), Some(7));
     let replacement = host.app.terminal.model.scene().unwrap().graphics.clone();
@@ -1841,7 +3116,7 @@ fn refused_image_reattach_presents_only_the_new_attachment_on_the_same_renderer(
         at_revision(8),
     );
     for _ in 0..2 {
-        assert_eq!(host.prepare_grid(slot).unwrap().revision, Some(8));
+        assert_eq!(prepare(&mut host).revision, Some(8));
         assert_eq!(
             host.app.terminal.model.image_attachment(),
             Some(pending.attachment)

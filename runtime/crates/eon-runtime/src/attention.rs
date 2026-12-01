@@ -240,6 +240,15 @@ impl Terminal {
     fn idle_at(&self, now: Instant) -> bool {
         self.foreground == Foreground::Child && now.duration_since(self.replied) < STALE_AFTER
     }
+
+    fn idle_agent_at(&self, now: Instant, default_shell: bool) -> bool {
+        self.records.len() == usize::from(self.count)
+            && now.duration_since(self.replied) < STALE_AFTER
+            && self.most_urgent().map_or_else(
+                || default_shell && self.idle_at(now),
+                |(_, state, _)| state == State::Idle,
+            )
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1056,13 +1065,12 @@ impl Attention {
             .collect();
     }
 
-    /// The first instant after `now` at which a reply that finds a terminal
-    /// idle now goes stale, so that terminal counts busy (EON-C11); `None`
-    /// when no reply finds one idle.
+    /// The first instant after `now` at which a reply that can justify an
+    /// idle terminal goes stale (EON-C11).
     pub(super) fn fresh_until(&self, now: Instant) -> Option<Instant> {
         self.terminals
             .iter()
-            .filter(|terminal| terminal.idle_at(now))
+            .filter(|terminal| terminal.idle_at(now) || terminal.idle_agent_at(now, false))
             .map(|terminal| terminal.replied + STALE_AFTER)
             .min()
     }
@@ -1108,10 +1116,29 @@ impl Attention {
             .collect()
     }
 
-    /// The busy ones of `targets`. A live terminal is idle only while it
-    /// runs the default shell and its last good reply, younger than the
-    /// stale bound, found the shell's own group leading; the Files and Git
-    /// popups are never busy.
+    /// Cached busy classification for one exact run, for closes and inspection (EON-C11).
+    pub(super) fn is_busy(
+        &self,
+        session: &RunningSession,
+        entry: Option<&str>,
+        now: Instant,
+    ) -> bool {
+        if session.is_finished() || entry.is_some_and(|entry| IDLE_ENTRIES.contains(&entry)) {
+            return false;
+        }
+        !self
+            .terminals
+            .iter()
+            .find(|terminal| terminal.session == session.id && terminal.run == session.run_id())
+            .is_some_and(|terminal| {
+                if entry == Some(AGENT_ENTRY) {
+                    terminal.idle_agent_at(now, session.default_shell)
+                } else {
+                    session.default_shell && terminal.idle_at(now)
+                }
+            })
+    }
+
     fn busy_targets<'a>(
         &'a self,
         targets: &'a [Target],
@@ -1119,23 +1146,10 @@ impl Attention {
         now: Instant,
     ) -> impl Iterator<Item = &'a Target> {
         targets.iter().filter(move |target| {
-            let Some(session) = sessions
+            sessions
                 .iter()
-                .find(|session| session.id == target.session && !session.is_finished())
-            else {
-                return false;
-            };
-            let idle_shell = session.default_shell
-                && self.terminals.iter().any(|terminal| {
-                    terminal.session == session.id
-                        && terminal.run == session.run_id()
-                        && terminal.idle_at(now)
-                });
-            !idle_shell
-                && !target
-                    .entry
-                    .as_deref()
-                    .is_some_and(|entry| IDLE_ENTRIES.contains(&entry))
+                .find(|session| session.id == target.session)
+                .is_some_and(|session| self.is_busy(session, target.entry.as_deref(), now))
         })
     }
 
@@ -1222,10 +1236,11 @@ pub(crate) mod checkpoint;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TempDir;
     use ProgramState::{Blocked, Done, Error, Idle, Working};
     use eon_workspace_protocol::v51::{Column, Pane, Popup, PopupGeometry, Tab};
     use rustix::process::{Pid, Signal, kill_process};
-    use std::{fs, slice, thread};
+    use std::{slice, thread};
 
     /// A record created at its change `changed`.
     fn record(
@@ -1576,7 +1591,7 @@ mod tests {
     #[test]
     fn an_update_drain_applies_a_kept_answer_and_sends_nothing() {
         use std::io::Read;
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let (mut session, mut peer, _) = crate::sessions::tests::tombstoned_session(
             &root,
             1,
@@ -1606,7 +1621,6 @@ mod tests {
         // The next ordinary poll sends again.
         attention.poll(&targets, &mut sessions, Instant::now());
         assert!(sent(&mut peer));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3448,10 +3462,7 @@ mod tests {
 
     #[test]
     fn the_poller_reads_real_orbit_terminals_without_waiting_on_a_silent_one() {
-        let roots = [
-            crate::supervisor::temporary_directory(),
-            crate::supervisor::temporary_directory(),
-        ];
+        let roots = [TempDir::new(), TempDir::new()];
         let mut sessions: Vec<_> = roots
             .iter()
             .map(|root| {
@@ -3539,15 +3550,58 @@ mod tests {
         attention.retain(&[], &sessions);
         assert_eq!(current(&attention, "terminal-2"), None);
         crate::sessions::stop_managed_sessions(&mut sessions[1..], Duration::from_secs(5)).unwrap();
-        for root in roots {
-            fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn agent_popup_busy_needs_a_fresh_complete_reply_for_the_exact_run() {
+        use Foreground::{Child, Other};
+        let root = TempDir::new();
+        let (mut session, _, _) = crate::sessions::tests::tombstoned_session(
+            &root,
+            1,
+            orbit_protocol::management::TerminationReason::ExplicitStop,
+        );
+        let start = Instant::now();
+        assert!(Attention::new(true).is_busy(&session, Some("agent"), start));
+        for (default_shell, foreground, reported, omitted, busy) in [
+            (false, Child, None, false, true),
+            (true, Child, None, false, false),
+            (true, Other, None, false, true),
+            (true, Child, Some(Working), false, true),
+            (false, Other, Some(Idle), false, false),
+            (true, Child, Some(Idle), true, true),
+        ] {
+            let mut attention = Attention::new(true);
+            session.default_shell = default_shell;
+            let mut report = status(
+                1,
+                reported
+                    .into_iter()
+                    .map(|state| record("", state, None, 1))
+                    .collect(),
+            );
+            report.foreground = foreground;
+            if omitted {
+                report.count += 1;
+                report.omitted.push(2);
+            }
+            attention.apply(&[], &session.id, session.run_id(), report, start);
+            assert_eq!(
+                attention.is_busy(&session, Some("agent"), start),
+                busy,
+                "{default_shell} {foreground:?} {reported:?} {omitted}"
+            );
+            if !busy {
+                assert_eq!(attention.fresh_until(start), Some(start + STALE_AFTER));
+                assert!(attention.is_busy(&session, Some("agent"), start + STALE_AFTER));
+            }
         }
     }
 
     #[test]
     fn busy_needs_the_default_shell_a_child_foreground_and_a_fresh_reply() {
         use eon_workspace_protocol::v51::{PopupEntry, PopupKey, TargetId};
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let mut sessions: Vec<_> = (1..=12)
             .map(|number| {
                 let (mut session, _, _) = crate::sessions::tests::tombstoned_session(
@@ -3720,7 +3774,6 @@ mod tests {
         let every = attention.busy_terminals(&crowded, &sessions, start);
         assert_eq!(every.len(), eonw::MAX_BUSY_TERMINALS + 1);
         assert_eq!(every[..eonw::MAX_BUSY_TERMINALS], busy.terminals);
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Each reply's foreground reaches the terminal: `other` while a
@@ -3746,7 +3799,7 @@ mod tests {
 
     #[test]
     fn helper_verdicts_respect_the_deadline_run_and_removed_target() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let (session, _peer, _) = crate::sessions::tests::tombstoned_session(
             &root,
             1,
@@ -3793,7 +3846,6 @@ mod tests {
             state(&attention, &targets, "terminal-1", now),
             Some(State::Finished)
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3813,11 +3865,11 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn agent_helpers_do_not_hide_background_jobs() {
-        use std::{io::Write, process::Command};
+        use std::{fs, io::Write, process::Command};
         // The second case keeps Codex in a launcher's foreground group and
         // starts a real job before the agent's first report.
         for preexisting in [false, true] {
-            let root = crate::supervisor::temporary_directory();
+            let root = TempDir::new();
             let bin = root.join("packages/standalone/releases/0.167.2-test/bin");
             let node = root.join("resources/cua_node/bin");
             fs::create_dir_all(&bin).unwrap();
@@ -4029,6 +4081,7 @@ done
                 .unwrap();
             let expect = |attention: &mut Attention, sessions: &mut [RunningSession], expected| {
                 eprintln!("preexisting={preexisting}, expected={expected:?}");
+                attention.defer_poll_until(Instant::now());
                 poll_until(attention, &targets, sessions, |attention| {
                     state(attention, &targets, "terminal-1", Instant::now()) == Some(expected)
                 });
@@ -4107,13 +4160,12 @@ done
             fs::copy(&bash, &host).unwrap();
             expect(&mut attention, &mut sessions, State::Background);
             crate::sessions::stop_managed_sessions(&mut sessions, Duration::from_secs(5)).unwrap();
-            fs::remove_dir_all(root).unwrap();
         }
     }
 
     #[test]
     fn the_poller_reads_a_real_foreground() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let mut sessions = vec![crate::sessions::tests::leased_orbit(
             &root,
             "set -m; sleep 4; exec sleep 30",
@@ -4136,6 +4188,5 @@ done
             foreground(attention) == Some(Foreground::Child)
         });
         crate::sessions::stop_managed_sessions(&mut sessions, Duration::from_secs(5)).unwrap();
-        fs::remove_dir_all(root).unwrap();
     }
 }

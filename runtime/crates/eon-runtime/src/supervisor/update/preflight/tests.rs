@@ -606,7 +606,7 @@ fn bare_check(size: usize) -> TargetCheck {
 
 #[test]
 fn pipe_failures_and_early_refusal_reap_the_exact_child() {
-    let root = temporary_directory();
+    let root = crate::test_support::TempDir::new();
     let log = DiagnosticLog::open_in(Ok(root.join("logs")), LIFE, "eon");
     let response = root.join("response");
     let (cancelled, _cancel) = io::pipe().unwrap();
@@ -670,5 +670,4 @@ fn pipe_failures_and_early_refusal_reap_the_exact_child() {
         Ok(verdict)
     );
     drop(log);
-    fs::remove_dir_all(root).unwrap();
 }

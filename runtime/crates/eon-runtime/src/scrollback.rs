@@ -51,7 +51,7 @@ impl Snapshot {
     /// recovery that adopts its editor keeps the snapshot.
     pub(crate) fn mark(&self, terminal: &str) -> Result<(), String> {
         let path = self.directory.join(OWNER);
-        create_private(&path)?
+        crate::private_file::create(&path)?
             .write_all(terminal.as_bytes())
             .map_err(|error| format!("cannot write {}: {error}", path.display()))
     }
@@ -212,7 +212,7 @@ impl Snapshots {
             directory,
         };
         let written = validate_private_directory(&snapshot.directory).and_then(|()| {
-            let mut file = create_private(&snapshot.file)?;
+            let mut file = crate::private_file::create(&snapshot.file)?;
             file.write_all(contents(history).as_bytes())
                 .map_err(|error| format!("cannot write {}: {error}", snapshot.file.display()))
         });
@@ -320,16 +320,6 @@ fn contents(history: &HistoryText) -> String {
     contents
 }
 
-fn create_private(path: &Path) -> Result<fs::File, String> {
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|error| format!("cannot create {}: {error}", path.display()))
-}
-
 /// Whether the supervisor a snapshot directory's `<pid>-<start>-<n>` name
 /// records is still running. An unreadable identity counts as running, so
 /// the sweep keeps what it cannot judge.
@@ -384,7 +374,7 @@ fn remove(directory: &Path) -> Result<(), String> {
 pub(crate) mod tests {
     use super::{ALTERNATE_NOTICE, OWNER, Snapshots, contents};
     use crate::platform;
-    use crate::{diagnostics::DiagnosticLog, supervisor::temporary_directory};
+    use crate::{diagnostics::DiagnosticLog, test_support::TempDir};
     use orbit_protocol::management::{HistoryText, Screen};
     use std::{
         fs,
@@ -444,7 +434,7 @@ pub(crate) mod tests {
     /// write, leaving the link's target untouched.
     #[test]
     fn snapshots_are_private_and_a_planted_link_refuses() {
-        let runtime = temporary_directory();
+        let runtime = TempDir::new();
         let elsewhere = runtime.join("elsewhere");
         fs::create_dir(&elsewhere).unwrap();
         let mut store = Snapshots::new(&runtime);
@@ -485,7 +475,6 @@ pub(crate) mod tests {
         symlink(&elsewhere, runtime.join("snapshots")).unwrap();
         assert!(store.write("p1", &history(Screen::Primary, 0, 0)).is_err());
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
-        fs::remove_dir_all(runtime).unwrap();
     }
 
     /// A starting supervisor removes the snapshots of supervisors no longer
@@ -494,7 +483,7 @@ pub(crate) mod tests {
     /// and the store with the last one.
     #[test]
     fn adoption_keeps_adopted_and_running_snapshots_and_ends_remove_them() {
-        let runtime = temporary_directory();
+        let runtime = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(runtime.join("logs")), "g1-test", "eon");
         let mut writer = Snapshots::new(&runtime);
         let mut write = |terminal: Option<&str>| {
@@ -552,7 +541,6 @@ pub(crate) mod tests {
         last.own(snapshot, "terminal-9".into(), None);
         last.retain(|_, _| false, &log);
         assert!(!snapshots.exists());
-        fs::remove_dir_all(runtime).unwrap();
     }
 
     /// After an in-place Update's exec the process is the same, so its own
@@ -562,7 +550,7 @@ pub(crate) mod tests {
     /// supervisor's directory of an adopted popup is owned too.
     #[test]
     fn adoption_takes_over_this_process_s_own_snapshots_after_an_exec() {
-        let runtime = temporary_directory();
+        let runtime = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(runtime.join("logs")), "g1-test", "eon");
         let mut before = Snapshots::new(&runtime);
         let mut write = |terminal: &str| {
@@ -594,14 +582,13 @@ pub(crate) mod tests {
         assert!(!live.exists() && dead.exists());
         store.retain(|_, _| false, &log);
         assert!(!snapshots.exists());
-        fs::remove_dir_all(runtime).unwrap();
     }
 
     /// An own directory adoption did not read (a listing that stopped early)
     /// is skipped by the next write, never reused or refused.
     #[test]
     fn a_write_skips_own_names_that_already_exist() {
-        let runtime = temporary_directory();
+        let runtime = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(runtime.join("logs")), "g1-test", "eon");
         let mut store = Snapshots::adopt(&runtime, [], &log);
         let prefix = store.prefix.clone().unwrap();
@@ -626,7 +613,6 @@ pub(crate) mod tests {
             assert_eq!(fs::read(directory.join(OWNER)).unwrap(), b"terminal-9");
         }
         store.discard(snapshot).unwrap();
-        fs::remove_dir_all(runtime).unwrap();
     }
 
     /// A listing that fails after an own number was seen still numbers new
@@ -634,7 +620,7 @@ pub(crate) mod tests {
     /// is ever reused.
     #[test]
     fn a_failed_listing_still_numbers_past_every_own_number_seen() {
-        let runtime = temporary_directory();
+        let runtime = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(runtime.join("logs")), "g1-test", "eon");
         let prefix = Snapshots::new(&runtime).prefix.unwrap();
         let snapshots = runtime.join("snapshots");
@@ -656,14 +642,13 @@ pub(crate) mod tests {
             snapshot.directory.display()
         );
         store.discard(snapshot).unwrap();
-        fs::remove_dir_all(runtime).unwrap();
     }
 
     /// A removal that fails, of an ended popup's snapshot or of one whose
     /// popup did not start, is retried on later turns until it succeeds.
     #[test]
     fn a_failed_removal_is_retried_on_later_turns() {
-        let runtime = temporary_directory();
+        let runtime = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(runtime.join("logs")), "g1-test", "eon");
         let mut store = Snapshots::new(&runtime);
         let ended = store.write("p1", &history(Screen::Primary, 0, 0)).unwrap();
@@ -684,6 +669,5 @@ pub(crate) mod tests {
         store.retain(|_, _| false, &log);
         assert!(directories.iter().all(|directory| !directory.exists()));
         assert!(!runtime.join("snapshots").exists());
-        fs::remove_dir_all(runtime).unwrap();
     }
 }

@@ -238,13 +238,7 @@ pub(super) fn open_orbit_log(
 ) -> Result<(File, PathBuf), String> {
     prepare_directory(directory)?;
     let path = orbit_log_path(directory, component_generation, session_id, run_id);
-    let file = fs::OpenOptions::new()
-        .append(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&path)
-        .map_err(|error| format!("cannot create {}: {error}", path.display()))?;
+    let file = crate::private_file::create(&path)?;
     // Orbit inherits this open file description, so its lock outlives the spawn.
     file.try_lock()
         .map_err(|error| format!("cannot lock {}: {error}", path.display()))?;
@@ -259,13 +253,7 @@ fn create(directory: &Path, generation: &str) -> Result<Sink, String> {
         .unwrap_or_default()
         .as_secs();
     let path = directory.join(format!("{generation}-{seconds}-{}.log", process::id()));
-    let file = fs::OpenOptions::new()
-        .append(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&path)
-        .map_err(|error| format!("cannot create {}: {error}", path.display()))?;
+    let file = crate::private_file::create(&path)?;
     // The lock marks the log live, so no supervisor's pruning removes it.
     let _ = file.try_lock();
     prune(directory, RETAINED_LOGS);
@@ -479,7 +467,7 @@ mod tests {
 
     #[test]
     fn pruning_keeps_the_newest_and_live_logs_only() {
-        let root = crate::supervisor::temporary_directory();
+        let root = crate::test_support::TempDir::new();
         let logs = root.join("logs");
         // Unlock, not only drop: a child forked meanwhile by a parallel test shares this open file
         // description until it execs, and the lock would last as long (eon-prune-test-flake-sj0c).
@@ -535,7 +523,6 @@ mod tests {
         assert!(!logs.join(name(4)).exists());
         assert!(root.join("target").exists());
         drop(live);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -571,7 +558,7 @@ mod tests {
 
     #[test]
     fn copied_output_stops_below_the_bound_and_records_still_fit() {
-        let root = crate::supervisor::temporary_directory();
+        let root = crate::test_support::TempDir::new();
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), GENERATION, "eon");
         let chunk = vec![b'x'; 8192];
         for _ in 0..(LOG_BYTES / 8192 + 2) {
@@ -606,6 +593,5 @@ mod tests {
             log.record(&"y".repeat(1000));
         }
         assert!(fs::metadata(&path).unwrap().len() <= LOG_BYTES);
-        fs::remove_dir_all(root).unwrap();
     }
 }

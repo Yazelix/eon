@@ -335,10 +335,19 @@ fn framing_is_incremental_strict_and_bounded() {
         Err(Error::InvalidFlags { value: 1 })
     );
     let mut trailing = encoded;
-    trailing.push(0);
+    trailing.extend([0, 0]);
     assert_eq!(
         decode_client_message(&trailing),
-        Err(Error::TrailingBytes { count: 1 })
+        Err(Error::TrailingBytes { count: 2 })
+    );
+
+    let mut selection =
+        encode_client_message(&ClientMessage::Selection(SelectionAction::Copy)).unwrap();
+    selection[8..12].copy_from_slice(&3_u32.to_le_bytes());
+    selection.extend([0, 0]);
+    assert_eq!(
+        decode_client_message(&selection),
+        Err(Error::TrailingBytes { count: 2 })
     );
 }
 
@@ -764,40 +773,69 @@ fn semantic_values_reject_invalid_states() {
         encode_client_message(&ClientMessage::Mouse(mouse)),
         Err(Error::InvalidCoordinates)
     );
+}
 
-    let mut size = SurfaceSize {
+#[test]
+fn resize_checks_each_axis_and_accepts_exact_fits() {
+    let size = SurfaceSize {
         cols: 1,
         rows: 1,
-        screen_width: u32::from(u16::MAX),
-        screen_height: 1,
-        cell_width: 1,
-        cell_height: 1,
-        padding_top: 0,
-        padding_bottom: 0,
-        padding_left: 0,
-        padding_right: 0,
+        screen_width: 4,
+        screen_height: 4,
+        cell_width: 2,
+        cell_height: 2,
+        padding_top: 1,
+        padding_bottom: 1,
+        padding_left: 1,
+        padding_right: 1,
     };
-    assert!(encode_client_message(&ClientMessage::Resize(size)).is_ok());
-    size.screen_width += 1;
+    let max = u32::from(u16::MAX);
+    let largest = SurfaceSize {
+        cols: 1000,
+        rows: 100,
+        screen_width: max,
+        screen_height: max,
+        ..size
+    };
+    for valid in [size, largest] {
+        let message = ClientMessage::Resize(valid);
+        let bytes = encode_client_message(&message).unwrap();
+        assert_eq!(decode_client_message(&bytes), Ok(message));
+    }
+
+    let mutators: [fn(&mut SurfaceSize); 8] = [
+        |row| row.cols = 0,
+        |row| row.rows = 0,
+        |row| row.screen_width = 65_536,
+        |row| row.screen_height = 65_536,
+        |row| row.cell_width = 0,
+        |row| row.cell_height = 0,
+        |row| row.screen_width -= 1,
+        |row| row.screen_height -= 1,
+    ];
+    for mutate in mutators {
+        let mut row = size;
+        mutate(&mut row);
+        assert_eq!(
+            encode_client_message(&ClientMessage::Resize(row)),
+            Err(Error::InvalidSurfaceSize),
+            "{row:?}"
+        );
+    }
+    let too_many_cells = SurfaceSize {
+        cols: 11,
+        rows: 9091,
+        ..largest
+    };
     assert_eq!(
-        encode_client_message(&ClientMessage::Resize(size)),
+        encode_client_message(&ClientMessage::Resize(too_many_cells)),
         Err(Error::InvalidSurfaceSize)
     );
 
-    let invalid = ClientMessage::Resize(SurfaceSize {
-        cols: 100,
-        rows: 40,
-        screen_width: 899,
-        screen_height: 720,
-        cell_width: 9,
-        cell_height: 18,
-        padding_top: 0,
-        padding_bottom: 0,
-        padding_left: 0,
-        padding_right: 0,
-    });
+    let mut bytes = encode_client_message(&ClientMessage::Resize(size)).unwrap();
+    bytes[HEADER_BYTES..HEADER_BYTES + 2].fill(0);
     assert_eq!(
-        encode_client_message(&invalid),
+        decode_client_message(&bytes),
         Err(Error::InvalidSurfaceSize)
     );
 }
@@ -853,25 +891,6 @@ fn malformed_typed_payloads_are_rejected() {
         Err(Error::InvalidValue {
             field: "unshifted codepoint"
         })
-    );
-
-    let mut corrupt = encode_client_message(&ClientMessage::Resize(SurfaceSize {
-        cols: 1,
-        rows: 1,
-        screen_width: 8,
-        screen_height: 16,
-        cell_width: 8,
-        cell_height: 16,
-        padding_top: 0,
-        padding_bottom: 0,
-        padding_left: 0,
-        padding_right: 0,
-    }))
-    .unwrap();
-    corrupt[12..14].fill(0);
-    assert_eq!(
-        decode_client_message(&corrupt),
-        Err(Error::InvalidSurfaceSize)
     );
 
     let server = encode_server_message(&ServerMessage::Busy).unwrap();
@@ -1339,4 +1358,23 @@ fn return_to_live_has_zero_payload() {
             .len(),
         HEADER_BYTES
     );
+}
+
+#[test]
+fn default_socket_directory_ignores_empty_and_relative_runtime_dir() {
+    for (runtime_dir, expected) in [
+        (None, "/tmp/yazelix-orbit-1000"),
+        (Some(""), "/tmp/yazelix-orbit-1000"),
+        (Some("relative"), "/tmp/yazelix-orbit-1000"),
+        (Some("/run/user/1000"), "/run/user/1000/yazelix-orbit"),
+    ] {
+        let directory = default_socket_directory(runtime_dir.map(Into::into), || {
+            assert!(
+                !expected.starts_with("/run"),
+                "an absolute value needs no UID"
+            );
+            Ok::<_, ()>(1000)
+        });
+        assert_eq!(directory, Ok(expected.into()), "{runtime_dir:?}");
+    }
 }

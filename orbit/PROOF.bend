@@ -138,12 +138,6 @@ def Laws.vertical_answers_are_accounted(events, slot):
                   Laws.vertical_answers_are_accounted(rest, Vertical.Empty{})
                 case Vertical.Waiting{}:
                   Laws.vertical_answers_are_accounted(rest, Vertical.Empty{})
-        case Vertical.Detach{}:
-          match slot:
-            case Vertical.Empty{}:
-              Laws.vertical_answers_are_accounted(rest, Vertical.Empty{})
-            case Vertical.Waiting{}:
-              Laws.vertical_answers_are_accounted(rest, Vertical.Empty{})
 
 # Every signal from every slot state: the audit replays the answer to the
 # slots the policy reaches, so induction carries Clean through the list.
@@ -211,30 +205,6 @@ def Laws.admission_answers_are_accounted(events, slots):
                   Laws.admission_answers_are_accounted(rest, Admission.Slots{False{}, False{}})
                 case False{} True{}:
                   Laws.admission_answers_are_accounted(rest, Admission.Slots{False{}, True{}})
-                case False{} False{}:
-                  Laws.admission_answers_are_accounted(rest, Admission.Slots{False{}, False{}})
-        case Admission.Left{}:
-          match slots:
-            case Admission.Slots{interactive, observer}:
-              match interactive observer:
-                case True{} True{}:
-                  Laws.admission_answers_are_accounted(rest, Admission.Slots{False{}, True{}})
-                case True{} False{}:
-                  Laws.admission_answers_are_accounted(rest, Admission.Slots{False{}, False{}})
-                case False{} True{}:
-                  Laws.admission_answers_are_accounted(rest, Admission.Slots{False{}, True{}})
-                case False{} False{}:
-                  Laws.admission_answers_are_accounted(rest, Admission.Slots{False{}, False{}})
-        case Admission.Unobserved{}:
-          match slots:
-            case Admission.Slots{interactive, observer}:
-              match interactive observer:
-                case True{} True{}:
-                  Laws.admission_answers_are_accounted(rest, Admission.Slots{True{}, False{}})
-                case True{} False{}:
-                  Laws.admission_answers_are_accounted(rest, Admission.Slots{True{}, False{}})
-                case False{} True{}:
-                  Laws.admission_answers_are_accounted(rest, Admission.Slots{False{}, False{}})
                 case False{} False{}:
                   Laws.admission_answers_are_accounted(rest, Admission.Slots{False{}, False{}})
         case Admission.Crowded{}:
@@ -368,14 +338,6 @@ def Laws.selection_answers_are_accounted(events, route):
                   Laws.selection_answers_are_accounted(rest, Selection.Host{})
                 case Selection.Terminal{}:
                   Laws.selection_answers_are_accounted(rest, Selection.Terminal{})
-        case Selection.Reset{}:
-          match route:
-            case Selection.Idle{}:
-              Laws.selection_answers_are_accounted(rest, Selection.Idle{})
-            case Selection.Host{}:
-              Laws.selection_answers_are_accounted(rest, Selection.Idle{})
-            case Selection.Terminal{}:
-              Laws.selection_answers_are_accounted(rest, Selection.Idle{})
 
 def Laws.selection_shift_selects_on_the_host(tracking):
   match tracking:

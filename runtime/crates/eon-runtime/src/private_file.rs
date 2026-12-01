@@ -5,10 +5,128 @@ use crate::{
 };
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    io::{self, Read, Write},
+    os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
+    time::Instant,
 };
+
+pub(crate) enum Kind {
+    File,
+    Socket,
+    Directory,
+}
+
+/// This user's own object of `kind`: mode 0600, or 0700 for a directory, with no special bits.
+pub(crate) fn owned(metadata: &fs::Metadata, kind: Kind) -> bool {
+    let (matches, mode) = match kind {
+        Kind::File => (metadata.is_file(), 0o600),
+        Kind::Socket => (metadata.file_type().is_socket(), 0o600),
+        Kind::Directory => (metadata.is_dir(), 0o700),
+    };
+    matches && metadata.uid() == effective_uid() && metadata.mode() & 0o7777 == mode
+}
+
+/// Creates `path` as a new owned mode-0600 file, open to read and append.
+pub(crate) fn create(path: &Path) -> Result<File, String> {
+    OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .and_then(|file| {
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .map(|()| file)
+        })
+        .map_err(|error| format!("cannot create {}: {error}", path.display()))
+}
+
+/// How `PrivateLock::acquire` opens its file.
+pub(crate) enum Access {
+    Read,
+    Write,
+    Create,
+}
+
+/// An flock on a private file, released on drop: a concurrent fork can
+/// retain the open description until exec.
+pub(crate) struct PrivateLock {
+    file: File,
+    /// Whether `acquire` created the file.
+    pub(crate) created: bool,
+}
+
+impl PrivateLock {
+    /// Opens the owned mode-0600 regular file at `path` by `access` without
+    /// following a link or waiting on a FIFO, and flocks it by `deadline`. A
+    /// holder that outlasts it is `WouldBlock`.
+    pub(crate) fn acquire(
+        path: &Path,
+        access: Access,
+        shared: bool,
+        deadline: Instant,
+    ) -> io::Result<Self> {
+        let create = matches!(access, Access::Create);
+        let mut options = OpenOptions::new();
+        options
+            .read(true)
+            .write(!matches!(access, Access::Read))
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+        let (file, created) = match options.create_new(create).open(path) {
+            Err(error) if create && error.kind() == io::ErrorKind::AlreadyExists => {
+                (options.create_new(false).open(path)?, false)
+            }
+            opened => (opened?, create),
+        };
+        if created {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        if !owned(&file.metadata()?, Kind::File) {
+            let detail = format!("{} must be an owned mode-0600 regular file", path.display());
+            return Err(io::Error::other(detail));
+        }
+        crate::platform::lock_until(&file, shared, deadline)?;
+        Ok(Self { file, created })
+    }
+
+    /// Flocks `file`, which the caller opened and validates, by `deadline`.
+    pub(crate) fn hold(file: File, shared: bool, deadline: Instant) -> io::Result<Self> {
+        crate::platform::lock_until(&file, shared, deadline)?;
+        Ok(file.into())
+    }
+}
+
+/// A lock descriptor carried through exec, its flock still held.
+impl From<File> for PrivateLock {
+    fn from(file: File) -> Self {
+        Self {
+            file,
+            created: false,
+        }
+    }
+}
+
+impl std::ops::Deref for PrivateLock {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.file
+    }
+}
+
+impl std::ops::DerefMut for PrivateLock {
+    fn deref_mut(&mut self) -> &mut File {
+        &mut self.file
+    }
+}
+
+impl Drop for PrivateLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
 
 pub(super) fn object(path: &Path) -> Result<Option<SocketIdentity>, String> {
     match fs::symlink_metadata(path) {
@@ -28,7 +146,10 @@ pub(super) fn revalidate(path: &Path, expected: Option<SocketIdentity>) -> Resul
     Ok(())
 }
 
-fn revalidate_directory(path: &Path, expected: Option<SocketIdentity>) -> Result<(), String> {
+pub(super) fn revalidate_directory(
+    path: &Path,
+    expected: Option<SocketIdentity>,
+) -> Result<(), String> {
     validate_private_directory(path)?;
     if object(path)?.map(|id| (id.0, id.1)) != expected.map(|id| (id.0, id.1)) {
         return Err(format!("{} directory was replaced", path.display()));
@@ -51,7 +172,7 @@ fn validate(file: &File, path: &Path, uid: u32) -> Result<SocketIdentity, String
     Ok(identity)
 }
 
-fn open(path: &Path) -> Result<Option<File>, String> {
+fn open(path: &Path) -> Result<Option<(File, SocketIdentity)>, String> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -61,18 +182,24 @@ fn open(path: &Path) -> Result<Option<File>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("cannot open {}: {error}", path.display())),
     };
-    validate(&file, path, effective_uid())?;
-    Ok(Some(file))
+    let identity = validate(&file, path, effective_uid())?;
+    Ok(Some((file, identity)))
 }
 
-pub(super) fn read(path: &Path, maximum: usize) -> Result<Option<Vec<u8>>, String> {
+/// The private file's bytes and the identity they were read from.
+pub(super) fn read(
+    path: &Path,
+    maximum: usize,
+) -> Result<Option<(Vec<u8>, SocketIdentity)>, String> {
     let directory = path.parent().ok_or("private file has no parent")?;
-    validate_private_directory(directory)?;
-    let parent = object(directory)?;
-    let Some(file) = open(path)? else {
+    // A missing directory holds no file.
+    let Some(parent) = object(directory)? else {
         return Ok(None);
     };
-    let expected = validate(&file, path, effective_uid())?;
+    validate_private_directory(directory)?;
+    let Some((file, expected)) = open(path)? else {
+        return Ok(None);
+    };
     let mut bytes = Vec::new();
     (&file)
         .take(maximum as u64 + 1)
@@ -81,14 +208,22 @@ pub(super) fn read(path: &Path, maximum: usize) -> Result<Option<Vec<u8>>, Strin
     if bytes.len() > maximum {
         return Err(format!("{} exceeds {maximum} bytes", path.display()));
     }
-    revalidate(path, Some(expected))?;
-    validate(&file, path, effective_uid())?;
-    revalidate_directory(directory, parent)?;
-    Ok(Some(bytes))
+    if validate(&file, path, effective_uid())? != expected {
+        return Err(format!("{} changed while it was read", path.display()));
+    }
+    revalidate_directory(directory, Some(parent))?;
+    Ok(Some((bytes, expected)))
 }
 
+/// Publishes through this publisher's fixed temp, which the caller's lock serializes.
 pub(super) fn publish(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    publish_with(path, bytes, |_| Ok(())).map_err(PublishError::into_detail)
+    publish_with(path, bytes, false, |_| Ok(())).map_err(PublishError::into_detail)
+}
+
+/// Publishes through a temp of its own, for writers no lock serializes: the
+/// last rename wins and replaces whatever entry `path` held.
+pub(super) fn publish_unique(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    publish_with(path, bytes, true, |_| Ok(())).map_err(PublishError::into_detail)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +259,7 @@ impl PublishError {
 pub(super) fn publish_with(
     path: &Path,
     bytes: &[u8],
+    unique: bool,
     mut before: impl FnMut(Stage) -> Result<(), PublishError>,
 ) -> Result<(), PublishError> {
     let directory = path
@@ -136,21 +272,21 @@ pub(super) fn publish_with(
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(directory)
         .map_err(|error| format!("cannot open {}: {error}", directory.display()))?;
-    let existing = open(path)?;
-    let expected = existing
-        .as_ref()
-        .map(|file| validate(file, path, effective_uid()))
-        .transpose()?;
+    let expected = if unique {
+        None
+    } else {
+        Some(open(path)?.map(|(_, identity)| identity))
+    };
     let mut temporary_name = std::ffi::OsString::from(".");
-    temporary_name.push(
-        path.file_name()
-            .ok_or_else(|| "private file has no name".to_owned())?,
-    );
-    temporary_name.push(".tmp");
+    temporary_name.push(path.file_name().ok_or_else(|| "private file has no name".to_owned())?);
+    temporary_name.push(if unique {
+        format!(".{}", crate::supervisor::request_id())
+    } else {
+        ".tmp".into()
+    });
     let temporary = directory.join(temporary_name);
     // The lifecycle lock settles this publisher's fixed temp after a crash.
-    if let Some(stale) = open(&temporary)? {
-        let identity = validate(&stale, &temporary, effective_uid())?;
+    if !unique && let Some((_, identity)) = open(&temporary)? {
         revalidate(&temporary, Some(identity))?;
         fs::remove_file(&temporary)
             .map_err(|error| format!("cannot settle {}: {error}", temporary.display()))?;
@@ -172,7 +308,9 @@ pub(super) fn publish_with(
         file.sync_all()
             .map_err(|error| format!("cannot write {}: {error}", temporary.display()))?;
         revalidate_directory(directory, parent)?;
-        revalidate(path, expected)?;
+        if let Some(expected) = expected {
+            revalidate(path, expected)?;
+        }
         validate(&file, &temporary, effective_uid())?;
         before(Stage::Rename)?;
         fs::rename(&temporary, path)
@@ -197,20 +335,18 @@ pub(super) fn publish_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::supervisor::{prepare_runtime, temporary_directory};
-    use std::os::unix::fs::PermissionsExt;
+    use crate::{supervisor::prepare_runtime, test_support::TempDir};
 
     #[test]
     fn publication_settles_its_crashed_temp_and_replaces_whole_record() {
-        let root = temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = TempDir::private();
         prepare_runtime(&root).unwrap();
         let path = root.join("identity");
         publish(&path, b"old").unwrap();
         let temp = root.join(".identity.tmp");
         fs::create_dir(&temp).unwrap();
         assert!(publish(&path, b"must not publish").is_err());
-        assert_eq!(read(&path, 100).unwrap().unwrap(), b"old");
+        assert_eq!(read(&path, 100).unwrap().unwrap().0, b"old");
         assert!(temp.is_dir());
         fs::remove_dir(&temp).unwrap();
         let mut file = OpenOptions::new()
@@ -222,10 +358,21 @@ mod tests {
         file.write_all(b"interrupted").unwrap();
         file.sync_all().unwrap();
         publish(&path, b"new whole record").unwrap();
-        assert_eq!(read(&path, 100).unwrap().unwrap(), b"new whole record");
+        assert_eq!(read(&path, 100).unwrap().unwrap().0, b"new whole record");
         assert!(!temp.exists());
+        // Unserialized publishers replace a link or a loose entry, and none loses to another.
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere"), &path).unwrap();
+        publish_unique(&path, b"unique").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| (0..20).for_each(|_| publish_unique(&path, b"unique").unwrap()));
+            }
+        });
+        assert_eq!(read(&path, 100).unwrap().unwrap().0, b"unique");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
-        let error = publish_with(&path, b"committed but uncertain", |stage| {
+        let error = publish_with(&path, b"committed but uncertain", false, |stage| {
             if stage == Stage::DirectorySync {
                 return Err("injected sync failure".to_owned().into());
             }
@@ -235,20 +382,18 @@ mod tests {
         .into_detail();
         assert!(error.contains("uncertain after rename"), "{error}");
         assert_eq!(
-            read(&path, 100).unwrap().unwrap(),
+            read(&path, 100).unwrap().unwrap().0,
             b"committed but uncertain"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn ownership_and_replacement_validation_prevents_unlinking_other_objects() {
-        let root = temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = TempDir::private();
         prepare_runtime(&root).unwrap();
         let path = root.join("identity");
         publish(&path, b"old").unwrap();
-        let opened = open(&path).unwrap().unwrap();
+        let (opened, _) = open(&path).unwrap().unwrap();
         let expected = object(&path).unwrap();
         assert!(validate(&opened, &path, effective_uid().wrapping_add(1)).is_err());
         fs::rename(&path, root.join("old")).unwrap();
@@ -256,6 +401,27 @@ mod tests {
         assert!(validate(&opened, &path, effective_uid()).is_err());
         assert!(revalidate(&path, expected).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"replacement");
-        fs::remove_dir_all(root).unwrap();
+        // A lock is its owner's private file, flocked until it drops.
+        use Access::{Create, Read};
+        let (lock, now) = (root.join("lock"), Instant::now());
+        let held = PrivateLock::acquire(&lock, Create, false, now).unwrap();
+        assert!(held.created);
+        let busy = PrivateLock::acquire(&lock, Create, true, now).err();
+        assert_eq!(busy.unwrap().kind(), io::ErrorKind::WouldBlock);
+        drop(held);
+        assert!(
+            !PrivateLock::acquire(&lock, Read, false, now)
+                .unwrap()
+                .created
+        );
+        std::os::unix::fs::symlink(&lock, root.join("link")).unwrap();
+        assert!(PrivateLock::acquire(&root.join("link"), Read, false, now).is_err());
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(PrivateLock::acquire(&lock, Read, false, now).is_err());
+        let absent = PrivateLock::acquire(&root.join("absent"), Read, false, now).err();
+        assert_eq!(absent.unwrap().kind(), io::ErrorKind::NotFound);
+        // A FIFO in its place neither blocks the open nor counts as a lock.
+        crate::fixtures::make_fifo(&root.join("fifo"));
+        assert!(PrivateLock::acquire(&root.join("fifo"), Read, false, now).is_err());
     }
 }

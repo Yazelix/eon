@@ -3,6 +3,7 @@ use super::{
     control::failure,
     diagnostics::{self, DiagnosticLog},
     managed_environment, platform,
+    private_file::{self, Kind, owned},
     supervisor::{
         LaunchMode, SESSION_CLEANUP_TIMEOUT, effective_uid, request_id, status_code, stop,
         validate_private_directory,
@@ -18,6 +19,7 @@ use orbit_protocol::management::{
     Record as ManagementRecord, Refusal, ServerMessage as ManagementServerMessage,
     TerminationReason, Tombstone, VisibleText,
 };
+use std::io::ErrorKind::{BrokenPipe, ConnectionReset};
 use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
@@ -26,7 +28,7 @@ use std::{
     os::fd::OwnedFd,
     os::unix::{
         ffi::OsStrExt,
-        fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        fs::{MetadataExt, OpenOptionsExt},
         net::UnixStream,
         process::ExitStatusExt,
     },
@@ -66,19 +68,8 @@ impl ReadyClaim {
             .parent()
             .ok_or_else(|| format!("terminal record {} has no parent", path.display()))?;
         validate_private_directory(parent)?;
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .map_err(|error| {
-                format!(
-                    "cannot create terminal Ready claim {}: {error}",
-                    path.display()
-                )
-            })?;
+        let file =
+            private_file::create(path).map_err(|error| format!("terminal Ready claim: {error}"))?;
         let metadata = file.metadata().map_err(|error| {
             format!(
                 "cannot inspect terminal Ready claim {}: {error}",
@@ -90,15 +81,6 @@ impl ReadyClaim {
             file,
             path: path.to_path_buf(),
         };
-        claim
-            .file
-            .set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|error| {
-                format!(
-                    "cannot protect terminal Ready claim {}: {error}",
-                    path.display()
-                )
-            })?;
         if !claim.exact_path_is_empty()? {
             return Err(format!(
                 "terminal Ready claim {} changed while it was created",
@@ -119,10 +101,7 @@ impl ReadyClaim {
                 ));
             }
         };
-        Ok(current.file_type().is_file()
-            && current.uid() == effective_uid()
-            && current.mode() & 0o7777 == 0o600
-            && object_identity(&current) == self.object)
+        Ok(owned(&current, Kind::File) && object_identity(&current) == self.object)
     }
 
     fn exact_path_is_empty(&self) -> Result<bool, String> {
@@ -132,11 +111,7 @@ impl ReadyClaim {
                 self.path.display()
             )
         })?;
-        if !metadata.file_type().is_file()
-            || metadata.uid() != effective_uid()
-            || metadata.mode() & 0o7777 != 0o600
-            || object_identity(&metadata) != self.object
-        {
+        if !owned(&metadata, Kind::File) || object_identity(&metadata) != self.object {
             return Err(format!(
                 "terminal Ready claim {} changed while retained",
                 self.path.display()
@@ -150,26 +125,19 @@ impl ReadyClaim {
         deadline: Instant,
         wait: &mut dyn FnMut(Instant),
     ) -> Result<bool, String> {
-        loop {
-            match self.file.try_lock() {
-                Ok(()) => return self.exact_path_is_empty(),
-                Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    wait(poll_step(deadline));
+        let busy = |error: &_| matches!(error, fs::TryLockError::WouldBlock);
+        let pause = |_| wait(poll_step(deadline));
+        platform::retry_pausing(deadline, busy, || self.file.try_lock(), Instant::now, pause)
+            .map_err(|error| match error {
+                fs::TryLockError::WouldBlock => {
+                    format!("terminal Ready claim {} remained busy", self.path.display())
                 }
-                Err(fs::TryLockError::WouldBlock) => {
-                    return Err(format!(
-                        "terminal Ready claim {} remained busy",
-                        self.path.display()
-                    ));
-                }
-                Err(fs::TryLockError::Error(error)) => {
-                    return Err(format!(
-                        "cannot lock terminal Ready claim {}: {error}",
-                        self.path.display()
-                    ));
-                }
-            }
-        }
+                fs::TryLockError::Error(error) => format!(
+                    "cannot lock terminal Ready claim {}: {error}",
+                    self.path.display()
+                ),
+            })?;
+        self.exact_path_is_empty()
     }
 
     fn remove_empty(&self) -> Result<(), String> {
@@ -224,65 +192,14 @@ fn object_identity(metadata: &fs::Metadata) -> ObjectIdentity {
 }
 
 fn read_management_record(path: &Path) -> Result<Option<RecordSnapshot>, String> {
-    let mut file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(format!(
-                "cannot open terminal record {}: {error}",
-                path.display()
-            ));
-        }
+    let Some((bytes, (device, inode, ..))) =
+        private_file::read(path, management::MAX_RECORD_BYTES)?
+    else {
+        return Ok(None);
     };
-    let metadata = file
-        .metadata()
-        .map_err(|error| format!("cannot inspect terminal record {}: {error}", path.display()))?;
-    if !metadata.file_type().is_file()
-        || metadata.uid() != effective_uid()
-        || metadata.mode() & 0o7777 != 0o600
-        || metadata.len() > management::MAX_RECORD_BYTES as u64
-    {
-        return Err(format!(
-            "terminal record {} must be an owned mode-0600 regular file no larger than {} bytes",
-            path.display(),
-            management::MAX_RECORD_BYTES
-        ));
-    }
-    let object = object_identity(&metadata);
-    let mut bytes = Vec::with_capacity(management::MAX_RECORD_BYTES.saturating_add(1));
-    Read::by_ref(&mut file)
-        .take(management::MAX_RECORD_BYTES.saturating_add(1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("cannot read terminal record {}: {error}", path.display()))?;
-    if bytes.len() > management::MAX_RECORD_BYTES {
-        return Err(format!(
-            "terminal record {} exceeds {} bytes",
-            path.display(),
-            management::MAX_RECORD_BYTES
-        ));
-    }
-    let current = fs::symlink_metadata(path).map_err(|error| {
-        format!(
-            "cannot revalidate terminal record {}: {error}",
-            path.display()
-        )
-    })?;
-    if !current.file_type().is_file()
-        || current.uid() != effective_uid()
-        || current.mode() & 0o7777 != 0o600
-        || object_identity(&current) != object
-    {
-        return Err(format!(
-            "terminal record {} changed while it was being read",
-            path.display()
-        ));
-    }
     let record = management::decode_record(&bytes)
         .map_err(|error| format!("invalid terminal record {}: {error}", path.display()))?;
+    let object = ObjectIdentity { device, inode };
     Ok(Some(RecordSnapshot { object, record }))
 }
 
@@ -300,11 +217,7 @@ fn endpoint_matches(path: &Path, expected: &EndpointIdentity) -> Result<(), Stri
             path.display()
         )
     })?;
-    if !metadata.file_type().is_socket()
-        || metadata.uid() != effective_uid()
-        || metadata.mode() & 0o7777 != 0o600
-        || object_identity(&metadata) != expected.object
-    {
+    if !owned(&metadata, Kind::Socket) || object_identity(&metadata) != expected.object {
         return Err(format!(
             "terminal endpoint {} does not match its owned mode-0600 socket identity",
             path.display()
@@ -428,23 +341,29 @@ fn read_management_response(
     stream: &mut UnixStream,
     deadline: Instant,
     operation: &str,
-) -> Result<ManagementServerMessage, String> {
-    let mut read_exact = |mut bytes: &mut [u8], context: &str| -> Result<(), String> {
+) -> Result<Option<ManagementServerMessage>, String> {
+    let mut started = false;
+    let mut read_exact = |mut bytes: &mut [u8], context: &str| -> Result<bool, String> {
         while !bytes.is_empty() {
             let timeout = operation_timeout(deadline, operation)?;
             bound_io(stream, stream.set_read_timeout(Some(timeout)))
                 .map_err(|error| format!("cannot bound {operation}: {error}"))?;
             match stream.read(bytes) {
+                // The peer closed first: `None`. Linux resets a lease whose request went unread.
+                Ok(0) if !started => return Ok(false),
+                Err(error) if !started && error.kind() == ConnectionReset => return Ok(false),
                 Ok(0) => return Err(format!("{context}: unexpected end of file")),
-                Ok(read) => bytes = &mut bytes[read..],
+                Ok(read) => (bytes, started) = (&mut bytes[read..], true),
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(format!("{context}: {error}")),
             }
         }
-        Ok(())
+        Ok(true)
     };
     let mut bytes = vec![0; management::HEADER_BYTES];
-    read_exact(&mut bytes, "cannot read terminal management result")?;
+    if !read_exact(&mut bytes, "cannot read terminal management result")? {
+        return Ok(None);
+    }
     let length = management::server_message_len(&bytes)
         .map_err(|error| format!("invalid terminal management result: {error}"))?
         .ok_or("incomplete terminal management header")?;
@@ -454,6 +373,7 @@ fn read_management_response(
         "cannot read complete terminal management result",
     )?;
     management::decode_server_message(&bytes)
+        .map(Some)
         .map_err(|error| format!("invalid terminal management result: {error}"))
 }
 
@@ -507,11 +427,11 @@ fn acquire_management_lease(
     };
     // Busy can precede peer validation or Acquire: Darwin loses LOCAL_PEERPID on close.
     let reply = read_management_response(stream, deadline, "terminal lease acquisition");
-    if matches!(&reply, Ok(ManagementServerMessage::Busy)) {
+    if matches!(&reply, Ok(Some(ManagementServerMessage::Busy))) {
         return Ok(LeaseAcquisition::Busy);
     }
     sent?;
-    match reply? {
+    match reply?.ok_or("cannot read terminal management result: unexpected end of file")? {
         ManagementServerMessage::Lease(identity) if &identity == expected => {}
         ManagementServerMessage::Failure(failure) => {
             return Err(format!(
@@ -662,11 +582,7 @@ fn cleanup_record(path: &Path, expected: ObjectIdentity) -> Result<(), String> {
             path.display()
         )
     })?;
-    if !metadata.file_type().is_file()
-        || metadata.uid() != effective_uid()
-        || metadata.mode() & 0o7777 != 0o600
-        || object_identity(&metadata) != expected
-    {
+    if !owned(&metadata, Kind::File) || object_identity(&metadata) != expected {
         return Err(format!(
             "ended terminal record {} changed before cleanup",
             path.display()
@@ -708,11 +624,7 @@ fn remove_dead_endpoint(path: &Path, expected: &EndpointIdentity) -> Result<(), 
             ));
         }
     };
-    if !metadata.file_type().is_socket()
-        || metadata.uid() != effective_uid()
-        || metadata.mode() & 0o7777 != 0o600
-        || object_identity(&metadata) != expected.object
-    {
+    if !owned(&metadata, Kind::Socket) || object_identity(&metadata) != expected.object {
         return Err(format!(
             "dead terminal endpoint {} changed before cleanup",
             path.display()
@@ -1401,20 +1313,25 @@ fn decode_program_status(reply: &[u8]) -> Result<ProgramStatusRead, String> {
 /// Advances the in-flight request without blocking and discards its reply
 /// once whole, so a request written next is never pipelined behind it and its
 /// answer is never read as the reply. Returns whether nothing remains in
-/// flight.
-fn drain_request(session: &mut RunningSession) -> Result<bool, String> {
+/// flight. A failure says whether the lease closed before any reply byte.
+fn drain_request(session: &mut RunningSession) -> Result<bool, (String, bool)> {
     let Some(request) = &mut session.request else {
         return Ok(true);
     };
     match advance_request(&mut session.lease, request) {
+        ReplyProgress::Complete if management::server_message_len(&request.reply).is_err() => {
+            session.request = None;
+            Err(("terminal sent an invalid reply".into(), false))
+        }
         ReplyProgress::Complete => {
             session.request = None;
             Ok(true)
         }
         ReplyProgress::WouldBlock => Ok(false),
-        ReplyProgress::Closed | ReplyProgress::DrainerFailed => {
-            Err("terminal ended before answering its request".into())
-        }
+        progress @ (ReplyProgress::Closed | ReplyProgress::DrainerFailed) => Err((
+            "terminal ended before answering its request".into(),
+            matches!(progress, ReplyProgress::Closed) && request.reply.is_empty(),
+        )),
     }
 }
 
@@ -2105,10 +2022,10 @@ impl RunningSession {
 }
 
 /// A popup terminal's owning tab identity when it started.
-pub(super) use super::launch_environment::TAB_VARIABLE;
+pub(super) use eon_workspace_protocol::launch::TAB_VARIABLE;
 /// Names the calling terminal for `eon` commands. Only Orbit terminals carry
 /// it; the supervisor's other children never inherit the launching terminal's.
-pub(super) use super::launch_environment::TERMINAL_VARIABLE;
+pub(super) use eon_workspace_protocol::launch::TERMINAL_VARIABLE;
 /// Runtime-private marker on the default shell the supervisor starts, after it read
 /// the configuration through its log; the managed shell launcher removes it.
 pub(super) const CONFIG_WARNED_VARIABLE: &str = "EON_CONFIG_WARNED";
@@ -2172,6 +2089,21 @@ impl FailedStarts {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct StartFailure {
+    pub(super) detail: String,
+    pub(super) orbit_spawned: bool,
+}
+
+impl From<String> for StartFailure {
+    fn from(detail: String) -> Self {
+        Self {
+            detail,
+            orbit_spawned: false,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn start_orbit(
     inputs: &Inputs,
@@ -2186,7 +2118,7 @@ pub(super) fn start_orbit(
     deadline: Instant,
     failed_starts: &mut FailedStarts,
     wait: &mut dyn FnMut(Instant),
-) -> Result<RunningSession, String> {
+) -> Result<RunningSession, StartFailure> {
     let origin_build = super::generation::current_generation(inputs)?;
     let [_, orbs, orbf] = *inputs
         .presentation_protocols
@@ -2199,7 +2131,7 @@ pub(super) fn start_orbit(
         return Err(format!(
             "terminal socket {} is too long; set EON_RUNTIME_DIR to a shorter runtime root; command was not started",
             management.display()
-        ));
+        ).into());
     }
     let run_id = request_id();
     let record_path = artifact_path(socket, ".record");
@@ -2238,14 +2170,14 @@ pub(super) fn start_orbit(
     let mut orbit = match spawned {
         Ok(orbit) => orbit,
         Err(error) => {
-            return match claim.remove_empty() {
-                Ok(()) => Err(format!(
+            return Err(match claim.remove_empty() {
+                Ok(()) => format!(
                     "cannot launch terminal: {error}; command was not started; safe to retry after correcting the launch failure"
-                )),
-                Err(cleanup_error) => Err(format!(
+                ),
+                Err(cleanup_error) => format!(
                     "cannot launch terminal: {error}; cannot roll back terminal: {cleanup_error}; command was not started; resolve the launch record before retrying"
-                )),
-            };
+                ),
+            }.into());
         }
     };
     let spawned_at = started.elapsed();
@@ -2393,10 +2325,13 @@ pub(super) fn start_orbit(
                     )
                 }
             };
-            Err(format!(
-                "{error}{}",
-                diagnostics::orbit_log_suffix(orbit_log.as_deref())
-            ))
+            Err(StartFailure {
+                detail: format!(
+                    "{error}{}",
+                    diagnostics::orbit_log_suffix(orbit_log.as_deref())
+                ),
+                orbit_spawned: true,
+            })
         }
     }
 }
@@ -2815,10 +2750,12 @@ pub(super) fn stop_managed_sessions(
             })
             .map_err(|error| format!("cannot bound terminal stop: {error}"))?;
         session.stop_sent = true;
-        session
-            .lease
-            .write_all(&request)
-            .map_err(|error| format!("cannot send terminal stop: {error}"))
+        match session.lease.write_all(&request) {
+            // The reply read sees a peer that closed the lease; XNU can say so with EPROTOTYPE.
+            Err(error) if matches!(error.kind(), BrokenPipe | ConnectionReset) => Ok(()),
+            Err(error) if error.raw_os_error() == Some(libc::EPROTOTYPE) => Ok(()),
+            written => written.map_err(|error| format!("cannot send terminal stop: {error}")),
+        }
     };
     // Each lease gets Stop once its in-flight reply is drained, so a silent
     // terminal delays only its own Stop.
@@ -2835,9 +2772,9 @@ pub(super) fn stop_managed_sessions(
             .filter(|(_, write)| write.is_none())
         {
             *write = match drain_request(session) {
-                Ok(true) => Some(write_stop(session)),
+                Ok(true) | Err((_, true)) => Some(write_stop(session)),
                 Ok(false) => continue,
-                Err(error) => Some(Err(error)),
+                Err((error, false)) => Some(Err(error)),
             };
         }
         if writes.iter().all(Option::is_some) {
@@ -2859,19 +2796,24 @@ pub(super) fn stop_managed_sessions(
         .filter(|session| !session.is_finished())
         .zip(writes)
     {
+        let mut closed = false;
         let response = if write.is_ok() {
             match read_management_response(&mut session.lease, deadline, "terminal stop response") {
-                Ok(ManagementServerMessage::Stopped(tombstone))
+                Ok(Some(ManagementServerMessage::Stopped(tombstone)))
                     if tombstone.identity == session.identity
                         && tombstone.reason == TerminationReason::ExplicitStop =>
                 {
                     Some(Ok(tombstone))
                 }
-                Ok(ManagementServerMessage::Failure(failure)) => Some(Err(format!(
+                Ok(Some(ManagementServerMessage::Failure(failure))) => Some(Err(format!(
                     "terminal rejected stop for {}: {}",
                     session.id, failure.detail
                 ))),
-                Ok(_) => Some(Err(format!(
+                Ok(None) => {
+                    closed = true;
+                    None
+                }
+                Ok(Some(_)) => Some(Err(format!(
                     "terminal returned the wrong stop result for {}",
                     session.id
                 ))),
@@ -2910,6 +2852,10 @@ pub(super) fn stop_managed_sessions(
                     "{}: cannot reconcile natural exit: {cleanup}",
                     session.id
                 ));
+            } else if closed
+                && let Some(SessionEnd::Managed(TerminationReason::NaturalExit, _)) = session.end()
+            {
+                continue; // Ended on its own, lease closed with no reply: an exit (EON-C15, EON-C8).
             }
             errors.push(format!("{}: {error}", session.id));
         }
@@ -2947,6 +2893,7 @@ pub(crate) mod tests {
         name_presentation, orbit_command, read_management_response, session_number,
         stop_managed_sessions, unix_connect_with_timeout,
     };
+    use crate::test_support::{ChildGuard, TempDir, wait_until};
     use crate::{diagnostics::DiagnosticLog, supervisor::temporary_directory};
     use orbit_protocol::{
         management::{
@@ -2973,7 +2920,7 @@ pub(crate) mod tests {
 
     #[test]
     fn discovery_lists_without_leasing() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let run = leased_orbit(&root, "exec sleep 300");
         let run_id = run.run_id().to_owned();
         release_lease(run);
@@ -3003,7 +2950,6 @@ pub(crate) mod tests {
         super::stop_managed_sessions(&mut acquired, Duration::from_secs(5)).unwrap();
         drop(acquired);
         drop(candidates);
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Ends a fixture's writes. A peer that has already closed, as a client
@@ -3225,7 +3171,7 @@ pub(crate) mod tests {
     #[test]
     fn lease_retry_preserves_busy_and_revalidates_the_record() {
         for case in ["busy-twice", "record-replaced"] {
-            let root = temporary_directory();
+            let root = TempDir::new();
             let host = lease_race_host(&root, 9, case);
             let result = super::acquire_generation_sessions(
                 &root,
@@ -3246,13 +3192,12 @@ pub(crate) mod tests {
                 );
                 assert_eq!(host.finish(), ["busy"]);
             }
-            fs::remove_dir_all(root).unwrap();
         }
     }
 
     #[test]
     fn management_busy_survives_peer_close_before_acquisition() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let (session, peer, _) = tombstoned_session(&root, 1, TerminationReason::NaturalExit);
         let mut identity = session.identity.clone();
         identity.process_start = crate::platform::process(identity.process_id)
@@ -3273,12 +3218,11 @@ pub(crate) mod tests {
             ),
             Ok(super::LeaseAcquisition::Busy),
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn management_wrong_peer_refuses_without_reading_busy_or_waiting() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let (session, peer, _) = tombstoned_session(&root, 1, TerminationReason::NaturalExit);
         let mut identity = session.identity.clone();
         identity.process_start = crate::platform::process(identity.process_id)
@@ -3333,12 +3277,11 @@ pub(crate) mod tests {
                 }
             }
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn management_close_cannot_grant_an_unvalidated_or_unsent_lease() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let (session, peer, _) = tombstoned_session(&root, 1, TerminationReason::NaturalExit);
         let mut identity = session.identity.clone();
         identity.process_start = crate::platform::process(identity.process_id)
@@ -3387,7 +3330,6 @@ pub(crate) mod tests {
                 }
             }
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3416,7 +3358,7 @@ pub(crate) mod tests {
 
     #[test]
     fn lost_owner_cleanup_requires_death_and_original_owned_objects() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let mut child = Command::new("sleep").arg("30").spawn().unwrap();
         let start = crate::platform::process(child.id())
             .unwrap()
@@ -3490,11 +3432,9 @@ pub(crate) mod tests {
         assert!(record.exists() && endpoint.exists() && management_path.exists());
         assert!(!session.is_finished());
         child.kill().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while !super::recorded_process_is_dead(&session.identity).unwrap() {
-            assert!(Instant::now() < deadline, "test owner did not exit");
-            thread::sleep(Duration::from_millis(1));
-        }
+        wait_until("test owner did not exit", Duration::from_secs(1), || {
+            super::recorded_process_is_dead(&session.identity).unwrap()
+        });
 
         let held_record = root.join("held-record");
         fs::rename(&record, &held_record).unwrap();
@@ -3555,12 +3495,11 @@ pub(crate) mod tests {
             "owner loss was reported as successful Stop"
         );
         let _ = child.wait();
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn recorded_process_is_dead_checks_its_identity_until_reaped() {
-        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let mut child = ChildGuard::new(Command::new("sleep").arg("30").spawn().unwrap());
         let start = crate::platform::process(child.id())
             .unwrap()
             .expect("live child has no process")
@@ -3595,11 +3534,9 @@ pub(crate) mod tests {
         assert!(!super::recorded_process_is_dead(&identity).unwrap());
         assert_start_checked();
         child.kill().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while !super::recorded_process_is_dead(&identity).unwrap() {
-            assert!(Instant::now() < deadline, "test child did not exit");
-            thread::sleep(Duration::from_millis(1));
-        }
+        wait_until("test child did not exit", Duration::from_secs(1), || {
+            super::recorded_process_is_dead(&identity).unwrap()
+        });
         assert_start_checked();
         child.wait().unwrap();
         assert!(super::recorded_process_is_dead(&identity).unwrap());
@@ -3649,7 +3586,7 @@ pub(crate) mod tests {
 
     #[test]
     fn discovery_reaps_untracked_ended_children_before_removing_records() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         for reason in [
             Some(TerminationReason::NaturalExit),
             Some(TerminationReason::ExplicitStop),
@@ -3757,7 +3694,6 @@ pub(crate) mod tests {
                 "discovery removed {reason:?} record without reaping its child"
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     struct UntrackedHost {
@@ -4124,7 +4060,7 @@ pub(crate) mod tests {
                 .expect("discovery accepted an unavailable record");
             let expected = if unreadable {
                 assert_eq!(fs::read_link(&host.record).unwrap(), host.management);
-                format!("cannot open terminal record {}:", host.record.display())
+                format!("cannot open {}:", host.record.display())
             } else {
                 assert!(!host.record.exists());
                 format!(
@@ -4139,8 +4075,7 @@ pub(crate) mod tests {
 
     #[test]
     fn rollback_after_child_exit_keeps_the_terminal_number_creatable() {
-        let root = temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = TempDir::private();
         let record = root.join("terminal-5.sock.record");
         for tombstone in [true, false] {
             let claim = super::ReadyClaim::create(&record).unwrap();
@@ -4218,7 +4153,6 @@ pub(crate) mod tests {
             );
             drop(super::ReadyClaim::create(&record).unwrap());
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// A leased run of `session-<number>` whose tombstone for `reason` is
@@ -4327,7 +4261,7 @@ pub(crate) mod tests {
     /// a `ProgramStatus` answer with its original deadline for attention.
     #[test]
     fn an_update_drain_finishes_issued_frames_once_without_resending() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let paste = ManagementClientMessage::Input {
             input: LeaseInput::Paste("a".repeat(management::MAX_INPUT_PASTE_BYTES)),
@@ -4400,7 +4334,6 @@ pub(crate) mod tests {
             assert_eq!(super::drain_for_update(&mut session, &log), Ok(true));
             assert!(quiet(&mut peer));
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// C02: a reply that is not its request's answer, a lease that ends and
@@ -4410,7 +4343,7 @@ pub(crate) mod tests {
     /// gives up keeps its offset.
     #[test]
     fn an_update_drain_refuses_unsettled_leases_and_keeps_their_state() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let (mut session, mut peer, tombstone) =
             tombstoned_session(&root, 1, TerminationReason::NaturalExit);
@@ -4557,12 +4490,11 @@ pub(crate) mod tests {
             );
             assert!(session.request.is_some());
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn failed_natural_cleanup_still_finalizes_other_runs_and_restores_leases() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let mut peers = Vec::new();
         let mut sessions = Vec::new();
         for (index, reason) in [
@@ -4603,7 +4535,128 @@ pub(crate) mod tests {
             !super::send_program_status(&mut sessions[0], Instant::now()).unwrap(),
             "polled a lease with a Stop pending"
         );
-        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_stop_reports_a_terminal_that_ended_on_its_own_as_an_exit() {
+        // How Orbit's end of the lease acts before Stop runs: its bytes and a
+        // half-close, or a drop. A run that ended on its own and closed its
+        // lease with no reply is an exit (EON-C15); any reply byte, or a run
+        // that is not its own, still fails.
+        let root = TempDir::new();
+        let natural = TerminationReason::NaturalExit;
+        let (_, _, other) = tombstoned_session(&root, 99, natural);
+        let wrong =
+            management::encode_server_message(&ManagementServerMessage::Stopped(other.clone()));
+        let half = vec![0; management::HEADER_BYTES / 2];
+        let invalid = vec![0xff; management::HEADER_BYTES];
+        let rows = [
+            ("closed, write fails", false, None, None),
+            ("closed, read at EOF", false, Some(Vec::new()), None),
+            (
+                "replaced run",
+                false,
+                None,
+                Some("does not match the acquired run"),
+            ),
+            (
+                "wrong reply",
+                false,
+                Some(wrong.unwrap()),
+                Some("wrong stop result"),
+            ),
+            (
+                "truncated reply",
+                false,
+                Some(half.clone()),
+                Some("does not match the acquired run"),
+            ),
+            (
+                "closed, cleanup fails",
+                false,
+                None,
+                Some("cannot reconcile natural exit"),
+            ),
+            ("closed during a drain", true, Some(Vec::new()), None),
+            // Linux resets the lease: the peer left the request unread.
+            ("reset during a drain", true, None, None),
+            (
+                "earlier reply cut short",
+                true,
+                Some(half),
+                Some("does not match the acquired run"),
+            ),
+            (
+                "invalid earlier reply",
+                true,
+                Some(invalid),
+                Some("does not match the acquired run"),
+            ),
+        ];
+        for (number, (row, status, peer, failure)) in rows.into_iter().enumerate() {
+            let (mut session, mut orbit, tombstone) =
+                tombstoned_session(&root, number + 1, natural);
+            if row == "replaced run" {
+                let replaced = ManagementRecord::Tombstone(Tombstone {
+                    identity: other.identity.clone(),
+                    ..tombstone
+                });
+                fs::write(
+                    &session.record,
+                    management::encode_record(&replaced).unwrap(),
+                )
+                .unwrap();
+            }
+            if row == "closed, cleanup fails" {
+                fs::write(&session.endpoint, "replacement").unwrap();
+            }
+            if status {
+                assert!(
+                    super::send_program_status(&mut session, Instant::now()).unwrap(),
+                    "{row}"
+                );
+            }
+            let orbit = peer.map(|bytes| {
+                orbit.write_all(&bytes).unwrap();
+                close_writes(&orbit);
+                orbit
+            });
+            let result =
+                stop_managed_sessions(std::slice::from_mut(&mut session), Duration::from_secs(30));
+            match failure {
+                None => {
+                    assert_eq!(result, Ok(Vec::new()), "{row}");
+                    assert_eq!(
+                        session.end(),
+                        Some(super::SessionEnd::Managed(
+                            natural,
+                            ProcessOutcome::ExitCode(0)
+                        )),
+                        "{row}"
+                    );
+                    assert!(!session.record.exists(), "{row}");
+                }
+                Some(failure) => {
+                    let error = result.unwrap_err();
+                    assert!(error.contains(failure), "{row}: {error}");
+                }
+            }
+            if row == "replaced run" {
+                assert!(!session.is_finished(), "{row}");
+                assert!(session.record.exists(), "{row}");
+            }
+            drop(orbit);
+        }
+        // Linux resets a lease whose peer closed with a request unread; the
+        // reply read counts that as closed before any reply, as end of file.
+        let (mut lease, orbit) = UnixStream::pair().unwrap();
+        lease.write_all(b"unread").unwrap();
+        drop(orbit);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        assert!(matches!(
+            read_management_response(&mut lease, deadline, "stop"),
+            Ok(None)
+        ));
     }
 
     /// Writes an executable shell script to a fresh path. A child shell writes
@@ -4752,8 +4805,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_lease_deadline_does_not_spend_the_startup_rollback_budget() {
-        let root = temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = TempDir::private();
         let socket = root.join("orbit.sock");
         let record = super::artifact_path(&socket, ".record");
         let claim = super::ReadyClaim::create(&record).unwrap();
@@ -4818,13 +4870,11 @@ pub(crate) mod tests {
         assert!(!super::artifact_path(&socket, ".management").exists());
         assert!(crate::platform::process(orbit.id()).unwrap().is_none());
         drop(super::ReadyClaim::create(&record).unwrap());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn an_empty_claim_rolls_back_without_waiting_for_orbit() {
-        let root = temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = TempDir::private();
         let record = root.join("orbit.sock.record");
         let claim = super::ReadyClaim::create(&record).unwrap();
         // An Orbit that never publishes Ready and never exits by itself.
@@ -4845,7 +4895,6 @@ pub(crate) mod tests {
         assert!(started.elapsed() < SESSION_CLEANUP_TIMEOUT);
         assert!(orbit.try_wait().unwrap().is_some(), "Orbit was not stopped");
         assert!(!record.exists());
-        fs::remove_dir_all(root).unwrap();
     }
 
     pub(crate) fn retained_start(
@@ -4886,7 +4935,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_marked_failed_start_keeps_its_child_until_reaped_even_without_a_record() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let (mut failed, input, pid) = retained_start(&root);
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         failed.reap(&log);
@@ -4899,13 +4948,11 @@ pub(crate) mod tests {
             thread::sleep(Duration::from_millis(1));
         }
         assert!(crate::platform::process(pid).unwrap().is_none());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn startup_failure_names_the_orbit_log() {
-        let root = temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = TempDir::private();
         let launcher = root.join("orbit-startup-failure");
         script(
             &launcher,
@@ -4929,7 +4976,8 @@ pub(crate) mod tests {
             &mut super::sleep_until,
         )
         .err()
-        .expect("an Orbit that exits before Ready started a terminal");
+        .expect("an Orbit that exits before Ready started a terminal")
+        .detail;
         assert!(
             error.contains("terminal exited before publishing Ready (status 9)"),
             "{error}"
@@ -4955,7 +5003,6 @@ pub(crate) mod tests {
             fs::read_to_string(orbit_log).unwrap(),
             "orbit startup diagnostic\n"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// The run record of a leased Orbit this test started.
@@ -5027,7 +5074,7 @@ pub(crate) mod tests {
 
     #[test]
     fn eof_probe_and_stop_never_misread_an_in_flight_program_status_reply() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let mut session = leased_orbit(
             &root,
             "printf '\\033]7501;state=working:id=w\\007'; exec sleep 30",
@@ -5080,14 +5127,16 @@ pub(crate) mod tests {
                 .unwrap(),
             ["terminal-1"]
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// The first answer Orbit gives this test process's `Hello`, and the
     /// connection, which holds an attachment while it stays open.
-    fn hello(session: &RunningSession) -> (orbs::ServerMessage, UnixStream) {
-        let mut peer = UnixStream::connect(&session.endpoint).unwrap();
-        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    pub(crate) fn hello(session: &RunningSession) -> (orbs::ServerMessage, UnixStream) {
+        let bound = Duration::from_secs(5);
+        let mut peer = eon_test_support::wait_unix_connect(&session.endpoint, bound).unwrap();
+        peer.set_nonblocking(false).unwrap();
+        peer.set_read_timeout(Some(bound)).unwrap();
+        peer.set_write_timeout(Some(bound)).unwrap();
         peer.write_all(&orbs::encode_client_message(&orbs::ClientMessage::Hello).unwrap())
             .unwrap();
         let mut answer = Vec::new();
@@ -5166,7 +5215,7 @@ pub(crate) mod tests {
 
     #[test]
     fn terminal_requests_map_every_answer_and_queue_behind_the_request_in_flight() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let (mut session, peer, tombstone) =
             tombstoned_session(&root, 1, TerminationReason::NaturalExit);
@@ -5410,7 +5459,6 @@ pub(crate) mod tests {
             super::read_visible(&mut session, &log).unwrap_err().code,
             "terminal-ended"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// EON-C36: a failed send says whether Orbit may have taken the input. A
@@ -5420,7 +5468,7 @@ pub(crate) mod tests {
     /// exited.
     #[test]
     fn lease_failures_say_whether_the_input_was_sent() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let (mut session, peer, _) = tombstoned_session(&root, 1, TerminationReason::NaturalExit);
         let key = || LeaseInput::key(orbs::PhysicalKey::ARROW_LEFT, orbs::Modifiers::SHIFT);
@@ -5529,12 +5577,11 @@ pub(crate) mod tests {
         );
         assert!(started.elapsed() < Duration::from_secs(1));
         drop(orbit);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_real_orbit_shows_lease_input_in_its_visible_text() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let mut session = leased_orbit(&root, "printf 'ready\\n'; exec cat");
         let read_until = |session: &mut RunningSession, wanted: &dyn Fn(&str) -> bool| {
@@ -5583,15 +5630,14 @@ pub(crate) mod tests {
             super::read_visible(&mut session, &log).unwrap_err().code,
             "terminal-ended"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn attach_allow_shares_the_request_slot_and_names_the_one_peer_orbit_admits() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let mut session = leased_orbit(&root, "exec sleep 30");
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
-        let mut other = Command::new("sleep").arg("30").spawn().unwrap();
+        let other = ChildGuard::new(Command::new("sleep").arg("30").spawn().unwrap());
         let other_name = AttachName::of(other.id()).unwrap();
         let own = AttachName::of(std::process::id()).unwrap();
         let sessions = std::slice::from_mut(&mut session);
@@ -5659,14 +5705,12 @@ pub(crate) mod tests {
             stop_managed_sessions(sessions, Duration::from_secs(5)).unwrap(),
             ["terminal-1"]
         );
-        other.kill().unwrap();
-        other.wait().unwrap();
-        fs::remove_dir_all(root).unwrap();
+        other.finish();
     }
 
     #[test]
     fn a_silent_terminal_delays_only_its_own_stop() {
-        let roots = [temporary_directory(), temporary_directory()];
+        let roots = [TempDir::new(), TempDir::new()];
         let mut sessions = roots
             .iter()
             .map(|root| leased_orbit(root, "exec sleep 30"))
@@ -5687,14 +5731,11 @@ pub(crate) mod tests {
             stop_managed_sessions(&mut sessions[..1], Duration::from_secs(5)).unwrap(),
             ["terminal-1"]
         );
-        for root in roots {
-            fs::remove_dir_all(root).unwrap();
-        }
     }
 
     #[test]
     fn an_orbit_stopped_by_a_signal_ends_only_its_terminal() {
-        let roots = [temporary_directory(), temporary_directory()];
+        let roots = [TempDir::new(), TempDir::new()];
         let mut sessions = roots
             .iter()
             .map(|root| leased_orbit(root, "exec sleep 30"))
@@ -5706,14 +5747,11 @@ pub(crate) mod tests {
             Signal::TERM,
         )
         .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while super::session_finished(&mut sessions[0]).unwrap().is_none() {
-            assert!(
-                Instant::now() < deadline,
-                "the stopped terminal never ended"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_until(
+            "the stopped terminal never ended",
+            Duration::from_secs(5),
+            || super::session_finished(&mut sessions[0]).unwrap().is_some(),
+        );
         assert!(!sessions[0].record.exists());
 
         assert_eq!(super::session_finished(&mut sessions[1]).unwrap(), None);
@@ -5722,14 +5760,11 @@ pub(crate) mod tests {
             stop_managed_sessions(&mut sessions[1..], Duration::from_secs(5)).unwrap(),
             ["terminal-1"]
         );
-        for root in roots {
-            fs::remove_dir_all(root).unwrap();
-        }
     }
 
     #[test]
     fn an_undecodable_or_unsolicited_result_ends_only_its_request() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let request =
             management::encode_client_message(&management::ClientMessage::ProgramStatus).unwrap();
         let mut sent = vec![0; request.len()];
@@ -5788,12 +5823,10 @@ pub(crate) mod tests {
             tombstoned_session(&root, 2, TerminationReason::NaturalExit);
         peer.write_all(&[0x42]).unwrap();
         drop(peer);
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while super::session_finished(&mut session).unwrap().is_none() {
-            assert!(Instant::now() < deadline, "the terminal never ended");
-        }
+        wait_until("the terminal never ended", Duration::from_secs(1), || {
+            super::session_finished(&mut session).unwrap().is_some()
+        });
         assert!(session.is_finished());
-        fs::remove_dir_all(root).unwrap();
     }
 
     // A debug Orbit takes about 100 s per turn of a flood, so this measures the
@@ -5801,7 +5834,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "measures a release Orbit at ORBIT_BIN"]
     fn stop_waits_only_orbit_answer_time_for_an_in_flight_reply_under_pty_load() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         // The flood starts once the lease is held.
         let mut session = leased_orbit(
             &root,
@@ -5840,7 +5873,6 @@ pub(crate) mod tests {
                 .unwrap(),
             ["terminal-1"]
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5882,6 +5914,9 @@ pub(crate) mod tests {
     fn bound_io_accepts_einval_only_after_peer_hangup() {
         let (mut stream, mut peer) = UnixStream::pair().unwrap();
         peer.write_all(b"reply").unwrap();
+        // A concurrent fork can retain the peer after this test drops it.
+        let _inherited_peer = peer.try_clone().unwrap();
+        peer.shutdown(std::net::Shutdown::Both).unwrap();
         drop(peer);
         bound_io(&stream, Err(io::Error::from_raw_os_error(libc::EINVAL))).unwrap();
         let error = bound_io(&stream, Err(io::ErrorKind::TimedOut.into())).unwrap_err();
@@ -5907,7 +5942,7 @@ pub(crate) mod tests {
 
     #[test]
     fn unix_connection_attempt_obeys_timeout() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let path = root.join("backlog.sock");
         let (listener, queued) = crate::fixtures::busy_listener(&path);
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -5927,7 +5962,6 @@ pub(crate) mod tests {
                 .expect("Unix connection exceeded its timeout")
                 .is_err()
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5957,7 +5991,10 @@ pub(crate) mod tests {
         assert!(elapsed < Duration::from_secs(1));
     }
 
-    fn command_environment<'a>(command: &'a Command, name: &str) -> Option<Option<&'a OsStr>> {
+    pub(crate) fn command_environment<'a>(
+        command: &'a Command,
+        name: &str,
+    ) -> Option<Option<&'a OsStr>> {
         command
             .get_envs()
             .find(|(variable, _)| *variable == name)
@@ -5966,7 +6003,7 @@ pub(crate) mod tests {
 
     #[test]
     fn orbit_uses_configured_argv_only_for_default_sessions() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let mut inputs = crate::fixtures::inputs();
         inputs.orbit = "/managed/orbit".into();
         inputs.venus = "/managed/venus".into();
@@ -6121,12 +6158,11 @@ pub(crate) mod tests {
             }
             assert_eq!(command_environment(command, "CLAUDE_CONFIG_DIR"), None);
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_signalled_program_maps_to_128_plus_signal() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let go = root.join("go");
         let mut session = leased_orbit(
             &root,
@@ -6137,24 +6173,20 @@ pub(crate) mod tests {
         );
         let orbit = orbit_pid(&session).cast_unsigned();
         fs::write(&go, "").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !crate::platform::process(orbit)
-            .unwrap()
-            .is_some_and(|process| process.ended)
-        {
-            assert!(Instant::now() < deadline, "Orbit did not exit");
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_until("Orbit did not exit", Duration::from_secs(5), || {
+            crate::platform::process(orbit)
+                .unwrap()
+                .is_some_and(|process| process.ended)
+        });
         assert_eq!(
             super::session_finished(&mut session),
             Ok(Some(128 + libc::SIGTERM))
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn failed_ancillary_cleanup_preserves_tombstone_and_real_status() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let go = root.join("go");
         let mut session = leased_orbit(
             &root,
@@ -6165,14 +6197,11 @@ pub(crate) mod tests {
         );
         let orbit = orbit_pid(&session).cast_unsigned();
         fs::write(&go, "").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !crate::platform::process(orbit)
-            .unwrap()
-            .is_some_and(|process| process.ended)
-        {
-            assert!(Instant::now() < deadline, "Orbit did not exit");
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_until("Orbit did not exit", Duration::from_secs(5), || {
+            crate::platform::process(orbit)
+                .unwrap()
+                .is_some_and(|process| process.ended)
+        });
 
         let quick_marker = crate::pair::marker(&session.endpoint);
         fs::create_dir(&quick_marker).unwrap();
@@ -6195,6 +6224,5 @@ pub(crate) mod tests {
                 ProcessOutcome::Signal(libc::SIGTERM)
             ))
         );
-        fs::remove_dir_all(root).unwrap();
     }
 }

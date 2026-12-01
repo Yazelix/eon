@@ -11,10 +11,10 @@ pub use route::{
 };
 
 use crate::config::{Config, SlotConfig};
-use crate::launch::{Failure, atomic_write, ensure_parent, io_failure};
+use crate::launch::{Failure, atomic_write, io_failure};
 use crate::run::random;
 use crate::session::state_dir;
-use fs2::FileExt;
+use private::Access;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -477,19 +477,14 @@ fn first_for_slot<'a>(ranked: &'a [Ranked<'a>], slot: u16) -> Option<&'a Ticket>
         .map(|item| item.ticket)
 }
 
-fn try_lock(file: &File) -> io::Result<bool> {
-    match file.try_lock_exclusive() {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
 type LockId = (libc::c_uint, libc::c_uint, u64);
 type ObservedFlocks = HashMap<LockId, Option<u32>>;
 
+// A union of reads: /proc/locks comes in page-sized reads, so one read can skip a live lock.
 fn observed_flocks() -> io::Result<ObservedFlocks> {
-    Ok(fs::read_to_string("/proc/locks")?
+    Ok((0..8)
+        .map(|_| fs::read_to_string("/proc/locks"))
+        .collect::<io::Result<String>>()?
         .lines()
         .filter_map(|line| {
             let mut fields = line.split_ascii_whitespace();
@@ -586,26 +581,12 @@ impl Slots<'_> {
         );
     }
 
-    fn queue_lock(&self, create: bool) -> io::Result<Option<File>> {
-        let path = self.queue.join(".lock");
-        let lock = if create {
-            ensure_parent(&path)?;
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .mode(0o600)
-                .open(path)?
-        } else {
-            match File::open(path) {
-                Ok(file) => file,
-                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-                Err(e) => return Err(e),
-            }
-        };
-        FileExt::lock_exclusive(&lock)?;
-        Ok(Some(lock))
+    fn queue_lock(&self, access: Access) -> io::Result<Option<File>> {
+        let lock = private::lockfile(&self.queue.join(".lock"), access, true)?;
+        if let Some(lock) = &lock {
+            lock.lock()?;
+        }
+        Ok(lock)
     }
 
     fn refuse_queue(&self, error: impl std::fmt::Display) -> Failure {
@@ -626,7 +607,7 @@ impl Slots<'_> {
         let mut temp = tempfile::Builder::new()
             .prefix(TEMP_PREFIX)
             .tempfile_in(&self.queue)?;
-        FileExt::lock_exclusive(temp.as_file())?;
+        temp.as_file().lock()?;
         serde_json::to_writer(&mut temp, ticket)?;
         let file = temp.persist_noclobber(&path).map_err(|e| e.error)?;
         Ok(Pending { path, _file: file })
@@ -657,7 +638,7 @@ impl Slots<'_> {
                 Some(locks) => file
                     .metadata()
                     .is_ok_and(|metadata| locks.contains_key(&lock_id(&metadata))),
-                None => match try_lock(&file) {
+                None => match private::lock(&file, Some(Duration::ZERO)) {
                     Ok(false) => true,
                     Ok(true) => {
                         let _ = fs::remove_file(&path);
@@ -756,7 +737,7 @@ impl Slots<'_> {
         };
         std::env::var(NESTING_TOKEN).ok().is_some_and(|token| {
             holder.nesting_token_hash.as_deref() == Some(token_hash(&token).as_str())
-                && FileExt::try_lock_shared(&file).is_err_and(|e| e.kind() == ErrorKind::WouldBlock)
+                && matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
         })
     }
 
@@ -876,7 +857,9 @@ fn run_queued(mut slots: Slots<'_>, options: &RunOptions<'_>) -> Result<u8, Fail
         slots.note_local(&fallback.reason);
     }
     let (mut ticket, mut pending) = {
-        let _queue = slots.queue_lock(true).map_err(|e| slots.refuse_queue(e))?;
+        let _queue = slots
+            .queue_lock(Access::Create)
+            .map_err(|e| slots.refuse_queue(e))?;
         let mut ticket = Ticket {
             queued_ns: now_ns(),
             pid,
@@ -915,7 +898,7 @@ fn run_queued(mut slots: Slots<'_>, options: &RunOptions<'_>) -> Result<u8, Fail
             )
         {
             let _queue = slots
-                .queue_lock(true)
+                .queue_lock(Access::Create)
                 .map_err(|e| slots.failure(&ticket, e))?;
             ticket.remote = false;
             if let Some(fallback) = &fallback {
@@ -946,7 +929,7 @@ fn run_queued(mut slots: Slots<'_>, options: &RunOptions<'_>) -> Result<u8, Fail
         {
             let mut queue = Some(
                 slots
-                    .queue_lock(true)
+                    .queue_lock(Access::Create)
                     .map_err(|e| slots.failure(&ticket, e))?,
             );
             let now = now_ns();
@@ -1024,7 +1007,7 @@ fn run_queued(mut slots: Slots<'_>, options: &RunOptions<'_>) -> Result<u8, Fail
                                 return Err((125, reason));
                             }
                             let _queue = slots
-                                .queue_lock(true)
+                                .queue_lock(Access::Create)
                                 .map_err(|e| slots.failure(&ticket, e))?;
                             // A granted remote ticket left the queue. Restore its original age.
                             if let Some(pending) = &pending {
@@ -1058,7 +1041,9 @@ fn run_queued(mut slots: Slots<'_>, options: &RunOptions<'_>) -> Result<u8, Fail
                 let lock = slots
                     .open_slot(slot)
                     .map_err(|e| slots.failure(&ticket, format!("open slot {slot}: {e}")))?;
-                if try_lock(&lock).map_err(|e| slots.failure(&ticket, e))? {
+                if private::lock(&lock, Some(Duration::ZERO))
+                    .map_err(|e| slots.failure(&ticket, e))?
+                {
                     grant = Some((slot, lock));
                     break;
                 }
@@ -1078,7 +1063,7 @@ fn run_queued(mut slots: Slots<'_>, options: &RunOptions<'_>) -> Result<u8, Fail
                 let holder_lock = (|| {
                     atomic_write(&path, &record)?;
                     let file = File::open(&path)?;
-                    FileExt::try_lock_exclusive(&file)?;
+                    file.try_lock()?;
                     fs::remove_file(&pending.as_ref().expect("waiting ticket").path)?;
                     Ok::<_, io::Error>(file)
                 })()
@@ -1133,7 +1118,7 @@ fn run_queued(mut slots: Slots<'_>, options: &RunOptions<'_>) -> Result<u8, Fail
             })
         });
     let cleanup = (|| {
-        let _queue = slots.queue_lock(true)?;
+        let _queue = slots.queue_lock(Access::Create)?;
         slots.log(
             "exit",
             &holder.ticket,
@@ -1161,7 +1146,7 @@ fn list(
     observe: impl FnOnce() -> io::Result<ObservedFlocks>,
     mut out: impl Write,
 ) -> Result<u8, Failure> {
-    let queue = slots.queue_lock(false).map_err(io_failure)?;
+    let queue = slots.queue_lock(Access::Read).map_err(io_failure)?;
     let locks = observe().map_err(|e| io_failure(format!("cannot read /proc/locks: {e}")))?;
     let now = now_ns();
     let policy = legacy::policy(slots.config).map_err(io_failure)?;
@@ -1192,10 +1177,7 @@ fn list(
         };
         if let Some(owner) = locks.get(&lock_id(&metadata)) {
             let holder = owner.and_then(|pid| {
-                let (mut holder, _) = slots.holder(slot)?;
-                if !holder.matches_process(pid) {
-                    return None;
-                }
+                let (mut holder, _) = slots.holder(slot).filter(|(h, _)| h.matches_process(pid))?;
                 holder.ticket.pid = pid;
                 holder.nesting_token_hash = None;
                 Some(holder)
@@ -1351,7 +1333,12 @@ mod tests {
 
     #[test]
     fn listing_fails_without_output_when_lock_table_is_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
+        // A read-only queue lock still serves a listing, which never re-modes it.
+        let lock = directory.path().join(".lock");
+        fs::write(&lock, "").unwrap();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
         let config = SlotConfig::default();
         let slots = Slots {
             config: &config,
@@ -1360,7 +1347,7 @@ mod tests {
             reinvoke: &[],
             route: None,
             root: directory.path().to_path_buf(),
-            queue: directory.path().join("queue"),
+            queue: directory.path().to_path_buf(),
             warned: HashSet::new(),
         };
         let mut out = Vec::new();
@@ -1374,6 +1361,7 @@ mod tests {
         assert_eq!(error.0, 1);
         assert!(error.1.contains("cannot read /proc/locks"));
         assert!(out.is_empty());
+        assert_eq!(fs::metadata(&lock).unwrap().mode() & 0o777, 0o444);
     }
 
     #[test]

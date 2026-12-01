@@ -14,6 +14,7 @@ use crate::{
     scrollback::tests::{OWNER_FILE as OWNER, history},
     session_registry::{self, Fault, WORKER_ENDED},
     supervisor::{ControlListener, LaunchMode, LaunchOptions, WindowSettings},
+    test_support::wait_until,
     workspace::checkpoint::tests::GENERATION,
 };
 use orbit_protocol::management::Screen;
@@ -546,20 +547,15 @@ fn a_busy_registry_is_retried_until_it_is_free() {
     let lock = hold_registry(&lifetime);
     let sessions = lifetime.root.join("sessions");
     let releaser = thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !sessions.join(".tmp-test-retrying").exists() {
-            if Instant::now() >= deadline {
-                return Err("import never retried a busy registry");
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
+        let retrying = || sessions.join(".tmp-test-retrying").exists();
+        let what = "import never retried a busy registry";
+        wait_until(what, Duration::from_secs(30), retrying);
         drop(lock);
         fs::write(sessions.join(".tmp-test-release"), b"release").unwrap();
-        Ok(())
     });
     let target = with_fault(&lifetime, Fault::HandOffBusyRetry);
     let imported = exported.import(&lifetime, &target, BOOT);
-    releaser.join().unwrap().unwrap();
+    releaser.join().unwrap();
     imported.unwrap();
 }
 
@@ -951,14 +947,8 @@ fn a_failing_real_terminal_test_leaves_no_host() {
         panic!("a failing assertion before cleanup");
     }));
     assert!(failed.is_err());
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while running(pid) {
-        assert!(
-            Instant::now() < deadline,
-            "the host outlived the failed test"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    let what = "the host outlived the failed test";
+    wait_until(what, Duration::from_secs(30), || !running(pid));
     drop(row);
 }
 
@@ -1019,14 +1009,8 @@ fn a_pending_picker_completes_once_after_import_and_requests_stay_deduplicated()
     let settled = crate::supervisor::tests::SETTLED_PAIRS.with(std::cell::Cell::get);
     dispatch(&mut state, &lifetime, "pick", Action::DismissPopup(pick));
     hosts.track(&state.sessions);
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !sentinel.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "terminal-1 never ran the initial command"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    let what = "terminal-1 never ran the initial command";
+    wait_until(what, Duration::from_secs(30), || sentinel.exists());
     assert_eq!(fs::read(&sentinel).unwrap(), b"picked");
     let settled = crate::supervisor::tests::SETTLED_PAIRS.with(std::cell::Cell::get) - settled;
     assert_eq!(settled, 1);

@@ -73,7 +73,8 @@ jobs:
             .#packages.x86_64-linux.eonbase \
             .#packages.x86_64-linux.no-helix \
             .#packages.x86_64-linux.default.eonRust \
-            .#checks.x86_64-linux.eon-tests > "$RUNNER_TEMP/eon-store-paths"
+            .#checks.x86_64-linux.eon-tests \
+            .#checks.x86_64-linux.eon-test-stress.cargoNextest > "$RUNNER_TEMP/eon-store-paths"
           # Resolve the already-built default here, so no step holding the
           # write token evaluates the flake.
           nix path-info .#packages.x86_64-linux.default > "$RUNNER_TEMP/runtime-path"
@@ -95,3 +96,7 @@ jobs:
       - name: Check the unsafe policy
         if: ${{ !cancelled() }}
         run: nix build --print-build-logs --no-link .#checks.x86_64-linux.unsafe-policy
+
+      - name: Check eon-test stress exit status
+        if: ${{ !cancelled() }}
+        run: nix build --print-build-logs --no-link .#checks.x86_64-linux.eon-test-stress

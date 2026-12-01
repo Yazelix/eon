@@ -8,7 +8,8 @@ pub(crate) enum FirstMessage {
     ObserveMetadata = 2,
     /// A malformed message or another request, which `refuse_peer` answers.
     Refused = 3,
-    /// Another ORBS version, which gets no answer.
+    /// Another ORBS version, or a peer that went before its first message or
+    /// outlived its bound, which gets no answer.
     Unsupported = 4,
     /// A Hello in a run with management from a peer other than the process the
     /// lease holder named: no lease or no name, or credentials or a process start
@@ -26,21 +27,10 @@ pub(crate) enum Effect {
     Resize = 2,
     /// The PTY input queue could not hold the input, so it took nothing.
     Full = 3,
-    /// A key's bytes were queued for the PTY.
+    /// A key's or paste's bytes were queued for the PTY.
     Key = 4,
     /// The PTY is closed, so nothing was applied.
     Closed = 5,
-}
-
-/// Why the observer is gone or behind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ObserverLoss {
-    /// It closed.
-    Closed = 1,
-    /// Its send buffer is full.
-    Pressured = 2,
-    /// An I/O error or a header of another ORBS version.
-    Failed = 3,
 }
 
 /// A vertical preview's direction.
@@ -213,7 +203,7 @@ pub(crate) struct Flags {
     pub(crate) alternate: bool,
     /// The client's queue has room for a frame of any size.
     pub(crate) frame_room: bool,
-    /// The primary screen's viewport is above live output (sent with a key).
+    /// The primary screen's viewport is above live output (sent with a key or paste).
     pub(crate) above_live: bool,
     /// The PTY turn produced clipboard writes for the client.
     pub(crate) clipboard: bool,
@@ -304,9 +294,10 @@ pub(crate) enum Fact {
     /// The client's request failed to decode: malformed, or of another ORBS
     /// version.
     Refused { version: bool },
-    /// The observer is gone or behind. Before an ObserveMetadata peer's fact, the
+    /// The observer closed, failed, sent a header of another ORBS version, or is
+    /// behind with a full send buffer. Before an ObserveMetadata peer's fact, the
     /// host reports a gone observer, or ObserverMessage, this way first.
-    ObserverGone(ObserverLoss),
+    ObserverGone,
     /// Bend's synchronized-output watchdog fired.
     Expired,
     /// A vertical preview from the frame at `revision`, which may be ahead of
@@ -393,7 +384,7 @@ impl Fact {
             Self::Finished => format!("9 {word}\n"),
             Self::RoleRepeated => format!("11 {word}\n"),
             Self::Refused { version } => format!("12 {word} {}\n", u32::from(version)),
-            Self::ObserverGone(loss) => format!("13 {word} {}\n", loss as u32),
+            Self::ObserverGone => format!("13 {word}\n"),
             Self::Expired => format!("14 {word}\n"),
             Self::PreviewVertical {
                 revision,
@@ -452,7 +443,7 @@ fn halves(revision: u64) -> String {
 
 /// The line the worker writes before its first answer, naming the schema
 /// it was generated from; the host refuses a worker that names another.
-pub(crate) const SCHEMA: &str = "schema c01ccae6d3b0aa9f";
+pub(crate) const SCHEMA: &str = "schema f7be71d90a8ae51f";
 
 /// The line that ends each of the worker's answers.
 pub(crate) const END: &str = "end";

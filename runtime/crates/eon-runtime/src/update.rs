@@ -24,11 +24,7 @@ use std::{
     fmt, fs,
     io::{self, Write},
     net::Shutdown,
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{FileTypeExt, MetadataExt},
-        net::UnixStream,
-    },
+    os::unix::{ffi::OsStrExt, fs::MetadataExt, net::UnixStream},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -528,10 +524,7 @@ pub(crate) fn endpoint(lifetime: &Path) -> Result<(PathBuf, SocketIdentity), Ref
             )));
         }
     };
-    if !metadata.file_type().is_socket()
-        || metadata.uid() != effective_uid()
-        || metadata.mode() & 0o777 != 0o600
-    {
+    if !crate::private_file::owned(&metadata, crate::private_file::Kind::Socket) {
         return Err(Refusal::Unsafe(format!(
             "{} must be an owned mode-0600 Unix socket",
             path.display()

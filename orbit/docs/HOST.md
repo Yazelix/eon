@@ -28,7 +28,11 @@ and removes the socket pathname. Once a signal's stop reaps the child, it
 gives a live observer the finish bound to
 take Exited with the child's code, writes a managed run's explicit tombstone
 and exits 0; the interactive client closes without
-Exited. A signal that leaves the child unreaped exits 128 plus the signal, a
+Exited. If the tombstone cannot be written, the host exits 1 after one stderr
+line naming the error and the run; as it exits it attempts to remove its own
+live record, which stays if removal fails, as in a read-only directory. A
+signal that leaves the
+child unreaped exits 128 plus the signal, a
 dead worker exits with the worker's status after naming it on stderr, and
 after a stalled worker is killed the host exits 1. After a natural exit it exits
 with the child's code, which Bend decides with `Finish` ([Command line](BEHAVIOR.md#command-line)).
@@ -44,6 +48,13 @@ one, and each that has passed counts as a ready source. No wait lasts more
 than 100 ms, so the host checks the direct child at least that often. Each turn serves one
 ready source, starting after the one served last, so a source that stays
 ready, such as a busy PTY, cannot starve the others.
+
+Orbit binds the presentation listener at a reserved staging name, configures
+it, then exclusively renames the listening socket to the requested pathname.
+`getsockname` and `getpeername` retain the original staging pathname. Clients
+connect to the published pathname. Management binds directly because a
+supervisor carrying a lease checks its peer pathname against the record. The
+host publishes that record after both listeners are configured.
 
 The exchange is synchronous. The host sends one fact as one line in one write
 under `PIPE_BUF`, carrying every fact the decision needs, then reads decision
@@ -117,7 +128,7 @@ replaces queued metadata that has not started, so a slow observer converges
 on the current title and directory. No answer queues metadata twice, and no
 decision feeds the terminal, so the flags of a fact still hold when its
 metadata is queued. The host never drops the observer on its own: metadata
-the queue cannot take becomes `ObserverGone Pressured`, and Bend's `DropObserver` carries
+the queue cannot take becomes `ObserverGone`, and Bend's `DropObserver` carries
 out ORB-C7.
 
 ## Decisions

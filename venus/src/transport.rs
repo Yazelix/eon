@@ -55,11 +55,13 @@ pub struct Transport {
 }
 
 /// One complete result from the Eon-owned workspace request boundary.
-// The queue holds at most 168 events; snapshot payloads are already heap-owned.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorkspaceEvent {
     Response(WorkspaceResponse),
+    /// Follows the snapshot that still displays the now-closed popup.
+    PopupClosed(u64),
+    PopupCloseInspected(u64),
     /// A request has waited `Waits::slow` without an answer; its answer or failure follows.
     Slow,
     /// The workspace cannot be reached. `notice` is what the window shows; `detail`, which may
@@ -73,6 +75,8 @@ pub enum WorkspaceEvent {
     Answered {
         ticket: u64,
         accepted: bool,
+        /// The selected popup in this invocation's delivered reply, with its session.
+        popup: Option<(String, workspace::PopupTarget)>,
     },
     /// A helper thread did not start. The workspace keeps working without it; `detail` says
     /// what is lost and goes only to Venus's diagnostics.
@@ -212,7 +216,7 @@ impl WorkspaceTransport {
 
     /// The transport refreshing every `refresh`, for tests that are not about slow answers.
     #[cfg(test)]
-    fn start_with_refresh(
+    pub(crate) fn start_with_refresh(
         socket: PathBuf,
         refresh: Duration,
         wake: impl Fn() + Send + Sync + 'static,
@@ -325,13 +329,9 @@ struct WorkspaceEventQueue(Mutex<VecDeque<WorkspaceEvent>>);
 
 impl WorkspaceEventQueue {
     fn push(&self, event: WorkspaceEvent) -> bool {
-        // A full action channel (32 queued and one in flight) answers with at most three events
-        // each: a slow report, a response and its `Answered`. A snapshot replaces a snapshot
-        // still waiting at the end, or one that only a slow report follows, which an `Answered`
-        // would otherwise follow, and a slow report adds nothing after another. So refreshes and
-        // hides add at most two events between answers: 33 × 5 = 165. Each helper thread that
-        // cannot start adds one `Degraded`, once: 167.
-        const CAPACITY: usize = 168;
+        // Each of 33 actions can leave three reply events and two coalesced refresh/hide
+        // events, plus a Closed notification and its Inspect barrier. Helpers add two reports.
+        const CAPACITY: usize = 234;
         let mut events = self.0.lock().expect("workspace event queue lock poisoned");
         let wake = events.is_empty();
         let snapshot = |event: &WorkspaceEvent| {
@@ -443,7 +443,7 @@ fn exchange_until_dropped(
     ));
     let mut ticket = None;
     loop {
-        let begun = subscription.presented().hides;
+        let begun = subscription.presented().changes;
         watch.begin(waits.slow);
         if bench_tracing() {
             bench_trace(
@@ -459,12 +459,7 @@ fn exchange_until_dropped(
         // Ended before the answer is delivered, so a slow report always precedes it.
         watch.end();
         let event = result.map_or_else(ExchangeError::into_event, WorkspaceEvent::Response);
-        let accepted = matches!(
-            event,
-            WorkspaceEvent::Response(WorkspaceResponse::Snapshot(_))
-        );
-        let answered = ticket.map(|ticket| WorkspaceEvent::Answered { ticket, accepted });
-        subscription.deliver(event, answered, begun, notify);
+        subscription.deliver(event, ticket, begun, notify);
         counter = counter.wrapping_add(1);
         (action, ticket) = match receiver.recv_timeout(waits.refresh) {
             Ok((action, ticket)) => {
@@ -585,17 +580,18 @@ struct Reader {
 struct Presented {
     /// The worker's last snapshot, while it is what the window shows.
     snapshot: Option<workspace::Snapshot>,
-    /// How many hides the subscription has read.
-    hides: u64,
+    /// Position among the hide and close events this subscription has read.
+    changes: u64,
+    /// Subscription sequence and local position of the latest observed close.
+    closed: Option<(u64, u64)>,
     /// The latest hides that an answer begun before them may still show.
     hidden: VecDeque<Hidden>,
-    /// An answer to an exchange begun before this many hides is dropped: a hide it may still
-    /// show left `hidden` when that overflowed.
+    /// Drop answers to exchanges begun before this change. They may still show an evicted hide.
     floor: u64,
 }
 
 struct Hidden {
-    /// `Presented::hides` once this one was read.
+    /// `Presented::changes` once this hide was read.
     number: u64,
     workspace: String,
     tab: String,
@@ -635,17 +631,10 @@ impl Subscription {
             .expect("workspace presentation lock poisoned")
     }
 
-    /// Delivers the worker's answer to an exchange begun after `begun` hides, then its ticket's
-    /// `answered`. Eon wrote those hides before it read the exchange, so the answer holds them;
-    /// one read since may have come after the answer was written, so its popup is hidden here
-    /// too.
-    fn deliver(
-        &self,
-        mut event: WorkspaceEvent,
-        answered: Option<WorkspaceEvent>,
-        begun: u64,
-        notify: &Notify,
-    ) {
+    /// Delivers an answer to an exchange started at change `begun`, then acknowledges its ticket.
+    /// The answer includes hides read before that change. A hide read since may have come after
+    /// the answer was written, so its popup is hidden here too.
+    fn deliver(&self, mut event: WorkspaceEvent, ticket: Option<u64>, begun: u64, notify: &Notify) {
         // Eon writes an action's events before its reply, so applying those already readable
         // first keeps a late hide from undoing what this answer shows.
         let link = &mut self.link();
@@ -667,19 +656,48 @@ impl Subscription {
             WorkspaceEvent::Response(WorkspaceResponse::Confirm(_)) => {}
             WorkspaceEvent::Response(WorkspaceResponse::Failure(failure))
                 if failure.code != "stop-incomplete" => {}
-            _ => presented.snapshot = None,
+            _ => {
+                presented.snapshot = None;
+                presented.closed = None;
+            }
         }
         // Under the lock, so a hide read meanwhile follows this answer.
-        if !(stale
-            && matches!(
-                event,
-                WorkspaceEvent::Response(WorkspaceResponse::Snapshot(_))
-            ))
+        let accepted = matches!(
+            event,
+            WorkspaceEvent::Response(WorkspaceResponse::Snapshot(_))
+        );
+        let popup = if ticket.is_some()
+            && !stale
+            && let WorkspaceEvent::Response(WorkspaceResponse::Snapshot(snapshot)) = &event
         {
+            crate::model::active_popup(snapshot).map(|popup| {
+                (
+                    snapshot.workspace.clone(),
+                    workspace::PopupTarget {
+                        tab: snapshot.active_tab.clone(),
+                        instance: popup.id.clone(),
+                    },
+                )
+            })
+        } else {
+            None
+        };
+        if !(stale && accepted) {
             notify(event);
+            // A same-generation Inspect begun after Closed cannot include that instance.
+            if ticket.is_none()
+                && let Some((seq, _)) = presented.closed.take_if(|(_, at)| *at <= begun)
+                && accepted
+            {
+                notify(WorkspaceEvent::PopupCloseInspected(seq));
+            }
         }
-        if let Some(answered) = answered {
-            notify(answered);
+        if let Some(ticket) = ticket {
+            notify(WorkspaceEvent::Answered {
+                ticket,
+                accepted,
+                popup,
+            });
         }
     }
 
@@ -789,6 +807,17 @@ impl Subscription {
                                 if let Some(dropped) = dropped {
                                     presented.floor = dropped;
                                 }
+                            } else if change == workspace::PopupChange::Closed
+                                && presented.snapshot.as_ref().is_some_and(|snapshot| {
+                                    snapshot.workspace == workspace
+                                        && snapshot.active_tab == tab
+                                        && crate::model::active_popup(snapshot)
+                                            .is_some_and(|shown| shown.id == popup.id)
+                                })
+                            {
+                                presented.changes += 1;
+                                presented.closed = Some((event.seq, presented.changes));
+                                notify(WorkspaceEvent::PopupClosed(event.seq));
                             } else if matches!(
                                 change,
                                 workspace::PopupChange::Shown | workspace::PopupChange::Created
@@ -881,14 +910,14 @@ impl Presented {
         popup: String,
         notify: &Notify,
     ) -> Option<u64> {
-        self.hides += 1;
+        self.changes += 1;
         let dropped = if self.hidden.len() == HIDDEN_CAPACITY {
             self.hidden.pop_front().map(|hidden| hidden.number)
         } else {
             None
         };
         let hidden = Hidden {
-            number: self.hides,
+            number: self.changes,
             workspace,
             tab,
             popup,
@@ -908,7 +937,7 @@ impl Presented {
 }
 
 impl Hidden {
-    /// Hides the popup in `snapshot`; true when it showed there.
+    /// Hides the popup when there is a pane to show before the refresh.
     fn apply(&self, snapshot: &mut workspace::Snapshot) -> bool {
         if snapshot.workspace != self.workspace {
             return false;
@@ -916,7 +945,11 @@ impl Hidden {
         snapshot
             .tabs
             .iter_mut()
-            .find(|tab| tab.id == self.tab && tab.selected_popup.as_deref() == Some(&self.popup))
+            .find(|tab| {
+                tab.id == self.tab
+                    && tab.selected_popup.as_deref() == Some(&self.popup)
+                    && !tab.columns.is_empty()
+            })
             .map(|tab| tab.selected_popup = None)
             .is_some()
     }
@@ -1013,8 +1046,7 @@ fn workspace_exchange(
     })?;
 
     if !matches!(outgoing, Outgoing::Stop { .. }) {
-        let response = read_workspace_message(&mut stream)?;
-        return workspace::decode_response(&response).map_err(invalid_response);
+        return read_workspace_reply(&mut stream);
     }
     // `Stopped` ends the generation as `Ended` does.
     match read_stop_reply(&mut stream)? {
@@ -1055,11 +1087,10 @@ fn invalid_response(error: workspace::Error) -> ExchangeError {
 
 /// Read one bounded canonical response, leaving subsequent control bytes unread.
 pub fn read_workspace_response(stream: &mut impl Read) -> Result<WorkspaceResponse, String> {
-    let response = read_workspace_message(stream).map_err(ExchangeError::into_detail)?;
-    workspace::decode_response(&response).map_err(|error| invalid_response(error).into_detail())
+    read_workspace_reply(stream).map_err(ExchangeError::into_detail)
 }
 
-fn read_workspace_message(stream: &mut impl Read) -> Result<Vec<u8>, ExchangeError> {
+fn read_workspace_reply(stream: &mut impl Read) -> Result<WorkspaceResponse, ExchangeError> {
     let mut response = vec![0; workspace::HEADER_BYTES];
     stream.read_exact(&mut response).map_err(|error| {
         ExchangeError::NotAnswering(format!(
@@ -1075,13 +1106,45 @@ fn read_workspace_message(stream: &mut impl Read) -> Result<Vec<u8>, ExchangeErr
                 "Cannot read complete Eon workspace response: {error}"
             ))
         })?;
+    let response = workspace::decode_response(&response).map_err(invalid_response)?;
+    if let WorkspaceResponse::Snapshot(snapshot) = &response
+        && let Some(tab) = snapshot
+            .tabs
+            .iter()
+            .find(|tab| tab.columns.is_empty() && tab.selected_popup.is_none())
+    {
+        return Err(ExchangeError::Invalid(format!(
+            "Eon sent tab {} without a pane or shown popup",
+            tab.id
+        )));
+    }
     Ok(response)
 }
 
+#[cfg(test)]
+thread_local! {
+    static NEXT_CAPTURE: std::cell::RefCell<Option<Transport>> = const { std::cell::RefCell::new(None) };
+}
+
 impl Transport {
+    #[cfg(test)]
+    pub(crate) fn capture_next() -> mpsc::Receiver<ClientMessage> {
+        let (messages, receiver) = mpsc::sync_channel(256);
+        let transport = Self {
+            messages,
+            events: Arc::default(),
+        };
+        assert!(NEXT_CAPTURE.replace(Some(transport)).is_none());
+        receiver
+    }
+
     /// Connect on a worker thread, queue decoded server messages, and wake the event loop.
     #[must_use]
     pub fn start(socket: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        #[cfg(test)]
+        if let Some(transport) = NEXT_CAPTURE.take() {
+            return transport;
+        }
         let (messages, receiver) = mpsc::sync_channel(256);
         let events = Arc::new(EventQueue::default());
         let notify = notifier(Arc::clone(&events), wake);
@@ -1568,21 +1631,18 @@ pub fn frame_elapsed(start: Option<u64>) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use eon_workspace_protocol::v51::{
-        InvokeIntent, Pane, Popup, PopupEntry, PopupKey, Shortcut, Snapshot, Tab,
+        InvokeIntent, Pane, Popup, PopupEntry, PopupKey, Shortcut, Snapshot, SubscriptionMessage,
+        Tab,
     };
     use orbit_protocol::{
         Capabilities, Colors, Cursor, CursorShape, Dimensions, Frame, Rgb, Screen,
         session::FocusEvent,
     };
 
-    use std::{
-        fs,
-        os::unix::net::UnixListener,
-        time::{Duration, Instant, SystemTime},
-    };
+    use std::{fs, os::unix::net::UnixListener};
 
     #[test]
     fn local_failures_name_their_owner() {
@@ -2118,6 +2178,11 @@ mod tests {
         );
         // Each action's answer is followed by its ticket; the refresh above carried none.
         for (ticket, (action, expected)) in (0..).zip(exchanges) {
+            let popup = matches!(
+                action,
+                WorkspaceAction::InvokePopup { .. } | Workspace(Focus(Left))
+            )
+            .then(shown_popup_target);
             assert_eq!(transport.send(action).unwrap(), ticket);
             // A drain between the two pushes sees only the response; the answer then wakes
             // the queue again.
@@ -2133,6 +2198,7 @@ mod tests {
                     WorkspaceEvent::Answered {
                         ticket,
                         accepted: true,
+                        popup,
                     },
                 ]
             );
@@ -2143,15 +2209,12 @@ mod tests {
     #[test]
     fn workspace_worker_refreshes_without_a_queued_action() {
         let socket = TestSocket::new();
-        let listener = UnixListener::bind(&socket.path).unwrap();
+        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
         let first = workspace_snapshot();
         let mut second = first.clone();
         second.active_tab = "t2".into();
         second.tabs.push(second_workspace_tab());
         second.workspaces[0].tab_count = second.tabs.len();
-        let snapshots = vec![first, second];
-        let expected = snapshots.clone();
-        let (server, hold) = serve_inspects(listener, snapshots);
         let (wakes, receiver) = mpsc::channel();
         let transport = WorkspaceTransport::start_with_refresh(
             socket.path.clone(),
@@ -2161,18 +2224,13 @@ mod tests {
             },
         );
 
-        for snapshot in expected {
+        for snapshot in [first, second] {
+            eon.answer_refresh(&snapshot);
             receiver.recv_timeout(Duration::from_secs(5)).unwrap();
-            assert_eq!(
-                transport.drain_events(),
-                [WorkspaceEvent::Response(WorkspaceResponse::Snapshot(
-                    snapshot
-                ))]
-            );
+            assert_eq!(transport.drain_events(), [snapshot_event(&snapshot)]);
         }
         drop(transport);
-        drop(hold);
-        server.join().unwrap();
+        drop(eon);
     }
 
     #[test]
@@ -2184,6 +2242,37 @@ mod tests {
         assert_eq!(read_workspace_response(&mut input).unwrap(), snapshot);
         assert_eq!(input, b"present\n");
         assert!(read_workspace_response(&mut &bytes[..workspace::HEADER_BYTES]).is_err());
+    }
+
+    #[test]
+    fn a_popup_only_tab_requires_a_shown_popup_at_startup_and_on_exchange() {
+        let mut shown = shown_popup();
+        shown.tabs[0].columns.clear();
+        shown.tabs[0].selected_pane = None;
+        let mut blank = shown.clone();
+        blank.tabs[0].selected_popup = None;
+        let bytes = workspace::encode_response(&WorkspaceResponse::Snapshot(blank.clone()))
+            .expect("EONW v51 admits a tab with hidden popups");
+        assert!(
+            read_workspace_response(&mut bytes.as_slice())
+                .unwrap_err()
+                .contains("without a pane or shown popup")
+        );
+
+        let socket = TestSocket::new();
+        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let (transport, receiver, _subscription) = held_subscription(&socket, &mut eon, &shown);
+        let ticket = transport.send(focus_pane()).unwrap();
+        let (mut stream, _) = eon.exchange();
+        write_response(&mut stream, &blank);
+        let events = take_through(&transport, &receiver, is_answered);
+        assert!(matches!(
+            &events[..],
+            [
+                WorkspaceEvent::Unavailable { detail: Some(detail), .. },
+                WorkspaceEvent::Answered { ticket: answer, accepted: false, popup: None },
+            ] if *answer == ticket && detail.contains("without a pane or shown popup")
+        ));
     }
 
     #[test]
@@ -2347,6 +2436,7 @@ mod tests {
                 WorkspaceEvent::Answered {
                     ticket,
                     accepted: true,
+                    popup: None,
                 },
             ]
         );
@@ -2404,6 +2494,7 @@ mod tests {
             WorkspaceEvent::Answered {
                 ticket,
                 accepted: false,
+                popup: None,
             }
         );
     }
@@ -2442,6 +2533,8 @@ mod tests {
         let refused = TestSocket::new();
         // Its file stays after the listener closes, so connecting is refused.
         drop(UnixListener::bind(&refused.path).unwrap());
+        let directory = refused.path.parent().unwrap().to_owned();
+        fs::write(directory.join("stray"), "").unwrap();
         for socket in [missing, refused] {
             let (transport, receiver) = worker(&socket.path, quick_waits(Duration::from_secs(10)));
             let events = take(&transport, &receiver, 1);
@@ -2457,32 +2550,7 @@ mod tests {
                 "{events:?}"
             );
         }
-    }
-
-    /// Answers one Inspect with each of `snapshots` in turn, then keeps the socket open until
-    /// the returned sender drops, so no later refresh of the test's fails.
-    fn serve_inspects(
-        listener: UnixListener,
-        snapshots: Vec<Snapshot>,
-    ) -> (thread::JoinHandle<()>, mpsc::Sender<()>) {
-        let (hold, held) = mpsc::channel::<()>();
-        let server = thread::spawn(move || {
-            for snapshot in snapshots {
-                let (mut stream, action) = accept_workspace_action(&listener);
-                assert_eq!(
-                    action,
-                    WorkspaceAction::Workspace(workspace::WorkspaceAction::Inspect)
-                );
-                stream
-                    .write_all(
-                        &workspace::encode_response(&WorkspaceResponse::Snapshot(snapshot))
-                            .unwrap(),
-                    )
-                    .unwrap();
-            }
-            let _ = held.recv();
-        });
-        (server, hold)
+        assert!(!directory.try_exists().unwrap(), "{directory:?} stayed");
     }
 
     fn refused(name: &str) -> io::Error {
@@ -2507,15 +2575,13 @@ mod tests {
     #[test]
     fn a_subscription_that_cannot_start_is_reported_and_refreshes_continue() {
         let socket = TestSocket::new();
-        let listener = UnixListener::bind(&socket.path).unwrap();
+        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
         let first = workspace_snapshot();
         let mut second = first.clone();
         second.active_tab = "t2".into();
         second.tabs.push(second_workspace_tab());
         second.workspaces[0].tab_count = second.tabs.len();
-        let last = WorkspaceEvent::Response(WorkspaceResponse::Snapshot(second.clone()));
-        // Each snapshot answers its own Inspect, so the second proves a later refresh.
-        let (server, hold) = serve_inspects(listener, vec![first, second]);
+        let last = snapshot_event(&second);
         let (transport, receiver) = start_checked(
             &socket.path,
             Waits::refreshing(Duration::from_millis(10)),
@@ -2528,6 +2594,9 @@ mod tests {
             },
         );
 
+        // Each snapshot answers its own Inspect, so the second proves a later refresh.
+        eon.answer_refresh(&first);
+        eon.answer_refresh(&second);
         // The report and the snapshots come from different threads, in either order.
         let is_degraded = |event: &WorkspaceEvent| matches!(event, WorkspaceEvent::Degraded { .. });
         let events = take_until(&transport, &receiver, |events| {
@@ -2551,8 +2620,7 @@ mod tests {
         );
         assert!(!events.iter().any(is_unavailable), "{events:?}");
         drop(transport);
-        drop(hold);
-        server.join().unwrap();
+        drop(eon);
     }
 
     #[test]
@@ -2771,6 +2839,24 @@ mod tests {
     }
 
     #[test]
+    fn a_hide_event_waits_for_refresh_when_the_popup_is_the_only_visible_terminal() {
+        let socket = TestSocket::new();
+        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let mut shown = shown_popup();
+        shown.tabs[0].columns.clear();
+        shown.tabs[0].selected_pane = None;
+        let (transport, receiver, mut subscription) = held_subscription(&socket, &mut eon, &shown);
+
+        write_subscription(&mut subscription, &popup_hidden(1));
+        assert!(transport.catch_up().is_empty());
+        eon.answer_refresh(&workspace_snapshot());
+        assert_eq!(
+            take(&transport, &receiver, 1),
+            [snapshot_event(&workspace_snapshot())]
+        );
+    }
+
+    #[test]
     fn an_answer_begun_before_a_hide_does_not_show_its_popup() {
         let socket = TestSocket::new();
         let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
@@ -2790,7 +2876,8 @@ mod tests {
                 snapshot_event(&workspace_snapshot()),
                 WorkspaceEvent::Answered {
                     ticket,
-                    accepted: true
+                    accepted: true,
+                    popup: None,
                 }
             ]
         );
@@ -2819,7 +2906,8 @@ mod tests {
                 WorkspaceEvent::Response(WorkspaceResponse::Failure(failure)),
                 WorkspaceEvent::Answered {
                     ticket,
-                    accepted: false
+                    accepted: false,
+                    popup: None,
                 }
             ]
         );
@@ -2859,7 +2947,8 @@ mod tests {
                 snapshot_event(&workspace_snapshot()),
                 WorkspaceEvent::Answered {
                     ticket,
-                    accepted: true
+                    accepted: true,
+                    popup: None,
                 }
             ]
         );
@@ -2889,7 +2978,8 @@ mod tests {
                 snapshot_event(&shown_popup()),
                 WorkspaceEvent::Answered {
                     ticket,
-                    accepted: true
+                    accepted: true,
+                    popup: Some(shown_popup_target()),
                 }
             ]
         );
@@ -2920,7 +3010,8 @@ mod tests {
             take(&transport, &receiver, 1),
             [WorkspaceEvent::Answered {
                 ticket,
-                accepted: true
+                accepted: true,
+                popup: None,
             }]
         );
         let (_, refresh) = eon.exchange();
@@ -3007,7 +3098,8 @@ mod tests {
                 snapshot_event(&shown_popup()),
                 WorkspaceEvent::Answered {
                     ticket,
-                    accepted: true
+                    accepted: true,
+                    popup: Some(shown_popup_target()),
                 }
             ]
         );
@@ -3087,6 +3179,7 @@ mod tests {
         let answered = WorkspaceEvent::Answered {
             ticket: 0,
             accepted: true,
+            popup: None,
         };
         assert!(events.push(first.clone()));
         for _ in 0..200 {
@@ -3164,6 +3257,16 @@ mod tests {
         events
     }
 
+    fn shown_popup_target() -> (String, workspace::PopupTarget) {
+        (
+            "s1".into(),
+            workspace::PopupTarget {
+                tab: "t1".into(),
+                instance: "u1".into(),
+            },
+        )
+    }
+
     fn shown_popup() -> Snapshot {
         let mut shown = workspace_snapshot();
         shown.tabs[0].selected_popup = Some("u1".into());
@@ -3205,15 +3308,13 @@ mod tests {
             // Refreshes go on while Venus waits a second before it subscribes again.
             let closed = Instant::now();
             let mut refreshes = 0;
-            while eon.subscriptions.is_empty() {
+            eon.until(|eon| {
                 if let Some((mut stream, _)) = eon.exchanges.pop_front() {
                     write_response(&mut stream, &snapshot);
                     refreshes += 1;
-                } else if !eon.accept() {
-                    assert!(closed.elapsed() < Duration::from_secs(5));
-                    thread::sleep(Duration::from_millis(1));
                 }
-            }
+                (!eon.subscriptions.is_empty()).then_some(())
+            });
             assert!(closed.elapsed() >= Duration::from_millis(900));
             assert!(refreshes >= 10, "{refreshes} refreshes");
         }
@@ -3243,14 +3344,13 @@ mod tests {
         // The worker finishes an exchange already begun, then makes no more.
         let dropped = Instant::now();
         let mut last = Instant::now();
-        while dropped.elapsed() < Duration::from_millis(500) {
+        eon.until(|eon| {
             if let Some((mut stream, _)) = eon.exchanges.pop_front() {
                 write_response(&mut stream, &workspace_snapshot());
                 last = Instant::now();
-            } else if !eon.accept() {
-                thread::sleep(Duration::from_millis(1));
             }
-        }
+            (dropped.elapsed() >= Duration::from_millis(500)).then_some(())
+        });
         assert!(eon.subscriptions.is_empty());
         assert!(
             last.duration_since(dropped) < Duration::from_millis(100),
@@ -3289,14 +3389,14 @@ mod tests {
     }
 
     /// A fake Eon that sorts its clients into exchanges and subscriptions.
-    struct FakeEon {
+    pub(crate) struct FakeEon {
         listener: UnixListener,
         exchanges: VecDeque<(UnixStream, WorkspaceAction)>,
         subscriptions: VecDeque<UnixStream>,
     }
 
     impl FakeEon {
-        fn new(listener: UnixListener) -> Self {
+        pub(crate) fn new(listener: UnixListener) -> Self {
             listener.set_nonblocking(true).unwrap();
             Self {
                 listener,
@@ -3305,20 +3405,25 @@ mod tests {
             }
         }
 
-        /// Accepts one waiting client; false when none waits.
-        fn accept(&mut self) -> bool {
+        /// Accepts one waiting client before `deadline`; false when none waits.
+        fn accept(&mut self, deadline: Instant) -> bool {
+            self.try_accept(deadline)
+                .expect("accept workspace client before deadline")
+        }
+
+        fn try_accept(&mut self, deadline: Instant) -> io::Result<bool> {
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    let (stream, action) = read_workspace_action(stream);
+                    let (stream, action) = read_workspace_action(stream, Some(deadline))?;
                     if matches!(action, WorkspaceAction::Subscribe { .. }) {
                         self.subscriptions.push_back(stream);
                     } else {
                         self.exchanges.push_back((stream, action));
                     }
-                    true
+                    Ok(true)
                 }
-                Err(error) if error.kind() == ErrorKind::WouldBlock => false,
-                Err(error) => panic!("{error}"),
+                Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(false),
+                Err(error) => Err(error),
             }
         }
 
@@ -3328,22 +3433,22 @@ mod tests {
                 if let Some(item) = next(self) {
                     return item;
                 }
-                if !self.accept() {
-                    assert!(Instant::now() < deadline, "no client within 5 s");
+                if !self.accept(deadline) {
+                    assert!(Instant::now() < deadline, "condition unmet within 5 s");
                     thread::sleep(Duration::from_millis(1));
                 }
             }
         }
 
-        fn exchange(&mut self) -> (UnixStream, WorkspaceAction) {
+        pub(crate) fn exchange(&mut self) -> (UnixStream, WorkspaceAction) {
             self.until(|eon| eon.exchanges.pop_front())
         }
 
-        fn subscription(&mut self) -> UnixStream {
+        pub(crate) fn subscription(&mut self) -> UnixStream {
             self.until(|eon| eon.subscriptions.pop_front())
         }
 
-        fn answer_refresh(&mut self, snapshot: &Snapshot) {
+        pub(crate) fn answer_refresh(&mut self, snapshot: &Snapshot) {
             let (mut stream, action) = self.exchange();
             assert_eq!(
                 action,
@@ -3353,7 +3458,7 @@ mod tests {
         }
     }
 
-    fn write_response(stream: &mut UnixStream, snapshot: &Snapshot) {
+    pub(crate) fn write_response(stream: &mut UnixStream, snapshot: &Snapshot) {
         stream
             .write_all(
                 &workspace::encode_response(&WorkspaceResponse::Snapshot(snapshot.clone()))
@@ -3362,7 +3467,7 @@ mod tests {
             .unwrap();
     }
 
-    fn write_subscription(stream: &mut UnixStream, message: &workspace::SubscriptionMessage) {
+    pub(crate) fn write_subscription(stream: &mut UnixStream, message: &SubscriptionMessage) {
         stream
             .write_all(&workspace::encode_subscription_message(message).unwrap())
             .unwrap();
@@ -3372,7 +3477,7 @@ mod tests {
         WorkspaceEvent::Response(WorkspaceResponse::Snapshot(snapshot.clone()))
     }
 
-    fn subscribed() -> workspace::SubscriptionMessage {
+    pub(crate) fn subscribed() -> workspace::SubscriptionMessage {
         workspace::SubscriptionMessage::Subscribed(workspace::Subscribed {
             stream: "s1".into(),
             seq: 0,
@@ -3387,7 +3492,7 @@ mod tests {
         popup_event(seq, workspace::PopupChange::Hidden, "u1")
     }
 
-    fn popup_event(
+    pub(crate) fn popup_event(
         seq: u64,
         change: workspace::PopupChange,
         id: &str,
@@ -3418,31 +3523,95 @@ mod tests {
         session::decode_client_message(&bytes).unwrap()
     }
 
+    #[test]
+    fn fake_eon_times_out_an_accepted_incomplete_request() {
+        let socket = TestSocket::new();
+        let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+        let request = workspace::encode_request(&WorkspaceRequest {
+            id: "req-1".into(),
+            caller: None,
+            action: WorkspaceAction::Workspace(workspace::WorkspaceAction::Inspect),
+        })
+        .unwrap();
+        for prefix in [0, 2, workspace::HEADER_BYTES] {
+            let mut stalled = UnixStream::connect(&socket.path).unwrap();
+            stalled.write_all(&request[..prefix]).unwrap();
+            let error = eon
+                .try_accept(Instant::now() + Duration::from_millis(50))
+                .expect_err("incomplete peer must fail within the fake server deadline");
+            assert!(
+                matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+                "{error:?}"
+            );
+        }
+    }
+
     /// The next exchange; this fake refuses each subscription by closing it.
     fn accept_workspace_action(listener: &UnixListener) -> (UnixStream, WorkspaceAction) {
         loop {
             let (stream, _) = listener.accept().unwrap();
-            let (stream, action) = read_workspace_action(stream);
+            let (stream, action) = read_workspace_action(stream, None).unwrap();
             if !matches!(action, WorkspaceAction::Subscribe { .. }) {
                 return (stream, action);
             }
         }
     }
 
-    fn read_workspace_action(mut stream: UnixStream) -> (UnixStream, WorkspaceAction) {
-        stream.set_nonblocking(false).unwrap();
+    fn read_workspace_action(
+        mut stream: UnixStream,
+        deadline: Option<Instant>,
+    ) -> io::Result<(UnixStream, WorkspaceAction)> {
+        stream.set_nonblocking(false)?;
         let mut header = [0; workspace::HEADER_BYTES];
-        stream.read_exact(&mut header).unwrap();
+        read_exact_before(&mut stream, &mut header, deadline)?;
         let length = workspace::declared_message_len(&header).unwrap();
         let mut request = Vec::from(header);
         request.resize(length, 0);
-        stream
-            .read_exact(&mut request[workspace::HEADER_BYTES..])
-            .unwrap();
-        (stream, workspace::decode_request(&request).unwrap().action)
+        read_exact_before(
+            &mut stream,
+            &mut request[workspace::HEADER_BYTES..],
+            deadline,
+        )?;
+        if deadline.is_some() {
+            bound_read(&stream, None)?;
+        }
+        Ok((stream, workspace::decode_request(&request).unwrap().action))
     }
 
-    fn workspace_snapshot() -> Snapshot {
+    fn bound_read(stream: &UnixStream, timeout: Option<Duration>) -> io::Result<()> {
+        match stream.set_read_timeout(timeout) {
+            Ok(()) => Ok(()),
+            // Darwin rejects socket options once the peer closes; a closed peer will not block.
+            Err(error) if error.kind() == ErrorKind::InvalidInput => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn read_exact_before(
+        stream: &mut UnixStream,
+        mut buf: &mut [u8],
+        deadline: Option<Instant>,
+    ) -> io::Result<()> {
+        let Some(deadline) = deadline else {
+            return stream.read_exact(buf);
+        };
+        while !buf.is_empty() {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|remaining| !remaining.is_zero())
+                .ok_or_else(|| io::Error::from(ErrorKind::TimedOut))?;
+            bound_read(stream, Some(remaining.max(Duration::from_millis(1))))?;
+            match stream.read(buf) {
+                Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+                Ok(n) => buf = &mut buf[n..],
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn workspace_snapshot() -> Snapshot {
         Snapshot {
             focus: None,
             released_shortcuts: Default::default(),
@@ -3604,20 +3773,26 @@ mod tests {
         }
     }
 
-    struct TestSocket {
+    pub(crate) struct TestSocket {
         directory: PathBuf,
-        path: PathBuf,
+        pub(crate) path: PathBuf,
     }
 
     impl TestSocket {
-        fn new() -> Self {
-            let nonce = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let directory = std::env::temp_dir()
-                .join(format!("venus-transport-{}-{nonce}", std::process::id()));
-            fs::create_dir(&directory).unwrap();
+        pub(crate) fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let directory = loop {
+                let directory = std::env::temp_dir().join(format!(
+                    "venus-transport-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                // A killed test with this process ID may have left one: skip it.
+                match fs::create_dir(&directory) {
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                    created => break created.map(|()| directory).unwrap(),
+                }
+            };
             let path = directory.join("orbit.sock");
             Self { directory, path }
         }
@@ -3625,8 +3800,7 @@ mod tests {
 
     impl Drop for TestSocket {
         fn drop(&mut self) {
-            let _ = fs::remove_file(&self.path);
-            let _ = fs::remove_dir(&self.directory);
+            let _ = fs::remove_dir_all(&self.directory);
         }
     }
 }

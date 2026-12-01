@@ -11,7 +11,6 @@ use accesskit::{
     TextSelection, TreeId, TreeInfo, TreeUpdate,
 };
 use accesskit_winit::Adapter;
-use eon_workspace_protocol::v51::CloseEnd;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard},
@@ -295,70 +294,14 @@ impl Snapshot {
         root.set_bounds(bounds(self.size));
         if let Some(viewer) = &self.dialog {
             root.set_children(vec![DIALOG]);
-            let mut dialog = match &viewer.kind {
-                DialogKind::AttentionInbox | DialogKind::WindowMenu => {
-                    let mut dialog = Node::new(Role::Dialog);
-                    dialog.set_label(viewer.kind.title());
-                    dialog.set_description(viewer.footer().join(" · "));
-                    dialog
-                }
-                DialogKind::Shortcuts { locked } => {
-                    let mut dialog = Node::new(Role::Dialog);
-                    dialog.set_label("Eon shortcuts");
-                    let toggle = eon_workspace_protocol::shortcuts::shortcut(
-                        eon_workspace_protocol::shortcuts::Action::ToggleViewer,
-                    )
-                    .trigger
-                    .display_label_for(eon_workspace_protocol::shortcuts::Platform::CURRENT);
-                    if *locked {
-                        dialog.set_description(
-                            "Input locked. Shortcuts resume after unlock. Use arrows or Page Up and Page Down to scroll. Press Escape to close.",
-                        );
-                    } else {
-                        dialog.set_description(format!(
-                            "Native Eon surface shortcuts. Use arrows or Page Up and Page Down to scroll; press Escape or {toggle} to close.",
-                        ));
-                    }
-                    dialog
-                }
-                DialogKind::QuitOtherWindow { .. } => {
-                    let mut dialog = Node::new(Role::AlertDialog);
-                    dialog.set_label(viewer.kind.title());
-                    dialog.set_description(format!(
-                        "{} Press Enter to quit or Escape to cancel.",
-                        viewer.kind.subtitle()
-                    ));
-                    dialog
-                }
-                DialogKind::CloseLastTab { detach, .. }
-                | DialogKind::QuitWindow { detach, .. }
-                | DialogKind::CloseStack { detach, .. } => {
-                    let mut dialog = Node::new(Role::AlertDialog);
-                    dialog.set_label(viewer.kind.title());
-                    let subtitle = viewer.kind.subtitle();
-                    let enter = if matches!(
-                        viewer.kind,
-                        DialogKind::CloseLastTab {
-                            workspace: Some(_),
-                            ..
-                        } | DialogKind::CloseStack {
-                            end: CloseEnd::Column | CloseEnd::Session,
-                            ..
-                        }
-                    ) {
-                        "close it"
-                    } else {
-                        "quit"
-                    };
-                    dialog.set_description(match detach {
-                        Some(chord) => format!(
-                            "{subtitle} Press Enter to {enter}, Escape to cancel, or {chord} to keep it running instead."
-                        ),
-                        None => format!("{subtitle} Press Enter to {enter} or Escape to cancel."),
-                    });
-                    dialog
-                }
-            };
+            let metadata = viewer.accessibility();
+            let mut dialog = Node::new(if metadata.alert {
+                Role::AlertDialog
+            } else {
+                Role::Dialog
+            });
+            dialog.set_label(metadata.label);
+            dialog.set_description(metadata.description);
             dialog.set_bounds(rect(viewer.bounds));
             dialog.set_modal();
             dialog.set_clips_children();
@@ -434,28 +377,16 @@ impl Snapshot {
                     } else {
                         Role::Label
                     });
-                    let label = format!("{} — {}", row.shortcut, row.action);
+                    let label = viewer.row_accessible_value(row);
                     if row.menu_action.is_some() {
-                        node.set_label(label);
+                        node.set_label(label.as_str());
                         node.add_action(Action::Click);
                         node.add_action(Action::Focus);
                         if row.focused {
                             focus = id;
                         }
                     }
-                    node.set_value(match viewer.kind {
-                        DialogKind::Shortcuts { .. }
-                        | DialogKind::AttentionInbox
-                        | DialogKind::WindowMenu => {
-                            format!("{} — {}", row.shortcut, row.action)
-                        }
-                        DialogKind::QuitOtherWindow { .. }
-                        | DialogKind::CloseLastTab { .. }
-                        | DialogKind::QuitWindow { .. }
-                        | DialogKind::CloseStack { .. } => {
-                            format!("{} {}", row.shortcut, row.action)
-                        }
-                    });
+                    node.set_value(label);
                     if let Some(bounds) = row.rect.intersection(viewer.content) {
                         node.set_bounds(rect(bounds));
                     }
@@ -611,19 +542,11 @@ impl Snapshot {
         }
         if let Some(workspace) = &self.workspace {
             if let Some(label) = &workspace.workspace_label {
-                // Without its popup entry the label is read-only text.
-                let mut node = if let Some(tooltip) = &label.tooltip {
-                    let mut node = Node::new(Role::Button);
-                    node.set_label(label.accessible_label.as_str());
+                let mut node = Node::new(Role::Label);
+                node.set_value(label.accessible_label.as_str());
+                if let Some(tooltip) = &label.tooltip {
                     node.set_description(tooltip.as_str());
-                    node.add_action(Action::Click);
-                    node.add_action(Action::Focus);
-                    node
-                } else {
-                    let mut node = Node::new(Role::Label);
-                    node.set_value(label.accessible_label.as_str());
-                    node
-                };
+                }
                 node.set_bounds(rect(label.rect));
                 nodes.push((WORKSPACE_LABEL, node));
             }
@@ -801,13 +724,12 @@ impl Snapshot {
             let zoomed = workspace
                 .zoomed_pane()
                 .map(|pane| format!("Zoomed pane {}", pane.label()));
-            panel.set_label(workspace.popup_label().or(zoomed.as_deref()).unwrap_or(
-                if workspace.panes.is_empty() {
-                    "Empty tab"
-                } else {
-                    "Active tab panes"
-                },
-            ));
+            panel.set_label(
+                workspace
+                    .popup_label()
+                    .or(zoomed.as_deref())
+                    .unwrap_or("Active tab panes"),
+            );
             panel.set_orientation(Orientation::Vertical);
             panel.set_bounds(rect(workspace.pane_viewport));
             panel.set_clips_children();
@@ -848,8 +770,7 @@ impl Snapshot {
                 }
             }
             if !children.contains(&CONTENT) {
-                // AccessKit rejects a node without a parent. A tab without panes leaves CONTENT
-                // out only when it holds no terminal (so no rows or links) and no status.
+                // AccessKit needs a parent for CONTENT even during popup attachment.
                 nodes.retain(|(id, _)| *id != CONTENT);
             }
             panel.set_children(children);
@@ -1268,7 +1189,6 @@ pub enum AccessibilityTarget {
 fn control_node_id(control: WorkspaceHeaderControl) -> NodeId {
     match control {
         WorkspaceHeaderControl::WindowMenu => WINDOW_MENU,
-        WorkspaceHeaderControl::Workspaces => WORKSPACE_LABEL,
         WorkspaceHeaderControl::NewTab => NEW_TAB,
         WorkspaceHeaderControl::Shortcuts => SHORTCUTS,
         WorkspaceHeaderControl::CloseTab => CLOSE_TAB,
@@ -1278,7 +1198,6 @@ fn control_node_id(control: WorkspaceHeaderControl) -> NodeId {
 fn header_control_for_node(node: NodeId) -> Option<WorkspaceHeaderControl> {
     match node {
         WINDOW_MENU => Some(WorkspaceHeaderControl::WindowMenu),
-        WORKSPACE_LABEL => Some(WorkspaceHeaderControl::Workspaces),
         NEW_TAB => Some(WorkspaceHeaderControl::NewTab),
         SHORTCUTS => Some(WorkspaceHeaderControl::Shortcuts),
         CLOSE_TAB => Some(WorkspaceHeaderControl::CloseTab),
@@ -4825,7 +4744,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_label_leads_the_tabs_and_opens_the_picker() {
+    fn workspace_label_leads_the_tabs_as_read_only_text() {
         use crate::{HeaderText, WorkspaceHit};
 
         let metrics = CellMetrics::for_scale(1.0);
@@ -4905,11 +4824,10 @@ mod tests {
             let rect = scene.workspace_label.as_ref().unwrap().rect;
             scene.hit_test(rect.left + rect.width / 2.0, rect.top + rect.height / 2.0)
         }
-        let control = WorkspaceHeaderControl::Workspaces;
 
         // One unnamed workspace leaves the bar as it is without the label.
         let plain = project(&snapshot(&[None], "s1"), 1200, Some(picker), 0.0);
-        assert!(plain.workspace_label.is_none() && !plain.has_control(control));
+        assert!(plain.workspace_label.is_none());
         assert_eq!(plain, project(&snapshot(&[None], "s1"), 1200, None, 0.0));
         assert_eq!(plain.tab_viewport.left, 0.0);
         let mut accessible = Snapshot::new(PhysicalSize::new(1200, 600));
@@ -4918,7 +4836,7 @@ mod tests {
         assert_eq!(node(&tree, WINDOW).children()[0], TAB_LIST);
         assert!(tree.nodes.iter().all(|(id, _)| *id != WORKSPACE_LABEL));
 
-        // Two workspaces: the shown one's name and position lead the tabs and open the picker.
+        // Two workspaces: the shown one's name and position lead the tabs.
         let two = snapshot(&[None, Some("notes")], "s2");
         let scene = project(&two, 1200, Some(picker), 0.0);
         let label = scene.workspace_label.as_ref().unwrap();
@@ -4926,30 +4844,26 @@ mod tests {
         assert_eq!(label.rect.left, plain.tabs[0].rect.left);
         assert!(label.rect.right() < scene.tab_viewport.left);
         assert_eq!(scene.tabs[0].rect.left, scene.tab_viewport.left);
-        assert_eq!(label_hit(&scene), Some(WorkspaceHit::Control(control)));
+        assert_eq!(label_hit(&scene), Some(WorkspaceHit::WorkspaceLabel));
         accessible.set_workspace(Some(&scene));
         let tree = accessible.tree();
         assert_eq!(
             node(&tree, WINDOW).children()[..2],
             [WORKSPACE_LABEL, TAB_LIST]
         );
-        let button = node(&tree, WORKSPACE_LABEL);
-        assert_eq!(button.role(), Role::Button);
-        assert_eq!(button.label(), Some("Session notes, 2 of 2"));
-        assert_eq!(button.description(), Some(picker));
-        assert_eq!(button.bounds(), Some(rect(label.rect)));
-        for (action, activate) in [(Action::Focus, false), (Action::Click, true)] {
-            assert_eq!(
-                accessible.action_target(WORKSPACE_LABEL, action),
-                Some(AccessibilityTarget::HeaderControl { control, activate })
-            );
+        let text = node(&tree, WORKSPACE_LABEL);
+        assert_eq!(text.role(), Role::Label);
+        assert_eq!(text.value(), Some("Session notes, 2 of 2"));
+        assert_eq!(text.description(), Some(picker));
+        assert_eq!(text.bounds(), Some(rect(label.rect)));
+        for action in [Action::Focus, Action::Click] {
+            assert!(!text.supports_action(action));
+            assert_eq!(accessible.action_target(WORKSPACE_LABEL, action), None);
         }
-        accessible.workspace_focus = WorkspaceFocus::Header(control);
-        assert_eq!(accessible.tree().focus, WORKSPACE_LABEL);
         // Tabs scrolled to their end stay inside their viewport, after the label.
         let scrolled = project(&two, 500, Some(picker), f32::MAX);
         assert!(scrolled.tab_scroll() > 0.0);
-        assert_eq!(label_hit(&scrolled), Some(WorkspaceHit::Control(control)));
+        assert_eq!(label_hit(&scrolled), Some(WorkspaceHit::WorkspaceLabel));
 
         // Another workspace that needs input badges the label's corner, with the sidebar open,
         // and moves neither the label nor the tabs; the shown one's own attention badges nothing.
@@ -4972,7 +4886,7 @@ mod tests {
         assert_eq!(badged.tabs, scene.tabs);
         accessible.set_workspace(Some(&badged));
         assert_eq!(
-            node(&accessible.tree(), WORKSPACE_LABEL).label(),
+            node(&accessible.tree(), WORKSPACE_LABEL).value(),
             Some("Session notes, 2 of 2, another session needs input")
         );
 
@@ -5001,20 +4915,13 @@ mod tests {
             ("notes", "Session notes, 1 of 1")
         );
 
-        // Without the picker's entry the label is inert text.
+        // Without a tooltip the label has no hover target.
         let inert = project(&two, 1200, None, 0.0);
-        assert!(!inert.has_control(control));
         assert_eq!(label_hit(&inert), None);
         accessible.set_workspace(Some(&inert));
         let tree = accessible.tree();
         let text = node(&tree, WORKSPACE_LABEL);
-        assert_eq!(text.role(), Role::Label);
-        assert_eq!(text.value(), Some("Session notes, 2 of 2"));
-        assert!(!text.supports_action(Action::Click) && !text.supports_action(Action::Focus));
-        assert_eq!(
-            accessible.action_target(WORKSPACE_LABEL, Action::Click),
-            None
-        );
+        assert_eq!(text.description(), None);
 
         // Under width pressure quota chips yield first and the label next, before it would
         // shrink the tabs below their minimum; nothing overlaps.
@@ -5036,7 +4943,7 @@ mod tests {
             match &scene.workspace_label {
                 Some(label) => {
                     assert!(label.rect.right() < scene.tab_viewport.left, "{width}");
-                    assert_eq!(label_hit(&scene), Some(WorkspaceHit::Control(control)));
+                    assert_eq!(label_hit(&scene), Some(WorkspaceHit::WorkspaceLabel));
                     kept_over_quota |= scene.quotas.is_empty();
                 }
                 None => {
@@ -5318,7 +5225,7 @@ mod tests {
     }
 
     #[test]
-    fn popup_and_empty_body_expose_only_visible_accessibility_targets() {
+    fn popup_and_pending_attachment_expose_only_visible_accessibility_targets() {
         let size = PhysicalSize::new(800, 600);
         let mut state = WorkspaceSnapshot {
             focus: None,
@@ -5456,28 +5363,28 @@ mod tests {
         snapshot.workspace_focus = WorkspaceFocus::Tabs;
         assert_eq!(snapshot.tree().focus, tab);
         state.tabs[0].pending = false;
-        state.tabs[0].selected_popup = None;
+        snapshot.size = tiny_size;
         snapshot.columns = None;
         snapshot.content = AccessibleText::default();
         snapshot.status.clear();
         snapshot.set_workspace(Some(&WorkspaceScene::from_snapshot(
             &state,
-            size,
+            tiny_size,
             CellMetrics::for_scale(1.0),
             0.0,
             0.0,
             |_, text| (text.into(), text.len() as f32 * 10.0),
         )));
         snapshot.workspace_focus = WorkspaceFocus::Terminal;
-        let empty = snapshot.tree();
+        let attaching = snapshot.tree();
         // AccessKit panics on a node that has no parent, both as the first tree and as an update.
-        accesskit_consumer::Tree::new(empty.clone(), true);
-        reader.update_and_process_changes(empty.clone(), &mut IgnoreChanges);
-        assert!(empty.nodes.iter().all(|(id, _)| *id != CONTENT));
-        assert!(node(&empty, PANE_PANEL).children().is_empty());
-        assert_eq!(node(&empty, PANE_PANEL).label(), Some("Empty tab"));
-        assert_eq!(empty.focus, tab);
-        assert!(node(&empty, tab).supports_action(Action::Click));
+        accesskit_consumer::Tree::new(attaching.clone(), true);
+        reader.update_and_process_changes(attaching.clone(), &mut IgnoreChanges);
+        assert!(attaching.nodes.iter().all(|(id, _)| *id != CONTENT));
+        assert!(node(&attaching, PANE_PANEL).children().is_empty());
+        assert_eq!(node(&attaching, PANE_PANEL).label(), Some("Files"));
+        assert_eq!(attaching.focus, tab);
+        assert!(node(&attaching, tab).supports_action(Action::Click));
         snapshot.workspace_focus = WorkspaceFocus::Panes;
         assert_eq!(snapshot.action_target(CONTENT, Action::Click), None);
         snapshot.status = "popup action rejected".into();
@@ -5493,6 +5400,7 @@ mod tests {
         snapshot.status.clear();
 
         state.tabs.push(workspace_tab("t2", &["p2"], "p2"));
+        snapshot.size = size;
         state.workspaces[0].tab_count = state.tabs.len();
         state.active_tab = "t2".into();
         let inactive_popup = WorkspaceScene::from_snapshot(

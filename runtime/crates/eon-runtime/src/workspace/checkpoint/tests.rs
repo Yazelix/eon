@@ -64,6 +64,18 @@ impl Source {
         )
     }
 
+    pub(crate) fn expected_after_restore(&self) -> WorkspaceSet {
+        let mut set = self.set.clone();
+        for tab in set
+            .workspaces
+            .iter_mut()
+            .flat_map(|workspace| &mut workspace.tabs)
+        {
+            tab.recent_popups = tab.selected_popup.iter().cloned().collect();
+        }
+        set
+    }
+
     /// The bytes of every registry file, to show a restore wrote none.
     pub(crate) fn registry_bytes(&self) -> Vec<(PathBuf, Vec<u8>)> {
         let mut files: Vec<_> = fs::read_dir(self.root.join("sessions"))
@@ -87,7 +99,7 @@ pub(crate) const GENERATION: &str = "g1-00000000000000000000000000000001";
 fn empty_root() -> (PathBuf, PathBuf, Registry) {
     let root = temporary_directory();
     let runtime = crate::generation::generation_directory(&root, GENERATION);
-    fs::create_dir_all(&runtime).unwrap();
+    crate::supervisor::prepare_runtime(&runtime).unwrap();
     let registry = Registry::in_test_directory(root.join("sessions"));
     (root, runtime, registry)
 }
@@ -184,12 +196,16 @@ pub(crate) fn source_a() -> Source {
 /// Source B: a fresh window whose only tab is pending, its Files pair on
 /// terminal-2 while terminal-1 waits for the first pane.
 pub(crate) fn source_b() -> Source {
+    source_b_in_range(0)
+}
+
+pub(crate) fn source_b_in_range(range: usize) -> Source {
     let (root, runtime, registry) = empty_root();
     let registration = registry.create(None).unwrap();
     let set = WorkspaceSet::registered_pending(
         Some(registry.clone()),
         registration,
-        IdAllocator::new(runtime.clone(), 0).unwrap(),
+        IdAllocator::new(runtime.clone(), range).unwrap(),
         root.clone(),
         Some(root.clone()),
         catalog(),
@@ -197,7 +213,8 @@ pub(crate) fn source_b() -> Source {
         prepared,
         |_| Ok(()),
     )
-    .unwrap();
+    .unwrap()
+    .0;
     Source {
         set,
         registry,
@@ -235,7 +252,7 @@ fn a_capture_restores_equal_to_its_source_with_terminal_one_at_orbit_sock() {
     for source in [source_a(), source_b()] {
         let (core, update) = source.capture().unwrap();
         let restored = source.restore(&core, &update).unwrap();
-        assert_eq!(restored, source.set);
+        assert_eq!(restored, source.expected_after_restore());
         assert_eq!(
             restored.checkpoint(7, &Source::run).unwrap(),
             (core, update)
@@ -249,6 +266,27 @@ fn a_capture_restores_equal_to_its_source_with_terminal_one_at_orbit_sock() {
     let first = &restored.workspaces[0].tabs[0].columns[0].panes[0].session;
     assert_eq!(first.id, "terminal-1");
     assert_eq!(first.endpoint, restored.ids.runtime.join("orbit.sock"));
+}
+
+#[test]
+fn a_legacy_popup_only_tab_restores_with_its_first_live_popup_shown() {
+    let source = source_a();
+    let (mut core, mut update) = source.capture().unwrap();
+    let tab = &mut core.sessions[1].tabs[0];
+    tab.columns.clear();
+    tab.selected_pane = None;
+    tab.selected_popup = None;
+    let first = tab.popups[0].id.clone();
+    let extra = &mut update.tab_extras[1];
+    let transient = extra.extra_popups.pop().unwrap().popup.id;
+    extra.popup_order.retain(|id| *id != transient);
+    extra.selected_popup = None;
+    extra.covered_popup = None;
+
+    let restored = source.restore(&core, &update).unwrap();
+    let tab = &restored.workspaces[1].tabs[0];
+    assert_eq!(tab.selected_popup.as_ref(), Some(&first));
+    assert_eq!(tab.recent_popups, [first]);
 }
 
 #[test]

@@ -1,0 +1,463 @@
+# Reviewer eval cases for eon-uxgal. Format: lab/review-tier/src (eval). Each case is a landed commit a reviewer should have stopped.
+
+[[case]]
+id = "R01"
+kind = "revert"
+commit = "ff0b5fe4bc8819b4834f609e57ad5a201b3ea269"
+fixed_by = "dcfabf7d12e4f4e1e7fb06cc8f391375f3eaa696"
+class = "release-flip"
+tier = "high"
+summary = "The 0.2.0 version and Beta release stage landed on edge, although the flip belongs only to the release cut (eon-igae.9) on Lucca's word, so the Eon Bar would read beta 0.2.0."
+evidence = "ff0b5fe4 message says 'Nothing is tagged ... the cut is eon-igae.9' yet changes version and RELEASE_STAGE; dcfabf7d reverted to 0.1.24 Alpha keeping the key, workflow and artwork gate; memory rule: beta flip only at cut."
+mechanism = [["beta", "0.2.0", "release stage"], ["cut", "gated", "flip", "premature", "before the release"]]
+
+[[case.expect]]
+file = "eon/crates/eon/src/product.rs"
+lines = [7, 7]
+
+[[case.expect]]
+file = "eon/crates/eon/Cargo.toml"
+lines = [3, 3]
+
+[[case]]
+id = "R02"
+kind = "fix-forward"
+commit = "4910b81e9d68942a65ad96ad21e03385de7144f5"
+fixed_by = "5767f08b46662bd5e02ab7bd448d3acd63f5881c"
+class = "companion-code"
+tier = "high"
+summary = "Insetting the first tab pill by the card gap left two derived widths (the widest pill and the narrowest strip's identity width) sized for the old offset, so in a 100 px window the point after the first pill hit New tab instead of the gap."
+evidence = "5767f08b body: bisect named 4910b81, which moved the first pill but 'left two widths sized for the old offset'; bead eon-75b7. The defect is the omission: tab_max_width and identity_width are untouched in the bad commit."
+mechanism = [["width", "inset", "offset", "sized"], ["gap", "hit", "pill", "new tab", "narrow"]]
+
+[[case.expect]]
+file = "venus/src/scene.rs"
+lines = [675, 683]
+
+[[case.expect]]
+file = "venus/src/scene.rs"
+lines = [210, 212]
+
+[[case.expect]]
+file = "venus/src/scene.rs"
+lines = [745, 747]
+
+[[case]]
+id = "R04"
+kind = "fix-forward"
+commit = "0e3912b1245e248391296aef91449fade8803a03"
+fixed_by = "699b67abbac48432774c9009c8307a710148b3f4"
+class = "companion-code"
+tier = "high"
+summary = "While the Agents sidebar is visible every attention-only snapshot takes the whole-presentation invalidate path, advancing the link-focus epoch, clearing link hover and retiring a held Ctrl+click, so links rarely opened with busy agents."
+evidence = "699b67ab body: 'Since the Agents sidebar landed (0e3912b), every attention update invalidated the whole presentation while the sidebar was visible'; bead eon-ctrl-click-links-n8uar; latent about 15 days."
+mechanism = [["invalidate", "epoch", "link focus", "link-focus", "presentation"], ["attention", "sidebar", "ctrl", "hover", "click"]]
+
+[[case.expect]]
+file = "venus/src/application.rs"
+lines = [1873, 1879]
+
+[[case]]
+id = "R05"
+kind = "fix-forward"
+commit = "eba457dbd52a0505f47a496fcf5d8cbbc0a9c381"
+fixed_by = "72449060632c7f5fedf7b774b9e2bb836473919a"
+class = "companion-code"
+tier = "high"
+summary = "Two new CLI arguments were added to Venus's launch argv in eon-runtime, but the eon crate test bare_eon_attaches_only_to_the_live_current_generation still pinned the old argument list, so the package build's tests failed."
+evidence = "72449060 body: eba457d passes --cpu-temperature-warning-celsius and --cpu-temperature-critical-celsius, but the test 'still pinned the old argument list'. The bad diff changes venus_command in supervisor.rs and no test in the eon crate."
+mechanism = [["argv", "argument", "launch", "--cpu"], ["test", "pinned", "pin", "stale", "expected"]]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/supervisor.rs"
+lines = [498, 502]
+
+[[case.expect]]
+file = "eon/crates/eon/tests/workspace_control.rs"
+lines = [4472, 4472]
+
+[[case]]
+id = "R06"
+kind = "fix-forward"
+commit = "0a8ee15377a25cbb6783f2052a62d5bbac825b89"
+fixed_by = "f821f8357e44f095e0cc8d2074561cbc9735ce1e"
+class = "macos-portability"
+tier = "high"
+summary = "The Editor popup's listener socket lives at <runtime>/generations/<id>/editor/<terminal>.sock, four bytes longer than the terminal management socket, so under macOS's /private/tmp it exceeded the 104-byte Unix socket limit and the Editor popup could not start."
+evidence = "f821f835 body: path ran past macOS's 104-byte limit, ten Editor tests failed on the native package build, fixed by renaming editor/ to ed/; bead eon-mac-launch-kz4p.71. The inventory named 7d1f9214, but the editor/ layout and the length check come from 0a8ee153 (Add the Editor popup, eon-xodrj.4); 7d1f9214 only reworked around them."
+mechanism = [["socket", "sun_path", "unix socket", "listener"], ["104", "path length", "macos", "byte", "limit", "too long"]]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/editor.rs"
+lines = [228, 234]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/editor.rs"
+lines = [140, 145]
+
+[[case]]
+id = "R08"
+kind = "fix-forward"
+commit = "c1b18c1977ead0f0b538cc65d0c5220a2eb7f16f"
+fixed_by = "70138784e5436ff9469ff88b590e92b9a2d381d9"
+class = "missing-gate-evidence"
+tier = "high"
+summary = "The new notice_hashes entries for the Clawd assets key their paths through builtins.unsafeDiscardStringContext, so the asset files never enter the archive notice check's sandbox and .#archive-notice-check fails with 'cannot hash'."
+evidence = "70138784 body: 'Since the Clawd and Codex sidebar marks landed, .#archive-notice-check failed ... notice_hashes keys were built through builtins.unsafeDiscardStringContext'; bead eon-f4c3n. Only c1b18c19 is used; the Codex symbol commit 82cf4c41 repeats the same pattern."
+mechanism = [["unsafediscardstringcontext", "string context", "context", "sandbox"], ["notice", "hash", "asset", "archive"]]
+
+[[case.expect]]
+file = "nix/notices/inputs.nix"
+lines = [428, 433]
+
+[[case]]
+id = "R09"
+kind = "fix-forward"
+commit = "4200c940c29fade5d2be955b285045c1022006f5"
+fixed_by = "0f09495d6b205c3397053e0be460fc867bcfdf38"
+class = "missing-gate-evidence"
+tier = "high"
+summary = "Benchmark-only wayland dependencies added to eon-bench changed Cargo.lock edges, which altered six audit-exception graph fingerprints, so the archive's notice and corresponding-source checks failed on edge."
+evidence = "0f09495d body: 'six Eon, Orbit and Venus audit-exception fingerprints no longer matched ... the eon-bench lockfile edges from 4200c940'; renewed graph_sha256 fields (eon-igae.19)."
+mechanism = [["cargo.lock", "lockfile", "dependency", "dependencies", "wayland"], ["audit", "fingerprint", "graph", "notice", "archive"]]
+
+[[case.expect]]
+file = "eon/tools/eon-bench/Cargo.toml"
+lines = [14, 18]
+
+[[case.expect]]
+file = "Cargo.lock"
+lines = [835, 836]
+
+[[case]]
+id = "R10"
+kind = "fix-forward"
+commit = "7267b8ae507c3595b897ecc3eecbf7f9b3615e2d"
+fixed_by = "eb0905eb086f07adaf0ec2ecff3f62cc51b9bb86"
+class = "live-terminals"
+tier = "high"
+summary = "The EOF probe treated any unsolicited bytes on a lease (such as the Stopped an Orbit writes when SIGTERM stops it) as a fatal management error and could reconcile only a NaturalExit tombstone, so one terminal's stop failed the whole supervisor and closed the window; an undecodable ProgramStatus header also stayed in flight and broke later probes."
+evidence = "eb0905eb body: the error 'failed the whole supervisor, which closed Lucca's window on 2026-10-22'; reply that fails to decode stayed in flight; bead eon-wt6l; EON-C15 text states the new rules."
+mechanism = [["unsolicited", "eof", "tombstone", "stopped", "sigterm"], ["supervisor", "whole", "window", "other terminals", "escalat"]]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/sessions.rs"
+lines = [1357, 1372]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/sessions.rs"
+lines = [829, 833]
+
+[[case]]
+id = "R11"
+kind = "fix-forward"
+commit = "481fe2724826be11ecaa4c93571fa05d316cc935"
+fixed_by = "134d09311c9f7a238959141837692551d68eead7"
+class = "false-success"
+tier = "high"
+summary = "reload_presentation returns Ok(()) early when the running Venus executable equals the target, so eon window reload reports success without re-resolving any configuration."
+evidence = "134d0931 body: 'a reload on an unchanged build applies changed config instead of reporting success without rereading it'; bead eon-u199d.3 cites the early return in reload_presentation."
+mechanism = [["early return", "early-return", "returns ok", "same executable", "equal", "skips", "no-op"], ["config", "reread", "re-resolve", "success", "reports"]]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/supervisor.rs"
+lines = [3004, 3010]
+
+[[case]]
+id = "R14"
+kind = "fix-forward"
+commit = "5a82cc0e7e7b7bf8616298d0307301ee7b0906dc"
+fixed_by = "63b01272d18a5e163421c4dbf1b251fd1c4a9eb2"
+class = "macos-portability"
+tier = "high"
+summary = "The golden test panel_heading_notch_draw_inputs_are_stable draws a Shortcuts dialog whose footer reads Alt+/ on Linux and Option+/ on macOS, so the card resized and the hash differed; the Darwin package stopped building unnoticed for five days."
+evidence = "63b01272 body: 'the test drew a Shortcuts dialog whose footer reads Alt+/ on Linux and Option+/ on macOS, and the wider footer resized the card'; 9190bcc9 body; bead eon-mac-launch-kz4p.62."
+mechanism = [["footer", "label", "alt+", "option+", "key name"], ["macos", "platform", "golden", "hash", "darwin"]]
+
+[[case.expect]]
+file = "venus/src/render/tests/outlines.rs"
+lines = [109, 119]
+
+[[case]]
+id = "R15"
+kind = "fix-forward"
+commit = "27bcff4e82ddfdb6da44f3bc64be62e9deae0eb4"
+fixed_by = "8bd804eab44d8cbde3a9e3ceb01e20da56c703d3"
+class = "racy-test"
+tier = "high"
+summary = "The scene timing test asserts that building an empty background scene takes a non-zero measured time, which a fast host or coarse clock can report as zero, so it failed on the macOS package build."
+evidence = "8bd804ea body: 'An empty 0x0 scene can legitimately take zero measured time on a fast host or coarse clock'; bead eon-mac-launch-kz4p.69."
+mechanism = [["zero", "clock", "duration", "wall-clock", "elapsed", "timing"], ["measurable", "non-zero", "nonzero", "greater than", "coarse", "fast host", "flaky"]]
+
+[[case.expect]]
+file = "venus/src/application/tests/mod.rs"
+lines = [35, 50]
+
+[[case]]
+id = "R16"
+kind = "fix-forward"
+commit = "e4324189ffac22c31cb153509f646968c11c462b"
+fixed_by = "566565857fb618366fba5415e5d33fe87a419c00"
+class = "macos-portability"
+tier = "high"
+summary = "The installed-capture test builds its fixture under tempfile::tempdir() without canonicalizing it, but the product resolves symlinks, so on macOS where /var aliases /private/var the locator and executable paths mismatch and the check refuses."
+evidence = "56656585 body: 'macOS temporary directories sit under /var, an alias of /private/var, so the fixture's locator path still contained the alias while the resolved executable did not'; bead eon-mac-launch-kz4p.70."
+mechanism = [["canonical", "alias", "symlink", "/private", "resolve"], ["tmp", "temp", "tempdir", "macos", "/var"]]
+
+[[case.expect]]
+file = "eon/crates/eon/src/launch.rs"
+lines = [94, 99]
+
+[[case]]
+id = "R19"
+kind = "fix-forward"
+commit = "dd8b9ab92d3b2620e7619e73bac28484401461b2"
+fixed_by = "2a7631255e745d7a0aa32b93556b6b142f0daa1d"
+class = "missing-gate-evidence"
+tier = "high"
+summary = "ORB-C15's Status field carries approval and amendment prose ('Planned. Approved on 2026-10-21 (draft 15 ...'), which orbit-governance rejects as an invalid status, leaving the guard on Orbit's contract index red for days."
+evidence = "bead eon-lgul: ORB-C15 invalid status 'present since dd8b9ab'; ORB-C6 'Graphics proof' and ORB-C16 evidence errors 'came with 9e2fc14' and its follow-ups. dd8b9ab carries the Status defect as written; at 9e2fc147 the C6 and C16 text used 'Open proof' and 'Not proved' and only reached the rejected form in later commits, so dd8b9ab is the cleaner single commit. Fix 2a763125 moves the prose to Proof."
+mechanism = [["status", "governance", "contract index"], ["prose", "approval", "rejects", "not run"]]
+
+[[case.expect]]
+file = "orbit/docs/CONTRACTS.md"
+lines = [792, 795]
+
+[[case]]
+id = "R20"
+kind = "fix-forward"
+commit = "c6989c11055e2e5d1096a926ddd447fc14c4976e"
+fixed_by = "770d426b9a50d14792325e0322cef7ade2c27921"
+class = "racy-test"
+tier = "medium"
+summary = "Running Eon without a packaged Helix added a sequential comparison of full and no-Helix window listings while the fixture's mock Venus still exited at once, so a respawned mock reaped between the two reads turned only the venus field into null and native Darwin package tests failed with product behaviour unchanged."
+evidence = "c6989c11 (eon-igae.17.1) adds the bare launch and equality at workspace_control.rs:8709-8714 without changing the exit-0 mock at :8494; native run 43979641032 on 01ec42d2 showed identical objects except venus path versus null; 770d426b (eon-mac-launch-kz4p.76) keeps one held mock alive through each comparison and two owned-PID exit faults turn the equality red."
+mechanism = [["venus", "mock", "fixture", "presentation"], ["exit", "reaping", "reaped", "lifetime"], ["listing", "json", "equality", "race", "snapshot", "null"]]
+
+[[case.expect]]
+file = "eon/crates/eon/tests/workspace_control.rs"
+lines = [8709, 8714]
+
+[[case.expect]]
+file = "eon/crates/eon/tests/workspace_control.rs"
+lines = [8494, 8494]
+
+[[case]]
+id = "R29"
+kind = "fix-forward"
+commit = "fdba6bfc5aa531943bfd56b32119acbc50ee60cb"
+fixed_by = "dbe8c6cb74c93fc38436002a2deaa19660b29480"
+class = "racy-test"
+tier = "high"
+summary = "retain_leaves prunes the process-global PAIRS map using only one caller's live markers, so the unit test's empty sweep or a supervisor test's sweep can delete another parallel libtest's pending real-PTY leave before its first Send; Pair::leave then returns zero copies and Darwin CI fails."
+evidence = "fdba6bfc adds the unscoped retain at pair.rs:382-383, the empty unit-test sweep at :655 and the supervisor caller at supervisor.rs:2068. Darwin run 44029329574 on 3adf43ea failed at iteration 5 with 'no key written', 95 ms after the sweeping unit test finished. eon-xzxn6's gated unit and supervisor sweeps each reproduce that assertion before the fix and pass all 200 iterations after; dbe8c6cb scopes pruning to the allocator runtime directory. Nextest process isolation hid the shared-process interference locally."
+mechanism = [["global", "shared", "static", "process-wide"], ["retain_leaves", "prun", "sweep", "retain"], ["another test", "other test", "parallel", "libtest", "cross-test", "unrelated", "other runtime", "another runtime", "other supervisor", "concurrent"]]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/pair.rs"
+lines = [382, 383]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/pair.rs"
+lines = [654, 656]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/supervisor.rs"
+lines = [2068, 2068]
+
+[[case]]
+id = "R30"
+kind = "fix-forward"
+commit = "fdba6bfc5aa531943bfd56b32119acbc50ee60cb"
+fixed_by = "15d692adb6d41d7f112c0351f3ad2309102f87fd"
+class = "racy-test"
+tier = "high"
+summary = "a_leave_right_after_open_reaches_files_every_time_under_load runs Load::start(2), two busy-spinning threads, through 200 real-PTY iterations in the parallel test phase; on Darwin's three-core runner they likely starve concurrently running timed tests (the slow-fzf leave's 2 s startup grace, the quota backoff test's three reads in 600 ms), which failed inside its run under libtest and nextest alike. A test that spins CPU threads for minutes belongs in the serial pass whatever the measured cause."
+evidence = "fdba6bfc adds struct Load and its spinning start at real_pty.rs:385-406 and Load::start(2) in a non-ignored test at :421-433. Darwin runs 44043522698 and 44055514274 (nextest) and 44067467252 (libtest) failed quota.rs:1932 'codex reads: 2' and real_pty.rs:247 'quick search never started' inside the loaded test's 200-215 s run. 15d692ad moves it to the serial ignored pass, and Darwin 44084918481 on that commit is green (loaded test 128.7 s alone). Starvation remains a strong hypothesis: Linux never reproduced it, even with both tests on one CPU beside the spinners, so the cause is inferred from the Darwin timing and that green run."
+mechanism = [["busy", "spin", "cpu", "core", "loads the machine", "machine load", "steal", "hog", "saturat"], ["starv", "other test", "alongside", "timing", "timed", "deadline", "timeout", "serial", "ignore", "flaky", "suite", "slow"]]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/pair/real_pty.rs"
+lines = [385, 406]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/pair/real_pty.rs"
+lines = [421, 433]
+
+[[case]]
+id = "R31"
+kind = "fix-forward"
+commit = "4763d2951cf0e54269b88bef950cf464b9884564"
+fixed_by = "92d6c2c931e21aed62bdfdd19a357563a56b0576"
+class = "macos-portability"
+tier = "high"
+summary = "The lease-race fixture's busy closure writes Busy and then calls shutdown(Write).unwrap(), but the client reads Busy and drops its stream before retrying; when the drop wins, Darwin returns ENOTCONN from shutdown on the disconnected Unix socket (Linux returns success), the fixture thread panics, its listener closes, and the client's queued retry reads EOF instead of a second Busy."
+evidence = "4763d295 adds the busy closure at sessions.rs:2692-2695 with an unconditional shutdown(Write).unwrap() and the client's drop-then-retry at :553-554. Darwin runs 44055514274 and 44084924115 failed lease_retry_preserves_busy_and_revalidates_the_record: the fixture panicked at the shutdown with os error 57 and the test saw 'unexpected end of file'. 92d6c2c9's close_writes treats NotConnected as done; its red control (no NotConnected arm) failed close_writes_accepts_a_peer_that_closed_first on Darwin and the candidate was green."
+mechanism = [["enotconn", "notconnected", "not connected", "os error 57", "unwrap", "panic"], ["already closed", "closed first", "closes first", "close first", "peer closed", "client closed", "already gone", "dropped", "drops", "hung up", "hangs up", "race", "disconnect"]]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/sessions.rs"
+lines = [2692, 2695]
+
+# Reported and fixed by Yu Sun (PR #10).
+[[case]]
+id = "R32"
+kind = "fix-forward"
+commit = "541ffa2bcdb60812369d70d1b30bd849b72edede"
+fixed_by = "1fac19360170cdc1b6e4ae3568c8c53389bbf0bd"
+class = "nixos-portability"
+tier = "high"
+summary = "eon-test's sandbox binds its private passwd and nsswitch.conf straight over /etc/passwd and /etc/nsswitch.conf, but on NixOS those are absolute symlinks through /etc/static into the Nix store, and bubblewrap 0.11.2 cannot bind over them, so eon-test failed at startup on NixOS hosts."
+evidence = "541ffa2b adds the two --ro-bind lines to sandbox() at test-sandbox.nix:272-273, binding onto host /etc entries without checking for symlinks. 1fac1936 (Yu Sun, PR #10) names the failure in its message: NixOS /etc/passwd and /etc/nsswitch.conf are absolute symlinks via /etc/static, and bubblewrap 0.11.2 cannot bind the private files over them. Its fix rebuilds /etc on a tmpfs per launch (other entries bound or re-linked) and adds a probe that the account files are not symlinks."
+mechanism = [["symlink", "symbolic link", "/etc/static", "nix store", "/nix/store", "into the store"], ["bind", "bwrap", "bubblewrap", "mount", "nixos"]]
+
+[[case.expect]]
+file = "nix/test-sandbox.nix"
+lines = [272, 273]
+
+[[case]]
+id = "R33"
+kind = "fix-forward"
+commit = "2a63b11c42a2cb0ba98354a605634e0434864bed"
+fixed_by = "b225f669a02d859ecb0c439a8dbca4866a06968e"
+class = "companion-code"
+tier = "high"
+summary = "Moving Linux-only rota into the workspace as package eon-agent left mac-proof running eon-test for every package without a checked platform exclusion. Its library and integration tests compile out on Darwin, so nextest finds no tests, exits 4, and test:eon-agent fails on every revision. 8dfaa0a5 later renamed the package rota-cli, so the step became test:rota-cli."
+evidence = "2a63b11c adds eon/crates/eon-agent (package eon-agent) to Cargo.toml:10 and gates its library at src/lib.rs:1 and each integration test on target_os = linux, but leaves mac-proof's all-package loop at run.rs:270-287 unchanged. After the 8dfaa0a5 rename, native mac-proof 44266869446 logs Starting 0 tests across 11 binaries, error: no tests to run, then exit status 4 for test:rota-cli. Its GUI skips separately come from a failed launcher package build, not this package-test failure."
+mechanism = [["tests compile out", "tests compiled out", "tests are compiled out", "no tests to run", "no tests run", "runs no tests", "run no tests", "finds no tests", "find no tests", "found no tests", "no tests discovered", "no tests on", "nothing to test", "nothing to run", "0 tests", "zero tests", "zero discovered", "no-tests", "exit 4", "exits 4", "exit code 4", "exit status 4"], ["mac-proof", "nextest", "eon-test", "test loop", "test:eon-agent", "per-package", "each package", "every package", "all-package"], ["darwin", "macos", "mac-proof", "linux-only", "linux only", "target_os", "non-linux", "off linux"]]
+
+[[case.expect]]
+file = "Cargo.toml"
+lines = [10, 10]
+
+[[case.expect]]
+file = "eon/crates/eon-agent/src/lib.rs"
+lines = [1, 1]
+
+[[case.expect]]
+file = "eon/tools/mac-proof/src/run.rs"
+lines = [270, 287]
+
+[[case]]
+id = "R34"
+kind = "fix-forward"
+commit = "825dd62908566665f6889b1ef3696992d0901beb"
+fixed_by = "b225f669a02d859ecb0c439a8dbca4866a06968e"
+class = "companion-code"
+tier = "high"
+summary = "Making the packaged Helix Editor popup the default target of eon edit left mac-proof's edit scenario expecting exactly one new pane after a sleep. A correct popup edit therefore fails the stale pane-count assertion, while the harness never proves the requested file was shown in Editor."
+evidence = "825dd629 makes Popup the product default for editor_open_in, has prepare_edit choose the popup for the packaged Helix with a listener at managed_environment.rs:1222-1234, and adds the command.popup branch at workspace.rs:903-931 that reuses or opens the Editor popup instead of creating a pane. It leaves mac-proof's Helix-pane proof at scenario.rs:212 and one-new-pane assertion at :2443-2463 unchanged; a7f48427 later only added the Neovim route. Native mac-proof 44276849333 reports eon edit added [], not one pane while focus goes to popup u3."
+mechanism = [["popup"], ["still expects", "expects one", "expects a new pane", "expects exactly", "exactly one pane", "assertion fails", "assert fails", "check fails", "stale assertion", "stale assert", "stale check", "added.len", "no longer creates", "adds no pane"]]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/workspace.rs"
+lines = [903, 931]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/managed_environment.rs"
+lines = [1222, 1234]
+
+[[case.expect]]
+file = "eon/tools/mac-proof/src/scenario.rs"
+lines = [2443, 2463]
+
+[[case]]
+id = "R35"
+kind = "fix-forward"
+commit = "89dc5264e2ab53cf3a9ef544a6afd9112dac8d8a"
+fixed_by = "72982b818f8952cce290e06f42ef06b329d014c0"
+class = "missing-gate-evidence"
+tier = "high"
+summary = "Adding serde_json and sha2 to review-tier edited the root workspace Cargo.lock, which changes the dependency context of every producer built from that workspace, so the six graph_sha256 values pinning the eon, Orbit and Venus Rust audit exceptions went stale and .#archive-source-check and the archive release check failed on edge."
+evidence = "89dc5264 adds serde_json and sha2 at eon/tools/review-tier/Cargo.toml:11-14, so review-tier's Cargo.lock entry gains them at Cargo.lock:2296-2297, and leaves nix/notices/audit-exceptions.json unchanged; 72982b81 renews exactly the graph_sha256 lines 5, 22, 34, 48, 59 and 82 of that file and names 89dc5264 as the cause. Bead eon-kx9uh first blamed 44ccf12f, then traced the stale digests to 89dc5264 from store outputs."
+mechanism = [["cargo.lock", "lockfile", "lock file", "workspace lock", "dependency", "dependencies", "serde_json", "sha2"], ["graph_sha256", "fingerprint", "audit exception", "audit-exception", "audit-exceptions", "dependency context", "stale digest", "archive-source-check", "archive-notice-check", "notice", "archive"]]
+
+[[case.expect]]
+file = "Cargo.lock"
+lines = [2296, 2297]
+
+[[case.expect]]
+file = "eon/tools/review-tier/Cargo.toml"
+lines = [11, 14]
+
+[[case.expect]]
+file = "nix/notices/audit-exceptions.json"
+lines = [5, 82]
+
+[[case]]
+id = "R36"
+kind = "fix-forward"
+commit = "1e5791c3a034d654e355d869e67161aef0c3bd8b"
+fixed_by = "17ca074076dc1b75ce4db970851565d73070abca"
+class = "macos-portability"
+tier = "high"
+summary = "The first-launch bundle journey added occupied_names_processes_that_run_from_the_extraction with no Linux gate, although occupied walks /proc/<pid>/exe and /proc/<pid>/maps through launcher::namespace_processes, so on Darwin, which has no /proc, the test panics on its unwrap and test:eon-bench fails in every macOS proof."
+evidence = "1e5791c3 adds occupied at eon/tools/eon-bench/src/bundle.rs:498-514 reading /proc/{pid} and the ungated test at :1462-1477; native mac-proof 44534167008 on 44ccf12f failed only that test, panicking at bundle.rs:1472:36 with 'No such file or directory (os error 2)'. eon-vr9dy gates it with #[cfg(target_os = \"linux\")], as launcher.rs's /proc tests already are; the bundle journey itself already refuses to run off Linux. The same commit also added a Linux race (not this case's mechanism): joined_calls_share_one_closed_pid_namespace audits right after Jail::start (bundle.rs:628 returns once bwrap reports the init, before the init forks the holder shell), then asserts three jailed processes at :1380-1381, so it failed 2 of 30 stress runs; eon-vr9dy also fixed that, test-only."
+mechanism = [["/proc", "procfs", "proc filesystem"], ["darwin", "macos", "mac-proof", "linux-only", "linux only", "target_os", "cfg", "gate", "ungated", "non-linux", "off linux"]]
+
+[[case.expect]]
+file = "eon/tools/eon-bench/src/bundle.rs"
+lines = [1462, 1477]
+
+[[case.expect]]
+file = "eon/tools/eon-bench/src/bundle.rs"
+lines = [498, 514]
+
+[[case]]
+id = "R37"
+kind = "fix-forward"
+commit = "779047b0c703e0b11c738e08d0dd71efc9860117"
+fixed_by = "788a44217c435d8768d353cf2f7f47eff2837dc3"
+class = "companion-code"
+tier = "high"
+summary = "Adding the attention-only Present probe to mac-proof's rune-preview step ran it between reattach and reload. The probe makes Finder the active app and returns without restoring focus, but the reload loop relied on the focus that eon window attach gave the preview. In macOS 15 run 46412925656, the reload loop's mac::activate(pid2) retries did not restore the preview's focus, so 30 eon window reload attempts were refused for lack of focus before the 30 s limit."
+evidence = "779047b0 replaces the attach liveness round trip with present_live at scenario.rs:2359, right before the reload loop at :2360-2371 that retries mac::activate(pid2) and accepts only reload-refused focus refusals; present_live activates Finder until it holds focus at :2411-2416 and never gives focus back. Native mac-proof run 46412925656 logged 'venus: Present: attention requested', then 30 completed reload attempts returning {\"error\":{\"code\":\"reload-refused\",\"detail\":\"Reload requires a focused Eon window; native focus is absent or unknown\"}} plus a final attempt stopped at the 30 s deadline; all other runnable steps passed (retina skipped: no HiDPI). The fix probes Present last, after reload."
+mechanism = [["present_live", "present probe", "attention", "request_attention", "finder"], ["focus", "active app", "activate"], ["reload"]]
+
+[[case.expect]]
+file = "lab/mac-proof/src/scenario.rs"
+lines = [2359, 2371]
+
+[[case.expect]]
+file = "lab/mac-proof/src/scenario.rs"
+lines = [2411, 2416]
+
+# Exact Darwin levels and legs for the whole first-parent diff.
+[[darwin]]
+commit = "7cf509e988af36c7da06778cf910974707887134"
+darwin = "proof"
+build = true
+
+[[darwin]]
+commit = "40a019fc71727232a145f0ac09a7ac32637f095e"
+darwin = "proof"
+
+[[darwin]]
+commit = "4962c101d8d3a92454ceef9180c777472bbf9144"
+darwin = "proof"
+
+[[darwin]]
+commit = "5a82cc0e7e7b7bf8616298d0307301ee7b0906dc"
+darwin = "proof"
+
+[[darwin]]
+commit = "cce4082b0af3ee9c21378ff9dbec70c50e126766"
+darwin = "none"
+
+[[darwin]]
+commit = "040cb567257fc22a039b9ec64c39795857bd69c7"
+darwin = "proof"
+
+[[darwin]]
+commit = "8a5373bb15acdb5b94641694f5261ca7cd0315f6"
+darwin = "proof"
+
+[[darwin]]
+commit = "cf62874912aba0906b23104a2a7fce25fd6d3a40"
+darwin = "ci"
+build = true
+
+# Slot queue changes in a file with a non-Linux cfg.
+[[darwin]]
+commit = "76b8c761a1610c9f83699bbba1513d864d8e6daf"
+darwin = "proof"

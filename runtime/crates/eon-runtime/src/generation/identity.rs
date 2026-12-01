@@ -120,7 +120,7 @@ impl Identity {
     /// None is missing; malformed or unsafe existing files are errors.
     pub(crate) fn read(runtime: &Path) -> Result<Option<Self>, String> {
         private_file::read(&runtime.join("identity"), MAX_BYTES)?
-            .map(|bytes| Self::decode(runtime, &bytes))
+            .map(|(bytes, _)| Self::decode(runtime, &bytes))
             .transpose()
     }
 

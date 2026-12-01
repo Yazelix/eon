@@ -117,7 +117,7 @@ fn script_output(
     // writes only to its stdout.
     let (_master, slave) = pty::open(rows, cols).map_err(|error| failure(error.to_string()))?;
     let mut command = Command::new("sh");
-    crate::sys::die_with_parent(&mut command);
+    eon_process::die_with_parent(&mut command);
     command
         .arg(script)
         .stdin(Stdio::from(slave))

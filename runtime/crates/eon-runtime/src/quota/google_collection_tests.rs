@@ -1,11 +1,10 @@
-use super::{tests::script, *};
-use eon_workspace_protocol::v51::{PopupGeometry, Sidebar};
+use super::{
+    tests::{quota_snapshot as snapshot, script},
+    *,
+};
+use crate::test_support::{TempDir, wait_until};
 use serde_json::json;
 use std::os::unix::fs::{PermissionsExt, symlink};
-
-fn root() -> PathBuf {
-    crate::supervisor::temporary_directory()
-}
 
 fn report() -> Value {
     report_from(include_bytes!("../../testdata/agy-usage-1.4.1.json"))
@@ -37,11 +36,11 @@ fn good(root: &Path) -> PathBuf {
 }
 
 fn wait(condition: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !condition() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert!(condition(), "condition did not become true");
+    wait_until(
+        "condition did not become true",
+        Duration::from_secs(5),
+        condition,
+    );
 }
 
 fn widgets() -> Vec<String> {
@@ -58,43 +57,10 @@ fn start_google(program: &Path, unit: Duration, store: Option<PathBuf>) -> Quota
     )
 }
 
-fn snapshot(quotas: &Quotas) -> Snapshot {
-    let mut snapshot = Snapshot {
-        focus: None,
-        input_lock: crate::fixtures::input_lock(),
-        input_locked: false,
-        released_shortcuts: Default::default(),
-        generation: "g1-00000000000000000000000000000001".into(),
-        created_build: "g1-00000000000000000000000000000001".into(),
-        active_build: "g1-00000000000000000000000000000001".into(),
-        workspace: String::new(),
-        active_workspace: String::new(),
-        workspaces: vec![],
-        active_tab: String::new(),
-        geometry: PopupGeometry {
-            side_margin: 0.0,
-            vertical_margin: 0.0,
-        },
-        entries: vec![],
-        tabs: vec![],
-        codex_quota: None,
-        claude_quota: None,
-        google_quota: None,
-        google_quota_failure: None,
-        codex_quota_failure: None,
-        claude_quota_failure: None,
-        running: None,
-        busy: None,
-        sidebar: Sidebar::Off,
-        attention_queue: vec![],
-    };
-    quotas.apply(&mut snapshot);
-    snapshot
-}
-
 #[test]
 fn google_source_resolves_absolute_executables() {
-    let root = root().canonicalize().unwrap();
+    let dir = TempDir::new();
+    let root = dir.canonicalize().unwrap();
     let absolute = root.join("bin");
     fs::create_dir(&absolute).unwrap();
     let program = good(&absolute);
@@ -114,7 +80,7 @@ fn google_source_resolves_absolute_executables() {
         google::resolve(Some(absolute.as_os_str())),
         Err(Failure::Start)
     );
-    let (_stop, stopped) = mpsc::channel();
+    let (stopped, _stop) = std::io::pipe().unwrap();
     assert_eq!(
         google::fetch(&root.join("missing"), Duration::from_secs(1), &stopped),
         Err(Failure::Start)
@@ -125,12 +91,11 @@ fn google_source_resolves_absolute_executables() {
         google::fetch(&link, Duration::from_secs(2), &stopped).unwrap(),
         Some(report().to_string().into_bytes())
     );
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn google_commands_use_private_cwd_and_sanitized_environment() {
-    let root = root();
+    let root = TempDir::new();
     let seen = root.join("directories");
     let check = format!(
         "[ -z \"$(ls -A)\" ] && [ \"$(stat -c %a .)\" = 700 ] && [ -z \"${{EON_TERMINAL-}}${{EON_TAB-}}${{CLAUDE_CODE_MESSAGING_TOKEN-}}\" ] && ! read line || exit 8\npwd >> '{}'",
@@ -141,7 +106,7 @@ fn google_commands_use_private_cwd_and_sanitized_environment() {
         "agy",
         &format!("{check}\nprintf '%s' '{}'", report()),
     );
-    let (_stop, stopped) = mpsc::channel();
+    let (stopped, _stop) = std::io::pipe().unwrap();
     assert!(
         google::fetch(&program, Duration::from_secs(2), &stopped)
             .unwrap()
@@ -150,7 +115,7 @@ fn google_commands_use_private_cwd_and_sanitized_environment() {
     let directories = fs::read_to_string(&seen).unwrap();
     let paths = directories.lines().collect::<Vec<_>>();
     assert_eq!(paths.len(), 1);
-    assert_ne!(Path::new(paths[0]), root);
+    assert_ne!(Path::new(paths[0]), *root);
     assert!(!Path::new(paths[0]).exists());
     for args in [
         &["--version"][..],
@@ -171,13 +136,12 @@ fn google_commands_use_private_cwd_and_sanitized_environment() {
             );
         }
     }
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn google_worker_classifies_object_reports_and_nonzero_exits() {
-    let root = root();
-    let (_stop, stopped) = mpsc::channel();
+    let root = TempDir::new();
+    let (stopped, _stop) = std::io::pipe().unwrap();
     // The successful object is the red sentinel; every error case is independently checked.
     let program = good(&root);
     assert!(
@@ -233,13 +197,12 @@ fn google_worker_classifies_object_reports_and_nonzero_exits() {
         });
         assert_eq!(fetched, Err(expected), "case {index}");
     }
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn google_read_bounds_cover_the_usage_command() {
-    let root = root();
-    let (_stop, stopped) = mpsc::channel();
+    let root = TempDir::new();
+    let (stopped, _stop) = std::io::pipe().unwrap();
     // Real processes can reach either bound first; the fetch unit pins the byte limit.
     let bounded_errors = &[Failure::Deadline, Failure::OutputLimit][..];
     for (name, body, expected) in [
@@ -260,12 +223,11 @@ fn google_read_bounds_cover_the_usage_command() {
             "{name}: expected {expected:?}, got {fetched:?}"
         );
     }
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn agy_reports_reach_the_session_whatever_the_version() {
-    let root = root();
+    let root = TempDir::new();
     let asked = root.join("asked-version");
     let broken = root.join("broken");
     let v1_5_17 = report_from(include_bytes!("../../testdata/agy-usage-1.5.17.json"));
@@ -323,12 +285,11 @@ fn agy_reports_reach_the_session_whatever_the_version() {
         drop(quotas);
     }
     assert!(!asked.exists(), "collection ran agy --version");
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn google_collection_projects_all_groups_independently_of_selection() {
-    let root = root();
+    let root = TempDir::new();
     let program = good(&root);
     let quotas = start_google(&program, Duration::from_secs(1), None);
     wait(|| snapshot(&quotas).google_quota.is_some());
@@ -336,19 +297,19 @@ fn google_collection_projects_all_groups_independently_of_selection() {
     assert!(snapshot.codex_quota.is_none() && snapshot.claude_quota.is_none());
     assert!(quotas.codex.worker.is_none() && quotas.claude.worker.is_none());
     assert_eq!(snapshot.google_quota.as_ref().unwrap().windows.len(), 4);
-    let json: Value = serde_json::from_str(&crate::workspace::json(&snapshot)).unwrap();
+    let json = crate::workspace::json_text(&crate::workspace::json(&snapshot));
+    let json = serde_json::from_str::<serde_json::Value>(&json).unwrap();
     assert_eq!(json["google_quota"]["windows"].as_array().unwrap().len(), 4);
     assert_eq!(
         json["google_quota"]["observed_at"],
         snapshot.google_quota.unwrap().observed_at * 1000
     );
     drop(quotas);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn google_success_missing_and_failure_keep_distinct_state() {
-    let root = root();
+    let root = TempDir::new();
     let mode = root.join("mode");
     let program = backend(
         &root,
@@ -382,12 +343,11 @@ fn google_success_missing_and_failure_keep_distinct_state() {
     assert!(snapshot(&quotas).google_quota.is_none());
     assert!(!store.join("google.json").exists());
     drop(quotas);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn google_cache_restart_ages_and_validates_each_window() {
-    let root = root();
+    let root = TempDir::new();
     let store = root.join("quota");
     let program = good(&root);
     let quotas = start_google(&program, Duration::from_secs(1), Some(store.clone()));
@@ -471,12 +431,11 @@ fn google_cache_restart_ages_and_validates_each_window() {
         fs::write(&path, bytes).unwrap();
         assert!(load(&path, "google", now).is_none());
     }
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn google_cache_replacement_is_private_and_atomic() {
-    let root = root();
+    let root = TempDir::new();
     let path = root.join("quota/google.json");
     let reading = google::normalize(report().to_string().as_bytes(), epoch_seconds().unwrap())
         .unwrap()
@@ -513,12 +472,11 @@ fn google_cache_replacement_is_private_and_atomic() {
     fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
     save(&path, None);
     assert!(!path.exists());
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn google_unlisting_cancels_without_erasing_last_good() {
-    let root = root();
+    let root = TempDir::new();
     let store = root.join("quota");
     let program = good(&root);
     let mut quotas = start_google(&program, Duration::from_secs(1), Some(store.clone()));
@@ -535,12 +493,11 @@ fn google_unlisting_cancels_without_erasing_last_good() {
     quotas.show(&widgets());
     wait(|| snapshot(&quotas).google_quota.is_some());
     drop(quotas);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn google_supervisors_share_schedule_and_backoff() {
-    let root = root();
+    let root = TempDir::new();
     let log = root.join("reads");
     let mode = root.join("mode");
     fs::write(&mode, "good").unwrap();
@@ -649,12 +606,11 @@ fn google_supervisors_share_schedule_and_backoff() {
     });
     assert!(!store.join("claude.schedule").exists());
     drop(supervisors);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn google_schedule_fallback_preserves_local_spacing() {
-    let root = root();
+    let root = TempDir::new();
     let log = root.join("reads");
     let blocked = root.join("blocked");
     fs::write(&blocked, "file").unwrap();
@@ -698,12 +654,11 @@ fn google_schedule_fallback_preserves_local_spacing() {
     wait(|| snapshot(&quotas).google_quota.is_some());
     drop(file);
     drop(quotas);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn google_unlisting_cancels_the_usage_command() {
-    let root = root();
+    let root = TempDir::new();
     let started = root.join("started");
     let directory = root.join("directory");
     let pid = root.join("pid");
@@ -729,5 +684,4 @@ fn google_unlisting_cancels_the_usage_command() {
     });
     assert!(snapshot(&quotas).google_quota.is_none());
     assert!(snapshot(&quotas).google_quota_failure.is_none());
-    fs::remove_dir_all(root).unwrap();
 }

@@ -609,7 +609,7 @@ fn live_output_keeps_application_input_admitted_before_repaint() {
     fn check_host_drain_and_deadlines(
         app: &mut Application,
         event_loop: &ActiveEventLoop,
-        root: &Path,
+        root: &std::path::Path,
     ) {
         app.apply_native_requests(|app, request| app.apply_winit_request(event_loop, request));
         let socket = root.join("column.sock");
@@ -1214,21 +1214,27 @@ fn live_output_keeps_application_input_admitted_before_repaint() {
                         CursorIcon::Default,
                     ),
                     (ModifiersState::CONTROL, CursorIcon::Pointer),
+                    (ModifiersState::CONTROL, CursorIcon::Pointer),
                 ] {
-                    // An expired age lets us observe refresh even when hover does not change.
-                    app.next_age = Some(Instant::now());
+                    let previous = app.input.modifiers();
                     let generation = app.presentation.generation;
-                    app.window_event(
-                        event_loop,
-                        id,
-                        WindowEvent::ModifiersChanged(modifiers.into()),
+                    app.native_requests.redraw = false;
+                    app.handle_window_event(id, WindowEvent::ModifiersChanged(modifiers.into()));
+                    assert_eq!(
+                        app.native_requests.redraw,
+                        app.input.modifiers() != previous,
+                        "only a modifier change refreshes the view"
                     );
-                    assert!(
-                        app.presentation.generation > generation,
-                        "modifiers must refresh the view"
+                    assert_eq!(
+                        app.presentation.generation, generation,
+                        "modifiers alone change no presented content"
                     );
                     assert_eq!(app.links.focus, focus, "modifiers keep the hovered target");
-                    assert_eq!(app.pointer_icon(false, None), expected);
+                    assert_eq!(
+                        app.window.as_ref().unwrap().effects.cursor,
+                        Some(expected),
+                        "the window cursor follows modifiers"
+                    );
                 }
                 app.links.focus = None;
                 assert_eq!(app.pointer_icon(false, None), CursorIcon::Default);
@@ -1732,7 +1738,11 @@ fn live_output_keeps_application_input_admitted_before_repaint() {
             };
             let root = self.listener.local_addr().unwrap();
             let root = root.as_pathname().unwrap().parent().unwrap();
-            let sockets = [root.join("tail-a.sock"), root.join("tail-b.sock")];
+            let sockets = [
+                root.join("tail-a.sock"),
+                root.join("tail-b.sock"),
+                root.join("tail-popup.sock"),
+            ];
             let listeners = sockets
                 .each_ref()
                 .map(|socket| UnixListener::bind(socket).unwrap());
@@ -1829,11 +1839,6 @@ fn live_output_keeps_application_input_admitted_before_repaint() {
                 !animation_active(app),
                 "a failed attachment must not seed a healthy handoff"
             );
-            drop(streams);
-            drop(listeners);
-            for socket in sockets {
-                std::fs::remove_file(socket).unwrap();
-            }
             app.set_orbit_attachment(Some(b"replacement".to_vec()), false);
             assert!(app.status().contains("selected Eon pane is offline"));
             assert_eq!(app.presented_revision(), None);
@@ -1843,12 +1848,15 @@ fn live_output_keeps_application_input_admitted_before_repaint() {
             );
             check_sidebar_wheel_bursts(app, event_loop, id);
             let mut attached = app.workspace_model.snapshot().unwrap().clone();
-            let mut empty = attached.clone();
-            empty.active_tab = empty.tabs[0].id.clone();
-            show_test_popup(&mut empty);
-            empty.tabs[0].columns.clear();
-            empty.tabs[0].selected_pane = None;
-            empty.tabs[0].selected_popup = None;
+            let mut popup_only = attached.clone();
+            popup_only.active_tab = popup_only.tabs[0].id.clone();
+            show_test_popup(&mut popup_only);
+            popup_only.tabs[0].columns.clear();
+            popup_only.tabs[0].selected_pane = None;
+            let popup_endpoint = sockets[2].clone().into_os_string().into_vec();
+            popup_only.tabs[0].popups[0]
+                .endpoint
+                .clone_from(&popup_endpoint);
             let snapshot_event =
                 |snapshot| WorkspaceEvent::Response(workspace::Response::Snapshot(snapshot));
             app.bar_items.clear();
@@ -1856,24 +1864,31 @@ fn live_output_keeps_application_input_admitted_before_repaint() {
             app.next_reading = None;
             app.next_disk = None;
             app.next_gpu = None;
-            app.handle_workspace(snapshot_event(empty.clone()));
-            assert!(app.terminal.transport.is_none());
+            app.handle_workspace(snapshot_event(popup_only.clone()));
+            streams.push(listeners[2].accept().unwrap().0);
+            assert!(app.terminal.transport.is_some());
             assert!(app.terminal.model.scene().is_none());
-            assert!(app.terminal_size().is_none());
-            assert_eq!(app.workspace_focus, WorkspaceFocus::Terminal);
-            assert!(
-                app.status().is_empty(),
-                "an empty body has no resize failure"
+            assert_eq!(
+                app.workspace_model.active_attachment(),
+                Some((popup_endpoint.as_slice(), true))
             );
+            assert_eq!(app.workspace_focus, WorkspaceFocus::Terminal);
             app.set_workspace_focus(WorkspaceFocus::Tabs);
             attached.active_tab.clone_from(&attached.tabs[1].id);
             app.handle_workspace(snapshot_event(attached.clone()));
+            streams.push(listeners[1].accept().unwrap().0);
             assert_eq!(app.workspace_focus, WorkspaceFocus::Tabs);
-            attached.active_tab.clone_from(&empty.active_tab);
-            app.handle_workspace(snapshot_event(empty));
-            app.handle_workspace(snapshot_event(attached));
-            assert!(app.workspace_model.active_attachment().is_some());
+            app.handle_workspace(snapshot_event(popup_only));
+            streams.push(listeners[2].accept().unwrap().0);
             assert_eq!(app.workspace_focus, WorkspaceFocus::Terminal);
+            // An offline pane leaves no reconnect cause once these Orbit sockets go.
+            attached.tabs[1].columns[0].panes[0].live = false;
+            app.handle_workspace(snapshot_event(attached));
+            drop(streams);
+            drop(listeners);
+            for socket in sockets {
+                std::fs::remove_file(socket).unwrap();
+            }
             self.checked = true;
             let proxy = self.app.events.clone();
             self.idle_timer = Some(thread::spawn(move || {
@@ -2633,6 +2648,84 @@ fn ime_requires_current_attached_terminal_but_always_cleans_up() {
 }
 
 #[test]
+fn gpu_loss_withdraws_terminal_text_from_a_live_attachment() {
+    use orbit_protocol::Screen;
+
+    let orbit = super::OrbitPeer::new("loss");
+    let mut app = Application::new(
+        launch::launch_arguments([orbit.socket.clone().into_os_string()], None).unwrap(),
+        EventSink::Host(Arc::new(|_| true)),
+    );
+    app.start_orbit(orbit.socket.clone());
+    let stream = orbit.accept();
+    let frame = |revision| frame(revision, Screen::Primary);
+    let resize = |width| WindowEvent::Resized(PhysicalSize::new(width, 600));
+    super::install_noop_window(&mut app);
+    app.handle_transport(TransportEvent::Server(ServerMessage::Attached));
+    app.route_window_event(WindowEvent::Focused(true));
+
+    let key = |action, text| super::terminal_test_key(session::PhysicalKey::X, action, text);
+    let press = key(session::KeyAction::Press, Some("x"));
+    let text_through_marker =
+        |app: &mut Application| super::terminal_input_through_marker(app, &stream);
+    let ime = |text: &str| WindowEvent::Ime(Ime::Commit(text.into()));
+    assert!(!app.presentation.has_presented_geometry());
+    app.send(press.clone());
+    app.route_window_event(ime("界"));
+
+    app.handle_transport(frame(1));
+    app.presentation
+        .publish(app.presentation.candidate(Some(1)));
+    app.handle_transport(frame(2));
+    assert_eq!(app.presentation.presented_revision(), Some(1));
+    app.send(press.clone());
+
+    app.route_window_event(resize(961));
+    assert!(!app.presentation.has_presented_geometry());
+    app.send(press.clone());
+    let before = text_through_marker(&mut app);
+    assert!(
+        matches!(&before[..], [first, ClientMessage::Key(commit), before_repaint, withdrawn]
+        if [first, before_repaint, withdrawn].iter().all(|key| *key == &press)
+            && commit.text.as_deref() == Some("界"))
+    );
+
+    app.route_window_event(WindowEvent::Ime(Ime::Preedit("x".into(), None)));
+    let state = app.window.as_ref().unwrap();
+    let before_loss = state.effects.ime_sends;
+    state.renderer.lose_device_for_test();
+    app.render();
+    let composition_cleared = app.input.preedit().is_empty();
+    app.route_window_event(WindowEvent::Focused(false));
+    app.route_window_event(WindowEvent::Focused(true));
+    app.handle_transport(frame(3));
+    let after_focus_and_output = app.window.as_ref().unwrap().effects.ime_sends;
+    app.route_window_event(resize(962));
+    app.render();
+    assert!(app.terminal.model.is_attached());
+    app.send(key(session::KeyAction::Release, None));
+    app.route_window_event(ime("落"));
+    app.complete_paste(Ok(ClientMessage::Paste(b"late".to_vec())));
+    assert_eq!(
+        text_through_marker(&mut app),
+        [],
+        "terminal text leaked after loss"
+    );
+    assert!(composition_cleared && app.input.preedit().is_empty());
+    assert_eq!(after_focus_and_output, before_loss + 1);
+    let effects = &app.window.as_ref().unwrap().effects;
+    assert_eq!(effects.ime, Some((false, None)));
+    // VEN-C2 resends once on resize, even when permission stays false.
+    assert_eq!(effects.ime_sends, after_focus_and_output + 1);
+    assert_eq!(
+        app.render_notice.as_deref(),
+        Some("Venus renderer failure: the Venus GPU device was lost")
+    );
+    app.route_window_event(WindowEvent::CloseRequested);
+    assert!(app.native_requests.exit);
+}
+
+#[test]
 fn native_ime_refreshes_only_for_changed_composition_or_notice() {
     let mut input = InputState::default();
     let mut model = SessionModel::new();
@@ -2778,6 +2871,10 @@ fn quit_prompt_refreshes_and_a_stop_in_flight_holds_enter() {
         assert!(quit_prompt_open(app));
         let asked = described(app);
         assert_eq!(asked.as_ref(), app.dialog_scene().as_deref());
+        assert!(press_shortcut(app, event_loop, KeyCode::Enter));
+        assert!(release_shortcut(app, event_loop, KeyCode::Enter));
+        assert!(quit_prompt_open(app));
+        assert_eq!(app.quit, QuitProgress::Idle);
 
         // p1's command ends: only `busy` changes, and the prompt is drawn and described again.
         let generation = app.presentation.generation;
@@ -2800,7 +2897,9 @@ fn quit_prompt_refreshes_and_a_stop_in_flight_holds_enter() {
             "AccessKit reads the new prompt"
         );
 
-        // Enter sends one Stop for this generation.
+        // A fresh Enter after the dialog actually draws sends one Stop.
+        app.render();
+        assert!(app.close_prompt.as_ref().unwrap().shown.is_some());
         assert!(press_shortcut(app, event_loop, KeyCode::Enter));
         assert!(release_shortcut(app, event_loop, KeyCode::Enter));
         assert!(app.close_prompt.is_none());
@@ -2912,6 +3011,7 @@ fn a_close_request_quits_as_alt_shift_q_does() {
         app.handle_workspace(WorkspaceEvent::Answered {
             ticket,
             accepted: false,
+            popup: None,
         });
         let mut eonbase = idle;
         eonbase.running = None;
@@ -2923,8 +3023,7 @@ fn a_close_request_quits_as_alt_shift_q_does() {
 }
 
 /// An empty Orbit frame at `revision`.
-#[cfg(target_os = "linux")]
-pub(super) fn frame(revision: u64, screen: orbit_protocol::Screen) -> TransportEvent {
+pub(crate) fn frame(revision: u64, screen: orbit_protocol::Screen) -> TransportEvent {
     use orbit_protocol::{Capabilities, Colors, Cursor, CursorShape, Dimensions, Frame, Rgb};
 
     TransportEvent::Server(ServerMessage::Frame(Box::new(Frame {
@@ -3114,6 +3213,7 @@ fn a_close_request_detaches_after_a_failed_stop() {
         app.handle_workspace(WorkspaceEvent::Answered {
             ticket,
             accepted: false,
+            popup: None,
         });
         show(
             app,
@@ -3168,7 +3268,6 @@ fn quit_prompt_shown(app: &Application) -> bool {
 fn described_dialog(app: &Application) -> Option<DialogScene> {
     match &app.window.as_ref()?.native {
         NativeWindow::Winit { accessibility, .. } => accessibility.dialog(),
-        #[cfg(feature = "candidate-rune")]
         NativeWindow::Rune(_) => None,
     }
 }
@@ -3931,6 +4030,7 @@ fn pane_actions_wait_for_selection_and_cancel_on_local_input() {
                 app.handle_workspace(WorkspaceEvent::Answered {
                     ticket,
                     accepted: true,
+                    popup: None,
                 });
                 assert_eq!(
                     app.zoomed(),

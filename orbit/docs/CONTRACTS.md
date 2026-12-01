@@ -147,6 +147,14 @@ rule keeps its wire representation.
 - **Trigger:** A peer negotiates an explicit role on the private presentation
   endpoint.
 - **Result:**
+  - Orbit reserves presentation socket basenames beginning with the ASCII byte
+    `~` for internal publication. Orbit rejects these basenames in public
+    presentation addresses, and supported clients exclude them from connection
+    and discovery. Orbit publishes a new presentation pathname only after its
+    private mode-0600 stream socket is listening. If the host cannot stage and
+    publish the endpoint within the platform's pathname limit, startup fails
+    explicitly. Accept-queue pressure, process exit, and role admission keep
+    their existing outcomes.
   - One client may own input while one observer receives only initial and changed
     terminal-authored title, raw working directory, presentation revision, and
     lifecycle.
@@ -188,7 +196,8 @@ rule keeps its wire representation.
   `eon-title-utf8-ends-terminal-atq2` commit for invalid metadata and the
   `eon-agent-parity-a9g0.15` commit (`9c90032`) for interactive admission,
   proved installed by the `eon-agent-parity-a9g0.19` commit and on Darwin at
-  `6ea9181` (`eon-mac-launch-kz4p.47`)
+  `6ea9181` (`eon-mac-launch-kz4p.47`). The `eon-fsxwy` publication change has
+  desk Rule 1 approval on 2026-11-27 under Lucca's 2026-11-13 delegation.
   - **Environment:** x86_64 Linux; `nix flake check -L` (`orbit-laws`,
     `orbit-boundary`, `orbit-terminfo`, every `orbit-<name>` real-PTY
     check); sandboxed `nix develop -c eon-test` (workspace and installer,
@@ -203,7 +212,9 @@ rule keeps its wire representation.
     edge `6ea9181` (tree `62b7f53`), a GitHub `macos-15` runner (Apple M1
     virtual machine `VirtualMac2,1`, 3 CPUs, 7 GiB, macOS 15.8.2 (24H232),
     Nix 2.35.2 without sandbox) in its logged-in GUI session, with the Eon
-    built there (`/nix/store/p3vnvzr45lw8pbfl35w9ljfnkc3imj7d-eon-0.1.9`)
+    built there (`/nix/store/p3vnvzr45lw8pbfl35w9ljfnkc3imj7d-eon-0.1.9`).
+    For `eon-fsxwy`, exact-tree `x86_64-linux` workspace `eon-test` passed 2812/2812
+    and optimized attach stress passed 200/200. Native `aarch64-darwin` runs are recorded at landing.
   - **Evidence:**
     - [`metadata_observer_is_canonical_read_only_and_reports_changes`](../src/socket.rs)
     - [`nonreading_observer_converges_on_the_latest_metadata`](../src/socket.rs)
@@ -217,6 +228,11 @@ rule keeps its wire representation.
     - Laws [`admission_answers_are_accounted`](../LAWS.bend) and
       [`admission_strangers_are_busy`](../LAWS.bend) (`orbit-laws`)
     - Workspace suite
+    - [`listener_publishes_only_after_listen`](../src/socket.rs)
+    - [`listener_preserves_conflicts_and_cleans_up_failed_publication`](../src/socket.rs)
+    - [`listener_reclaims_only_proven_stale_staging_sockets`](../src/socket.rs)
+    - [`listener_validates_public_names_and_the_platform_path_limit`](../src/socket.rs)
+    - [`standalone_rejects_reserved_presentation_name`](../../venus/src/launch.rs)
     - Installed: the `eon-ahzkt` ORBS probe's `Hello` got `Busy`, so its
       command was never sent, on a hidden tab's terminal, a hidden
       keep-alive popup's terminal, and the shown tab's terminal while the
@@ -557,9 +573,9 @@ rule keeps its wire representation.
     distance, one complete frame, and the next bounded preview in that
     direction, preserving the tracked gesture. Zero applied rows reports
     the oldest edge for up or the live edge for down.
-  - A successful semantic key that emits PTY bytes returns primary history to
-    the live area; detach does not transfer, reconstruct, or reset viewport
-    ownership.
+  - A successful semantic key or paste that emits PTY bytes returns primary
+    history to the live area; management lease input does not; detach does
+    not transfer, reconstruct, or reset viewport ownership.
 - **Important failures:**
   - Terminal-owned mouse tracking or alternate-screen mode 1007 returns
     terminal-owned without PTY input, mutation, or revision advance.
@@ -586,22 +602,33 @@ rule keeps its wire representation.
   ORBS v15 client on Apple Silicon (Venus or Eon); ORB-C14 covers Orbit's own
   native behavior.
 - **Proof:** the `eon-awmq.3` import commit, with the `eon-awmq.7.3` commit
-  for scroll position, selection clearing and granular ticks
+  for scroll position, selection clearing and granular ticks. Amended on
+  2026-11-26 (approved by eon-desk under Lucca's standing 2026-11-13
+  delegation) by `eon-41sxd`: a successful semantic paste that emits PTY
+  bytes returns primary history to the live area, while management lease
+  input does not. The `eon-41sxd` commit proves it.
   - **Environment:** x86_64 Linux; `nix flake check -L` (`orbit-laws`,
     `orbit-boundary`, `orbit-terminfo`, every `orbit-<name>` real-PTY
     check); sandboxed `nix develop -c eon-test` (workspace and installer,
-    `tests/lifecycle.rs` unmodified)
+    `tests/lifecycle.rs` unmodified). For `eon-41sxd`: the `orbit-laws` and
+    `orbit-boundary` checks, 52 of 54 real-PTY checks (every ORB-C8 one)
+    against release Orbit through `eon-test`, and sandboxed workspace
+    `eon-test`; `orbit-schema-mismatch` and `orbit-terminal-identity` need
+    Nix fixtures and run in the landing `nix build` of the `orbit-*` checks
   - **Evidence:**
     - Real-PTY checks [`orbit-history`](../tests/real_pty/history.rs),
       [`orbit-preview`](../tests/real_pty/preview.rs),
       [`orbit-scroll`](../tests/real_pty/scroll.rs),
       [`orbit-return-to-live`](../tests/real_pty/return_to_live.rs),
       [`orbit-mouse`](../tests/real_pty/mouse.rs),
-      [`orbit-key-live`](../tests/real_pty/key_live.rs) and
+      [`orbit-key-live`](../tests/real_pty/key_live.rs),
+      [`orbit-lease-input`](../tests/real_pty/lease_input.rs) (lease input
+      leaves the viewport in history) and
       [`orbit-selection-tick`](../tests/real_pty/selection_tick.rs)
     - [`orbit-selection-tick`](../tests/real_pty/selection_tick.rs) also
       finds a presented selection cleared by a commit toward live and by a
       return to live, with rows of it still in view.
+    - [`paste_and_keys_that_write_return_to_live`](../src/pty.rs)
     - [`vertical_preview_reads_history_nearest_first`](../src/frame.rs)
     - [`scroll_position_follows_reflow_eviction_and_clears`](../src/frame.rs)
       follows the position through output below a held viewport, the alternate

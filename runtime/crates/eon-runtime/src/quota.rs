@@ -5,19 +5,20 @@ use eon_workspace_protocol::v51::{
 };
 
 mod google;
+use crate::private_file::{Access, PrivateLock};
 pub use google::{AgyCheck, AgyVersion, agy_version_check};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     fs,
-    io::{self, Read, Seek, SeekFrom, Write},
-    os::unix::{
-        fs::{DirBuilderExt, OpenOptionsExt},
-        process::CommandExt,
+    io::{self, PipeReader, Read, Seek, SeekFrom, Write},
+    os::{
+        fd::{AsFd, BorrowedFd},
+        unix::process::CommandExt,
     },
     path::{Path, PathBuf},
     process::{self, Command, Stdio},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -135,20 +136,28 @@ fn normalize(bytes: &[u8], provider: &str, now: u64) -> Result<Option<CodexQuota
     if usage.is_null() {
         return Ok(None);
     }
-    if !usage["dataConfidence"].is_null() && usage["dataConfidence"] != "authoritative" {
-        return Err(Failure::Estimated);
+    // CodexBar 0.74.1 omits unknown confidence; exact and percentOnly percentages are measured.
+    match usage.get("dataConfidence") {
+        None => {}
+        Some(Value::String(c)) if c == "exact" || c == "percentOnly" => {}
+        Some(_) => return Err(Failure::Estimated),
     }
     let observed_at = timestamp(&usage["updatedAt"]).map_err(|()| Failure::ObservationTime)?;
     if observed_at == 0 || observed_at > now || now - observed_at > STALE_AFTER {
         return Err(Failure::ObservationTime);
     }
-    // The selected providers have at most two windows; silently dropping another is incorrect.
-    if !usage["tertiary"].is_null() {
+    // Codex has no third window; Claude's, an unnamed Sonnet or Opus weekly lane, is not read.
+    if provider != "claude" && !usage["tertiary"].is_null() {
         return Err(Failure::InvalidWindow);
     }
+    // Without the all-models week, Claude OAuth puts an OAuth Apps, Sonnet or Opus weekly lane in
+    // primary; it is never that week (eon-kgmlz).
+    let scoped_primary = provider == "claude"
+        && usage["secondary"].is_null()
+        && usage["primary"]["windowMinutes"] == 10080;
     let mut unscoped: Vec<Supplied> = Vec::new();
     for value in [&usage["primary"], &usage["secondary"]] {
-        if value.is_null() {
+        if value.is_null() || scoped_primary {
             continue;
         }
         let next = supplied(value, provider)?;
@@ -261,19 +270,7 @@ struct StoredWindow {
 
 /// The stored reading, unless it is unreadable, malformed, of another version or from the future.
 fn load(path: &Path, provider: &str, now: u64) -> Option<CodexQuota> {
-    let mut bytes = Vec::new();
-    // A nonblocking open keeps a FIFO in its place from stalling the worker.
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .ok()?
-        .take(MAX_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() > MAX_BYTES {
-        return None;
-    }
+    let (bytes, _) = crate::private_file::read(path, MAX_BYTES).ok()??;
     let stored: Stored = serde_json::from_slice(&bytes).ok()?;
     let windows = stored
         .windows
@@ -305,7 +302,7 @@ fn save(path: &Path, quota: Option<&CodexQuota>) {
         let _ = fs::remove_file(path);
         return;
     };
-    let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
+    let Some(directory) = path.parent() else {
         return;
     };
     let stored = Stored {
@@ -324,27 +321,10 @@ fn save(path: &Path, quota: Option<&CodexQuota>) {
     };
     // Each supervisor writes its own file and renames it over the reading, so a reader never
     // sees a partial one.
-    let temporary = directory.join(format!(
-        ".{}.{}",
-        name.display(),
-        super::supervisor::request_id()
-    ));
-    let saved = fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)
-        .and_then(|()| {
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&temporary)
-        })
-        .and_then(|mut file| file.write_all(&serde_json::to_vec(&stored)?))
-        .and_then(|()| fs::rename(&temporary, path));
-    if saved.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
+    let _ = super::supervisor::prepare_runtime(directory).and_then(|()| {
+        let bytes = serde_json::to_vec(&stored).map_err(|error| error.to_string())?;
+        crate::private_file::publish_unique(path, &bytes)
+    });
 }
 
 fn epoch_seconds() -> Option<u64> {
@@ -494,36 +474,19 @@ fn longest_wait(interval: Duration) -> Duration {
     provider_error_wait(interval, u32::MAX, 0.0)
 }
 
-fn open_schedule(path: &Path, create: bool) -> io::Result<fs::File> {
-    if create {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(
-            path.parent()
-                .ok_or_else(|| io::Error::other("no quota directory"))?,
-        )?;
-    }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(create)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("not a quota schedule file"));
-    }
+fn open_schedule(path: &Path, create: bool) -> io::Result<PrivateLock> {
+    let access = if create {
+        let directory = path
+            .parent()
+            .ok_or_else(|| io::Error::other("no quota directory"))?;
+        super::supervisor::prepare_runtime(directory).map_err(io::Error::other)?;
+        Access::Create
+    } else {
+        Access::Write
+    };
     // Peers hold the lock only to rewrite this file; one that stays stopped holding it for a
     // second leaves this worker on its in-memory schedule rather than blocked (EON-C27).
-    let deadline = Instant::now() + Duration::from_secs(1);
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(5));
-            }
-            Err(error) => return Err(error.into()),
-        }
-    }
+    PrivateLock::acquire(path, access, false, Instant::now() + Duration::from_secs(1))
 }
 
 fn load_schedule(file: &mut fs::File, now: u64, maximum: Duration) -> Option<Schedule> {
@@ -664,15 +627,31 @@ enum Park {
     Running,
     Requested,
     Parked,
+    /// Latched by drop: the worker ends at its next wake even if no stop byte or EOF arrives.
+    Stopped,
 }
 
-fn stopped(stop: &mpsc::Receiver<()>) -> bool {
-    stop.try_recv() != Err(mpsc::TryRecvError::Empty)
+/// Whether a stop was requested: `stop` turns readable when its writer writes or closes.
+fn stopped(stop: &PipeReader) -> bool {
+    readable(&[stop.as_fd()], Duration::ZERO).is_ok_and(|ready| ready)
+}
+
+/// Whether `fds` turn readable or hang up within `timeout`; EINTR is not ready, NVAL fails.
+fn readable(fds: &[BorrowedFd<'_>], timeout: Duration) -> io::Result<bool> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let mut fds: Vec<_> = fds.iter().map(|f| PollFd::new(f, PollFlags::IN)).collect();
+    match poll(&mut fds, Timespec::try_from(timeout).ok().as_ref()) {
+        Err(rustix::io::Errno::INTR) => Ok(false),
+        Ok(_) if fds.iter().any(|f| f.revents().contains(PollFlags::NVAL)) => {
+            Err(rustix::io::Errno::BADF.into())
+        }
+        result => Ok(result? > 0),
+    }
 }
 
 impl Parking {
     /// Returns on a scheduled wake or park request, and returns true on stop.
-    fn wait(&self, stop: &mpsc::Receiver<()>, park: &Mutex<Park>, wait: Duration) -> bool {
+    fn wait(&self, stop: &PipeReader, park: &Mutex<Park>, wait: Duration) -> bool {
         match self {
             Self::System => {
                 let deadline = Instant::now() + wait;
@@ -706,7 +685,8 @@ struct Provider {
     quota: Arc<Mutex<Option<CodexQuota>>>,
     /// The last read's failure, until a read succeeds.
     failure: Arc<Mutex<Option<QuotaFailure>>>,
-    stop: mpsc::Sender<()>,
+    /// Written and closed on drop, waking the worker's polls; outlives a writer a spawn leaked.
+    stop: Option<io::PipeWriter>,
     clock: Clock,
     park: Arc<Mutex<Park>>,
     worker: Option<thread::JoinHandle<()>>,
@@ -732,7 +712,7 @@ impl Provider {
         let shared = Arc::clone(&quota);
         let failure = Arc::new(Mutex::new(None));
         let failed = Arc::clone(&failure);
-        let (stop, stopping) = mpsc::channel();
+        let (stopping, stop) = io::pipe().ok().unzip();
         let parking = clock.register();
         let worker_clock = clock.clone();
         let phase = Arc::new(Mutex::new(Park::Running));
@@ -740,6 +720,7 @@ impl Provider {
         let worker = thread::Builder::new()
             .name(format!("eon-{provider}-quota"))
             .spawn(move || {
+                let Some(stopping) = stopping else { return };
                 // The stored reading stands in until this worker's own read succeeds.
                 if let Some(stored) = store
                     .as_deref()
@@ -761,6 +742,9 @@ impl Provider {
                     }
                     {
                         let mut phase = park.lock().expect("quota park");
+                        if *phase == Park::Stopped {
+                            break;
+                        }
                         if *phase != Park::Running {
                             *phase = Park::Parked;
                             drop(phase);
@@ -963,7 +947,10 @@ impl Provider {
 
 impl Drop for Provider {
     fn drop(&mut self) {
-        let _ = self.stop.send(());
+        *self.park.lock().expect("quota park") = Park::Stopped;
+        if let Some(mut stop) = self.stop.take() {
+            let _ = stop.write_all(&[0]);
+        }
         self.wake();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -1122,7 +1109,7 @@ impl Quotas {
             if !widgets.iter().any(|widget| {
                 slot.widgets.contains(&widget.as_str())
                     || (slot.provider == "google"
-                        && super::managed_environment::google_quota_widget(widget))
+                        && eon_workspace_protocol::launch::google_quota(widget).is_some())
             }) {
                 slot.worker = None;
             } else if slot.worker.is_none() {
@@ -1227,33 +1214,15 @@ pub(crate) fn stored_facts(
 /// rewriting the file; a file that cannot be locked, read or validated leaves it unknown.
 fn schedule_failure(path: &Path, deadline: Instant) -> Result<Option<QuotaFailure>, String> {
     let unknown = |why: String| format!("failure state unknown: {why} ({})", path.display());
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|error| unknown(error.to_string()))?;
-    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
-        return Err(unknown("not a schedule file".into()));
-    }
-    // A peer holds the lock only to rewrite the file (EON-C27): retry briefly, never past the
+    // A peer holds the lock only to rewrite the file (EON-C27): wait briefly, never past the
     // reader's deadline.
-    let pause = Duration::from_millis(20);
-    let mut retries = 3;
-    loop {
-        match file.try_lock_shared() {
-            Ok(()) => break,
-            Err(fs::TryLockError::WouldBlock)
-                if retries > 0 && Instant::now() + pause < deadline =>
-            {
-                retries -= 1;
-                thread::sleep(pause);
-            }
-            Err(fs::TryLockError::WouldBlock) => {
-                return Err(unknown("a window is rewriting it".into()));
-            }
-            Err(fs::TryLockError::Error(error)) => return Err(unknown(error.to_string())),
-        }
-    }
+    let brief = deadline.min(Instant::now() + Duration::from_millis(60));
+    let mut file = PrivateLock::acquire(path, Access::Read, true, brief).map_err(|error| {
+        unknown(match error.kind() {
+            io::ErrorKind::WouldBlock => "a window is rewriting it".into(),
+            _ => error.to_string(),
+        })
+    })?;
     load_schedule(
         &mut file,
         Clock::System.now_ms(),
@@ -1291,13 +1260,23 @@ fn fetch(
     program: &Path,
     provider: &str,
     timeout: Duration,
-    stop: &mpsc::Receiver<()>,
+    stop: &PipeReader,
 ) -> Result<Option<Vec<u8>>, Failure> {
     if provider == "google" {
         return google::fetch(program, timeout, stop);
     }
+    fetch_with(program, provider, move |command, remaining| {
+        run_command(command, Instant::now() + timeout, remaining, stop)
+    })
+}
+
+fn fetch_with(
+    program: &Path,
+    provider: &str,
+    run: impl FnOnce(Command, &mut usize) -> CommandResult,
+) -> Result<Option<Vec<u8>>, Failure> {
     let mut remaining = MAX_BYTES;
-    run_command(quota_command(program, provider), Instant::now() + timeout, &mut remaining, stop)?
+    run(quota_command(program, provider), &mut remaining)?
         .map(|(bytes, status)| {
             if status.success() {
                 return Ok(bytes);
@@ -1317,76 +1296,53 @@ fn consume_output(remaining: &mut usize, count: usize) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Drains bounded output and always cleans up the command's process group.
+/// Runs `command` within `deadline` and the shared output budget `remaining`; a stop gives
+/// `None`.
 fn run_command(
     mut command: Command,
     deadline: Instant,
     remaining: &mut usize,
-    stop: &mpsc::Receiver<()>,
+    stop: &PipeReader,
 ) -> CommandResult {
-    use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+    use eon_process::{Error, Limits};
     if stopped(stop) {
         return Ok(None);
     }
-    if Instant::now() >= deadline {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
         return Err(Failure::Deadline);
     }
     crate::platform::require_waitable_children().map_err(|_| Failure::Start)?;
-    let mut child = command.spawn().map_err(|_| Failure::Start)?;
-    let pid = Pid::from_child(&child);
-    let check = || loop {
-        let flags = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-        match waitid(WaitId::Pid(pid), flags) {
-            Err(rustix::io::Errno::INTR) => {}
-            result => break result.map_err(|_| Failure::Start),
+    let cancel = || stopped(stop);
+    match eon_process::run(
+        &mut command,
+        &Limits {
+            deadline: Some(deadline),
+            cancel: &cancel,
+            ..Limits::new(left, *remaining)
+        },
+    ) {
+        Ok(output) => {
+            consume_output(remaining, output.stdout.len())?;
+            Ok(Some((output.stdout, output.status)))
         }
-    };
-    let mut output = child.stdout.take().expect("piped quota output");
-    let result = (|| {
-        let flags = rustix::fs::fcntl_getfl(&output).map_err(|_| Failure::Start)?;
-        rustix::fs::fcntl_setfl(&output, flags | rustix::fs::OFlags::NONBLOCK)
-            .map_err(|_| Failure::Start)?;
-        let mut bytes = Vec::new();
-        let mut eof = false;
-        loop {
-            if stopped(stop) {
-                return Ok(None);
-            }
-            if Instant::now() >= deadline {
-                return Err(Failure::Deadline);
-            }
-            let mut chunk = [0; 8192];
-            match output.read(&mut chunk) {
-                Ok(0) => eof = true,
-                Ok(count) => {
-                    consume_output(remaining, count)?;
-                    bytes.extend_from_slice(&chunk[..count]);
-                }
-                Err(e)
-                    if e.kind() == io::ErrorKind::WouldBlock
-                        || e.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return Err(Failure::Start),
-            }
-            if eof && check()?.is_some() {
-                return Ok(Some(bytes));
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-    })();
-    // Observe without reaping so no other process can take this group ID
-    // before cleanup. ECHILD (or any failed identity check) forbids a signal.
-    if check().is_ok() {
-        let _ = kill_process_group(pid, Signal::KILL);
+        Err(Error::Cancelled) => Ok(None),
+        Err(Error::Timeout) => Err(Failure::Deadline),
+        Err(Error::TooLarge) => Err(Failure::OutputLimit),
+        Err(Error::Spawn(_) | Error::Io(_)) => Err(Failure::Start),
     }
-    let status = child.wait().map_err(|_| Failure::Start)?;
-    result.map(|bytes| bytes.map(|bytes| (bytes, status)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{TempDir, wait_until};
+    use eon_workspace_protocol::v51::{PopupGeometry, Sidebar};
     use serde_json::json;
-    use std::{collections::HashMap, sync::Condvar};
+    use std::{
+        collections::HashMap,
+        sync::{Condvar, mpsc},
+    };
 
     const NOW: u64 = 1791936000;
     #[test]
@@ -1410,9 +1366,15 @@ mod tests {
         json!([{"provider":provider, "source":if provider == "codex" {"codex-cli"} else {"oauth"},
             "usage":{"updatedAt":"2026-10-14T00:00:00Z",
                 "primary":{"usedPercent":23.5,"windowMinutes":300},
-                "secondary":{"usedPercent":2,"windowMinutes":10080,"resetsAt":"2026-10-19T20:59:59Z"}},
-            "identity":{"accountEmail":"discard@example.invalid"}}])
+                "secondary":{"usedPercent":2,"windowMinutes":10080,"resetsAt":"2026-10-19T20:59:59Z"},
+                // CodexBar 0.74.1 encodes identity inside usage, nested and flat.
+                "identity":{"providerID":provider,"accountEmail":IDENTITY[0],
+                    "accountOrganization":IDENTITY[1],"loginMethod":IDENTITY[2]},
+                "accountEmail":IDENTITY[0],"accountOrganization":IDENTITY[1],
+                "loginMethod":IDENTITY[2]}}])
     }
+
+    const IDENTITY: [&str; 3] = ["discard@example.invalid", "Discard Org", "discard-plan"];
 
     /// A one-window reading observed now, as a fake backend prints it.
     fn fresh(provider: &str) -> (Value, u64) {
@@ -1432,24 +1394,13 @@ mod tests {
         (fixture, now)
     }
 
-    /// Writes an executable shell script; callers use a fresh path for each one (eon-1fxc). A
-    /// child shell writes it: had this process opened it for writing, a child forked meanwhile by
-    /// a parallel test would inherit that descriptor, and exec would fail with ETXTBSY.
+    /// Writes a PATH-`sh` script via a child, so no forked test makes exec hit ETXTBSY (eon-1fxc).
     pub(super) fn script(path: &Path, body: &str) {
-        use std::{env, os::unix::fs::PermissionsExt};
-        let sh = env::split_paths(&env::var_os("PATH").unwrap())
+        let sh = std::env::split_paths(&std::env::var_os("PATH").unwrap())
             .map(|p| p.join("sh"))
             .find(|p| p.is_file())
             .unwrap();
-        let status = Command::new(&sh)
-            .args(["-c", "printf '%s' \"$1\" > \"$0\""])
-            .arg(path)
-            .arg(format!("#!{}\n{body}\n", sh.display()))
-            .stdin(Stdio::null())
-            .status()
-            .unwrap();
-        assert!(status.success(), "{status}");
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::sessions::tests::script(path, &format!("#!{}\n{body}\n", sh.display()));
     }
 
     #[test]
@@ -1468,34 +1419,6 @@ mod tests {
                 }
             );
             assert_eq!(quota.windows[1].remaining_percent, 98);
-            let mut weekly = payload(provider);
-            weekly[0]["usage"]["primary"] = Value::Null;
-            let quota = normalize(&serde_json::to_vec(&weekly).unwrap(), provider, NOW)
-                .unwrap()
-                .unwrap();
-            assert_eq!(quota.windows.len(), 1);
-            assert_eq!(quota.windows[0].duration_minutes, 10080);
-            // CodexBar 0.74.1 repeats the weekly window as primary when Claude reports no
-            // five-hour one (eon-8jdmw).
-            let mut repeated = payload(provider);
-            repeated[0]["usage"]["primary"] = repeated[0]["usage"]["secondary"].clone();
-            repeated[0]["usage"]["extraRateWindows"] = json!([{"id":"claude-weekly-scoped-fable",
-                "title":"Fable only","window":{"usedPercent":40,"windowMinutes":10080,
-                    "resetsAt":"2026-10-19T20:59:59Z"}}]);
-            let repeated = normalize(&serde_json::to_vec(&repeated).unwrap(), provider, NOW)
-                .unwrap()
-                .unwrap();
-            // Claude's model-scoped window follows as its own window (eon-wqkjc); Codex reads
-            // no extra windows.
-            let mut expected = quota.windows.clone();
-            if provider == "claude" {
-                expected.push(QuotaWindow {
-                    remaining_percent: 60,
-                    scope: Some("Fable".into()),
-                    ..quota.windows[0].clone()
-                });
-            }
-            assert_eq!(repeated.windows, expected);
             // Other extra windows, and scoped ones without known usage, are not quota.
             let mut extras = payload(provider);
             extras[0]["usage"]["extraRateWindows"] = json!([
@@ -1507,12 +1430,6 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(extras.windows.len(), 2);
-            weekly[0]["usage"]["secondary"] = Value::Null;
-            assert!(
-                normalize(&serde_json::to_vec(&weekly).unwrap(), provider, NOW)
-                    .unwrap()
-                    .is_none()
-            );
         }
     }
 
@@ -1629,26 +1546,136 @@ mod tests {
                 .collect();
             assert_eq!(read, scopes);
         }
-        for (field, other) in [
-            ("usedPercent", json!(3)),
-            ("resetsAt", json!("2026-10-19T21:59:59Z")),
-            ("resetsAt", Value::Null),
-        ] {
-            let mut input = payload("claude");
-            input[0]["usage"]["primary"] = input[0]["usage"]["secondary"].clone();
-            input[0]["usage"]["primary"][field] = other;
-            assert!(normalize(&serde_json::to_vec(&input).unwrap(), "claude", NOW).is_err());
-        }
         let mut input = payload("claude");
         input[0]["source"] = json!("web");
         assert!(normalize(&serde_json::to_vec(&input).unwrap(), "claude", NOW).is_err());
-        input = payload("claude");
-        input[0]["usage"]["dataConfidence"] = json!("estimated");
-        assert_eq!(
-            normalize(&serde_json::to_vec(&input).unwrap(), "claude", NOW),
-            Err(Failure::Estimated)
-        );
     }
+    /// CodexBar 0.74.1 readings: each weekly role, repeat, tertiary lane, confidence and scoped
+    /// extra normalizes as EON-C27 says (eon-8jdmw, eon-kgmlz).
+    #[test]
+    fn claude_weekly_roles_equality_and_confidence_follow_codexbar() {
+        let fixture = payload("claude");
+        let five = QuotaWindow {
+            duration_minutes: 300,
+            remaining_percent: 76,
+            resets_at: None,
+            scope: None,
+        };
+        let week = QuotaWindow {
+            duration_minutes: 10080,
+            remaining_percent: 98,
+            resets_at: Some(1_792_443_599),
+            ..five.clone()
+        };
+        let usage = &fixture[0]["usage"];
+        let mut weeks = [(); 4].map(|()| usage["secondary"].clone());
+        weeks[1]["usedPercent"] = json!(3);
+        weeks[2]["resetsAt"] = json!("2026-10-19T21:59:59Z");
+        weeks[3].as_object_mut().unwrap().remove("resetsAt");
+        let with = |remaining_percent, resets_at| QuotaWindow {
+            remaining_percent,
+            resets_at,
+            ..week.clone()
+        };
+        let week_windows = [
+            week.clone(),
+            with(97, week.resets_at),
+            with(
+                week.remaining_percent,
+                week.resets_at.map(|reset| reset + 3600),
+            ),
+            with(week.remaining_percent, None),
+        ];
+        let mut hourly = five.clone();
+        hourly.duration_minutes = 60;
+        let primaries: Vec<(Value, Option<QuotaWindow>)> = [
+            (Value::Null, None),
+            (usage["primary"].clone(), Some(five)),
+            (json!({"usedPercent":23.5,"windowMinutes":60}), Some(hourly)),
+        ]
+        .into_iter()
+        .chain(weeks.into_iter().zip(week_windows.map(Some)))
+        .collect();
+        let fable = json!([{"id":"claude-weekly-scoped-fable","title":"Fable only",
+            "window":{"usedPercent":40,"windowMinutes":10080,"resetsAt":"2026-10-19T20:59:59Z"}}]);
+        let mut fable_window = with(60, week.resets_at);
+        fable_window.scope = Some("Fable".into());
+        let lane = json!({"usedPercent":60,"windowMinutes":10080});
+        let confidences = [None, Some(json!("exact")), Some(json!("percentOnly"))]
+            .into_iter()
+            .chain(["estimated", "unknown", "authoritative"].map(|c| Some(json!(c))))
+            .chain([Some(Value::Null), Some(json!(1))]);
+        let (mut cases, mut failures) = (0, Vec::new());
+        for provider in ["codex", "claude"] {
+            let claude = provider == "claude";
+            for (role, (primary, primary_window)) in primaries.iter().enumerate() {
+                for weekly_secondary in [true, false] {
+                    for tertiary in [&Value::Null, &lane, &json!(1)] {
+                        for confidence in confidences.clone() {
+                            for extras in [None, Some(&fable)] {
+                                let mut input = payload(provider);
+                                let usage = &mut input[0]["usage"];
+                                usage["primary"] = primary.clone();
+                                if !weekly_secondary {
+                                    usage["secondary"] = Value::Null;
+                                }
+                                usage["tertiary"] = tertiary.clone();
+                                if let Some(confidence) = &confidence {
+                                    usage["dataConfidence"] = confidence.clone();
+                                }
+                                if let Some(extras) = extras {
+                                    usage["extraRateWindows"] = extras.clone();
+                                }
+                                let expected = (|| {
+                                    let measured = confidence.as_ref().map(Value::as_str);
+                                    if !matches!(
+                                        measured,
+                                        None | Some(Some("exact" | "percentOnly"))
+                                    ) {
+                                        return Err(Failure::Estimated);
+                                    }
+                                    if (!claude && !tertiary.is_null()) || (claude && role == 2) {
+                                        return Err(Failure::InvalidWindow);
+                                    }
+                                    // Claude's lone weekly primary is a scoped lane, never its week.
+                                    let lane = claude && !weekly_secondary && role >= 3;
+                                    let mut windows: Vec<_> =
+                                        primary_window.iter().filter(|_| !lane).cloned().collect();
+                                    if weekly_secondary {
+                                        match windows.first() {
+                                            Some(first) if *first == week => {}
+                                            Some(first) if first.duration_minutes == 10080 => {
+                                                return Err(Failure::InvalidWindow);
+                                            }
+                                            _ => windows.push(week.clone()),
+                                        }
+                                    }
+                                    if claude && extras.is_some() {
+                                        windows.push(fable_window.clone());
+                                    }
+                                    Ok((!windows.is_empty()).then_some((NOW, windows)))
+                                })();
+                                let actual =
+                                    normalize(&serde_json::to_vec(&input).unwrap(), provider, NOW)
+                                        .map(|quota| quota.map(|q| (q.observed_at, q.windows)));
+                                if actual != expected {
+                                    failures.push((input, actual, expected));
+                                }
+                                cases += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} cells: {failures:#?}",
+            failures.len()
+        );
+        assert_eq!(cases, 2 * 7 * 2 * 3 * 8 * 2, "frontier");
+    }
+
     #[test]
     fn retained_observations_age_and_expire_without_invented_resets() {
         let quota = normalize(
@@ -1684,73 +1711,167 @@ mod tests {
         }
     }
 
+    pub(super) fn quota_snapshot(quotas: &Quotas) -> Snapshot {
+        let mut snapshot = Snapshot {
+            focus: None,
+            input_lock: crate::fixtures::input_lock(),
+            input_locked: false,
+            released_shortcuts: Default::default(),
+            generation: "g1-00000000000000000000000000000001".into(),
+            created_build: "g1-00000000000000000000000000000001".into(),
+            active_build: "g1-00000000000000000000000000000001".into(),
+            workspace: String::new(),
+            active_workspace: String::new(),
+            workspaces: vec![],
+            active_tab: String::new(),
+            geometry: PopupGeometry {
+                side_margin: 0.0,
+                vertical_margin: 0.0,
+            },
+            entries: vec![],
+            tabs: vec![],
+            codex_quota: None,
+            claude_quota: None,
+            google_quota: None,
+            google_quota_failure: None,
+            codex_quota_failure: None,
+            claude_quota_failure: None,
+            running: None,
+            busy: None,
+            sidebar: Sidebar::Off,
+            attention_queue: vec![],
+        };
+        quotas.apply(&mut snapshot);
+        snapshot
+    }
+
     #[test]
     fn workers_isolate_failure_and_bound_output_timeout_and_shutdown() {
-        let root = super::super::supervisor::temporary_directory();
-        let program = root.join("backend");
-        let (fixture, now) = fresh("codex");
-        let quota = normalize(&serde_json::to_vec(&fixture).unwrap(), "codex", now)
+        let root = TempDir::private();
+        let program = root.join("blocked");
+        let (fixture, observed_at) = fresh("codex");
+        let quota = normalize(&serde_json::to_vec(&fixture).unwrap(), "codex", observed_at)
             .unwrap()
             .unwrap();
+        let started = root.join("started");
+        let release = root.join("release");
         script(
             &program,
             &format!(
-                "if [ \"$3\" = claude ]; then sleep 30; else printf '%s' '{}'; fi",
-                serde_json::to_string(&fixture).unwrap()
+                "[ \"$3\" != codex ] || : > '{}'
+                until [ -e '{}' ]; do sleep 0.1; done
+                exit 3",
+                started.display(),
+                release.display(),
             ),
         );
-        let (_stop, stopped) = mpsc::channel();
-        let started = Instant::now();
-        assert_eq!(
-            fetch(&program, "claude", Duration::from_millis(50), &stopped),
-            Err(Failure::Deadline)
-        );
-        assert!(started.elapsed() < Duration::from_secs(1));
-        let quotas = Quotas::start_every(
-            &program,
-            Duration::from_secs(1),
-            None,
-            &["codex_quota_5h", "claude_quota_5h"].map(String::from),
-        );
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while quotas.codex.snapshot().is_none() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(10));
+        let watchdog = Duration::from_secs(30);
+        let (done, finished) = mpsc::channel();
+        let blocked = thread::spawn({
+            let release = release.clone();
+            move || {
+                let (stopped, _stop) = io::pipe().unwrap();
+                assert_eq!(
+                    fetch(&program, "claude", Duration::from_millis(50), &stopped),
+                    Err(Failure::Deadline)
+                );
+                done.send(()).unwrap();
+
+                let clock = ManualClock::starting_at(T0);
+                let worker = Provider::start(
+                    program,
+                    "codex",
+                    UNIT,
+                    watchdog * 2,
+                    Arc::default(),
+                    None,
+                    false,
+                    Clock::Manual(Arc::clone(&clock)),
+                    None,
+                );
+                while !started.exists() && !release.exists() {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                assert!(started.exists(), "the shutdown fixture never started");
+                let failure = Arc::clone(&worker.failure);
+                drop(worker);
+                assert!(
+                    clock.lock().workers.is_empty(),
+                    "shutdown left the worker running"
+                );
+                assert!(
+                    failure.lock().unwrap().is_none(),
+                    "the read was not cancelled"
+                );
+                done.send(()).unwrap();
+            }
+        });
+        let deadline = finished.recv_timeout(watchdog);
+        let shutdown = deadline.and_then(|()| finished.recv_timeout(watchdog));
+        if shutdown.is_err() {
+            // Let the fixture exit even if cancellation regressed.
+            fs::write(release, "").unwrap();
         }
-        assert_eq!(
-            quotas.codex.snapshot().unwrap().windows[0].remaining_percent,
-            76
-        );
-        assert!(quotas.claude.snapshot().is_none());
-        let started = Instant::now();
-        drop(quotas);
-        assert!(started.elapsed() < Duration::from_secs(1));
+        deadline.expect("deadline did not terminate the blocked backend");
+        shutdown.expect("shutdown did not cancel the blocked read");
+        blocked.join().unwrap();
+
+        let clock = ManualClock::starting_at(T0);
         let provider = Provider::start(
             root.join("missing"),
             "codex",
-            Duration::from_millis(20),
+            UNIT,
             Duration::from_secs(1),
             Arc::default(),
             None,
             false,
-            Clock::System,
+            Clock::Manual(Arc::clone(&clock)),
             None,
         );
+        clock.settle();
         *provider.quota.lock().unwrap() = Some(quota.clone());
-        // Several 20 ms intervals of failed reads leave a recent reading fresh, and say why.
-        thread::sleep(Duration::from_millis(200));
+        *provider.failure.lock().unwrap() = None;
+        let before_start_failure = epoch_seconds().unwrap();
+        clock.advance_to(T0 + milliseconds(UNIT));
+        clock.settle();
         let retained = provider.snapshot().unwrap();
         assert_eq!(retained.state, CodexQuotaState::Fresh);
-        assert_eq!(retained.windows[0].remaining_percent, 76);
+        assert_eq!(retained.windows, quota.windows);
         let failure = provider.failure().unwrap();
         assert_eq!(failure.reason, Failure::Start);
-        assert!(failure.at.abs_diff(epoch_seconds().unwrap()) < 5);
+        assert!((before_start_failure..=epoch_seconds().unwrap()).contains(&failure.at));
         drop(provider);
+        let (stopped, _stop) = io::pipe().unwrap();
         let program = root.join("flood");
         script(&program, "while :; do printf '%01024d' 0; done");
-        assert_eq!(
-            fetch(&program, "codex", Duration::from_secs(1), &stopped),
-            Err(Failure::OutputLimit)
+        use std::os::unix::process::ExitStatusExt;
+        // Real processes can reach either bound first; fetch_with pins the byte cap.
+        let fetched = fetch(&program, "codex", Duration::from_secs(1), &stopped)
+            .map(|bytes| bytes.map(|b| b.len()));
+        assert!(
+            matches!(fetched, Err(Failure::OutputLimit | Failure::Deadline)),
+            "flood: expected OutputLimit or Deadline, got {fetched:?}"
         );
+        let cap_bin = Path::new("/managed/codexbar");
+        let (ok, over) = (Ok(Some(MAX_BYTES)), Err(Failure::OutputLimit));
+        for (label, provider, chunks, expected) in [
+            ("exact cap", "codex", &[MAX_BYTES][..], ok),
+            ("split cap", "claude", &[8192, MAX_BYTES - 8192], ok),
+            ("over cap", "codex", &[MAX_BYTES + 1], over),
+            ("split over", "claude", &[MAX_BYTES, 1], over),
+        ] {
+            let result = fetch_with(cap_bin, provider, |command, remaining| {
+                assert!(command.get_args().any(|arg| arg == provider), "{label}");
+                let mut total = 0usize;
+                for &chunk in chunks {
+                    consume_output(remaining, chunk)?;
+                    total += chunk;
+                }
+                Ok(Some((vec![b'0'; total], process::ExitStatus::from_raw(0))))
+            });
+            let len = result.map(|bytes| bytes.map(|b| b.len()));
+            assert_eq!(len, expected, "{label}");
+        }
         let program = root.join("exits");
         script(&program, "exit 3");
         assert_eq!(
@@ -1787,84 +1908,76 @@ mod tests {
         // clears it; each provider's failure reaches its own snapshot field (eon-d0kyj).
         let mut rejected = fixture.clone();
         rejected[0]["usage"]["dataConfidence"] = json!("estimated");
-        let program = root.join("rejects");
-        script(
-            &program,
+        let reject = root.join("reject");
+        let claude_started = root.join("claude-started");
+        let finish_claude = root.join("finish-claude");
+        logging_backend(
+            &root,
             &format!(
-                "[ \"$3\" = claude ] && exit 3
-                count=$(cat '{count}' 2>/dev/null || echo 0); echo $((count + 1)) > '{count}'
-                case $count in 0) printf '%s' '{good}';; 1) printf '%s' '{rejected}';;
-                *) until [ -e '{go}' ]; do sleep 0.01; done; printf '%s' '{good}';; esac",
-                count = root.join("count").display(),
-                go = root.join("go").display(),
-                good = serde_json::to_string(&fixture).unwrap(),
-                rejected = serde_json::to_string(&rejected).unwrap(),
+                "wait_for_file() {{ until [ -e \"$1\" ]; do sleep 0.1; done; }}
+                if [ \"$3\" = claude ]; then
+                    : > '{started}'
+                    wait_for_file '{finish}'
+                    exit 3
+                fi
+                wait_for_file '{started}'
+                if [ -e '{reject}' ]; then printf '%s' '{rejected}'; else printf '%s' '{fixture}'; fi",
+                started = claude_started.display(),
+                finish = finish_claude.display(),
+                reject = reject.display(),
             ),
         );
-        let quotas = Quotas::start_every(
-            &program,
-            Duration::from_millis(1),
+        let (clock, quotas, _) = virtual_quotas(
+            &root,
             None,
             &["codex_quota_5h", "claude_quota_5h"].map(String::from),
         );
-        let mut snapshot = Snapshot {
-            focus: None,
-            input_lock: crate::fixtures::input_lock(),
-            input_locked: false,
-            released_shortcuts: Default::default(),
-            generation: "g1-00000000000000000000000000000001".into(),
-            created_build: "g1-00000000000000000000000000000001".into(),
-            active_build: "g1-00000000000000000000000000000001".into(),
-            workspace: String::new(),
-            active_workspace: String::new(),
-            workspaces: vec![],
-            active_tab: String::new(),
-            geometry: eon_workspace_protocol::v51::PopupGeometry {
-                side_margin: 0.0,
-                vertical_margin: 0.0,
-            },
-            entries: vec![],
-            tabs: vec![],
-            codex_quota: None,
-            claude_quota: None,
-            google_quota: None,
-            google_quota_failure: None,
-            codex_quota_failure: None,
-            claude_quota_failure: None,
-            running: None,
-            busy: None,
-            sidebar: eon_workspace_protocol::v51::Sidebar::Off,
-            attention_queue: vec![],
-        };
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while (snapshot.codex_quota_failure.is_none() || snapshot.claude_quota_failure.is_none())
-            && Instant::now() < deadline
-        {
-            thread::sleep(Duration::from_millis(5));
-            quotas.apply(&mut snapshot);
+        // Codex can answer only after Claude starts, and Claude needs our release to exit.
+        let publish_by = Instant::now() + watchdog;
+        while quotas.codex.snapshot().is_none() && Instant::now() < publish_by {
+            thread::sleep(Duration::from_millis(10));
         }
-        let failure = snapshot.codex_quota_failure.unwrap();
-        assert_eq!(failure.reason, Failure::Estimated);
-        assert!(failure.at.abs_diff(epoch_seconds().unwrap()) < 5);
+        let mut snapshot = quota_snapshot(&quotas);
+        fs::write(finish_claude, "").unwrap();
+        assert!(snapshot.claude_quota_failure.is_none());
         assert_eq!(
-            snapshot.codex_quota.as_ref().unwrap().windows,
+            snapshot
+                .codex_quota
+                .as_ref()
+                .expect("Codex did not publish while Claude was blocked")
+                .windows,
             quota.windows
         );
+        assert!(snapshot.codex_quota_failure.is_none());
+
+        clock.settle();
+        quotas.apply(&mut snapshot);
         assert_eq!(
             snapshot.claude_quota_failure.unwrap().reason,
             Failure::ExitStatus
         );
         assert!(snapshot.claude_quota.is_none());
-        fs::write(root.join("go"), "").unwrap();
+
+        fs::write(&reject, "").unwrap();
+        let before_rejection = epoch_seconds().unwrap();
+        clock.advance_to(T0 + milliseconds(UNIT * CODEX_UNITS));
+        clock.settle();
         quotas.apply(&mut snapshot);
-        while snapshot.codex_quota_failure.is_some() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-            quotas.apply(&mut snapshot);
-        }
+        let failure = snapshot.codex_quota_failure.unwrap();
+        assert_eq!(failure.reason, Failure::Estimated);
+        assert!((before_rejection..=epoch_seconds().unwrap()).contains(&failure.at));
+        assert_eq!(
+            snapshot.codex_quota.as_ref().unwrap().windows,
+            quota.windows
+        );
+
+        fs::remove_file(reject).unwrap();
+        clock.advance_to(T0 + milliseconds(UNIT * CODEX_UNITS * 2));
+        clock.settle();
+        quotas.apply(&mut snapshot);
         assert!(snapshot.codex_quota_failure.is_none());
         assert!(snapshot.codex_quota.is_some());
         drop(quotas);
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Virtual time for the provider workers of one `Quotas`: it moves only when a test calls
@@ -1922,11 +2035,11 @@ mod tests {
         }
 
         /// Parks worker `id` until the clock reaches `wait` from now (false) or a stop arrives
-        /// (true). The stop channel is checked under the lock `wake` takes, so none is lost.
+        /// (true). The stop pipe is checked under the lock `wake` takes, so none is lost.
         pub(super) fn wait(
             &self,
             id: u64,
-            stop: &mpsc::Receiver<()>,
+            stop: &PipeReader,
             park: &Mutex<Park>,
             wait: Duration,
         ) -> bool {
@@ -2028,12 +2141,13 @@ mod tests {
 
     #[test]
     fn update_resume_floor_uses_local_time_and_leaves_unusable_schedules_untouched() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::private();
         let store = root.join("quota");
-        fs::create_dir(&store).unwrap();
+        crate::supervisor::prepare_runtime(&store).unwrap();
         let claude = store.join("claude.schedule");
         let google = store.join("google.schedule");
         fs::write(&claude, b"partial").unwrap();
+        fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         logging_backend(&root, "echo '{}'");
         script(
             &root.join("agy"),
@@ -2090,7 +2204,6 @@ mod tests {
         advance(300);
         assert_eq!(calls().lines().filter(|line| *line == "google").count(), 1);
         drop(quotas);
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Advances to each `(seconds after T0, Claude reads, Codex reads)` and checks the counts
@@ -2113,7 +2226,7 @@ mod tests {
 
     #[test]
     fn claude_retries_once_soon_then_backs_off_without_a_usable_schedule() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::private();
         let blocked = root.join("not-a-directory");
         fs::write(&blocked, "").unwrap();
         let widgets = ["codex_quota_5h", "claude_quota_5h"].map(String::from);
@@ -2159,12 +2272,11 @@ mod tests {
             assert_eq!(reads(), (4, 8));
             drop(quotas);
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn claude_failures_other_than_provider_errors_keep_the_300_unit_interval() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::private();
         let (codex, _) = fresh("codex");
         // Claude's read fails without a provider error; Codex's succeeds.
         logging_backend(
@@ -2188,12 +2300,11 @@ mod tests {
         quotas.show(&["codex_quota_5h", "claude_quota_7d"].map(String::from));
         expect_reads(&clock, &reads, &[(359, 2, 3), (599, 2, 4), (600, 3, 4)]);
         drop(quotas);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn claude_is_read_once_across_supervisors_and_backs_off_after_provider_errors() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::private();
         let program = root.join("backend");
         let mode = root.join("mode");
         let calls = root.join("calls");
@@ -2309,12 +2420,11 @@ mod tests {
         );
         assert!(quotas.iter().all(|q| q.claude.snapshot().is_some()));
         drop(quotas);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn invalid_claude_schedules_allow_an_immediate_read() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::private();
         let program = root.join("backend");
         let store = root.join("quota");
         fs::create_dir(&store).unwrap();
@@ -2335,14 +2445,11 @@ mod tests {
                 Some(store.clone()),
                 &["claude_quota_5h"].map(String::from),
             );
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while quotas.claude.snapshot().is_none() && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(5));
-            }
-            assert!(quotas.claude.snapshot().is_some(), "{invalid}");
+            wait_until(&invalid, Duration::from_secs(2), || {
+                quotas.claude.snapshot().is_some()
+            });
             drop(quotas);
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2410,7 +2517,7 @@ mod tests {
             |_, _, _| Some(false),
         );
         assert!(bounded.next_at < u64::MAX);
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::private();
         let path = root.join("schedule");
         let mut file = open_schedule(&path, true).unwrap();
         for reason in [
@@ -2454,14 +2561,14 @@ mod tests {
             assert!(load_schedule(&mut file, 0, Duration::from_secs(7200)).is_none());
         }
         drop(file);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn failed_schedule_rewrites_keep_the_in_memory_backoff() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::private();
         let path = root.join("claude.schedule");
         fs::write(&path, "partial").unwrap();
+        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         let mut read_only = fs::File::open(&path).unwrap();
         let failure = QuotaFailure {
             at: NOW,
@@ -2557,12 +2664,11 @@ mod tests {
         assert!(!shared);
         assert_eq!(locked_out.failures, 3);
         drop(held);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn claude_peers_adopt_newer_readings_and_clear_only_successful_missing_quota() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::private();
         let store = root.join("quota");
         let path = store.join("claude.json");
         let schedule_path = store.join("claude.schedule");
@@ -2601,11 +2707,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let wait = |condition: &dyn Fn() -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while !condition() && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(5));
-            }
-            assert!(condition());
+            wait_until("Claude peer readings", Duration::from_secs(2), condition)
         };
         wait(&|| {
             quotas
@@ -2650,12 +2752,11 @@ mod tests {
                 .all(|q| q.claude.snapshot().is_none() && q.claude.failure().is_none())
         });
         drop(quotas);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn stored_readings_outlive_the_supervisor_and_bad_ones_are_ignored() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::private();
         let store = root.join("quota");
         let widgets = ["codex_quota_5h", "claude_quota_5h"].map(String::from);
         let shown = |quotas: &Quotas| {
@@ -2681,6 +2782,18 @@ mod tests {
             &widgets,
         );
         assert_eq!(shown(&quotas).unwrap().windows[0].remaining_percent, 76);
+        // Identity reaches neither stored readings nor the snapshot, whose fields Debug all shows.
+        let claude = payload("claude");
+        let quota = normalize(&serde_json::to_vec(&claude).unwrap(), "claude", NOW).unwrap();
+        save(&root.join("claude-identity.json"), quota.as_ref());
+        let mut snapshot = quota_snapshot(&quotas);
+        snapshot.claude_quota = quota.map(claude_quota);
+        let read = |name| fs::read_to_string(name).unwrap();
+        let stored = read(store.join("codex.json")) + &read(root.join("claude-identity.json"));
+        for text in IDENTITY {
+            assert!(claude[0]["usage"].to_string().contains(text));
+            assert!(!format!("{stored}{snapshot:?}").contains(text));
+        }
         drop(quotas);
         assert!(!store.join("claude.json").exists());
         // A later supervisor whose every read fails, as a rate-limited one's does, shows it.
@@ -2751,6 +2864,16 @@ mod tests {
         long.push(b'x');
         fs::write(&path, long).unwrap();
         assert!(load(&path, "codex", now).is_none());
+        // Only its owner's private regular file is a reading: not a loose file or a link to one.
+        save(&path, Some(&stored));
+        assert!(load(&path, "codex", now).is_some());
+        let (link, loose) = (store.join("link.json"), store.join("loose.json"));
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        fs::write(&loose, fs::read(&path).unwrap()).unwrap();
+        fs::set_permissions(&loose, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+        for unsafe_reading in [&link, &loose] {
+            assert!(load(unsafe_reading, "codex", now).is_none());
+        }
         // A successful read that finds no quota clears the stored reading too.
         save(&path, Some(&stored));
         let mut empty = fixture;
@@ -2785,7 +2908,6 @@ mod tests {
         });
         save(&path, Some(&scoped));
         assert_eq!(load(&path, "claude", now).unwrap().windows, scoped.windows);
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Every entry in `directory` with its length and modification time.
@@ -2808,7 +2930,7 @@ mod tests {
 
     #[test]
     fn stored_facts_stand_in_for_a_window_only_when_certain() {
-        let root = super::super::supervisor::temporary_directory();
+        let root = TempDir::private();
         let store = root.join("quota");
         let soon = || Instant::now() + Duration::from_secs(2);
         // Without a store nothing is read and nothing is created.
@@ -2893,6 +3015,14 @@ mod tests {
         );
         assert!(started.elapsed() < Duration::from_secs(1));
         drop(writer);
+        // A reader beside another reader is not refused; a writer would be.
+        let reader = fs::File::open(&schedule).unwrap();
+        reader.lock_shared().unwrap();
+        assert!(stored_facts(&store, "claude", soon()).is_ok());
+        let writer = fs::File::open(&schedule).unwrap();
+        let held = crate::platform::lock_until(&writer, false, Instant::now());
+        assert!(matches!(held, Err(fs::TryLockError::WouldBlock)));
+        drop(reader);
         fs::write(&schedule, "{").unwrap();
         assert_eq!(
             stored_facts(&store, "claude", soon()),
@@ -2944,7 +3074,6 @@ mod tests {
         }
         fs::write(&path, "not json").unwrap();
         assert_eq!(stored_facts(&store, "codex", soon()), Err(invalid));
-        fs::remove_dir_all(root).unwrap();
     }
 }
 

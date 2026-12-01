@@ -421,14 +421,14 @@ fn consume(
         TabRead::Complete(tabs) => tabs,
         TabRead::End(end) => return write_end(output, end, json),
     };
-    let state = state_json(subscribed.snapshot.as_ref(), &tabs);
-    let mut text = if json {
-        format!(
-            "{{\"type\":\"snapshot\",\"stream\":\"{}\",\"seq\":{seq},\"resumed\":{},\"generation\":\"{}\",\"window\":",
-            json_escape(&subscribed.stream),
-            subscribed.snapshot.is_none(),
-            json_escape(&subscribed.generation)
-        )
+    let text = if json {
+        json_text(&object! {
+            r#type: "snapshot", stream: &subscribed.stream, seq,
+            resumed: subscribed.snapshot.is_none(), generation: &subscribed.generation,
+            window: &subscribed.window,
+            caller: subscribed.caller.as_ref().map(projection::caller_json),
+            #[serde(flatten)] state: state_json(subscribed.snapshot.as_ref(), &tabs),
+        })
     } else {
         counts(
             "snapshot",
@@ -438,23 +438,6 @@ fn consume(
             &tabs,
         )
     };
-    if json {
-        projection::json_option(&mut text, subscribed.window.as_deref());
-        text.push_str(",\"caller\":");
-        if let Some(caller) = &subscribed.caller {
-            text.push_str(&format!(
-                "{{\"terminal\":\"{}\",\"tab\":\"{}\",{}}}",
-                json_escape(&caller.terminal),
-                json_escape(&caller.tab),
-                projection::target_id_json(&caller.id)
-            ));
-        } else {
-            text.push_str("null");
-        }
-        text.push(',');
-        text.push_str(&state);
-        text.push('}');
-    }
     writeln!(output, "{text}")?;
     output.flush()?;
     loop {
@@ -471,11 +454,13 @@ fn consume(
                     TabRead::End(end) => return write_end(output, end, json),
                 };
                 if json {
-                    format!(
-                        "{{\"type\":\"gap\",\"seq\":{seq},\"reason\":\"overflow\",\"snapshot\":{{\"generation\":\"{}\",{}}}}}",
-                        json_escape(&subscribed.generation),
-                        state_json(Some(&gap.snapshot), &tabs)
-                    )
+                    json_text(&object! {
+                        r#type: "gap", seq, reason: "overflow",
+                        snapshot: object! {
+                            generation: &subscribed.generation,
+                            #[serde(flatten)] state: state_json(Some(&gap.snapshot), &tabs),
+                        },
+                    })
                 } else {
                     counts("gap", seq, &subscribed.stream, Some(&gap.snapshot), &tabs)
                 }
@@ -495,17 +480,15 @@ fn write_end(output: &mut impl Write, end: wire::End, json: bool) -> std::io::Re
         wire::End::TooSlow => ("too-slow", 1),
         wire::End::Updating => ("updating", 1),
     };
-    let mut text = if json {
-        format!("{{\"type\":\"end\",\"reason\":\"{reason}\"")
+    let text = if json {
+        let generation = match &end {
+            wire::End::Ended { generation } => Some(object! { generation }),
+            _ => None,
+        };
+        json_text(&object! { r#type: "end", reason, #[serde(flatten)] generation })
     } else {
         format!("end {reason}")
     };
-    if json {
-        if let wire::End::Ended { generation } = end {
-            text.push_str(&format!(",\"generation\":\"{}\"", json_escape(&generation)));
-        }
-        text.push('}');
-    }
     writeln!(output, "{text}")?;
     output.flush()?;
     Ok(status)
@@ -580,76 +563,47 @@ fn counts(
     )
 }
 
-fn array<T>(items: &[T], render: impl Fn(&mut String, &T)) -> String {
-    let mut output = String::from("[");
-    for (index, item) in items.iter().enumerate() {
-        if index != 0 {
-            output.push(',');
-        }
-        render(&mut output, item);
+fn entry_json(entry: &wire::WorkspaceEntry) -> impl Serialize {
+    object! {
+        #[serde(flatten)]
+        session: projection::workspace_json(&entry.workspace, entry.workspace.recency == 0),
+        active_tab: &entry.active_tab,
     }
-    output.push(']');
-    output
 }
-fn entry_json(output: &mut String, entry: &wire::WorkspaceEntry) {
-    projection::json_workspace(output, &entry.workspace, entry.workspace.recency == 0);
-    output.pop();
-    output.push_str(",\"active_tab\":");
-    projection::json_option(output, Some(&entry.active_tab));
-    output.push('}');
+fn queue_json(queue: &[wire::QueueItem]) -> impl Serialize {
+    queue
+        .iter()
+        .map(|entry| {
+            object! {
+                session: &entry.workspace, tab: &entry.tab, target: &entry.target,
+                state: projection::attention_name(entry.state),
+            }
+        })
+        .collect::<Vec<_>>()
 }
-fn queue_json(queue: &[wire::QueueItem]) -> String {
-    array(queue, |output, entry| {
-        output.push_str(&format!(
-            "{{\"session\":\"{}\",\"tab\":\"{}\",\"target\":\"{}\",\"state\":\"{}\"}}",
-            json_escape(&entry.workspace),
-            json_escape(&entry.tab),
-            json_escape(&entry.target),
-            projection::attention_name(entry.state)
-        ));
-    })
-}
-fn state_json(snapshot: Option<&wire::WindowSnapshot>, tabs: &[wire::Tabs]) -> String {
-    let Some(snapshot) = snapshot else {
-        return "\"created_build\":null,\"active_build\":null,\"sessions\":null,\"tabs\":null,\"attention_queue\":null,\"busy\":null".into();
-    };
-    let mut busy = String::new();
-    projection::json_busy(
-        &mut busy,
-        snapshot
-            .busy
-            .as_ref()
-            .map(|terminals| wire::BusyTerminals {
-                terminals: terminals.clone(),
-                omitted: 0,
-            })
-            .as_ref(),
-        true,
-    );
-    let tabs = array(
-        &tabs
-            .iter()
-            .flat_map(|group| group.tabs.iter().map(move |tab| (&group.workspace, tab)))
-            .collect::<Vec<_>>(),
-        |output, (session, tab)| {
-            projection::json_tab(output, tab);
-            output.pop();
-            output.push_str(",\"session\":");
-            projection::json_option(output, Some(session));
-            output.push('}');
-        },
-    );
-    format!(
-        "\"created_build\":\"{}\",\"active_build\":\"{}\",\"sessions\":{},\"tabs\":{tabs},\"attention_queue\":{},\"busy\":{busy}",
-        json_escape(&snapshot.created_build),
-        json_escape(&snapshot.active_build),
-        array(&snapshot.workspaces, entry_json),
-        queue_json(&snapshot.attention_queue)
-    )
+/// A snapshot's window state, every key null for a resumed stream.
+fn state_json<'a>(
+    snapshot: Option<&'a wire::WindowSnapshot>,
+    tabs: &'a [wire::Tabs],
+) -> impl Serialize {
+    object! {
+        created_build: snapshot.map(|snapshot| &snapshot.created_build),
+        active_build: snapshot.map(|snapshot| &snapshot.active_build),
+        sessions: snapshot
+            .map(|snapshot| snapshot.workspaces.iter().map(entry_json).collect::<Vec<_>>()),
+        tabs: snapshot.map(|_| tabs.iter()
+            .flat_map(|group| group.tabs.iter().map(|tab| object! {
+                #[serde(flatten)] tab: projection::tab_json(tab), session: &group.workspace,
+            }))
+            .collect::<Vec<_>>()),
+        attention_queue: snapshot.map(|snapshot| queue_json(&snapshot.attention_queue)),
+        busy: snapshot.map(|snapshot| snapshot.busy.as_ref()
+            .map(|terminals| projection::busy_json(terminals, 0, true))),
+    }
 }
 
 fn event_line(event: &wire::Event, json: bool) -> String {
-    use projection::{attention_name, human_attention, json_attention, json_option};
+    use projection::human_attention;
     use wire::{Change, PaneChange as P, PopupChange as U, TabChange as T, WorkspaceChange as W};
     let (kind, name) = match &event.change {
         Change::Workspace { change, .. } => (
@@ -697,43 +651,74 @@ fn event_line(event: &wire::Event, json: bool) -> String {
         Change::Queue(_) => ("queue", "queue"),
         Change::Busy { .. } => ("busy", "busy"),
     };
-    let mut output = if json {
-        format!(
-            "{{\"type\":\"event\",\"seq\":{},\"kind\":\"{kind}\",\"event\":\"{name}\"",
-            event.seq
-        )
-    } else {
-        format!("{} {name}", event.seq)
-    };
+    if json {
+        return event_json(event, kind, name);
+    }
+    let mut output = format!("{} {name}", event.seq);
     match &event.change {
         Change::Workspace { workspace, .. } => {
-            if json {
-                output.push_str(",\"session\":");
-                entry_json(&mut output, workspace);
-            } else {
-                output.push_str(&format!(" session={}", workspace.workspace.id));
+            output.push_str(&format!(" session={}", workspace.workspace.id));
+        }
+        Change::Tab { workspace, tab, .. } => {
+            output.push_str(&format!(" session={workspace} tab={}", tab.id));
+        }
+        Change::Pane {
+            workspace,
+            tab,
+            pane,
+            ..
+        } => {
+            output.push_str(&format!(
+                " session={workspace} tab={tab} pane={} terminal={}",
+                pane.id, pane.session
+            ));
+        }
+        Change::Popup {
+            workspace,
+            tab,
+            popup,
+            ..
+        } => {
+            output.push_str(&format!(
+                " session={workspace} tab={tab} popup={} terminal={}",
+                popup.id, popup.session
+            ));
+        }
+        Change::Attention {
+            target, attention, ..
+        } => {
+            target_fields(&mut output, target);
+            output.push(' ');
+            output.push_str(&human_attention(attention.as_ref()));
+        }
+        Change::Queue(queue) => output.push_str(&format!(" targets={}", queue.len())),
+        Change::Busy { target, busy, name } => {
+            target_fields(&mut output, target);
+            output.push_str(&format!(" busy={busy}"));
+            if let Some(name) = name {
+                output.push_str(&format!(" name={}", name.escape_debug()));
             }
         }
+    }
+    output
+}
+fn event_json(event: &wire::Event, kind: &str, name: &str) -> String {
+    use projection::{attention_json, attention_name, target_json};
+    use wire::Change;
+    let head = object! { r#type: "event", seq: event.seq, kind, event: name };
+    match &event.change {
+        Change::Workspace { workspace, .. } => json_text(&object! {
+            #[serde(flatten)] head, session: entry_json(workspace),
+        }),
         Change::Tab {
             workspace,
             tab,
             tabs,
             ..
-        } => {
-            if json {
-                output.push_str(&format!(
-                    ",\"session\":\"{}\",\"tab\":",
-                    json_escape(workspace)
-                ));
-                projection::json_tab(&mut output, tab);
-                if let Some(tabs) = tabs {
-                    output.push_str(",\"tabs\":");
-                    output.push_str(&array(tabs, |output, id| json_option(output, Some(id))));
-                }
-            } else {
-                output.push_str(&format!(" session={workspace} tab={}", tab.id));
-            }
-        }
+        } => json_text(&object! {
+            #[serde(flatten)] head, session: workspace, tab: projection::tab_json(tab),
+            #[serde(flatten)] tabs: tabs.as_ref().map(|tabs| object! { tabs }),
+        }),
         Change::Pane {
             workspace,
             tab,
@@ -742,116 +727,49 @@ fn event_line(event: &wire::Event, json: bool) -> String {
             expanded,
             columns,
             ..
-        } => {
-            if json {
-                output.push_str(&format!(
-                    ",\"session\":\"{}\",\"tab\":\"{}\",\"pane\":",
-                    json_escape(workspace),
-                    json_escape(tab)
-                ));
-                projection::json_pane(&mut output, pane, *column, *expanded);
-                output.push_str(",\"columns\":");
-                output.push_str(&array(columns, |output, column| {
-                    output.push_str("{\"panes\":");
-                    output.push_str(&array(&column.panes, |output, pane| {
-                        json_option(output, Some(pane))
-                    }));
-                    output.push_str(",\"expanded\":");
-                    json_option(output, Some(&column.expanded));
-                    output.push('}');
-                }));
-            } else {
-                output.push_str(&format!(
-                    " session={workspace} tab={tab} pane={} terminal={}",
-                    pane.id, pane.session
-                ));
-            }
-        }
+        } => json_text(&object! {
+            #[serde(flatten)] head, session: workspace, tab,
+            pane: projection::pane_json(pane, *column, *expanded),
+            columns: columns.iter()
+                .map(|column| object! { panes: &column.panes, expanded: &column.expanded })
+                .collect::<Vec<_>>(),
+        }),
         Change::Popup {
             workspace,
             tab,
             popup,
             chosen,
             ..
-        } => {
-            if json {
-                output.push_str(&format!(
-                    ",\"session\":\"{}\",\"tab\":\"{}\",\"popup\":",
-                    json_escape(workspace),
-                    json_escape(tab)
-                ));
-                projection::json_popup(&mut output, popup, *chosen);
-            } else {
-                output.push_str(&format!(
-                    " session={workspace} tab={tab} popup={} terminal={}",
-                    popup.id, popup.session
-                ));
-            }
-        }
+        } => json_text(&object! {
+            #[serde(flatten)] head, session: workspace, tab,
+            popup: projection::snapshot_popup_json(popup, *chosen),
+        }),
         Change::Attention {
             target,
             previous,
             attention,
-        } => {
-            target_fields(&mut output, target, json);
-            if json {
-                output.push_str(",\"previous\":");
-                json_option(&mut output, previous.map(attention_name));
-                output.push_str(",\"attention\":");
-                json_attention(&mut output, attention.as_ref());
-            } else {
-                output.push(' ');
-                output.push_str(&human_attention(attention.as_ref()));
-            }
-        }
-        Change::Queue(queue) => {
-            if json {
-                output.push_str(",\"attention_queue\":");
-                output.push_str(&queue_json(queue));
-            } else {
-                output.push_str(&format!(" targets={}", queue.len()));
-            }
-        }
-        Change::Busy { target, busy, name } => {
-            target_fields(&mut output, target, json);
-            if json {
-                output.push_str(&format!(",\"busy\":{busy}"));
-                if *busy {
-                    output.push_str(",\"name\":");
-                    json_option(&mut output, name.as_deref());
-                }
-            } else {
-                output.push_str(&format!(" busy={busy}"));
-                if let Some(name) = name {
-                    output.push_str(&format!(" name={}", name.escape_debug()));
-                }
-            }
-        }
+        } => json_text(&object! {
+            #[serde(flatten)] head, #[serde(flatten)] target: target_json(target),
+            previous: previous.map(attention_name), attention: attention_json(attention.as_ref()),
+        }),
+        Change::Queue(queue) => json_text(&object! {
+            #[serde(flatten)] head, attention_queue: queue_json(queue),
+        }),
+        Change::Busy { target, busy, name } => json_text(&object! {
+            #[serde(flatten)] head, #[serde(flatten)] target: target_json(target), busy,
+            #[serde(flatten)] name: busy.then(|| object! { name }),
+        }),
     }
-    if json {
-        output.push('}');
-    }
-    output
 }
-fn target_fields(output: &mut String, target: &wire::TerminalTarget, json: bool) {
-    if json {
-        output.push_str(&format!(
-            ",\"session\":\"{}\",\"tab\":\"{}\",{},\"terminal\":\"{}\"",
-            json_escape(&target.workspace),
-            json_escape(&target.tab),
-            projection::target_id_json(&target.id),
-            json_escape(&target.terminal)
-        ));
-    } else {
-        let (noun, id) = match &target.id {
-            wire::TargetId::Pane(id) => ("pane", id),
-            wire::TargetId::Popup(id) => ("popup", id),
-        };
-        output.push_str(&format!(
-            " session={} tab={} {noun}={id} terminal={}",
-            target.workspace, target.tab, target.terminal
-        ));
-    }
+fn target_fields(output: &mut String, target: &wire::TerminalTarget) {
+    let (noun, id) = match &target.id {
+        wire::TargetId::Pane(id) => ("pane", id),
+        wire::TargetId::Popup(id) => ("popup", id),
+    };
+    output.push_str(&format!(
+        " session={} tab={} {noun}={id} terminal={}",
+        target.workspace, target.tab, target.terminal
+    ));
 }
 
 #[cfg(test)]
@@ -994,34 +912,28 @@ mod tests {
         ];
         let (status, output) = run(&messages, true).unwrap();
         assert_eq!(status, 0);
-        let lines = output
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(lines.len(), 3);
-        assert_eq!(
-            lines[0]["generation"],
-            "g1-00000000000000000000000000000001"
+        let state = concat!(
+            r#""created_build":"g1-00000000000000000000000000000002","#,
+            r#""active_build":"g1-00000000000000000000000000000003","sessions":[{"id":"s1","#,
+            r#""persistent_id":"0123456789abcdef0123456789abcdef0000000000000001","#,
+            r#""registration_error":null,"name":"a\"b","shown":true,"tabs":1,"attention":null,"#,
+            r#""recency":0,"active_tab":"t1"}],"tabs":[{"id":"t1","directory":"/home","#,
+            r#""pending":false,"selected_pane":"p1","selected_popup":null,"attention_rollup":null,"#,
+            r#""panes":[{"id":"p1","column":1,"expanded":true,"terminal":"terminal-1","#,
+            r#""endpoint":"/runtime/terminal-1.sock","live":true,"label":"p1","pinned_name":null,"#,
+            r#""tag":"work \"🦀\"","attention":null}],"popups":[],"session":"s1"}],"#,
+            r#""attention_queue":[],"busy":{"terminals":[],"omitted":0}"#
         );
-        for value in [&lines[0], &lines[1]["snapshot"]] {
-            assert_eq!(
-                value["created_build"],
-                "g1-00000000000000000000000000000002"
-            );
-            assert_eq!(value["active_build"], "g1-00000000000000000000000000000003");
-        }
-        assert_eq!(lines[0]["sessions"][0]["name"], "a\"b");
+        let generation = r#""generation":"g1-00000000000000000000000000000001""#;
         assert_eq!(
-            lines[0]["sessions"][0]["persistent_id"],
-            "0123456789abcdef0123456789abcdef0000000000000001"
+            output,
+            format!(
+                "{{\"type\":\"snapshot\",\"stream\":\"stream\",\"seq\":0,\"resumed\":false,{generation},\
+                 \"window\":null,\"caller\":null,{state}}}\n{{\"type\":\"gap\",\"seq\":3,\
+                 \"reason\":\"overflow\",\"snapshot\":{{{generation},{state}}}}}\n\
+                 {{\"type\":\"end\",\"reason\":\"targets-gone\"}}\n"
+            )
         );
-        assert_eq!(lines[0]["sessions"][0]["shown"], true);
-        assert_eq!(lines[0]["tabs"][0]["session"], "s1");
-        assert_eq!(lines[0]["tabs"][0]["panes"][0]["terminal"], "terminal-1");
-        assert_eq!(lines[0]["tabs"][0]["panes"][0]["tag"], "work \"🦀\"");
-        assert_eq!(lines[1]["snapshot"]["tabs"], lines[0]["tabs"]);
-        assert_eq!(lines[0]["busy"]["omitted"], 0);
-        assert_eq!(lines[2]["reason"], "targets-gone");
         let (_, human) = run(&messages, false).unwrap();
         assert!(human.contains("0 snapshot stream sessions=1 tabs=1 terminals=1\n"));
         assert!(human.contains("3 gap stream sessions=1 tabs=1 terminals=1\n"));
@@ -1058,49 +970,27 @@ mod tests {
                 expected
             );
         }
-        for (end, expected) in [
-            (wire::End::TargetsGone, 0),
-            (
-                wire::End::Ended {
-                    generation: "g1".into(),
-                },
-                0,
-            ),
-            (wire::End::TooSlow, 1),
-            (wire::End::Updating, 1),
+        let ended = wire::End::Ended {
+            generation: "g1".into(),
+        };
+        for (end, expected, reason) in [
+            (wire::End::TargetsGone, 0, r#""targets-gone""#),
+            (ended, 0, r#""ended","generation":"g1""#),
+            (wire::End::TooSlow, 1, r#""too-slow""#),
+            (wire::End::Updating, 1, r#""updating""#),
         ] {
-            let expected_line = match &end {
-                wire::End::TargetsGone => {
-                    serde_json::json!({"type":"end", "reason":"targets-gone"})
-                }
-                wire::End::TooSlow => serde_json::json!({"type":"end", "reason":"too-slow"}),
-                wire::End::Updating => serde_json::json!({"type":"end", "reason":"updating"}),
-                wire::End::Ended { .. } => {
-                    serde_json::json!({"type":"end", "reason":"ended", "generation":"g1"})
-                }
-            };
+            let end_line = format!(r#"{{"type":"end","reason":{reason}}}"#);
             let (code, output) = run(&[messages[0].clone(), M::End(end.clone())], true).unwrap();
             assert_eq!(code, expected);
-            let lines = output
-                .lines()
-                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-                .collect::<Vec<_>>();
-            assert_eq!(
-                lines.as_slice(),
-                std::slice::from_ref(&expected_line),
-                "partial initial snapshot was written"
-            );
+            assert_eq!(output, end_line.clone() + "\n", "partial snapshot written");
             let (code, output) =
                 run(&[subscribed(None), messages[2].clone(), M::End(end)], true).unwrap();
             assert_eq!(code, expected);
-            let lines = output
-                .lines()
-                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-                .collect::<Vec<_>>();
+            let lines = output.lines().collect::<Vec<_>>();
             assert_eq!(lines.len(), 2, "partial gap snapshot was written");
-            assert_eq!(lines[0]["type"], "snapshot");
-            assert_eq!(lines[0]["resumed"], true);
-            assert_eq!(lines[1], expected_line);
+            assert!(lines[0].starts_with(r#"{"type":"snapshot","#), "{output}");
+            assert!(lines[0].contains(r#","resumed":true,"#), "{output}");
+            assert_eq!(lines[1], end_line);
         }
         assert!(run(&messages[..1], true).is_err());
         assert!(run(&[subscribed(None)], true).is_err());
@@ -1139,12 +1029,16 @@ mod tests {
             },
         };
         let line = event_line(&event, true);
-        assert!(!line.contains('\n'));
-        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(value["attention"]["kind"], "question");
-        assert_eq!(value["attention"]["message"], "line\nquestion?");
-        assert_eq!(value["previous"], "working");
-        assert_eq!(value["pane"], serde_json::Value::Null);
+        assert_eq!(
+            line,
+            concat!(
+                r#"{"type":"event","seq":5,"kind":"attention","event":"attention","session":"s2","#,
+                r#""tab":"t2","pane":null,"popup":"u2","terminal":"terminal-2","previous":"working","#,
+                r#""attention":{"state":"needs-input","app":"claude","name":"agent\nname","#,
+                r#""kind":"question","progress":null,"title":"untrusted title","#,
+                r#""message":"line\nquestion?","changed_at":7,"stale":false,"others":0}}"#
+            )
+        );
         let human = event_line(&event, false);
         assert!(human.contains("5 attention session=s2 tab=t2 popup=u2 terminal=terminal-2"));
         assert!(human.contains("app=claude"));
@@ -1171,16 +1065,9 @@ mod tests {
         }
         drop((reader, peer));
         // A child that a parallel test forks holds both peers until it execs.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        for (_, output) in &outputs {
-            while !output.closed().unwrap() {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "the gone reader never closed the output"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-        }
+        let closed = || outputs.iter().all(|(_, output)| output.closed().unwrap());
+        let what = "the gone reader never closed the output";
+        crate::test_support::wait_until(what, std::time::Duration::from_secs(5), closed);
     }
     #[test]
     fn a_reader_that_only_stops_writing_still_receives_the_stream() {

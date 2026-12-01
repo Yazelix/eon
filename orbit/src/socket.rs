@@ -14,15 +14,21 @@ use orbit_protocol::{
         VerticalDirection, WheelOutcome,
     },
 };
+use rustix::{
+    fs::{AtFlags, RenameFlags, renameat_with, statat},
+    net::{self, SocketAddrUnix},
+};
 use std::{
     collections::VecDeque,
+    ffi::OsStr,
     fs::{self, File},
     io::{self, Read, Write},
     os::{
         fd::{AsRawFd, RawFd},
         unix::{
+            ffi::OsStrExt,
             fs::{FileTypeExt, MetadataExt, PermissionsExt},
-            net::{UnixListener, UnixStream},
+            net::{SocketAddr, UnixDatagram, UnixListener, UnixStream},
         },
     },
     path::{Path, PathBuf},
@@ -49,6 +55,17 @@ struct SocketGuard {
 }
 
 impl SocketGuard {
+    fn capture(path: PathBuf) -> io::Result<Self> {
+        let metadata = fs::symlink_metadata(&path)?;
+        if !metadata.file_type().is_socket() {
+            return Err(errno(libc::EEXIST));
+        }
+        Ok(Self {
+            path,
+            identity: Some((metadata.dev(), metadata.ino())),
+        })
+    }
+
     /// Removes the pathname while it is still this socket; an observed
     /// replacement is left alone without an error.
     fn unlink_owned(&mut self) -> io::Result<()> {
@@ -83,14 +100,116 @@ pub(crate) struct Listener {
     guard: SocketGuard,
 }
 
+fn staging_names() -> impl Iterator<Item = String> {
+    std::iter::once("~".into())
+        .chain(
+            (b'0'..=b'9')
+                .chain(b'a'..=b'z')
+                .map(|byte| format!("~{}", char::from(byte))),
+        )
+        .chain((0..27).map(|index| format!("~{index:02}")))
+}
+
 impl Listener {
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        Self::open_with(path, |_| {}, Self::rename)
+    }
+
+    fn open_with(
+        path: &Path,
+        after_bind: impl FnOnce(&Path),
+        rename: impl FnOnce(&File, &OsStr, &OsStr) -> io::Result<()>,
+    ) -> io::Result<Self> {
         let parent = path.parent().ok_or_else(|| errno(libc::EINVAL))?;
-        let metadata = fs::symlink_metadata(parent)?;
-        let uid = platform::effective_uid();
-        if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o7777 != 0o700 {
-            return Err(errno(libc::EACCES));
+        let name = path.file_name().ok_or_else(|| errno(libc::EINVAL))?;
+        if path.as_os_str().as_bytes().ends_with(b"/") || parent.join(name) != path {
+            return Err(errno(libc::EINVAL));
         }
+        if session::reserved_presentation_basename(name.as_bytes()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "presentation socket basename beginning with '~' is reserved",
+            ));
+        }
+        SocketAddr::from_pathname(path)?;
+        let (claim, uid) = Self::claim(path)?;
+        for staging_name in staging_names() {
+            let staging = parent.join(&staging_name);
+            if SocketAddr::from_pathname(&staging).is_err() {
+                continue;
+            }
+            match Self::remove_stale(&staging, uid) {
+                Ok(()) => {}
+                Err(error)
+                    if error.kind() == io::ErrorKind::AddrInUse
+                        || matches!(
+                            error.raw_os_error(),
+                            Some(libc::EEXIST | libc::EPROTOTYPE)
+                        ) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+            let socket = platform::stream_socket()?;
+            match net::bind(&socket, &SocketAddrUnix::new(&staging)?) {
+                Ok(()) => {}
+                Err(rustix::io::Errno::ADDRINUSE) => continue,
+                Err(error) => return Err(error.into()),
+            }
+            let mut guard = SocketGuard::capture(staging)?;
+            after_bind(&guard.path);
+            fs::set_permissions(&guard.path, fs::Permissions::from_mode(0o600))?;
+            // Match the pinned std listener's backlog on Linux and macOS.
+            net::listen(&socket, -1)?;
+            let listener = UnixListener::from(socket);
+            listener.set_nonblocking(true)?;
+            let leaf = OsStr::new(&staging_name);
+            let source = statat(&claim, leaf, AtFlags::SYMLINK_NOFOLLOW)?;
+            if guard.identity != Some((platform::stat_device(&source), source.st_ino))
+                || source.st_mode & 0o7777 != 0o600
+            {
+                return Err(errno(libc::EEXIST));
+            }
+            rename(&claim, leaf, name).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "cannot publish {} with exclusive rename: {error}",
+                        path.display()
+                    ),
+                )
+            })?;
+            guard.path = path.to_owned();
+            return Ok(Self { listener, guard });
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            format!(
+                "no staging socket pathname available for {}",
+                path.display()
+            ),
+        ))
+    }
+
+    fn rename(claim: &File, stage: &OsStr, target: &OsStr) -> io::Result<()> {
+        renameat_with(claim, stage, claim, target, RenameFlags::NOREPLACE)?;
+        Ok(())
+    }
+
+    /// Management publishes its record after this listener is ready and
+    /// compares the directly bound pathname when carrying a lease.
+    pub(crate) fn open_before_record(path: &Path) -> io::Result<Self> {
+        let (_claim, _) = Self::claim(path)?;
+        let listener = UnixListener::bind(path)?;
+        let guard = SocketGuard::capture(path.to_owned())?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        listener.set_nonblocking(true)?;
+        Ok(Self { listener, guard })
+    }
+
+    fn claim(path: &Path) -> io::Result<(File, u32)> {
+        let parent = crate::management::private_parent(path)?;
         // A lock on the private parent serializes
         // concurrent starts, so one claim of a stale pathname wins (ORB-C1).
         let claim = File::open(parent)?;
@@ -101,17 +220,9 @@ impl Listener {
             ),
             fs::TryLockError::Error(error) => error,
         })?;
+        let uid = platform::effective_uid();
         Self::remove_stale(path, uid)?;
-        let listener = UnixListener::bind(path)?;
-        let mut guard = SocketGuard {
-            path: path.to_owned(),
-            identity: None,
-        };
-        let metadata = fs::symlink_metadata(path)?;
-        guard.identity = Some((metadata.dev(), metadata.ino()));
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-        listener.set_nonblocking(true)?;
-        Ok(Self { listener, guard })
+        Ok((claim, uid))
     }
 
     pub(crate) fn unlink_owned(&mut self) -> io::Result<()> {
@@ -119,8 +230,9 @@ impl Listener {
     }
 
     /// Removes a socket pathname a server left behind: a private socket that
-    /// nobody listens on. A live server's pathname, or anything that is not
-    /// an exact user-owned 0600 socket, is refused and left alone.
+    /// nobody listens on. A live server's pathname, even with a full accept
+    /// queue, or anything that is not an exact user-owned 0600 socket, is
+    /// refused and left alone.
     fn remove_stale(path: &Path, uid: u32) -> io::Result<()> {
         let metadata = match fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
@@ -133,8 +245,11 @@ impl Listener {
         {
             return Err(errno(libc::EEXIST));
         }
-        match UnixStream::connect(path) {
-            Ok(_) => Err(io::Error::new(
+        // A datagram connect checks the socket type before the accept queue:
+        // a live stream listener answers EPROTOTYPE even while its queue is
+        // full, where a stream connect stalls on Linux and is refused on macOS.
+        match UnixDatagram::unbound().and_then(|probe| probe.connect(path)) {
+            Err(error) if error.raw_os_error() == Some(libc::EPROTOTYPE) => Err(io::Error::new(
                 io::ErrorKind::AddrInUse,
                 format!("server already listening at {}", path.display()),
             )),
@@ -144,8 +259,14 @@ impl Listener {
                     io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
                 ) =>
             {
-                fs::remove_file(path)
+                SocketGuard {
+                    path: path.to_owned(),
+                    identity: Some((metadata.dev(), metadata.ino())),
+                }
+                .unlink_owned()
             }
+            // A live datagram socket is refused and kept.
+            Ok(()) => Err(errno(libc::EPROTOTYPE)),
             Err(error) => Err(error),
         }
     }
@@ -644,12 +765,12 @@ pub(crate) enum ClientEvent {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ObserverInput {
     Quiet,
-    Closed,
+    /// It closed, or sent a header of another ORBS version, which is dropped
+    /// without an answer.
+    Gone,
     /// A message header, or a malformed one, which Bend refuses with
     /// Failure(Protocol).
     Message,
-    /// Another ORBS version, dropped without an answer.
-    Unsupported,
 }
 
 /// Whether the observer's queue took its metadata or had no room for it.
@@ -673,7 +794,6 @@ enum Session {
     Negotiated(Role),
     SendingRole(Role),
     Attached(Role),
-    AbortedHello,
     Disconnected,
     /// An attached interactive client's reply failed; its queued input still drains.
     DrainingInput,
@@ -801,18 +921,7 @@ impl Peer {
         Ok(Some(message))
     }
 
-    /// A detached peer that closed before its role is answered as a Hello;
-    /// its attachment then ends at the next wait.
-    pub(crate) fn abort_hello(&mut self) -> FirstMessage {
-        self.session = Session::AbortedHello;
-        FirstMessage::Hello
-    }
-
     pub(crate) fn send_role(&mut self, role: Role) -> io::Result<Step> {
-        if role == Role::Interactive && matches!(self.session, Session::AbortedHello) {
-            self.session = Session::Disconnected;
-            return Ok(Step::Done);
-        }
         if matches!(self.session, Session::Negotiated(current) if current == role) {
             let response = session::encode_server_message(&match role {
                 Role::Interactive => ServerMessage::Attached,
@@ -1121,7 +1230,7 @@ impl Peer {
             let mut bytes = [0; session::HEADER_BYTES];
             let remaining = session::HEADER_BYTES - self.incoming.len();
             match self.stream.read(&mut bytes[..remaining]) {
-                Ok(0) => return Ok(ObserverInput::Closed),
+                Ok(0) => return Ok(ObserverInput::Gone),
                 Ok(len) => self.incoming.extend_from_slice(&bytes[..len]),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -1132,7 +1241,7 @@ impl Peer {
         }
         let detail = match session::client_message_len(&self.incoming) {
             Err(session::Error::UnsupportedVersion { .. }) => {
-                return Ok(ObserverInput::Unsupported);
+                return Ok(ObserverInput::Gone);
             }
             Err(error) => error.to_string(),
             Ok(_) => "metadata observers cannot send messages".to_owned(),
@@ -1237,11 +1346,6 @@ impl Peer {
 impl Peer {
     /// Answers a negotiated peer whose role is taken with Busy, then closes it.
     pub(crate) fn reject_busy(mut self) -> io::Result<()> {
-        // A peer that closed before its Hello was answered just goes; in a
-        // run with management it is a stranger (ORB-C3).
-        if matches!(self.session, Session::AbortedHello) {
-            return Ok(());
-        }
         if !matches!(self.session, Session::Negotiated(_)) {
             return Err(errno(libc::EPROTO));
         }
@@ -1405,28 +1509,22 @@ mod tests {
     #[test]
     fn disconnect_before_attached_never_reads_pipelined_input() {
         let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
-        for aborted in [false, true] {
-            let (stream, mut peer) = UnixStream::pair().unwrap();
-            stream.set_nonblocking(true).unwrap();
-            peer.write_all(&session::encode_client_message(&ClientMessage::Hello).unwrap())
-                .unwrap();
-            peer.write_all(
-                &session::encode_client_message(&ClientMessage::Focus(session::FocusEvent::Lost))
-                    .unwrap(),
-            )
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        peer.write_all(&session::encode_client_message(&ClientMessage::Hello).unwrap())
             .unwrap();
-            peer.shutdown(Shutdown::Both).unwrap();
-            drop(peer);
-            let mut socket = Peer::new(stream);
-            if aborted {
-                assert_eq!(socket.abort_hello(), FirstMessage::Hello);
-            } else {
-                assert_eq!(socket.recv_role().unwrap(), Some(FirstMessage::Hello));
-            }
-            assert_eq!(socket.send_role(Role::Interactive).unwrap(), Step::Done);
-            assert_eq!(socket.prepare_wait().unwrap(), ClientState::Closed);
-            assert!(socket.request.is_none());
-        }
+        peer.write_all(
+            &session::encode_client_message(&ClientMessage::Focus(session::FocusEvent::Lost))
+                .unwrap(),
+        )
+        .unwrap();
+        peer.shutdown(Shutdown::Both).unwrap();
+        drop(peer);
+        let mut socket = Peer::new(stream);
+        assert_eq!(socket.recv_role().unwrap(), Some(FirstMessage::Hello));
+        assert_eq!(socket.send_role(Role::Interactive).unwrap(), Step::Done);
+        assert_eq!(socket.prepare_wait().unwrap(), ClientState::Closed);
+        assert!(socket.request.is_none());
     }
 
     #[test]
@@ -1779,6 +1877,7 @@ mod tests {
 
     #[test]
     fn pressured_interactive_client_is_reported_without_waiting() {
+        let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
         let (stream, mut peer) = UnixStream::pair().unwrap();
         stream.set_nonblocking(true).unwrap();
         let mut socket = Peer::new(stream);
@@ -2012,10 +2111,7 @@ mod tests {
         let mut other = session::encode_client_message(&ClientMessage::Hello).unwrap();
         other[4..6].copy_from_slice(&(session::VERSION + 1).to_le_bytes());
         peer.write_all(&other).unwrap();
-        assert_eq!(
-            observer.observer_input().unwrap(),
-            ObserverInput::Unsupported
-        );
+        assert_eq!(observer.observer_input().unwrap(), ObserverInput::Gone);
     }
 
     #[test]
@@ -2110,6 +2206,113 @@ mod tests {
     }
 
     #[test]
+    fn listener_publishes_only_after_listen() {
+        let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
+        let directory = TestDir::new();
+        let path = directory.0.join("orbit.sock");
+        let mut staged = None;
+        let listener = Listener::open_with(
+            &path,
+            |stage| {
+                let error = UnixStream::connect(&path).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+                staged = Some(fs::symlink_metadata(stage).unwrap());
+            },
+            Listener::rename,
+        )
+        .unwrap();
+        let staged = staged.unwrap();
+        let public = fs::symlink_metadata(&path).unwrap();
+        assert_eq!((public.dev(), public.ino()), (staged.dev(), staged.ino()));
+        assert_eq!(public.mode() & 0o7777, 0o600);
+        let _client = UnixStream::connect(&path).unwrap();
+        listener.listener.accept().unwrap();
+    }
+
+    #[test]
+    fn listener_preserves_conflicts_and_cleans_up_failed_publication() {
+        let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
+        let directory = TestDir::new();
+        let path = directory.0.join("orbit.sock");
+        let stage = directory.0.join("~");
+        let error = Listener::open_with(
+            &path,
+            |_| fs::write(&path, "rival").unwrap(),
+            Listener::rename,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "rival");
+        assert!(!stage.exists());
+        fs::remove_file(&path).unwrap();
+
+        for raw in [libc::EINVAL, libc::ENOTSUP, libc::ENOSYS] {
+            let error = Listener::open_with(&path, |_| {}, |_, _, _| Err(errno(raw)))
+                .err()
+                .unwrap();
+            assert_eq!(error.kind(), errno(raw).kind());
+            assert!(error.to_string().contains("exclusive rename"));
+            assert!(!path.exists());
+            assert!(!stage.exists());
+        }
+    }
+
+    #[test]
+    fn listener_reclaims_only_proven_stale_staging_sockets() {
+        let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
+        let directory = TestDir::new();
+        let path = directory.0.join("orbit.sock");
+        let earlier = directory.0.join("~");
+        let stale = directory.0.join("~0");
+        drop(UnixListener::bind(&earlier).unwrap());
+        fs::set_permissions(&earlier, fs::Permissions::from_mode(0o700)).unwrap();
+        let earlier_inode = fs::symlink_metadata(&earlier).unwrap().ino();
+        drop(UnixListener::bind(&stale).unwrap());
+        fs::set_permissions(&stale, fs::Permissions::from_mode(0o600)).unwrap();
+        let listener =
+            Listener::open_with(&path, |stage| assert_eq!(stage, stale), Listener::rename).unwrap();
+        let _client = UnixStream::connect(&path).unwrap();
+        listener.listener.accept().unwrap();
+        let untouched = fs::symlink_metadata(&earlier).unwrap();
+        assert_eq!(untouched.ino(), earlier_inode);
+        assert_eq!(untouched.mode() & 0o7777, 0o700);
+        assert!(!stale.exists());
+    }
+
+    #[test]
+    fn listener_validates_public_names_and_the_platform_path_limit() {
+        use std::os::unix::fs::DirBuilderExt;
+
+        let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
+        let directory = TestDir::new();
+        assert_eq!(staging_names().count(), 64);
+        for name in staging_names() {
+            let error = Listener::open(&directory.0.join(name)).err().unwrap();
+            assert!(error.to_string().contains("reserved"));
+        }
+        let slash = directory.0.join("trailing/");
+        assert_eq!(code(Listener::open(&slash)), Some(libc::EINVAL));
+        assert!(!directory.0.join("trailing").exists());
+        assert_eq!(code(Listener::open(Path::new("/"))), Some(libc::EINVAL));
+
+        let limit = if cfg!(target_os = "macos") { 103 } else { 107 };
+        let parent = directory
+            .0
+            .join("x".repeat(limit - directory.0.as_os_str().len() - 3));
+        fs::DirBuilder::new().mode(0o700).create(&parent).unwrap();
+        let path = parent.join("s");
+        assert_eq!(path.as_os_str().len(), limit);
+        drop(Listener::open(&path).unwrap());
+        assert!(Listener::open(&parent.join("ss")).is_err());
+        let stage = parent.join("~");
+        fs::write(&stage, "keep").unwrap();
+        let error = Listener::open(&path).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+        assert_eq!(fs::read_to_string(stage).unwrap(), "keep");
+    }
+
+    #[test]
     fn listener_enforces_private_exact_socket_cleanup() {
         // A child forked meanwhile would hold the parent's lock past its close.
         let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
@@ -2153,5 +2356,65 @@ mod tests {
 
         fs::set_permissions(&directory.0, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(code(Listener::open(&path)), Some(libc::EACCES));
+    }
+
+    /// A private listener at `path` and the clients that fill its accept queue.
+    fn busy_listener(path: &Path) -> (std::os::fd::OwnedFd, Vec<UnixStream>) {
+        use rustix::{io::Errno, net};
+        let address = net::SocketAddrUnix::new(path).unwrap();
+        let stream = || {
+            let socket =
+                net::socket(net::AddressFamily::UNIX, net::SocketType::STREAM, None).unwrap();
+            rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC).unwrap();
+            socket
+        };
+        let listener = stream();
+        net::bind(&listener, &address).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        // Darwin treats a backlog of zero as somaxconn.
+        net::listen(&listener, 1).unwrap();
+        let mut queued = Vec::new();
+        for _ in 0..16 {
+            let client = UnixStream::from(stream());
+            client.set_nonblocking(true).unwrap();
+            match net::connect(&client, &address) {
+                Ok(()) => queued.push(client),
+                Err(Errno::AGAIN | Errno::CONNREFUSED) if !queued.is_empty() => {
+                    return (listener, queued);
+                }
+                Err(error) => panic!("cannot fill backlog after {}: {error}", queued.len()),
+            }
+        }
+        panic!("backlog never filled after {} connections", queued.len());
+    }
+
+    #[test]
+    fn listener_keeps_a_live_socket_whose_accept_queue_is_full() {
+        let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
+        let directory = TestDir::new();
+        let path = directory.0.join("orbit.sock");
+        let identity = |path: &Path| {
+            let metadata = fs::symlink_metadata(path).unwrap();
+            (metadata.dev(), metadata.ino())
+        };
+        // A full queue refuses a stream connect on macOS and stalls it on Linux.
+        let busy = busy_listener(&path);
+        let live = identity(&path);
+        assert_eq!(
+            Listener::open(&path).err().unwrap().to_string(),
+            format!("server already listening at {}", path.display())
+        );
+        assert_eq!(identity(&path), live);
+
+        // Nobody listens once it closes, so a start replaces the pathname.
+        drop(busy);
+        drop(Listener::open(&path).unwrap());
+
+        let datagram = UnixDatagram::bind(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let live = identity(&path);
+        assert_eq!(code(Listener::open(&path)), Some(libc::EPROTOTYPE));
+        assert_eq!(identity(&path), live);
+        drop(datagram);
     }
 }

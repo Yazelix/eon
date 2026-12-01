@@ -3,10 +3,9 @@
 //! reads the terminal only: no terminal, viewport, selection or presentation
 //! state changes, and nothing reaches the PTY.
 
-use crate::frame::title_and_directory;
+use crate::frame::{plain_text, title_and_directory};
 use libghostty_vt::{
     Terminal,
-    fmt::{Format, Formatter},
     point::{Coordinate, Point},
     screen::Screen as GhosttyScreen,
 };
@@ -61,30 +60,7 @@ fn row_text(terminal: &Terminal<'static, '_>, y: u16, columns: u16) -> Option<St
             .ok()
     };
     let selection = terminal.select(at(0)?, at(columns - 1)?, false);
-    let mut formatter = Formatter::new(terminal).ok()?;
-    formatter
-        .set_format(Format::Plain)
-        .ok()?
-        .set_unwrap(false)
-        .ok()?
-        // The formatter's own trim drops a combining mark on a blank cell, so
-        // only real spaces are trimmed below.
-        .set_trim(false)
-        .ok()?;
-    formatter.set_selection(Some(selection)).ok()?;
-    let bytes = formatter.format_alloc(None).ok()?;
-    let text = std::str::from_utf8(&bytes).ok()?;
-    Some(sanitized(
-        text.trim_end_matches(['\n', '\r']).trim_end_matches(' '),
-    ))
-}
-
-/// The row with every control character, line feeds included, as U+FFFD, so
-/// the row stays one line.
-fn sanitized(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
-        .collect()
+    plain_text(terminal, Some(selection), false)
 }
 
 /// The rows joined by line feeds, leaving out as few leading rows as keep the
@@ -171,13 +147,5 @@ mod tests {
         assert_eq!(text.len(), kept * 1001 - 1);
         assert!((kept + 1) * 1001 - 1 > MAX_VISIBLE_TEXT_BYTES);
         assert_eq!(fit(&["x".into(), String::new()]), (0, "x\n".into()));
-    }
-
-    #[test]
-    fn control_characters_become_replacements() {
-        assert_eq!(
-            sanitized("a\u{1b}b\tc\u{85}"),
-            "a\u{fffd}b\u{fffd}c\u{fffd}"
-        );
     }
 }

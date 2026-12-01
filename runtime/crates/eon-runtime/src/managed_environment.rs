@@ -5,19 +5,20 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs,
-    io::{self, Read, Write},
-    os::unix::net::UnixStream,
+    io::{self, Write},
+    ops::RangeInclusive,
     os::unix::{ffi::OsStrExt, process::CommandExt},
     path::{Path, PathBuf},
-    process::{Child, ChildStdout, Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
         OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+pub use eon_workspace_protocol::launch::BarLoad;
+use eon_workspace_protocol::launch::{self, BAR_WIDGETS, CHIPS, GOOGLE_QUOTA_PERIODS, LEVELS};
 use eon_workspace_protocol::shortcuts::{
     PopupPolicy, RELEASE_CHOICES, ReleasedShortcuts, config_chord, popup_policy,
     validate_input_lock,
@@ -234,35 +235,6 @@ pub struct StartupAnimation {
     pub duration_seconds: u64,
 }
 
-/// When the Eon Bar's CPU, RAM and disk chips colour (`[bar]`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BarLoad {
-    /// RAM use, in whole percent, from which the chip is yellow.
-    pub ram_notice_percent: u8,
-    /// RAM use, in whole percent, from which the RAM chip is orange.
-    pub ram_warning_percent: u8,
-    /// RAM use, in whole percent, from which the RAM chip is red.
-    pub ram_critical_percent: u8,
-    /// CPU use, in whole percent, from which the chip is yellow.
-    pub cpu_notice_percent: u8,
-    /// CPU use over the last 2 seconds, in whole percent, from which the CPU chip is orange.
-    pub cpu_warning_percent: u8,
-    /// CPU use, in whole percent, from which the CPU chip is red.
-    pub cpu_critical_percent: u8,
-    /// How many seconds of CPU use the average in the CPU chip's hover covers.
-    pub cpu_average_seconds: u16,
-    /// CPU temperature in Celsius from which the CPU chip is orange.
-    pub cpu_temperature_warning_celsius: u8,
-    /// CPU temperature in Celsius from which the CPU chip is red.
-    pub cpu_temperature_critical_celsius: u8,
-    /// Disk use, in whole percent, from which the chip is yellow.
-    pub disk_notice_percent: u8,
-    /// Disk use, in whole percent, from which the disk chip is orange.
-    pub disk_warning_percent: u8,
-    /// Disk use, in whole percent, from which the disk chip is red.
-    pub disk_critical_percent: u8,
-}
-
 /// The window's `[bar]` settings, read when it opens.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Bar {
@@ -309,37 +281,8 @@ struct BarSettings {
     unknown: BTreeMap<String, toml::Value>,
 }
 
-const BAR_WIDGETS: [&str; 11] = [
-    "codex_quota_5h",
-    "codex_quota_7d",
-    "claude_quota_5h",
-    "claude_quota_7d",
-    "claude_quota_scoped",
-    "cpu",
-    "ram",
-    "disk",
-    "gpu",
-    "clock",
-    "version",
-];
-const GOOGLE_QUOTA_PERIODS: [&str; 2] = ["5h", "7d"];
-
 fn bar_widget(name: &str) -> bool {
-    if BAR_WIDGETS.contains(&name) {
-        return true;
-    }
-    google_quota_widget(name)
-}
-
-pub(crate) fn google_quota_widget(name: &str) -> bool {
-    name.strip_prefix("google_quota:")
-        .and_then(|selector| selector.rsplit_once(':'))
-        .is_some_and(|(scope, period)| {
-            !scope.is_empty()
-                && scope.len() <= MAX_QUOTA_SCOPE_BYTES
-                && !scope.chars().any(char::is_control)
-                && GOOGLE_QUOTA_PERIODS.contains(&period)
-        })
+    BAR_WIDGETS.contains(&name) || launch::google_quota(name).is_some()
 }
 
 /// The absolute path `value` names: itself when absolute, or under `home` for `~` and `~/...`.
@@ -374,124 +317,68 @@ pub(crate) fn bar(
     resolve_bar(read_config(root, defaults, log)?.bar, defaults)
 }
 
-fn resolve_bar(settings: BarSettings, defaults: &Defaults) -> Result<Bar, String> {
-    let percent = |key: &str, value: Option<u64>, default: u8| {
-        value.map_or(Ok(default), |value| {
-            u8::try_from(value)
+/// `bar.{key}`, when set, as a whole number within `range`.
+fn bounded<T>(key: &str, value: Option<u64>, range: RangeInclusive<T>) -> Result<Option<T>, String>
+where
+    T: TryFrom<u64> + PartialOrd + std::fmt::Display,
+{
+    let (start, end) = (range.start(), range.end());
+    value
+        .map(|value| {
+            T::try_from(value)
                 .ok()
-                .filter(|value| (1..=100).contains(value))
-                .ok_or_else(|| format!("bar.{key} must be from 1 through 100"))
+                .filter(|value| range.contains(value))
+                .ok_or_else(|| format!("bar.{key} must be from {start} through {end}"))
         })
-    };
-    let levels =
-        |chip: &str, input: [Option<u64>; 3], defaults: [u8; 3]| -> Result<[u8; 3], String> {
-            let [notice, warning, critical] = input;
-            let mut notice_level = percent(&format!("{chip}_notice_percent"), notice, defaults[0])?;
-            let mut warning_level =
-                percent(&format!("{chip}_warning_percent"), warning, defaults[1])?;
-            let mut critical_level =
-                percent(&format!("{chip}_critical_percent"), critical, defaults[2])?;
-            if warning.is_none() {
-                if notice.is_some() && critical.is_some() && notice_level > critical_level {
-                    return Err(format!(
-                        "bar.{chip}_critical_percent must not be below bar.{chip}_notice_percent"
-                    ));
-                }
-                if notice.is_some() {
-                    warning_level = warning_level.max(notice_level);
-                }
-                if critical.is_some() {
-                    warning_level = warning_level.min(critical_level);
-                }
-            }
-            if notice.is_none() {
-                notice_level = notice_level.min(warning_level);
-            }
-            if critical.is_none() {
-                critical_level = critical_level.max(warning_level);
-            }
-            if notice_level > warning_level {
-                return Err(format!(
-                    "bar.{chip}_warning_percent must not be below bar.{chip}_notice_percent"
-                ));
-            }
-            if warning_level > critical_level {
-                return Err(format!(
-                    "bar.{chip}_critical_percent must not be below bar.{chip}_warning_percent"
-                ));
-            }
-            Ok([notice_level, warning_level, critical_level])
-        };
-    let [
-        ram_notice_percent,
-        ram_warning_percent,
-        ram_critical_percent,
-    ] = levels(
-        "ram",
+        .transpose()
+}
+
+fn resolve_bar(settings: BarSettings, defaults: &Defaults) -> Result<Bar, String> {
+    let given = [
         [
             settings.ram_notice_percent,
             settings.ram_warning_percent,
             settings.ram_critical_percent,
         ],
         [
-            defaults.bar_load.ram_notice_percent,
-            defaults.bar_load.ram_warning_percent,
-            defaults.bar_load.ram_critical_percent,
-        ],
-    )?;
-    let [
-        cpu_notice_percent,
-        cpu_warning_percent,
-        cpu_critical_percent,
-    ] = levels(
-        "cpu",
-        [
             settings.cpu_notice_percent,
             settings.cpu_warning_percent,
             settings.cpu_critical_percent,
         ],
         [
-            defaults.bar_load.cpu_notice_percent,
-            defaults.bar_load.cpu_warning_percent,
-            defaults.bar_load.cpu_critical_percent,
-        ],
-    )?;
-    let [
-        disk_notice_percent,
-        disk_warning_percent,
-        disk_critical_percent,
-    ] = levels(
-        "disk",
-        [
             settings.disk_notice_percent,
             settings.disk_warning_percent,
             settings.disk_critical_percent,
         ],
-        [
-            defaults.bar_load.disk_notice_percent,
-            defaults.bar_load.disk_warning_percent,
-            defaults.bar_load.disk_critical_percent,
-        ],
-    )?;
-    let temperature = |key: &str, value: Option<u64>, default: u8| {
-        value.map_or(Ok(default), |value| {
-            u8::try_from(value)
-                .ok()
-                .filter(|value| (30..=120).contains(value))
-                .ok_or_else(|| format!("bar.{key} must be from 30 through 120"))
-        })
-    };
-    let cpu_temperature_warning_celsius = temperature(
-        "cpu_temperature_warning_celsius",
-        settings.cpu_temperature_warning_celsius,
-        defaults.bar_load.cpu_temperature_warning_celsius,
-    )?;
-    let cpu_temperature_critical_celsius = temperature(
-        "cpu_temperature_critical_celsius",
-        settings.cpu_temperature_critical_celsius,
-        defaults.bar_load.cpu_temperature_critical_celsius,
-    )?;
-    if cpu_temperature_critical_celsius < cpu_temperature_warning_celsius {
+    ];
+    let base = &defaults.bar_load;
+    let mut chips = [base.ram, base.cpu, base.disk];
+    for ((chip, given), levels) in CHIPS.into_iter().zip(given).zip(&mut chips) {
+        let mut checked = [None; 3];
+        for ((slot, value), level) in checked.iter_mut().zip(given).zip(LEVELS) {
+            *slot = bounded(&format!("{chip}_{level}_percent"), value, 1..=100)?;
+        }
+        *levels = launch::levels(checked, *levels).map_err(|[lower, higher]| {
+            format!("bar.{chip}_{higher}_percent must not be below bar.{chip}_{lower}_percent")
+        })?;
+    }
+    let [ram, cpu, disk] = chips;
+    let [warning, critical] = base.cpu_temperature_celsius;
+    let cpu_temperature_celsius = [
+        bounded(
+            "cpu_temperature_warning_celsius",
+            settings.cpu_temperature_warning_celsius,
+            30..=120,
+        )?
+        .unwrap_or(warning),
+        bounded(
+            "cpu_temperature_critical_celsius",
+            settings.cpu_temperature_critical_celsius,
+            30..=120,
+        )?
+        .unwrap_or(critical),
+    ];
+    if cpu_temperature_celsius[1] < cpu_temperature_celsius[0] {
         return Err("bar.cpu_temperature_critical_celsius must not be below bar.cpu_temperature_warning_celsius".into());
     }
     let disk_path = disk_path(
@@ -502,36 +389,19 @@ fn resolve_bar(settings: BarSettings, defaults: &Defaults) -> Result<Bar, String
         nonempty_environment_path("HOME"),
     )?;
     let load = BarLoad {
-        cpu_temperature_warning_celsius,
-        cpu_temperature_critical_celsius,
-        ram_notice_percent,
-        ram_warning_percent,
-        ram_critical_percent,
-        cpu_notice_percent,
-        cpu_warning_percent,
-        cpu_critical_percent,
-        cpu_average_seconds: settings.cpu_average_seconds.map_or(
-            Ok(defaults.bar_load.cpu_average_seconds),
-            |seconds| {
-                u16::try_from(seconds)
-                    .ok()
-                    .filter(|seconds| (2..=600).contains(seconds))
-                    .ok_or("bar.cpu_average_seconds must be from 2 through 600")
-            },
-        )?,
-        disk_notice_percent,
-        disk_warning_percent,
-        disk_critical_percent,
+        ram,
+        cpu,
+        disk,
+        cpu_average_seconds: bounded("cpu_average_seconds", settings.cpu_average_seconds, 2..=600)?
+            .unwrap_or(base.cpu_average_seconds),
+        cpu_temperature_celsius,
     };
-    let gpu_interval_seconds =
-        settings
-            .gpu_interval_seconds
-            .map_or(Ok(defaults.bar_gpu_interval_seconds), |value| {
-                u16::try_from(value)
-                    .ok()
-                    .filter(|value| (5..=3600).contains(value))
-                    .ok_or("bar.gpu_interval_seconds must be from 5 through 3600")
-            })?;
+    let gpu_interval_seconds = bounded(
+        "gpu_interval_seconds",
+        settings.gpu_interval_seconds,
+        5..=3600,
+    )?
+    .unwrap_or(defaults.bar_gpu_interval_seconds);
     let Some(names) = settings.widgets else {
         return Ok(Bar {
             widgets: defaults
@@ -1417,7 +1287,7 @@ fn schema_keys(defaults: &Defaults) -> Result<Vec<ConfigKey>, String> {
                     .iter()
                     .map(|name| serde_json::json!(name))
                     .collect();
-                key.element_forms = GOOGLE_QUOTA_PERIODS.iter().map(|period| serde_json::json!({
+                key.element_forms = GOOGLE_QUOTA_PERIODS.iter().map(|(period, _)| serde_json::json!({
                     "prefix": "google_quota:", "suffix": format!(":{period}"),
                     "min_length": 1, "max_length": MAX_QUOTA_SCOPE_BYTES, "control_free": true,
                 })).collect();
@@ -1554,22 +1424,22 @@ fn all_defaults_config(defaults: &Defaults) -> Result<serde_json::Value, String>
                     .map(|widget| (*widget).into())
                     .collect(),
             ),
-            ram_notice_percent: Some(u64::from(defaults.bar_load.ram_notice_percent)),
-            ram_warning_percent: Some(u64::from(defaults.bar_load.ram_warning_percent)),
-            ram_critical_percent: Some(u64::from(defaults.bar_load.ram_critical_percent)),
-            cpu_notice_percent: Some(u64::from(defaults.bar_load.cpu_notice_percent)),
-            cpu_warning_percent: Some(u64::from(defaults.bar_load.cpu_warning_percent)),
-            cpu_critical_percent: Some(u64::from(defaults.bar_load.cpu_critical_percent)),
-            cpu_average_seconds: Some(u64::from(defaults.bar_load.cpu_average_seconds)),
-            cpu_temperature_warning_celsius: Some(u64::from(
-                defaults.bar_load.cpu_temperature_warning_celsius,
-            )),
-            cpu_temperature_critical_celsius: Some(u64::from(
-                defaults.bar_load.cpu_temperature_critical_celsius,
-            )),
-            disk_notice_percent: Some(u64::from(defaults.bar_load.disk_notice_percent)),
-            disk_warning_percent: Some(u64::from(defaults.bar_load.disk_warning_percent)),
-            disk_critical_percent: Some(u64::from(defaults.bar_load.disk_critical_percent)),
+            ram_notice_percent: Some(defaults.bar_load.ram[0].into()),
+            ram_warning_percent: Some(defaults.bar_load.ram[1].into()),
+            ram_critical_percent: Some(defaults.bar_load.ram[2].into()),
+            cpu_notice_percent: Some(defaults.bar_load.cpu[0].into()),
+            cpu_warning_percent: Some(defaults.bar_load.cpu[1].into()),
+            cpu_critical_percent: Some(defaults.bar_load.cpu[2].into()),
+            cpu_average_seconds: Some(defaults.bar_load.cpu_average_seconds.into()),
+            cpu_temperature_warning_celsius: Some(
+                defaults.bar_load.cpu_temperature_celsius[0].into(),
+            ),
+            cpu_temperature_critical_celsius: Some(
+                defaults.bar_load.cpu_temperature_celsius[1].into(),
+            ),
+            disk_notice_percent: Some(defaults.bar_load.disk[0].into()),
+            disk_warning_percent: Some(defaults.bar_load.disk[1].into()),
+            disk_critical_percent: Some(defaults.bar_load.disk[2].into()),
             disk_path: Some(defaults.bar_disk_path.into()),
             unknown: BTreeMap::new(),
         },
@@ -2225,11 +2095,7 @@ fn resolve_terminal(
                 .map(|family| ("font_fallbacks", family)),
         )
     {
-        if family.is_empty()
-            || family.trim() != family
-            || family.len() > 128
-            || family.chars().any(char::is_control)
-        {
+        if !launch::font_family(family) {
             return Err(format!(
                 "terminal.{field} requires nonempty trimmed family names of at most 128 UTF-8 bytes without controls"
             ));
@@ -2900,175 +2766,38 @@ fn user_manager_environment(program: &OsStr, timeout: Duration) -> Result<Option
     }
 }
 
-/// The thread `start_waiter` starts, which returns its wait's failure.
-type Waiter = thread::JoinHandle<rustix::io::Result<()>>;
-
-/// Starts a thread that waits for `pid`'s exit without reaping it, so the
-/// child keeps its process ID, and its group's, until the group is killed; it
-/// closes its end of the returned socket when the exit comes or the wait fails.
-fn start_waiter(pid: rustix::process::Pid) -> io::Result<(UnixStream, Waiter)> {
-    let (exited, notify) = UnixStream::pair()?;
-    let waiter = thread::Builder::new()
-        .name("eon-user-manager-wait".into())
-        .spawn(move || {
-            let result = loop {
-                match rustix::process::waitid(
-                    rustix::process::WaitId::Pid(pid),
-                    rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOWAIT,
-                ) {
-                    Err(rustix::io::Errno::INTR) => {}
-                    result => break result.map(drop),
-                }
-            };
-            drop(notify);
-            result
+/// Reads `child`'s output until it exits, then kills its process group and reaps
+/// it. Exit decides, not the end of output, so a helper that holds the pipe open
+/// neither hides a failure nor delays a success; by the deadline the group is
+/// killed and reaped whether or not it answered, so a stalled bus leaves no
+/// process behind (EON-C9).
+fn read_user_manager(child: Child, timeout: Duration) -> Result<String, String> {
+    use eon_process::{Error, Limits};
+    let output = eon_process::collect(child, &Limits::new(timeout, MAX_USER_MANAGER_BYTES))
+        .map_err(|error| match error {
+            Error::Timeout | Error::Cancelled => format!(
+                "{USER_MANAGER_COMMAND} gave no answer within {} s",
+                timeout.as_secs()
+            ),
+            Error::TooLarge => format!(
+                "{USER_MANAGER_COMMAND} printed more than {} MiB",
+                MAX_USER_MANAGER_BYTES >> 20
+            ),
+            Error::Spawn(error) | Error::Io(error) => {
+                format!("cannot read {USER_MANAGER_COMMAND}: {error}")
+            }
         })?;
-    Ok((exited, waiter))
-}
-
-/// Joins `waiter`, if there is one, and returns its failure.
-fn joined(waiter: Option<Waiter>) -> Result<(), String> {
-    let Some(waiter) = waiter else {
-        return Ok(());
-    };
-    waiter
-        .join()
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-        .map_err(|error| format!("cannot wait for {USER_MANAGER_COMMAND}: {error}"))
-}
-
-/// Reads `child`'s output as it comes until it exits, then kills its process
-/// group and reaps it. Exit decides, not the end of output, so a helper that
-/// holds the pipe open neither hides a failure nor delays a success; by the
-/// deadline the group is killed and reaped whether or not it answered, so a
-/// stalled bus leaves no process, thread or socket behind (EON-C9).
-fn read_user_manager(mut child: Child, timeout: Duration) -> Result<String, String> {
-    let deadline = Instant::now() + timeout;
-    let mut output = child.stdout.take().expect("piped user manager output");
-    let pid = rustix::process::Pid::from_child(&child);
-    let (answer, mut waiter) = match start_waiter(pid) {
-        Ok((exited, waiter)) => (
-            read_until_exit(&mut output, &exited, deadline, timeout),
-            Some(waiter),
-        ),
-        Err(error) => (
-            Err(format!("cannot wait for {USER_MANAGER_COMMAND}: {error}")),
-            None,
-        ),
-    };
-    if answer.is_ok() {
-        // The waiter reported. A failed wait means the child may be gone, and
-        // its group's ID with it, so nothing is killed.
-        joined(waiter.take())?;
-    }
-    // The child is unreaped, so the group's ID is still its own; the kill
-    // fails only when the group has no member left.
-    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-    joined(waiter)?;
-    let status = child
-        .wait()
-        .map_err(|error| format!("cannot reap {USER_MANAGER_COMMAND}: {error}"))?;
-    let bytes = answer?;
-    if !status.success() {
-        return Err(format!("{USER_MANAGER_COMMAND} exited with {status}"));
+    if !output.status.success() {
+        return Err(format!(
+            "{USER_MANAGER_COMMAND} exited with {}",
+            output.status
+        ));
     }
     // An environment holds no NUL byte, and a child given one would not start.
-    if bytes.contains(&0) {
+    if output.stdout.contains(&0) {
         return Err(format!("{USER_MANAGER_COMMAND} printed a NUL byte"));
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-/// `output` until `exited` reports the child's exit, or an error at the
-/// deadline, past `MAX_USER_MANAGER_BYTES` or on a failed read.
-fn read_until_exit(
-    output: &mut ChildStdout,
-    exited: &UnixStream,
-    deadline: Instant,
-    timeout: Duration,
-) -> Result<Vec<u8>, String> {
-    let unreadable = |error: io::Error| format!("cannot read {USER_MANAGER_COMMAND}: {error}");
-    let flags = rustix::fs::fcntl_getfl(&*output).map_err(|error| unreadable(error.into()))?;
-    rustix::fs::fcntl_setfl(&*output, flags | rustix::fs::OFlags::NONBLOCK)
-        .map_err(|error| unreadable(error.into()))?;
-    let mut bytes = Vec::new();
-    let mut open = true;
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(no_answer(timeout));
-        }
-        let wait = rustix::event::Timespec::try_from(left).expect("a deadline within a second");
-        let (readable, done) = {
-            use rustix::event::{PollFd, PollFlags};
-            let mut ready = [
-                PollFd::new(exited, PollFlags::IN),
-                PollFd::new(&*output, PollFlags::IN),
-            ];
-            let watched = if open {
-                &mut ready[..]
-            } else {
-                &mut ready[..1]
-            };
-            match rustix::event::poll(watched, Some(&wait)) {
-                Ok(_) => {}
-                Err(rustix::io::Errno::INTR) => continue,
-                Err(error) => return Err(unreadable(error.into())),
-            }
-            if Instant::now() >= deadline {
-                return Err(no_answer(timeout));
-            }
-            (
-                open && !ready[1].revents().is_empty(),
-                !ready[0].revents().is_empty(),
-            )
-        };
-        if readable || (done && open) {
-            open = !drain(output, &mut bytes, deadline, timeout)?;
-        }
-        if done {
-            return Ok(bytes);
-        }
-    }
-}
-
-fn no_answer(timeout: Duration) -> String {
-    format!(
-        "{USER_MANAGER_COMMAND} gave no answer within {} s",
-        timeout.as_secs()
-    )
-}
-
-/// Reads what `output` holds now into `bytes`: `true` at its end, an error at
-/// the deadline, past `MAX_USER_MANAGER_BYTES` or on a failed read, so a writer
-/// cannot hold the read past the deadline.
-fn drain(
-    output: &mut ChildStdout,
-    bytes: &mut Vec<u8>,
-    deadline: Instant,
-    timeout: Duration,
-) -> Result<bool, String> {
-    let mut chunk = [0; 8192];
-    loop {
-        if Instant::now() >= deadline {
-            return Err(no_answer(timeout));
-        }
-        match output.read(&mut chunk) {
-            Ok(0) => return Ok(true),
-            Ok(count) => {
-                bytes.extend_from_slice(&chunk[..count]);
-                if bytes.len() > MAX_USER_MANAGER_BYTES {
-                    return Err(format!(
-                        "{USER_MANAGER_COMMAND} printed more than {} MiB",
-                        MAX_USER_MANAGER_BYTES >> 20
-                    ));
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(format!("cannot read {USER_MANAGER_COMMAND}: {error}")),
-        }
-    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 pub(crate) fn session_path(prefix: &Path) -> Result<OsString, String> {
@@ -3083,6 +2812,8 @@ pub(crate) const QUICK_MARKER_VARIABLE: &str = "EON_QUICK_MARKER";
 /// The fzf arguments the pair's quick search adds, one per line: the start
 /// action that creates the marker and the binding of the key that leaves.
 pub(crate) const QUICK_FZF_ARGS_VARIABLE: &str = "EON_QUICK_FZF_ARGS";
+/// The fzf exit status that means the runtime's leave key switched to Files.
+pub(crate) const QUICK_LEAVE_STATUS_VARIABLE: &str = "EON_QUICK_LEAVE_STATUS";
 /// The admitted startup pair's first quick-search header, empty when there are no peers to show.
 pub(crate) const FILES_NOTICE_VARIABLE: &str = "EON_FILES_NOTICE";
 
@@ -3093,6 +2824,7 @@ fn pair_launch_flags<'a>(command: &mut Command, mut arguments: &'a [OsString]) -
         .env_remove(FILES_START_VARIABLE)
         .env_remove(QUICK_MARKER_VARIABLE)
         .env_remove(QUICK_FZF_ARGS_VARIABLE)
+        .env_remove(QUICK_LEAVE_STATUS_VARIABLE)
         .env_remove(FILES_NOTICE_VARIABLE);
     loop {
         match arguments {
@@ -3101,10 +2833,16 @@ fn pair_launch_flags<'a>(command: &mut Command, mut arguments: &'a [OsString]) -
                 arguments = rest;
             }
             [flag, marker, rest @ ..] if flag == "--eon-quick-marker" => {
-                command.env(QUICK_MARKER_VARIABLE, marker).env(
-                    QUICK_FZF_ARGS_VARIABLE,
-                    crate::pair::FZF_ARGUMENTS.join("\n"),
-                );
+                command
+                    .env(QUICK_MARKER_VARIABLE, marker)
+                    .env(
+                        QUICK_FZF_ARGS_VARIABLE,
+                        crate::pair::fzf_arguments().join("\n"),
+                    )
+                    .env(
+                        QUICK_LEAVE_STATUS_VARIABLE,
+                        crate::pair::LEAVE_STATUS.to_string(),
+                    );
                 arguments = rest;
             }
             _ => return arguments,
@@ -3424,11 +3162,13 @@ pub fn diagnostic_configuration(inputs: &super::cli::Inputs) -> DiagnosticConfig
         };
         let updates = config.updates.clone().resolve(false);
         let google_quota = match &config.bar.widgets {
-            Some(names) => names.iter().any(|name| google_quota_widget(name)),
+            Some(names) => names
+                .iter()
+                .any(|name| launch::google_quota(name).is_some()),
             None => defaults
                 .bar_widgets
                 .iter()
-                .any(|name| google_quota_widget(name)),
+                .any(|name| launch::google_quota(name).is_some()),
         };
         DiagnosticConfiguration {
             valid: validate_config(config, path, defaults).is_ok(),
@@ -3611,11 +3351,20 @@ pub(super) fn validate_configuration_text(
     path: &Path,
     defaults: &Defaults,
 ) -> Result<(), String> {
-    validate_config(
-        parse_configuration_text(source, path, defaults)?,
-        path,
-        defaults,
-    )
+    configuration_warnings(source, path, defaults).map(drop)
+}
+
+/// Fully validate one candidate without reading a file, emitting warnings or starting
+/// children, and return the warnings loading it would emit (`eon import nova`, EON-C9).
+pub fn configuration_warnings(
+    source: &str,
+    path: &Path,
+    defaults: &Defaults,
+) -> Result<Vec<String>, String> {
+    let config = parse_configuration_text(source, path, defaults)?;
+    let warnings = config_warnings(&config, path, defaults);
+    validate_config(config, path, defaults)?;
+    Ok(warnings)
 }
 
 fn validate_config(config: EonConfig, path: &Path, defaults: &Defaults) -> Result<(), String> {
@@ -3676,6 +3425,7 @@ mod tests {
         remove_agent_environment, remove_agent_session, startup_animation, terminal_presentation,
         tool, user_manager_command, user_manager_environment, warning_close_last_tab,
     };
+    use crate::{sessions::tests::command_environment, test_support::TempDir};
     use std::{
         ffi::{OsStr, OsString},
         fs,
@@ -3723,6 +3473,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn configuration_warnings_runs_the_resolvers_and_returns_warnings() {
+        let defaults = crate::fixtures::inputs().defaults;
+        let path = Path::new("config.toml");
+        let check = |source: &str| super::configuration_warnings(source, path, &defaults);
+        assert_eq!(check("[anima]\nduration_seconds = 3\n"), Ok(Vec::new()));
+        // Out-of-range values parse; only the resolvers refuse them.
+        assert!(check("[anima]\nduration_seconds = 45\n").is_err());
+        assert!(
+            super::validate_configuration_text("[anima]\nduration_seconds = 45\n", path, &defaults)
+                .is_err()
+        );
+        let warnings = check("[anima]\nunknown = 1\n").unwrap();
+        assert!(
+            warnings.len() == 1 && warnings[0].contains("anima.unknown"),
+            "{warnings:?}"
+        );
+    }
     #[test]
     fn configuration_schema_matches_derived_defaults_and_every_key_parses() {
         fn flatten(
@@ -3836,7 +3604,7 @@ mod tests {
 
     #[test]
     fn read_number_keys_validates_semantic_configuration_errors() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let config_path = root.join("config.toml");
         let defaults = crate::fixtures::inputs().defaults;
 
@@ -3856,8 +3624,6 @@ mod tests {
             let (code, detail) = super::read_number_keys(&config_path, &defaults).unwrap_err();
             assert_eq!(code, "invalid-configuration", "{invalid}: {detail}");
         }
-
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -4161,7 +3927,7 @@ mod tests {
 
     #[test]
     fn configuration_text_validation_covers_all_resolvers_without_reading_disk() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let path = root.join("config.toml");
         let defaults = crate::fixtures::inputs().defaults;
         fs::write(&path, "broken = [").unwrap();
@@ -4203,7 +3969,6 @@ mod tests {
             assert!(error.contains(path.to_str().unwrap()), "{error}");
         }
         assert_eq!(fs::read_to_string(&path).unwrap(), "");
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -4259,83 +4024,16 @@ mod tests {
     }
 
     #[test]
-    fn chip_percent_defaults_follow_explicit_levels() {
-        let root = crate::supervisor::temporary_directory();
-        let defaults = crate::fixtures::inputs().defaults;
-        for chip in ["cpu", "ram", "disk"] {
-            for (notice, warning, critical, expected) in [
-                (None, Some(50_u8), None, [50, 50, 90]),
-                (None, Some(95), None, [60, 95, 95]),
-                (Some(80), None, None, [80, 80, 90]),
-                (Some(95), None, None, [95, 95, 95]),
-                (None, None, Some(40), [40, 40, 40]),
-                (Some(50), None, Some(85), [50, 75, 85]),
-                (Some(80), None, Some(85), [80, 80, 85]),
-                (None, Some(50), Some(85), [50, 50, 85]),
-                (Some(1), None, Some(100), [1, 75, 100]),
-            ] {
-                let mut source = String::from("[bar]\n");
-                for (tier, value) in ["notice", "warning", "critical"]
-                    .into_iter()
-                    .zip([notice, warning, critical])
-                {
-                    if let Some(value) = value {
-                        source.push_str(&format!("{chip}_{tier}_percent = {value}\n"));
-                    }
-                }
-                fs::write(root.join("config.toml"), &source).unwrap();
-                let load = super::bar(&root, &defaults, None).unwrap().load;
-                let actual = match chip {
-                    "cpu" => [
-                        load.cpu_notice_percent,
-                        load.cpu_warning_percent,
-                        load.cpu_critical_percent,
-                    ],
-                    "ram" => [
-                        load.ram_notice_percent,
-                        load.ram_warning_percent,
-                        load.ram_critical_percent,
-                    ],
-                    _ => [
-                        load.disk_notice_percent,
-                        load.disk_warning_percent,
-                        load.disk_critical_percent,
-                    ],
-                };
-                assert_eq!(actual, expected, "{source}");
-            }
-        }
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn chip_use_levels_validate_all_three_tiers() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let defaults = crate::fixtures::inputs().defaults;
         let read = |settings: &str| {
             fs::write(root.join("config.toml"), format!("[bar]\n{settings}")).unwrap();
             super::bar(&root, &defaults, None)
         };
-        for chip in ["cpu", "ram", "disk"] {
+        for (index, chip) in super::CHIPS.into_iter().enumerate() {
             let load = read(&format!("{chip}_notice_percent = 20\n{chip}_warning_percent = 40\n{chip}_critical_percent = 80")).unwrap().load;
-            let values = match chip {
-                "cpu" => (
-                    load.cpu_notice_percent,
-                    load.cpu_warning_percent,
-                    load.cpu_critical_percent,
-                ),
-                "ram" => (
-                    load.ram_notice_percent,
-                    load.ram_warning_percent,
-                    load.ram_critical_percent,
-                ),
-                _ => (
-                    load.disk_notice_percent,
-                    load.disk_warning_percent,
-                    load.disk_critical_percent,
-                ),
-            };
-            assert_eq!(values, (20, 40, 80));
+            assert_eq!([load.ram, load.cpu, load.disk][index], [20, 40, 80]);
             for value in [1, 100] {
                 assert!(read(&format!("{chip}_notice_percent = {value}\n{chip}_warning_percent = {value}\n{chip}_critical_percent = {value}")).is_ok());
             }
@@ -4370,30 +4068,22 @@ mod tests {
                 assert_eq!(read(&settings).unwrap_err(), error);
             }
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn cpu_temperature_levels_validate_range_order_and_types() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let defaults = crate::fixtures::inputs().defaults;
         let read = |settings: &str| {
             fs::write(root.join("config.toml"), format!("[bar]\n{settings}")).unwrap();
             super::bar(&root, &defaults, None)
         };
-        assert_eq!(read("").unwrap().load.cpu_temperature_warning_celsius, 85);
-        assert_eq!(read("").unwrap().load.cpu_temperature_critical_celsius, 95);
+        assert_eq!(read("").unwrap().load.cpu_temperature_celsius, [85, 95]);
         let valid =
             read("cpu_temperature_warning_celsius = 30\ncpu_temperature_critical_celsius = 120\n")
                 .unwrap()
                 .load;
-        assert_eq!(
-            (
-                valid.cpu_temperature_warning_celsius,
-                valid.cpu_temperature_critical_celsius
-            ),
-            (30, 120)
-        );
+        assert_eq!(valid.cpu_temperature_celsius, [30, 120]);
         assert!(
             read("cpu_temperature_warning_celsius = 95\ncpu_temperature_critical_celsius = 95\n")
                 .is_ok()
@@ -4411,7 +4101,6 @@ mod tests {
         ] {
             assert!(read(settings).is_err(), "accepted {settings}");
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -4492,7 +4181,7 @@ mod tests {
     #[test]
     fn neovim_recognition_uses_the_original_name_and_explicit_wrapper_setting() {
         use super::super::editor::ListenerKind;
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let bin = root.join("bin");
         fs::create_dir(&bin).unwrap();
         let wrapper = bin.join("my-editor");
@@ -4554,7 +4243,6 @@ mod tests {
             command.argv,
             [bin.join("nvim").into_os_string(), "--headless".into()]
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -4575,8 +4263,8 @@ mod tests {
 
     #[test]
     fn config_defaults_roundtrip_through_the_resolver_and_json() {
-        let empty = crate::supervisor::temporary_directory();
-        let printed = crate::supervisor::temporary_directory();
+        let empty = TempDir::new();
+        let printed = TempDir::new();
         let mut defaults = crate::fixtures::inputs().defaults;
         for explicit in [false, true] {
             if explicit {
@@ -4664,8 +4352,6 @@ mod tests {
             };
             assert_eq!(policy(&empty), policy(&printed));
         }
-        fs::remove_dir_all(empty).unwrap();
-        fs::remove_dir_all(printed).unwrap();
     }
 
     /// The configuration `root` resolves to, in `eon config defaults --json` shape
@@ -4801,7 +4487,7 @@ mod tests {
 
     #[test]
     fn typing_quiet_configuration_bounds_and_defaults() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let defaults = crate::fixtures::inputs().defaults;
         for (source, expected) in [
             ("", 2000),
@@ -4829,12 +4515,11 @@ mod tests {
             .unwrap();
             assert!(resolved_config(&root, &defaults).is_err(), "{value}");
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn agent_settings_take_window_or_none_and_a_bounded_enter_delay() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let defaults = crate::fixtures::inputs().defaults;
         let agents = |source: &str| {
             fs::write(root.join("config.toml"), source).unwrap();
@@ -4864,19 +4549,11 @@ mod tests {
         ] {
             assert!(agents(source).is_err(), "{source}");
         }
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    fn command_environment<'a>(command: &'a Command, name: &str) -> Option<Option<&'a OsStr>> {
-        command
-            .get_envs()
-            .find(|(variable, _)| *variable == name)
-            .map(|(_, value)| value)
     }
 
     #[test]
     fn unknown_configuration_keys_preserve_known_settings() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         fs::write(
             root.join("config.toml"),
             r#"
@@ -4986,14 +4663,13 @@ nested = { value = true }
                 .unwrap_err()
                 .contains("background_opacity")
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     // Fails when every reread of an unchanged file warns again, as the supervisor's
     // several reads per start and per new terminal once did (EON-C9: one warning).
     #[test]
     fn rereads_through_one_log_warn_once_per_unknown_or_deprecated_key() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let log = super::DiagnosticLog::open_in(
             Ok(root.join("logs")),
             "g1-0123456789abcdef0123456789abcdef",
@@ -5038,7 +4714,6 @@ nested = { value = true }
             1,
             "{logged}"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5089,6 +4764,18 @@ nested = { value = true }
             )
             .unwrap();
             assert_eq!(!bar.widgets.is_empty(), case["scope"].is_string(), "{case}");
+            let parsed = eon_workspace_protocol::launch::google_quota(name);
+            assert_eq!(
+                parsed.map(|(scope, _)| scope),
+                case["scope"].as_str(),
+                "{case}"
+            );
+            if let Some((_, minutes)) = parsed {
+                assert_eq!(
+                    u64::from(minutes),
+                    case["duration_minutes"].as_u64().unwrap()
+                );
+            }
             if !bar.widgets.is_empty() {
                 assert_eq!(bar.widgets, [name]);
             }
@@ -5120,7 +4807,7 @@ nested = { value = true }
 
     #[test]
     fn quota_window_widgets_and_unknown_names() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let defaults = crate::fixtures::inputs().defaults;
         fs::write(root.join("config.toml"),
             "[bar]\nwidgets = ['claude_quota_7d', 'cpu', 'claude_quota_5h', 'claude_quota_scoped', 'codex_quota_5h', 'codex_quota_7d', 'codex_quota', 'claude_quota', 'future_quota']\n"
@@ -5159,12 +4846,11 @@ nested = { value = true }
                 .unwrap_err()
                 .contains("repeats")
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn deprecated_show_version_reads_as_bar_widgets() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let defaults = crate::fixtures::inputs().defaults;
         let read = |source: &str| {
             fs::write(root.join("config.toml"), source).unwrap();
@@ -5221,7 +4907,6 @@ nested = { value = true }
             let error = read(source).unwrap_err();
             assert!(error.contains(position), "{error}");
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     // Fails when an alias that drops its key inserts one, or one that moves a key
@@ -5265,7 +4950,7 @@ nested = { value = true }
 
     #[test]
     fn supplied_defaults_survive_partial_overrides_and_repeated_reads() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let mut defaults = crate::fixtures::inputs().defaults;
         defaults.shell.command = vec!["supplied-shell".into(), "--interactive".into()];
         defaults.shell.starship = false;
@@ -5354,17 +5039,12 @@ nested = { value = true }
                 .background_opacity,
             defaults.terminal.background_opacity
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn shell_configuration_is_strict_and_defaults_without_a_file() {
         let inputs = crate::fixtures::inputs();
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-0",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         let default = read_shell_config(&root, &inputs.defaults, None).unwrap();
         assert_eq!(default.command, ["fixture-shell"]);
         assert!(
@@ -5401,17 +5081,12 @@ nested = { value = true }
                     .contains(expected)
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn final_tab_warning_reads_its_setting_and_rejects_non_booleans() {
         let inputs = crate::fixtures::inputs();
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-workspace",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         assert!(warning_close_last_tab(&root, &inputs.defaults, None).unwrap());
         fs::write(
             root.join("config.toml"),
@@ -5429,17 +5104,12 @@ nested = { value = true }
                 .unwrap_err()
                 .contains("warning_close_last_tab")
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn the_working_badge_setting_reads_its_value_and_rejects_non_booleans() {
         let inputs = crate::fixtures::inputs();
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-working-badge",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         assert!(animate_working_badge(&root, &inputs.defaults, None).unwrap());
         fs::write(
             root.join("config.toml"),
@@ -5457,17 +5127,12 @@ nested = { value = true }
                 .unwrap_err()
                 .contains("animate_working_badge")
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn attention_settings_read_independent_booleans() {
         let inputs = crate::fixtures::inputs();
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-sidebar",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         let read = || attention_settings(&root, &inputs.defaults, None);
         let (sidebar, attention) = read().unwrap();
         assert!(sidebar && attention.notify && attention.notify_names);
@@ -5485,17 +5150,12 @@ nested = { value = true }
             fs::write(root.join("config.toml"), source).unwrap();
             assert!(read().unwrap_err().contains(key));
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn startup_animation_settings_are_validated_and_can_be_disabled() {
         let inputs = crate::fixtures::inputs();
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-anima",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         fs::write(root.join("config.toml"), "[anima]\nenabled = false\n").unwrap();
         assert!(
             startup_animation(&root, &inputs.defaults, None)
@@ -5529,12 +5189,11 @@ nested = { value = true }
                     .contains(field)
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn cursor_trail_duration_accepts_off_and_keeps_other_bounds() {
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let mut defaults = crate::fixtures::inputs().defaults;
         defaults.terminal.cursor_trail_duration = Some(1.5);
         assert_eq!(
@@ -5569,17 +5228,12 @@ nested = { value = true }
                 "accepted {value}"
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn terminal_presentation_is_strict_and_bounded() {
         let inputs = crate::fixtures::inputs();
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-presentation",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         let presentation = terminal_presentation(&root, &inputs.defaults, None).unwrap();
         assert_eq!(presentation.background_opacity, 0.6);
         assert!(presentation.background_blur);
@@ -5647,17 +5301,12 @@ nested = { value = true }
                 "invalid {field} configuration did not name its field"
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn popup_configuration_owns_defaults_overrides_and_collisions() {
         let inputs = crate::fixtures::inputs();
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-popups",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
 
         let defaults = popup_catalog(&root, &inputs.defaults, None).unwrap();
         assert_eq!(
@@ -5843,7 +5492,6 @@ label = "Browse"
                     .contains(expected)
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Every tab's Files pair is Eon's packaged Yazi (EON-C18): the settings
@@ -5852,7 +5500,7 @@ label = "Browse"
     #[test]
     fn files_ignores_command_enabled_and_keep_alive_with_a_warning() {
         let inputs = crate::fixtures::inputs();
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let packaged = PopupCommand::Argv(vec!["fixture-files".into()]);
         let warning = |key: &str| {
             format!(
@@ -5904,7 +5552,6 @@ label = "Browse"
                 "{source}"
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5923,7 +5570,7 @@ label = "Browse"
             keep_alive: true,
         };
         defaults.popups.entries.push(editor.clone());
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let path = root.join("config.toml");
         let printed = print_defaults(&defaults, false).unwrap();
         fs::write(&path, printed).unwrap();
@@ -5984,7 +5631,6 @@ label = "Browse"
         let catalog = popup_catalog(&root, &defaults, None).unwrap();
         assert_eq!(catalog.entries.len(), MAX_ENTRIES);
         assert!(catalog.entries.iter().all(|entry| entry.id != "editor"));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -6000,11 +5646,7 @@ label = "Browse"
             command: PopupCommand::Argv(vec!["fixture-commands".into()]),
             keep_alive: false,
         });
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-popup-keys",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         let key = |modifiers, key: &str| Shortcut {
             modifiers,
             key: key.into(),
@@ -6064,7 +5706,6 @@ label = "Browse"
                 .unwrap_err()
                 .contains("popups.commands.keybinding conflicts with popups.git.keybinding")
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Scrollback's command and lifetime are Eon's: its key, label and
@@ -6098,11 +5739,7 @@ label = "Browse"
                 .unwrap()
                 .contains("[popups.scrollback]\n# command and keep_alive are Eon-owned.\n")
         );
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-scrollback",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TempDir::new();
         for (source, expected) in [
             (
                 "[popups.scrollback]\ncommand = ['less']\n",
@@ -6173,17 +5810,13 @@ label = "Browse"
             .unwrap_err(),
             "the supervisor builds Scrollback's command for each press"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn popup_executable_preflight_uses_the_session_context() {
         let mut inputs = crate::fixtures::inputs();
         inputs.managed.shell_bin = None;
-        let root = std::env::temp_dir().join(format!(
-            "eon-managed-environment-test-{}-popup-cwd",
-            std::process::id()
-        ));
+        let root = TempDir::new();
         let launch = root.join("launch");
         fs::create_dir_all(&launch).unwrap();
         let executable = launch.join("tool");
@@ -6384,7 +6017,6 @@ label = "Browse"
         ] {
             assert!(edit(config).unwrap_err().contains(error), "{config}");
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// The pair's launch flags become its Yazi's environment, never Yazi
@@ -6413,7 +6045,11 @@ label = "Browse"
         );
         assert_eq!(
             command_environment(&command, "EON_QUICK_FZF_ARGS"),
-            Some(Some(OsStr::new(&crate::pair::FZF_ARGUMENTS.join("\n"))))
+            Some(Some(OsStr::new(&crate::pair::fzf_arguments().join("\n"))))
+        );
+        assert_eq!(
+            command_environment(&command, "EON_QUICK_LEAVE_STATUS"),
+            Some(Some(OsStr::new(&crate::pair::LEAVE_STATUS.to_string())))
         );
         assert_eq!(
             command_environment(&command, "EON_FILES_NOTICE"),
@@ -6428,6 +6064,7 @@ label = "Browse"
             "EON_FILES_START",
             "EON_QUICK_MARKER",
             "EON_QUICK_FZF_ARGS",
+            "EON_QUICK_LEAVE_STATUS",
             "EON_FILES_NOTICE",
         ] {
             assert_eq!(command_environment(&command, variable), Some(None));
@@ -6926,8 +6563,7 @@ label = "Browse"
     /// Whether `pid` is gone or a zombie holding nothing, within two seconds:
     /// a killed helper waits for its new parent to reap it.
     fn gone(pid: &str) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
+        eon_test_support::poll_until(pid, Duration::from_secs(2), |_| {
             let state = fs::read_to_string(format!("/proc/{pid}/stat"))
                 .ok()
                 .and_then(|stat| {
@@ -6939,14 +6575,13 @@ label = "Browse"
                             .to_owned(),
                     )
                 });
-            if state.as_deref().is_none_or(|state| state == "Z") {
-                return true;
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
+            state
+                .as_deref()
+                .is_none_or(|state| state == "Z")
+                .then_some(())
+                .ok_or("alive")
+        })
+        .is_ok()
     }
 
     #[test]
@@ -6955,7 +6590,7 @@ label = "Browse"
         // systemctl stalled on a bus that accepts and never answers, and a helper it
         // started, must both be gone by the deadline, and the read reports why there
         // is no desktop locale (eon-0nn1p.4).
-        let root = crate::supervisor::temporary_directory();
+        let root = TempDir::new();
         let program = root.join("systemctl");
         let pids = root.join("pids");
         let script =
@@ -7015,45 +6650,16 @@ label = "Browse"
             let helper = fs::read_to_string(&helper).unwrap();
             assert!(gone(helper.trim()), "{helper} outlives the read");
         }
-        // Output in parts, and output that ends before a delayed exit, both arrive.
-        script("printf 'A=1\\n'; sleep 0.2; printf 'LANG=pt_BR.UTF-8\\n'");
-        assert_eq!(read(5).unwrap().as_deref(), Some("A=1\nLANG=pt_BR.UTF-8\n"));
-        script("printf 'LANG=pt_BR.UTF-8\\n'; exec >&-; sleep 0.2");
-        assert_eq!(read(5).unwrap().as_deref(), Some("LANG=pt_BR.UTF-8\n"));
-        // A child that closes its output and stalls is killed by the deadline.
-        script("exec >&-; exec sleep 30");
-        let started = Instant::now();
-        let error = read(1).unwrap_err();
-        assert!(error.ends_with("gave no answer within 1 s"), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(3));
-
-        // Fails when output is read only after the child exits: past the pipe's
-        // capacity, the child blocks until the deadline and the locale is lost.
-        script(&format!(
-            "yes FILLER={} | head -n 20000\necho LANG=pt_BR.UTF-8",
-            "x".repeat(64)
-        ));
-        let large = read(5).unwrap().unwrap();
-        assert!(large.len() > 1 << 20);
-        assert_eq!(large.lines().last(), Some("LANG=pt_BR.UTF-8"));
-        // Fails without the cap: finite output past it, from a child that exits
-        // successfully within the deadline, gives no answer.
-        script(&format!(
-            "yes FILLER=x | head -c {}\necho LANG=pt_BR.UTF-8",
-            (4 << 20) + 1
-        ));
-        let error = read(5).unwrap_err();
-        assert!(error.ends_with("printed more than 4 MiB"), "{error}");
-        // Output without end stops at the cap and gives no answer.
-        script("yes FILLER=x");
-        let error = read(5).unwrap_err();
-        assert!(error.ends_with("printed more than 4 MiB"), "{error}");
-
-        script("printf 'HOME=/home/person\\nLANG=pt_BR.UTF-8\\n'");
-        assert_eq!(
-            read(5).unwrap().as_deref(),
-            Some("HOME=/home/person\nLANG=pt_BR.UTF-8\n")
-        );
+        // Fails without the cap: past the pipe's capacity the locale still arrives,
+        // while finite output past the cap, and endless output, give no answer.
+        let yes = |lines: u32| format!("yes FILLER=x | head -n {lines}\necho LANG=pt_BR.UTF-8");
+        script(&yes(200_000));
+        assert!(read(5).unwrap().unwrap().ends_with("x\nLANG=pt_BR.UTF-8\n"));
+        for body in [yes(500_000), "yes FILLER=x".into()] {
+            script(&body);
+            let error = read(5).unwrap_err();
+            assert!(error.ends_with("printed more than 4 MiB"), "{error}");
+        }
         // Fails when a NUL byte reaches a child's environment, where it would
         // stop the child from starting.
         script("printf 'LANG=pt_BR\\000.UTF-8\\n'");
@@ -7071,7 +6677,6 @@ label = "Browse"
             user_manager_environment(root.join("missing").as_os_str(), Duration::from_secs(5)),
             Ok(None)
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Fails when the failed-read diagnostic names a locale that children do not

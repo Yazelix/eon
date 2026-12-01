@@ -44,6 +44,22 @@ the final projection before requesting a redraw. Hit testing and
 unsolicited paints reuse that projection. A real geometry change
 withdraws pointer admission until a compatible frame is drawn.
 
+Confirmed GPU device loss withdraws terminal keys, IME input and keyboard
+paste. The shared application checks the device-loss fact before queuing
+terminal text. Venus's winit host takes that fact from the wgpu device-loss
+callback. The Rune candidate rebuilds Venus in the same window when Rune
+provides a replacement device. Terminal input resumes on a current
+presentation of the selected attachment. A usable device can recover its
+surface. In either host, turn off input lock if active using its configured
+shortcut (Alt+Shift+I by default, Option+Shift+I on macOS). Then use Alt+Shift+D
+(Option+Shift+D on macOS) to detach and keep the terminals running before
+reopening the window. A workspace close request, including Command+Q on
+macOS, can request Quit and open a confirmation prompt the failed renderer
+cannot draw. For a standalone window, close and reopen Venus to reattach to
+the live Orbit terminal. See the pinned wgpu and winit APIs
+in [the Venus references](REFERENCES.md#selected-crate-evidence-and-comparisons)
+and [Rune GPU recovery](REFERENCES.md#rune-gpu-recovery).
+
 The workspace and dialog each track their visible age transitions. Quota
 chips reuse the label and hover text for each selected window during
 layout changes. A visible chip schedules its next local date-band or reset
@@ -89,7 +105,7 @@ that from sending the call again.
 | Surface configure and resize | Resize, scale and redraw | Drawable and backing changes | Driven by applied size and scale only; raw changes withdraw pointer input until a compatible frame is drawn. |
 | Redraw request, pre-present notice and present | Frame callback and `RedrawRequested` | Display invalidation and `RedrawRequested` | One request per pending demand, coalesced by the host; the pre-present notice goes only before an actual present; a drawn frame requests no successor by itself. |
 | Native drag | Move serial, configure, focus and pointer leave | Window drag, move, resize and focus | Issued only from an admitted press, never from motion or configure. |
-| Present attention | `xdg_activation_v1` request; the compositor may focus | Informational attention request; the Rune host refuses Present on macOS, where its only request activates the window | Issued once per admitted Present; resulting focus or visibility never requests attention. |
+| Present attention | `xdg_activation_v1` request; the compositor may focus | Informational attention request (one Dock bounce); neither host activates or unminimizes the window | Issued once per admitted Present; resulting focus or visibility never requests attention. |
 | Event-loop wait, exit and close, AppKit menu setup | Wakes for events and deadlines; close and destroy | Run-loop wakes, close, quit and menu dispatch | Waits only for real events or due deadlines and exits once; the menu is set up at startup and Quit still asks for consent. |
 | Accessibility tree, clipboard and link opener | Accessibility activation and actions, selection source events | Accessibility queries and actions, pasteboard | A tree update starts no action; clipboard and link results never repeat their operation. |
 
@@ -114,16 +130,28 @@ Click the Shortcuts control to see the accepted unlock chord while locked.
 ### Workspace controls
 
 Click a tab or pane header to select it, or click another column's terminal
-to select that column's expanded pane. The fixed controls in the Eon Bar are
-`+` for a tab, `?` for Shortcuts, and `×` to close the exact active tab. Only
-the empty region between tabs and controls drags an undecorated window.
-While the snapshot lists two or more sessions, or its one session has a
-name, an outlined label leads the tabs with the shown session's name or `sN`
-and, with several, its `N/M` position. A click, or Enter or Space when it has
-focus, invokes Eon's `sessions` popup entry as that entry's key does; without
-that entry the label is inert text. A final close shows the close prompt
-whatever the session count; while other sessions remain, it says it closes
-the session, by name or `sN`, and its footer reads `Enter Close`.
+to select that column's expanded pane. To return to the panes under a popup,
+click the shown tab. Transient popups close. Keep-alive popups keep running
+out of view, including one that was underneath a transient popup. The Project
+chooser stays open on a pending tab. Clicking a different tab shows it with
+its last popup selection, and switching back restores the selection you left.
+The fixed controls in the Eon Bar are `+` for a tab, `?` for Shortcuts, and
+`×` to close the exact active tab. Only the empty region between tabs and
+controls drags an undecorated window. With multiple sessions or one named
+session, a read-only label leads the tabs with the shown session's name or
+`sN` and, with several, its `N/M` position. Hover it for the Sessions
+shortcut. Open Sessions with that shortcut or Commands > Switch session.
+For the configured Sessions key, Venus uses the opening request's ticket and
+its delivered snapshot to bind one early confirmation to the selected popup
+instance. That exact key target also works before the next redraw. Runtime
+checks the instance and decides how the popup handles the key.
+Snapshot-based workspace shortcuts work during redraw. `Ctrl+Alt+M`,
+`Ctrl+Alt+H/L` and a fresh Sessions invocation are consumed and ignored until
+the next frame presents (`eon-e8wgd`).
+A final close reads `Enter Close` and identifies the session by name or `sN`
+when others remain. Final-close, current-window Quit and peer-window Quit
+prompts require a fresh Enter after the first draw. Escape, detach and the
+CLI remain available.
 
 | Keys | Action |
 |---|---|
@@ -138,7 +166,7 @@ the session, by name or `sN`, and its footer reads `Enter Close`.
 | Alt+M | Create a pane in the selected column |
 | Ctrl+Alt+M | Create a column right of the selected one |
 | Alt+Shift+Z | Show the selected pane alone across the tab, or restore the columns |
-| Alt+W | Close the selected pane; the final tab's last pane quits the window, or closes the session while others remain |
+| Alt+W | Close the selected pane. If no popup survives, closing the final tab's last pane quits the window or closes the session while others remain. A busy popup can keep the tab open |
 | Alt+Shift+W | Close the active tab; closing the final tab quits the window, or closes the session while others remain |
 | Alt+Shift+N | Open an independent Eon window when supervised by Eon |
 | Alt+Shift+D | Detach: hide the window, keep terminals running |
@@ -190,8 +218,8 @@ the terminal. With keyboard activation, focus stays on the row during the
 jump and on rejection while the row remains. On success, focus moves to the
 target terminal or the terminal still visible if a popup covers the target.
 Arrow keys traverse focused tabs or panes, and Left/Right with tabs focused
-walks columns before tabs like Alt+H/L. Tab and Shift+Tab traverse header
-controls, starting with the session label while it opens the picker. Enter
+walks columns before tabs like Alt+H/L. Tab and Shift+Tab traverse the header
+controls and skip the read-only session label. Enter
 or Space activates one. Escape and the disappearance of the focused interface
 item return focus to the terminal. Focus may rest on a tab with no attached
 terminal and returns to the terminal when one attaches in that same tab.
@@ -348,11 +376,9 @@ headers without scrolling the terminal; over another column it does nothing. In 
 
 ### Scrolling and selection
 
-Compatible terminal output keeps scrolling, selection, and tab/pane focus usable
-between repaints. Venus retains the last presented input geometry while
-refreshing content; Orbit continues parsing output and owns the anchored
-history viewport. Resize, screen, workspace, and attachment changes still
-require fresh presentation.
+Compatible terminal output keeps presented input geometry usable. After resize,
+screen, workspace or attachment changes, pointer and header hits, scrolling
+and selection need fresh geometry. Orbit owns the anchored history viewport.
 
 While scrolled, the clickable `↓ N rows` pill shows the last committed viewport's
 wrapped display-row distance above live output (`↓ 1 row` for one). Its whole
@@ -382,7 +408,9 @@ it toward live output. Releasing writes Orbit's exact bounded text to both the
 ordinary Wayland clipboard and primary selection; Ctrl+Shift+C remains an
 explicit ordinary-clipboard copy.
 Press Ctrl+Shift+V or the native Paste key to read the ordinary clipboard once.
-Orbit applies normal or bracketed paste from its authoritative terminal mode.
+Orbit applies normal or bracketed paste from its authoritative terminal mode,
+and a paste while scrolled back returns to live output, as typing does
+(ORB-C8).
 Terminal programs can also request bounded text writes through Orbit. On Linux,
 Venus sends the standard destination to the ordinary clipboard and sends the
 selection or primary destination to the primary clipboard. The macOS candidate

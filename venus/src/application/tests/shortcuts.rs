@@ -6,10 +6,341 @@ use crate::application::shortcuts::{
 use eon_workspace_protocol::shortcuts::PAIRED_ROWS;
 use eon_workspace_protocol::v51::{InvokeIntent, Side, Tab};
 
+use crate::transport::tests::{
+    FakeEon, TestSocket, popup_event, subscribed, workspace_snapshot, write_response,
+    write_subscription,
+};
+use eon_workspace_protocol::v51 as workspace;
+use std::{os::unix::net::UnixListener, sync::mpsc};
+use winit::keyboard::ModifiersState;
+
+fn shortcut_application() -> Application {
+    let mut app = Application::new(
+        crate::launch::launch_arguments(["--workspace", "eon.sock"].map(OsString::from), None)
+            .unwrap(),
+        EventSink::Host(Arc::new(|_| true)),
+    );
+    app.window_focused = true;
+    app
+}
+
+fn shortcut_workspace() -> (TestSocket, FakeEon, Application, mpsc::Receiver<()>) {
+    let socket = TestSocket::new();
+    let eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+    let (wake, waits) = mpsc::channel();
+    let mut app = shortcut_application();
+    app.workspace_transport = Some(WorkspaceTransport::start_with_refresh(
+        socket.path.clone(),
+        Duration::from_secs(30),
+        move || {
+            let _ = wake.send(());
+        },
+    ));
+    (socket, eon, app, waits)
+}
+
+fn shortcut_key(app: &mut Application, code: KeyCode, state: ElementState, repeat: bool) -> bool {
+    app.handle_shortcut_key(&ShortcutKey {
+        physical_key: PhysicalKey::Code(code),
+        state,
+        repeat,
+    })
+}
+
+fn apply_first_answer(app: &mut Application, waits: &mpsc::Receiver<()>) {
+    loop {
+        waits.recv_timeout(super::PEER_TIMEOUT).unwrap();
+        let events = app.drain_workspace_events();
+        let answered = events
+            .iter()
+            .any(|event| matches!(event, WorkspaceEvent::Answered { ticket: 0, .. }));
+        app.apply_workspace_events(events);
+        if answered {
+            return;
+        }
+    }
+}
+
+#[test]
+fn workspace_shortcuts_dispatch_before_repaint() {
+    use super::chrome::{busy_p1, stack_snapshot};
+    use ElementState::{Pressed, Released};
+    use KeyCode::*;
+    use ModifiersState as M;
+
+    let (_socket, mut eon, mut app, waits) = shortcut_workspace();
+    let mut opened = workspace_snapshot();
+    show_test_popup(&mut opened);
+    let mut empty = opened.clone();
+    empty.tabs[0].selected_popup = None;
+    empty.tabs[0].popups.clear();
+    let apply = |app: &mut Application, snapshot: &Snapshot| {
+        app.workspace_model
+            .apply(workspace::Response::Snapshot(snapshot.clone()));
+    };
+    let press = |app: &mut Application, modifiers, code| {
+        app.input.set_modifiers(modifiers);
+        assert!(shortcut_key(app, code, Pressed, false), "{code:?} press");
+        assert!(shortcut_key(app, code, Released, false), "{code:?} release");
+    };
+    let publish =
+        |app: &mut Application| app.presentation.publish(app.presentation.candidate(None));
+    let toggle = |instance: Option<&str>| WorkspaceAction::InvokePopup {
+        tab: "t1".into(),
+        entry: "project".into(),
+        expected_instance: instance.map(str::to_owned),
+        intent: InvokeIntent::Toggle,
+    };
+    eon.answer_refresh(&empty);
+    apply(&mut app, &empty);
+    publish(&mut app);
+    press(&mut app, M::ALT, KeyZ);
+    let (mut opening, action) = eon.exchange();
+    assert_eq!(action, toggle(None));
+    write_response(&mut opening, &opened);
+    apply_first_answer(&mut app, &waits);
+    app.window = Some(WindowState {
+        renderer: super::noop_renderer(),
+        scale_factor: 1.0,
+        native: NativeWindow::Rune(Box::new(RuneWindow {
+            output: Cell::new(true),
+            #[cfg(feature = "candidate-rune")]
+            dialog_font: RefCell::new(Some(crate::rune_candidate::dialog::test_font().1)),
+            ..RuneWindow::default()
+        })),
+        effects: NativeEffects::default(),
+    });
+    press(&mut app, M::ALT | M::SHIFT, KeyB);
+    assert!(!app.presentation.has_presented_geometry());
+    press(&mut app, M::ALT, KeyZ);
+    let common = WorkspaceAction::Workspace;
+    let marker = common(CommonAction::Inspect);
+    let mut check_actions = |app: &mut Application, expected: &[WorkspaceAction]| {
+        assert!(app.queue_workspace(marker.clone()));
+        for expected in expected.iter().chain([&marker]) {
+            let (mut stream, action) = eon.exchange();
+            assert_eq!(&action, expected);
+            write_response(&mut stream, &empty);
+        }
+    };
+    check_actions(&mut app, &[toggle(Some("u1"))]);
+
+    let columns = stack_snapshot(&[&["p1", "p2"], &["p3"]]);
+    apply(&mut app, &columns);
+    for code in [KeyM, KeyH, KeyL] {
+        press(&mut app, M::CONTROL | M::ALT, code);
+    }
+    assert!(app.workspace_model.notice().is_none());
+    press(&mut app, M::ALT, Digit1);
+    for repeat in [false, true, true] {
+        assert!(shortcut_key(&mut app, KeyJ, Pressed, repeat));
+    }
+    assert!(shortcut_key(&mut app, KeyJ, Released, false));
+    let focus = |direction| common(CommonAction::Focus(direction));
+    let mut expected = vec![
+        common(CommonAction::FocusId("t1".into())),
+        focus(WorkspaceDirection::Down),
+    ];
+    for (region, key, direction) in [
+        (WorkspaceFocus::Tabs, ArrowRight, WorkspaceDirection::Right),
+        (WorkspaceFocus::Panes, ArrowUp, WorkspaceDirection::Up),
+        (
+            WorkspaceFocus::PaneAction(PaneHeaderAction::Close),
+            ArrowDown,
+            WorkspaceDirection::Down,
+        ),
+        (
+            WorkspaceFocus::HeadingAction(HeadingAction::CloseStack(0)),
+            ArrowUp,
+            WorkspaceDirection::Up,
+        ),
+    ] {
+        app.workspace_focus = region;
+        press(&mut app, M::empty(), key);
+        expected.push(focus(direction));
+    }
+    check_actions(&mut app, &expected);
+    app.workspace_focus = WorkspaceFocus::Terminal;
+    app.warning_close_last_tab = true;
+    let mut dialogs = stack_snapshot(&[&["p1"]]);
+    dialogs.busy = Some(busy_p1());
+    let mut close = dialogs.clone();
+    for (tab, code) in [("t1", Enter), ("t2", Space)] {
+        close.tabs[0].id = tab.into();
+        close.active_tab = tab.into();
+        apply(&mut app, &close);
+        publish(&mut app);
+        app.workspace_focus = WorkspaceFocus::Header(WorkspaceHeaderControl::CloseTab);
+        assert!(shortcut_key(&mut app, code, Pressed, false));
+        if code == Space {
+            press(&mut app, M::empty(), Enter);
+        }
+        let dialog = app.dialog_scene().unwrap();
+        let prompt = app.close_prompt.as_mut().unwrap();
+        prompt.presented(Some(dialog.kind()), Instant::now(), 0);
+        app.workspace_focus = WorkspaceFocus::Terminal;
+        if code == Enter {
+            assert!(shortcut_key(&mut app, Enter, Pressed, true));
+        }
+        assert!(shortcut_key(&mut app, code, Released, false));
+        assert!(app.close_prompt.is_some());
+        check_actions(&mut app, &[]);
+        press(&mut app, M::empty(), Enter);
+        let close = common(CommonAction::CloseTab { tab: tab.into() });
+        check_actions(&mut app, &[close]);
+    }
+    app.presentation.invalidate();
+    let window = app.window.take();
+    assert!(!app.workspace_key_admitted(false), "no window");
+    press(&mut app, M::ALT, KeyJ);
+    app.window = window;
+    let guards: [fn(&mut Application); 6] = [
+        |app: &mut Application| app.window_focused = false,
+        |app: &mut Application| app.window_occluded = true,
+        |app: &mut Application| app.initial_scale_pending = true,
+        |app: &mut Application| {
+            app.workspace_model.mark_unavailable("offline", false);
+        },
+        |app: &mut Application| app.render_notice = Some("failed".into()),
+        |app: &mut Application| app.window.as_ref().unwrap().renderer.lose_device_for_test(),
+    ];
+    for (row, configure) in guards.into_iter().enumerate() {
+        configure(&mut app);
+        assert!(!app.workspace_key_admitted(false), "admission row {row}");
+        press(&mut app, M::ALT, KeyJ);
+        app.workspace_focus = WorkspaceFocus::Tabs;
+        press(&mut app, M::empty(), ArrowRight);
+        app.workspace_focus = WorkspaceFocus::Terminal;
+        app.window_focused = true;
+        app.window_occluded = false;
+        app.initial_scale_pending = false;
+        app.render_notice = None;
+        apply(&mut app, &columns);
+    }
+    check_actions(&mut app, &[]);
+
+    app.window.as_mut().unwrap().renderer = super::noop_renderer();
+    apply(&mut app, &dialogs);
+    for (modifiers, code) in [
+        (M::ALT, KeyW),
+        (M::ALT | M::SHIFT, KeyW),
+        (M::ALT | M::SHIFT, KeyQ),
+    ] {
+        press(&mut app, modifiers, code);
+        let dialog = app.dialog_scene().unwrap();
+        app.input.set_modifiers(M::empty());
+        assert!(shortcut_key(&mut app, Enter, Pressed, false));
+        let prompt = app.close_prompt.as_mut().unwrap();
+        prompt.presented(Some(dialog.kind()), Instant::now(), 0);
+        assert!(shortcut_key(&mut app, Enter, Pressed, true));
+        assert!(shortcut_key(&mut app, Enter, Released, false));
+        assert!(app.close_prompt.is_some(), "held Enter keeps the prompt");
+        check_actions(&mut app, &[]);
+        if code != KeyQ {
+            press(&mut app, M::empty(), Escape);
+        }
+    }
+    press(&mut app, M::empty(), Enter);
+    assert!(matches!(app.quit, QuitProgress::Stopping(_)));
+}
+
+#[test]
+fn rapid_sessions_key_confirms_the_exact_picker_before_its_first_paint() {
+    for (early, opens, already_shown, between) in [
+        (true, true, false, None),
+        (false, true, false, None),
+        (true, false, false, None),
+        (true, true, true, None),
+        (true, true, false, Some(KeyCode::AltLeft)),
+        (true, true, false, Some(KeyCode::KeyU)),
+    ] {
+        let (_socket, mut eon, mut app, waits) = shortcut_workspace();
+        app.input
+            .set_modifiers(ModifiersState::ALT | ModifiersState::SHIFT);
+        let mut empty = workspace_snapshot();
+        let mut popup = empty.tabs[0].popups.pop().unwrap();
+        empty.entries[0].id = "sessions".into();
+        empty.entries[0].shortcut = PopupKey::Bound(Shortcut {
+            modifiers: workspace::ALT | workspace::SHIFT,
+            key: "KeyS".into(),
+        });
+        popup.entry = "sessions".into();
+        let tab = empty.active_tab.clone();
+        let instance = popup.id.clone();
+        let mut opened = empty.clone();
+        opened.tabs[0].selected_popup = Some(instance.clone());
+        opened.tabs[0].popups.push(popup);
+        let initial = if already_shown { &opened } else { &empty };
+        app.workspace_model
+            .apply(workspace::Response::Snapshot(initial.clone()));
+        app.presentation.publish(app.presentation.candidate(None));
+
+        let reply = |stream: &mut UnixStream, response| {
+            stream
+                .write_all(&workspace::encode_response(&response).unwrap())
+                .unwrap();
+        };
+        eon.answer_refresh(initial);
+        let press = |app: &mut Application| {
+            for state in [ElementState::Pressed, ElementState::Released] {
+                assert!(shortcut_key(app, KeyCode::KeyS, state, false));
+            }
+        };
+        let invoke = |expected_instance| WorkspaceAction::InvokePopup {
+            tab: tab.clone(),
+            entry: "sessions".into(),
+            expected_instance,
+            intent: InvokeIntent::Toggle,
+        };
+        press(&mut app);
+        let (mut opening, action) = eon.exchange();
+        assert_eq!(action, invoke(already_shown.then(|| instance.clone())));
+        if early {
+            if let Some(code) = between {
+                assert!(!shortcut_key(&mut app, code, ElementState::Pressed, false));
+                // A fresh invocation needs geometry, while a retained follow-up can wait.
+                app.presentation.invalidate();
+            }
+            press(&mut app);
+            if !already_shown && between.is_none() {
+                press(&mut app);
+            }
+        }
+        reply(
+            &mut opening,
+            if opens {
+                workspace::Response::Snapshot(opened.clone())
+            } else {
+                workspace::Response::Failure(workspace::Failure {
+                    code: "popup-start".into(),
+                    detail: "test refused the opening".into(),
+                })
+            },
+        );
+        apply_first_answer(&mut app, &waits);
+        if !early {
+            app.presentation.invalidate();
+            press(&mut app);
+        }
+        let sentinel = WorkspaceAction::Workspace(CommonAction::FocusId("pane-1".into()));
+        assert!(app.queue_workspace(sentinel.clone()));
+        if opens && !already_shown && between != Some(KeyCode::KeyU) {
+            let (mut confirmation, action) = eon.exchange();
+            assert_eq!(action, invoke(Some(instance)));
+            reply(
+                &mut confirmation,
+                workspace::Response::Snapshot(empty.clone()),
+            );
+        }
+        let (mut last, action) = eon.exchange();
+        assert_eq!(action, sentinel);
+        reply(&mut last, workspace::Response::Snapshot(empty));
+    }
+}
+
 #[test]
 fn new_window_shortcut_invokes_the_supplied_eon_command() {
-    let native = |path: &Path| WindowCommand::new(path.into(), []);
-    use std::{fs, os::unix::fs::PermissionsExt, time::SystemTime};
+    let native = |script: &TestScript| WindowCommand::new(script.0.clone(), []);
 
     let shortcut = native_key_shortcut_for(
         NativePlatform::Linux,
@@ -31,29 +362,6 @@ fn new_window_shortcut_invokes_the_supplied_eon_command() {
         .any(|row| row.shortcut == "Alt+Shift+N" && row.action == "Open new Eon window")
     );
 
-    // A child shell writes each script to a fresh path. Had this process
-    // opened it for writing, a child forked meanwhile by a parallel test
-    // would inherit that descriptor, and exec would fail with ETXTBSY.
-    let script = |name: &str, body: &str| {
-        let path = std::env::temp_dir().join(format!(
-            "venus-new-window-{}-{}-{name}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let status = Command::new("/bin/sh")
-            .args(["-c", "printf '%s' \"$1\" > \"$0\""])
-            .arg(&path)
-            .arg(body)
-            .stdin(Stdio::null())
-            .status()
-            .unwrap();
-        assert!(status.success(), "{status}");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    };
     let failing = script(
         "failing",
         "#!/bin/sh\nprintf '%s|%s' \"$1\" \"$2\" >&2\nexit 7\n",
@@ -100,7 +408,6 @@ fn new_window_shortcut_invokes_the_supplied_eon_command() {
             error.contains("fresh inventory") && error.contains("eon window ls"),
             "{error}"
         );
-        fs::remove_file(fresh).unwrap();
     }
     let error = stop_other_window(&native(&failing), &snapshot, &action).unwrap_err();
     assert!(
@@ -171,12 +478,8 @@ fn new_window_shortcut_invokes_the_supplied_eon_command() {
             .unwrap_err()
             .contains("the supervisor refused Stop")
     );
-    fs::remove_file(json_failure).unwrap();
-    fs::remove_file(peer).unwrap();
     let succeeding = script("succeeding", "#!/bin/sh\nexit 0\n");
     assert_eq!(run_new_window(&native(&succeeding)), Ok(()));
-    fs::remove_file(failing).unwrap();
-    fs::remove_file(succeeding).unwrap();
 }
 
 #[test]
@@ -1228,14 +1531,8 @@ fn ordinary_shortcuts_keep_exact_modifiers_and_native_paste_stays_unconditional(
 #[test]
 fn input_lock_respects_key_ownership_and_the_focused_surface() {
     use eon_workspace_protocol::v51::{ALT, Response, SHIFT};
-    use winit::keyboard::ModifiersState;
 
-    let mut app = Application::new(
-        crate::launch::launch_arguments(["--workspace", "eon.sock"].map(OsString::from), None)
-            .unwrap(),
-        EventSink::Host(Arc::new(|_| true)),
-    );
-    app.window_focused = true;
+    let mut app = shortcut_application();
     let mut snapshot = super::chrome::stack_snapshot(&[&["p1"]]);
     snapshot.input_lock = Shortcut {
         key: "KeyP".into(),
@@ -1249,11 +1546,7 @@ fn input_lock_respects_key_ownership_and_the_focused_surface() {
     install(&mut app, &snapshot);
     let key = |app: &mut Application, code, mods, state, repeat| {
         app.input.set_modifiers(mods);
-        app.handle_shortcut_key(&ShortcutKey {
-            physical_key: PhysicalKey::Code(code),
-            state,
-            repeat,
-        })
+        shortcut_key(app, code, state, repeat)
     };
     use ElementState::{Pressed, Released};
     let none = ModifiersState::empty();
@@ -1332,14 +1625,8 @@ fn input_lock_respects_key_ownership_and_the_focused_surface() {
 #[test]
 fn input_lock_repeat_stays_with_toggle_when_its_modifier_releases_first() {
     use eon_workspace_protocol::v51::{ALT, Attention, AttentionState, QueueEntry, Response};
-    use winit::keyboard::ModifiersState;
 
-    let mut app = Application::new(
-        crate::launch::launch_arguments(["--workspace", "eon.sock"].map(OsString::from), None)
-            .unwrap(),
-        EventSink::Host(Arc::new(|_| true)),
-    );
-    app.window_focused = true;
+    let mut app = shortcut_application();
     let mut snapshot = super::chrome::stack_snapshot(&[&["p1", "p2"]]);
     snapshot.input_lock = Shortcut {
         key: "ArrowDown".into(),
@@ -1359,13 +1646,8 @@ fn input_lock_repeat_stays_with_toggle_when_its_modifier_releases_first() {
         .collect();
     app.workspace_model.apply(Response::Snapshot(snapshot));
     app.set_attention_inbox(true);
-    let send = |app: &mut Application, state, repeat| {
-        app.handle_shortcut_key(&ShortcutKey {
-            physical_key: PhysicalKey::Code(KeyCode::ArrowDown),
-            state,
-            repeat,
-        })
-    };
+    let send =
+        |app: &mut Application, state, repeat| shortcut_key(app, KeyCode::ArrowDown, state, repeat);
     assert_eq!(app.attention_inbox.target(), Some(("t1", "p1")));
     app.input.set_modifiers(ModifiersState::ALT);
     assert!(send(&mut app, ElementState::Pressed, false));
@@ -1375,4 +1657,181 @@ fn input_lock_repeat_stays_with_toggle_when_its_modifier_releases_first() {
     assert_eq!(app.attention_inbox.target(), Some(("t1", "p1")));
     assert!(send(&mut app, ElementState::Pressed, false));
     assert_eq!(app.attention_inbox.target(), Some(("t1", "p2")));
+}
+
+#[test]
+fn inspected_popup_close_dispatches_held_chord_without_rearming() {
+    let mut after = workspace_snapshot();
+    after.entries[0].id = "sessions".into();
+    after.tabs[0].popups.clear();
+    for entry in [None, Some("sessions")] {
+        let (_socket, mut eon, mut app, _) = shortcut_workspace();
+        eon.answer_refresh(&after);
+        app.workspace_model
+            .apply(WorkspaceResponse::Snapshot(after.clone()));
+        app.presentation.popup_close = Some(PopupClose::Waiting(Some(1), entry.map(String::from)));
+        app.presentation
+            .publish(app.presentation.candidate(Some(1)));
+        app.presentation.invalidate();
+        app.handle_workspace(WorkspaceEvent::PopupCloseInspected(1));
+        assert!(app.presentation.popup_close.is_none());
+
+        assert!(app.queue_workspace(WorkspaceAction::Workspace(CommonAction::Inspect)));
+        if let Some(entry) = entry {
+            let (mut exchange, action) = eon.exchange();
+            assert_eq!(
+                action,
+                WorkspaceAction::InvokePopup {
+                    tab: "t1".into(),
+                    entry: entry.into(),
+                    expected_instance: None,
+                    intent: InvokeIntent::Toggle,
+                }
+            );
+            write_response(&mut exchange, &after);
+        }
+        eon.answer_refresh(&after);
+    }
+}
+
+#[test]
+fn popup_shortcut_dispatches_once_after_close_before_repaint() {
+    use super::{OrbitPeer, terminal_input_through_marker as input, terminal_test_key};
+    use ElementState::{Pressed, Released};
+    use session::{KeyAction::Press, PhysicalKey as OrbitKey};
+    use workspace::PopupChange::{Closed, Hidden};
+
+    let inspect = WorkspaceAction::Workspace(CommonAction::Inspect);
+    let mut misses = Vec::new();
+    for (change, pending) in [(Closed, false), (Hidden, false), (Hidden, true)] {
+        let transient = change == Closed;
+        for (early, repaint, cancel) in
+            (0..8).map(|order| (order & 1 != 0, order & 2 != 0, order & 4 != 0))
+        {
+            if early && !transient && !pending || cancel && (!early || !transient) {
+                continue;
+            }
+            let old = OrbitPeer::new("popup-old");
+            let restored = OrbitPeer::new("popup-restored");
+            let (_socket, mut eon, mut app, waits) = shortcut_workspace();
+            super::install_noop_window(&mut app);
+
+            let (entry, code) = if transient {
+                ("sessions", KeyCode::KeyS)
+            } else {
+                ("files", KeyCode::KeyY)
+            };
+            let mut before = workspace_snapshot();
+            before.entries[0].id = entry.into();
+            before.entries[0].shortcut = PopupKey::Bound(Shortcut {
+                modifiers: workspace::ALT | workspace::SHIFT,
+                key: format!("{code:?}"),
+            });
+            let tab = &mut before.tabs[0];
+            tab.columns[0].panes[0].endpoint =
+                restored.socket.as_os_str().as_encoded_bytes().to_vec();
+            tab.popups[0].endpoint = old.socket.as_os_str().as_encoded_bytes().to_vec();
+            tab.popups[0].entry = entry.into();
+            let mut after = before.clone();
+            after.tabs[0].popups.retain(|_| !transient);
+            before.tabs[0].selected_popup = Some("u1".into());
+            if pending {
+                before.tabs[0].pending = true;
+                before.tabs[0].selected_pane = None;
+                before.tabs[0].columns.clear();
+            }
+            let drain = |app: &mut Application| {
+                let events = app.workspace_transport.as_ref().unwrap().catch_up();
+                let inspected = events.contains(&WorkspaceEvent::PopupCloseInspected(1));
+                app.apply_workspace_events(events);
+                inspected
+            };
+            let paint = |app: &mut Application, revision| {
+                app.presentation
+                    .publish(app.presentation.candidate(revision));
+            };
+            eon.answer_refresh(&before);
+            waits.recv_timeout(super::PEER_TIMEOUT).unwrap();
+            drain(&mut app);
+            let departing = old.accept();
+            app.handle_transport(TransportEvent::Server(ServerMessage::Attached));
+            paint(&mut app, Some(1));
+
+            assert!(!shortcut_key(&mut app, KeyCode::Escape, Pressed, false));
+            let escape = terminal_test_key(OrbitKey::ESCAPE, Press, None);
+            assert!(app.send(escape.clone()));
+            app.input
+                .commit_key(PhysicalKey::Code(KeyCode::Escape), Pressed);
+            assert_eq!(input(&mut app, &departing), [escape]);
+            let mut subscription = eon.subscription();
+            write_subscription(&mut subscription, &subscribed());
+            let (mut earlier, _) = eon.exchange();
+            if transient && early && !cancel {
+                app.handle_transport(TransportEvent::Server(ServerMessage::Exited { code: 0 }));
+            }
+            write_subscription(&mut subscription, &popup_event(1, change, "u1"));
+            let chord = |app: &mut Application| {
+                if repaint {
+                    drain(app);
+                    paint(app, None);
+                    if !early {
+                        app.handle_transport(super::native::frame(
+                            0,
+                            orbit_protocol::Screen::Primary,
+                        ));
+                    }
+                }
+                app.input
+                    .set_modifiers(ModifiersState::ALT | ModifiersState::SHIFT);
+                for (state, repeat) in [(Pressed, false), (Pressed, true), (Released, false)] {
+                    assert!(shortcut_key(app, code, state, repeat));
+                }
+            };
+            if early {
+                chord(&mut app);
+                if cancel {
+                    app.input.set_modifiers(ModifiersState::empty());
+                    assert!(!shortcut_key(&mut app, KeyCode::KeyX, Pressed, false));
+                    let text = terminal_test_key(OrbitKey::X, Press, Some("x"));
+                    assert!(app.send(text.clone()));
+                    assert_eq!(input(&mut app, &departing), [text]);
+                }
+            }
+            write_response(&mut earlier, &before);
+            let (mut refresh, action) = eon.exchange();
+            assert_eq!(action, inspect);
+            drain(&mut app);
+            write_response(&mut refresh, &after);
+            let mut inspected = !transient;
+            while !inspected || app.workspace_model.snapshot() != Some(&after) {
+                waits.recv_timeout(super::PEER_TIMEOUT).unwrap();
+                inspected |= drain(&mut app);
+            }
+            let pane = restored.accept();
+            app.handle_transport(TransportEvent::Server(ServerMessage::Attached));
+            assert!(shortcut_key(&mut app, KeyCode::Escape, Released, false));
+            if !early {
+                chord(&mut app);
+            }
+            assert!(input(&mut app, &pane).is_empty());
+            paint(&mut app, Some(1));
+            assert!(app.queue_workspace(inspect.clone()));
+            let (mut exchange, actual) = eon.exchange();
+            let invoke = WorkspaceAction::InvokePopup {
+                tab: "t1".into(),
+                entry: entry.into(),
+                expected_instance: (!transient).then(|| "u1".into()),
+                intent: InvokeIntent::Toggle,
+            };
+            let expected = if cancel { &inspect } else { &invoke };
+            if &actual != expected {
+                misses.push((change, pending, early, repaint, cancel, actual.clone()));
+            }
+            if actual != inspect {
+                write_response(&mut exchange, &after);
+                assert_eq!(eon.exchange().1, inspect);
+            }
+        }
+    }
+    assert!(misses.is_empty(), "{misses:?}");
 }

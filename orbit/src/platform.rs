@@ -29,6 +29,36 @@ pub(crate) fn effective_uid() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 
+/// A Unix stream socket with the same descriptor setup as std's listener.
+pub(crate) fn stream_socket() -> io::Result<OwnedFd> {
+    use rustix::net::{self, AddressFamily, SocketType};
+
+    #[cfg(target_os = "linux")]
+    let socket = net::socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        net::SocketFlags::CLOEXEC,
+        None,
+    )?;
+    #[cfg(target_os = "macos")]
+    let socket = {
+        let socket = net::socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
+        rustix::io::fcntl_setfd(&socket, FdFlags::CLOEXEC)?;
+        net::sockopt::set_socket_nosigpipe(&socket, true)?;
+        socket
+    };
+    Ok(socket)
+}
+
+/// The device number in the same form as std's Unix MetadataExt.
+pub(crate) fn stat_device(stat: &rustix::fs::Stat) -> u64 {
+    #[cfg(target_os = "linux")]
+    let device = stat.st_dev;
+    #[cfg(target_os = "macos")]
+    let device = stat.st_dev as u64;
+    device
+}
+
 /// A pipe whose ends close on exec, nonblocking if asked.
 pub(crate) fn pipe(nonblocking: bool) -> io::Result<(File, File)> {
     let (reader, writer) = io::pipe()?;
@@ -235,16 +265,12 @@ pub(crate) fn open_pty(cols: u16, rows: u16) -> io::Result<(File, File)> {
         .or_else(|_| open_slave())?;
     #[cfg(target_os = "macos")]
     let slave = open_slave()?;
-    // Both libc openpty implementations ignore the initial resize's error.
-    let _ = rustix::termios::tcsetwinsize(
-        &slave,
-        rustix::termios::Winsize {
-            ws_row: rows,
-            ws_col: cols,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        },
-    );
+    finish_pty(master, slave, cols, rows)
+}
+
+/// Sizes a new PTY, then sets its master nonblocking and both ends close-on-exec.
+fn finish_pty(master: OwnedFd, slave: OwnedFd, cols: u16, rows: u16) -> io::Result<(File, File)> {
+    set_window_size(&slave, cols, rows, 0, 0)?;
     set_fd_flags(&master, OFlags::NONBLOCK)?;
     set_fd_flags(&slave, OFlags::empty())?;
     Ok((File::from(master), File::from(slave)))
@@ -863,10 +889,18 @@ mod descriptor_tests {
         );
     }
 
+    /// A child must not start at a size the terminal does not have.
+    #[test]
+    fn a_pty_that_cannot_be_sized_fails() {
+        let null = || OwnedFd::from(File::open("/dev/null").unwrap());
+        assert!(finish_pty(null(), null(), 80, 24).is_err());
+    }
+
     #[test]
     fn signals_validate_ids_and_fall_back_to_the_direct_child() {
         use std::{os::unix::process::ExitStatusExt, process::Command};
 
+        let _guard = crate::test_support::FORK_AND_SOCKET_TEST.lock().unwrap();
         for pid in [0, -1, i32::MIN] {
             assert!(positive_pid(pid).is_none());
             assert_eq!(
@@ -886,6 +920,7 @@ mod descriptor_tests {
 
     #[test]
     fn polling_skips_slots_and_drain_reads_until_empty() {
+        let _guard = crate::test_support::FORK_AND_SOCKET_TEST.lock().unwrap();
         let (mut reader, mut writer) = pipe(true).unwrap();
         let slots = [
             (None, POLLIN),
@@ -908,6 +943,7 @@ mod descriptor_tests {
 
     #[test]
     fn pipes_keep_descriptor_flags_and_deliver_eof() {
+        let _guard = crate::test_support::FORK_AND_SOCKET_TEST.lock().unwrap();
         for nonblocking in [false, true] {
             let (mut reader, mut writer) = pipe(nonblocking).unwrap();
             for end in [&reader, &writer] {
@@ -1068,6 +1104,7 @@ mod bench_trace_tests {
 
     #[test]
     fn bench_trace_permanent_errors_do_not_retry() {
+        let _guard = crate::test_support::FORK_AND_SOCKET_TEST.lock().unwrap();
         for closed in [false, true] {
             let (sender, receiver) = UnixDatagram::pair().unwrap();
             sender.set_nonblocking(true).unwrap();

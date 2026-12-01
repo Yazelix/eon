@@ -21,17 +21,13 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Output, Stdio},
     sync::atomic::Ordering,
-    thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use rustix::{
-    event::{PollFd, PollFlags, Timespec},
-    process::{Pid, Signal, WaitId, WaitIdOptions},
-};
+use rustix::event::Timespec;
 use serde_json::{Value, json};
 
-use crate::platform::{INTERRUPTED, Signals, owned_child};
+use crate::platform::{self, INTERRUPTED, Signals};
 
 mod direct;
 
@@ -68,7 +64,8 @@ const NIX_LIMIT: Duration = Duration::from_secs(30);
 const PROFILE_MANIFEST_LIMIT: u64 = 4 * 1024 * 1024;
 /// curl's own limit is 30 s; this bounds a curl that ignores it.
 const CURL_LIMIT: Duration = Duration::from_secs(45);
-/// Fixed cancellation safety budget before killing the helper-owned process group.
+/// Fixed cancellation safety budget: how long the leader has after TERM before
+/// the helper-owned process group is killed.
 const TERMINATION_GRACE: Duration = Duration::from_secs(5);
 
 /// Whether this command line is a package mode of `eon update`, which the
@@ -746,6 +743,7 @@ pub(crate) enum Bounded {
     Wait(std::io::Error),
     TimedOut(Duration),
     Interrupted,
+    TooLarge,
 }
 
 impl Bounded {
@@ -764,100 +762,62 @@ impl Bounded {
                 timed_out,
                 format!("{program} did not finish within {} s", limit.as_secs()),
             ),
+            Bounded::TooLarge => (
+                failed,
+                format!(
+                    "{program} printed more than {} MiB",
+                    UPDATE_OUTPUT_LIMIT >> 20
+                ),
+            ),
         }
     }
 }
 
-/// Runs `command` without input, collecting its output, and kills it once
-/// `limit` passes.
+/// The most a bounded updater call may print on stdout and stderr together: a fixed safety
+/// bound, curl's 16 MiB `--max-filesize` body plus its write-out and stderr.
+const UPDATE_OUTPUT_LIMIT: usize = 17 << 20;
+
+/// Runs `command` without input, collecting its output within `limit`.
 pub(crate) fn bounded(mut command: Command, limit: Duration) -> Result<Output, Bounded> {
-    let mut child = owned_child(&mut command)
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(Bounded::Spawn)?;
-    let collect = |pipe: Option<Box<dyn Read + Send>>| {
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
-            }
-            bytes
-        })
-    };
-    let stdout = collect(child.stdout.take().map(|pipe| Box::new(pipe) as _));
-    let stderr = collect(child.stderr.take().map(|pipe| Box::new(pipe) as _));
-    let status = wait_child(&mut child, Some(limit), false)?;
-    Ok(Output {
-        status,
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
-    })
+        .stderr(Stdio::piped());
+    collect(spawn(&mut command)?, Some(limit), UPDATE_OUTPUT_LIMIT)
 }
 
 pub(crate) fn bounded_status(mut command: Command, limit: Duration) -> Result<ExitStatus, Bounded> {
-    let mut child = owned_child(&mut command)
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    Ok(collect(spawn(&mut command)?, Some(limit), 0)?.status)
+}
+
+/// Spawns `command` as the leader of its own group, which dies with this process.
+fn spawn(command: &mut Command) -> Result<Child, Bounded> {
+    eon_process::die_with_parent(command.process_group(0))
         .spawn()
-        .map_err(Bounded::Spawn)?;
-    wait_child(&mut child, Some(limit), true)
+        .map_err(Bounded::Spawn)
 }
 
-/// Observe exit without releasing the process-group leader's PID.
-fn child_exited(child: &Child) -> std::io::Result<bool> {
-    loop {
-        match rustix::process::waitid(
-            WaitId::Pid(Pid::from_child(child)),
-            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
-        ) {
-            Ok(status) => return Ok(status.is_some()),
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(error) => return Err(error.into()),
-        }
-    }
-}
-
-fn wait_child(
-    child: &mut Child,
-    limit: Option<Duration>,
-    cleanup_group: bool,
-) -> Result<ExitStatus, Bounded> {
-    let started = Instant::now();
-    loop {
-        let exited = child_exited(child).map_err(Bounded::Wait)?;
-        let failure = if INTERRUPTED.load(Ordering::Relaxed) {
-            Some(Bounded::Interrupted)
-        } else if limit.is_some_and(|limit| started.elapsed() >= limit) {
-            Some(Bounded::TimedOut(limit.unwrap()))
-        } else {
-            None
-        };
-        if let Some(failure) = failure {
-            // The child is a new process-group leader; never signal the shared Nix daemon.
-            let group = Pid::from_child(child);
-            let _ = rustix::process::kill_process_group(group, Signal::TERM);
-            let deadline = Instant::now() + TERMINATION_GRACE;
-            while Instant::now() < deadline {
-                if child_exited(child).map_err(Bounded::Wait)? {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(20));
-            }
-            let _ = rustix::process::kill_process_group(group, Signal::KILL);
-            let _ = child.wait();
-            return Err(failure);
-        }
-        if exited {
-            if cleanup_group {
-                let _ = rustix::process::kill_process_group(Pid::from_child(child), Signal::KILL);
-            }
-            return child.wait().map_err(Bounded::Wait);
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
+/// Collects `child`. Past `deadline` or on an interrupt, it stops the child's group with TERM,
+/// then KILL after `TERMINATION_GRACE`; it never signals the shared Nix daemon.
+fn collect(child: Child, deadline: Option<Duration>, max_output: usize) -> Result<Output, Bounded> {
+    let limits = eon_process::Limits {
+        deadline: deadline.and_then(|deadline| Instant::now().checked_add(deadline)),
+        max_output,
+        grace: Some(TERMINATION_GRACE),
+        cancel: &|| INTERRUPTED.load(Ordering::Relaxed),
+        eof: false,
+    };
+    eon_process::collect(child, &limits).map_err(|error| match error {
+        eon_process::Error::Spawn(error) => Bounded::Spawn(error),
+        eon_process::Error::Io(error) => Bounded::Wait(error),
+        eon_process::Error::Timeout => Bounded::TimedOut(deadline.unwrap_or_default()),
+        eon_process::Error::Cancelled => Bounded::Interrupted,
+        eon_process::Error::TooLarge => Bounded::TooLarge,
+    })
 }
 
 /// A `nix profile list --json` element.
@@ -2068,41 +2028,8 @@ fn install_inner(request: &Request, invoked: Build, places: &Places, system: &Sy
     }
     let mut lock_path = before.location.as_os_str().to_os_string();
     lock_path.push(".eon-update.lock");
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(PathBuf::from(lock_path));
-    let _lock = match lock {
-        Ok(lock) => {
-            if let Err(error) = lock.try_lock() {
-                match error {
-                    fs::TryLockError::WouldBlock => report.refuse(
-                        "operation-busy",
-                        "resolve",
-                        "another Eon update owns this profile".into(),
-                    ),
-                    fs::TryLockError::Error(error) => report.fail(
-                        "selection-failed",
-                        "resolve",
-                        format!("cannot lock profile: {error}"),
-                    ),
-                }
-                return report;
-            }
-            lock
-        }
-        Err(error) => {
-            report.fail(
-                "selection-failed",
-                "resolve",
-                format!("cannot open profile update lock: {error}"),
-            );
-            return report;
-        }
+    let Some(_lock) = direct::update_lock(&mut report, Path::new(&lock_path), "profile") else {
+        return report;
     };
     report = check_remote(report, system);
     if report.error.is_some() {
@@ -2166,7 +2093,7 @@ fn install_inner(request: &Request, invoked: Build, places: &Places, system: &Sy
         }
         eprintln!("eon update: fetching/building and selecting with Nix; Ctrl+C cancels");
         let mut command = Command::new("nix");
-        let mut child = owned_child(&mut command)
+        let child = eon_process::die_with_parent(command.process_group(0))
             .args(["profile", "upgrade", "--profile"])
             .arg(&before.location)
             .args(["--refresh", "--"])
@@ -2177,10 +2104,12 @@ fn install_inner(request: &Request, invoked: Build, places: &Places, system: &Sy
             .spawn()
             .map_err(|error| ("selection-failed", "fetch-build", error.to_string()))?;
         ran_nix = true;
-        let status = wait_child(&mut child, None, false).map_err(|error| {
-            let (code, message) = error.trouble(["selection-failed"; 3], "nix profile upgrade");
-            (code, "fetch-build", message)
-        })?;
+        let status = collect(child, None, 0)
+            .map_err(|error| {
+                let (code, message) = error.trouble(["selection-failed"; 3], "nix profile upgrade");
+                (code, "fetch-build", message)
+            })?
+            .status;
         if !status.success() {
             return Err((
                 "selection-failed",
@@ -2361,15 +2290,12 @@ fn confirmation(input: &impl AsFd) -> std::io::Result<bool> {
         if INTERRUPTED.load(Ordering::Relaxed) {
             return Err(std::io::ErrorKind::Interrupted.into());
         }
-        let mut polled = [PollFd::new(input, PollFlags::IN)];
-        match rustix::event::poll(
-            &mut polled,
-            Some(&Timespec {
-                tv_sec: 0,
-                tv_nsec: 100_000_000,
-            }),
-        ) {
-            Ok(0) => continue,
+        let wait = Timespec {
+            tv_sec: 0,
+            tv_nsec: 100_000_000,
+        };
+        match platform::readable(input.as_fd(), &wait) {
+            Ok(false) => continue,
             Err(error) => {
                 let error = std::io::Error::from(error);
                 if error.kind() == std::io::ErrorKind::Interrupted {
@@ -2652,6 +2578,7 @@ mod tests {
         collections::HashMap,
         os::unix::fs::symlink,
         sync::atomic::{AtomicUsize, Ordering},
+        thread,
     };
 
     const OLD: &str = "1111111111111111111111111111111111111111";
@@ -3078,18 +3005,12 @@ mod tests {
         input.set_nonblocking(true).unwrap();
         let flags = rustix::fs::fcntl_getfl(&input).unwrap();
         output.write_all(b"y\n").unwrap();
-        let mut polled = [PollFd::new(&input, PollFlags::IN)];
-        assert_eq!(
-            rustix::event::poll(
-                &mut polled,
-                Some(&Timespec {
-                    tv_sec: 0,
-                    tv_nsec: 0
-                }),
-            ),
-            Ok(1)
-        );
-        // Reproduce a terminal flushing its line after poll reported readiness.
+        let now = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        assert_eq!(platform::readable(input.as_fd(), &now), Ok(true));
+        // Reproduce a terminal flushing its line after select reported readiness.
         input.read_exact(&mut [0; 2]).unwrap();
         assert!(flags.contains(rustix::fs::OFlags::NONBLOCK));
         let count = input.read(&mut [0]);
@@ -3103,6 +3024,39 @@ mod tests {
         assert_eq!(rustix::fs::fcntl_getfl(&input).unwrap(), flags);
         assert!(!confirmation(&input).unwrap());
         assert_eq!(rustix::fs::fcntl_getfl(&input).unwrap(), flags);
+    }
+
+    #[test]
+    fn readable_waits_for_input_or_eof_on_any_descriptor_number() {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        use std::os::unix::net::UnixStream;
+        let (mut input, mut output) = UnixStream::pair().unwrap();
+        input.set_nonblocking(true).unwrap();
+        // select's set grows with the descriptor, so one past FD_SETSIZE still fits.
+        let limit = getrlimit(Resource::Nofile);
+        if limit.current.is_some_and(|soft| soft <= 1100) {
+            let (current, maximum) = (Some(1101), limit.maximum);
+            setrlimit(Resource::Nofile, Rlimit { current, maximum })
+                .expect("descriptor 1100 needs a hard open-file limit above 1100");
+        }
+        let high = rustix::io::fcntl_dupfd_cloexec(&input, 1100).unwrap();
+        let wait = Timespec {
+            tv_sec: 0,
+            tv_nsec: 20_000_000,
+        };
+        for fd in [input.as_fd(), high.as_fd()] {
+            assert_eq!(platform::readable(fd, &wait), Ok(false));
+        }
+        output.write_all(b"y").unwrap();
+        for fd in [input.as_fd(), high.as_fd()] {
+            assert_eq!(platform::readable(fd, &wait), Ok(true));
+        }
+        input.read_exact(&mut [0]).unwrap();
+        assert_eq!(platform::readable(high.as_fd(), &wait), Ok(false));
+        output.shutdown(std::net::Shutdown::Write).unwrap();
+        for fd in [input.as_fd(), high.as_fd()] {
+            assert_eq!(platform::readable(fd, &wait), Ok(true));
+        }
     }
 
     #[test]

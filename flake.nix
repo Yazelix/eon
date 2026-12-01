@@ -245,11 +245,14 @@
           };
           workspaceCargoLock = {
             lockFile = ./Cargo.lock;
-            outputHashes."dpi-0.1.1" = "sha256-hVTGymDtJZFu0sGp34WI3fLOBi2BoT6XEHJXLm4BfJk=";
+            outputHashes."dpi-0.1.1" = "sha256-5PryoOJXKGW/5cGtDynPnyTwk5kZg5azgeDbYSj0Q9k=";
             outputHashes."libghostty-vt-0.2.1" = "sha256-Wl/JOS2KD/s+fiUz5W2bgXt07gLhwWO9MkPWik/9/gs=";
-            outputHashes."rune-0.0.1" = "sha256-YzugFz3uEg7vGK/+N/YfJyGm0nHfmkSy/ZFmPzudNQg=";
+            outputHashes."rune-0.0.1" = "sha256-6Vx7hGY/3MpGj8U4JGXVw1jOKhM6dMqSyni+Gq3Dlpc=";
           };
-          candidateRuneGraphCheck = pkgs.stdenvNoCC.mkDerivation {
+          candidateRuneGraphCheck = let
+            winitPatch = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).patch.crates-io.winit;
+            winitSource = "${winitPatch.git}?rev=${winitPatch.rev}#${builtins.substring 0 8 winitPatch.rev}";
+          in pkgs.stdenvNoCC.mkDerivation {
             name = "eon-candidate-rune-graph";
             src = crateSource;
             cargoDeps = rustPlatform.importCargoLock workspaceCargoLock;
@@ -262,20 +265,30 @@
                 echo "candidate-rune: could not resolve the locked dependency graph" >&2
                 exit 1
               fi
-              awk -F '[|]' -v linux=${lib.boolToString pkgs.stdenv.isLinux} '
+              awk -F '[|]' -v linux=${lib.boolToString pkgs.stdenv.isLinux} \
+                -v winitSource=${lib.escapeShellArg winitSource} '
                 {
                   split($1, identity, " ")
                   package = identity[1]
                   present[package] = 1
-                  if (package ~ /^(x11|x11-dl|x11rb|x11rb-protocol|as-raw-xcb-connection|xcb|xkbcommon-x11)$/ ||
+                  if (package ~ /^(x11|x11-dl|x11rb|x11rb-protocol|as-raw-xcb-connection|xcb|xkbcommon-x11|sctk-adwaita)$/ ||
                       (linux == "true" && package == "arboard")) {
                     print "candidate-rune: forbidden dependency " package > "/dev/stderr"
                     failed = 1
                   }
-                  if (package == "rune" || package == "winit") {
+                  if ((package == "winit" || package == "dpi") && !seen[$1]++) {
+                    sources[package]++
+                    if (index($1, "(" winitSource ")") == 0) {
+                      print "candidate-rune: expected root-patched " package ", found " $1 > "/dev/stderr"
+                      failed = 1
+                    }
+                  }
+                  if (package ~ /^rune(-|$)/ || package == "winit") {
+                    excludedDefaults = package ~ /^rune(-(gpu|image|media|spell|text))?$/
                     count = split($2, features, ",")
                     for (i = 1; i <= count; i++) {
-                      if (features[i] == "x11" || (package == "rune" && features[i] == "default")) {
+                      if (features[i] == "x11" || (excludedDefaults && features[i] == "default") ||
+                          (package == "winit" && features[i] ~ /^wayland-csd-adwaita/)) {
                         print "candidate-rune: forbidden feature " package "/" features[i] > "/dev/stderr"
                         failed = 1
                       }
@@ -283,8 +296,8 @@
                   }
                 }
                 END {
-                  if (!present["rune"] || !present["winit"]) {
-                    print "candidate-rune: expected Rune and winit in the resolved graph" > "/dev/stderr"
+                  if (!present["rune"] || sources["winit"] != 1 || sources["dpi"] != 1) {
+                    print "candidate-rune: expected Rune and exactly one winit and dpi identity" > "/dev/stderr"
                     failed = 1
                   }
                   exit failed
@@ -610,6 +623,7 @@
           };
 
           venusRuntimeLibraries = [
+            pkgs.fontconfig
             pkgs.libxkbcommon
             pkgs.vulkan-loader
             pkgs.wayland
@@ -669,6 +683,8 @@
                 ./venus
                 ./orbit/crates/protocol
                 ./runtime/crates/eon-workspace-protocol
+                ./eon/crates/eon-process
+                ./eon/crates/eon-test-support
               ];
               cargoLock = workspaceCargoLock;
               cargoBuildFlags = [
@@ -704,9 +720,9 @@
                 ln -s ${lib.concatStringsSep " " venusFonts} "$HOME/Library/Fonts/"
               '';
             });
-          # The Rune candidate behind `eon window new --rune-preview` (eon-yp6vg.7.4), with
-          # shipping Venus's libraries and fonts. Linux only until eon-yp6vg.57; eon-yp6vg.54
-          # removes it. Shipping Venus keeps the feature off.
+          # The Rune candidate behind `eon window new --rune-preview` (eon-yp6vg.7.4, eon-yp6vg.71),
+          # with shipping Venus's libraries and fonts; eon-yp6vg.54 removes it. Shipping Venus keeps
+          # the feature off.
           venusRunePreviewPackage = buildWorkspacePackage {
             pname = "venus-rune-preview";
             inherit (venusIdentity) version;
@@ -819,7 +835,7 @@
               exec = "eon window new";
             };
           });
-          # Linux only, with the preview client (eon-yp6vg.7.4). No StartupWMClass: windows
+          # Linux desktop entry for the preview client (eon-yp6vg.7.4). No StartupWMClass: windows
           # of both clients share one app ID, so shells keep grouping them under eon.desktop.
           runePreviewDesktopItem = pkgs.makeDesktopItem (desktopEntry // {
             name = "eon-rune-preview";
@@ -836,13 +852,15 @@
             EON_TEST_QUICK_YAZI = "${yaziPackage}/bin/yazi";
             EON_TEST_QUICK_ZOXIDE = "${zoxidePackage}/bin/zoxide";
             EON_TEST_QUICK_FILES_CONFIG = "${filesPopupConfig}";
+            EON_TEST_QUICK_YAZI_KEYMAP = "${yazi}/yazi-config/preset/keymap-default.toml";
           };
 
           # The Files popup's Yazi and its quick search: the EON-C18 pair, which a pending tab
           # opens on quick search, with files opening in a new editor pane. Nothing writes
           # Zoxide history; Eon records a pick. The runtime switches screens through
           # `ya emit-to`, the marker fzf creates at $EON_QUICK_MARKER, and a reserved key
-          # bound in $EON_QUICK_FZF_ARGS; quick search runs no listener (EON-C10).
+          # bound in $EON_QUICK_FZF_ARGS (exit status $EON_QUICK_LEAVE_STATUS); quick search
+          # runs no listener (EON-C10).
           filesPopupConfig = pkgs.runCommand "eon-files-popup-config" { } ''
             mkdir -p "$out/plugins/quick-search.yazi" "$out/plugins/tab-folder.yazi" "$out/plugins/smart-enter.yazi" "$out/plugins/close.yazi"
             cat > "$out/yazi.toml" <<'EOF'
@@ -950,6 +968,13 @@
               return reopen
             end)
 
+            -- Consumer guard for EON_QUICK_LEAVE_STATUS; pair::LEAVE_STATUS's const assert!
+            -- in eon-runtime owns the 3..=125 range.
+            local function parse_leave_status(raw)
+              local n = raw and raw:match("^[1-9][0-9]*$") and tonumber(raw)
+              if n and n >= 3 and n <= 125 then return n end
+            end
+
             local function search(marker, token, request)
               -- A marker an earlier fzf left says nothing: it goes before anything here can
               -- fail, so a failed search never leaves the runtime taking Files for quick
@@ -964,8 +989,9 @@
 
               -- The runtime's fzf arguments, one per line: fzf's start action creates the
               -- marker that tells the runtime quick search is up, and its reserved key ends
-              -- fzf with status 11 to switch to Files.
+              -- fzf with $EON_QUICK_LEAVE_STATUS to switch to Files.
               local arguments = {}
+              local leave_status = marker and parse_leave_status(os.getenv("EON_QUICK_LEAVE_STATUS")) or nil
               if marker then
                 for argument in (os.getenv("EON_QUICK_FZF_ARGS") or ""):gmatch("[^\n]+") do
                   arguments[#arguments + 1] = argument
@@ -1024,9 +1050,9 @@
                 fail("zoxide query exited with status " .. tostring(ended.code))
               end
               if not output then return fail(spawn_err or wait_err) end
-              -- 1 is Tab with no result, and 11 the runtime's switch to Files: Files stays
-              -- where it is.
-              if code == 130 or code == 1 or code == 11 then return end
+              -- 1 is Tab with no result, and $EON_QUICK_LEAVE_STATUS the runtime's switch
+              -- to Files: Files stays where it is.
+              if code == 130 or code == 1 or (leave_status and code == leave_status) then return end
               if not output.status.success then return fail(output.stderr) end
               if target and key == "tab" then ya.emit("cd", { target, raw = true }) end
             end
@@ -1274,7 +1300,6 @@
               EON_FILES_CONFIG = "${filesPopupConfig}";
               EON_YA = "${yaziPackage}/bin/ya";
               EON_LAZYGIT = "${lazygitPackage}/bin/lazygit";
-            } // lib.optionalAttrs pkgs.stdenv.isLinux {
               EON_VENUS_RUNE_PREVIEW = "${venusRunePreviewPackage}/bin/venus-rune-candidate";
             };
             terminfo = "${orbitPackage}/share/terminfo";
@@ -1413,7 +1438,7 @@
             doIncludeCrossToolchainEnv = false;
             CARGO_PROFILE = "dev";
             CARGO_PROFILE_DEV_DEBUG = "line-tables-only";
-            cargoExtraArgs = "--locked --offline --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget} -p eon -p eon-runtime -p rota-cli -p eon-boat";
+            cargoExtraArgs = "--locked --offline --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget} -p eon -p eon-runtime -p rota-cli -p eon-boat -p eon-process";
             nativeBuildInputs = [ rustPlatform.cargoSetupHook ];
           };
           # Release artifacts cannot cover dev-profile tests; cache their dependencies separately.
@@ -1441,7 +1466,7 @@
               nushellPackage # Runtime command round-trips.
               pkgs.jq # Test inventory in preCheck.
             ] ++ testTools.common;
-            cargoNextestExtraArgs = ''--config-file ${./.config/nextest.toml} --no-fail-fast --no-tests fail --test-threads "$NIX_BUILD_CORES"'';
+            cargoNextestExtraArgs = ''--config-file ${./.config/nextest.toml} --profile nix-eon-check --no-fail-fast --no-tests fail --test-threads "$NIX_BUILD_CORES"'';
             preCheck = ''
               eonTestBuildTmpdir="$TMPDIR"
               export TMPDIR=/dev/shm
@@ -1449,7 +1474,7 @@
               (
                 set -o pipefail
                 cargo nextest list --cargo-profile "$CARGO_PROFILE" ${eonTestArgs.cargoExtraArgs} \
-                  --config-file ${./.config/nextest.toml} --message-format json | jq -ce '
+                  --config-file ${./.config/nextest.toml} --profile nix-eon-check --message-format json | jq -ce '
                     (."rust-build-meta".platforms | .host.libdir, .targets[].libdir) =
                       {status: "unavailable", reason: "build-only"}
                   '
@@ -1482,6 +1507,12 @@
                 ${venusPackage}/bin/yazelix-venus || fail "Venus does not use the checked fonts"
               ${package}/libexec/eon/bin/anima --help | grep -qxE '[[:space:]]*accelerando' \
                 || fail "anima --help lists no accelerando style"
+              preview=$(sed -n "s/^export EON_VENUS_RUNE_PREVIEW='\(.*\)'$/\1/p" ${package}/bin/eon)
+              test "$preview" = ${venusRunePreviewPackage}/bin/venus-rune-candidate && test -x "$preview" \
+                || fail "eon does not launch the checked Rune preview"
+              # The preview's wrapper sets exactly shipping Venus's environment.
+              cmp <(grep -v '^exec ' ${venusPackage}/bin/yazelix-venus) <(grep -v '^exec ' "$preview") \
+                || fail "the Rune preview does not use Venus's libraries and fonts"
             '' + lib.optionalString pkgs.stdenv.isLinux ''
               # Each entry is its desktop item with only Exec pointed at this eon.
               for entry in ${desktopItem} ${runePreviewDesktopItem}; do
@@ -1498,12 +1529,6 @@
               grep -qxF 'Exec=${package}/bin/eon window new --rune-preview' \
                 ${package}/share/applications/eon-rune-preview.desktop \
                 || fail "eon-rune-preview.desktop does not open the Rune preview"
-              preview=$(sed -n "s/^export EON_VENUS_RUNE_PREVIEW='\(.*\)'$/\1/p" ${package}/bin/eon)
-              test "$preview" = ${venusRunePreviewPackage}/bin/venus-rune-candidate && test -x "$preview" \
-                || fail "eon does not launch the checked Rune preview"
-              # The preview's wrapper sets exactly shipping Venus's environment.
-              cmp <(grep -v '^exec ' ${venusPackage}/bin/yazelix-venus) <(grep -v '^exec ' "$preview") \
-                || fail "the Rune preview does not use Venus's libraries and fonts"
             '' + lib.optionalString pkgs.stdenv.isDarwin ''
               test "$(cat ${package}/Applications/Eon.app/Contents/Resources/eon-command)" \
                 = ${package}/bin/eon || fail "Eon.app does not launch the checked eon"
@@ -1609,7 +1634,7 @@
               ${nushellPackage} ${bashPackage} \
               ${starshipPackage} ${zoxidePackage} ${atuinPackage} ${carapacePackage} \
               ${fzfPackage} ${helixPackage} ${yaziPackage} ${lazygitPackage} \
-              ${lib.optionalString pkgs.stdenv.isLinux "${venusRunePreviewPackage}"}; do
+              ${venusRunePreviewPackage}; do
               if ${pkgs.gnugrep}/bin/grep -Fx "$forbidden" ${eonbaseClosure}/store-paths; then
                 exit 1
               elif test $? != 1; then
@@ -1644,15 +1669,17 @@
             };
           };
           # The macOS proof harness (docs/DEVELOPMENT.md), a development tool
-          # outside Eon's closure. eon-test runs its tests.
+          # outside Eon's closure, built from the lab/ Cargo workspace.
           macProof = rustPlatform.buildRustPackage {
             pname = "mac-proof";
-            inherit ((builtins.fromTOML (builtins.readFile ./eon/tools/mac-proof/Cargo.toml)).package) version;
-            src = packageSource [
-              ./eon/tools/mac-proof
-              ./orbit/crates/protocol
-            ];
-            cargoLock = workspaceCargoLock;
+            inherit ((builtins.fromTOML (builtins.readFile ./lab/mac-proof/Cargo.toml)).package) version;
+            src = lib.fileset.toSource {
+              root = ./.;
+              fileset = lib.fileset.unions [ ./lab ./orbit/crates/protocol ./eon/crates/eon-process ];
+            };
+            cargoRoot = "lab";
+            buildAndTestSubdir = "lab";
+            cargoLock.lockFile = ./lab/Cargo.lock;
             cargoBuildFlags = [
               "--package"
               "mac-proof"
@@ -1682,6 +1709,8 @@
             src = packageSource [
               ./eon/tools/eon-bench
               ./orbit/crates/protocol
+              ./eon/crates/eon-process
+              ./eon/crates/eon-test-support
             ];
             cargoLock = workspaceCargoLock;
             cargoBuildFlags = [
@@ -1724,6 +1753,7 @@
                   --set-default EON_BENCH_DRI ${pkgs.mesa}/lib/dri \
                   --set-default EON_BENCH_EGL ${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json \
                   --set-default EON_BENCH_LAVAPIPE ${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.x86_64.json \
+                  --set-default EON_BENCH_FCITX5 ${pkgs.fcitx5}/bin/fcitx5 \
                   --set-default EON_BENCH_MAGICK ${pkgs.imagemagick}/bin/magick \
                   --set-default EON_BENCH_SH ${pkgs.runtimeShell} \
                   --set-default EON_BENCH_TAR ${pkgs.gnutar}/bin/tar \
@@ -1819,6 +1849,92 @@
             }.${system}} -C "$out/bin" bv LICENSE
             mv "$out/bin/LICENSE" "$out/share/licenses/bv/LICENSE"
           '';
+          darwinCrossTools = zigExe: {
+            cc = pkgs.writeShellScript "eon-darwin-cc" ''
+              # cc-rs adds -arch and --target=, which conflict with Zig's -target.
+              args=()
+              while (( $# )); do
+                case "$1" in
+                  -arch)
+                    if (( $# < 2 )) || [[ -z $2 || $2 == -* ]]; then
+                      echo 'eon-darwin-cc: -arch needs an architecture' >&2
+                      exit 2
+                    fi
+                    shift 2
+                    ;;
+                  --target=*) shift ;;
+                  --) break ;;
+                  *) args+=("$1"); shift ;;
+                esac
+              done
+              if [[ -n ''${OUT_DIR:-} ]]; then
+                export ZIG_GLOBAL_CACHE_DIR="''${ZIG_GLOBAL_CACHE_DIR:-$OUT_DIR/zig-global-cache}"
+                export ZIG_LOCAL_CACHE_DIR="''${ZIG_LOCAL_CACHE_DIR:-$OUT_DIR/zig-cache}"
+              fi
+              exec ${zigExe} cc -target aarch64-macos "''${args[@]}" "$@"
+            '';
+            ar = pkgs.writeShellScript "eon-darwin-ar" ''exec ${zigExe} ar "$@"'';
+          };
+          darwinClippy = crossTools: pkgs.writeShellApplication {
+            name = "eon-darwin-clippy";
+            text = ''
+              workspace=(--workspace)
+              for arg in "$@"; do
+                case "$arg" in
+                  -p|-p?*|--package|--package=*|--workspace|--all|--manifest-path|--manifest-path=*)
+                    workspace=()
+                    ;;
+                  --)
+                    echo 'eon-darwin-clippy: pass Cargo options without --' >&2
+                    exit 2
+                    ;;
+                esac
+              done
+              clippy=(cargo clippy --locked --target ${darwinRustTarget} --all-targets)
+              warnings=(-- -D warnings)
+              if (( $# == 0 )); then
+                # The workspace pass keeps its received compiler environment.
+                "''${clippy[@]}" --workspace "''${warnings[@]}"
+                workspace=()
+                set -- -p ${workspacePackages.venus} --features candidate-rune
+              fi
+              ${lib.optionalString (crossTools != null) ''
+                : "''${CC_aarch64_apple_darwin:=${crossTools.cc}}"
+                : "''${AR_aarch64_apple_darwin:=${crossTools.ar}}"
+                export CC_aarch64_apple_darwin AR_aarch64_apple_darwin
+              ''}
+              exec "''${clippy[@]}" "''${workspace[@]}" "$@" "''${warnings[@]}"
+            '';
+          };
+          darwinClippyWrappersCheck = let
+            fake = pkgs.writeShellScriptBin "cargo" ''
+              printf '%s\0' "''${CC_aarch64_apple_darwin-unset}" "''${AR_aarch64_apple_darwin-unset}" "$@"
+              [[ " $* " != *" ''${FAIL:-never} "* ]] || exit 17
+            '';
+            tools = darwinCrossTools "${fake}/bin/cargo";
+          in pkgs.runCommand "eon-darwin-clippy-wrappers" { nativeBuildInputs = [ fake ]; } ''
+            check() {
+              local status=0
+              "''${@:2}" </dev/null >"$out" || status=$?
+              test "$status" = "$1" && cmp - "$out"
+            }
+            invocation() { printf '%s\0' "$1" "$2" clippy --locked --target aarch64-apple-darwin --all-targets "''${@:3}" -- -D warnings; }
+            invocation unset unset --workspace > ./--workspace
+            for variant in "${darwinClippy tools}/bin/eon-darwin-clippy ${tools.cc} ${tools.ar}" "${darwinClippy null}/bin/eon-darwin-clippy unset unset"; do
+              read -r gate cc ar <<< "$variant"
+              invocation "$cc" "$ar" -p yazelix-venus --features candidate-rune | cat ./--workspace - > candidate-rune
+              check 0 "$gate" < candidate-rune
+              for phase in --workspace candidate-rune; do check 17 env FAIL="$phase" "$gate" < "$phase"; done
+              check 2 "$gate" -- </dev/null
+              invocation cc "$ar" --manifest-path lab/Cargo.toml | check 0 env CC_aarch64_apple_darwin=cc "$gate" --manifest-path lab/Cargo.toml
+            done
+            printf '%s\0' unset unset cc -target aarch64-macos | check 0 ${tools.cc}
+            printf '%s\0' unset unset cc -target aarch64-macos -mmacosx-version-min=11 -I 'a b' "" -- -arch | check 0 ${tools.cc} -arch arm64 --target=x -mmacosx-version-min=11 -I 'a b' -arch arm64 --target=y "" -- -arch
+            printf '%s\0' unset unset ar cq 'archive name.a' a.o | check 0 ${tools.ar} cq 'archive name.a' a.o
+            for operand in "" -c; do check 2 ${tools.cc} -arch "$operand" </dev/null; done
+            check 2 ${tools.cc} -arch </dev/null
+          '';
+          eonTest = import ./nix/test-sandbox.nix { inherit pkgs rustToolchain; };
           archivePackages = (perSystem system { archive = true; }).packages.${system};
         in
         {
@@ -1831,6 +1947,32 @@
             bench = benchPackage;
             helix-grammar-sources = helix.packages.${system}.grammar-sources;
           } // lib.optionalAttrs pkgs.stdenv.isLinux rec {
+            bench-wayland = let
+              # Aquamarine 0.16 acknowledges the initial configure before presenting.
+              proofPkgs = import (builtins.fetchTarball {
+                url = "https://github.com/NixOS/nixpkgs/archive/2786a2a72088ecf32aea5b3ec52099e6a7cff78f.tar.gz";
+                sha256 = "sha256-f/VVvxf5RsQgWVhUtefoca5ktVg0DA2bnkMOcmSnozo=";
+              }) { inherit system; config = { }; overlays = [ ]; };
+              sway = pkgs.sway-unwrapped.overrideAttrs (old: {
+                pname = "sway-xdg6-proof";
+                postPatch = (old.postPatch or "") + ''
+                  substituteInPlace sway/server.c --replace-fail \
+                    '#define SWAY_XDG_SHELL_VERSION 5' '#define SWAY_XDG_SHELL_VERSION 6'
+                '';
+              });
+            in pkgs.runCommand "eon-bench-wayland" {
+              nativeBuildInputs = [ pkgs.makeWrapper ];
+              meta.mainProgram = "eon-bench";
+            } ''
+              mkdir -p "$out/bin"
+              makeWrapper ${benchPackage}/bin/eon-bench "$out/bin/eon-bench" \
+                --set EON_BENCH_SWAY_XDG6 ${sway}/bin/sway \
+                --set EON_BENCH_HYPRLAND ${proofPkgs.hyprland}/bin/Hyprland \
+                --set EON_BENCH_HYPRCTL ${proofPkgs.hyprland}/bin/hyprctl \
+                --set EON_BENCH_HYPRLAND_EGL ${proofPkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json \
+                --set EON_BENCH_HYPRLAND_GBM ${proofPkgs.mesa}/lib/gbm \
+                --set EON_BENCH_HYPRLAND_DRI ${proofPkgs.mesa}/lib/dri
+            '';
             installer = installerPackage;
             manual-bundle = if !archive then
               archivePackages.manual-bundle
@@ -1905,17 +2047,18 @@
             unsafe-policy = unsafePolicyCheck;
             # Workflows and shell scripts, and the release pin script (pull request checks).
             lint = lintCheck;
+            darwin-clippy-wrappers = darwinClippyWrappersCheck;
+            eon-test-stress = eonTest.passthru.stressCheck;
             pin-latest-release = pinLatestReleaseCheck;
-            # The pair's quick search against a slow stand-in fzf (EON-C18), its marker
-            # removed before fzf starts and after it ends, a pick or Esc reported while
-            # Yazi is still hidden, and the leave key bound in neither Eon's Files keymap
-            # nor Yazi's preset.
+            # The pair's quick search plugin behavior against a slow stand-in fzf (EON-C18),
+            # its marker removed before fzf starts and after it ends, and a pick or Esc
+            # reported while Yazi is still hidden. Packaged keymap freedom against
+            # pair::LEAVE_KEY runs in eon-runtime's tests (eon-tests and Darwin workspace-tests).
             quick-search-guard = pkgs.runCommand "eon-quick-search-guard" {
               nativeBuildInputs = [ pkgs.lua5_4 ];
             } ''
               lua ${./nix/quick-search-guard.lua} \
-                ${filesPopupConfig}/plugins/quick-search.yazi/main.lua "$TMPDIR/terminal-2.quick" \
-                ${filesPopupConfig}/keymap.toml ${yazi}/yazi-config/preset/keymap-default.toml
+                ${filesPopupConfig}/plugins/quick-search.yazi/main.lua "$TMPDIR/terminal-2.quick"
               touch "$out"
             '';
           } // lib.optionalAttrs pkgs.stdenv.isLinux {
@@ -1932,25 +2075,8 @@
               pkgs.pkg-config
               zig
               pkgs.bun
-              (import ./nix/test-sandbox.nix { inherit pkgs; })
-              (pkgs.writeShellApplication {
-                name = "eon-darwin-clippy";
-                text = ''
-                  workspace=(--workspace)
-                  for arg in "$@"; do
-                    case "$arg" in
-                      -p|-p?*|--package|--package=*|--workspace|--all|--manifest-path|--manifest-path=*)
-                        workspace=()
-                        ;;
-                      --)
-                        echo 'eon-darwin-clippy: pass Cargo options without --' >&2
-                        exit 2
-                        ;;
-                    esac
-                  done
-                  exec cargo clippy --locked --target ${darwinRustTarget} "''${workspace[@]}" --all-targets "$@" -- -D warnings
-                '';
-              })
+              eonTest
+              (darwinClippy (if pkgs.stdenv.isLinux then darwinCrossTools "${zig}/bin/zig" else null))
               # Runtime tests paste printed commands into Eon's Nushell.
               nushellPackage
               br

@@ -33,16 +33,17 @@ mod workspace;
 
 pub use cli::{Inputs, ReleaseStage, quota_facts_json, run};
 pub use control::Error;
+pub use eon_workspace_protocol::launch::LAUNCH_CAPTURE_PREFIX;
 pub use generation::current_generation as build_identity;
 pub use launch_environment::{
-    CAPTURE_PREFIX as LAUNCH_CAPTURE_PREFIX, FACTS_LIMIT as LAUNCH_FACTS_LIMIT,
-    FACTS_VARIABLE as LAUNCH_FACTS_VARIABLE, LaunchFacts, LaunchInputs,
+    FACTS_LIMIT as LAUNCH_FACTS_LIMIT, FACTS_VARIABLE as LAUNCH_FACTS_VARIABLE, LaunchFacts,
+    LaunchInputs,
 };
 pub use managed_environment::{
     AttentionNotifications, BarLoad, Defaults, DiagnosticConfiguration, EditorKind, EditorOpenIn,
     ManagedPrograms, PaddingColor, PanelHeading, PopupCatalog, PopupCommand, PopupDefinition,
     ShellConfig, StartupAnimation, TerminalAccess, TerminalConfig, UpdateSettings,
-    diagnostic_configuration, update_target, update_target_configured,
+    configuration_warnings, diagnostic_configuration, update_target, update_target_configured,
 };
 pub use quota::{AgyCheck, AgyVersion, agy_version_check};
 pub use report::{CallerBuild, DiagnosticWindow, ReportFacts, diagnostic_window, report_facts};
@@ -51,3 +52,5 @@ pub use supervisor::configuration_directory;
 
 #[cfg(test)]
 mod fixtures;
+#[cfg(test)]
+mod test_support;

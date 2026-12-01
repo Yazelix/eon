@@ -38,7 +38,9 @@ only for tests.
 | `runtime/crates/eon-runtime/src/platform.rs` | 28 blocks, 2 test blocks | none | Inspecting and taking exact inherited descriptors, CLOEXEC auditing and fresh-launch isolation (`PROC_PIDLISTFDS`, `F_GETFD`, `F_SETFD`), child-only display descriptor inheritance, same-PID execve, Darwin listener inspection. Signal handlers and dispositions, `_exit` from a handler, and a new session before `exec`. Peer credentials. A macOS monotonic clock and libproc queries. `localtime_r`. The unsent-bytes `ioctl`. The home-directory lookup (`getpwuid_r`). |
 | `eon/crates/eon/src/main.rs` | 1 block | mod platform, in fn main: 1 statement | Declares the platform module, and clears launch variables once at single-threaded startup. |
 | `eon/crates/eon/src/launch.rs` | 1 block, 1 unsafe fn | fn clear_capture | Removes those variables. `std::env::remove_var` is unsafe because another thread could read the environment at the same time. |
-| `eon/crates/eon/src/platform.rs` | 5 blocks | none | Signal handlers, and a parent-death signal set up before `exec`. |
+| `eon/crates/eon/src/platform.rs` | 5 blocks | none | Signal handlers. `select` for the update question on `/dev/tty`, which macOS `poll` cannot wait on. |
+| `eon/crates/eon-process/src/lib.rs` | none | mod platform | Declares the child-output crate's platform module. |
+| `eon/crates/eon-process/src/platform.rs` | 1 block | none | A parent-death signal set up before `exec`, which needs `pre_exec`. |
 | `eon/crates/eon-agent/src/lib.rs` | none | mod platform | Declares rota's platform module. |
 | `eon/crates/eon-agent/src/platform.rs` | 10 blocks | none | Signal handlers, and terminal foreground setup and a nice level before `exec`. A `close` that reports its error. An effective-ID access check on Linux older than 5.8. `pidfd_send_signal` for signal 0 and realtime signals. |
 | `venus/src/system.rs` | 8 blocks | fn cpu_load, fn cpu_name, fn load_average, fn memory, fn per_cpu_load, fn port | macOS Mach and sysctl calls for the bar's CPU and memory readings. |
@@ -53,14 +55,15 @@ only for tests.
 | `orbit/tests/support/process.rs` | 4 test blocks | none | macOS libproc and `mkfifo`, `getrusage`, and Linux `PTRACE_SEIZE`. |
 | `eon/crates/eon/tests/process/mod.rs` | 7 test blocks | module | Session and terminal setup before `exec`, macOS libproc and `sysctl` queries, and Unix socket peer-PID queries (`SO_PEERCRED`, `LOCAL_PEERPID`). |
 | `eon/crates/eon-boat/tests/slot.rs` | 1 test block | mod platform | Terminal setup before `exec`. |
+| `venus/tests/appkit_event_driver.rs` | 5 test blocks | in fn first_rect: 1 statement, in fn insert_text: 1 statement, in fn post_frame_did_change: 1 statement, in fn set_marked: 1 statement, in fn unmark: 1 statement | Proof-only AppKit `NSTextInputClient` protocol calls verified by `MainThreadMarker` and `TextInputClient` (`respondsToSelector:`) and posting `NSViewFrameDidChangeNotification` for `win.contentView()`. |
 
 ### Tools (not shipped)
 
 | File | Sites | Allowances | Why |
 | --- | --- | --- | --- |
 | `eon/tools/eon-bench/src/lib.rs` | none | mod sys | Declares the benchmark's system module. |
-| `eon/tools/eon-bench/src/sys.rs` | 7 blocks, 2 test blocks | none | Child setup before `exec`, signal handlers, `getrusage`, and the macOS load average. |
-| `eon/tools/mac-proof/src/mac.rs` | 33 blocks, 1 extern block | extern block, in fn backdrop: 2 statements, in fn configure: 4 statements, in fn configure_mirror: 6 statements, in fn displays: 1 statement, in fn modes: 3 statements, in fn virtual_display: 15 statements, in fn windows: 2 statements | The macOS proof harness: Objective-C messages to the private virtual-display classes, CoreGraphics display configuration, and libdispatch. |
+| `eon/tools/eon-bench/src/sys.rs` | 6 blocks, 2 test blocks | none | Session setup before `exec`, signal handlers, `getrusage`, and the macOS load average. |
+| `lab/mac-proof/src/mac.rs` | 33 blocks, 1 extern block | extern block, in fn backdrop: 2 statements, in fn configure: 4 statements, in fn configure_mirror: 6 statements, in fn displays: 1 statement, in fn modes: 3 statements, in fn virtual_display: 15 statements, in fn windows: 2 statements | The macOS proof harness: Objective-C messages to the private virtual-display classes, CoreGraphics display configuration, and libdispatch. |
 
 ## Kept by choice
 

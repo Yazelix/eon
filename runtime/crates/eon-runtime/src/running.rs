@@ -4,7 +4,7 @@ use super::{
         RUNNING_PROBE_TIMEOUT, SupervisorInventory, generation_directory, live_supervisors,
         private_directory_exists,
     },
-    supervisor::{effective_uid, supervisor_lock_path},
+    supervisor::supervisor_lock_path,
     windows::valid_window_id,
 };
 use eon_workspace_protocol::v51::{
@@ -12,7 +12,6 @@ use eon_workspace_protocol::v51::{
 };
 use std::{
     fs,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -69,31 +68,12 @@ pub(super) fn window_roots(
 
 /// An inspection never creates, protects or removes a lifecycle lock.
 pub(super) fn supervisor_held(path: &Path) -> Result<bool, String> {
-    let file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(format!("cannot inspect {}: {error}", path.display())),
-    };
-    let metadata = file.metadata().map_err(|error| error.to_string())?;
-    if !metadata.is_file() || metadata.uid() != effective_uid() {
-        return Err(format!(
-            "{} must be an owned regular lifecycle lock",
-            path.display()
-        ));
-    }
-    match file.try_lock() {
-        Ok(()) => {
-            file.unlock().map_err(|error| error.to_string())?;
-            Ok(false)
-        }
-        Err(fs::TryLockError::WouldBlock) => Ok(true),
-        Err(fs::TryLockError::Error(error)) => {
-            Err(format!("cannot inspect {}: {error}", path.display()))
-        }
+    use crate::private_file::{Access, PrivateLock};
+    match PrivateLock::acquire(path, Access::Read, false, Instant::now()) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(true),
+        Err(error) => Err(format!("cannot inspect {}: {error}", path.display())),
     }
 }
 
@@ -367,31 +347,13 @@ pub(super) mod tests {
     }
 
     use super::*;
-    use crate::supervisor::{lock_supervisor_lifecycle, temporary_directory};
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-
-    #[test]
-    fn fifo_lifecycle_lock_does_not_block_inspection() {
-        let base = temporary_directory();
-        let fifo = base.join("lock");
-        crate::fixtures::make_fifo(&fifo);
-        let (sender, receiver) = mpsc::channel();
-        let probe_path = fifo.clone();
-        let probe = thread::spawn(move || sender.send(supervisor_held(&probe_path)).unwrap());
-        let answer = receiver.recv_timeout(Duration::from_secs(1));
-        if answer.is_err() {
-            // Release an old blocking reader before asserting, so the test always joins it.
-            let _writer = fs::OpenOptions::new().write(true).open(&fifo).unwrap();
-        }
-        probe.join().unwrap();
-        fs::remove_dir_all(base).unwrap();
-        assert!(answer.expect("FIFO blocked lifecycle inspection").is_err());
-    }
+    use crate::supervisor::lock_supervisor_lifecycle;
+    use crate::test_support::TempDir;
+    use std::os::unix::fs::DirBuilderExt;
 
     #[test]
     fn window_directory_scan_is_bounded_and_reports_truncation() {
-        let base = temporary_directory();
-        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let base = TempDir::private();
         for index in 0..=MAX_WINDOWS {
             fs::DirBuilder::new()
                 .recursive(true)
@@ -402,7 +364,6 @@ pub(super) mod tests {
         let (roots, limited) = window_roots(&base, None).unwrap();
         assert_eq!(roots.len(), 257);
         assert!(limited);
-        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -484,8 +445,7 @@ pub(super) mod tests {
 
     #[test]
     fn cached_summary_bounds_peers_and_unchanged_ticks_send_nothing() {
-        let base = temporary_directory();
-        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let base = TempDir::private();
         let log = DiagnosticLog::open_in(Ok(base.join("logs")), "test", "test");
         let this = WindowEntry {
             created_build: Some("g1-00000000000000000000000000000001".into()),
@@ -594,13 +554,11 @@ pub(super) mod tests {
             "resuming the control loop did not refresh stale peer health"
         );
         assert_ne!(fs::metadata(&base).unwrap().modified().unwrap(), modified);
-        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
     fn fingerprint_changes_on_window_start_end_terminal_churn_and_released_lock_only() {
-        let base = temporary_directory();
-        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let base = TempDir::private();
         let before = Fingerprint::read(&base, &[]).unwrap();
         let root = base.join("w/1234abcd");
         fs::DirBuilder::new()
@@ -642,6 +600,5 @@ pub(super) mod tests {
         assert_eq!(released, Fingerprint::read(&base, &peers).unwrap());
         fs::remove_dir(&directory).unwrap();
         assert_ne!(released, Fingerprint::read(&base, &peers).unwrap());
-        fs::remove_dir_all(base).unwrap();
     }
 }

@@ -5,34 +5,36 @@
 # On Linux the suites run inside bubblewrap, with private PID, network and
 # /dev, and empty /tmp and /run that hide the session's Wayland, D-Bus and Eon
 # sockets. Without arguments it runs workspace executable tests, workspace
-# doctests, then installer executable tests. Each step finishes its selected
-# tests; a failed step prevents later steps.
+# doctests, mac-proof's Linux-only list guard over the root and lab workspaces,
+# then installer executable tests. Each step finishes its selected tests; a
+# failed step prevents later steps.
 #
 # macOS has no such namespaces, so the suites share the host's processes,
 # network and files. There eon-test refuses while this user runs an Eon
 # supervisor and gives the suites a fresh private HOME, TMPDIR and runtime
-# root. Without arguments it runs the workspace suites; the installer is
-# Linux-only.
-{ pkgs }:
+# root. Without arguments it runs the workspace suites and the mac-proof guard;
+# the installer is Linux-only.
+{ pkgs, rustToolchain }:
 let
   testTools = import ./test-tools.nix { inherit pkgs; };
   tests = runner: installer: ''
     case "''${1:-}" in
       list)
         shift
-        ${runner} cargo nextest list --locked --offline "$@"
+        ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest list --locked --offline "$@"
         ;;
       --doc)
         ${runner} cargo test --locked --offline "$@"
         ;;
       *)
         if [ "$#" -gt 0 ]; then
-          ${runner} cargo nextest run --locked --offline --no-fail-fast "$@"
+          ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline --no-fail-fast "$@"
         else
-          ${runner} cargo nextest run --locked --offline --no-fail-fast --workspace
+          ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline --no-fail-fast --workspace
           ${runner} cargo test --locked --offline --workspace --doc
+          ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline --manifest-path lab/Cargo.toml -p mac-proof -E 'test(=run::macos_tests::tests::linux_only_list_matches_this_workspace)'
           ${pkgs.lib.optionalString installer ''
-            ${runner} cargo nextest run --locked --offline --no-fail-fast --manifest-path installer/Cargo.toml
+            ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline --no-fail-fast --manifest-path installer/Cargo.toml
           ''}
         fi
         ;;
@@ -90,6 +92,7 @@ let
     cd "$root"
     export CARGO_HOME="''${CARGO_HOME:-$HOME/.cargo}"
     cargo fetch --locked
+    cargo fetch --locked --manifest-path lab/Cargo.toml
 
     # Inside an Eon terminal, Eon's managed command directory shadows tools
     # such as bash and nu; keep it off the suites' PATH.
@@ -135,11 +138,10 @@ let
 
     ${tests "isolated" false}
   '';
-in
-pkgs.writeShellApplication {
-  name = "eon-test";
-  runtimeInputs = testTools.eonTestOnly ++ testTools.common;
-  text = if pkgs.stdenv.isLinux then ''
+  eonTestBin = pkgs.writeShellApplication {
+    name = "eon-test";
+    runtimeInputs = testTools.eonTestOnly ++ testTools.common;
+    text = if pkgs.stdenv.isLinux then ''
     if [ -z "''${GHOSTTY_SOURCE_DIR:-}" ] || [ -z "''${FONTCONFIG_FILE:-}" ] || ! command -v cargo >/dev/null; then
       echo "eon-test: the dev shell toolchain is missing; run it as nix develop -c eon-test" >&2
       exit 1
@@ -234,6 +236,7 @@ pkgs.writeShellApplication {
     # The sandbox has no network, so fetch the locked crates first.
     cargo fetch --locked
     cargo fetch --locked --manifest-path installer/Cargo.toml
+    cargo fetch --locked --manifest-path lab/Cargo.toml
 
     # Inside an Eon terminal, Eon's managed command directory shadows tools
     # such as bash and nu; keep it off the sandbox PATH.
@@ -246,7 +249,7 @@ pkgs.writeShellApplication {
       esac
     done
 
-    environment=(--clearenv --setenv PATH "$path")
+    environment=(--clearenv --setenv PATH "$path" --setenv LD_LIBRARY_PATH "${pkgs.lib.getLib pkgs.fontconfig}/lib")
     while read -r -d "" entry; do
       name=''${entry%%=*}
       case $name in
@@ -341,4 +344,66 @@ pkgs.writeShellApplication {
 
     ${tests "sandbox" true}
   '' else macos;
-}
+  };
+  stressCheck = pkgs.runCommand "eon-test-stress" {
+    nativeBuildInputs = [ testTools.cargoNextest rustToolchain ];
+    passthru = { inherit (testTools) cargoNextest; };
+  } ''
+    set -euo pipefail
+    grep -qF "${testTools.cargoNextest}/bin/cargo-nextest nextest run" "${eonTestBin}/bin/eon-test"
+    grep -qF "${testTools.cargoNextest}/bin/cargo-nextest nextest list" "${eonTestBin}/bin/eon-test"
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    export HOME="$work/home" CARGO_TARGET_DIR="$work/target"
+    mkdir -p "$HOME" "$work/fixture/src"
+    cat > "$work/fixture/Cargo.toml" <<'TOML'
+    [package]
+    name = "stress-fixture"
+    version = "0.1.0"
+    edition = "2024"
+    TOML
+    cat > "$work/fixture/Cargo.lock" <<'LOCK'
+    version = 4
+
+    [[package]]
+    name = "stress-fixture"
+    version = "0.1.0"
+    LOCK
+    cat > "$work/fixture/src/lib.rs" <<'RS'
+    #[cfg(test)]
+    mod tests {
+        use std::fs;
+        fn bump() -> u32 {
+            let p = std::env::var("CTR").unwrap();
+            let n = fs::read_to_string(&p).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+            fs::write(&p, (n + 1).to_string()).unwrap();
+            n
+        }
+        #[test]
+        fn fail_first() { if bump() == 0 { panic!("iter 1 failed"); } }
+        #[test]
+        fn all_pass() { let _ = bump(); }
+    }
+    RS
+    cd "$work/fixture"
+    run_row() {
+      local name=$1 want_rc=$2 want_ctr=$3 rc=0
+      shift 3
+      local ctr="$work/ctr-$name"
+      rm -f "$ctr"
+      CTR="$ctr" ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline --no-fail-fast "$@" >"$work/out" 2>"$work/err" || rc=$?
+      [ "$rc" -eq "$want_rc" ] || { echo "FAIL [$name]: want rc=$want_rc got $rc" >&2; cat "$work/err" >&2; exit 1; }
+      local got; got=$(cat "$ctr" 2>/dev/null || echo 0)
+      [ "$got" -eq "$want_ctr" ] || { echo "FAIL [$name]: want $want_ctr iters, got $got" >&2; exit 1; }
+    }
+    run_row fail_mid 100 3 --stress-count 3 -E 'test(=tests::fail_first)'
+    run_row all_pass 0 3 --stress-count 3 -E 'test(=tests::all_pass)'
+    touch "$out"
+  '';
+in
+eonTestBin.overrideAttrs (old: {
+  passthru = (old.passthru or { }) // {
+    inherit stressCheck;
+    inherit (testTools) cargoNextest;
+  };
+})

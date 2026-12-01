@@ -62,15 +62,21 @@ yazelix-orbit serve [SOCKET] [--management-v10 SESSION_ID RUN_ID COMPONENT_GENER
 
 It runs COMMAND, or `$SHELL`, or `/bin/sh`, as its PTY child, and peers may
 connect as soon as the child starts. Without SOCKET it listens on
-`orbit.sock` in a private `yazelix-orbit` directory under
-`$XDG_RUNTIME_DIR` (or `/tmp/yazelix-orbit-UID`). The palette replaces the
+`orbit.sock` in a private `yazelix-orbit` directory under an absolute
+`$XDG_RUNTIME_DIR` (or `/tmp/yazelix-orbit-UID`), as
+`default_socket_directory_ignores_empty_and_relative_runtime_dir` checks. The palette replaces the
 terminal's 16 default ANSI colors, which a palette reset restores. After the
 child exits, the server exits with the child's code, 1 for a child killed by a
 signal, the code `Exited` carries; it prints nothing on success. A bad command
 line or a command that cannot start fails with status 1 and a message
 prefixed `orbit: `. The real-PTY command-line and lifecycle
 checks cover the palette in frames, the child's arguments, exit codes, and
-both failures. The real-PTY palette-reset check has the child override colors
+both failures. Launch flags take their values from adjacent arguments before
+the command separator. Another launch flag in a required value slot makes the
+option incomplete. The lifecycle test
+`launch_rejects_invalid_color_values_before_starting_child` checks that Orbit
+reports the incomplete color option without starting the child. The real-PTY
+palette-reset check has the child override colors
 0, 1 and 200, then send an OSC 104 that names no index: every color returns
 to the supplied 16 and xterm's defaults above them. Installing the palette as
 current colors instead of defaults made it fail.
@@ -95,7 +101,14 @@ under a lock on its private directory, so one of two racing starts wins
 claim already in progress at PATH" while the lock is held, or "server already
 listening at PATH". The real-PTY stale-socket check replaces a stale pathname,
 gets each message from a start beside the live server, and finds that server
-keeps its pathname and exits with its child's code.
+keeps its pathname and exits with its child's code. The socket unit test
+`listener_keeps_a_live_socket_whose_accept_queue_is_full` refuses a start beside
+a listener with a full accept queue without stalling, keeps its pathname, and
+replaces it once that listener closes; Darwin workspace tests run it on macOS.
+The presentation socket pathname appears after the host starts listening.
+Basenames beginning with `~` are reserved for publication (ORB-C3). The
+socket unit test `listener_publishes_only_after_listen` checks the first
+connection and the published socket's mode and identity.
 
 ## Terminal identity
 
@@ -164,7 +177,10 @@ there, Rust first claims it with an exclusive lock and marks it, so a run
 whose claim is held stops before publishing anything. When the child exits,
 and when a termination signal stops the run, a tombstone replaces the live
 record, carrying the natural or explicit reason and the child's exact exit
-code or signal; then both sockets are removed and the record stays. A record
+code or signal; then both sockets are removed and the record stays. A
+signal's stop whose tombstone cannot be written exits 1 after one stderr line
+naming the error and the run, and attempts to remove its own live record,
+which stays if removal fails, as in a read-only directory. A record
 that is no longer this run's is left alone, and so is a socket pathname that
 another endpoint has replaced: the run still exits
 with the child's code.
@@ -172,7 +188,9 @@ with the child's code.
 The real-PTY management-record check decodes the live record with the
 canonical management codec, checks every identity and mode and that the
 child inherits neither socket, reads the natural and explicit tombstones,
-replaces the socket pathname with another listener before the child exits 5
+finds that a SIGTERM with the runtime directory made read-only exits 1 with
+that one line and keeps the live record, replaces the socket pathname with
+another listener before the child exits 5
 and finds the server exits 5, the replacement intact, the management socket
 gone and the natural tombstone,
 refuses a start whose retained record is locked and claims it once it is
@@ -311,11 +329,15 @@ sends a client nothing. A request that arrives while a synchronized update is
 held waits for its release or the watchdog ([HOST.md](HOST.md#decisions)), and
 one still waiting when the run ends gets no text. A request that arrives while
 it waits is in flight beside it and gets `Refused(InvalidRequest)`; the read
-stays held. Orbit trims only real trailing spaces, since the formatter's own
-trim drops a combining mark that sits on a blank cell. The unit tests in
+stays held. Visible text, history text and selection copy all go through
+`plain_text` in [src/frame.rs](../src/frame.rs), which trims only real
+trailing spaces, since the formatter's own trim drops a combining mark that
+sits on a blank cell; its unit test
+`plain_lines_trim_spaces_and_replace_controls` covers the trimming and the
+replacement of control characters. The unit tests in
 [src/visible.rs](../src/visible.rs) cover the row layout, a combining mark on
 a space inside and at the end of a row, a viewport scrolled into history, the
-alternate screen, the 1 MiB cut and the replacement of control characters.
+alternate screen and the 1 MiB cut.
 
 The real-PTY visible-text check, with no client attached, reads a title, a
 directory, trailing blanks, wide and combining text and a soft-wrapped row,
@@ -1374,16 +1396,23 @@ stops reading until its queue lacks room for a frame: that return fails with
 `Failure(Terminal)`, as does a host selection press behind it; a later update
 finds no sequence, a later scroll shows the viewport did not move, and the
 client then returns to live. Admitting the press without room made it fail.
-The child confirms that the first input it reads is a paste sent after every
-return.
+The child confirms that the first input it reads is a focus report sent after
+every return.
 
-A key that writes PTY bytes also returns a scrolled-back primary viewport to
-live output: Rust reports the key and whether the
-viewport is above live, and Bend answers Accepted, moves the viewport, and
-publishes the frame, which waits like any other while an update is held. Paste
-and other input, and a key that writes nothing, leave the viewport where it is.
-The real-PTY key-live check scrolls up, sends a paste and a key release that
-leave the viewport in history, then a key press that brings it back.
+A key or paste that writes PTY bytes also returns a scrolled-back primary
+viewport to live output: Rust reports it as a key and whether the viewport is
+above live, and Bend answers Accepted, moves the viewport, clearing any host
+selection, and publishes the frame, which waits like any other while an
+update is held. Other input, such as a focus report, and a key or paste that
+writes nothing leave the viewport where it is. An empty paste writes nothing
+unbracketed; bracketed, it writes the empty brackets and returns. Management
+lease input never moves the viewport, as the real-PTY lease-input check
+finds ([Lease input](#lease-input)). The host unit test
+`paste_and_keys_that_write_return_to_live` checks which input reports a key.
+The real-PTY key-live check scrolls up, sends a key release that leaves the
+viewport in history, then a paste that brings it back, scrolls up again, and
+sends a key press that brings it back; the child confirms the paste arrived
+bracketed. Reporting a paste as other input made both fail.
 
 A key release keeps its text only when the encoder knows the key's unshifted
 codepoint, so a Kitty-mode release of an unidentified key writes nothing
@@ -1422,10 +1451,10 @@ the wheel as an arrow key.
 [LAWS.bend](../LAWS.bend) states five laws over that policy, and
 [PROOF.bend](../PROOF.bend) proves them:
 
-- Over any list of requests, published frames and detaches, from either slot
-  state, the answers satisfy an audit automaton: at most one request waits, only
-  a waiting request is resolved or discarded, Busy is answered only while one
-  waits, and the final occupancy matches the replayed slot.
+- Over any list of requests and published frames, from either slot state, the
+  answers satisfy an audit automaton: at most one request waits, only a
+  waiting request is resolved, Busy is answered only while one waits, and the
+  final occupancy matches the replayed slot.
 - A future revision is always rejected.
 - A terminal-routed request is always answered at once.
 - No published frame resolves a request while the update is held.
@@ -1440,15 +1469,16 @@ constructor, so no answer sends input; only a committed scroll or a return to
 live, which Rust carries out, moves the viewport, and Bend advances the
 revision once for it. The proofs cover
 Bend's decisions, not the truth of Rust's facts or delivery. Losing the client
-clears the waiting request in Bend's session, as the policy's `Discard` answer
-models; the running loop does not call the policy for detach, and the
+clears the waiting request in Bend's session without asking the policy; the
 scrolling and selection law covers that `step` clears it.
 
 ## Role admission
 
 Rust reads each peer's first message and reports it as `Hello`,
 `ObserveMetadata`, a refused message, or an unsupported version; it no longer
-compares a role against an expected one. Every admission decision goes to the
+compares a role against an expected one. A peer that goes before its first
+message, outlives the peer bound, or fails while a client is attached is
+reported as an unsupported version, so Bend drops it too. Every admission decision goes to the
 pure policy in [src/admission.bend](../src/admission.bend), for ORB-C3's one
 interactive client and one metadata observer: a role is admitted while its slot
 is free and gets Busy otherwise, a role repeated by the attached client ends
@@ -1468,7 +1498,7 @@ the answer. Rust still records the role Bend admitted, because frames and
 metadata use different output mechanisms.
 
 [LAWS.bend](../LAWS.bend) states, and [PROOF.bend](../PROOF.bend) proves, that over
-any list of first messages, repeated roles and departures, from any slots, the
+any list of first messages and repeated roles, from any slots, the
 answers satisfy an audit kept apart from the policy: a role is admitted only
 into a free slot, Busy is answered only when the asked slot is taken, a valid
 request on a free slot is never turned away, a reject only ends an attached
@@ -1478,9 +1508,8 @@ slot, and only an observer is expelled for a message, which frees its slot.
 Three sensitivity checks, one that admitted a second interactive client, one
 that answered a crowded connection as the negotiating peer's Busy, and one
 that kept an observer that sent a message, made the proof fail. As with the vertical
-laws, the proof covers Bend's decisions, not Rust's decoding or delivery, and
-the running loop does not call the policy for departures; its position already
-reflects them.
+laws, the proof covers Bend's decisions, not Rust's decoding or delivery;
+departures never reach the policy, as Bend's position already reflects them.
 
 ### Interactive admission
 
@@ -1607,7 +1636,7 @@ client's queue lacks room for the whole outcome. A tick held through
 synchronized output is checked again before it runs, preserving its direction.
 
 [LAWS.bend](../LAWS.bend) states, and [PROOF.bend](../PROOF.bend) proves, that over
-any list of pointer requests and resets, from any route, the answers satisfy
+any list of pointer requests, from any route, the answers satisfy
 an audit kept apart from the policy: a phase runs only on the route its
 sequence began with, a sequence begins only from idle and from a presented
 revision, on the host whenever Shift is held or the terminal does not track the
@@ -1650,6 +1679,12 @@ triple-clicks punctuation, a space run, which selects and copies as empty,
 the text after a tab and the unwritten cells the tab skips, which select
 nothing, a non-breaking space and a combining mark; making the non-breaking
 space a boundary made it fail.
+`a_copy_keeps_a_combining_mark_on_a_trailing_space` copies rows that end in a
+space carrying a combining mark, real trailing spaces and a row of spaces, and
+gets the marks without the spaces or a trailing line feed; the formatter's own
+trim, the code before `eon-0nn1p.14`, made it fail.
+`the_copy_bound_counts_trimmed_text` copies rows whose padding passes 1 MiB
+but whose trimmed text does not, and refuses a copy whose text passes it.
 `a_drag_back_to_the_press_cell_clears_the_selection` drags away and back and
 finds nothing presented or highlighted; keeping the last selection when a drag
 selects nothing made it fail.
@@ -1822,7 +1857,8 @@ group, when distinct, get SIGHUP, then after 500 ms SIGKILL, with the
 foreground group read again, and the direct child must be reaped within two
 seconds. It checks the socket's recorded identity before unlinking and leaves
 an observed replacement. A termination signal is an orderly stop, so the host
-then exits 0 once the child is reaped, or 128 plus the signal if it is not; a
+then exits 0 once the child is reaped and any tombstone written, 1 if the
+tombstone fails, or 128 plus the signal if the child is not reaped; a
 dead worker's status is the host's. Before it exits with that status, the host
 writes one stderr line naming how the worker ended, the error the host saw,
 and the run: a managed run's Session and run IDs, otherwise the socket

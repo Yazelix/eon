@@ -1,13 +1,5 @@
+use super::update::tests::header;
 use super::*;
-
-fn header() -> Header {
-    Header {
-        namespace: "/r".into(),
-        generation: format!("g1-{}", "1".repeat(32)),
-        created_build: format!("g1-{}", "2".repeat(32)),
-        active_build: format!("g1-{}", "3".repeat(32)),
-    }
-}
 
 fn empty() -> Checkpoint {
     Checkpoint {

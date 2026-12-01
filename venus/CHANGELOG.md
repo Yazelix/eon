@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Rune renders the Window menu and close and quit prompts. Both hosts require
+  a fresh Enter after a peer-window Quit prompt presents (VEN-C8, `eon-yp6vg.15`).
+- VEN-C4 and VEN-C31: The Rune candidate rebuilds the hosted renderer and
+  resyncs terminal images on a replacement device (Desk approval 2026-11-29,
+  `eon-yp6vg.74`).
+- Snapshot-based workspace shortcuts work during redraw. `Ctrl+Alt+M`,
+  `Ctrl+Alt+H/L` and a fresh Sessions invocation need presented geometry.
+  Final-close and Quit need a fresh Enter after first present (VEN-C8, `eon-mpnuk`).
+- VEN-C8 and VEN-C18: A tab with no panes presents its selected popup. Venus
+  declines snapshots that would leave a blank tab (`eon-puvjb`).
+
+- VEN-C18 and VEN-C21: Activating the shown tab reveals its panes under a
+  popup, and the session label is read-only with a shortcut tooltip
+  (`eon-u788h`).
+
 - VEN-C30: A sidebar pane row's second line ends with the pane's tag, after
   the age, pane ID, `+N` and `status stale` (`1h · p25 · eon-igae.25`). Only the
   tag shortens, with `…`, when the line does not fit, and the row's accessible

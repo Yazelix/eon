@@ -39,7 +39,7 @@ flag 4 room
 flag 6 alternate
 # The client's queue has room for a frame of any size.
 flag 8 frame_room
-# The primary screen's viewport is above live output (sent with a key).
+# The primary screen's viewport is above live output (sent with a key or paste).
 flag 9 above_live
 # The PTY turn produced clipboard writes for the client.
 flag 10 clipboard
@@ -75,7 +75,8 @@ enum FirstMessage
   2 ObserveMetadata
   # A malformed message or another request, which `refuse_peer` answers.
   3 Refused
-  # Another ORBS version, which gets no answer.
+  # Another ORBS version, or a peer that went before its first message or
+  # outlived its bound, which gets no answer.
   4 Unsupported
   # A Hello in a run with management from a peer other than the process the
   # lease holder named: no lease or no name, or credentials or a process start
@@ -91,19 +92,10 @@ enum Effect
   2 Resize
   # The PTY input queue could not hold the input, so it took nothing.
   3 Full
-  # A key's bytes were queued for the PTY.
+  # A key's or paste's bytes were queued for the PTY.
   4 Key
   # The PTY is closed, so nothing was applied.
   5 Closed
-
-# Why the observer is gone or behind.
-enum ObserverLoss
-  # It closed.
-  1 Closed
-  # Its send buffer is full.
-  2 Pressured
-  # An I/O error or a header of another ORBS version.
-  3 Failed
 
 # A vertical preview's direction.
 enum Direction
@@ -223,9 +215,10 @@ fact 11 RoleRepeated
 # The client's request failed to decode: malformed, or of another ORBS
 # version.
 fact 12 Refused version:bool
-# The observer is gone or behind. Before an ObserveMetadata peer's fact, the
+# The observer closed, failed, sent a header of another ORBS version, or is
+# behind with a full send buffer. Before an ObserveMetadata peer's fact, the
 # host reports a gone observer, or ObserverMessage, this way first.
-fact 13 ObserverGone loss:ObserverLoss
+fact 13 ObserverGone
 # Bend's synchronized-output watchdog fired.
 fact 14 Expired
 # A vertical preview from the frame at `revision`, which may be ahead of

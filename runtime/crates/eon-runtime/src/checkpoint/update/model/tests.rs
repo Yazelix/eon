@@ -6,7 +6,7 @@ use super::super::{Scope, TerminalExtra, decode, encode};
 use super::*;
 use crate::attention::{self, STALE_AFTER, checkpoint::tests::seeded};
 use crate::sessions::tests::{finish, rerun, tombstoned_session};
-use crate::workspace::checkpoint::tests::{Source, source_a, source_b};
+use crate::workspace::checkpoint::tests::{Source, source_a, source_b_in_range};
 use crate::workspace::tests::{catalog, invoke, new_pane, prepared};
 use crate::workspace::{SessionEnd, SessionOperation};
 use eon_workspace_protocol::v51::{Action, WorkspaceAction};
@@ -183,7 +183,7 @@ fn the_whole_model_roundtrips_through_bytes_with_its_extras() {
         Duration::ZERO,
     )
     .unwrap();
-    assert_eq!(restored, source.set);
+    assert_eq!(restored, source.expected_after_restore());
     rows.sessions.reverse();
     assert_eq!(rows.extras(), extras);
     let first = &restored.pane_sessions()[0];
@@ -223,7 +223,13 @@ fn recorded(
 
 #[test]
 fn a_restored_pending_window_picks_and_creates_the_same_ids() {
-    let source = source_b();
+    let mut source = source_b_in_range(1);
+    let later = Action::LaunchTab {
+        directory: source.root.as_os_str().as_bytes().to_vec(),
+        argv: Vec::new(),
+        focus: false,
+    };
+    source.dispatch(later);
     let mut rows = Rows::of(&source);
     let (bytes, scope) = bytes(&source, &rows, None, Instant::now());
     let registry = copied_registry(&source);

@@ -1,8 +1,9 @@
 use super::*;
 use eon_workspace_protocol::v51::{Popup, PopupKey, Shortcut, Snapshot};
+use std::os::unix::{fs::DirBuilderExt, net::UnixListener};
 
-mod chrome;
-mod native;
+pub(super) mod chrome;
+pub(super) mod native;
 mod retry;
 mod selection;
 mod shortcuts;
@@ -156,4 +157,147 @@ pub(super) fn show_test_popup(snapshot: &mut Snapshot) {
         attention: None,
     }];
     snapshot.tabs[0].selected_popup = Some("u1".into());
+}
+
+pub(super) const PEER_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(super) struct TestScript(pub(super) PathBuf);
+
+impl Drop for TestScript {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub(super) fn script(name: &str, body: &str) -> TestScript {
+    use std::time::SystemTime;
+    let stamp = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let filename = format!("venus-{}-{stamp}-{name}", std::process::id());
+    let path = TestScript(std::env::temp_dir().join(filename));
+    // A child writes the script so parallel tests cannot inherit a writable descriptor.
+    let save = "umask 077; printf '%s' \"$1\" > \"$0\" && chmod 700 \"$0\"";
+    let status = Command::new("/bin/sh")
+        .args(["-c", save])
+        .arg(&path.0)
+        .arg(body)
+        .stdin(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "{status}");
+    path
+}
+
+/// A canonical Orbit peer on a private socket with bounded reads.
+pub(super) struct OrbitPeer {
+    listener: UnixListener,
+    pub(super) socket: PathBuf,
+}
+
+impl OrbitPeer {
+    pub(super) fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("vr-{:x}-{name}", std::process::id()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
+        let socket = root.join("o");
+        let listener = UnixListener::bind(&socket).unwrap_or_else(|error| {
+            let _ = std::fs::remove_dir(&root);
+            panic!("bind private Orbit peer: {error}");
+        });
+        listener.set_nonblocking(true).unwrap();
+        Self { listener, socket }
+    }
+
+    pub(super) fn accept(&self) -> UnixStream {
+        let deadline = Instant::now() + PEER_TIMEOUT;
+        loop {
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    // macOS inherits nonblocking mode from the listener.
+                    stream.set_nonblocking(false).unwrap();
+                    stream.set_read_timeout(Some(PEER_TIMEOUT)).unwrap();
+                    assert_eq!(Self::read(&stream), ClientMessage::Hello);
+                    return stream;
+                }
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                other => panic!("Orbit client did not connect: {other:?}"),
+            }
+        }
+    }
+
+    pub(super) fn read(mut stream: &UnixStream) -> ClientMessage {
+        let mut packet = vec![0; session::HEADER_BYTES];
+        stream.read_exact(&mut packet).unwrap();
+        packet.resize(session::client_message_len(&packet).unwrap().unwrap(), 0);
+        stream
+            .read_exact(&mut packet[session::HEADER_BYTES..])
+            .unwrap();
+        session::decode_client_message(&packet).unwrap()
+    }
+}
+
+impl Drop for OrbitPeer {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.socket);
+        let _ = std::fs::remove_dir(self.socket.parent().unwrap());
+    }
+}
+
+pub(super) fn noop_renderer() -> Renderer {
+    let fonts = FontSetup::with_directories(&FontSettings::default(), None).unwrap();
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    Renderer::hosted(
+        device,
+        queue,
+        wgpu::TextureFormat::Rgba8Unorm,
+        (960, 600),
+        1.0,
+        fonts,
+    )
+    .unwrap()
+}
+
+pub(super) fn install_noop_window(app: &mut Application) {
+    app.window = Some(WindowState {
+        renderer: noop_renderer(),
+        scale_factor: 1.0,
+        native: NativeWindow::Rune(Box::new(RuneWindow {
+            output: Cell::new(true),
+            ..RuneWindow::default()
+        })),
+        effects: NativeEffects::default(),
+    });
+    app.initial_scale_pending = false;
+}
+
+pub(super) fn terminal_input_through_marker(
+    app: &mut Application,
+    stream: &UnixStream,
+) -> Vec<ClientMessage> {
+    assert!(app.send(ClientMessage::ReturnToLive));
+    std::iter::repeat_with(|| OrbitPeer::read(stream))
+        .take_while(|message| *message != ClientMessage::ReturnToLive)
+        .filter(|message| matches!(message, ClientMessage::Key(_) | ClientMessage::Paste(_)))
+        .collect()
+}
+
+pub(super) fn terminal_test_key(
+    key: session::PhysicalKey,
+    action: session::KeyAction,
+    text: Option<&str>,
+) -> ClientMessage {
+    ClientMessage::Key(session::KeyEvent {
+        action,
+        key,
+        modifiers: session::Modifiers::empty(),
+        consumed_modifiers: session::Modifiers::empty(),
+        composing: false,
+        text: text.map(str::to_owned),
+        unshifted_codepoint: None,
+    })
 }

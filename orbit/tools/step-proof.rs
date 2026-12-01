@@ -66,7 +66,7 @@ const FACTS: [(&str, &[(&str, &str)]); 29] = [
     ("Finished", &[]),
     ("RoleRepeated", &[]),
     ("Refused", &[("version", "Bool")]),
-    ("ObserverGone", &[("loss", "Boundary.ObserverLoss")]),
+    ("ObserverGone", &[]),
     ("Expired", &[]),
     (
         "PreviewVertical",
@@ -243,7 +243,7 @@ fn enums() -> HashMap<String, Vec<Case>> {
             format!("Management.{c}{{}}")
         }),
     );
-    let boundary: [(&str, &[&str]); 9] = [
+    let boundary: [(&str, &[&str]); 8] = [
         (
             "FirstMessage",
             &[
@@ -258,7 +258,6 @@ fn enums() -> HashMap<String, Vec<Case>> {
             "Effect",
             &["Quiet", "Write", "Resize", "Full", "Key", "Closed"],
         ),
-        ("ObserverLoss", &["Closed", "Pressured", "Failed"]),
         ("Direction", &["Up", "Down"]),
         ("WheelInput", &["Fits", "Empty", "NoOutcomeRoom", "PtyFull"]),
         (

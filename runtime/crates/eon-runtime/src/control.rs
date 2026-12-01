@@ -1,4 +1,5 @@
 use super::{
+    diagnostics::DiagnosticLog,
     sessions::bound_io,
     subscriptions::Subscriber,
     supervisor::{LaunchMode, effective_uid, request_id},
@@ -189,10 +190,7 @@ fn connect_control_with_timeout(
             ));
         }
     };
-    if !metadata.file_type().is_socket()
-        || metadata.uid() != effective_uid()
-        || metadata.mode() & 0o777 != 0o600
-    {
+    if !crate::private_file::owned(&metadata, crate::private_file::Kind::Socket) {
         return Err(EndpointFailure::new(
             EndpointFailureKind::Corrupt,
             format!(
@@ -204,12 +202,21 @@ fn connect_control_with_timeout(
 
     let stream = super::sessions::unix_connect_with_timeout(socket, timeout).map_err(|error| {
         let kind = match error.kind() {
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
-                EndpointFailureKind::Dead
-            }
+            std::io::ErrorKind::NotFound => EndpointFailureKind::Dead,
             std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => {
                 EndpointFailureKind::Unreachable
             }
+            // A live stream socket that fails a connect is starting (before
+            // listen(2)) or busy (a full accept queue: macOS refuses, Linux
+            // polls to POLLHUP with no error set).
+            _ if matches!(
+                probe_stream_socket(socket),
+                Ok(StreamSocketProbe::LiveStream)
+            ) =>
+            {
+                EndpointFailureKind::Unreachable
+            }
+            std::io::ErrorKind::ConnectionRefused => EndpointFailureKind::Dead,
             _ => EndpointFailureKind::Corrupt,
         };
         EndpointFailure::new(
@@ -782,6 +789,30 @@ impl ControlListener {
             Err(error) => Err(format!("cannot accept Eon control client: {error}")),
         }
     }
+
+    /// Waits up to `cap` for a client, returning as soon as one connects, so a
+    /// request written during an idle turn is served without waiting out the
+    /// cap. This is `poll(2)` on the listener, as the start pump waits. A
+    /// signal or a broken listener ends the wait too; the next `accept` reports
+    /// the broken listener. Any other `poll` failure is noted once and waits out
+    /// `cap`, so a failing `poll` never spins.
+    pub(super) fn wait_for_client(&self, cap: Duration, log: &DiagnosticLog) {
+        let mut listening = [rustix::event::PollFd::new(
+            self.0.listener(),
+            rustix::event::PollFlags::IN,
+        )];
+        let timeout = rustix::event::Timespec {
+            tv_sec: cap.as_secs() as i64,
+            tv_nsec: i64::from(cap.subsec_nanos()),
+        };
+        match rustix::event::poll(&mut listening, Some(&timeout)) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(error) => {
+                log.note_once(&format!("cannot poll Eon control socket: {error}"));
+                std::thread::sleep(cap);
+            }
+        }
+    }
 }
 
 fn handle_client<D: Into<Dispatched>>(
@@ -1102,16 +1133,7 @@ pub(super) fn socket_identity_from(metadata: &fs::Metadata) -> SocketIdentity {
     )
 }
 
-pub(super) fn socket_identity(socket: &Path) -> Result<Option<SocketIdentity>, String> {
-    match fs::symlink_metadata(socket) {
-        Ok(metadata) => Ok(Some(socket_identity_from(&metadata))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!(
-            "cannot inspect socket {}: {error}",
-            socket.display()
-        )),
-    }
-}
+pub(super) use crate::private_file::object as socket_identity;
 
 fn remove_socket_if_identity(path: &Path, identity: SocketIdentity) -> Result<(), String> {
     crate::private_file::revalidate(path, Some(identity))?;
@@ -1179,7 +1201,7 @@ mod tests {
 
     #[test]
     fn client_deadlines_cover_admission_failed_files_and_failed_fallback() {
-        use crate::{fixtures, workspace::SessionOperation};
+        use crate::{fixtures, supervisor::PANE_CLOSE_TIMEOUT, workspace::SessionOperation};
         use eon_workspace_protocol::{
             PRESENTATION_ADMISSION_TIMEOUT, SESSION_CLEANUP_TIMEOUT, TERMINAL_START_TIMEOUT,
         };
@@ -1191,6 +1213,15 @@ mod tests {
         assert_eq!(
             super::STOP_TIMEOUT,
             super::CONTROL_TIMEOUT + SESSION_CLEANUP_TIMEOUT
+        );
+        let (_, _, close_timeout) =
+            super::prepare_action(None, super::Action::ClosePane { pane: "p1".into() }).unwrap();
+        assert!(
+            close_timeout
+                > PANE_CLOSE_TIMEOUT
+                    + SESSION_CLEANUP_TIMEOUT
+                    + super::CLIENT_IO_TIMEOUT
+                    + super::REPLY_DEADLINE
         );
         // Exact budgets are checked above; allow fixture scheduling slack in the exchange.
         const SCALE: u32 = 100;
@@ -1712,6 +1743,41 @@ mod tests {
     }
 
     #[test]
+    fn a_live_listener_that_cannot_accept_is_unreachable() {
+        use super::EndpointFailureKind::{Dead, Unreachable};
+        use socket2::{Domain, SockAddr, Socket, Type};
+        let root = temporary_directory();
+        // Every system refuses a stream connect before listen(2).
+        let bound = root.join("bound.sock");
+        let socket = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+        socket.bind(&SockAddr::unix(&bound).unwrap()).unwrap();
+        // A full accept queue: macOS refuses, Linux polls to POLLHUP.
+        let busy = root.join("busy.sock");
+        let (_listener, _queued) = crate::fixtures::busy_listener(&busy);
+        let closed = root.join("closed.sock");
+        drop(UnixListener::bind(&closed).unwrap());
+
+        assert!(super::CONTROL_TIMEOUT > Duration::from_secs(10));
+        for (path, expected) in [(bound, Unreachable), (busy, Unreachable), (closed, Dead)] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let target = path.clone();
+            // The full CONTROL_TIMEOUT, under a 10 s watchdog.
+            thread::spawn(move || {
+                let result = super::connect_control(&target);
+                sender
+                    .send(result.map(drop).map_err(|error| error.kind))
+                    .unwrap();
+            });
+            let result = receiver
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the control connect hung");
+            assert_eq!(result, Err(expected), "{}", path.display());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_socket_that_vanishes_after_inspection_leaves_the_path_available() {
         let root = temporary_directory();
         let path = root.join("eon.sock");
@@ -1736,6 +1802,44 @@ mod tests {
         assert_eq!(socket_identity(&path).unwrap(), Some(observed));
 
         drop(datagram);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_idle_wait_lasts_its_cap_unless_a_client_connects() {
+        let root = temporary_directory();
+        let socket = root.join("eon.sock");
+        let control = std::sync::Arc::new(ControlListener::bind(&socket).unwrap());
+        let log = crate::diagnostics::DiagnosticLog::open_in(
+            Ok(root.join("logs")),
+            "g1-00000000000000000000000000000001",
+            "eonbase",
+        );
+        // (cap, when a client connects). With none the wait lasts its cap, less
+        // timer rounding, and never returns at once (I4); a client 100 ms into a
+        // 60 s wait ends it (I3). A wait that sleeps out its cap fails the second.
+        for (cap, client) in [
+            (Duration::from_millis(50), None),
+            (Duration::from_secs(60), Some(Duration::from_millis(100))),
+        ] {
+            let (done, waited) = std::sync::mpsc::channel();
+            let (control, log) = (control.clone(), log.clone());
+            thread::spawn(move || {
+                let started = Instant::now();
+                control.wait_for_client(cap, &log);
+                done.send(started.elapsed()).unwrap();
+            });
+            let _client = client.map(|delay| {
+                thread::sleep(delay);
+                UnixStream::connect(&socket).unwrap()
+            });
+            let elapsed = waited
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the idle wait outlived its client");
+            if client.is_none() {
+                assert!(elapsed >= Duration::from_millis(20), "{elapsed:?}");
+            }
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

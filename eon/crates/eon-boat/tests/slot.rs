@@ -1,6 +1,5 @@
 #![cfg(target_os = "linux")]
 
-use fs2::FileExt;
 use rustix::process::{Pid, Signal};
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
@@ -209,12 +208,8 @@ fn delegated_pre_execution_barrier_still_uses_local_queue() {
 }
 
 #[test]
-fn delegated_remote_verdict_log_loss_and_own_kill_never_replay() {
-    for (mode, expected) in [
-        ("normal", 7),
-        ("incomplete-log", 125),
-        ("disconnected", 125),
-    ] {
+fn delegated_remote_verdict_and_log_loss_never_replay() {
+    for (mode, expected) in [("normal", 7), ("incomplete-log", 125)] {
         let f = Fixture::boat_fixture();
         delegate(&f, false);
         fs::write(f.dir.path().join("provider/mode"), mode).unwrap();
@@ -228,12 +223,7 @@ fn delegated_remote_verdict_log_loss_and_own_kill_never_replay() {
         assert!(!f.dir.path().join("local-ran").exists());
         let record: Value =
             serde_json::from_slice(&fs::read(f.root().join("boat/current.json")).unwrap()).unwrap();
-        if mode == "disconnected" {
-            assert_eq!(record["kill_sent"], true);
-            assert_eq!(record["exit_code"], Value::Null);
-        } else {
-            assert_eq!(record["exit_code"], 7);
-        }
+        assert_eq!(record["exit_code"], 7);
         assert_eq!(record["queue_wait_avoided_seconds"], Value::Null);
         assert_eq!(record["trial_usage_reason"], "account-counter-delta");
     }
@@ -329,26 +319,6 @@ fn billing_mismatch_and_wrong_vm_type_refuse_before_execution() {
 }
 
 #[test]
-fn post_start_plan_and_reserve_loss_clean_up_without_local_replay() {
-    for mode in ["post-plan-loss", "post-reserve-loss"] {
-        let f = Fixture::boat_fixture();
-        delegate(&f, false);
-        fs::write(f.dir.path().join("provider/mode"), mode).unwrap();
-        let out = f
-            .boat_command(&["slot", "run", "--", "nix", "build", ".#default"])
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(125), "{mode}: {out:?}");
-        assert!(f.dir.path().join("provider/deleted").exists());
-        assert!(!f.dir.path().join("provider/delegated").exists());
-        assert!(!f.dir.path().join("local-ran").exists());
-        let record = f.list()["boat"].clone();
-        assert_eq!(record["reason"], "remote-budget-observation-or-reserve");
-        assert_eq!(record["kill_sent"], true);
-    }
-}
-
-#[test]
 fn delegated_pid_signal_releases_target_and_stops_command() {
     let f = Fixture::boat_fixture();
     delegate(&f, false);
@@ -378,7 +348,7 @@ fn delegated_pid_signal_releases_target_and_stops_command() {
     let _ = rustix::process::kill_process(Pid::from_raw(run.pid() as i32).unwrap(), Signal::TERM);
     assert_eq!(run.wait().code(), Some(143));
     let lock = File::open(f.dir.path().join("provider/guard-lock")).unwrap();
-    assert!(FileExt::try_lock_exclusive(&lock).is_ok());
+    assert!(lock.try_lock().is_ok());
     let pid = fs::read_to_string(f.dir.path().join("provider/command-pid")).unwrap();
     until(
         || match fs::read_to_string(format!("/proc/{}/stat", pid.trim())) {
@@ -611,7 +581,7 @@ fn delegated_terminal_signals_stop_foreground_group_and_keep_input() {
             "terminal foreground command survived signal {signal}"
         );
         let lock = File::open(f.dir.path().join("provider/guard-lock")).unwrap();
-        assert!(FileExt::try_lock_exclusive(&lock).is_ok());
+        assert!(lock.try_lock().is_ok());
     }
 }
 
@@ -882,7 +852,7 @@ high = ['never-start-this', '{{prompt}}']
             path
         };
         let lock = File::open(lock).unwrap();
-        lock.try_lock_exclusive().unwrap();
+        lock.try_lock().unwrap();
         lock
     }
 
@@ -1142,16 +1112,13 @@ fn unpublished_vm_identity_keeps_admission_closed_during_retirement() {
     until(|| provider.join("retiring-unpublished").exists().then_some(()));
     let boat = f.root().join("boat");
     let gate = File::open(boat.join("admission.lock")).unwrap();
-    let lock_result = gate.try_lock_exclusive();
+    let lock_result = gate.try_lock();
     drop(gate);
     fs::set_permissions(boat, fs::Permissions::from_mode(0o700)).unwrap();
     let mut waiting = f.pool_start("hold");
     f.queued(waiting.pid());
     fs::write(provider.join("continue-retirement"), "").unwrap();
-    assert_eq!(
-        lock_result.unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
+    assert!(matches!(lock_result, Err(fs::TryLockError::WouldBlock)));
     assert_eq!(unpublished.wait().code(), Some(125));
     let vm = f.pool_attached(&waiting);
     fs::remove_file(vm.join("hold")).unwrap();
@@ -1365,35 +1332,6 @@ fn review_missing_build_identity_proof_retires_vm_without_a_local_duplicate() {
 }
 
 #[test]
-fn review_lost_result_deletes_the_vm_with_its_unfinished_children() {
-    let f = Fixture::boat_fixture();
-    let args = ["slot", "run", "--", "nix", "build", ".#default"];
-    fs::write(f.dir.path().join("provider/mode"), "disconnected").unwrap();
-    assert_eq!(
-        f.boat_command(&args).output().unwrap().status.code(),
-        Some(125)
-    );
-    // This run is the only one, so the deletion below is its own.
-    let calls = calls(&f);
-    let start = position(&calls, "new", 0).unwrap();
-    assert!(position(&calls, "delete", start).is_some(), "{calls:?}");
-    assert!(f.dir.path().join("provider/deleted").exists());
-    assert_eq!(
-        fs::read_to_string(f.dir.path().join("provider/state"))
-            .unwrap()
-            .trim(),
-        "deleted"
-    );
-    assert!(!f.dir.path().join("provider/old-command").exists());
-    assert_eq!(f.list()["boat"]["vm_id"], "bx_test");
-    assert_eq!(f.list()["boat"]["phase"], "stopped");
-    // Its deletion was confirmed, so the next run starts its own fresh VM.
-    fs::write(f.dir.path().join("provider/mode"), "").unwrap();
-    assert!(f.boat_command(&args).output().unwrap().status.success());
-    assert_eq!(f.list()["boat"]["vm_id"], "bx_next");
-}
-
-#[test]
 fn review_incomplete_remote_log_is_not_accepted_as_a_successful_gate() {
     let f = Fixture::boat_fixture();
     fs::write(f.dir.path().join("provider/mode"), "incomplete-log").unwrap();
@@ -1584,11 +1522,11 @@ fn listing_observes_pre_record_lease_without_changing_its_inode() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     use std::os::unix::fs::MetadataExt;
     let inode = lock.metadata().unwrap().ino();
-    FileExt::lock_exclusive(&lock).unwrap();
+    lock.lock().unwrap();
     assert_eq!(f.list()["boat_lease_held"], true);
     assert!(!f.root().join("boat/current.json").exists());
     assert_eq!(path.metadata().unwrap().ino(), inode);
-    FileExt::unlock(&lock).unwrap();
+    lock.unlock().unwrap();
     assert_eq!(f.list()["boat_lease_held"], false);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o664)).unwrap();
     let listing = f.list();
@@ -2164,7 +2102,7 @@ fn boat_unavailable_large_type_never_waits_for_a_busy_lease() {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let lease = File::create(directory.join("lease.lock")).unwrap();
-    lease.try_lock_exclusive().unwrap();
+    lease.try_lock().unwrap();
     fs::write(f.dir.path().join("provider/mode"), "large-unavailable").unwrap();
     let result = f
         .boat_command(&["slot", "run", "--", "nix", "build", ".#default"])
@@ -2297,37 +2235,6 @@ fn canceling_boat_preflight_exits_without_starting_remote_or_local_work() {
     assert!(!calls.lines().any(|line| matches!(line, "new" | "resume")));
 }
 
-#[test]
-fn lost_boat_contact_after_start_stops_vm_without_duplicate_local_run() {
-    let f = Fixture::boat_fixture();
-    fs::write(f.dir.path().join("provider/mode"), "disconnected").unwrap();
-    let result = f
-        .boat_command(&["slot", "run", "--", "nix", "build", ".#default"])
-        .output()
-        .unwrap();
-    assert_eq!(result.status.code(), Some(125));
-    assert!(!f.dir.path().join("local-ran").exists());
-    assert_eq!(f.list()["boat"]["phase"], "stopped");
-    // Status stayed unreadable past the test host's 20 s patience: a specific reason.
-    assert_eq!(
-        f.list()["boat"]["reason"],
-        "remote-attach-lost exit=1 status=unreadable"
-    );
-    assert!(provider_lines(&f, "status-calls") >= 2);
-    assert_eq!(provider_lines(&f, "kills"), 1);
-    let evidence = run_file(&f, "boat.log");
-    let give_up = evidence
-        .find("give-up remote-attach-lost exit=1 status=unreadable")
-        .expect(&evidence);
-    assert!(give_up < evidence.find("kill ok").expect(&evidence));
-    assert!(
-        fs::read_to_string(f.dir.path().join("provider/calls"))
-            .unwrap()
-            .lines()
-            .any(|line| line == "stop")
-    );
-}
-
 /// A file of the latest Boat run's private directory, lossy, or empty when absent.
 fn run_file(f: &Fixture, name: &str) -> String {
     let run = f.list()["boat"]["run_id"].as_str().unwrap().to_owned();
@@ -2342,293 +2249,73 @@ fn provider_lines(f: &Fixture, name: &str) -> usize {
         .map_or(0, |text| text.lines().count())
 }
 
-const REATTACHED: &str = "[eon agent: Boat stream re-attached at ";
-
 #[test]
-fn boat_lost_attach_reattaches_and_returns_the_real_exit_code() {
-    // (mode, attach attempts): the stream fails mid-run while the command still runs, or
-    // the command ends during the gap; either way its own exit code comes back.
-    for (mode, attempts) in [
-        ("attach-drop", 2),
-        ("attach-drop-exited", 1),
-        ("attach-zero-early", 2),
-        ("attach-error-zero", 2),
-        ("attach-big-frame", 2),
-    ] {
-        let f = Fixture::boat_fixture();
-        fs::write(f.dir.path().join("provider/mode"), mode).unwrap();
-        fs::write(f.dir.path().join("provider/code"), "7").unwrap();
-        let out = f
-            .boat_command(&["slot", "run", "--", "nix", "build", ".#default"])
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(7), "{mode}: {stderr}");
-        let record = f.list()["boat"].clone();
-        assert_eq!(record["exit_code"], 7, "{mode}");
-        assert_eq!(record["kill_sent"], false, "{mode}");
-        assert_eq!(record["reason"], Value::Null, "{mode}");
-        assert_eq!(record["phase"], "stopped", "{mode}");
-        assert_eq!(provider_lines(&f, "kills"), 0, "{mode}");
-        assert_eq!(provider_lines(&f, "attach-count"), 1, "{mode}");
-        assert_eq!(
-            fs::read_to_string(f.dir.path().join("provider/attach-count"))
-                .unwrap()
-                .trim(),
-            attempts.to_string(),
-            "{mode}"
-        );
-        let live = run_file(&f, "live.log");
-        let evidence = run_file(&f, "boat.log");
-        // Each line once in the live log and on rota's own streams, the re-attach marked.
-        assert_eq!(live.matches("line1").count(), 1, "{mode}: {live}");
-        assert_eq!(stdout.matches("line1").count(), 1, "{mode}: {stdout}");
-        assert_eq!(live.matches(REATTACHED).count(), attempts - 1, "{mode}");
-        // Stdout carries only command bytes; rota's stderr holds the marker.
-        assert_eq!(stdout.matches(REATTACHED).count(), 0, "{mode}");
-        assert_eq!(stderr.matches(REATTACHED).count(), attempts - 1, "{mode}");
-        assert!(evidence.contains("attach start attempt=1 "), "{mode}");
-        if attempts == 2 {
-            assert_eq!(live.matches("line3").count(), 1, "{mode}");
-            assert!(evidence.contains("reattach stdout="), "{mode}");
-            assert!(evidence.contains("status {\"type\":\"command.status\",\"running\":true"));
-        }
-        match mode {
-            "attach-drop" => {
-                assert!(evidence.contains(
-                    r#"frame {"event":"error","error":"stream reset","code":"stream_reset"}"#
-                ));
-                assert!(evidence.contains("attach exit=1"));
-                assert!(evidence.contains("stderr boat: reading the output failed"));
-                assert!(!live.contains("reading the output failed"));
-                assert_eq!(live.matches("err1").count(), 1);
-                assert_eq!(stderr.matches("err1").count(), 1, "{stderr}");
-                // The marker reaches rota's stderr before the replayed bytes, and
-                // stdout is exactly the command's output.
-                assert!(!stderr[stderr.find(REATTACHED).unwrap()..].contains("err1"));
-                assert_eq!(stdout.matches("line1\nline2\n").count(), 1, "{stdout}");
-                assert_eq!(stdout.matches("line3\n").count(), 1, "{stdout}");
-            }
-            "attach-drop-exited" => {
-                assert!(evidence.contains("status {\"type\":\"command.status\",\"running\":false"));
-            }
-            "attach-error-zero" => {
-                assert!(evidence.contains("stream lost"));
-                assert!(evidence.contains("attach exit=0"));
-            }
-            "attach-big-frame" => {
-                // The terminal gets provider diagnostics with their controls escaped.
-                assert!(!stderr.contains('\u{1b}'), "{stderr}");
-                assert!(stderr.contains(r"second \x1b[2J"), "{stderr}");
-                assert!(evidence.contains("...[truncated "));
-                assert!(
-                    evidence.contains(r"stderr second \x1b[2J\x0a"),
-                    "{evidence}"
-                );
-                assert!(!evidence.contains('\u{1b}'));
-            }
-            _ => (),
-        }
-    }
-}
-
-#[test]
-fn boat_lost_attach_never_kills_on_silence_while_status_runs() {
-    // The test host's patience is 20 s. After a loss only the process status decides:
-    // attach-quiet re-attaches 5 times with nothing new, waiting 1 + 2 + 4 + 8 + 16 = 31 s,
-    // past the patience; status-outage reads an unreadable status twice (1 + 2 = 3 s,
-    // under it) and then running; attach-trickle brings one new line per attempt, and
-    // its waits still grow (1 + 2 + 4 + 8 = 15 s) because no attempt held 60 s.
-    for (mode, attempts, waited) in [
-        ("attach-quiet", 6, 31),
-        ("status-outage", 3, 3),
-        ("attach-trickle", 5, 15),
-    ] {
-        let f = Fixture::boat_fixture();
-        fs::write(f.dir.path().join("provider/mode"), mode).unwrap();
-        fs::write(f.dir.path().join("provider/code"), "7").unwrap();
-        let started = Instant::now();
-        let out = f
-            .boat_command(&["slot", "run", "--", "nix", "build", ".#default"])
-            .output()
-            .unwrap();
-        assert_eq!(
-            out.status.code(),
-            Some(7),
-            "{mode}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(started.elapsed() >= Duration::from_secs(waited), "{mode}");
-        assert_eq!(provider_lines(&f, "kills"), 0, "{mode}");
-        assert_eq!(f.list()["boat"]["kill_sent"], false, "{mode}");
-        assert_eq!(
-            fs::read_to_string(f.dir.path().join("provider/attach-count"))
-                .unwrap()
-                .trim(),
-            attempts.to_string(),
-            "{mode}"
-        );
-        let live = run_file(&f, "live.log");
-        assert_eq!(
-            live.matches("line3").count(),
-            usize::from(mode != "attach-trickle")
-        );
-        if mode == "attach-trickle" {
-            for tick in 1..=5 {
-                assert_eq!(live.matches(&format!("tick{tick}\n")).count(), 1, "{live}");
-            }
-        }
-        if mode == "status-outage" {
-            let evidence = run_file(&f, "boat.log");
-            assert_eq!(evidence.matches("result absent").count(), 2, "{evidence}");
-        }
-    }
-}
-
-#[test]
-fn boat_one_failed_status_read_never_kills_a_later_held_attach() {
-    // One failed read at the drop, then an attach that holds for 30 s, past the test
-    // host's 20 s patience. The failure is read again during that attach (running).
-    unbroken_failed_reads_alone_give_up("status-blip");
-}
-
-#[test]
-fn boat_a_status_read_answering_running_after_patience_continues_the_run() {
-    // A read that starts before the 20 s patience and answers running after it.
-    unbroken_failed_reads_alone_give_up("status-slow-running");
-}
-
-fn unbroken_failed_reads_alone_give_up(mode: &str) {
+fn a_budget_loss_after_launch_kills_retires_and_exits_125_without_a_local_run() {
+    // The trial cap runs out once the stream is attached, and the 30 s budget re-read gives
+    // up. Under a delegate the run kills its command once, stops and deletes the VM, keeps
+    // the reason, exits 125 and never replays locally. The slow kill is teardown, not run
+    // time, and the log copy after it fails on its own. The next run starts its own VM.
     let f = Fixture::boat_fixture();
-    fs::write(f.dir.path().join("provider/mode"), mode).unwrap();
-    fs::write(f.dir.path().join("provider/code"), "7").unwrap();
-    let out = f
-        .boat_command(&["slot", "run", "--", "nix", "build", ".#default"])
-        .output()
-        .unwrap();
-    assert_eq!(
-        out.status.code(),
-        Some(7),
-        "{mode}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let record = f.list()["boat"].clone();
-    assert_eq!(record["kill_sent"], false, "{mode}");
-    assert_eq!(record["reason"], Value::Null, "{mode}");
-    assert_eq!(provider_lines(&f, "kills"), 0, "{mode}");
-    let evidence = run_file(&f, "boat.log");
-    assert!(!evidence.contains("give-up"), "{mode}: {evidence}");
-    if mode == "status-blip" {
-        // The second read came during the held attach, before that attach's exit.
-        let attempt = evidence.find("attach start attempt=2").unwrap();
-        let read = attempt + evidence[attempt..].find("status {").expect(&evidence);
-        assert!(read < evidence.find("attach exit=0").unwrap(), "{evidence}");
+    delegate(&f, false);
+    let provider = f.dir.path().join("provider");
+    for flag in ["hold", "slow-kill", "log-copy-fails"] {
+        fs::write(provider.join(flag), "").unwrap();
     }
-}
-
-#[test]
-fn boat_budget_is_observed_across_attach_drops() {
-    // Every attach drops within a second, yet the 30 s budget clock spans the attempts.
-    let f = Fixture::boat_fixture();
-    fs::write(
-        f.dir.path().join("provider/mode"),
-        "post-reserve-loss-drops",
-    )
-    .unwrap();
-    let out = f
-        .boat_command(&["slot", "run", "--", "nix", "build", ".#default"])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(125), "{out:?}");
-    let record = f.list()["boat"].clone();
-    assert_eq!(record["reason"], "remote-budget-observation-or-reserve");
-    assert_eq!(record["kill_sent"], true);
-    assert_eq!(provider_lines(&f, "kills"), 1);
-    assert!(!f.dir.path().join("local-ran").exists());
-}
-
-#[test]
-fn boat_signal_during_lost_attach_reports_interrupted() {
-    let f = Fixture::boat_fixture();
-    fs::write(f.dir.path().join("provider/mode"), "disconnected").unwrap();
+    let args = ["slot", "run", "--", "nix", "build", ".#default"];
+    let mut command = f.boat_command(&args);
     let mut run = Running(
-        f.boat_command(&["slot", "run", "--", "nix", "build", ".#default"])
+        command
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
     );
-    until(|| (provider_lines(&f, "status-calls") > 0).then_some(()));
-    rustix::process::kill_process(Pid::from_raw(run.pid() as i32).unwrap(), Signal::TERM).unwrap();
-    assert_eq!(run.wait().code(), Some(143));
+    until(|| provider.join("attached").exists().then_some(()));
+    fs::write(provider.join("trial-used"), "90000").unwrap();
+    assert_eq!(run.wait().code(), Some(125));
     let record = f.list()["boat"].clone();
-    assert_eq!(record["reason"], "interrupted");
-    assert_eq!(record["phase"], "stopped");
-    assert!(f.dir.path().join("provider/deleted").exists());
-    assert!(!f.dir.path().join("local-ran").exists());
-}
-
-#[test]
-fn boat_slow_kill_does_not_starve_the_log_copy() {
-    let f = Fixture::boat_fixture();
-    fs::write(f.dir.path().join("provider/mode"), "disconnected").unwrap();
-    for flag in ["slow-kill", "log-copy-fails"] {
-        fs::write(f.dir.path().join("provider").join(flag), "").unwrap();
-    }
-    let started = Instant::now();
-    let out = f
-        .boat_command(&["slot", "run", "--", "nix", "build", ".#default"])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(125), "{out:?}");
-    let record = f.list()["boat"].clone();
-    // The 30 s the kill spent is teardown, not run time.
-    let duration = record["duration_seconds"].as_u64().unwrap();
-    assert!(duration + 25 <= started.elapsed().as_secs(), "{duration}");
-    assert_eq!(
-        record["reason"],
-        "remote-attach-lost exit=1 status=unreadable"
-    );
+    assert_eq!(record["reason"], "remote-budget-observation-or-reserve");
     assert_eq!(record["phase"], "stopped");
     assert_eq!(record["kill_sent"], true);
+    assert_eq!(record["exit_code"], Value::Null);
+    // The run spans the 30 s re-read and ends before the 2 s kill begins, in Boat's own
+    // whole seconds: a duration that held the kill would be at least one more.
+    let kill_at = fs::read_to_string(provider.join("kill-at")).unwrap();
+    let kill_at = kill_at.trim().parse::<u64>().unwrap() / 1_000_000_000;
+    let (duration, started) = (&record["duration_seconds"], &record["started"]);
+    let bound = 30..=kill_at - started.as_u64().unwrap();
+    let within = bound.contains(&duration.as_u64().unwrap());
+    assert!(within, "{duration} {bound:?}");
+    assert_eq!(provider_lines(&f, "kills"), 1);
     let evidence = run_file(&f, "boat.log");
-    let kill = evidence
-        .find("kill error=boat-client-timeout")
-        .expect(&evidence);
-    let copy = evidence
-        .find("copy output.log error=boat-command-failed")
-        .expect(&evidence);
-    // The copy ran after the kill used up its own budget, and failed on its own.
-    assert!(kill < copy);
-    assert!(evidence.contains("delete ok"));
-}
-
-#[test]
-fn boat_slow_retirement_keeps_the_run_reason() {
-    // Stop never completes within its 45 s wait, and usage and delete take 10 s each. One
-    // shared 60 s cleanup budget (the old code) ran out about 5 s before the delete was
-    // confirmed; each step now has its own. Load only widens that margin.
-    let f = Fixture::boat_fixture();
-    fs::write(f.dir.path().join("provider/mode"), "incomplete-log").unwrap();
-    fs::write(f.dir.path().join("provider/slow-retire"), "").unwrap();
-    let out = f
-        .boat_command(&["slot", "run", "--", "nix", "build", ".#default"])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(125), "{out:?}");
-    let record = f.list()["boat"].clone();
-    assert_eq!(record["phase"], "stopped");
-    assert_eq!(record["reason"], "remote-log-incomplete");
-    assert!(record["usage"].is_object());
-    assert!(f.dir.path().join("provider/deleted").exists());
-    let evidence = run_file(&f, "boat.log");
+    let give_up = evidence.find("give-up remote-budget-observation-or-reserve");
+    let kill = evidence.find("kill ok elapsed=").expect(&evidence);
+    let elapsed = evidence[kill + "kill ok elapsed=".len()..].split(char::is_whitespace);
+    let elapsed = elapsed.take(1).find_map(|n| n.parse::<u64>().ok());
     assert!(
-        evidence.contains("stop error=stop-unconfirmed"),
+        elapsed >= Some(2),
+        "the 2 s kill took {elapsed:?}\n{evidence}"
+    );
+    let copy = evidence.find("copy output.log error=boat-command-failed");
+    assert!(
+        give_up.expect(&evidence) < kill && kill < copy.expect(&evidence),
         "{evidence}"
     );
-    assert!(evidence.contains("usage ok"));
-    assert!(evidence.contains("delete ok"));
+    let calls = calls(&f);
+    let stop = position(&calls, "stop", position(&calls, "new", 0).unwrap()).unwrap();
+    assert!(position(&calls, "delete", stop).is_some(), "{calls:?}");
+    assert_eq!(
+        fs::read_to_string(provider.join("state")).unwrap().trim(),
+        "deleted"
+    );
+    for absent in ["provider/delegated", "local-ran"] {
+        assert!(!f.dir.path().join(absent).exists(), "{absent}");
+    }
+    for flag in ["slow-kill", "log-copy-fails", "trial-used"] {
+        fs::remove_file(provider.join(flag)).unwrap();
+    }
+    assert!(f.boat_command(&args).output().unwrap().status.success());
+    assert_eq!(f.list()["boat"]["vm_id"], "bx_next");
 }
 
 #[test]
@@ -2636,11 +2323,6 @@ fn boat_unconfirmed_deletion_keeps_125_and_both_reasons() {
     // (mode, flag, reason): unknown cleanup exits 125 before any local fallback and
     // keeps the run's own reason beside the cleanup's.
     for (mode, flag, reason) in [
-        (
-            "disconnected",
-            "list-fails",
-            "remote-attach-lost exit=1 status=unreadable; cleanup boat-command-failed",
-        ),
         ("", "list-keeps", "remote-cleanup-unknown"),
         ("", "list-fails", "boat-command-failed"),
         (
@@ -2728,41 +2410,6 @@ fn review_reconciliation_keeps_the_run_duration_and_its_usage() {
     assert_eq!(old["phase"], "stopped");
     assert_eq!(old["duration_seconds"], 885);
     assert_eq!(old["usage"]["seconds"], 885);
-}
-
-#[test]
-fn slow_boat_stop_reads_final_usage_before_one_delete() {
-    // delayed-stop reaches stopped after a few polls; stuck-stop never does within the
-    // stop wait, so retirement falls through to the one delete.
-    for mode in ["delayed-stop", "stuck-stop"] {
-        let f = Fixture::boat_fixture();
-        fs::write(f.dir.path().join("provider/mode"), mode).unwrap();
-        let started = Instant::now();
-        let result = f
-            .boat_command(&["slot", "run", "--", "nix", "build", ".#default"])
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{mode}: {}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        assert_eq!(f.list()["boat"]["phase"], "stopped", "{mode}");
-        let calls = calls(&f);
-        let stop = position(&calls, "stop", 0).unwrap();
-        let usage = position(&calls, "usage", stop).unwrap();
-        let delete = position(&calls, "delete", usage).unwrap();
-        assert_eq!(
-            calls.iter().filter(|c| *c == "delete").count(),
-            1,
-            "{mode}: {calls:?}"
-        );
-        assert!(!calls[stop..delete].contains(&"delete".to_owned()));
-        assert!(f.dir.path().join("provider/deleted").exists(), "{mode}");
-        assert!(f.list()["boat"]["usage"].is_object(), "{mode}");
-        // Retirement fits the cleanup budget (60 s) even when the VM never stops.
-        assert!(started.elapsed() < Duration::from_secs(60 + 20), "{mode}");
-    }
 }
 
 #[test]
@@ -2917,7 +2564,7 @@ fn listing_shows_holders_and_ordered_waiters() {
     let mut second = f.spawn(&["slot", "run", "--", "true"]);
     f.queued(second.pid());
     let queue = File::open(f.root().join("queue/.lock")).unwrap();
-    FileExt::lock_exclusive(&queue).unwrap();
+    queue.lock().unwrap();
     for path in [
         f.root().join("holders/1.json"),
         f.root()
@@ -2930,7 +2577,11 @@ fn listing_shows_holders_and_ordered_waiters() {
     }
     drop(queue);
     let list = f.list();
-    assert_eq!(list["holders"][0]["pid"], holder.pid());
+    assert!(
+        holder.0.try_wait().unwrap().is_none(),
+        "holder exited early"
+    );
+    assert_eq!(list["holders"][0]["pid"], holder.pid(), "{list}");
     assert_eq!(list["waiters"][0]["pid"], first.pid());
     assert_eq!(list["waiters"][1]["pid"], second.pid());
     let output = f.output(&["slot", "ls"]);
@@ -2958,10 +2609,10 @@ fn malformed_live_ticket_warns_once_and_keeps_its_place() {
     let timestamp = own["queued_ns"].as_u64().unwrap() - 1;
     let malformed = |stamp, pid| {
         let queue = File::open(f.root().join("queue/.lock")).unwrap();
-        FileExt::lock_exclusive(&queue).unwrap();
+        queue.lock().unwrap();
         let path = f.root().join("queue").join(format!("{stamp}-{pid}.json"));
         let file = File::create(&path).unwrap();
-        file.try_lock_exclusive().unwrap();
+        file.try_lock().unwrap();
         (path, file)
     };
     let (bad, file) = malformed(timestamp, 999999);
@@ -3351,19 +3002,19 @@ fn own_corrupt_ticket_cannot_bypass_quiet_or_class() {
         );
     };
     let queue = File::open(f.root().join("queue/.lock")).unwrap();
-    FileExt::lock_exclusive(&queue).unwrap();
+    queue.lock().unwrap();
     fs::write(&own_path, b"{").unwrap();
     drop(queue);
     wait_for_scan(&own_path);
 
     let queue = File::open(f.root().join("queue/.lock")).unwrap();
-    FileExt::lock_exclusive(&queue).unwrap();
+    queue.lock().unwrap();
     let later = f.root().join("queue").join(format!(
         "{}-999999.json",
         own["queued_ns"].as_u64().unwrap() + 1
     ));
     let later_file = File::create(&later).unwrap();
-    later_file.try_lock_exclusive().unwrap();
+    later_file.try_lock().unwrap();
     f.policy("quiet-until", "0");
     drop(queue);
     wait_for_scan(&later);
@@ -3441,9 +3092,9 @@ fn scans_skip_io_errors_in_other_tickets() {
             own["queued_ns"].as_u64().unwrap() - 1
         ));
         let queue = File::open(f.root().join("queue/.lock")).unwrap();
-        FileExt::lock_exclusive(&queue).unwrap();
+        queue.lock().unwrap();
         let file = File::create(&unreadable).unwrap();
-        file.try_lock_exclusive().unwrap();
+        file.try_lock().unwrap();
         fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
         Some(file)
     } else {
@@ -3536,7 +3187,7 @@ fn killed_holder_leaves_a_stale_record_and_slot_is_reused() {
     holder.wait();
     drop(holder.0.stdin.take());
     let probe = File::open(&record).unwrap();
-    FileExt::try_lock_shared(&probe).unwrap();
+    probe.try_lock_shared().unwrap();
     let foreign = f.hold(1);
     assert_eq!(f.list()["holders"], serde_json::json!([{"slot": 1}]));
     let mut next = Running(

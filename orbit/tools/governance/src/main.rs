@@ -756,21 +756,20 @@ mod dependency_direction {
     use std::{collections::BTreeSet, fs, path::PathBuf, process::Command};
 
     const PROTOCOLS: &[&str] = &["orbit-protocol", "eon-workspace-protocol"];
+    const WITH_PROCESS: &[&str] = &["orbit-protocol", "eon-workspace-protocol", "eon-process"];
     const ALLOWED_WORKSPACE_DEPENDENCIES: &[(&str, &[&str])] = &[
         ("archive-notices", &[]),
-        ("review-tier", &[]),
-        ("agent-bench", &[]),
-        ("agent-jail", &[]),
         ("orbit-protocol", &[]),
         ("eon-workspace-protocol", &[]),
         ("yazelix-orbit", &["orbit-protocol"]),
         ("orbit-governance", &[]),
-        ("mac-proof", &["orbit-protocol"]),
-        ("eon-bench", &["orbit-protocol"]),
-        ("yazelix-venus", PROTOCOLS),
-        ("eon-runtime", PROTOCOLS),
+        ("eon-bench", &["orbit-protocol", "eon-process"]),
+        ("yazelix-venus", WITH_PROCESS),
+        ("eon-runtime", WITH_PROCESS),
         ("rota-cli", &[]),
-        ("eon-boat", &["rota-cli"]),
+        ("eon-boat", &["rota-cli", "eon-process"]),
+        ("eon-process", &[]),
+        ("eon-test-support", &[]),
         (
             "eon-manifest",
             &["eon-runtime", "orbit-protocol", "eon-workspace-protocol"],
@@ -782,6 +781,7 @@ mod dependency_direction {
                 "eon-manifest",
                 "eon-boat",
                 "rota-cli",
+                "eon-process",
                 "orbit-protocol",
                 "eon-workspace-protocol",
             ],
@@ -806,6 +806,7 @@ mod dependency_direction {
     #[derive(Deserialize)]
     struct Dependency {
         name: String,
+        kind: Option<String>,
     }
 
     fn workspace_packages() -> Vec<Package> {
@@ -867,8 +868,13 @@ mod dependency_direction {
                         "forbidden dependency {edge}: only {TERMINAL_ENGINE_OWNER} may depend on {TERMINAL_ENGINE_FAMILY} crates"
                     ));
                 }
+                let test_support_dev = dependency.name == "eon-test-support"
+                    && dependency.kind.as_deref() == Some("dev")
+                    && !PROTOCOLS.contains(&package.name.as_str())
+                    && package.name != "rota-cli";
                 if members.contains(dependency.name.as_str())
                     && !allowed.contains(&dependency.name.as_str())
+                    && !test_support_dev
                 {
                     errors.insert(format!("forbidden workspace dependency {edge}"));
                 }
@@ -907,5 +913,22 @@ mod dependency_direction {
             "dependency direction violations:\n{}",
             errors.into_iter().collect::<Vec<_>>().join("\n")
         );
+    }
+
+    #[test]
+    fn test_support_dependency_rules() {
+        let m = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/protocol/Cargo.toml");
+        let run = |p, k: Option<&str>| {
+            violations(&serde_json::from_value::<Vec<Package>>(serde_json::json!([
+                {"name": "eon-test-support", "manifest_path": m, "dependencies": []},
+                {"name": p, "manifest_path": m, "dependencies": [{"name": "eon-test-support", "kind": k}]}
+            ])).unwrap())
+        };
+        let err = |p| format!("forbidden workspace dependency {p} -> eon-test-support");
+        assert!(run("eon", Some("dev")).is_empty());
+        assert!(run("eon", None).contains(&err("eon")));
+        assert!(run("eon", Some("build")).contains(&err("eon")));
+        assert!(run("rota-cli", Some("dev")).contains(&err("rota-cli")));
+        assert!(run("orbit-protocol", Some("dev")).contains(&err("orbit-protocol")));
     }
 }

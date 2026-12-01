@@ -3,9 +3,12 @@ use crate::contour::{
     fit_header_text, physical_outline_width, rounded_outline_rects, rounded_radius, span_rects,
     title_tab_bands, title_tab_outline_rects,
 };
+#[cfg(feature = "candidate-rune")]
+use crate::rune_candidate::header_pilot::HeaderPaint;
 use crate::{
     Color as SceneColor, DialogScene, DrawRow, DrawStyle, GlyphRun, ImageKey, ImageResource, Scene,
-    ScenePlacement, ScenePreview, SceneRect, WorkspaceFocus, WorkspaceScene, scene::tokens,
+    ScenePlacement, ScenePreview, SceneRect, WorkspaceFocus, WorkspaceScene,
+    scene::{WorkspaceColumn, tokens},
 };
 use glyphon::{
     Attrs, Buffer, Cache, Color, ColorMode, CustomGlyph, Family, FontSystem, Metrics, Resolution,
@@ -46,6 +49,8 @@ use winit::{dpi::PhysicalSize, event_loop::ActiveEventLoop, window::Window};
 
 mod cells;
 mod chrome;
+#[cfg(feature = "candidate-rune")]
+pub(crate) use chrome::scroll_thumb;
 mod cursor_trail;
 mod fonts;
 #[cfg(feature = "candidate-rune")]
@@ -238,6 +243,31 @@ pub enum PresentOutcome {
     Deferred,
     Occluded,
     Recovered,
+}
+
+// The host appends its presentation timestamp or frame sequence to this payload.
+pub(crate) fn slot_scene(column: Option<usize>, scene: Option<&Scene>) -> String {
+    let slot = column.map_or_else(|| "terminal".into(), |index| format!("column-{index}"));
+    let Some(scene) = scene else {
+        return format!("{slot} none");
+    };
+    format!(
+        "{slot} {} {} {} {}",
+        scene.graphics.attachment, scene.revision, scene.columns, scene.rows
+    )
+}
+
+fn winit_column_scenes<'a>(
+    workspace: &'a WorkspaceScene,
+    columns: &'a [Option<&Scene>],
+    painted: impl Fn(&WorkspaceColumn) -> bool + 'a,
+) -> impl Iterator<Item = (&'a WorkspaceColumn, Option<&'a Scene>)> {
+    let scenes = columns.iter().copied().chain(std::iter::repeat(None));
+    workspace
+        .other_columns
+        .iter()
+        .zip(scenes)
+        .map(move |(column, scene)| (column, scene.filter(|_| painted(column))))
 }
 
 /// Opt-in host elapsed times; these do not measure GPU completion or display latency.
@@ -468,6 +498,18 @@ struct PlacedText {
     bound_left: i32,
     bound_top: i32,
     color: Color,
+}
+
+#[cfg(feature = "candidate-rune")]
+impl PlacedText {
+    fn bounds(&self) -> SceneRect {
+        SceneRect {
+            left: self.bound_left as f32,
+            top: self.bound_top as f32,
+            width: (self.right - self.bound_left) as f32,
+            height: (self.bottom - self.bound_top) as f32,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -927,6 +969,11 @@ fn workspace_paint<'a>(
     workspace.with_displayed_grids(metrics, selected.into_iter().chain(peers))
 }
 
+/// The one background assumed for a terminal that has not reported its own (or is hidden).
+fn backdrop(color: Option<SceneColor>) -> SceneColor {
+    color.unwrap_or(palette::DARK.terminal_fallback)
+}
+
 /// Each card behind the workspace's terminals with its background: the selected column's, the
 /// other columns', then the agent sidebar's last.
 fn card_backdrops(
@@ -937,7 +984,6 @@ fn card_backdrops(
     stroke_width: f32,
 ) -> Vec<(Option<CardFill>, SceneColor)> {
     let popup = workspace.popup_label().is_some();
-    let fallback = palette::DARK.terminal_fallback;
     let backgrounds = workspace.column_backgrounds.borrow();
     let column = |index| backgrounds.get(index).copied().flatten();
     let scenes = std::iter::once(scene).chain(columns.iter().copied());
@@ -950,13 +996,13 @@ fn card_backdrops(
             let color = scene
                 .map(|scene| scene.background)
                 .or_else(|| (!popup).then(|| column(index)).flatten());
-            (card, color.unwrap_or(fallback))
+            (card, backdrop(color))
         })
         .collect();
     // The agent sidebar's card takes the background of the card beside it (VEN-C30),
     // so it reads like the panes and blur shows through it as through them.
     if workspace.sidebar().is_some() {
-        let beside = if popup {
+        let beside = backdrop(if popup {
             column(0)
         } else {
             cards
@@ -964,8 +1010,7 @@ fn card_backdrops(
                 .filter_map(|(card, background)| card.map(|card| (card, background)))
                 .min_by(|left, right| left.0.bounds.left.total_cmp(&right.0.bounds.left))
                 .map(|(_, background)| *background)
-        }
-        .unwrap_or(fallback);
+        });
         cards.push((
             Some(CardFill {
                 bounds: workspace.card_rect(
@@ -1115,7 +1160,7 @@ fn push_frameless_backdrop(
         let content_width = width - workspace.sidebar().map_or(0.0, SceneRect::right);
         let colors = backgrounds.iter().copied().chain([None]);
         strips = crate::scene::column_rects(workspace.pane_viewport, content_width, count, metrics)
-            .zip(colors.map(|color| color.unwrap_or(palette::DARK.terminal_fallback)))
+            .zip(colors.map(backdrop))
             .collect::<Vec<_>>();
         title.map_or_else(
             || fill.bands().collect(),
@@ -1446,7 +1491,6 @@ struct WindowedTarget {
 pub(crate) struct HostedLook {
     pub(crate) background_opacity: f32,
     pub(crate) padding_color: PaddingColor,
-    /// The hosted renderer draws the static scene cursor, never the tail.
     pub(crate) cursor_tail: Option<(SceneColor, f32)>,
     pub(crate) pane_frames: bool,
     pub(crate) panel_heading: PanelHeading,
@@ -1470,12 +1514,42 @@ pub(crate) const HOSTED_LOOK: HostedLook = HostedLook {
     animate_working_badge: false,
 };
 
+#[cfg(feature = "candidate-rune")]
+use crate::application::rune_host::layout::{BACKDROP, FIRST_PEER, OVERLAY, PARTS, SELECTED};
+
+#[cfg(feature = "candidate-rune")]
+#[derive(Clone, Copy, Default)]
+struct BatchPosition {
+    vertex: u32,
+    image: usize,
+    text: usize,
+}
+
+#[cfg(feature = "candidate-rune")]
+#[derive(Default)]
+struct PaintPart {
+    start: BatchPosition,
+    end: BatchPosition,
+    dynamic: std::ops::Range<u32>,
+}
+
+#[cfg(feature = "candidate-rune")]
+struct HostedPaint {
+    parts: [PaintPart; PARTS],
+    text: [TextRenderer; PARTS - 1],
+    clips: [Option<(SceneRect, Option<CardFill>)>; PARTS],
+}
+
 /// One shared GPU/text owner, optionally presenting to its own native window.
 pub struct Renderer {
     #[cfg(test)]
     grid_rebuilds: u64,
     #[cfg(test)]
     glyphon_prepares: u64,
+    #[cfg(all(test, feature = "candidate-rune"))]
+    differential_image_vertices: Vec<u8>,
+    #[cfg(test)]
+    last_dynamic_cursor_bytes: Vec<u8>,
     windowed: Option<WindowedTarget>,
     device: wgpu::Device,
     device_lost: Arc<AtomicBool>,
@@ -1492,6 +1566,8 @@ pub struct Renderer {
     /// The Rune candidate's hosted slot background (see `hosted_backdrop.rs`).
     #[cfg(feature = "candidate-rune")]
     hosted_backdrop: Option<(wgpu::Buffer, u32)>,
+    #[cfg(feature = "candidate-rune")]
+    hosted_paint: Option<Box<HostedPaint>>,
     images: Images,
     fonts: FontSetup,
     swash_cache: SwashCache,
@@ -1505,6 +1581,10 @@ pub struct Renderer {
     hint_popup_hit: Option<chrome::HintPopupHit>,
     content_key: Option<ContentKey>,
     pane_titles: Option<PaneTitleCache>,
+    #[cfg(feature = "candidate-rune")]
+    popup_pilot: Option<chrome::PopupPilot>,
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) header_paint: HeaderPaint,
     notice_lines: usize,
     terminal: TerminalLayer,
     header: HeaderInteraction,
@@ -1528,6 +1608,22 @@ pub struct Renderer {
 }
 
 impl Renderer {
+    pub(crate) fn workspace_terminal_clip(
+        &self,
+        workspace: &WorkspaceScene,
+        card: SceneRect,
+        viewport: SceneRect,
+    ) -> Option<(SceneRect, Option<CardFill>)> {
+        terminal_paint_clip(
+            workspace,
+            card,
+            viewport,
+            self.metrics,
+            self.pane_frames,
+            self.card_stroke_width(),
+        )
+    }
+
     pub fn frame_adapter(&self) -> String {
         let info = self.device.adapter_info();
         format!(
@@ -1701,6 +1797,30 @@ impl Renderer {
         scale_factor: f64,
         fonts: FontSetup,
     ) -> Result<Self, RenderError> {
+        Self::hosted_with_look(
+            device,
+            queue,
+            format,
+            size,
+            scale_factor,
+            fonts,
+            HOSTED_LOOK,
+        )
+    }
+
+    pub(crate) fn hosted_with_look(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+        size: (u32, u32),
+        scale_factor: f64,
+        fonts: FontSetup,
+        look: HostedLook,
+    ) -> Result<Self, RenderError> {
+        let turn = spinners_turn(
+            device.adapter_info().device_type,
+            look.animate_working_badge,
+        );
         let config = SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -1712,7 +1832,6 @@ impl Renderer {
             alpha_mode: CompositeAlphaMode::Opaque,
             view_formats: Vec::new(),
         };
-        let look = HOSTED_LOOK;
         Self::assemble(
             None,
             device,
@@ -1720,7 +1839,7 @@ impl Renderer {
             queue,
             config,
             scale_factor,
-            look.animate_working_badge,
+            turn,
             look.background_opacity,
             look.padding_color,
             look.cursor_tail,
@@ -1739,27 +1858,195 @@ impl Renderer {
     pub fn prepare_hosted(
         &mut self,
         scene: &Scene,
-        blink_visible: bool,
+        (scroll_preview, scroll_offset): (Option<&ScenePreview>, f32),
+        (blink_visible, cursor_delta): (bool, f32),
         generation: u64,
         status: &str,
         preedit: &str,
     ) -> Result<(), RenderError> {
         #[cfg(feature = "candidate-rune")]
-        self.prepare_hosted_backdrop(scene);
+        self.prepare_hosted_backdrop(scene.background);
         self.prepare_frame(
             Some(scene),
-            None,
-            0.0,
+            scroll_preview,
+            scroll_offset,
             None,
             &[],
             None,
             WorkspaceFocus::Terminal,
             status,
-            blink_visible,
+            (blink_visible, Some(cursor_delta)),
             preedit,
             generation,
         )
         .map(|_| ())
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn enable_header_pilot(&mut self, move_draws: bool) {
+        self.popup_pilot = Some(chrome::PopupPilot::new(move_draws));
+        self.content_key = None;
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn set_popup_migration(&mut self, move_draws: bool) {
+        if let Some(pilot) = &mut self.popup_pilot
+            && std::mem::replace(&mut pilot.move_draws, move_draws) != move_draws
+        {
+            self.content_key = None;
+        }
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn prepare_hosted_workspace(
+        &mut self,
+        scene: &Scene,
+        workspace: &WorkspaceScene,
+        generation: u64,
+    ) -> Result<(), RenderError> {
+        self.prepare_workspace_slots(
+            Some(scene),
+            (None, 0.0),
+            Some(workspace),
+            &[],
+            None,
+            WorkspaceFocus::Terminal,
+            "",
+            (true, Some(0.0)),
+            "",
+            generation,
+            [None; PARTS],
+        )
+        .map(|_| ())
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn enable_workspace_slots(&mut self, icon: Option<Arc<[u8]>>) {
+        self.eon_icon = icon;
+        self.hosted_paint = Some(Box::new(HostedPaint {
+            parts: Default::default(),
+            text: std::array::from_fn(|_| {
+                TextRenderer::new(
+                    &mut self.atlas,
+                    &self.device,
+                    MultisampleState::default(),
+                    None,
+                )
+            }),
+            clips: Default::default(),
+        }));
+        self.content_key = None;
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_workspace_slots(
+        &mut self,
+        scene: Option<&Scene>,
+        scroll: (Option<&ScenePreview>, f32),
+        workspace: Option<&WorkspaceScene>,
+        columns: &[Option<&Scene>],
+        dialog: Option<&DialogScene>,
+        focus: WorkspaceFocus,
+        status: &str,
+        blink: (bool, Option<f32>),
+        preedit: &str,
+        generation: u64,
+        clips: [Option<(SceneRect, Option<CardFill>)>; PARTS],
+    ) -> Result<(bool, u64, u64), RenderError> {
+        if let Some(paint) = &mut self.hosted_paint
+            && paint.clips != clips
+        {
+            paint.clips = clips;
+            self.content_key = None;
+        }
+        if workspace.is_none() {
+            #[cfg(feature = "candidate-rune")]
+            self.prepare_hosted_backdrop(backdrop(scene.map(|scene| scene.background)));
+        } else {
+            self.clear_standalone_backdrop();
+        }
+        let paint = self.workspace_for_paint(scene, workspace, columns);
+        self.prepare_frame(
+            scene,
+            scroll.0,
+            scroll.1,
+            paint.as_deref().or(workspace),
+            columns,
+            dialog,
+            focus,
+            status,
+            blink,
+            preedit,
+            generation,
+        )
+    }
+
+    fn grid_paint_clip(
+        &self,
+        _peer: Option<usize>,
+        workspace: &WorkspaceScene,
+        allocated: SceneRect,
+        viewport: SceneRect,
+    ) -> Option<(SceneRect, Option<CardFill>)> {
+        #[cfg(feature = "candidate-rune")]
+        if let Some(paint) = &self.hosted_paint {
+            return paint.clips
+                [_peer.map_or(SELECTED as usize, |offset| FIRST_PEER as usize + offset)];
+        }
+        self.workspace_terminal_clip(workspace, allocated, viewport)
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    fn finish_part(&mut self, mark: u32, rectangles: &RectangleBatch, start: &mut BatchPosition) {
+        if let Some(paint) = &mut self.hosted_paint {
+            let end = BatchPosition {
+                vertex: vertex_count(&rectangles.bytes),
+                image: rectangles.images.len(),
+                text: self.text.len(),
+            };
+            let part = &mut paint.parts[mark as usize];
+            part.start = std::mem::replace(start, end);
+            part.end = end;
+        }
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn draw_workspace_part(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        mark: u32,
+    ) -> Result<(), RenderError> {
+        let paint = self
+            .hosted_paint
+            .as_ref()
+            .expect("live workspace uses paint ranges");
+        let index = mark as usize;
+        let part = &paint.parts[index];
+        if mark == BACKDROP {
+            #[cfg(feature = "candidate-rune")]
+            self.draw_hosted_backdrop(pass);
+        }
+        let dynamic = (part.dynamic.start < part.dynamic.end).then_some(if mark == SELECTED {
+            self.cursor_vertex_boundary
+        } else {
+            part.end.vertex
+        });
+        for step in images::draw_steps_in(
+            part.start.vertex..part.end.vertex,
+            dynamic,
+            &self.images.draws[part.start.image..part.end.image],
+            part.start.image,
+        ) {
+            self.draw_step(pass, step, part.dynamic.clone());
+        }
+        let text = if index == 0 {
+            &self.text_renderer
+        } else {
+            &paint.text[index - 1]
+        };
+        text.render(&self.atlas, &self.viewport, pass)
+            .map_err(display_error("cannot render the Venus glyph atlas"))
     }
 
     /// Draws the prepared terminal into the host's current viewport.
@@ -1892,6 +2179,10 @@ impl Renderer {
             grid_rebuilds: 0,
             #[cfg(test)]
             glyphon_prepares: 0,
+            #[cfg(all(test, feature = "candidate-rune"))]
+            differential_image_vertices: Vec::new(),
+            #[cfg(test)]
+            last_dynamic_cursor_bytes: Vec::new(),
             windowed,
             device,
             device_lost,
@@ -1907,6 +2198,8 @@ impl Renderer {
             dynamic_vertex_count: 0,
             #[cfg(feature = "candidate-rune")]
             hosted_backdrop: None,
+            #[cfg(feature = "candidate-rune")]
+            hosted_paint: None,
             images,
             fonts,
             swash_cache,
@@ -1919,6 +2212,10 @@ impl Renderer {
             hint_popup_hit: None,
             content_key: None,
             pane_titles: None,
+            #[cfg(feature = "candidate-rune")]
+            popup_pilot: None,
+            #[cfg(feature = "candidate-rune")]
+            header_paint: HeaderPaint::default(),
             notice_lines: 1,
             terminal: TerminalLayer {
                 hyperlink: None,
@@ -1964,7 +2261,7 @@ impl Renderer {
         dialog: Option<&DialogScene>,
         workspace_focus: WorkspaceFocus,
         status: &str,
-        blink_visible: bool,
+        (blink_visible, cursor_delta): (bool, Option<f32>),
         preedit: &str,
         generation: u64,
     ) -> Result<(bool, u64, u64), RenderError> {
@@ -1992,9 +2289,30 @@ impl Renderer {
             workspace,
             columns,
             dialog,
-            blink_visible,
+            (blink_visible, cursor_delta),
         );
+        #[cfg(feature = "candidate-rune")]
+        if self.header_paint.overlap
+            || (!self.header_paint.outline.is_empty()
+                && !cursors.bytes.is_empty()
+                && workspace.is_none_or(|workspace| {
+                    std::iter::once(workspace.terminal)
+                        .chain(workspace.other_columns.iter().map(|column| column.terminal))
+                        .any(|terminal| self.header_paint.overlaps(terminal, false))
+                }))
+        {
+            if self.hosted_paint.is_none() {
+                return Err(RenderError(
+                    "retained Venus paint overlaps the migrated popup title or outline".into(),
+                ));
+            }
+            self.header_paint.overlap = true;
+        }
         self.upload_dynamic_vertices(&cursors.bytes);
+        #[cfg(test)]
+        {
+            self.last_dynamic_cursor_bytes = cursors.bytes;
+        }
         if content_changed {
             #[cfg(test)]
             {
@@ -2007,33 +2325,9 @@ impl Renderer {
                     height: self.config.height,
                 },
             );
-            let eon_icon = self.eon_icon.as_deref();
-            if self
-                .text_renderer
-                .prepare_with_custom(
-                    &self.device,
-                    &self.queue,
-                    &mut self.fonts.font_system,
-                    &mut self.atlas,
-                    &self.viewport,
-                    text_areas(&self.text, self.text_overlay.as_ref()),
-                    &mut self.swash_cache,
-                    |request| rasterize_bar_icon(request, eon_icon),
-                )
-                .is_err()
-            {
+            if self.prepare_text().is_err() {
                 self.atlas.trim();
-                self.text_renderer
-                    .prepare_with_custom(
-                        &self.device,
-                        &self.queue,
-                        &mut self.fonts.font_system,
-                        &mut self.atlas,
-                        &self.viewport,
-                        text_areas(&self.text, self.text_overlay.as_ref()),
-                        &mut self.swash_cache,
-                        |request| rasterize_bar_icon(request, eon_icon),
-                    )
+                self.prepare_text()
                     .map_err(display_error("the Venus glyph atlas is full"))?;
             }
         }
@@ -2042,25 +2336,64 @@ impl Renderer {
         Ok((content_changed, rebuild_ns, prepare_ns))
     }
 
+    fn prepare_text(&mut self) -> Result<(), glyphon::PrepareError> {
+        let mut prepare = |renderer: &mut TextRenderer, range: std::ops::Range<usize>| {
+            renderer.prepare_with_custom(
+                &self.device,
+                &self.queue,
+                &mut self.fonts.font_system,
+                &mut self.atlas,
+                &self.viewport,
+                text_areas_at(
+                    &self.text[range.clone()],
+                    self.text_overlay.as_ref(),
+                    range.start,
+                ),
+                &mut self.swash_cache,
+                |request| rasterize_bar_icon(request, self.eon_icon.as_deref()),
+            )
+        };
+        #[cfg(feature = "candidate-rune")]
+        if let Some(paint) = &mut self.hosted_paint {
+            for (renderer, part) in std::iter::once(&mut self.text_renderer)
+                .chain(&mut paint.text)
+                .zip(&paint.parts)
+            {
+                prepare(renderer, part.start.text..part.end.text)?;
+            }
+            return Ok(());
+        }
+        prepare(&mut self.text_renderer, 0..self.text.len())
+    }
+
+    fn draw_step(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        step: DrawStep,
+        dynamic: std::ops::Range<u32>,
+    ) {
+        match step {
+            DrawStep::Rectangles(vertices) => {
+                pass.set_pipeline(&self.rectangle_pipeline);
+                pass.set_vertex_buffer(0, self.vertices.slice(..));
+                pass.draw(vertices, 0..1);
+            }
+            DrawStep::Cursor => {
+                pass.set_pipeline(&self.rectangle_pipeline);
+                pass.set_vertex_buffer(0, self.dynamic_vertices.slice(..));
+                pass.draw(dynamic, 0..1);
+            }
+            DrawStep::Image(index) => self.images.draw(pass, index),
+        }
+    }
+
     fn draw_into(&self, pass: &mut wgpu::RenderPass<'_>) -> Result<(), RenderError> {
         for step in draw_steps(
             self.vertex_count,
             (self.dynamic_vertex_count > 0).then_some(self.cursor_vertex_boundary),
             &self.images.draws,
         ) {
-            match step {
-                DrawStep::Rectangles(vertices) => {
-                    pass.set_pipeline(&self.rectangle_pipeline);
-                    pass.set_vertex_buffer(0, self.vertices.slice(..));
-                    pass.draw(vertices, 0..1);
-                }
-                DrawStep::Cursor => {
-                    pass.set_pipeline(&self.rectangle_pipeline);
-                    pass.set_vertex_buffer(0, self.dynamic_vertices.slice(..));
-                    pass.draw(0..self.dynamic_vertex_count, 0..1);
-                }
-                DrawStep::Image(index) => self.images.draw(pass, index),
-            }
+            self.draw_step(pass, step, 0..self.dynamic_vertex_count);
         }
         self.text_renderer
             .render(&self.atlas, &self.viewport, pass)
@@ -2081,6 +2414,33 @@ impl Renderer {
     #[must_use]
     pub fn size(&self) -> PhysicalSize<u32> {
         PhysicalSize::new(self.config.width, self.config.height)
+    }
+
+    pub(crate) fn device_lost(&self) -> bool {
+        self.device_lost.load(Ordering::Acquire)
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn withdraw_hosted_device(&self) -> bool {
+        !self.device_lost.swap(true, Ordering::AcqRel)
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn into_fonts(self) -> FontSetup {
+        self.fonts
+    }
+
+    #[cfg(all(test, feature = "candidate-rune"))]
+    pub(crate) fn restore_hosted_device_for_test(&self) {
+        self.device_lost.store(false, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lose_device_for_test(&self) {
+        assert!(record_device_loss(
+            &self.device_lost,
+            DeviceLostReason::Unknown
+        ));
     }
 
     pub fn resize(&mut self, size: PhysicalSize<u32>, scale_factor: f64) {
@@ -2193,6 +2553,15 @@ impl Renderer {
         )
     }
 
+    #[cfg(all(test, feature = "candidate-rune"))]
+    pub(crate) fn test_text_placement(&self, ink: orbit_protocol::Rgb) -> Option<(f32, i32)> {
+        let color = Color::rgba(ink.r, ink.g, ink.b, 255);
+        self.text
+            .iter()
+            .find(|text| text.color == color)
+            .map(|text| (text.top, text.bound_top))
+    }
+
     /// When a pending image entry of the last drawn frame shows its marker, which needs a redraw.
     #[must_use]
     pub fn next_marker_deadline(&self) -> Option<Instant> {
@@ -2216,9 +2585,7 @@ impl Renderer {
     ) -> Result<PresentOutcome, RenderError> {
         ensure_device_available(&self.device_lost)?;
         let started = crate::transport::frame_time();
-        let paint = workspace
-            .filter(|workspace| self.pane_frames || workspace.popup_label().is_some())
-            .map(|workspace| workspace_paint(workspace, scene, columns, self.metrics));
+        let paint = self.workspace_for_paint(scene, workspace, columns);
         let workspace = paint.as_deref().or(workspace);
         let (content_changed, rebuild_ns, prepare_ns) = self.prepare_frame(
             scene,
@@ -2229,7 +2596,7 @@ impl Renderer {
             dialog,
             workspace_focus,
             status,
-            blink_visible,
+            (blink_visible, None),
             preedit,
             generation,
         )?;
@@ -2322,15 +2689,20 @@ impl Renderer {
         self.atlas.trim();
         self.terminal.presented_scrollback_rect = self.terminal.scrollback_rect;
         if crate::transport::bench_tracing() {
-            let target = |name: &str, rect: SceneRect| {
-                crate::transport::bench_trace(
-                    "target",
-                    format_args!(
-                        "{name} {} {} {} {}",
-                        rect.left, rect.top, rect.width, rect.height
-                    ),
-                );
+            use crate::transport::bench_trace;
+            let trace_scene = |column, scene| {
+                let row = slot_scene(column, scene);
+                bench_trace("slot_scene", format_args!("{row} {present_ns:?}"));
             };
+            let target = |name: &str, rect: SceneRect| {
+                let (x, y, w, h) = (rect.left, rect.top, rect.width, rect.height);
+                bench_trace("target", format_args!("{name} {x} {y} {w} {h}"));
+            };
+            let painted =
+                |work, card, rect| self.workspace_terminal_clip(work, card, rect).is_some();
+            let selected =
+                scene.filter(|_| workspace.is_none_or(|w| painted(w, w.chrome, w.terminal)));
+            trace_scene(None, selected);
             if let Some(workspace) = workspace {
                 target("terminal", workspace.terminal);
                 crate::transport::bench_trace(
@@ -2346,8 +2718,11 @@ impl Renderer {
                 for pane in &workspace.panes {
                     target(&format!("pane-{}", pane.id), pane.rect);
                 }
-                for column in &workspace.other_columns {
+                for (column, scene) in winit_column_scenes(workspace, columns, |column| {
+                    painted(workspace, column.chrome, column.terminal)
+                }) {
                     target(&format!("column-{}", column.index), column.terminal);
+                    trace_scene(Some(column.index), scene);
                 }
                 for control in &workspace.controls {
                     target(&format!("control-{:?}", control.kind), control.rect);
@@ -2371,6 +2746,17 @@ impl Renderer {
                 full_rebuild: content_changed,
             }
         })))
+    }
+
+    fn workspace_for_paint<'a>(
+        &self,
+        scene: Option<&Scene>,
+        workspace: Option<&'a WorkspaceScene>,
+        columns: &[Option<&Scene>],
+    ) -> Option<Cow<'a, WorkspaceScene>> {
+        workspace
+            .filter(|workspace| self.pane_frames || workspace.popup_label().is_some())
+            .map(|workspace| workspace_paint(workspace, scene, columns, self.metrics))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2483,6 +2869,12 @@ impl Renderer {
         });
         let mut rectangles = RectangleBatch::new(self.config.width, self.config.height);
         let mut cursor_vertex_boundary = 0;
+        #[cfg(feature = "candidate-rune")]
+        let mut part_start = BatchPosition::default();
+        #[cfg(feature = "candidate-rune")]
+        if let Some(paint) = &mut self.hosted_paint {
+            paint.parts = Default::default();
+        }
         if let Some(workspace) = workspace {
             let title_tabs = self.workspace_title_tabs(workspace);
             let pane_tabs = self.workspace_pane_tabs(workspace);
@@ -2545,6 +2937,8 @@ impl Renderer {
                 &title_tabs,
                 &pane_tabs,
             );
+            #[cfg(feature = "candidate-rune")]
+            self.finish_part(BACKDROP, &rectangles, &mut part_start);
             for (text_slot, ((column, scene), band)) in workspace
                 .other_columns
                 .iter()
@@ -2555,13 +2949,11 @@ impl Renderer {
                 let Some(scene) = scene else {
                     continue;
                 };
-                let Some((terminal, card_clip)) = terminal_paint_clip(
+                let Some((terminal, card_clip)) = self.grid_paint_clip(
+                    Some(text_slot),
                     workspace,
                     column.chrome,
                     column.terminal,
-                    self.metrics,
-                    self.pane_frames,
-                    self.card_stroke_width(),
                 ) else {
                     continue;
                 };
@@ -2588,19 +2980,16 @@ impl Renderer {
                     self.metrics,
                     column.terminal,
                 );
+                #[cfg(feature = "candidate-rune")]
+                self.finish_part(FIRST_PEER + text_slot as u32, &rectangles, &mut part_start);
                 rectangles.clip = None;
                 rectangles.card_clip = None;
             }
             // Other columns still have cursors while the selected attachment is absent.
             cursor_vertex_boundary = vertex_count(&rectangles.bytes);
-            if let Some((terminal, card_clip)) = terminal_paint_clip(
-                workspace,
-                workspace.chrome,
-                workspace.terminal,
-                self.metrics,
-                self.pane_frames,
-                self.card_stroke_width(),
-            ) && let Some(scene) = scene
+            if let Some((terminal, card_clip)) =
+                self.grid_paint_clip(None, workspace, workspace.chrome, workspace.terminal)
+                && let Some(scene) = scene
             {
                 let clip = scene_grid(scene, workspace.terminal, self.metrics)
                     .intersection(terminal)
@@ -2626,6 +3015,8 @@ impl Renderer {
                 rectangles.clip = None;
                 rectangles.card_clip = None;
             }
+            #[cfg(feature = "candidate-rune")]
+            self.finish_part(SELECTED, &rectangles, &mut part_start);
             if !status.is_empty() {
                 self.build_notice(status, &mut rectangles, Some(workspace));
             }
@@ -2633,14 +3024,8 @@ impl Renderer {
             if workspace.popup_label().is_some()
                 && status.is_empty()
                 && self.text_overlay.is_none()
-                && let Some((terminal, card_clip)) = terminal_paint_clip(
-                    workspace,
-                    workspace.chrome,
-                    workspace.terminal,
-                    self.metrics,
-                    self.pane_frames,
-                    self.card_stroke_width(),
-                )
+                && let Some((terminal, card_clip)) =
+                    self.grid_paint_clip(None, workspace, workspace.chrome, workspace.terminal)
             {
                 rectangles.clip = Some(terminal);
                 rectangles.card_clip = card_clip;
@@ -2663,6 +3048,8 @@ impl Renderer {
                 self.padding_color,
                 (scroll_preview, scroll_offset),
             );
+            #[cfg(feature = "candidate-rune")]
+            self.finish_part(BACKDROP, &rectangles, &mut part_start);
             let clip = scene_grid(scene, viewport, self.metrics);
             rectangles.clip = Some(clip);
             let origin = shifted(viewport, scroll_offset);
@@ -2680,6 +3067,8 @@ impl Renderer {
             self.build_preedit(scene, preedit, &mut rectangles, origin, clip);
             self.build_hyperlink(scene, &mut rectangles, origin);
             rectangles.clip = None;
+            #[cfg(feature = "candidate-rune")]
+            self.finish_part(SELECTED, &rectangles, &mut part_start);
             if !status.is_empty() {
                 self.build_notice(status, &mut rectangles, None);
             } else {
@@ -2713,9 +3102,44 @@ impl Renderer {
         if let Some(dialog) = dialog {
             self.build_dialog(dialog, &mut rectangles);
         }
+        #[cfg(feature = "candidate-rune")]
+        self.finish_part(OVERLAY, &rectangles, &mut part_start);
+        #[cfg(feature = "candidate-rune")]
+        {
+            let mut paint = std::mem::take(&mut rectangles.header_paint);
+            paint.overlap |= (!paint.outline.is_empty() || paint.title.is_some())
+                && self.text.iter().enumerate().any(|(index, text)| {
+                    let later = index >= paint.later_text;
+                    let clip = text.bounds();
+                    if !paint.overlaps(clip, later) {
+                        return false;
+                    }
+                    if text.custom_glyph.is_some() {
+                        return true;
+                    }
+                    crate::contour::buffer_ink(
+                        &mut self.fonts.font_system,
+                        &mut self.swash_cache,
+                        &text.buffer,
+                    )
+                    .and_then(|(x0, y0, x1, y1)| {
+                        clip.intersection(SceneRect {
+                            left: text.left.floor() + x0 as f32 - 1.0,
+                            top: text.top.floor() + y0 as f32 - 1.0,
+                            width: (x1 - x0) as f32 + 2.0,
+                            height: (y1 - y0) as f32 + 2.0,
+                        })
+                    })
+                    .is_some_and(|ink| paint.overlaps(ink, later))
+                });
+            self.header_paint = paint;
+        }
         self.row_text.finish();
         self.cursor_vertex_boundary = cursor_vertex_boundary;
         self.upload_vertices(&rectangles.bytes);
+        #[cfg(all(test, feature = "candidate-rune"))]
+        self.differential_image_vertices
+            .clone_from(&rectangles.image_bytes);
         self.images.prepare(
             &self.device,
             &self.queue,
@@ -2733,22 +3157,24 @@ impl Renderer {
         workspace: Option<&WorkspaceScene>,
         columns: &[Option<&Scene>],
         dialog: Option<&DialogScene>,
-        blink_visible: bool,
+        (blink_visible, cursor_delta): (bool, Option<f32>),
     ) -> RectangleBatch {
         let mut rectangles = RectangleBatch::new(self.config.width, self.config.height);
+        #[cfg(feature = "candidate-rune")]
+        if let Some(paint) = &mut self.hosted_paint {
+            for part in &mut paint.parts {
+                part.dynamic = 0..0;
+            }
+        }
         if let Some(workspace) = workspace {
-            for (column, scene) in workspace.other_columns.iter().zip(columns) {
+            for (offset, (column, scene)) in workspace.other_columns.iter().zip(columns).enumerate()
+            {
                 let Some(scene) = scene else {
                     continue;
                 };
-                let Some((terminal, card_clip)) = terminal_paint_clip(
-                    workspace,
-                    column.chrome,
-                    column.terminal,
-                    self.metrics,
-                    self.pane_frames,
-                    self.card_stroke_width(),
-                ) else {
+                let Some((terminal, card_clip)) =
+                    self.grid_paint_clip(Some(offset), workspace, column.chrome, column.terminal)
+                else {
                     continue;
                 };
                 rectangles.clip = Some(
@@ -2757,6 +3183,8 @@ impl Renderer {
                         .unwrap_or(terminal),
                 );
                 rectangles.card_clip = card_clip;
+                #[cfg(feature = "candidate-rune")]
+                let start = vertex_count(&rectangles.bytes);
                 build_scene_cursor(
                     &mut rectangles,
                     scene,
@@ -2764,18 +3192,18 @@ impl Renderer {
                     self.metrics,
                     column.terminal,
                 );
+                #[cfg(feature = "candidate-rune")]
+                if let Some(paint) = &mut self.hosted_paint {
+                    paint.parts[FIRST_PEER as usize + offset].dynamic =
+                        start..vertex_count(&rectangles.bytes);
+                }
             }
         }
+        #[cfg(feature = "candidate-rune")]
+        let start = vertex_count(&rectangles.bytes);
         let target = if let Some(workspace) = workspace {
-            terminal_paint_clip(
-                workspace,
-                workspace.chrome,
-                workspace.terminal,
-                self.metrics,
-                self.pane_frames,
-                self.card_stroke_width(),
-            )
-            .map(|(clip, card_clip)| (workspace.terminal, Some(clip), card_clip))
+            self.grid_paint_clip(None, workspace, workspace.chrome, workspace.terminal)
+                .map(|(clip, card_clip)| (workspace.terminal, Some(clip), card_clip))
         } else {
             Some((
                 SceneRect {
@@ -2797,12 +3225,13 @@ impl Renderer {
                 rectangles.clip = clip;
                 if !(scene.is_none() && self.terminal.cursor_handoff) {
                     self.terminal.cursor_handoff = false;
-                    let now = Instant::now();
-                    let delta = self
-                        .terminal
-                        .last_cursor_frame
-                        .replace(now)
-                        .map_or(0.0, |last| now.duration_since(last).as_secs_f32());
+                    let delta = cursor_delta.unwrap_or_else(|| {
+                        let now = Instant::now();
+                        self.terminal
+                            .last_cursor_frame
+                            .replace(now)
+                            .map_or(0.0, |last| now.duration_since(last).as_secs_f32())
+                    });
                     if let Some(scene) = scene {
                         build_tail_cursor(
                             &mut rectangles,
@@ -2839,6 +3268,10 @@ impl Renderer {
             }
         } else {
             self.reset_cursor_animation();
+        }
+        #[cfg(feature = "candidate-rune")]
+        if let Some(paint) = &mut self.hosted_paint {
+            paint.parts[SELECTED as usize].dynamic = start..vertex_count(&rectangles.bytes);
         }
         rectangles
     }
@@ -3428,9 +3861,18 @@ pub(crate) fn shaping(text: &str) -> Shaping {
     }
 }
 
+#[cfg(test)]
 fn text_areas<'a>(
     text: &'a [PlacedText],
     overlay: Option<&(usize, Vec<TextBounds>)>,
+) -> impl Iterator<Item = TextArea<'a>> {
+    text_areas_at(text, overlay, 0)
+}
+
+fn text_areas_at<'a>(
+    text: &'a [PlacedText],
+    overlay: Option<&(usize, Vec<TextBounds>)>,
+    first_text: usize,
 ) -> impl Iterator<Item = TextArea<'a>> {
     let rect = |bounds: &TextBounds| SceneRect {
         left: bounds.left as f32,
@@ -3447,7 +3889,9 @@ fn text_areas<'a>(
             right: text.right,
             bottom: text.bottom,
         };
-        let occlusion = overlay.as_ref().filter(|(first, _)| index < *first);
+        let occlusion = overlay
+            .as_ref()
+            .filter(|(first, _)| first_text + index < *first);
         // Rectangles precede glyphs; use the painted contour without another rendering pass.
         occlusion
             .map(|(_, masks)| uncovered(rect(&bounds), masks))
@@ -3517,6 +3961,10 @@ struct RectangleBatch {
     /// Image draws in stream order and their own vertices.
     images: Vec<ImageDraw>,
     image_bytes: Vec<u8>,
+    #[cfg(feature = "candidate-rune")]
+    pilot_cut: Option<f32>,
+    #[cfg(feature = "candidate-rune")]
+    header_paint: HeaderPaint,
 }
 
 impl RectangleBatch {
@@ -3746,6 +4194,10 @@ impl RectangleBatch {
             card_clip: None,
             images: Vec::new(),
             image_bytes: Vec::new(),
+            #[cfg(feature = "candidate-rune")]
+            pilot_cut: None,
+            #[cfg(feature = "candidate-rune")]
+            header_paint: HeaderPaint::default(),
         }
     }
 
@@ -3761,6 +4213,23 @@ impl RectangleBatch {
                 return;
             };
             rect = clipped;
+        }
+        #[cfg(feature = "candidate-rune")]
+        if let Some(cut) = self.pilot_cut
+            && rect.top < cut
+            && valid_rect(rect)
+        {
+            let height = rect.bottom().min(cut) - rect.top;
+            if let Some(moved) = (SceneRect { height, ..rect }).intersection(SceneRect {
+                left: 0.0,
+                top: 0.0,
+                width: self.width as f32,
+                height: self.height as f32,
+            }) {
+                self.header_paint.outline.push((moved, color, alpha));
+            }
+            rect.height = (rect.bottom() - cut).max(0.0);
+            rect.top = cut;
         }
         if rect.width <= 0.0 || rect.height <= 0.0 {
             return;
@@ -3865,6 +4334,12 @@ impl RectangleBatch {
     }
 
     fn write_points(&mut self, points: &[CursorPoint], color: SceneColor, alpha: f32) {
+        #[cfg(feature = "candidate-rune")]
+        if !self.header_paint.outline.is_empty() {
+            self.header_paint.overlap |= self
+                .header_paint
+                .overlaps_points(points.iter().map(|p| [p.x, p.y]));
+        }
         let to_x = |value: f32| value / self.width as f32 * 2.0 - 1.0;
         let to_y = |value: f32| 1.0 - value / self.height as f32 * 2.0;
         let rgba = [
@@ -3938,13 +4413,10 @@ fn surface_alpha_mode(
 
 fn clear_color(color: SceneColor, background_opacity: f32, srgb_target: bool) -> wgpu::Color {
     let channel = |value| {
-        let value = f64::from(value) / 255.0;
-        let linear = if !srgb_target {
-            value
-        } else if value <= 0.04045 {
-            value / 12.92
+        let linear = if srgb_target {
+            palette::linear_channel(value)
         } else {
-            ((value + 0.055) / 1.055).powf(2.4)
+            f64::from(value) / 255.0
         };
         linear * f64::from(background_opacity)
     };

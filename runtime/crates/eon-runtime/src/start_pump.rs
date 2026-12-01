@@ -225,14 +225,13 @@ mod tests {
     use super::{Capture, HELD_LIMIT, StartPump};
     use crate::{
         control::{Incoming, failure},
-        supervisor::temporary_directory,
+        test_support::TempDir,
     };
     use eon_workspace_protocol::v51::{
         Action, HEADER_BYTES, Request, Response, WorkspaceAction, declared_message_len,
         decode_response, encode_request,
     };
     use std::{
-        fs,
         io::{Read, Write},
         os::unix::net::{UnixListener, UnixStream},
         path::Path,
@@ -301,18 +300,17 @@ mod tests {
 
     #[test]
     fn without_a_capture_every_request_is_held_in_arrival_order() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let (_listener, mut pump) = pump(&root);
         let _clients =
             ["first", "second", "third"].map(|id| send(&root, id, None, WorkspaceAction::Inspect));
         pump.wait(Instant::now() + Duration::from_millis(300));
         assert_eq!(held_ids(&mut pump), ["first", "second", "third"]);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_capture_answers_its_reads_and_holds_the_rest() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let (_listener, mut pump) = pump(&root);
         pump.arm(Some(capture()));
         let mut shown = send(&root, "shown", None, WorkspaceAction::Inspect);
@@ -346,12 +344,11 @@ mod tests {
         let _late = send(&root, "late", None, WorkspaceAction::Inspect);
         pump.wait(Instant::now() + Duration::from_millis(300));
         assert_eq!(held_ids(&mut pump), ["late"]);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn an_unreadable_request_is_answered_at_once() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let (_listener, mut pump) = pump(&root);
         let mut garbage = UnixStream::connect(root.join("eon.sock")).unwrap();
         garbage
@@ -361,12 +358,11 @@ mod tests {
         pump.wait(Instant::now() + Duration::from_millis(400));
         assert!(matches!(reply(&mut garbage), Response::Failure(_)));
         assert!(pump.next_held().is_none());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn held_clients_past_the_limit_stay_in_the_backlog() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let (listener, mut pump) = pump(&root);
         let _clients = (0..HELD_LIMIT + 3)
             .map(|index| send(&root, &format!("c{index}"), None, WorkspaceAction::Inspect))
@@ -381,6 +377,5 @@ mod tests {
             backlog += 1;
         }
         assert_eq!(backlog, 3);
-        fs::remove_dir_all(root).unwrap();
     }
 }

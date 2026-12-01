@@ -497,8 +497,8 @@ def overflowed(session: Session) -> Next():
         [Boundary.Reject{Boundary.ReasonPtyFull{}}, Boundary.Dismiss{}]
       )
 
-# A key that wrote PTY bytes returns a scrolled-back primary viewport to live
-# output and publishes it (ORB-C8).
+# A key or paste that wrote PTY bytes returns a scrolled-back primary viewport
+# to live output and publishes it (ORB-C8).
 def returned_live(+flags: Boundary.Flags, session: Session) -> Next():
   match session:
     case Session{life, written, +observer, explicit, waiting, pointer, manage}:
@@ -780,11 +780,10 @@ def ended(flags: Boundary.Flags, session: Session) -> Next():
                 [Boundary.Unselect{False{}}]
               )
 
-# A press on the terminal's route resets the gesture and clears the host
-# selection and its copy; clearing a presented selection advances authority
-# and publishes a frame.
-def pressed_terminal(presented: Bool, +flags: Boundary.Flags, session: Session) -> Next():
-  match presented:
+# A change of presented state publishes a frame: clearing a presented
+# selection on a terminal press, or writing a resource's last chunk (ORB-C16).
+def republished_if(changed: Bool, +flags: Boundary.Flags, session: Session) -> Next():
+  match changed:
     case True{}:
       republished(flags, session)
     case False{}:
@@ -802,7 +801,7 @@ def forgot(session: Session) -> Session:
 def terminal_press(+presented: Bool, +flags: Boundary.Flags, session: Session) -> Next():
   prefixed(
     [Boundary.Unselect{presented}, Boundary.SelectTerminal{}, Boundary.Accepted{}],
-    pressed_terminal(presented, flags, forgot(session))
+    republished_if(presented, flags, forgot(session))
   )
 
 def terminal_sent(
@@ -1114,15 +1113,6 @@ def program_status(session: Session) -> Next():
         Session{life, written, observer, explicit, waiting, pointer, manage}
       )
 
-# A resource's last chunk was written, which changes presented state: it
-# publishes as any change does (ORB-C16).
-def delivered_publish(delivered: Bool, +flags: Boundary.Flags, session: Session) -> Next():
-  match delivered:
-    case True{}:
-      republished(flags, session)
-    case False{}:
-      (session, Nil{})
-
 # The client's resource plane changed: the proved policy
 # (src/resource.bend) answers from what the host reports, and starts or
 # retires nothing once the stop begins.
@@ -1133,7 +1123,7 @@ def resources(
   match session:
     case Session{+life, written, observer, explicit, waiting, pointer, manage}:
       followed(
-        delivered_publish(
+        republished_if(
           delivered, flags, Session{life, written, observer, explicit, waiting, pointer, manage}
         ),
         Resource.answer(Resource.Plane{runs(life), idle, capped, due})
@@ -1217,7 +1207,7 @@ def decide(
       admit(Admission.Repeat{}, flags, session)
     case Boundary.Refused{version}:
       refused(version, session)
-    case Boundary.ObserverGone{loss}:
+    case Boundary.ObserverGone{}:
       observer_gone(session)
     case Boundary.Expired{}:
       expired(flags, session)
@@ -1310,8 +1300,8 @@ def anchored(
 # so the update's frame takes the revision its first turn advanced to; a
 # resource whose last chunk was written, by the same rule; a resize; and a
 # host phase or tick that applied.
-def output_advanced(held: Bool, revision: Revision.Revision) -> Revision.Revision:
-  match held:
+def moved_unless(routed: Bool, revision: Revision.Revision) -> Revision.Revision:
+  match routed:
     case True{}:
       revision
     case False{}:
@@ -1336,7 +1326,7 @@ def drained_advanced(
 ) -> Revision.Revision:
   match drained:
     case True{}:
-      output_advanced(held, revision)
+      moved_unless(held, revision)
     case False{}:
       revision
 
@@ -1345,7 +1335,7 @@ def fact_advanced(
 ) -> Revision.Revision:
   match fact:
     case Boundary.Output{foreground, marks}:
-      output_advanced(held, revision)
+      moved_unless(held, revision)
     case Boundary.ChildExited{drained}:
       drained_advanced(drained, held, revision)
     case Boundary.Resources{delivered, idle, capped, due}:
@@ -1356,13 +1346,6 @@ def fact_advanced(
       applied_phase(outcome, revision)
     case _:
       revision
-
-def moved_unless(routed: Bool, revision: Revision.Revision) -> Revision.Revision:
-  match routed:
-    case True{}:
-      revision
-    case False{}:
-      Revision.next(revision)
 
 # Then each decision that changes presented state advances it as it is carried
 # out: a clear of a presented selection and every viewport move.

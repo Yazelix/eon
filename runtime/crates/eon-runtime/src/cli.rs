@@ -18,10 +18,10 @@ use super::{
     },
     windows,
     workspace::{
-        caller_output, failure_human, human as human_output, json as json_output, json_escape,
-        keys_human, keys_json, list_human, list_json, registration_json, resolve_target,
-        tab_number, terminal_editing_json, terminal_history_json, terminal_sent_json,
-        terminal_text_json,
+        failure_human, find_caller, human as human_output, json as json_output, json_line,
+        json_text, keys_human, keys_json, list_human, list_json, object, path_json,
+        registration_json, resolve_target, tab_number, terminal_editing_json,
+        terminal_history_json, terminal_sent_json, terminal_text_json,
     },
 };
 use eon_workspace_protocol::v51::{
@@ -31,6 +31,7 @@ use eon_workspace_protocol::v51::{
     VERSION, WorkspaceAction, WorkspaceInfo, WorkspaceTarget as SessionTarget, entry_popup,
     pane_label_character, valid_caller, validate_paste,
 };
+use serde::Serialize;
 use std::{
     cmp::Ordering,
     env,
@@ -1118,6 +1119,11 @@ pub(super) fn versions(inputs: &Inputs) -> Result<String, String> {
 fn registry_command(arguments: &[OsString]) -> Result<i32, Error> {
     use super::session_registry::{Failure as RegistryFailure, Registry, validate_id};
 
+    if let [operation, rest @ ..] = arguments
+        && operation == "set-aside"
+    {
+        return set_aside_command(rest);
+    }
     let (mut id, mut json) = (None, false);
     for argument in arguments {
         match argument.to_str() {
@@ -1176,6 +1182,73 @@ fn registry_command(arguments: &[OsString]) -> Result<i32, Error> {
                 )
             })
             .collect()
+    })?;
+    Ok(0)
+}
+
+/// `eon session registry set-aside --json`: paths as all CLI JSON writes them, and
+/// `validation_error` with serde_json's own escaping, as it always had.
+fn set_aside_json(status: &str, root: &Path, moved: Option<(&Path, &Failure)>) -> String {
+    let path = |path: &Path| json_text(&path_json(path.as_os_str().as_bytes()));
+    let (set_aside, error) = moved.map_or(("null".into(), "null".into()), |(to, error)| {
+        let error = serde_json::json!({"code": error.code, "detail": error.detail});
+        (path(to), error.to_string())
+    });
+    format!(
+        "{{\"status\":\"{status}\",\"registry\":{},\"set_aside\":{set_aside},\"validation_error\":{error}}}\n",
+        path(root)
+    )
+}
+
+/// `eon session registry set-aside [--json]` (EON-C38): no window or supervisor.
+fn set_aside_command(arguments: &[OsString]) -> Result<i32, Error> {
+    use super::session_registry::{Registry, SetAside};
+
+    let json = match arguments {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        _ => return Err(Error::usage(EON_USAGE)),
+    };
+    // Local output: the detail keeps the whole moved path, unbounded.
+    let registry = match Registry::new() {
+        Ok(registry) => registry,
+        Err(error) => return Ok(report_failure(&error.bounded(usize::MAX), json)?),
+    };
+    let outcome = match registry.set_aside() {
+        Ok(outcome) => outcome,
+        Err(error) => return Ok(report_failure(&error.bounded(usize::MAX), json)?),
+    };
+    let root = registry.root();
+    let (status, moved) = match outcome {
+        SetAside::Moved {
+            destination,
+            validation_error,
+        } => (
+            "set-aside",
+            Some((destination, validation_error.into_control())),
+        ),
+        SetAside::Valid => ("valid", None),
+        SetAside::Absent => ("absent", None),
+    };
+    write_stdout(if json {
+        set_aside_json(
+            status,
+            root,
+            moved.as_ref().map(|(to, error)| (to.as_path(), error)),
+        )
+    } else if let Some((to, error)) = moved {
+        format!(
+            "set aside session registry {}\nmoved to {}\nreason: {}\nthe next session starts a fresh \
+             registry; sessions in running windows keep their old IDs\n",
+            root.display(),
+            to.display(),
+            error.detail
+        )
+    } else {
+        format!(
+            "session registry {} is {status}; nothing was set aside\n",
+            root.display()
+        )
     })?;
     Ok(0)
 }
@@ -1317,6 +1390,10 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             (
                 "session registry [ID] [--json]",
                 "Read this user's registrations",
+            ),
+            (
+                "session registry set-aside [--json]",
+                "Move an invalid registry aside",
             ),
             ("events [--json]", "Subscribe to this window's events"),
             (
@@ -1472,6 +1549,11 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("config defaults [--json]", "Print config.toml defaults"),
             ("config schema --json", "Describe configuration keys"),
             ("config check [--json]", "Check config.toml offline"),
+            (
+                "import nova [--from PATH]",
+                "Map Nova settings into config.toml",
+            ),
+            ("  [--dry-run] [--json]", "without replacing any file"),
             ("--skill", "Print this build's agent skill"),
             ("-V, --version", "Print this build's Eon version"),
             ("-h, --help", "Show this help; after a command,"),
@@ -1480,10 +1562,10 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
-/// Answers `-h` or `--help` alone or after one or two command words: `eon FAMILY --help` and
+/// Answers `-h` or `--help` alone or after up to three command words: `eon FAMILY --help` and
 /// `eon FAMILY COMMAND --help` print the rows of `eon --help` whose command starts with those
-/// words, and words no row starts with are invalid. Operands, as in `run -- --help`, and
-/// Anima's own help are not help here.
+/// words, and one or two words no row starts with are invalid. Operands, as in `run -- --help`
+/// or a third word no row starts with, and Anima's own help are not help here.
 fn command_help(version: &str, arguments: &[OsString]) -> Option<Result<i32, Error>> {
     let (flag, words) = arguments.split_last()?;
     // Command words are lowercase, as `window`; `--`, IDs and the `-h,` row are not.
@@ -1496,7 +1578,7 @@ fn command_help(version: &str, arguments: &[OsString]) -> Option<Result<i32, Err
         })
     };
     if !(flag == "-h" || flag == "--help")
-        || words.len() > 2
+        || words.len() > 3
         || words.first().is_some_and(|word| word == "anima")
         || !words.iter().all(command_word)
     {
@@ -1511,6 +1593,10 @@ fn command_help(version: &str, arguments: &[OsString]) -> Option<Result<i32, Err
         [family, ..] if family == "eon" => None,
         _ => command_help_text(words, color),
     };
+    // A third word no row starts with is an operand, as in `tab rename notes`.
+    if help.is_none() && words.len() == 3 {
+        return None;
+    }
     Some(match help {
         Some(help) => write_stdout(help).map(|()| 0).map_err(Error::from),
         None => Err(Error::usage(EON_USAGE)),
@@ -1626,6 +1712,7 @@ SESSION is a session ID (s1, s2, ...) or its exact name.
 Inspect/switch/rename/close accept --id ID instead of a SESSION target.
 ID is the full persistent_id, scoped to the selected window.
 session registry reads metadata without a window; it does not show liveness.
+session registry set-aside moves an invalid registry aside, unchanged.
 session new --name NAME names the new session; created gives its local ID,
 created_persistent_id its durable identity. Uncertain creation needs inspection,
 not an automatic retry.
@@ -1966,7 +2053,7 @@ fn control(
             return report_failure(&unreachable_supervisor(error, &resolved.label), json);
         }
     };
-    let window = window_json(resolved.window.as_deref());
+    let window = resolved.window.as_deref();
     match response {
         ControlResponse::Workspace(Response::Snapshot(snapshot)) => {
             let edit_popup = editing
@@ -1984,38 +2071,28 @@ fn control(
                 .find(|item| item.id == snapshot.workspace)
                 .expect("a snapshot projects a live session");
             let persistent_id = member.persistent_id.as_deref().unwrap_or("null");
-            let caller = if inspecting {
-                // Explicit inspection describes the target, not the caller's session.
-                let caller_snapshot = if explicit_inspection && caller.is_some() {
-                    match inspect(socket, caller.as_deref(), &resolved.label) {
-                        Ok(snapshot) => Some(snapshot),
-                        Err(error) => return report_failure(&error, json),
-                    }
-                } else {
-                    None
-                };
-                caller_output(
+            // Explicit inspection describes the target, not the caller's session.
+            let caller_snapshot = if inspecting && explicit_inspection && caller.is_some() {
+                match inspect(socket, caller.as_deref(), &resolved.label) {
+                    Ok(snapshot) => Some(snapshot),
+                    Err(error) => return report_failure(&error, json),
+                }
+            } else {
+                None
+            };
+            let caller = inspecting.then(|| {
+                find_caller(
                     caller_snapshot.as_ref().unwrap_or(&snapshot),
                     caller.as_deref().and_then(terminal_session),
-                    json,
                 )
-            } else {
-                String::new()
-            };
+            });
             // The reply projects the caller's workspace, where a tab or pane
             // creation acts. sN, tN and pN identities rise window-wide and are
             // never reused, and the supervisor builds the reply in the same
             // request step that creates one, so the highest is the new one.
-            let terminal = |tab: &Tab, pane: Option<&Pane>| {
-                format!(
-                    "{{\"tab\":\"{}\",\"pane\":{}}}",
-                    json_escape(&tab.id),
-                    pane.map_or_else(
-                        || "null".into(),
-                        |pane| format!("\"{}\"", json_escape(&pane.id))
-                    )
-                )
-            };
+            fn terminal<'a>(tab: &'a Tab, pane: Option<&'a Pane>) -> impl Serialize {
+                object! { tab: &tab.id, pane: pane.map(|pane| &pane.id) }
+            }
             // The JSON value, and the human line only a new workspace prints.
             // A pending tab has no pane until its directory is picked.
             let created_workspace = match creation {
@@ -2026,26 +2103,27 @@ fn control(
                 Ok(id) => id,
                 Err(error) => return report_failure(&error, json),
             };
-            let (created, created_line) = match creation {
-                Some(Creation::Workspace) => created_workspace
-                    .zip(created_id)
-                    .map(|(item, persistent_id)| {
-                        (
-                            format!("\"{}\"", json_escape(&item.id)),
-                            format!(
-                                "created {}\ncreated_persistent_id {}\n",
-                                item.id, persistent_id
-                            ),
-                        )
-                    })
-                    .unzip(),
+            let (created_session, created_terminal, created_line) = match creation {
+                Some(Creation::Workspace) => match created_workspace.zip(created_id) {
+                    Some((item, persistent_id)) => (
+                        Some(&item.id),
+                        None,
+                        Some(format!(
+                            "created {}\ncreated_persistent_id {}\n",
+                            item.id, persistent_id
+                        )),
+                    ),
+                    None => (None, None, None),
+                },
                 Some(Creation::Tab) => (
+                    None,
                     newest(&snapshot.tabs, 't', |tab| &tab.id)
                         .map(|tab| terminal(tab, newest(tab.panes(), 'p', |pane| &pane.id))),
                     None,
                 ),
-                Some(Creation::Pane) if edit_popup => (None, None),
+                Some(Creation::Pane) if edit_popup => (None, None, None),
                 Some(Creation::Pane) => (
+                    None,
                     newest(
                         snapshot
                             .tabs
@@ -2057,32 +2135,45 @@ fn control(
                     .map(|(tab, pane)| terminal(tab, Some(pane))),
                     None,
                 ),
-                None => (None, None),
+                None => (None, None, None),
             };
             write_stdout(if json {
-                format!(
-                    "{{\"generation\":\"{}\",\"window\":{window},\"session\":\"{}\",{},{caller}{}{}{}",
-                    json_escape(generation),
-                    json_escape(&snapshot.workspace),
-                    registration_json(member),
-                    created.map_or_else(String::new, |value| format!("\"created\":{value},")),
-                    created_id.map_or_else(String::new, |id| format!(
-                        "\"created_persistent_id\":\"{}\",",
-                        json_escape(id)
-                    )),
-                    &if list {
-                        list_json(&snapshot)
-                    } else {
-                        json_output(&snapshot)
-                    }[1..]
+                reply_json(
+                    generation,
+                    window,
+                    object! {
+                        session: &snapshot.workspace,
+                        #[serde(flatten)] registration: registration_json(member),
+                        #[serde(flatten)] caller: caller.map(|caller| object! {
+                            caller: caller.map(|(terminal, tab, pane, popup)| {
+                                object! { terminal, tab, pane, popup }
+                            }),
+                        }),
+                        #[serde(flatten)]
+                        session_created: created_session.map(|created| object! { created }),
+                        #[serde(flatten)]
+                        terminal_created: created_terminal.map(|created| object! { created }),
+                        #[serde(flatten)]
+                        persistent_id: created_id.map(|id| object! { created_persistent_id: id }),
+                        #[serde(flatten)] sessions: list.then(|| list_json(&snapshot)),
+                        #[serde(flatten)] state: (!list).then(|| json_output(&snapshot)),
+                    },
                 )
             } else {
                 format!(
-                    "generation {generation}\ncreated_build {}\nactive_build {}\nwindow {}\nsession {}\n{caller}{}{}{}",
+                    "generation {generation}\ncreated_build {}\nactive_build {}\nwindow {}\nsession {}\n{}{}{}{}",
                     snapshot.created_build,
                     snapshot.active_build,
                     resolved.window.as_deref().unwrap_or("default"),
                     snapshot.workspace,
+                    caller.flatten().map_or_else(
+                        String::new,
+                        |(terminal, tab, pane, popup)| format!(
+                            "caller terminal={terminal} tab={tab} pane={} popup={}\n",
+                            pane.unwrap_or("none"),
+                            popup.unwrap_or("none")
+                        )
+                    ),
                     if list {
                         String::new()
                     } else {
@@ -2111,11 +2202,9 @@ fn control(
         ControlResponse::Workspace(Response::Failure(failure)) => report_failure(&failure, json),
         ControlResponse::Workspace(Response::Ended(ended)) => {
             write_stdout(if json {
-                format!(
-                    "{{\"ended\":{{\"generation\":\"{}\"}},\"generation\":\"{}\",\"window\":{window}}}\n",
-                    json_escape(&ended.generation),
-                    json_escape(generation),
-                )
+                json_line(&object! {
+                    ended: object! { generation: &ended.generation }, generation, window,
+                })
             } else {
                 format!("Eon window {} closed\n", resolved.label)
             })?;
@@ -2126,11 +2215,7 @@ fn control(
         }
         ControlResponse::Workspace(Response::Text(read)) => {
             write_stdout(if json {
-                format!(
-                    "{{\"generation\":\"{}\",\"window\":{window},{}",
-                    json_escape(generation),
-                    &terminal_text_json(&read)[1..]
-                )
+                reply_json(generation, window, terminal_text_json(&read))
             } else {
                 format!("{}\n", read.text)
             })?;
@@ -2138,11 +2223,7 @@ fn control(
         }
         ControlResponse::Workspace(Response::History(history)) => {
             write_stdout(if json {
-                format!(
-                    "{{\"generation\":\"{}\",\"window\":{window},{}",
-                    json_escape(generation),
-                    &terminal_history_json(&history)[1..]
-                )
+                reply_json(generation, window, terminal_history_json(&history))
             } else {
                 format!("{}\n", history.text)
             })?;
@@ -2154,10 +2235,10 @@ fn control(
         // `eon pane history --edit` prints nothing but its JSON (EON-C35).
         ControlResponse::Workspace(Response::Editing(editing)) => {
             if json {
-                write_stdout(format!(
-                    "{{\"generation\":\"{}\",\"window\":{window},{}",
-                    json_escape(generation),
-                    &terminal_editing_json(&editing)[1..]
+                write_stdout(reply_json(
+                    generation,
+                    window,
+                    terminal_editing_json(&editing),
                 ))?;
             }
             Ok(0)
@@ -2252,9 +2333,10 @@ fn newest<T>(
     })
 }
 
-/// A result's `window`: its ID, or null for the default namespace.
-fn window_json(window: Option<&str>) -> String {
-    window.map_or_else(|| "null".into(), |id| format!("\"{}\"", json_escape(id)))
+/// A reply's `generation` and `window` (its ID, or null for the default
+/// namespace), then `body`'s keys.
+fn reply_json(generation: &str, window: Option<&str>, body: impl Serialize) -> String {
+    json_line(&object! { generation, window, #[serde(flatten)] body })
 }
 
 /// `eon pane send` (EON-C36): checks TEXT or every key before anything is
@@ -2376,11 +2458,7 @@ fn send_terminal(inputs: &Inputs, send: PaneSend, target: WorkspaceTarget) -> Re
             Err((failure, dispatched))
         }
     };
-    let header = format!(
-        "{{\"generation\":\"{}\",\"window\":{},",
-        json_escape(&resolved.generation),
-        window_json(resolved.window.as_deref()),
-    );
+    let reply = |sent| reply_json(&resolved.generation, resolved.window.as_deref(), sent);
     if !keys.is_empty() {
         // Keys after the first stay on the terminal that took it, so a
         // `focused` send stops if focus moves.
@@ -2401,8 +2479,7 @@ fn send_terminal(inputs: &Inputs, send: PaneSend, target: WorkspaceTarget) -> Re
         let sent = acknowledged.expect("the first key either failed or was acknowledged");
         let error = failed.as_ref().map(|(failure, _)| failure);
         if json {
-            let sent = terminal_sent_json(&sent, 0, false, count, error);
-            write_stdout(format!("{header}{}", &sent[1..]))?;
+            write_stdout(reply(terminal_sent_json(&sent, 0, false, count, error)))?;
         } else if let Some((failure, uncertain)) = &failed {
             let next = match uncertain {
                 true => "whether the next key arrived is uncertain",
@@ -2445,8 +2522,7 @@ fn send_terminal(inputs: &Inputs, send: PaneSend, target: WorkspaceTarget) -> Re
     let enter = send.enter && enter_failure.is_none();
     if json {
         let error = enter_failure.as_ref().map(|(failure, _)| failure);
-        let sent = terminal_sent_json(&sent, bytes, enter, 0, error);
-        write_stdout(format!("{header}{}", &sent[1..]))?;
+        write_stdout(reply(terminal_sent_json(&sent, bytes, enter, 0, error)))?;
     } else if let Some((failure, uncertain)) = &enter_failure {
         let enter = match uncertain {
             true => "whether Enter arrived is uncertain",
@@ -2533,9 +2609,8 @@ fn close_target_label(action: &Action) -> Option<String> {
 
 /// The question and cancel note a tab or pane close asks, from the latest
 /// inspection, or `None` when its terminals are known idle and no final
-/// warning applies. It fails as Runtime would for a target that is not live
-/// in the inspected workspace or that a covering popup protects; Runtime
-/// still enforces both after the question (EON-C10).
+/// warning applies. The snapshot can reject a missing target or a callerless
+/// close under a popup. Runtime checks admission after the question (EON-C10).
 fn close_question(
     snapshot: &Snapshot,
     action: &Action,
@@ -2577,29 +2652,18 @@ fn close_question(
                         .map(|pane| (tab, pane))
                 })
                 .ok_or_else(|| failure("unknown-pane", format!("pane {id} is not live")))?;
-            let last_pane = tab.panes().count() == 1;
-            if tab.selected_popup.is_some() {
-                if !has_caller {
-                    return Err(failure(
-                        "unavailable",
-                        "close the popup before closing a pane",
-                    ));
-                }
-                if last_pane {
-                    return Err(failure(
-                        "unavailable",
-                        "close the popup before closing the tab's last pane",
-                    ));
-                }
+            if tab.selected_popup.is_some() && !has_caller {
+                return Err(failure(
+                    "unavailable",
+                    "close the popup before closing a pane",
+                ));
             }
-            // The final tab's last pane closes as that tab does, popups included.
-            let is_final = snapshot.tabs.len() == 1 && last_pane;
-            let affected = if is_final {
-                tab_terminals(tab)
-            } else {
-                vec![(pane.session.clone(), pane.label.clone())]
-            };
-            (tab, affected, is_final)
+            let is_final = snapshot.tabs.len() == 1 && tab.panes().count() == 1;
+            (
+                tab,
+                vec![(pane.session.clone(), pane.label.clone())],
+                is_final,
+            )
         }
         _ => return Ok(None),
     };
@@ -2629,13 +2693,25 @@ fn close_question(
         )),
     };
     if is_final && (busy.is_some() || warn_final) {
-        // The close removes the workspace the reply projects while others remain (EON-C33).
         let workspace = snapshot
             .workspaces
             .iter()
             .find(|workspace| workspace.id == snapshot.workspace)
             .filter(|_| snapshot.workspaces.len() >= 2)
             .map(|workspace| workspace.name.as_deref().unwrap_or(&workspace.id));
+        if matches!(action, Action::ClosePane { .. }) && !tab.popups.is_empty() {
+            let ends = workspace.map_or_else(
+                || "quit the window".into(),
+                |name| format!("close session {}", prompt_text(name)),
+            );
+            let busy = busy.map_or_else(String::new, |busy| format!("; {busy}"));
+            return Ok(Some((
+                format!(
+                    "Close the last pane? This closes {target_label} and may {ends} if no popup stays open{busy}. [y/N] "
+                ),
+                format!("cancelled; {target_label} stays open\n"),
+            )));
+        }
         let terminals = tab
             .panes()
             .map(|pane| pane.label.clone())
@@ -4252,10 +4328,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn set_aside_json_keeps_cli_path_escaping_beside_serde_detail_escaping() {
+        let odd = "/r\u{7f}\u{85}\x08";
+        let error = failure("invalid-registry", odd);
+        assert_eq!(
+            set_aside_json("set-aside", Path::new(odd), Some((Path::new("/m"), &error))),
+            "{\"status\":\"set-aside\",\"registry\":\"/r\\u007f\\u0085\\u0008\",\"set_aside\":\"/m\",\
+             \"validation_error\":{\"code\":\"invalid-registry\",\"detail\":\"/r\u{7f}\u{85}\\b\"}}\n"
+        );
+    }
+
+    #[test]
     fn startup_notice_fails_closed_if_supervision_is_lost_while_waiting_for_peers() {
         use crate::workspace::{WorkspaceSet, tests};
         use eon_workspace_protocol::v51::{RunningWindows, WindowEntry, WindowState};
-        let root = supervisor::temporary_directory();
+        let root = crate::test_support::TempDir::new();
         let workspace = WorkspaceSet::pending(
             root.join("runtime"),
             root.clone(),
@@ -4305,7 +4392,6 @@ mod tests {
             );
             assert!(replies.next().is_none());
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -6121,8 +6207,7 @@ mod tests {
             Err(failure("unknown-pane", "pane p9 is not live"))
         );
 
-        // A covering popup refuses a pane close without a caller, and the
-        // tab's last pane even with one, before any question.
+        // Only Runtime has the launch catalog to check a caller's cover.
         let mut snap = base_snapshot();
         snap.busy = None;
         snap.tabs[1].selected_popup = Some("u1".into());
@@ -6140,13 +6225,13 @@ mod tests {
                 "cancelled; pane p2 stays open\n".into(),
             )))
         );
-        snap.tabs[0].selected_popup = Some("u1".into());
+        snap.tabs[1].columns[0].panes.truncate(1);
         assert_eq!(
-            close_question(&snap, &Action::ClosePane { pane: "p1".into() }, true, false),
-            Err(failure(
-                "unavailable",
-                "close the popup before closing the tab's last pane"
-            ))
+            close_question(&snap, &close_p2, true, false),
+            Ok(Some((
+                "Close pane p2? This stops 1 terminal; busy state unknown: p2. [y/N] ".into(),
+                "cancelled; pane p2 stays open\n".into(),
+            )))
         );
         // A covered tab still closes by its ID.
         assert!(matches!(
@@ -6241,8 +6326,8 @@ mod tests {
         assert_eq!(close_question(&snap, &close_t1, true, false), Ok(None));
         assert_eq!(close_question(&snap, &close_p1, false, false), Ok(None));
 
-        // A busy final close asks once, with the final consequence, whether
-        // or not the warning applies; its last pane stops the tab's popups too.
+        // A busy final close asks once whether or not the warning applies.
+        // The last-pane prompt names only the directly stopped pane.
         snap.tabs[0].popups.push(Popup {
             id: "u1".into(),
             entry: "agent".into(),
@@ -6268,16 +6353,20 @@ mod tests {
                 .into(),
             "cancelled; the window stays open\n".into(),
         )));
-        for (action, warn_final) in [
-            (&close_t1, true),
-            (&close_t1, false),
-            (&close_p1, true),
-            (&close_p1, false),
-        ] {
+        let busy_last_pane = Ok(Some((
+            "Close the last pane? This closes pane p1 and may quit the window if no popup stays open; \
+             1 still running: p1. [y/N] "
+                .into(),
+            "cancelled; pane p1 stays open\n".into(),
+        )));
+        for warn_final in [false, true] {
             assert_eq!(
-                close_question(&snap, action, true, warn_final),
-                busy_final,
-                "{action:?} {warn_final}"
+                close_question(&snap, &close_t1, true, warn_final),
+                busy_final
+            );
+            assert_eq!(
+                close_question(&snap, &close_p1, true, warn_final),
+                busy_last_pane
             );
         }
 
@@ -6294,7 +6383,15 @@ mod tests {
             terminals: Vec::new(),
             omitted: 2,
         });
-        assert_eq!(close_question(&snap, &close_p1, true, true), unknown_final);
+        assert_eq!(
+            close_question(&snap, &close_p1, true, true),
+            Ok(Some((
+                "Close the last pane? This closes pane p1 and may quit the window if no popup stays open; \
+                 busy state unknown: p1. [y/N] "
+                    .into(),
+                "cancelled; pane p1 stays open\n".into(),
+            )))
+        );
 
         // While other workspaces remain, the question names the workspace it
         // closes, escaped, and its busy terminals.
@@ -6342,8 +6439,14 @@ mod tests {
         );
         assert_eq!(
             close_question(&snap, &close_p1, true, true),
-            workspace_final
+            Ok(Some((
+                "Close the last pane? This closes pane p1 and may close session my \\\"notes\\\" \
+                 if no popup stays open. [y/N] "
+                    .into(),
+                "cancelled; pane p1 stays open\n".into(),
+            )))
         );
+        assert_eq!(close_question(&snap, &close_p1, true, false), Ok(None));
         // An unnamed workspace is named by its ID.
         snap.workspaces[0].name = None;
         assert_eq!(

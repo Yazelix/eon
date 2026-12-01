@@ -2,7 +2,7 @@
 
 This document defines the Bench v2 method (`eon-2r02l.11`) for paired,
 leak-proof agent evaluations run through `agent-bench`
-(`eon/tools/agent-bench`). It covers builder and reviewer roles (planners share
+(`lab/agent-bench`). It covers builder and reviewer roles (planners share
 the same record store) and is separate from `eon-bench`, the terminal
 throughput and memory harness in
 [DEVELOPMENT.md](DEVELOPMENT.md#benchmark-harness).
@@ -15,8 +15,8 @@ reports remain portable across Linux and `aarch64-darwin`.
 
 `agent-bench` and its companion crates implement the hashed record store,
 trial and lanes JSON schemas (`agent-bench trial check`), pre-start run gates
-and usage readings (`eon/tools/agent-bench/src/gate.rs`), stream parsers for
-Claude Code, Codex CLI, and `agy` (`eon/tools/agent-bench/src/stream.rs`),
+and usage readings (`lab/agent-bench/src/gate.rs`), stream parsers for
+Claude Code, Codex CLI, and `agy` (`lab/agent-bench/src/stream.rs`),
 synthetic workspaces, warm task environments, fingerprint needles, and the
 Linux jail today; later Bench v2 beads add the unified trial runner,
 cost-beside-quality reporting, the reviewer eval rework, and the builder task
@@ -24,13 +24,13 @@ catalog:
 
 | Surface | Exists today | Owned by later Bench v2 beads |
 | --- | --- | --- |
-| Records, hashes, store, diff, pooling, trial check | `eon-bench-config/2` (with `eon-bench-config/1` readable for comparison), `eon-bench-task/1`, `eon-bench-run/1` (including Bench v2 fields), `eon-bench-grade/1`, `eon-bench-pooling/1`, `eon-bench-trial/1`, `eon-bench-lanes/1`; CLI subcommands `record`, `config diff`, `pool declare`, `pool show`, `trial check` (`eon/tools/agent-bench`) | — |
-| Workspaces, task environments, run gates, stream parsers, trial runner, scoring, jail, leak checks | `workspace create`, `workspace check`, `tree-hash`, `fingerprints`, `task-env warm`, `agent_bench::gate` (`R5` run gates and before/after usage readings), and `agent_bench::stream` parsers for Claude Code, Codex CLI, and `agy` (`eon/tools/agent-bench`); Linux no-network jail for Claude Code and Codex CLI (`eon/tools/agent-jail`) | Follow-up beads under `eon-2r02l` (plan items `R2`, `R4`, `R6`–`R8b`, and `SC` of `eon-2r02l.11`), `eon-2r02l.4` (jail scorer), `eon-2r02l.7` (`jail` runner level), `eon-2r02l.8` (blind judges; `R7` is its automatic leak audit), `eon-j8iyd` (`agy` in `agent-jail`) |
+| Records, hashes, store, diff, pooling, trial check | `eon-bench-config/2` (with `eon-bench-config/1` readable for comparison), `eon-bench-task/1`, `eon-bench-run/1` (including Bench v2 fields), `eon-bench-grade/1`, `eon-bench-pooling/1`, `eon-bench-trial/1`, `eon-bench-lanes/1`; CLI subcommands `record`, `config diff`, `pool declare`, `pool show`, `trial check` (`lab/agent-bench`) | — |
+| Workspaces, task environments, run gates, stream parsers, trial runner, scoring, jail, leak checks | `workspace create`, `workspace check`, `tree-hash`, `fingerprints`, `task-env warm`, `agent_bench::gate` (`R5` run gates and before/after usage readings), and `agent_bench::stream` parsers for Claude Code, Codex CLI, and `agy` (`lab/agent-bench`); Linux no-network jail for Claude Code and Codex CLI (`lab/agent-jail`) | Follow-up beads under `eon-2r02l` (plan items `R2`, `R4`, `R6`–`R8b`, and `SC` of `eon-2r02l.11`), `eon-2r02l.4` (jail scorer), `eon-2r02l.7` (`jail` runner level), `eon-2r02l.8` (blind judges; `R7` is its automatic leak audit), `eon-j8iyd` (`agy` in `agent-jail`) |
 | Cost-beside-quality reporting | — | Follow-up bead under `eon-2r02l` (plan item `R9` of `eon-2r02l.11`): `agent-bench report` |
-| Reviewer evaluation | `review-tier eval check`, `eval prepare [--export-diff]`, `eval score` against `eon/tools/review-tier/evals/cases.toml` and `rulings.toml` | Follow-up beads under `eon-2r02l` (plan items `E1a`, `E1b`, `E4`, `R10` of `eon-2r02l.11`): case audit/freeze, new cases, reviewer role runner and reviewer case task kind |
+| Reviewer evaluation | `review-tier eval check`, `eval prepare [--export-diff]`, `eval score` against `lab/review-tier/evals/cases.toml` and `rulings.toml` | Follow-up beads under `eon-2r02l` (plan items `E1a`, `E1b`, `E4`, `R10` of `eon-2r02l.11`): case audit/freeze, new cases, reviewer role runner and reviewer case task kind |
 | Builder task catalog | — | `eon-2r02l.18`: select, verify, tag, and populate [Task table](#task-table) |
 
-Each bench trial is defined by two JSON inputs (`eon/tools/agent-bench/src/trial.rs`),
+Each bench trial is defined by two JSON inputs (`lab/agent-bench/src/trial.rs`),
 validated and expanded into planned runs by `agent-bench trial check` today
 (runner execution in plan items `R2`, `R4`, and `R6`–`R8b` remains planned):
 
@@ -67,7 +67,7 @@ tasks taken from landed work.
 
 ### Configuration record and config hash
 
-In `eon/tools/agent-bench/src/record.rs`, every field of a configuration record
+In `lab/agent-bench/src/record.rs`, every field of a configuration record
 is required, unknown fields and duplicate JSON member names are refused, and
 nullable fields must still appear explicitly as `null`. There is no partial
 hash. The **config hash** is SHA-256 over the RFC 8785 canonical JSON (JCS) of
@@ -127,7 +127,7 @@ together.
 ### Task record and task hash
 
 A task record (`eon-bench-task/1`, implemented today in
-`eon/tools/agent-bench/src/record.rs`) uses the same strict validation and
+`lab/agent-bench/src/record.rs`) uses the same strict validation and
 SHA-256 over RFC 8785 canonical JSON (`tasks/<hash>.json`). It pins:
 
 - Identity and git commits: `repo`, `role` (`builder`, `reviewer`, or
@@ -155,7 +155,7 @@ a task kind for reviewer cases.
 ### Row key, append-only rows, and pooling
 
 Run rows (`eon-bench-run/1` in `results.jsonl`, implemented today in
-`eon/tools/agent-bench/src/rows.rs`) are keyed by
+`lab/agent-bench/src/rows.rs`) are keyed by
 **`(config hash, task hash, repeat)`**, with `repeat` counting from `1`. The
 store rejects a run whose configuration role does not match the task's role (or
 uses a `judge` configuration). Grade rows (`eon-bench-grade/1` in
@@ -175,7 +175,7 @@ reviewer run row (planned in a follow-up bead under `eon-2r02l`, plan item
   rows are kept but never pool.
 - **Cross-hash pooling:** rows under two different hashes pool only through a
   pre-run `eon-bench-pooling/1` declaration (`agent-bench pool declare`,
-  implemented today in `eon/tools/agent-bench/src/pooling.rs`) written before
+  implemented today in `lab/agent-bench/src/pooling.rs`) written before
   the new hash has any run rows. Only fields the agent does not see may change:
   `bench.commit`, `tools.heavy_sh_sha256`, `tools.jail_profile_sha256`,
   `tools.rota_commit`, and `tools.rota_backend_sha256` on configurations, or
@@ -262,9 +262,9 @@ alongside `eon-2r02l.4` (jail scorer), `eon-2r02l.7` (`jail` runner level),
 containment levels share these steps (scheduled by the planned trial loop,
 plan item `R8`), building on the workspace, fingerprint, warm-target,
 run-gate (`R5`), and stream-parser (`R3`) primitives that exist today in
-`eon/tools/agent-bench`:
+`lab/agent-bench`:
 
-1. **Gates (plan item `R5`, implemented in `eon/tools/agent-bench/src/gate.rs`):**
+1. **Gates (plan item `R5`, implemented in `lab/agent-bench/src/gate.rs`):**
    checks machine load and free memory; allows at most 2 builder runs at once
    across the host (via shared `flock` slots) and never takes a live builder
    slot; runs reviewer jobs up to the lane cap (booked with the coordinator
@@ -297,7 +297,7 @@ run-gate (`R5`), and stream-parser (`R3`) primitives that exist today in
    `env.warm_target_sha256`. `jail` mounts the warm target via overlay; `clone`
    creates a private copy per run after a free-disk check and removes it after
    scoring.
-4. **Launch and watch (plan item `R3` implemented in `eon/tools/agent-bench/src/stream.rs`; runner in `R4`, `R8b`):** launches with the role
+4. **Launch and watch (plan item `R3` implemented in `lab/agent-bench/src/stream.rs`; runner in `R4`, `R8b`):** launches with the role
    wrapper plus `task_text.md` (`assembled_prompt_sha256` recorded on the row).
    Builders keep `PROGRESS.md` and finish with `READY.md`. When `plan_review`
    is set (plan item `R8b`), the run executes plan, review by the pinned
@@ -353,7 +353,7 @@ run-gate (`R5`), and stream-parser (`R3`) primitives that exist today in
   `eon-2r02l.11`, 2026-11-21), with the fleet's `agy` `dcg` hook required and
   the automatic post-run leak audit deciding whether a row counts.
 - **`jail` rules:** runs the same pipeline inside `agent-jail`
-  (`eon/tools/agent-jail`, implemented today as a Linux-only no-network jail
+  (`lab/agent-jail`, implemented today as a Linux-only no-network jail
   for Claude Code and Codex CLI; `eon-2r02l.7` integrates it as the runner's
   `jail` level and `eon-j8iyd` adds `agy` support). `agent-jail` unshares the
   mount and network namespaces, routes only the harness through a loopback
@@ -366,7 +366,7 @@ run-gate (`R5`), and stream-parser (`R3`) primitives that exist today in
 
 `review-tier eval prepare [--export-diff] <case-id> <dir>` creates a git
 snapshot at the case commit (which predates its entry in
-`eon/tools/review-tier/evals/cases.toml`) holding [REVIEW.md](../REVIEW.md);
+`lab/review-tier/evals/cases.toml`) holding [REVIEW.md](../REVIEW.md);
 `--export-diff` adds the case diff as `change.diff` and a brief that needs no
 shell as `brief.md`. `review-tier eval score <case-id> <report-file>` scores a
 reviewer report as `caught`, `disputed` (a located finding names some
@@ -456,7 +456,7 @@ nine columns:
 Accounting and presentation rules:
 
 - **Tokens (exact):** parsed from each harness's event stream
-  (`eon/tools/agent-bench/src/stream.rs`), broken down per stage (`plan`,
+  (`lab/agent-bench/src/stream.rs`), broken down per stage (`plan`,
   `review`, `build`), with whole-tree totals (cumulative session snapshots from
   `modelUsage` across resumed sessions for Claude Code, snapshot deltas across
   resumed threads for Codex, and checkpoint-inclusive totals for `agy`) and

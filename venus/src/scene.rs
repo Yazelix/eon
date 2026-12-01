@@ -405,12 +405,10 @@ fn tab_labels(index: usize, tab_count: usize, directory: &[u8]) -> (String, Stri
     )
 }
 
-/// One action in the native Eon workspace header: the workspace label, while it opens the
-/// workspace picker, or a fixed control.
+/// One action in the native Eon workspace header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkspaceHeaderControl {
     WindowMenu,
-    Workspaces,
     NewTab,
     Shortcuts,
     CloseTab,
@@ -423,8 +421,6 @@ impl WorkspaceHeaderControl {
         use eon_workspace_protocol::shortcuts::{Action, Platform, PopupPolicy, shortcut};
         let (label, action) = match self {
             Self::WindowMenu => return "Window menu".into(),
-            // The workspace label names itself from its popup entry.
-            Self::Workspaces => return String::new(),
             Self::NewTab => ("New tab", Action::CreateTab),
             Self::Shortcuts => ("Keyboard shortcuts", Action::ToggleViewer),
             Self::CloseTab => ("Close tab", Action::CloseTab),
@@ -448,7 +444,6 @@ impl WorkspaceHeaderControl {
     pub(crate) fn glyph(self) -> &'static str {
         match self {
             Self::WindowMenu => "",
-            Self::Workspaces => "",
             Self::NewTab => "+",
             Self::Shortcuts => "?",
             Self::CloseTab => "×",
@@ -556,8 +551,7 @@ pub(crate) struct WorkspaceNameLabel {
     pub(crate) rect: SceneRect,
     pub(crate) label: String,
     pub(crate) accessible_label: String,
-    /// The `workspaces` popup entry's label and chord, while that entry makes the label open
-    /// the workspace picker; without it the label is inert.
+    /// The enabled `sessions` popup entry's label and any available chord, shown on hover.
     pub(crate) tooltip: Option<String>,
     /// The needs-input badge while another workspace needs input.
     pub(crate) badge: Option<TabBadge>,
@@ -711,8 +705,7 @@ pub struct EonBar<'a> {
     pub now: Option<&'a jiff::Zoned>,
     /// Per-window quota reset history used to drop carried usage after mid-window reset moves.
     pub quota_pace: Option<&'a QuotaPaceHistory>,
-    /// The `workspaces` popup entry's label and chord, while Eon configures that entry; the
-    /// workspace label then opens it.
+    /// Hover text for the read-only session label when the `sessions` popup is enabled.
     pub workspace_picker: Option<&'a str>,
 }
 
@@ -764,6 +757,7 @@ impl LocalClock {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkspaceHit<'a> {
     Tab(&'a str),
+    WorkspaceLabel,
     Quota(usize),
     Version,
     Cpu,
@@ -1296,6 +1290,20 @@ fn shortcuts_close(locked: bool) -> String {
     )
 }
 
+pub(crate) fn shortcuts_description(locked: bool) -> String {
+    if locked {
+        "Input locked. Shortcuts resume after unlock. Use arrows or Page Up and Page Down to scroll. Press Escape to close.".into()
+    } else {
+        use eon_workspace_protocol::shortcuts::{Action, Platform, shortcut};
+        let toggle = shortcut(Action::ToggleViewer)
+            .trigger
+            .display_label_for(Platform::CURRENT);
+        format!(
+            "Native Eon surface shortcuts. Use arrows or Page Up and Page Down to scroll; press Escape or {toggle} to close."
+        )
+    }
+}
+
 /// What the one native dialog shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialogKind {
@@ -1311,6 +1319,11 @@ pub enum DialogKind {
     /// popup takes it, and the shown workspace's name or `sN` while other workspaces remain.
     CloseLastTab {
         terminals: usize,
+        detach: Option<String>,
+        workspace: Option<String>,
+    },
+    /// Closing the last pane may leave a popup running.
+    CloseLastPane {
         detach: Option<String>,
         workspace: Option<String>,
     },
@@ -1346,6 +1359,7 @@ impl DialogKind {
             Self::WindowMenu => WorkspaceHeaderControl::WindowMenu.label(&[], false).into(),
             Self::QuitOtherWindow { .. } => "Quit this other window?".into(),
             Self::CloseLastTab { .. } => "Close the last tab?".into(),
+            Self::CloseLastPane { .. } => "Close the last pane?".into(),
             Self::QuitWindow { .. } => "Quit this window?".into(),
             Self::CloseStack {
                 end: CloseEnd::Column,
@@ -1384,6 +1398,11 @@ impl DialogKind {
                 if *terminals == 1 { "" } else { "s" }
             )
             .into(),
+            Self::CloseLastPane {
+                workspace: Some(workspace),
+                ..
+            } => format!("This may close session {workspace} if no popup stays open.").into(),
+            Self::CloseLastPane { .. } => "This may quit the window if no popup stays open.".into(),
             Self::QuitWindow {
                 terminals: None, ..
             } => "This stops every terminal of this window.".into(),
@@ -1427,6 +1446,21 @@ impl DialogKind {
         }
     }
 
+    pub(crate) fn enter_closes(&self) -> bool {
+        matches!(
+            self,
+            Self::CloseLastPane { .. }
+                | Self::CloseLastTab {
+                    workspace: Some(_),
+                    ..
+                }
+                | Self::CloseStack {
+                    end: CloseEnd::Column | CloseEnd::Session,
+                    ..
+                }
+        )
+    }
+
     #[must_use]
     pub(crate) fn footer(&self) -> Vec<String> {
         match self {
@@ -1447,31 +1481,14 @@ impl DialogKind {
                     .collect::<Vec<_>>()
                     .join(" · "),
             ],
-            Self::CloseLastTab { detach, .. } | Self::QuitWindow { detach, .. } => std::iter::once(
-                if matches!(
-                    self,
-                    Self::CloseLastTab {
-                        workspace: Some(_),
-                        ..
-                    }
-                ) {
+            Self::CloseLastTab { detach, .. }
+            | Self::CloseLastPane { detach, .. }
+            | Self::QuitWindow { detach, .. }
+            | Self::CloseStack { detach, .. } => std::iter::once(
+                if self.enter_closes() {
                     "Enter Close · Esc Cancel"
                 } else {
                     "Enter Quit · Esc Cancel"
-                }
-                .into(),
-            )
-            .chain(
-                detach
-                    .iter()
-                    .map(|chord| format!("{chord} keeps it running instead")),
-            )
-            .collect(),
-            Self::CloseStack { end, detach, .. } => std::iter::once(
-                if *end == CloseEnd::Window {
-                    "Enter Quit · Esc Cancel"
-                } else {
-                    "Enter Close · Esc Cancel"
                 }
                 .into(),
             )
@@ -1491,6 +1508,11 @@ pub trait DialogText {
     fn width(&self, text: &str) -> f32;
     /// The lines `text` takes wrapped to `width`, as a row draws it.
     fn lines(&self, text: &str, width: f32) -> usize;
+}
+
+#[cfg(all(test, feature = "candidate-rune"))]
+thread_local! {
+    pub(crate) static DIALOG_PLACEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Dialog text estimated from the terminal cell width, for texts the renderer has not measured.
@@ -1558,7 +1580,69 @@ pub struct DialogScene {
     pub(crate) continued: Vec<(usize, SceneRect)>,
 }
 
+pub(crate) struct DialogAccessibility<'a> {
+    pub alert: bool,
+    pub label: Cow<'a, str>,
+    pub description: String,
+}
+
 impl DialogScene {
+    pub(crate) fn accessibility(&self) -> DialogAccessibility<'_> {
+        use DialogKind::*;
+        let (alert, detach, enter) = match &self.kind {
+            Shortcuts { locked } => {
+                return DialogAccessibility {
+                    alert: false,
+                    label: "Eon shortcuts".into(),
+                    description: shortcuts_description(*locked),
+                };
+            }
+            AttentionInbox | WindowMenu => (false, None, ""),
+            QuitOtherWindow { .. } => (true, None, "quit"),
+            CloseLastTab { detach, .. }
+            | CloseLastPane { detach, .. }
+            | QuitWindow { detach, .. }
+            | CloseStack { detach, .. } => (
+                true,
+                detach.as_deref(),
+                if self.kind.enter_closes() {
+                    "close it"
+                } else {
+                    "quit"
+                },
+            ),
+        };
+        let subtitle = self.kind.subtitle();
+        let description = match (alert, detach) {
+            (false, _) => self.footer().join(" · "),
+            (true, Some(chord)) => format!(
+                "{subtitle} Press Enter to {enter}, Escape to cancel, or {chord} to keep it running instead."
+            ),
+            (true, None) => format!("{subtitle} Press Enter to {enter} or Escape to cancel."),
+        };
+        DialogAccessibility {
+            alert,
+            label: self.kind.title(),
+            description,
+        }
+    }
+
+    pub(crate) fn row_accessible_value(&self, row: &ShortcutRow) -> String {
+        let sep = match self.kind {
+            DialogKind::Shortcuts { .. } | DialogKind::AttentionInbox | DialogKind::WindowMenu => {
+                " — "
+            }
+            _ => " ",
+        };
+        format!("{}{sep}{}", row.shortcut, row.action)
+    }
+
+    pub(crate) fn set_menu_focus(&mut self, action: &WindowMenuAction) {
+        for row in self.groups.iter_mut().flat_map(|group| &mut group.rows) {
+            row.focused = row.menu_action.as_ref() == Some(action);
+        }
+    }
+
     #[must_use]
     pub fn quit_other_window(
         window: &eon_workspace_protocol::v51::WindowEntry,
@@ -1782,6 +1866,8 @@ impl DialogScene {
             f32,
         );
         let place = |descs: &[f32], assigned: Option<&[usize]>| -> Placement {
+            #[cfg(all(test, feature = "candidate-rune"))]
+            DIALOG_PLACEMENTS.set(DIALOG_PLACEMENTS.get() + 1);
             let columns = descs.len();
             let total = groups.iter().fold(0.0, |sum, group| {
                 sum + heading_for(group)
@@ -2192,12 +2278,13 @@ impl DialogScene {
             .min()
     }
 
-    /// The final-close prompt for `tab`: its panes by header label, then its popups by
-    /// entry label. `workspace` names the workspace the close removes while others remain.
+    /// The final-close prompt for a tab or its last pane. A named pane with
+    /// popups has a conditional consequence and lists only that pane.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn close_last_tab(
         tab: &Tab,
+        pane: Option<&str>,
         entries: &[PopupEntry],
         detach: Option<String>,
         workspace: Option<String>,
@@ -2206,27 +2293,41 @@ impl DialogScene {
         scroll: f32,
         measure: &dyn DialogText,
     ) -> Self {
-        let rows = tab
-            .panes()
-            .map(|pane| ShortcutRow::new("Pane", pane.label.clone()))
-            .chain(tab.popups.iter().map(|popup| {
-                ShortcutRow::new(
-                    "Popup",
-                    entries
-                        .iter()
-                        .find(|entry| entry.id == popup.entry)
-                        .expect("EONW validates popup entries")
-                        .label
-                        .as_str(),
-                )
-            }))
-            .collect::<Vec<_>>();
+        let (kind, rows) = if let Some(pane) = pane
+            .filter(|_| !tab.popups.is_empty())
+            .and_then(|id| tab.panes().find(|pane| pane.id == id))
+        {
+            (
+                DialogKind::CloseLastPane { detach, workspace },
+                vec![ShortcutRow::new("Pane", pane.label.clone())],
+            )
+        } else {
+            let rows = tab
+                .panes()
+                .map(|pane| ShortcutRow::new("Pane", pane.label.clone()))
+                .chain(tab.popups.iter().map(|popup| {
+                    ShortcutRow::new(
+                        "Popup",
+                        entries
+                            .iter()
+                            .find(|entry| entry.id == popup.entry)
+                            .expect("EONW validates popup entries")
+                            .label
+                            .as_str(),
+                    )
+                }))
+                .collect::<Vec<_>>();
+            (
+                DialogKind::CloseLastTab {
+                    terminals: rows.len(),
+                    detach,
+                    workspace,
+                },
+                rows,
+            )
+        };
         Self::new(
-            DialogKind::CloseLastTab {
-                terminals: rows.len(),
-                detach,
-                workspace,
-            },
+            kind,
             vec![ShortcutGroup::new("", rows)],
             size,
             metrics,
@@ -3879,8 +3980,8 @@ impl WorkspaceScene {
         let tab_height = header_height(metrics, height, content_height, minimum_height);
         let gap = tab_gap(metrics, tab_height);
         let inset = tab_inset(metrics, tab_height);
-        // Every card shares this area; a popup or an empty tab uses all of it as one card. The
-        // area follows the tab's columns whether or not a popup covers them, so toggling a popup
+        // Every card shares this area; a popup uses all of it as one card. The area
+        // follows the tab's columns whether or not a popup covers them, so toggling a popup
         // keeps the outer card edges: each column needs one padded cell below its first header.
         // A visible sidebar narrows it to the content area at its right.
         let cards = |left: f32| {
@@ -5087,6 +5188,25 @@ impl WorkspaceScene {
 
     #[must_use]
     pub fn hit_test(&self, x: f32, y: f32) -> Option<WorkspaceHit<'_>> {
+        if let Some(chrome) = self.chrome_hit(x, y) {
+            return Some(chrome);
+        }
+        for column in &self.other_columns {
+            if column
+                .terminal
+                .intersection(self.header_viewport)
+                .is_some_and(|rect| rect.contains(x, y))
+                && let Some(pane) = column.panes.iter().find(|pane| pane.selected)
+            {
+                return Some(WorkspaceHit::ColumnTerminal(&pane.id));
+            }
+        }
+        self.visible_terminal()
+            .filter(|rect| rect.contains(x, y))
+            .map(|_| WorkspaceHit::Terminal)
+    }
+
+    pub(crate) fn chrome_hit(&self, x: f32, y: f32) -> Option<WorkspaceHit<'_>> {
         if let Some(control) = &self.window_menu
             && control.rect.contains(x, y)
         {
@@ -5101,14 +5221,12 @@ impl WorkspaceScene {
                 return Some(WorkspaceHit::Tab(&tab.id));
             }
         }
-        // An inert workspace label is no target.
-        if self.has_control(WorkspaceHeaderControl::Workspaces)
-            && self
-                .workspace_label
-                .as_ref()
-                .is_some_and(|label| label.rect.contains(x, y))
+        if self
+            .workspace_label
+            .as_ref()
+            .is_some_and(|label| label.tooltip.is_some() && label.rect.contains(x, y))
         {
-            return Some(WorkspaceHit::Control(WorkspaceHeaderControl::Workspaces));
+            return Some(WorkspaceHit::WorkspaceLabel);
         }
         for control in &self.controls {
             if control.rect.contains(x, y) {
@@ -5196,33 +5314,14 @@ impl WorkspaceScene {
                 }
             }
         }
-        for column in &self.other_columns {
-            if column
-                .terminal
-                .intersection(self.header_viewport)
-                .is_some_and(|rect| rect.contains(x, y))
-                && let Some(pane) = column.panes.iter().find(|pane| pane.selected)
-            {
-                return Some(WorkspaceHit::ColumnTerminal(&pane.id));
-            }
-        }
-        self.visible_terminal()
-            .filter(|rect| rect.contains(x, y))
-            .map(|_| WorkspaceHit::Terminal)
+        None
     }
 
-    /// Whether `kind` shows and takes input; the workspace label does only while its popup
-    /// entry exists.
+    /// Whether `kind` shows and takes input.
     #[must_use]
     pub fn has_control(&self, kind: WorkspaceHeaderControl) -> bool {
         if kind == WorkspaceHeaderControl::WindowMenu {
             return self.window_menu.is_some();
-        }
-        if kind == WorkspaceHeaderControl::Workspaces {
-            return self
-                .workspace_label
-                .as_ref()
-                .is_some_and(|label| label.tooltip.is_some());
         }
         self.controls
             .iter()

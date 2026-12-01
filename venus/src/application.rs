@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 
 use crate::{
-    Accessibility, AccessibilityTarget, AttentionFilter, BarItem, BenchTrace, CellMetrics,
+    Accessibility, AccessibilityTarget, AttentionFilter, BarItem, BarLoad, BenchTrace, CellMetrics,
     CellText, ClipboardEffect, Color, ConnectionState, CpuReadings, CpuTimes, CpuUse, DialogKind,
     DialogScene, DialogText, DiskUse, EonBar, FontSettings, FontSetup, FrameTimings, GpuUse,
-    HeaderText, HeadingAction, Hyperlink, ImageKey, ImageResync, InputState, LoadLevels,
-    LocalClock, LocalNoticeSource, MAX_LINK_BYTES, ModelEffect, ModelError, Outgoing, PaddingColor,
+    HeaderText, HeadingAction, Hyperlink, ImageKey, ImageResync, InputState, LocalClock,
+    LocalNoticeSource, MAX_LINK_BYTES, ModelEffect, ModelError, Outgoing, PaddingColor,
     PaneHeaderAction, PresentOutcome, RamUse, ReleaseStage, Renderer, Scene, SceneRect, SendError,
     SessionModel, ShortcutHintsScene, SidebarView, Transport, TransportEvent, WindowMenuAction,
     WorkspaceEvent, WorkspaceFocus, WorkspaceHeaderControl, WorkspaceHit, WorkspaceModel,
@@ -17,8 +17,9 @@ use crate::{Result, launch::LaunchArguments};
 use crate::{WindowCommand, external_command};
 use accesskit_winit::{Event as AccessKitEvent, WindowEvent as AccessKitWindowEvent};
 use eon_workspace_protocol::v51::{
-    Action as WorkspaceAction, CloseConsent, CloseEnd, CloseScope, FocusReport, PopupEntry,
-    Sidebar, Snapshot, WorkspaceAction as CommonAction,
+    Action as WorkspaceAction, CloseConsent, CloseEnd, CloseScope, FocusReport, InvokeIntent,
+    PopupEntry, PopupTarget, Response as WorkspaceResponse, Sidebar, Snapshot,
+    WorkspaceAction as CommonAction,
 };
 use orbit_protocol::{
     PlacementState,
@@ -27,6 +28,8 @@ use orbit_protocol::{
         ServerMessage, SurfaceSize, WheelOutcome,
     },
 };
+#[cfg(any(test, feature = "candidate-rune"))]
+use std::cell::Cell;
 use std::{
     borrow::Cow,
     cell::RefCell,
@@ -76,19 +79,16 @@ use scroll::{
 };
 
 use shortcuts::{
-    HintPopupLatch, NativeShortcutAction, NativeShortcutExt, ShortcutDirection, WORKSPACES_ENTRY,
-    command_q, detach_chord, invoke_popup, native_key_shortcut, native_pointer_shortcut,
-    paste_shortcut, popup_shortcut, position_key_action, quit_retry_chord, shortcut,
-    shortcut_groups, shortcut_hints_for, sideways_move_opens_column, workspace_picker_tooltip,
-    workspace_shortcut,
+    HintPopupLatch, NativeShortcutAction, NativeShortcutExt, ShortcutDirection, command_q,
+    detach_chord, invoke_popup, native_key_shortcut, native_pointer_shortcut, paste_shortcut,
+    popup_shortcut, position_key_action, quit_retry_chord, shortcut, shortcut_groups,
+    shortcut_hints_for, sideways_move_opens_column, workspace_picker_tooltip, workspace_shortcut,
 };
 
 #[cfg(test)]
 use eon_workspace_protocol::v51::Direction as WorkspaceDirection;
 #[cfg(test)]
 use shortcuts::{copy_paste_modifiers, native_key_shortcut_for};
-#[cfg(test)]
-use std::path::Path;
 
 const BLINK_INTERVAL: Duration = Duration::from_millis(500);
 /// A working badge steps one braille frame at most 10 times a second (VEN-C21, AP-PERF-001).
@@ -110,19 +110,7 @@ impl BenchInput {
         }
         match event {
             WindowEvent::KeyboardInput { event, .. } => {
-                let class = if matches!(
-                    event.physical_key,
-                    PhysicalKey::Code(
-                        KeyCode::ControlLeft
-                            | KeyCode::ControlRight
-                            | KeyCode::ShiftLeft
-                            | KeyCode::ShiftRight
-                            | KeyCode::AltLeft
-                            | KeyCode::AltRight
-                            | KeyCode::SuperLeft
-                            | KeyCode::SuperRight
-                    )
-                ) {
+                let class = if modifier_key(event.physical_key) {
                     "modifier"
                 } else {
                     "key"
@@ -141,6 +129,27 @@ impl Drop for BenchInput {
     fn drop(&mut self) {
         bench_trace("input_end", "");
     }
+}
+fn trace_resized(hosted: bool, s: PhysicalSize<u32>, g: u64) {
+    if !hosted {
+        bench_trace("resized", format_args!("{}x{} g={g}", s.width, s.height));
+    }
+}
+
+fn modifier_key(key: PhysicalKey) -> bool {
+    matches!(
+        key,
+        PhysicalKey::Code(
+            KeyCode::ControlLeft
+                | KeyCode::ControlRight
+                | KeyCode::ShiftLeft
+                | KeyCode::ShiftRight
+                | KeyCode::AltLeft
+                | KeyCode::AltRight
+                | KeyCode::SuperLeft
+                | KeyCode::SuperRight
+        )
+    )
 }
 
 use eon_workspace_protocol::shortcuts::{Platform as NativePlatform, ReleasedShortcuts};
@@ -195,12 +204,25 @@ struct PresentationIdentity {
     revision: Option<u64>,
 }
 
+#[derive(Debug)]
+enum PopupClose {
+    Ready,
+    /// The Closed sequence (absent for a pending startup pane) and one held catalog entry.
+    Waiting(Option<u64>, Option<String>),
+}
+
 #[derive(Debug, Default)]
 struct PresentationState {
     generation: u64,
     /// Counts invalidations; output revisions keep it, so a link target survives them.
     epoch: u64,
     presented: Option<PresentationIdentity>,
+    /// One post-close admission, or a shortcut waiting for the close to settle.
+    popup_close: Option<PopupClose>,
+    /// Whether the current attachment has published a terminal frame. Survives geometry
+    /// invalidation, including a departing attachment's `Exited`. Resets on attachment changes,
+    /// surface withdrawal and a covered Rune frame.
+    terminal_presented: bool,
 }
 
 impl PresentationState {
@@ -227,9 +249,20 @@ impl PresentationState {
         self.unpublish();
     }
 
+    fn withdraw(&mut self) {
+        self.popup_close = None;
+        self.terminal_presented = false;
+        self.invalidate();
+    }
+
     fn publish(&mut self, candidate: PresentationIdentity) {
         if candidate.generation == self.generation {
             self.presented = Some(candidate);
+            if candidate.revision.is_some() {
+                self.terminal_presented = true;
+                self.popup_close
+                    .take_if(|close| matches!(close, PopupClose::Ready));
+            }
         }
     }
 
@@ -336,6 +369,17 @@ struct LinkInteraction {
     pointer_inside: bool,
     pressed: Option<LinkPress>,
     notice: Option<LinkNotice>,
+}
+
+struct DrawView {
+    workspace: Option<Rc<WorkspaceScene>>,
+    dialog: Option<Rc<DialogScene>>,
+    candidate: PresentationIdentity,
+    shown: Option<LinkFocus>,
+    hover_changed: bool,
+    #[cfg(feature = "candidate-rune")]
+    overlay: bool,
+    scene_ns: u64,
 }
 
 /// How long a link success notice shows without input (VEN-C5).
@@ -617,6 +661,18 @@ struct WindowState {
 }
 
 impl WindowState {
+    fn grid_screen(&self, workspace: Option<&WorkspaceScene>) -> Option<PhysicalSize<u32>> {
+        #[cfg(feature = "candidate-rune")]
+        if let NativeWindow::Rune(window) = &self.native {
+            return window
+                .layout
+                .borrow()
+                .selected()
+                .map(|slot| rect_screen(slot.viewport));
+        }
+        Some(terminal_screen(workspace, self.renderer.size()))
+    }
+
     fn set_title(&mut self, title: &str) {
         if self.effects.title(title) {
             self.native.set_title(title);
@@ -743,6 +799,139 @@ impl WaylandIme {
     }
 }
 
+#[cfg(feature = "candidate-rune")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RuneRecovery {
+    #[default]
+    Ready,
+    WaitingForDraw,
+    WaitingForTerminal,
+}
+
+#[cfg(feature = "candidate-rune")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DialogKindTag {
+    Shortcuts,
+    AttentionInbox,
+    WindowMenu,
+    QuitOtherWindow,
+    CloseLastTab,
+    CloseLastPane,
+    QuitWindow,
+    CloseStack,
+}
+
+#[cfg(feature = "candidate-rune")]
+impl DialogKindTag {
+    fn of(kind: &DialogKind) -> Self {
+        match kind {
+            DialogKind::Shortcuts { .. } => Self::Shortcuts,
+            DialogKind::AttentionInbox => Self::AttentionInbox,
+            DialogKind::WindowMenu => Self::WindowMenu,
+            DialogKind::QuitOtherWindow { .. } => Self::QuitOtherWindow,
+            DialogKind::CloseLastTab { .. } => Self::CloseLastTab,
+            DialogKind::CloseLastPane { .. } => Self::CloseLastPane,
+            DialogKind::QuitWindow { .. } => Self::QuitWindow,
+            DialogKind::CloseStack { .. } => Self::CloseStack,
+        }
+    }
+}
+
+#[cfg(feature = "candidate-rune")]
+#[derive(Clone, Copy, Debug)]
+struct DialogReceipt {
+    generation: u64,
+    bounds: SceneRect,
+    kind: DialogKindTag,
+}
+
+/// Venus's side of the Rune window. Rune takes title and redraw only from a callback's `Tx`, so
+/// Application's requests wait here until the callback returns.
+#[cfg(any(test, feature = "candidate-rune"))]
+#[derive(Default)]
+struct RuneWindow {
+    output: Cell<bool>,
+    #[cfg(feature = "candidate-rune")]
+    recovery: Cell<RuneRecovery>,
+    #[cfg(feature = "candidate-rune")]
+    withdrawn: Cell<bool>,
+    #[cfg(feature = "candidate-rune")]
+    covered: Cell<bool>,
+    #[cfg(feature = "candidate-rune")]
+    layout: RefCell<Rc<rune_host::layout::Layout>>,
+    #[cfg(feature = "candidate-rune")]
+    drawn: Cell<u8>,
+    redraw: Cell<bool>,
+    title: RefCell<Option<String>>,
+    ime_area: Cell<Option<PhysicalCaretArea>>,
+    #[cfg(feature = "candidate-rune")]
+    reading_paste: Cell<bool>,
+    #[cfg(feature = "candidate-rune")]
+    paste_target: Cell<Option<(u64, u64)>>,
+    #[cfg(feature = "candidate-rune")]
+    clipboard_writes: Cell<usize>,
+    #[cfg(feature = "candidate-rune")]
+    dialog_font: RefCell<Option<crate::rune_candidate::dialog::Font>>,
+    #[cfg(feature = "candidate-rune")]
+    dialog_paint: RefCell<Option<crate::rune_candidate::dialog::Paint>>,
+    #[cfg(feature = "candidate-rune")]
+    dialog_generation: Cell<u64>,
+    #[cfg(feature = "candidate-rune")]
+    dialog_receipt: Cell<Option<DialogReceipt>>,
+}
+
+#[cfg(any(test, feature = "candidate-rune"))]
+impl RuneWindow {
+    #[cfg(feature = "candidate-rune")]
+    fn bind(&self, layout: rune_host::layout::Layout) -> bool {
+        let mut current = self.layout.borrow_mut();
+        if **current == layout {
+            return false;
+        }
+        *current = Rc::new(layout);
+        self.forget_draw();
+        true
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    fn forget_draw(&self) {
+        self.drawn.set(0);
+        self.dialog_receipt.set(None);
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    fn slot_contains(&self, slot: &rune_host::layout::Slot, x: f32, y: f32) -> bool {
+        self.drawn.get() & (1 << slot.mark) != 0
+            && slot.clip.is_some_and(|clip| clip.contains(x, y))
+    }
+
+    fn sync_ime(&self, allowed: bool, area: Option<PhysicalCaretArea>) {
+        self.ime_area.set(allowed.then(|| {
+            area.unwrap_or((PhysicalPosition::new(0.0, 0.0), PhysicalSize::new(1.0, 1.0)))
+        }));
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    fn retire_paste(&self) {
+        self.paste_target.set(None);
+    }
+
+    fn request_redraw(&self) {
+        self.redraw.set(true);
+    }
+
+    /// Venus's native-effects boundary sends only a changed title.
+    fn set_title(&self, title: &str) {
+        *self.title.borrow_mut() = Some(title.to_owned());
+    }
+
+    /// The title to give the window now, if it changed.
+    #[cfg(feature = "candidate-rune")]
+    fn take_title(&self) -> Option<String> {
+        self.title.take()
+    }
+}
+
 /// The native window under Venus's policy: winit's window and its AccessKit adapter, or the
 /// Rune candidate host's window (eon-yp6vg.7.9), which Rune owns.
 enum NativeWindow {
@@ -753,15 +942,23 @@ enum NativeWindow {
         #[cfg(target_os = "linux")]
         ime: WaylandIme,
     },
-    #[cfg(feature = "candidate-rune")]
-    Rune(rune_host::RuneWindow),
+    #[cfg(any(test, feature = "candidate-rune"))]
+    Rune(Box<RuneWindow>),
 }
 
 impl NativeWindow {
+    fn awaiting_rune_replacement(&self) -> bool {
+        #[cfg(feature = "candidate-rune")]
+        if let Self::Rune(window) = self {
+            return window.recovery.get() == RuneRecovery::WaitingForDraw;
+        }
+        false
+    }
+
     fn id(&self) -> Option<WindowId> {
         match self {
             Self::Winit { window, .. } => Some(window.id()),
-            #[cfg(feature = "candidate-rune")]
+            #[cfg(any(test, feature = "candidate-rune"))]
             Self::Rune(_) => None,
         }
     }
@@ -770,7 +967,7 @@ impl NativeWindow {
     fn is(&self, id: WindowId) -> bool {
         match self {
             Self::Winit { window, .. } => window.id() == id,
-            #[cfg(feature = "candidate-rune")]
+            #[cfg(any(test, feature = "candidate-rune"))]
             Self::Rune(_) => true,
         }
     }
@@ -779,15 +976,15 @@ impl NativeWindow {
     fn has_output(&self) -> bool {
         match self {
             Self::Winit { window, .. } => window.current_monitor().is_some(),
-            #[cfg(feature = "candidate-rune")]
-            Self::Rune(window) => window.has_output(),
+            #[cfg(any(test, feature = "candidate-rune"))]
+            Self::Rune(window) => window.output.get(),
         }
     }
 
     fn request_redraw(&self) {
         match self {
             Self::Winit { window, .. } => window.request_redraw(),
-            #[cfg(feature = "candidate-rune")]
+            #[cfg(any(test, feature = "candidate-rune"))]
             Self::Rune(window) => window.request_redraw(),
         }
     }
@@ -795,13 +992,66 @@ impl NativeWindow {
     fn set_title(&self, title: &str) {
         match self {
             Self::Winit { window, .. } => window.set_title(title),
-            #[cfg(feature = "candidate-rune")]
+            #[cfg(any(test, feature = "candidate-rune"))]
             Self::Rune(window) => window.set_title(title),
         }
     }
 
     fn is_rune(&self) -> bool {
         !matches!(self, Self::Winit { .. })
+    }
+
+    fn chrome_drawn(&self) -> bool {
+        #[cfg(feature = "candidate-rune")]
+        if let Self::Rune(window) = self {
+            return window.drawn.get() & (1 << rune_host::layout::OVERLAY) != 0;
+        }
+        !self.is_rune()
+    }
+
+    fn workspace_hit<'a>(
+        &self,
+        workspace: &'a WorkspaceScene,
+        x: f32,
+        y: f32,
+    ) -> Option<WorkspaceHit<'a>> {
+        #[cfg(feature = "candidate-rune")]
+        if let Self::Rune(window) = self {
+            if let Some(chrome) = workspace.chrome_hit(x, y) {
+                return self.chrome_drawn().then_some(chrome);
+            }
+            let layout = window.layout.borrow();
+            let slot = layout
+                .slots
+                .iter()
+                .find(|slot| window.slot_contains(slot, x, y))?;
+            return match slot.column {
+                None => Some(WorkspaceHit::Terminal),
+                Some(index) => workspace
+                    .other_columns
+                    .iter()
+                    .find(|column| column.index == index)
+                    .and_then(|column| column.panes.iter().find(|pane| pane.selected))
+                    .map(|pane| WorkspaceHit::ColumnTerminal(&pane.id)),
+            };
+        }
+        workspace.hit_test(x, y)
+    }
+
+    fn terminal_pointer(
+        &self,
+        at: PhysicalPosition<f64>,
+        screen: Option<PhysicalSize<u32>>,
+    ) -> bool {
+        #[cfg(feature = "candidate-rune")]
+        if let Self::Rune(window) = self {
+            return window
+                .layout
+                .borrow()
+                .selected()
+                .is_some_and(|slot| window.slot_contains(slot, at.x as f32, at.y as f32));
+        }
+        !self.is_rune() || screen.is_some_and(|screen| within_screen(at, screen))
     }
 
     fn sync_ime(&mut self, allowed: bool, area: Option<PhysicalCaretArea>) {
@@ -818,7 +1068,7 @@ impl NativeWindow {
                 }
                 window.set_ime_allowed(allowed);
             }
-            #[cfg(feature = "candidate-rune")]
+            #[cfg(any(test, feature = "candidate-rune"))]
             Self::Rune(window) => window.sync_ime(allowed, area),
         }
     }
@@ -835,7 +1085,7 @@ impl NativeWindow {
             }
             #[cfg(not(target_os = "linux"))]
             Self::Winit { .. } => false,
-            #[cfg(feature = "candidate-rune")]
+            #[cfg(any(test, feature = "candidate-rune"))]
             Self::Rune(_) => false,
         }
     }
@@ -848,7 +1098,7 @@ impl NativeWindow {
                     window.set_ime_cursor_area(position, size);
                 }
             }
-            #[cfg(feature = "candidate-rune")]
+            #[cfg(any(test, feature = "candidate-rune"))]
             Self::Rune(_) => {}
         }
     }
@@ -857,7 +1107,7 @@ impl NativeWindow {
     fn ime_resized(&mut self, scale_factor: f64) {
         match self {
             Self::Winit { ime, .. } => ime.scale_factor = scale_factor,
-            #[cfg(feature = "candidate-rune")]
+            #[cfg(any(test, feature = "candidate-rune"))]
             Self::Rune(_) => {}
         }
     }
@@ -865,7 +1115,7 @@ impl NativeWindow {
     fn set_cursor(&self, icon: CursorIcon) {
         match self {
             Self::Winit { window, .. } => window.set_cursor(icon),
-            #[cfg(feature = "candidate-rune")]
+            #[cfg(any(test, feature = "candidate-rune"))]
             Self::Rune(_) => {}
         }
     }
@@ -873,7 +1123,7 @@ impl NativeWindow {
     fn drag_window(&self) -> std::result::Result<(), winit::error::ExternalError> {
         match self {
             Self::Winit { window, .. } => window.drag_window(),
-            #[cfg(feature = "candidate-rune")]
+            #[cfg(any(test, feature = "candidate-rune"))]
             Self::Rune(_) => Ok(()),
         }
     }
@@ -885,7 +1135,7 @@ impl NativeWindow {
                 adapter,
                 ..
             } => Some((accessibility, adapter)),
-            #[cfg(feature = "candidate-rune")]
+            #[cfg(any(test, feature = "candidate-rune"))]
             Self::Rune(_) => None,
         }
     }
@@ -895,7 +1145,7 @@ impl NativeWindow {
             Self::Winit {
                 window, adapter, ..
             } => adapter.process_event(window, event),
-            #[cfg(feature = "candidate-rune")]
+            #[cfg(any(test, feature = "candidate-rune"))]
             Self::Rune(_) => {}
         }
     }
@@ -1087,6 +1337,28 @@ impl PendingPaneAction {
     }
 }
 
+/// A Sessions key's opening request, then its exact reply until the next key.
+struct PendingPicker {
+    workspace: String,
+    tab: String,
+    ticket: Option<u64>,
+    // The selected instance that Toggle addressed while waiting, then the reply's selection.
+    instance: Option<String>,
+    confirm: bool,
+}
+
+impl PendingPicker {
+    fn in_scope(&self, snapshot: &Snapshot) -> bool {
+        !snapshot.input_locked
+            && snapshot.workspace == self.workspace
+            && snapshot.active_workspace == self.workspace
+            && snapshot.active_tab == self.tab
+            && (self.ticket.is_some()
+                || active_popup(snapshot)
+                    .is_some_and(|popup| self.instance.as_ref() == Some(&popup.id)))
+    }
+}
+
 /// A Stack close between its request and Runtime's answer (VEN-C8).
 #[derive(Debug, PartialEq)]
 struct PendingClose {
@@ -1115,7 +1387,10 @@ impl PendingClose {
             // A `Confirm` followed by anything else answered another request.
             WorkspaceEvent::Answered { .. } | WorkspaceEvent::Response(_) => pending.answer = None,
             WorkspaceEvent::Unavailable { .. } | WorkspaceEvent::NoWorker { .. } => *slot = None,
-            WorkspaceEvent::Slow | WorkspaceEvent::Degraded { .. } => {}
+            WorkspaceEvent::Slow
+            | WorkspaceEvent::Degraded { .. }
+            | WorkspaceEvent::PopupClosed(..)
+            | WorkspaceEvent::PopupCloseInspected(_) => {}
         }
         None
     }
@@ -1186,11 +1461,14 @@ fn stack_close_admitted(presentation: &PresentationState, consent: Option<&Close
     consent.is_some() || presentation.has_presented_geometry()
 }
 
-/// A final close, a quit, or a Stack close that the prompt holds until Enter sends it.
+/// A pending workspace close or Quit prompt.
 #[derive(Debug)]
 struct ClosePrompt {
     target: PromptTarget,
     scroll: f32,
+    shown: Option<Shown>, // First frame presenting this prompt.
+    #[cfg(feature = "candidate-rune")]
+    redraw_required: bool,
 }
 
 #[derive(Debug)]
@@ -1203,38 +1481,81 @@ enum PromptTarget {
     QuitWindow,
     QuitOtherWindow(WindowMenuAction),
     /// A Stack close Runtime answered: Enter consents to exactly `scope` (EON-C8). `changed`
-    /// says the answer replaces one Enter already consented to; `shown` is when its list was
-    /// first presented.
+    /// says the answer replaces one Enter already consented to.
     CloseColumn {
         scope: CloseScope,
         changed: bool,
-        shown: Option<Shown>,
     },
 }
 
 impl ClosePrompt {
-    /// Records the first presented frame that drew this prompt's list; never moves it. Only a
-    /// Stack close keeps it, and only a frame whose dialog was that prompt counts: the window
-    /// menu and the attention inbox draw ahead of it.
+    fn new(target: PromptTarget) -> Self {
+        Self {
+            target,
+            scroll: 0.0,
+            shown: None,
+            #[cfg(feature = "candidate-rune")]
+            redraw_required: false,
+        }
+    }
+
+    /// Only a frame drawing this prompt counts. The window menu and inbox draw ahead of it.
     fn presented(&mut self, drawn: Option<&DialogKind>, now: Instant, turns: u64) {
-        if let PromptTarget::CloseColumn { shown, .. } = &mut self.target
-            && shown.is_none()
-            && matches!(drawn, Some(DialogKind::CloseStack { .. }))
+        if self.shown.is_none()
+            && matches!(
+                (&self.target, drawn),
+                (
+                    PromptTarget::CloseColumn { .. },
+                    Some(DialogKind::CloseStack { .. })
+                ) | (
+                    PromptTarget::CloseTab { .. },
+                    Some(DialogKind::CloseLastTab { .. })
+                ) | (
+                    PromptTarget::CloseTab {
+                        action: WorkspaceAction::ClosePane { .. },
+                        ..
+                    },
+                    Some(DialogKind::CloseLastPane { .. })
+                ) | (
+                    PromptTarget::QuitWindow,
+                    Some(DialogKind::QuitWindow { .. })
+                ) | (
+                    PromptTarget::QuitOtherWindow(_),
+                    Some(DialogKind::QuitOtherWindow { .. })
+                )
+            )
         {
-            *shown = Some(Shown {
+            self.shown = Some(Shown {
                 at: now,
                 turn: turns,
             });
         }
     }
 
-    /// Whether Enter is taken as the answer now. Only a Stack close waits; a refused Enter
-    /// changes nothing, so it is neither held nor restarts the delay.
+    #[cfg(feature = "candidate-rune")]
+    fn withdraw_draw(&mut self) {
+        self.shown = None;
+        self.redraw_required = true;
+    }
+
+    /// Whether Enter can confirm the current prompt.
     fn accepts_enter(&self, now: Instant, turns: u64) -> bool {
-        match &self.target {
-            PromptTarget::CloseColumn { shown, .. } => enter_approves(now, *shown, turns),
-            _ => true,
+        #[cfg(feature = "candidate-rune")]
+        if self.redraw_required && self.shown.is_none() {
+            return false;
         }
+        match &self.target {
+            PromptTarget::CloseColumn { .. } => enter_approves(now, self.shown, turns),
+            PromptTarget::CloseTab { .. } | PromptTarget::QuitWindow => self.shown.is_some(),
+            PromptTarget::QuitOtherWindow(_) => self.shown.is_some(),
+        }
+    }
+
+    fn confirm_turn_deadline(&self, turns: u64) -> Option<Instant> {
+        let shown = self.shown?;
+        (matches!(self.target, PromptTarget::CloseColumn { .. })
+            && turns.wrapping_sub(shown.turn) < 2)
+            .then_some(shown.at + CONFIRM_DELAY)
     }
 
     /// Whether the snapshot still holds what the prompt names: the tab and pane of a close, or
@@ -1455,7 +1776,9 @@ impl QuitProgress {
             WorkspaceEvent::Slow | WorkspaceEvent::Degraded { .. } => {
                 unreachable!("handle_workspace returns before a slow or degraded report")
             }
-            WorkspaceEvent::Response(_) => return None,
+            WorkspaceEvent::Response(_)
+            | WorkspaceEvent::PopupClosed(..)
+            | WorkspaceEvent::PopupCloseInspected(_) => return None,
         };
         if *self == Self::Pending {
             *self = Self::Idle;
@@ -1701,7 +2024,7 @@ struct Application {
     /// The Eon icon's RGBA image, read once at startup; none when Eon supplied no readable one.
     eon_icon: Option<Arc<[u8]>>,
     bar_items: Vec<BarItem>,
-    load_levels: LoadLevels,
+    load_levels: BarLoad,
     gpu_interval: Duration,
     /// The absolute path whose filesystem the disk chip measures, if any.
     disk_path: Option<PathBuf>,
@@ -1775,6 +2098,7 @@ struct Application {
     pending_pane: Option<PendingPaneAction>,
     /// A Stack's Close awaiting Runtime's answer, which opens its prompt (VEN-C8).
     pending_close: Option<PendingClose>,
+    pending_picker: Option<PendingPicker>,
     /// Finished event-loop turns, which the Stack close prompt's confirmation delay counts.
     turns: u64,
     /// The next sidebar label change.
@@ -1870,10 +2194,12 @@ impl Application {
             frame_timings: FrameTimings::from_environment(),
             links: LinkInteraction::default(),
             workspace_socket,
-            new_window_executable: std::env::var_os("EON_NEW_WINDOW_EXECUTABLE")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|path| WindowCommand::new(path, std::env::vars_os())),
+            new_window_executable: std::env::var_os(
+                eon_workspace_protocol::launch::NEW_WINDOW_EXECUTABLE,
+            )
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .map(|path| WindowCommand::new(path, std::env::vars_os())),
             supervised,
             startup_admission,
             decorations,
@@ -1937,6 +2263,7 @@ impl Application {
             attention_jump: None,
             pending_pane: None,
             pending_close: None,
+            pending_picker: None,
             turns: 0,
             next_age: None,
             next_dialog_age: None,
@@ -2075,6 +2402,17 @@ impl Application {
     fn start_orbit(&mut self, socket: PathBuf) {
         self.terminal.orbit_socket = Some(socket.clone());
         self.terminal.transport = Some(orbit_transport(&self.transport_wake, socket));
+    }
+
+    /// Clears attachment-bound input and returns any focus loss for the outgoing transport.
+    fn reset_terminal_interaction(&mut self) -> Option<ClientMessage> {
+        self.terminal.terminal_scroll.reset();
+        self.terminal.selection_scroll.reset();
+        self.terminal.pending_viewport = None;
+        self.terminal.pending_return_to_live = false;
+        self.terminal.deferred_selection.clear();
+        self.terminal.selection_gate = SelectionGate::Ready;
+        self.input.retire_orbit_generation()
     }
 
     fn reset_cursor_animation(&mut self) {
@@ -2253,14 +2591,32 @@ impl Application {
             || self.attention_inbox.open
     }
 
-    /// The open dialog: the close prompt, else the shortcut viewer.
+    /// The open dialog, using the cached Rune layout for hosted dialogs.
     fn dialog_scene(&self) -> Option<Rc<DialogScene>> {
+        #[cfg(feature = "candidate-rune")]
+        if self.rune_dialog_open()
+            && self
+                .window
+                .as_ref()
+                .is_some_and(|window| window.native.is_rune())
+        {
+            return self.dialog.clone();
+        }
         self.dialog
             .clone()
             .or_else(|| self.dialog_scene_with(&self.dialog_text()?).map(Rc::new))
     }
 
     fn prepare_dialog(&mut self) -> Option<Rc<DialogScene>> {
+        #[cfg(feature = "candidate-rune")]
+        if self.rune_dialog_open()
+            && self
+                .window
+                .as_ref()
+                .is_some_and(|window| window.native.is_rune())
+        {
+            return self.dialog.clone();
+        }
         if self.dialog.is_none() && self.dialog_open() {
             self.dialog = self.measure_dialog_texts().map(Rc::new);
             if let Some(dialog) = &self.dialog
@@ -2333,10 +2689,7 @@ impl Application {
     /// asks for, so a few passes settle it; the measurements last while the dialog stays open
     /// at the same metrics.
     fn measure_dialog_texts(&mut self) -> Option<DialogScene> {
-        let state = self
-            .window
-            .as_ref()
-            .filter(|state| state.native.id().is_some())?;
+        let state = self.window.as_ref()?;
         if self.attention_inbox.open && !self.window_menu.open {
             return self.dialog_scene_with(&self.dialog_text()?);
         }
@@ -2425,8 +2778,14 @@ impl Application {
                 .then(|| detach_chord(&snapshot.entries))
                 .flatten()
         };
-        let tab = match &prompt.target {
-            PromptTarget::CloseTab { tab, .. } => tab,
+        let (tab, pane) = match &prompt.target {
+            PromptTarget::CloseTab { tab, action } => (
+                tab,
+                match action {
+                    WorkspaceAction::ClosePane { pane } => Some(pane.as_str()),
+                    _ => None,
+                },
+            ),
             PromptTarget::QuitOtherWindow(action) => {
                 return Some(DialogScene::quit_other_window(
                     peer_window(snapshot, action)?,
@@ -2464,9 +2823,10 @@ impl Application {
             }
         };
         let tab = snapshot.tabs.iter().find(|live| live.id == *tab)?;
-        // Worded from the current snapshot, so an open prompt follows the workspace count.
+        // The open prompt follows the workspace count and which popups can survive.
         Some(DialogScene::close_last_tab(
             tab,
+            pane,
             &snapshot.entries,
             detach(),
             close_prompt_workspace(snapshot),
@@ -2504,6 +2864,20 @@ impl Application {
     /// Whether the shortcut viewer is the dialog shown and the pointer is outside it.
     /// The inbox and the close prompt draw over it, as in `dialog_scene`.
     fn pointer_outside_viewer(&self) -> bool {
+        #[cfg(feature = "candidate-rune")]
+        if self
+            .window
+            .as_ref()
+            .is_some_and(|state| state.native.is_rune())
+        {
+            return self
+                .presented_rune_dialog(DialogKindTag::Shortcuts)
+                .is_some_and(|receipt| {
+                    !receipt
+                        .bounds
+                        .contains(self.cursor.x as f32, self.cursor.y as f32)
+                });
+        }
         self.shortcut_viewer.open
             && self.dialog_scene().is_some_and(|dialog| {
                 matches!(dialog.kind(), DialogKind::Shortcuts { .. })
@@ -2511,6 +2885,90 @@ impl Application {
                         .bounds
                         .contains(self.cursor.x as f32, self.cursor.y as f32)
             })
+    }
+
+    fn rune_dialog_open(&self) -> bool {
+        self.window_menu.open
+            || (!self.attention_inbox.open
+                && (self.close_prompt.is_some() || self.shortcut_viewer.open))
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    fn presented_rune_dialog(&self, kind: DialogKindTag) -> Option<DialogReceipt> {
+        let NativeWindow::Rune(window) = &self.window.as_ref()?.native else {
+            return None;
+        };
+        let receipt = window.dialog_receipt.get()?;
+        (receipt.generation == window.dialog_generation.get()
+            && receipt.kind == kind
+            && DialogKindTag::of(self.dialog.as_deref()?.kind()) == kind
+            && !self.window_occluded
+            && window.output.get())
+        .then_some(receipt)
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    fn prepare_rune_dialog(&mut self) -> bool {
+        use crate::rune_candidate::dialog::Paint;
+        let Some(WindowState {
+            native: NativeWindow::Rune(window),
+            renderer,
+            ..
+        }) = &self.window
+        else {
+            return false;
+        };
+        if !self.rune_dialog_open() {
+            window.dialog_paint.take();
+            window.dialog_receipt.set(None);
+            return false;
+        }
+        let mut font = window.dialog_font.borrow_mut();
+        let Some(font) = font.as_mut() else {
+            return false;
+        };
+        let before = font.epoch;
+        let valid = font.validate();
+        if self.dialog.is_some() && font.epoch == before {
+            return false;
+        }
+        let metrics = renderer.metrics();
+        let size = renderer.size();
+        bench_trace("dialog_layout_begin", "");
+        let scene = if valid {
+            self.dialog_scene_with(&font.measure(metrics))
+        } else {
+            self.dialog_scene_with(&CellText(metrics)).map(|scene| {
+                DialogScene::new(
+                    scene.kind,
+                    Vec::new(),
+                    size,
+                    metrics,
+                    0.0,
+                    &CellText(metrics),
+                )
+            })
+        };
+        let generation = window.dialog_generation.get().wrapping_add(1);
+        window.dialog_generation.set(generation);
+        window.dialog_receipt.set(None);
+        window.dialog_paint.replace(scene.as_ref().map(|scene| {
+            Paint::new(
+                format!("dialog-frame-{generation}"),
+                (size.width, size.height),
+                scene,
+                metrics,
+                valid.then_some(&*font),
+                self.panel_heading,
+                self.border_width,
+            )
+        }));
+        self.dialog = scene.map(Rc::new);
+        if !valid && let Some(prompt) = &mut self.close_prompt {
+            prompt.shown = None;
+        }
+        bench_trace("dialog_layout_end", generation);
+        true
     }
 
     fn set_shortcut_viewer(&mut self, open: bool) {
@@ -2540,11 +2998,47 @@ impl Application {
         });
     }
 
-    fn select_window_action(&mut self, action: WindowMenuAction) {
-        self.window_menu.highlighted = Some(action.clone());
-        if let Some(dialog) = self.dialog_scene() {
-            self.window_menu.scroll = dialog.menu_action_scroll(&action);
+    fn hover_window_action(&mut self, action: WindowMenuAction) {
+        if let Some(dialog) = &mut self.dialog {
+            Rc::make_mut(dialog).set_menu_focus(&action);
         }
+        self.window_menu.hover(action);
+        self.refresh_client_view();
+    }
+
+    fn window_menu_hit_scene(&self) -> Option<(Rc<DialogScene>, SceneRect)> {
+        if !self.window_menu.open {
+            return None;
+        }
+        let scene = self.dialog_scene()?;
+        let bounds = if self
+            .window
+            .as_ref()
+            .is_some_and(|state| state.native.is_rune())
+        {
+            #[cfg(feature = "candidate-rune")]
+            {
+                self.presented_rune_dialog(DialogKindTag::WindowMenu)?
+                    .bounds
+            }
+            #[cfg(not(feature = "candidate-rune"))]
+            return None;
+        } else {
+            scene.bounds
+        };
+        Some((scene, bounds))
+    }
+
+    fn select_window_action(&mut self, action: WindowMenuAction) {
+        if let Some(dialog) = self.dialog_scene() {
+            let scroll = dialog.menu_action_scroll(&action);
+            if scroll == self.window_menu.scroll {
+                self.hover_window_action(action);
+                return;
+            }
+            self.window_menu.scroll = scroll;
+        }
+        self.window_menu.hover(action);
         self.dialog = None;
         self.refresh_client_view();
     }
@@ -2582,10 +3076,8 @@ impl Application {
                 }
                 self.change_dialog(|app| {
                     app.window_menu.open = false;
-                    app.close_prompt = Some(ClosePrompt {
-                        target: PromptTarget::QuitOtherWindow(action),
-                        scroll: 0.0,
-                    });
+                    app.close_prompt =
+                        Some(ClosePrompt::new(PromptTarget::QuitOtherWindow(action)));
                 });
             }
         }
@@ -2675,7 +3167,6 @@ impl Application {
             if open && let Some(snapshot) = app.workspace_model.snapshot() {
                 app.attention_inbox.select(snapshot, 0);
             }
-            app.presentation.invalidate();
         });
     }
 
@@ -2759,28 +3250,42 @@ impl Application {
         true
     }
 
-    /// Local input retires a pane action and a Stack close that still await their answers.
+    /// An intervening interaction retires actions waiting on Runtime.
     fn forget_pending(&mut self) {
         self.pending_pane = None;
         self.pending_close = None;
+        self.pending_picker = None;
     }
 
     /// Opens or closes a dialog, reporting the terminal's focus change with it.
     fn change_dialog(&mut self, change: impl FnOnce(&mut Self)) {
+        self.presentation.popup_close = None;
         self.forget_pending();
         let was_terminal_focused =
             terminal_focused(self.window_focused, self.workspace_focus) && !self.dialog_open();
         self.cancel_terminal_scroll();
         self.cancel_pointer_sequence();
         let inbox = self.attention_inbox.open;
+        let held_dialog = self.dialog_open() && !self.rune_dialog_open();
         change(self);
         self.dialog = None;
         self.next_dialog_age = None;
         if !self.dialog_open() {
             self.dialog_texts = DialogTexts::default();
         }
-        if inbox != self.attention_inbox.open {
+        let inbox_changed = inbox != self.attention_inbox.open;
+        if inbox_changed {
             self.workspace_update |= LAYOUT_WORKSPACE;
+        }
+        if inbox_changed
+            || cfg!(feature = "candidate-rune")
+                && (held_dialog || self.dialog_open() && !self.rune_dialog_open())
+                && self
+                    .window
+                    .as_ref()
+                    .is_some_and(|state| state.native.is_rune())
+        {
+            self.presentation.invalidate();
         }
         let is_terminal_focused =
             terminal_focused(self.window_focused, self.workspace_focus) && !self.dialog_open();
@@ -2852,10 +3357,7 @@ impl Application {
         true
     }
 
-    /// While the close prompt is open, Enter sends its close, Escape dismisses it, the
-    /// viewer's navigation keys scroll it, and other keys reach nothing. An Enter inside a
-    /// Stack close's confirmation delay is discarded: the prompt stays, and nothing is sent
-    /// then or later.
+    /// Escape dismisses the prompt. Enter before admission is consumed without confirming.
     fn handle_close_prompt_key(&mut self, event: &ShortcutKey) -> bool {
         if self.close_prompt.is_none()
             || !self
@@ -2952,14 +3454,10 @@ impl Application {
             return;
         }
         self.change_dialog(|app| {
-            app.close_prompt = Some(ClosePrompt {
-                target: PromptTarget::CloseColumn {
-                    scope,
-                    changed,
-                    shown: None,
-                },
-                scroll: 0.0,
-            })
+            app.close_prompt = Some(ClosePrompt::new(PromptTarget::CloseColumn {
+                scope,
+                changed,
+            }))
         });
     }
 
@@ -2984,10 +3482,7 @@ impl Application {
                 app.shortcut_viewer.open = false;
                 app.window_menu.open = false;
                 app.shortcut_viewer.scroll = 0.0;
-                app.close_prompt = Some(ClosePrompt {
-                    target: PromptTarget::QuitWindow,
-                    scroll: 0.0,
-                })
+                app.close_prompt = Some(ClosePrompt::new(PromptTarget::QuitWindow))
             }),
             Some(QuitStep::Stop(action)) => self.send_stop(action),
             _ => {}
@@ -3007,9 +3502,37 @@ impl Application {
     /// Offers a key to Venus's own shortcuts in precedence order; true when one took it, so
     /// it reaches no terminal.
     fn handle_shortcut_key(&mut self, event: &ShortcutKey) -> bool {
-        if event.state == ElementState::Pressed {
-            self.forget_pending();
+        let fresh =
+            shortcut_is_ready(event.state, event.repeat) && !modifier_key(event.physical_key);
+        if fresh && let Some(PopupClose::Waiting(_, entry)) = &mut self.presentation.popup_close {
+            *entry = None;
         }
+        if fresh
+            && !self.dialog_open()
+            && !self.input_locked()
+            && let PhysicalKey::Code(code) = event.physical_key
+            && let Some(snapshot) = self.workspace_model.snapshot()
+            && active_popup(snapshot).is_some()
+            && popup_shortcut(code, self.input.modifiers(), snapshot, false).is_some()
+            && let Some(transport) = &self.workspace_transport
+        {
+            self.apply_workspace_events(transport.catch_up());
+        }
+        let popup_close = fresh
+            .then(|| self.presentation.popup_close.take())
+            .flatten();
+        let pending_picker = if event.state == ElementState::Pressed {
+            let pending = self.pending_picker.take();
+            self.forget_pending();
+            if !fresh {
+                self.pending_picker = pending;
+                None
+            } else {
+                pending
+            }
+        } else {
+            None
+        };
         let locked = self.input_locked();
         self.input
             .suppresses_retired_key(event.physical_key, event.state, event.repeat)
@@ -3023,7 +3546,7 @@ impl Application {
             || self.handle_shortcut_viewer_key(event)
             || (locked && self.dialog_open())
             || (!locked && self.handle_link_copy(event.physical_key, event.state, event.repeat))
-            || self.handle_workspace_key(event)
+            || self.handle_workspace_key(event, pending_picker, popup_close)
     }
 
     /// Runtime toggles the current value, which may have changed since Venus last read it.
@@ -3181,11 +3704,7 @@ impl Application {
         {
             return None;
         }
-        let state = self.window.as_ref()?;
-        Some(terminal_screen(
-            self.workspace_scene().as_deref(),
-            state.renderer.size(),
-        ))
+        self.window.as_ref()?.grid_screen(self.workspace.as_deref())
     }
 
     fn scene_matches_grid(scene: &Scene, size: SurfaceSize) -> bool {
@@ -3195,10 +3714,7 @@ impl Application {
     fn scrollback_label(&self, workspace: Option<&WorkspaceScene>) -> Option<String> {
         let state = self.window.as_ref()?;
         let scene = self.terminal.model.scene()?;
-        let size = surface_size(
-            terminal_screen(workspace, state.renderer.size()),
-            state.renderer.metrics(),
-        )?;
+        let size = surface_size(state.grid_screen(workspace)?, state.renderer.metrics())?;
         if !Self::scene_matches_grid(scene, size) {
             return None;
         }
@@ -3239,8 +3755,7 @@ impl Application {
     fn presentation_candidate(&self, workspace: Option<&WorkspaceScene>) -> PresentationIdentity {
         let revision = self.terminal_scene_for_presentation().and_then(|scene| {
             let state = self.window.as_ref()?;
-            let screen = terminal_screen(workspace, state.renderer.size());
-            surface_size(screen, state.renderer.metrics())
+            surface_size(state.grid_screen(workspace)?, state.renderer.metrics())
                 .filter(|&size| {
                     matches!(state.native, NativeWindow::Winit { .. })
                         || Self::scene_matches_grid(scene, size)
@@ -3256,6 +3771,25 @@ impl Application {
         let update = self.workspace_update;
         self.workspace_update &= RESIZE_WORKSPACE;
         self.next_age = None;
+        #[cfg(feature = "candidate-rune")]
+        if self.workspace_model.snapshot().is_none()
+            && let Some(WindowState {
+                native: NativeWindow::Rune(window),
+                renderer,
+                scale_factor,
+                ..
+            }) = &self.window
+            && window.bind(rune_host::layout::Layout::project(
+                renderer,
+                *scale_factor as f32,
+                None,
+                self.workspace_socket.is_none(),
+                None,
+            ))
+        {
+            self.presentation.invalidate();
+            self.cancel_native_pointer_sequence(false);
+        }
         let (Some(state), Some(snapshot)) = (self.window.as_mut(), self.workspace_model.snapshot())
         else {
             return;
@@ -3351,6 +3885,19 @@ impl Application {
             !Self::chrome_focus_retained(&scene, self.workspace_focus, self.sidebar_row.as_deref());
         if focus_lost {
             scene.set_hints(hints(&mut state.renderer, WorkspaceFocus::Terminal), &bar);
+        }
+        #[cfg(feature = "candidate-rune")]
+        if let NativeWindow::Rune(window) = &state.native
+            && window.bind(rune_host::layout::Layout::project(
+                &state.renderer,
+                state.scale_factor as f32,
+                Some(&mut scene),
+                false,
+                active_popup(snapshot).map(|popup| popup.id.as_str()),
+            ))
+        {
+            self.presentation.invalidate();
+            self.cancel_native_pointer_sequence(false);
         }
         self.tab_scroll = scene.tab_scroll();
         self.pane_scroll = scene.pane_scroll();
@@ -3506,6 +4053,9 @@ impl Application {
         self.cancel_terminal_scroll();
         let sidebar_scroll = self.sidebar_scroll;
         self.workspace_focus = focus;
+        if focus != WorkspaceFocus::Terminal {
+            self.presentation.popup_close = None;
+        }
         if focus == WorkspaceFocus::Sidebar {
             self.reveal_sidebar_row();
         }
@@ -3681,6 +4231,7 @@ impl Application {
     fn set_orbit_attachment(&mut self, endpoint: Option<Vec<u8>>, live: bool) {
         // Every path below swaps in another view or replaces this one's transport.
         self.attachments += 1;
+        self.presentation.terminal_presented = false;
         let same_endpoint = self.terminal.active_endpoint == endpoint;
         // A terminal that stays visible in another column keeps its view; one that Orbit
         // still owes an ordered viewport response reattaches after the retry delay, giving
@@ -3707,13 +4258,7 @@ impl Application {
         {
             self.send(ClientMessage::Selection(SelectionAction::Cancel));
         }
-        self.terminal.terminal_scroll.reset();
-        self.terminal.selection_scroll.reset();
-        self.terminal.pending_viewport = None;
-        self.terminal.pending_return_to_live = false;
-        self.terminal.deferred_selection.clear();
-        self.terminal.selection_gate = SelectionGate::Ready;
-        if let Some(message) = self.input.retire_orbit_generation() {
+        if let Some(message) = self.reset_terminal_interaction() {
             self.send(message);
         }
         if !same_endpoint
@@ -3797,6 +4342,7 @@ impl Application {
             ModelEffect::Resource(resource) => {
                 let referenced = self.sweep_images();
                 if let Some(state) = &mut self.window
+                    && !state.native.awaiting_rune_replacement()
                     && let Err(error) = state.renderer.upload_image(resource, &referenced)
                 {
                     report(format!("image not shown: {error}"));
@@ -3819,6 +4365,9 @@ impl Application {
         let Some(state) = &self.window else {
             return;
         };
+        if state.native.awaiting_rune_replacement() {
+            return;
+        }
         let referenced =
             image_references(std::iter::once(&self.terminal).chain(&self.column_views));
         let resident = state.renderer.image_resident();
@@ -3853,6 +4402,22 @@ impl Application {
         self.sweep_images();
     }
 
+    #[cfg(feature = "candidate-rune")]
+    fn resync_lost_device_images(&mut self) {
+        for view in std::iter::once(&mut self.terminal).chain(&mut self.column_views) {
+            view.refusal_resync = RefusalResync::default();
+        }
+        if self.terminal.model.holds_images() {
+            self.resync_terminal_images();
+        }
+        for index in 0..self.column_views.len() {
+            if self.column_views[index].model.holds_images() {
+                self.resync_column_images(index);
+            }
+        }
+        self.sweep_images();
+    }
+
     /// Frees the resources that no attachment or current frame keeps, also while redraws are
     /// withheld, and returns the resources current frames reference (VEN-C31).
     fn sweep_images(&mut self) -> HashSet<ImageKey> {
@@ -3877,15 +4442,9 @@ impl Application {
         let Some(socket) = self.terminal.orbit_socket.clone() else {
             return;
         };
-        if let Some(message) = self.input.retire_orbit_generation() {
+        if let Some(message) = self.reset_terminal_interaction() {
             self.send(message);
         }
-        self.terminal.terminal_scroll.reset();
-        self.terminal.selection_scroll.reset();
-        self.terminal.pending_viewport = None;
-        self.terminal.pending_return_to_live = false;
-        self.terminal.deferred_selection.clear();
-        self.terminal.selection_gate = SelectionGate::Ready;
         self.reset_cursor_animation();
         self.terminal.transport = None;
         self.terminal.orbit_retry.reset();
@@ -3930,8 +4489,7 @@ impl Application {
             return;
         }
         self.terminal.model.prepare_reconnect();
-        self.terminal.terminal_scroll.reset();
-        self.terminal.pending_viewport = None;
+        self.reset_terminal_interaction();
         self.reset_cursor_animation();
         self.terminal.retry_suppressed = false;
         self.terminal.last_resize = None;
@@ -3998,7 +4556,7 @@ impl Application {
             TransportEvent::Server(ServerMessage::Busy) if retryable_busy => {
                 schedule_retry = apply_retryable_loss(
                     &mut view.model,
-                    "Orbit already has a departing presentation client; retrying".into(),
+                    MANAGED_BUSY_RETRY_DETAIL.into(),
                     view.retry_suppressed,
                 );
             }
@@ -4094,9 +4652,10 @@ impl Application {
 
     /// Size every other column's attached terminal to its own column.
     fn send_column_resizes(&mut self) {
-        let Some(metrics) = self.window.as_ref().map(|state| state.renderer.metrics()) else {
+        let Some(state) = &self.window else {
             return;
         };
+        let metrics = state.renderer.metrics();
         let Some(workspace) = self.workspace_scene() else {
             return;
         };
@@ -4113,7 +4672,18 @@ impl Application {
             else {
                 continue;
             };
-            let Some(size) = surface_size(rect_screen(column.terminal), metrics) else {
+            let screen = rect_screen(column.terminal);
+            #[cfg(feature = "candidate-rune")]
+            let screen = if let NativeWindow::Rune(window) = &state.native {
+                let layout = window.layout.borrow();
+                let Some(slot) = layout.peer(column.index) else {
+                    continue;
+                };
+                rect_screen(slot.viewport)
+            } else {
+                screen
+            };
+            let Some(size) = surface_size(screen, metrics) else {
                 view.model.set_venus_notice(
                     LocalNoticeSource::Resize,
                     "Window dimensions are outside Orbit's accepted surface range",
@@ -4185,6 +4755,20 @@ impl Application {
         self.workspace_transport
             .as_ref()
             .map_or_else(Vec::new, WorkspaceTransport::drain_events)
+    }
+
+    fn confirm_turn_deadline(&self) -> Option<Instant> {
+        self.close_prompt
+            .as_ref()?
+            .confirm_turn_deadline(self.turns)
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    fn pending_deadline(&self) -> Option<Instant> {
+        [self.terminal.input_deadline(), self.confirm_turn_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Advance before sleep, then wait until the returned deadline or indefinitely on None.
@@ -4331,10 +4915,9 @@ impl Application {
             self.marker_wake = next_marker;
             self.native_requests.redraw = true;
         }
-        let animation_active = self
-            .window
-            .as_ref()
-            .is_some_and(|state| state.renderer.cursor_animation_active());
+        let animation_active = self.window.as_ref().is_some_and(|state| {
+            !state.native.is_rune() && state.renderer.cursor_animation_active()
+        });
         if update_animation_deadline(
             animation_active,
             cursor_animation_allowed(self.window_focused, self.window_occluded),
@@ -4371,6 +4954,7 @@ impl Application {
             self.next_age,
             quota_deadline,
             self.next_dialog_age,
+            self.confirm_turn_deadline(),
             self.next_reading,
             self.next_disk,
             self.next_gpu,
@@ -4403,6 +4987,7 @@ impl Application {
                 event,
                 WorkspaceEvent::Response(eon_workspace_protocol::v51::Response::Ended(_))
             ) {
+                self.presentation.popup_close = None;
                 self.native_requests.exit = true;
                 return;
             }
@@ -4424,6 +5009,16 @@ impl Application {
             return;
         };
         let event = match event {
+            WorkspaceEvent::PopupClosed(seq) => {
+                if self.presentation.terminal_presented && !self.workspace_model.unavailable() {
+                    self.presentation.popup_close = Some(PopupClose::Waiting(Some(seq), None));
+                }
+                return;
+            }
+            WorkspaceEvent::PopupCloseInspected(seq) => {
+                self.finish_popup_close(Some(seq));
+                return;
+            }
             WorkspaceEvent::NoWorker { detail } => WorkspaceEvent::Unavailable {
                 notice: no_worker_notice(self.workspace_model.snapshot()),
                 detail: Some(detail),
@@ -4445,7 +5040,13 @@ impl Application {
         let quit = self
             .quit
             .on_workspace(self.workspace_model.snapshot(), &event);
-        if let WorkspaceEvent::Answered { ticket, accepted } = event {
+        if let WorkspaceEvent::Answered {
+            ticket,
+            accepted,
+            popup,
+        } = event
+        {
+            self.answer_picker(ticket, popup);
             self.settle_pane_action(Some((ticket, accepted)));
             // A refused action's notice is new even when it repeats a poll's or an earlier one.
             // Runtime's question about a Stack close refuses nothing: it opens the prompt.
@@ -4466,8 +5067,19 @@ impl Application {
             WorkspaceEvent::Response(eon_workspace_protocol::v51::Response::Snapshot(next)) => {
                 Some(next)
             }
+            WorkspaceEvent::Unavailable { .. }
+            | WorkspaceEvent::Response(WorkspaceResponse::Failure(_)) => {
+                self.presentation.popup_close = None;
+                None
+            }
             _ => None,
         };
+        if self.pending_picker.as_ref().is_some_and(|pending| {
+            next.is_some_and(|snapshot| !pending.in_scope(snapshot))
+                || matches!(event, WorkspaceEvent::Unavailable { .. })
+        }) {
+            self.pending_picker = None;
+        }
         let received_snapshot = next.is_some();
         let snapshot_changed = received_snapshot && current != next;
         let changes = current.zip(next).filter(|(before, after)| before != after);
@@ -4509,6 +5121,30 @@ impl Application {
             .unwrap_or(0);
         let unavailable = matches!(&event, WorkspaceEvent::Unavailable { .. });
         let quota_expired = unavailable && self.workspace_model.snapshot().is_some_and(has_quota);
+        if let Some((before, after)) = changes {
+            let old = active_popup(before).map(|popup| &popup.id);
+            let shown = active_popup(after).map(|popup| &popup.id);
+            let tab = after.tabs.iter().find(|tab| tab.id == after.active_tab);
+            let retained = tab.is_some_and(|tab| tab.popups.iter().any(|p| Some(&p.id) == old));
+            let switched = old != shown && shown.is_some() && (old.is_none() || retained);
+            if switched
+                || before.generation != after.generation
+                || before.workspace != after.workspace
+                || before.active_workspace != after.active_workspace
+                || before.active_tab != after.active_tab
+                || before.entries != after.entries
+                || lock_changed
+            {
+                self.presentation.popup_close = None;
+            } else if old != shown && self.presentation.terminal_presented {
+                let close = if tab.is_some_and(|tab| tab.pending) {
+                    PopupClose::Waiting(None, None)
+                } else {
+                    PopupClose::Ready
+                };
+                self.presentation.popup_close.get_or_insert(close);
+            }
+        }
         let (view_changed, workspace_changed) = match event {
             WorkspaceEvent::Response(eon_workspace_protocol::v51::Response::Failure(failure))
                 if failure.code == "stop-incomplete" =>
@@ -4533,8 +5169,10 @@ impl Application {
             WorkspaceEvent::Answered { .. }
             | WorkspaceEvent::Slow
             | WorkspaceEvent::Degraded { .. }
-            | WorkspaceEvent::NoWorker { .. } => {
-                unreachable!("answers, slow and degraded reports return above; no-worker is worded")
+            | WorkspaceEvent::NoWorker { .. }
+            | WorkspaceEvent::PopupClosed(..)
+            | WorkspaceEvent::PopupCloseInspected(_) => {
+                unreachable!("workspace notifications return above")
             }
         };
         if dialog_changed {
@@ -4627,6 +5265,7 @@ impl Application {
         if received_snapshot {
             self.settle_pane_action(None);
             self.settle_attention_jump(None);
+            self.finish_popup_close(None);
         } else if unavailable {
             // Workspace loss ends a pending jump with focus on its row, beside the notice.
             self.attention_jump = None;
@@ -4672,14 +5311,6 @@ impl Application {
             WorkspaceHeaderAction::ToggleShortcuts => {
                 self.set_shortcut_viewer(!self.shortcut_viewer.open);
             }
-            // The workspace label uses the picker's Focus intent.
-            WorkspaceHeaderAction::PickWorkspace => {
-                if let Some(action) = invoke_popup(snapshot, WORKSPACES_ENTRY, false)
-                    && self.request_workspace(action)
-                {
-                    self.set_workspace_focus(WorkspaceFocus::Terminal);
-                }
-            }
         }
     }
 
@@ -4717,6 +5348,10 @@ impl Application {
             bench_trace("input_rejected", "unpublished-request-geometry");
             return false;
         }
+        self.request_workspace_action(action)
+    }
+
+    fn request_workspace_action(&mut self, action: WorkspaceAction) -> bool {
         if self.warning_close_last_tab
             && let Some(tab) = self
                 .workspace_model
@@ -4724,10 +5359,7 @@ impl Application {
                 .and_then(|snapshot| final_close_tab(snapshot, &action))
         {
             self.change_dialog(|app| {
-                app.close_prompt = Some(ClosePrompt {
-                    target: PromptTarget::CloseTab { tab, action },
-                    scroll: 0.0,
-                })
+                app.close_prompt = Some(ClosePrompt::new(PromptTarget::CloseTab { tab, action }))
             });
             return false;
         }
@@ -4866,7 +5498,138 @@ impl Application {
         }
     }
 
-    fn handle_workspace_key(&mut self, event: &ShortcutKey) -> bool {
+    fn finish_popup_close(&mut self, refresh: Option<u64>) {
+        let attached = self.workspace_model.active_attachment().is_some();
+        let close = &mut self.presentation.popup_close;
+        let waiting = |close: &mut PopupClose| {
+            matches!(close, PopupClose::Waiting(seq, _) if *seq == refresh)
+                && (refresh.is_some() || attached)
+        };
+        let Some(PopupClose::Waiting(_, entry)) = close.take_if(waiting) else {
+            return;
+        };
+        *close = (!self.presentation.terminal_presented).then_some(PopupClose::Ready);
+        let focused = attached && terminal_focused(self.window_focused, self.workspace_focus);
+        if let Some(entry) = entry
+            && let Some(snapshot) = self.workspace_model.snapshot()
+            && let Some(action) = invoke_popup(snapshot, &entry, focused)
+        {
+            *close = None;
+            self.popup_key(action, None, true);
+        }
+    }
+
+    fn popup_key(&mut self, action: WorkspaceAction, pending: Option<PendingPicker>, closed: bool) {
+        let Some(snapshot) = self.workspace_model.snapshot() else {
+            return;
+        };
+        let WorkspaceAction::InvokePopup {
+            tab, entry, intent, ..
+        } = &action
+        else {
+            return;
+        };
+        let picker = entry == shortcuts::WORKSPACES_ENTRY;
+        if picker
+            && let Some(mut pending) = pending
+            && pending.in_scope(snapshot)
+            && terminal_focused(self.window_focused, self.workspace_focus)
+        {
+            if pending.ticket.is_some() {
+                pending.confirm = true;
+                self.pending_picker = Some(pending);
+                return;
+            }
+            if *intent == InvokeIntent::Toggle {
+                // The opening reply supplied this target even if its first frame is pending.
+                self.queue_workspace(action);
+                return;
+            }
+        }
+        if !closed && !self.workspace_key_admitted(picker) {
+            return;
+        }
+        let pending = picker.then(|| PendingPicker {
+            workspace: snapshot.workspace.clone(),
+            tab: tab.clone(),
+            ticket: None,
+            instance: active_popup(snapshot)
+                .filter(|popup| popup.entry == *entry && *intent == InvokeIntent::Toggle)
+                .map(|popup| popup.id.clone()),
+            confirm: false,
+        });
+        if let Some(ticket) = self.queue_workspace_ticket(action) {
+            self.set_workspace_focus(WorkspaceFocus::Terminal);
+            self.pending_picker = pending.map(|mut pending| {
+                pending.ticket = Some(ticket);
+                pending
+            });
+        }
+    }
+
+    fn answer_picker(&mut self, ticket: u64, popup: Option<(String, PopupTarget)>) {
+        let Some(mut pending) = self
+            .pending_picker
+            .take_if(|pending| pending.ticket == Some(ticket))
+        else {
+            return;
+        };
+        let Some((workspace, target)) = popup else {
+            return;
+        };
+        if pending.workspace != workspace
+            || pending.tab != target.tab
+            || pending.instance.as_ref() == Some(&target.instance)
+            || !terminal_focused(self.window_focused, self.workspace_focus)
+            || self.dialog_open()
+            || !self.workspace_model.snapshot().is_some_and(|snapshot| {
+                pending.in_scope(snapshot)
+                    && active_popup(snapshot).is_some_and(|popup| {
+                        popup.entry == shortcuts::WORKSPACES_ENTRY && popup.id == target.instance
+                    })
+            })
+        {
+            return;
+        }
+        if pending.confirm {
+            self.queue_workspace(WorkspaceAction::InvokePopup {
+                tab: target.tab,
+                entry: shortcuts::WORKSPACES_ENTRY.into(),
+                expected_instance: Some(target.instance),
+                intent: InvokeIntent::Toggle,
+            });
+        } else {
+            pending.ticket = None;
+            pending.instance = Some(target.instance);
+            self.pending_picker = Some(pending);
+        }
+    }
+
+    fn workspace_key_admitted(&self, needs_geometry: bool) -> bool {
+        self.presentation.has_presented_geometry()
+            || !needs_geometry
+                && self.window_focused
+                && !self.window_occluded
+                && !self.initial_scale_pending
+                && !self.workspace_model.unavailable()
+                && self.render_notice.is_none()
+                && self.window.as_ref().is_some_and(|state| {
+                    #[cfg(feature = "candidate-rune")]
+                    if let NativeWindow::Rune(window) = &state.native
+                        && (!window.output.get() || window.withdrawn.get() || window.covered.get())
+                    {
+                        return false;
+                    }
+                    !state.renderer.device_lost()
+                })
+    }
+
+    fn handle_workspace_key(
+        &mut self,
+        event: &ShortcutKey,
+        pending_picker: Option<PendingPicker>,
+        popup_close: Option<PopupClose>,
+    ) -> bool {
         let Some(snapshot) = self.workspace_model.snapshot() else {
             return false;
         };
@@ -4956,11 +5719,10 @@ impl Application {
                         || action.is_some()),
         ) {
             if event.state == ElementState::Pressed {
-                self.forget_pending();
                 if opens_window && !event.repeat {
                     self.open_new_window();
                 } else if quits && !event.repeat {
-                    if self.presentation.has_presented_geometry() {
+                    if self.workspace_key_admitted(false) {
                         self.begin_quit();
                     }
                 } else if toggles_hints && !event.repeat {
@@ -4985,8 +5747,22 @@ impl Application {
                     self.set_workspace_focus(WorkspaceFocus::Terminal);
                 } else if let Some(action) = action
                     .filter(|action| sends_workspace_shortcut(action, event.state, event.repeat))
-                    && self.presentation.has_presented_geometry()
                 {
+                    if let WorkspaceAction::InvokePopup { entry, .. } = &action {
+                        if let Some(PopupClose::Waiting(seq, _)) = popup_close {
+                            self.presentation.popup_close =
+                                Some(PopupClose::Waiting(seq, Some(entry.clone())));
+                        } else {
+                            self.popup_key(action, pending_picker, popup_close.is_some());
+                        }
+                        return true;
+                    }
+                    if !self.workspace_key_admitted(matches!(
+                        action,
+                        WorkspaceAction::CreateColumn | WorkspaceAction::MovePaneSideways(_)
+                    )) {
+                        return true;
+                    }
                     if opens_column && !self.fits_another_column() {
                         if self.workspace_model.reject_action(format!(
                             "No room for another column: each needs at least \
@@ -4996,10 +5772,7 @@ impl Application {
                         }
                         return true;
                     }
-                    let popup = matches!(action, WorkspaceAction::InvokePopup { .. });
-                    if self.request_workspace(action) && popup {
-                        self.set_workspace_focus(WorkspaceFocus::Terminal);
-                    }
+                    self.request_workspace_action(action);
                 }
             }
             return true;
@@ -5068,7 +5841,6 @@ impl Application {
                     cycle_header_focus(
                         focus,
                         modifiers == session::Modifiers::SHIFT,
-                        shows(WorkspaceHeaderControl::Workspaces),
                         shows(WorkspaceHeaderControl::Shortcuts),
                         shows(WorkspaceHeaderControl::WindowMenu),
                     )
@@ -5081,6 +5853,15 @@ impl Application {
                 && matches!(code, KeyCode::Enter | KeyCode::Space)
                 && modifiers == session::Modifiers::empty()
             {
+                if matches!(
+                    focus,
+                    WorkspaceFocus::PaneAction(PaneHeaderAction::Close)
+                        | WorkspaceFocus::Header(WorkspaceHeaderControl::CloseTab)
+                ) {
+                    let _ =
+                        self.input
+                            .consumes_shortcut(event.physical_key, event.state, false, true);
+                }
                 if let WorkspaceFocus::PaneAction(action) = focus {
                     if let Some(id) = self.workspace_scene().and_then(|scene| {
                         scene
@@ -5160,9 +5941,10 @@ impl Application {
                 ) {
                     self.set_workspace_focus(WorkspaceFocus::Panes);
                 }
-                self.send_workspace(CommonAction::Focus(shortcuts::workspace_direction(
-                    direction,
-                )));
+                if self.workspace_key_admitted(false) {
+                    let action = CommonAction::Focus(shortcuts::workspace_direction(direction));
+                    self.request_workspace_action(WorkspaceAction::Workspace(action));
+                }
             }
         }
         true
@@ -5215,7 +5997,7 @@ impl Application {
             TransportEvent::Server(ServerMessage::Busy) if retryable_busy => {
                 schedule_retry = apply_retryable_loss(
                     &mut self.terminal.model,
-                    "Orbit already has a departing presentation client; retrying".into(),
+                    MANAGED_BUSY_RETRY_DETAIL.into(),
                     self.terminal.retry_suppressed,
                 );
             }
@@ -5375,11 +6157,7 @@ impl Application {
                 }
                 if !was_attached && self.terminal.model.is_attached() {
                     self.terminal.orbit_retry.reset();
-                    self.terminal.deferred_selection.clear();
-                    self.terminal.selection_gate = SelectionGate::Ready;
-                    self.terminal.selection_scroll.reset();
-                    self.terminal.pending_viewport = None;
-                    self.input.retire_orbit_generation();
+                    self.reset_terminal_interaction();
                     self.send_resize();
                     if let Some(message) = self.input.latest_focus() {
                         self.send(message);
@@ -5413,13 +6191,7 @@ impl Application {
             TransportEvent::Lost(detail) => self.terminal.model.mark_lost(detail),
         }
         if retryable_event || self.terminal.model.is_terminal() {
-            self.terminal.terminal_scroll.reset();
-            self.terminal.selection_scroll.reset();
-            self.terminal.pending_viewport = None;
-            self.terminal.pending_return_to_live = false;
-            self.terminal.deferred_selection.clear();
-            self.terminal.selection_gate = SelectionGate::Ready;
-            self.input.retire_orbit_generation();
+            self.reset_terminal_interaction();
             self.reset_cursor_animation();
             self.terminal.transport = None;
             self.presentation.invalidate();
@@ -5517,6 +6289,13 @@ impl Application {
 
     fn link_viewport(&self, workspace: Option<&WorkspaceScene>) -> Option<(SceneRect, SceneRect)> {
         let state = self.window.as_ref()?;
+        #[cfg(feature = "candidate-rune")]
+        if let NativeWindow::Rune(window) = &state.native {
+            let layout = window.layout.borrow();
+            let slot = layout.selected()?;
+            return (window.drawn.get() & (1 << slot.mark) != 0)
+                .then_some((slot.viewport, slot.clip?));
+        }
         if let Some(workspace) = workspace {
             Some((workspace.terminal, workspace.visible_terminal()?))
         } else {
@@ -5779,7 +6558,16 @@ impl Application {
                 &self.terminal,
             ));
         }
-        let dialog = self.prepare_dialog();
+        let hosted = self
+            .window
+            .as_ref()
+            .is_some_and(|state| state.native.is_rune());
+        #[cfg(feature = "candidate-rune")]
+        if hosted {
+            self.prepare_rune_dialog();
+        }
+        // The compositor measures held Rune dialogs at draw.
+        let dialog = (!hosted).then(|| self.prepare_dialog()).flatten();
         let workspace = self.workspace_scene();
         let candidate = self.presentation_candidate(workspace.as_deref());
         if !self.link_surface_available(self.links.unshifted) {
@@ -5805,15 +6593,13 @@ impl Application {
         let scrollback_label = self.scrollback_label(workspace.as_deref());
         let scrollback_rect = self.scrollback_rect(workspace.as_deref());
         let workspace_focus = self.workspace_focus;
-        let ime_allowed = !self.dialog_open()
-            && ime_allowed(
-                self.window_focused,
-                workspace_focus,
-                self.terminal.model.is_attached(),
-            );
+        let ime_allowed = self.terminal_ime_allowed();
         #[cfg(feature = "candidate-rune")]
         let retire_paste = !ime_allowed || self.input_locked();
-        let pointer_icon = self.pointer_icon(dialog.is_some(), scrollback_rect);
+        let pointer_icon = self.pointer_icon(
+            dialog.is_some() || hosted && self.dialog_open(),
+            scrollback_rect,
+        );
         let Some(state) = &mut self.window else {
             return;
         };
@@ -5824,15 +6610,9 @@ impl Application {
                 .map(|scene| scene.title.as_str()),
             self.render_notice.as_deref(),
         ));
-        let caret = self
-            .terminal
-            .model
-            .scene()
-            .and_then(|scene| scene.cursor)
-            .map(|cursor| {
+        let caret_area = |origin: (f32, f32)| {
+            self.terminal.model.scene()?.cursor.map(|cursor| {
                 let metrics = state.renderer.metrics();
-                let scene = workspace.as_deref().filter(|_| !state.native.is_rune());
-                let origin = terminal_origin(scene);
                 let left =
                     origin.0 + metrics.padding + f32::from(cursor.leading_column()) * metrics.width;
                 let top = origin.1 + metrics.padding + f32::from(cursor.row) * metrics.height;
@@ -5840,7 +6620,35 @@ impl Application {
                     PhysicalPosition::new(f64::from(left), f64::from(top)),
                     PhysicalSize::new(f64::from(metrics.width * 2.0), f64::from(metrics.height)),
                 )
-            });
+            })
+        };
+        let caret = match &state.native {
+            #[cfg(feature = "candidate-rune")]
+            NativeWindow::Rune(window) => {
+                let layout = window.layout.borrow();
+                layout
+                    .selected()
+                    .filter(|slot| window.drawn.get() & (1 << slot.mark) != 0)
+                    .and_then(|slot| {
+                        let clip = slot.clip?;
+                        Some(
+                            caret_area((slot.viewport.left, slot.viewport.top))
+                                .filter(|(at, _)| clip.contains(at.x as f32, at.y as f32))
+                                .unwrap_or((
+                                    PhysicalPosition::new(
+                                        f64::from(clip.left),
+                                        f64::from(clip.top),
+                                    ),
+                                    PhysicalSize::new(1.0, 1.0),
+                                )),
+                        )
+                    })
+            }
+            _ => {
+                let scene = workspace.as_deref().filter(|_| !state.native.is_rune());
+                caret_area(terminal_origin(scene))
+            }
+        };
         state.sync_ime(ime_allowed, caret);
         #[cfg(feature = "candidate-rune")]
         if retire_paste && let NativeWindow::Rune(window) = &state.native {
@@ -5865,7 +6673,57 @@ impl Application {
         self.native_requests.redraw = true;
     }
 
+    fn terminal_text_allowed(&self) -> bool {
+        self.window.as_ref().is_none_or(|state| {
+            #[cfg(feature = "candidate-rune")]
+            if let NativeWindow::Rune(window) = &state.native
+                && window.recovery.get() != RuneRecovery::Ready
+            {
+                return false;
+            }
+            !state.renderer.device_lost()
+        })
+    }
+
+    fn terminal_ime_allowed(&self) -> bool {
+        self.terminal_text_allowed()
+            && !self.dialog_open()
+            && ime_allowed(
+                self.window_focused,
+                self.workspace_focus,
+                self.terminal.model.is_attached(),
+            )
+    }
+
     fn send(&mut self, message: ClientMessage) -> bool {
+        if matches!(message, ClientMessage::Key(_) | ClientMessage::Paste(_))
+            && !self.terminal_text_allowed()
+        {
+            bench_trace("input_rejected", "device-lost");
+            return false;
+        }
+        #[cfg(feature = "candidate-rune")]
+        if let Some(WindowState {
+            native: NativeWindow::Rune(window),
+            ..
+        }) = &self.window
+            && matches!(
+                &message,
+                ClientMessage::Mouse(_)
+                    | ClientMessage::ScrollVertical { .. }
+                    | ClientMessage::Selection(
+                        SelectionAction::Begin { .. }
+                            | SelectionAction::Update { .. }
+                            | SelectionAction::Finish { .. }
+                            | SelectionAction::Autoscroll { .. }
+                    )
+            )
+            && (self.presentation.presented_revision().is_none()
+                || window.drawn.get() & (1 << rune_host::layout::SELECTED) == 0)
+        {
+            bench_trace("input_rejected", "unpublished-request-geometry");
+            return false;
+        }
         let pending = match &message {
             ClientMessage::ScrollVertical { rows, .. } => Some(PendingViewportRequest::Scroll {
                 rows: *rows,
@@ -5917,7 +6775,12 @@ impl Application {
             self.terminal.pending_return_to_live = true;
             return true;
         }
-        bench_trace("terminal_queue", "attempt");
+        let trace_kind = if matches!(message, ClientMessage::Focus(_)) {
+            "focus"
+        } else {
+            "attempt"
+        };
+        bench_trace("terminal_queue", trace_kind);
         if let Err(error) = transport.send(message) {
             bench_trace("input_rejected", error);
             let detail = error.to_string();
@@ -5995,10 +6858,10 @@ impl Application {
         self.input.cancel_selection();
     }
 
-    fn cancel_native_pointer_sequence(&mut self) {
+    fn cancel_native_pointer_sequence(&mut self, _withdraw_surface: bool) {
         #[cfg(feature = "candidate-rune")]
         if let Some(NativeWindow::Rune(window)) = self.window.as_ref().map(|state| &state.native)
-            && window.withdrawn.replace(true)
+            && (window.withdrawn.get() || _withdraw_surface && window.withdrawn.replace(true))
         {
             // New deferred input may have arrived while the surface was withdrawn.
             self.clear_pointer_sequence();
@@ -6079,6 +6942,9 @@ impl Application {
     }
 
     fn paste_clipboard(&mut self) {
+        if !self.terminal_text_allowed() {
+            return;
+        }
         #[cfg(feature = "candidate-rune")]
         if rune_host::read_clipboard(self) {
             return;
@@ -6225,11 +7091,16 @@ impl Application {
         false
     }
 
-    fn render(&mut self) {
-        self.prepare_workspace();
-        bench_trace("render_begin", "");
-        self.sync_images();
-        let kinetic_active = self.advance_terminal_scroll(Instant::now());
+    fn terminal_scroll_offset(&self) -> f32 {
+        self.window.as_ref().map_or(0.0, |state| {
+            self.terminal.terminal_scroll.offset(
+                self.terminal.model.scroll_preview(),
+                f64::from(state.renderer.metrics().height),
+            )
+        })
+    }
+
+    fn reset_cursor_animation_for_frame(&mut self) {
         if !cursor_animation_allowed(self.window_focused, self.window_occluded)
             || (self.terminal.model.scene().is_some()
                 && (!self.terminal.model.is_attached()
@@ -6237,45 +7108,14 @@ impl Application {
         {
             self.reset_cursor_animation();
         }
-        let scroll_offset = self.window.as_ref().map_or(0.0, |state| {
-            self.terminal.terminal_scroll.offset(
-                self.terminal.model.scroll_preview(),
-                f64::from(state.renderer.metrics().height),
-            )
-        });
-        let unshifted = scroll_offset == 0.0;
-        let scene_started = crate::frame_time();
-        let workspace = self.workspace_scene();
-        if let Some(workspace) = &workspace {
-            workspace.column_backgrounds.replace(
-                self.workspace_model
-                    .column_backgrounds(workspace.popup_label().is_some() && self.zoomed()),
-            );
-        }
-        let dialog = self.prepare_dialog();
-        let scene_ns = crate::frame_elapsed(scene_started);
-        let candidate = self.presentation_candidate(workspace.as_deref());
-        // The frame drawn now carries its own hover, so output does not blink the highlight.
-        let hover_changed = self.hover_link(unshifted, workspace.as_deref());
-        let shown = self
-            .visible_link(unshifted, candidate)
-            .and(self.links.focus.clone());
-        let owned_status;
-        let status = if let Some(notice) = self.render_notice.as_deref() {
-            notice
-        } else {
-            owned_status = self.status_for(unshifted, candidate);
-            owned_status.as_str()
-        };
-        let preedit = self.input.preedit();
-        let workspace_focus = self.workspace_focus;
-        let link_generation = (candidate.revision.is_some()
-            && self.link_surface_available(unshifted))
-        .then_some(candidate.generation);
-        let scrollback_label = self.visible_scrollback_label(workspace.as_deref());
-        let prior_scrollback_target = self.scrollback_rect(workspace.as_deref());
-        let highlighted_link = shown.as_ref().map(|link| (link.row, link.column));
-        let hovering = dialog.is_none()
+    }
+
+    fn update_chrome_interaction(
+        &mut self,
+        workspace: Option<&WorkspaceScene>,
+        dialog_open: bool,
+    ) -> bool {
+        let hovering = !dialog_open
             && self.window_focused
             && self.links.pointer_inside
             && !self.input.pointer_busy();
@@ -6286,7 +7126,6 @@ impl Application {
         let hovered_hit = (hovering && popup_hit.is_none())
             .then(|| {
                 workspace
-                    .as_ref()
                     .and_then(|scene| scene.hit_test(self.cursor.x as f32, self.cursor.y as f32))
             })
             .flatten();
@@ -6321,17 +7160,21 @@ impl Application {
         let gpu_hovered = matches!(hovered_hit, Some(WorkspaceHit::Gpu));
         let disk_hovered = matches!(hovered_hit, Some(WorkspaceHit::Disk));
         let clock_hovered = matches!(hovered_hit, Some(WorkspaceHit::Clock));
-        let mut refresh = false;
-        let mut presented = false;
+        let overlay = hint_popup
+            || hovered_hit.is_some_and(|hit| {
+                !matches!(
+                    hit,
+                    WorkspaceHit::Terminal | WorkspaceHit::ColumnTerminal(_) | WorkspaceHit::Drag
+                )
+            });
         let Some(state) = &mut self.window else {
-            return;
+            return overlay;
         };
-        state.renderer.set_hyperlink(highlighted_link);
-        state
-            .renderer
-            .set_scrollback_label(scrollback_label.clone());
         state.renderer.set_hovered_header(hovered_header);
         state.renderer.set_quota_hovered(quota_hovered);
+        state
+            .renderer
+            .set_workspace_label_hovered(matches!(hovered_hit, Some(WorkspaceHit::WorkspaceLabel)));
         state.renderer.set_version_hovered(version_hovered);
         state.renderer.set_hint_group_hovered(
             hint_group_hovered,
@@ -6368,6 +7211,80 @@ impl Application {
             Some(HeaderPress::Control(control)) => Some(*control),
             _ => None,
         });
+        overlay
+    }
+
+    fn draw_view(&mut self, unshifted: bool, scene_started: Option<u64>) -> DrawView {
+        let workspace = self.workspace_scene();
+        if let Some(workspace) = &workspace {
+            workspace.column_backgrounds.replace(
+                self.workspace_model
+                    .column_backgrounds(workspace.popup_label().is_some() && self.zoomed()),
+            );
+        }
+        let dialog = self.prepare_dialog();
+        let scene_ns = crate::frame_elapsed(scene_started);
+        let candidate = self.presentation_candidate(workspace.as_deref());
+        // The frame drawn now carries its own hover, so output does not blink the highlight.
+        let hover_changed = self.hover_link(unshifted, workspace.as_deref());
+        let shown = self
+            .visible_link(unshifted, candidate)
+            .and(self.links.focus.clone());
+        let _overlay = self.update_chrome_interaction(workspace.as_deref(), dialog.is_some());
+        DrawView {
+            workspace,
+            dialog,
+            candidate,
+            shown,
+            hover_changed,
+            scene_ns,
+            #[cfg(feature = "candidate-rune")]
+            overlay: _overlay,
+        }
+    }
+
+    fn render(&mut self) {
+        self.prepare_workspace();
+        bench_trace("render_begin", "");
+        self.sync_images();
+        let kinetic_active = self.advance_terminal_scroll(Instant::now());
+        self.reset_cursor_animation_for_frame();
+        let scroll_offset = self.terminal_scroll_offset();
+        let unshifted = scroll_offset == 0.0;
+        let scene_started = crate::frame_time();
+        let DrawView {
+            workspace,
+            dialog,
+            candidate,
+            shown,
+            hover_changed,
+            scene_ns,
+            ..
+        } = self.draw_view(unshifted, scene_started);
+        let owned_status;
+        let status = if let Some(notice) = self.render_notice.as_deref() {
+            notice
+        } else {
+            owned_status = self.status_for(unshifted, candidate);
+            owned_status.as_str()
+        };
+        let preedit = self.input.preedit();
+        let workspace_focus = self.workspace_focus;
+        let link_generation = (candidate.revision.is_some()
+            && self.link_surface_available(unshifted))
+        .then_some(candidate.generation);
+        let scrollback_label = self.visible_scrollback_label(workspace.as_deref());
+        let prior_scrollback_target = self.scrollback_rect(workspace.as_deref());
+        let highlighted_link = shown.as_ref().map(|link| (link.row, link.column));
+        let mut refresh = false;
+        let mut presented = false;
+        let Some(state) = &mut self.window else {
+            return;
+        };
+        state.renderer.set_hyperlink(highlighted_link);
+        state
+            .renderer
+            .set_scrollback_label(scrollback_label.clone());
         match state.renderer.render(
             self.terminal.model.scene(),
             self.terminal.model.scroll_preview(),
@@ -6438,10 +7355,14 @@ impl Application {
             Ok(PresentOutcome::Occluded) => self.stop_covered_motion(),
             Ok(PresentOutcome::Recovered) => {
                 self.links.unshifted = false;
-                self.presentation.invalidate();
+                self.presentation.withdraw();
                 state.native.request_redraw();
             }
             Err(error) => {
+                if state.renderer.device_lost() {
+                    state.sync_ime(false, None);
+                    native_ime_message(&mut self.input, &mut self.terminal.model, Ime::Disabled);
+                }
                 self.terminal
                     .terminal_scroll
                     .cancel(&mut self.terminal.pending_viewport);
@@ -6473,35 +7394,39 @@ impl Application {
             self.refresh_client_view();
         }
         if presented {
-            bench_trace(
-                "present_revision",
-                format_args!("{} {:?}", candidate.generation, candidate.revision),
-            );
-            if bench_tracing()
-                && let Some(snapshot) = self.workspace_model.snapshot()
-            {
-                let selected = snapshot
-                    .tabs
-                    .iter()
-                    .find(|tab| tab.id == snapshot.active_tab);
-                bench_trace(
-                    "present",
-                    format_args!(
-                        "tab={} pane={} popup={} viewer={} inbox={} filter={:?}",
-                        snapshot.active_tab,
-                        selected
-                            .and_then(|tab| tab.selected_pane.as_deref())
-                            .unwrap_or("-"),
-                        selected
-                            .and_then(|tab| tab.selected_popup.as_deref())
-                            .unwrap_or("-"),
-                        self.shortcut_viewer.open,
-                        self.attention_inbox.open,
-                        self.attention_inbox.filter
-                    ),
-                );
-            }
+            self.trace_presented(candidate);
             self.inspect_pointer_link(workspace.as_deref());
+        }
+    }
+
+    fn trace_presented(&self, candidate: PresentationIdentity) {
+        bench_trace(
+            "present_revision",
+            format_args!("{} {:?}", candidate.generation, candidate.revision),
+        );
+        if bench_tracing()
+            && let Some(snapshot) = self.workspace_model.snapshot()
+        {
+            let selected = snapshot
+                .tabs
+                .iter()
+                .find(|tab| tab.id == snapshot.active_tab);
+            bench_trace(
+                "present",
+                format_args!(
+                    "tab={} pane={} popup={} viewer={} inbox={} filter={:?}",
+                    snapshot.active_tab,
+                    selected
+                        .and_then(|tab| tab.selected_pane.as_deref())
+                        .unwrap_or("-"),
+                    selected
+                        .and_then(|tab| tab.selected_popup.as_deref())
+                        .unwrap_or("-"),
+                    self.shortcut_viewer.open,
+                    self.attention_inbox.open,
+                    self.attention_inbox.filter
+                ),
+            );
         }
     }
 }
@@ -6559,7 +7484,7 @@ impl Application {
             self.terminal
                 .terminal_scroll
                 .cancel(&mut self.terminal.pending_viewport);
-            self.presentation.invalidate();
+            self.presentation.withdraw();
             self.cancel_pointer_sequence();
         }
     }
@@ -6614,6 +7539,10 @@ impl Application {
         if local_input(&event) {
             self.pending_pane = None;
         }
+        if local_input(&event) || matches!(event, WindowEvent::Focused(_)) {
+            self.pending_picker = None;
+            self.presentation.popup_close = None;
+        }
         PendingClose::on_window(&mut self.pending_close, &event);
         let hosted = self
             .window
@@ -6623,17 +7552,19 @@ impl Application {
         let dialog_open = self.dialog_open();
         let presentation_current = self.presentation.has_presented_geometry();
         let presented_revision = self.presentation.presented_revision();
-        if !hosted && let WindowEvent::MouseInput { state, button, .. } = &event {
-            let window_menu_scene = self.window_menu.open.then(|| self.dialog_scene()).flatten();
-            let outside_menu = window_menu_scene.as_ref().is_some_and(|dialog| {
-                !dialog
-                    .bounds
-                    .contains(self.cursor.x as f32, self.cursor.y as f32)
+        let chrome_drawn = self
+            .window
+            .as_ref()
+            .is_some_and(|state| state.native.chrome_drawn());
+        if let WindowEvent::MouseInput { state, button, .. } = &event {
+            let window_menu_scene = self.window_menu_hit_scene();
+            let outside_menu = window_menu_scene.as_ref().is_some_and(|(_, bounds)| {
+                !bounds.contains(self.cursor.x as f32, self.cursor.y as f32)
             });
             let target = window_menu_scene
                 .as_ref()
-                .filter(|_| presentation_current)
-                .and_then(|dialog| {
+                .filter(|_| hosted || presentation_current)
+                .and_then(|(dialog, _)| {
                     dialog
                         .menu_target_at(self.cursor.x as f32, self.cursor.y as f32)
                         .cloned()
@@ -6658,6 +7589,7 @@ impl Application {
                     && state.renderer.metrics_at_scale(state.scale_factor)
                         == state.renderer.metrics()
                 {
+                    trace_resized(hosted, size, self.presentation.generation);
                     return;
                 }
                 self.next_animation = None;
@@ -6670,10 +7602,11 @@ impl Application {
                 state.effects.ime = None;
                 #[cfg(target_os = "linux")]
                 state.native.ime_resized(state.scale_factor);
-                self.cancel_native_pointer_sequence();
+                self.cancel_native_pointer_sequence(true);
                 self.reveal_workspace_selection();
                 self.attention_inbox.reveal = self.attention_inbox.open;
-                self.presentation.invalidate();
+                self.presentation.withdraw();
+                trace_resized(hosted, size, self.presentation.generation);
                 self.send_resize();
                 self.refresh_client_view();
             }
@@ -6694,8 +7627,8 @@ impl Application {
                     .cancel(&mut self.terminal.pending_viewport);
                 state.renderer.reset_cursor_animation();
                 if occluded {
-                    self.presentation.invalidate();
-                    self.cancel_native_pointer_sequence();
+                    self.presentation.withdraw();
+                    self.cancel_native_pointer_sequence(true);
                 } else {
                     state.native.request_redraw();
                 }
@@ -6761,16 +7694,18 @@ impl Application {
                     && (self.send(message) || event.state == ElementState::Released)
                 {
                     self.input.commit_key(event.physical_key, event.state);
+                    if event.state == ElementState::Released {
+                        let held = self.input.held_keys();
+                        bench_trace("key_released", format_args!("held={held}"));
+                    }
                 }
             }
             WindowEvent::Ime(event) => {
-                let allowed = !dialog_open
-                    && ime_allowed(
-                        self.window_focused,
-                        workspace_focus,
-                        self.terminal.model.is_attached(),
-                    );
-                if allowed && matches!(event, Ime::Enabled) {
+                let allowed = self.terminal_ime_allowed();
+                if allowed
+                    && matches!(event, Ime::Enabled)
+                    && let Some(state) = &mut self.window
+                {
                     state.ime_enabled();
                 }
                 if !ime_reaches_terminal(allowed, &event) {
@@ -6811,8 +7746,8 @@ impl Application {
                     self.terminal.selection_scroll.cancel();
                     self.cursor = position;
                     self.links.pointer_inside = true;
-                    if self.window_menu.open && !hosted {
-                        let action = self.dialog_scene().and_then(|dialog| {
+                    if self.window_menu.open {
+                        let action = self.window_menu_hit_scene().and_then(|(dialog, _)| {
                             dialog
                                 .menu_target_at(position.x as f32, position.y as f32)
                                 .cloned()
@@ -6826,9 +7761,7 @@ impl Application {
                         if let Some(action) = action
                             && self.window_menu.highlighted.as_ref() != Some(&action)
                         {
-                            self.window_menu.hover(action);
-                            self.dialog = None;
-                            self.refresh_client_view();
+                            self.hover_window_action(action);
                         }
                     }
                     return;
@@ -6836,13 +7769,17 @@ impl Application {
                 let workspace = self.workspace_scene();
                 let scrollback_rect = self.scrollback_rect(workspace.as_deref());
                 let state = self.window.as_ref().expect("native event has a window");
-                let screen = terminal_screen(workspace.as_deref(), state.renderer.size());
-                let workspace = workspace.filter(|_| !hosted);
+                let screen = state.grid_screen(workspace.as_deref());
                 let header_at = |position: PhysicalPosition<f64>| {
                     workspace.as_deref().and_then(|scene| {
-                        match scene.hit_test(position.x as f32, position.y as f32) {
+                        match state.native.workspace_hit(
+                            scene,
+                            position.x as f32,
+                            position.y as f32,
+                        ) {
                             hit @ Some(
                                 WorkspaceHit::Tab(_)
+                                | WorkspaceHit::WorkspaceLabel
                                 | WorkspaceHit::Pane(_)
                                 | WorkspaceHit::PaneAction(..)
                                 | WorkspaceHit::HeadingAction(_)
@@ -6896,7 +7833,8 @@ impl Application {
                 }
                 let motion = move_terminal_pointer(&mut self.input, position, workspace.as_deref());
                 if self.input.is_selecting() {
-                    let size = surface_size(screen, state.renderer.metrics());
+                    let size =
+                        screen.and_then(|screen| surface_size(screen, state.renderer.metrics()));
                     if let Some(message) = size.and_then(|size| self.input.selection_motion(size)) {
                         self.send_or_defer_selection(message, presentation_current);
                     }
@@ -6910,10 +7848,14 @@ impl Application {
                         self.terminal.pending_viewport,
                     );
                 } else if presented_revision.is_some()
-                    && (!hosted || within_screen(position, screen))
+                    && state.native.terminal_pointer(position, screen)
                     && workspace.as_deref().is_none_or(|workspace| {
                         matches!(
-                            workspace.hit_test(position.x as f32, position.y as f32),
+                            state.native.workspace_hit(
+                                workspace,
+                                position.x as f32,
+                                position.y as f32
+                            ),
                             Some(WorkspaceHit::Terminal)
                         )
                     })
@@ -6974,7 +7916,7 @@ impl Application {
                 if dialog_open {
                     bench_trace("input_consumed", "dialog-pointer");
                     if self.attention_inbox.open
-                        && !hosted
+                        && chrome_drawn
                         && presentation_current
                         && button == MouseButton::Left
                         && button_state == ElementState::Pressed
@@ -6994,8 +7936,7 @@ impl Application {
                 let candidate = self.presentation_candidate(workspace.as_deref());
                 let scrollback_rect = self.scrollback_rect(workspace.as_deref());
                 let state = self.window.as_mut().expect("native event has a window");
-                let screen = terminal_screen(workspace.as_deref(), state.renderer.size());
-                let workspace = workspace.filter(|_| !hosted);
+                let screen = state.grid_screen(workspace.as_deref());
                 if button_state == ElementState::Pressed {
                     let scrolling = self
                         .terminal
@@ -7006,7 +7947,11 @@ impl Application {
                         .cancel(&mut self.terminal.pending_viewport);
                     let navigation = matches!(
                         workspace.as_deref().and_then(|scene| {
-                            scene.hit_test(self.cursor.x as f32, self.cursor.y as f32)
+                            state.native.workspace_hit(
+                                scene,
+                                self.cursor.x as f32,
+                                self.cursor.y as f32,
+                            )
                         }),
                         Some(
                             WorkspaceHit::Tab(_)
@@ -7026,6 +7971,7 @@ impl Application {
                     }
                 }
                 let metrics = state.renderer.metrics();
+                let terminal_pointer = state.native.terminal_pointer(self.cursor, screen);
                 if button == MouseButton::Left && button_state == ElementState::Pressed {
                     self.header_press = None;
                 }
@@ -7064,7 +8010,11 @@ impl Application {
                     format_args!("geometry={presentation_current} dialog={dialog_open}"),
                 );
                 let hit = workspace.as_deref().and_then(|workspace| {
-                    workspace.hit_test(self.cursor.x as f32, self.cursor.y as f32)
+                    self.window.as_ref()?.native.workspace_hit(
+                        workspace,
+                        self.cursor.x as f32,
+                        self.cursor.y as f32,
+                    )
                 });
                 if button == MouseButton::Left
                     && button_state == ElementState::Released
@@ -7118,11 +8068,19 @@ impl Application {
                     && button == MouseButton::Left
                 {
                     match hit {
-                        Some(
-                            WorkspaceHit::Tab(id)
-                            | WorkspaceHit::Pane(id)
-                            | WorkspaceHit::ColumnTerminal(id),
-                        ) => {
+                        Some(WorkspaceHit::Tab(id)) => {
+                            self.set_workspace_focus(WorkspaceFocus::Terminal);
+                            bench_trace("focus", id);
+                            if let Some(action) = self
+                                .workspace_model
+                                .snapshot()
+                                .and_then(|snapshot| tab_activation(snapshot, id))
+                            {
+                                self.send_workspace(action);
+                            }
+                            return;
+                        }
+                        Some(WorkspaceHit::Pane(id) | WorkspaceHit::ColumnTerminal(id)) => {
                             self.set_workspace_focus(WorkspaceFocus::Terminal);
                             bench_trace("focus", id);
                             self.send_workspace(CommonAction::FocusId(id.into()));
@@ -7188,8 +8146,7 @@ impl Application {
                 }
                 if hosted
                     && (presented_revision.is_none() && !self.input.is_selecting()
-                        || button_state == ElementState::Pressed
-                            && !within_screen(self.cursor, screen))
+                        || button_state == ElementState::Pressed && !terminal_pointer)
                 {
                     if button_state == ElementState::Released {
                         self.input.commit_mouse_button(button_state, button);
@@ -7197,7 +8154,7 @@ impl Application {
                     return;
                 }
                 let _ = move_terminal_pointer(&mut self.input, self.cursor, workspace.as_deref());
-                let size = surface_size(screen, metrics);
+                let size = screen.and_then(|screen| surface_size(screen, metrics));
                 let selection = size.and_then(|size| {
                     self.input.selection_button(
                         button_state,
@@ -7232,11 +8189,14 @@ impl Application {
                 self.terminal.scrollback_press = None;
                 let workspace = self.workspace_scene();
                 let state = self.window.as_mut().expect("native event has a window");
-                let screen = terminal_screen(workspace.as_deref(), state.renderer.size());
-                let workspace = workspace.filter(|_| !hosted);
+                let screen = state.grid_screen(workspace.as_deref());
                 let metrics = state.renderer.metrics();
                 let hit = workspace.as_deref().and_then(|workspace| {
-                    workspace.hit_test(self.cursor.x as f32, self.cursor.y as f32)
+                    state.native.workspace_hit(
+                        workspace,
+                        self.cursor.x as f32,
+                        self.cursor.y as f32,
+                    )
                 });
                 if !matches!(hit, Some(WorkspaceHit::Terminal)) && workspace.is_some() {
                     let scrolling = self
@@ -7251,9 +8211,11 @@ impl Application {
                         state.native.request_redraw();
                     }
                 }
-                if let Some(scroll) = workspace
-                    .as_ref()
-                    .and_then(|scene| sidebar_wheel(scene, self.cursor, delta, metrics))
+                if chrome_drawn
+                    && (!hosted || presentation_current)
+                    && let Some(scroll) = workspace
+                        .as_ref()
+                        .and_then(|scene| sidebar_wheel(scene, self.cursor, delta, metrics))
                 {
                     if self.sidebar_scroll != scroll {
                         self.sidebar_scroll = scroll;
@@ -7286,7 +8248,9 @@ impl Application {
                 if workspace.is_some() && !matches!(hit, Some(WorkspaceHit::Terminal)) {
                     return;
                 }
-                if presented_revision.is_none() || hosted && !within_screen(self.cursor, screen) {
+                if presented_revision.is_none()
+                    || !state.native.terminal_pointer(self.cursor, screen)
+                {
                     return;
                 }
                 let _ = move_terminal_pointer(&mut self.input, self.cursor, workspace.as_deref());
@@ -7388,9 +8352,12 @@ impl Application {
                 match event.window_event {
                     AccessKitWindowEvent::InitialTreeRequested => self.refresh_client_view(),
                     AccessKitWindowEvent::ActionRequested(request) => {
-                        // As `forget_pending`, by field: `state` borrows the window.
+                        // As `forget_pending`, plus the held chord, by field while `state`
+                        // borrows the window.
                         self.pending_pane = None;
                         self.pending_close = None;
+                        self.pending_picker = None;
+                        self.presentation.popup_close = None;
                         let target = state.native.accessibility().and_then(|(accessibility, _)| {
                             accessibility.action_target(request.target_node, request.action)
                         });
@@ -7466,8 +8433,13 @@ impl Application {
                                 if click {
                                     self.set_workspace_focus(WorkspaceFocus::Terminal);
                                 }
+                                let request = accessibility_workspace_request(
+                                    target,
+                                    click,
+                                    self.workspace_model.snapshot(),
+                                );
                                 if let Some(focus) =
-                                    accessibility_workspace_focus(target, |action| {
+                                    accessibility_workspace_focus(request, |action| {
                                         self.queue_workspace(WorkspaceAction::Workspace(action))
                                     })
                                     && !click
@@ -7744,6 +8716,9 @@ fn server_failure_suppresses_retry(message: &ServerMessage) -> bool {
     )
 }
 
+const MANAGED_BUSY_RETRY_DETAIL: &str =
+    "An earlier client still holds this terminal, or this window is not admitted yet; retrying";
+
 fn managed_busy_is_retryable(supervised: bool, event: &TransportEvent) -> bool {
     supervised && matches!(event, TransportEvent::Server(ServerMessage::Busy))
 }
@@ -7813,7 +8788,7 @@ fn record_render_failure<'a>(
     set_title: impl FnOnce(&str),
     report: impl FnOnce(&str),
 ) -> Option<&'a str> {
-    presentation.invalidate();
+    presentation.withdraw();
     if render_notice.is_some() {
         return None;
     }
@@ -8129,14 +9104,29 @@ fn terminal_focused(window_focused: bool, workspace_focus: WorkspaceFocus) -> bo
     window_focused && workspace_focus == WorkspaceFocus::Terminal
 }
 
-fn accessibility_workspace_focus(
+fn tab_activation(snapshot: &Snapshot, id: &str) -> Option<CommonAction> {
+    if id == snapshot.active_tab
+        && let Some(tab) = snapshot.tabs.iter().find(|tab| tab.id == id)
+        && tab.selected_popup.is_some()
+    {
+        return tab.selected_pane.clone().map(CommonAction::FocusId);
+    }
+    Some(CommonAction::FocusId(id.into()))
+}
+
+fn accessibility_workspace_request(
     target: AccessibilityTarget,
-    queue: impl FnOnce(CommonAction) -> bool,
-) -> Option<WorkspaceFocus> {
-    let (focus, id) = match target {
-        AccessibilityTarget::Terminal => return Some(WorkspaceFocus::Terminal),
-        AccessibilityTarget::Tab(id) => (WorkspaceFocus::Tabs, id),
-        AccessibilityTarget::Pane(id) => (WorkspaceFocus::Panes, id),
+    click: bool,
+    snapshot: Option<&Snapshot>,
+) -> Option<(WorkspaceFocus, Option<CommonAction>)> {
+    Some(match target {
+        AccessibilityTarget::Terminal => (WorkspaceFocus::Terminal, None),
+        AccessibilityTarget::Tab(id) if click => (
+            WorkspaceFocus::Terminal,
+            snapshot.and_then(|snapshot| tab_activation(snapshot, &id)),
+        ),
+        AccessibilityTarget::Tab(id) => (WorkspaceFocus::Tabs, Some(CommonAction::FocusId(id))),
+        AccessibilityTarget::Pane(id) => (WorkspaceFocus::Panes, Some(CommonAction::FocusId(id))),
         AccessibilityTarget::PaneAction { .. }
         | AccessibilityTarget::HeadingAction { .. }
         | AccessibilityTarget::HeaderControl { .. }
@@ -8148,8 +9138,15 @@ fn accessibility_workspace_focus(
         | AccessibilityTarget::ReturnToLive => {
             return None;
         }
-    };
-    queue(CommonAction::FocusId(id)).then_some(focus)
+    })
+}
+
+fn accessibility_workspace_focus(
+    request: Option<(WorkspaceFocus, Option<CommonAction>)>,
+    queue: impl FnOnce(CommonAction) -> bool,
+) -> Option<WorkspaceFocus> {
+    let (focus, action) = request?;
+    action.is_none_or(queue).then_some(focus)
 }
 
 /// What a heading's button sends: the popup's dismissal that `eon popup hide` sends, the
@@ -8202,11 +9199,7 @@ fn workspace_focus_lost(focus: WorkspaceFocus, before: &Snapshot, after: &Snapsh
     let switched_tab = switched_workspace || before.active_tab != after.active_tab;
     match focus {
         WorkspaceFocus::Tabs => {
-            switched_workspace
-                || !after.tabs.iter().any(|tab| tab.id == before.active_tab)
-                || !switched_tab
-                    && focused_terminal(before).is_none()
-                    && focused_terminal(after).is_some()
+            switched_workspace || !after.tabs.iter().any(|tab| tab.id == before.active_tab)
         }
         WorkspaceFocus::Panes => {
             switched_tab
@@ -8245,8 +9238,8 @@ fn held_heading_request(
 }
 
 /// The tab a final close names: the shown workspace's only tab, closed whole or through its
-/// last pane. That close ends the window, or with other workspaces removes just this one
-/// (EON-C33). Runtime refuses a pane close under a popup, so that close is not asked about.
+/// last pane. Without a surviving popup it removes the workspace or ends the window
+/// (EON-C33). Runtime refuses a native pane close under a shown popup.
 fn final_close_tab(
     snapshot: &eon_workspace_protocol::v51::Snapshot,
     action: &WorkspaceAction,
@@ -8347,7 +9340,6 @@ enum WorkspaceHeaderAction {
     Workspace(CommonAction),
     ToggleShortcuts,
     ToggleWindowMenu,
-    PickWorkspace,
 }
 
 fn workspace_header_action(
@@ -8356,7 +9348,6 @@ fn workspace_header_action(
 ) -> WorkspaceHeaderAction {
     match control {
         WorkspaceHeaderControl::WindowMenu => WorkspaceHeaderAction::ToggleWindowMenu,
-        WorkspaceHeaderControl::Workspaces => WorkspaceHeaderAction::PickWorkspace,
         WorkspaceHeaderControl::NewTab => WorkspaceHeaderAction::Workspace(CommonAction::CreateTab),
         WorkspaceHeaderControl::Shortcuts => WorkspaceHeaderAction::ToggleShortcuts,
         WorkspaceHeaderControl::CloseTab => {
@@ -8401,15 +9392,13 @@ fn cycle_pane_focus(
 fn cycle_header_focus(
     focus: WorkspaceFocus,
     backwards: bool,
-    workspace_label: bool,
     shortcuts_visible: bool,
     window_menu: bool,
 ) -> Option<WorkspaceFocus> {
-    use WorkspaceHeaderControl::{CloseTab, NewTab, Shortcuts, WindowMenu, Workspaces};
+    use WorkspaceHeaderControl::{CloseTab, NewTab, Shortcuts, WindowMenu};
     let controls = [
         Some(WorkspaceFocus::Tabs),
         window_menu.then_some(WorkspaceFocus::Header(WindowMenu)),
-        workspace_label.then_some(WorkspaceFocus::Header(Workspaces)),
         Some(WorkspaceFocus::Header(NewTab)),
         shortcuts_visible.then_some(WorkspaceFocus::Header(Shortcuts)),
         Some(WorkspaceFocus::Header(CloseTab)),

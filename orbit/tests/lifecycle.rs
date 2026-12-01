@@ -6,8 +6,10 @@ use rustix::process::{Pid, Signal};
 
 use std::{
     fs::{self, OpenOptions},
-    io::{BufReader, Read, Write},
+    io::ErrorKind::{ConnectionRefused, Interrupted, NotFound},
+    io::{self, BufReader, Read, Write},
     net::Shutdown,
+    ops::ControlFlow::{self, Break, Continue},
     os::unix::{
         ffi::OsStringExt,
         fs::{MetadataExt, PermissionsExt},
@@ -39,6 +41,24 @@ use orbit_protocol::{
 };
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+// A retry carries the error to report if the readiness signal never arrives.
+fn poll_until<T, E>(
+    deadline: Instant,
+    mut probe: impl FnMut() -> Result<ControlFlow<T, E>, E>,
+) -> Result<T, E> {
+    let mut delay = Duration::from_millis(1);
+    loop {
+        let result = probe()?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        match result {
+            Break(value) => return Ok(value),
+            Continue(last) if left.is_zero() => return Err(last),
+            Continue(_) => thread::sleep(delay.min(left)),
+        }
+        delay = (delay * 2).min(Duration::from_millis(25));
+    }
+}
+
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
 struct TestDir(PathBuf);
@@ -59,6 +79,14 @@ impl TestDir {
 impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct ReleaseOnDrop<'a>(&'a Path);
+
+impl Drop for ReleaseOnDrop<'_> {
+    fn drop(&mut self) {
+        let _ = fs::write(self.0, b"release");
     }
 }
 
@@ -108,19 +136,62 @@ impl Drop for ProcessCleanup {
     }
 }
 
+fn io_context(step: &str, path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{step} {}: {error}", path.display()))
+}
+
+fn error_context(
+    step: &str,
+    path: &Path,
+    error: Box<dyn std::error::Error>,
+) -> Box<dyn std::error::Error> {
+    match error.downcast::<io::Error>() {
+        Ok(io_error) => Box::new(io_context(step, path, *io_error)),
+        Err(other) => format!("{step} {}: {other}", path.display()).into(),
+    }
+}
+
 struct ManagementClient {
+    socket: PathBuf,
     reader: BufReader<UnixStream>,
 }
 
 impl ManagementClient {
+    fn send(&mut self, message: &ManagementClientMessage) -> TestResult {
+        let encoded = management::encode_client_message(message)?;
+        self.reader
+            .get_mut()
+            .write_all(&encoded)
+            .map_err(|e| io_context("write management message", &self.socket, e).into())
+    }
+
     fn request(
         &mut self,
         message: &ManagementClientMessage,
     ) -> TestResult<ManagementServerMessage> {
+        self.send(message)?;
+        read_management_message(&mut self.reader)
+            .map_err(|e| error_context("read management response", &self.socket, e))
+    }
+
+    fn wait_eof(self, step: &str) -> TestResult {
+        wait_eof(self.reader, &self.socket, step)
+    }
+
+    fn release(mut self) -> TestResult {
         self.reader
             .get_mut()
-            .write_all(&management::encode_client_message(message)?)?;
-        read_management_message(&mut self.reader)
+            .shutdown(Shutdown::Write)
+            .map_err(|e| io_context("half-close management socket", &self.socket, e))?;
+        self.wait_eof("wait for management lease release EOF")
+    }
+}
+
+fn wait_eof(mut reader: impl Read, socket: &Path, step: &str) -> TestResult {
+    match reader.read_exact(&mut [0; 1]) {
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(()),
+        Err(error) => Err(io_context(step, socket, error).into()),
+        Ok(()) => Err(format!("{step}: expected EOF on {}", socket.display()).into()),
     }
 }
 
@@ -138,7 +209,7 @@ impl MetadataObserver {
     fn attach(socket: &Path) -> TestResult<Self> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let observe = encode_client_message(&ClientMessage::ObserveMetadata)?;
-        loop {
+        poll_until(deadline, || {
             let stream = connect_with_timeouts(socket, deadline)?;
             let mut reader = BufReader::new(stream);
             reader.get_mut().write_all(&observe)?;
@@ -147,20 +218,19 @@ impl MetadataObserver {
                 match read_message(&mut reader) {
                     Ok(ServerMessage::ObservingMetadata) if !observing => observing = true,
                     Ok(ServerMessage::Metadata(metadata)) if observing => {
-                        return Ok(Self { reader, metadata });
+                        return Ok(Break(Self { reader, metadata }));
                     }
-                    Ok(ServerMessage::Busy) if !observing && Instant::now() < deadline => break,
+                    Ok(ServerMessage::Busy) if !observing => {
+                        return Ok(Continue("metadata observer is busy".into()));
+                    }
                     Ok(message) => {
                         return Err(format!("unexpected observe response: {message:?}").into());
                     }
-                    Err(error) if Instant::now() < deadline && error.is::<std::io::Error>() => {
-                        break;
-                    }
+                    Err(error) if error.is::<io::Error>() => return Ok(Continue(error)),
                     Err(error) => return Err(error),
                 }
             }
-            thread::yield_now();
-        }
+        })
     }
 
     fn wait_metadata(&mut self, title: &str, working_directory: &str) -> TestResult {
@@ -193,40 +263,59 @@ impl MetadataObserver {
 
 impl Client {
     fn attach(socket: &Path) -> TestResult<Self> {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        Self::attach_with_bounds(socket, Duration::from_secs(5), STREAM_READ_BOUND)
+    }
+
+    fn attach_with_bounds(
+        socket: &Path,
+        bound: Duration,
+        read_bound: Duration,
+    ) -> TestResult<Self> {
+        let deadline = Instant::now() + bound;
         let hello = encode_client_message(&ClientMessage::Hello)?;
-        loop {
-            let stream = connect_with_timeouts(socket, deadline)?;
+        poll_until(deadline, || {
+            let stream = connect_with_read_bound(socket, deadline, read_bound)?;
             let mut reader = BufReader::new(stream);
             if let Err(error) = reader.get_mut().write_all(&hello) {
-                if Instant::now() >= deadline {
-                    return Err(error.into());
-                }
-                thread::yield_now();
-                continue;
+                return Ok(Continue(
+                    io_context("write presentation Hello", socket, error).into(),
+                ));
             }
             let mut attached = false;
             loop {
                 match read_message(&mut reader) {
                     Ok(ServerMessage::Attached) if !attached => attached = true,
                     Ok(ServerMessage::Frame(frame)) if attached => {
-                        return Ok(Self {
+                        return Ok(Break(Self {
                             reader,
                             frame: *frame,
-                        });
+                        }));
                     }
-                    Ok(ServerMessage::Busy) if !attached && Instant::now() < deadline => break,
+                    Ok(ServerMessage::Busy) if !attached => {
+                        return Ok(Continue(
+                            format!("attachment is busy on {}", socket.display()).into(),
+                        ));
+                    }
                     Ok(message) => {
-                        return Err(format!("unexpected attach response: {message:?}").into());
+                        return Err(format!(
+                            "unexpected attach response on {}: {message:?}",
+                            socket.display()
+                        )
+                        .into());
                     }
-                    Err(error) if Instant::now() < deadline && error.is::<std::io::Error>() => {
-                        break;
+                    Err(error) => {
+                        let retry = error.is::<io::Error>();
+                        let error =
+                            error_context("read presentation attach response", socket, error);
+                        return if retry {
+                            Ok(Continue(error))
+                        } else {
+                            Err(error)
+                        };
                     }
-                    Err(error) => return Err(error),
                 }
             }
-            thread::yield_now();
-        }
+        })
     }
 
     fn request(&mut self, request: &ClientMessage) -> TestResult {
@@ -419,7 +508,9 @@ impl Client {
                 )
                 .into());
             }
-            match read_message(&mut self.reader)? {
+            let message = read_message(&mut self.reader)
+                .map_err(|error| format!("read while waiting for title {expected:?}: {error}"))?;
+            match message {
                 ServerMessage::Frame(frame) => {
                     self.frame = *frame;
                     frames += 1;
@@ -465,19 +556,13 @@ fn read_management_message(reader: &mut impl Read) -> TestResult<ManagementServe
 }
 
 fn wait_management_record(path: &Path) -> TestResult<ManagementRecord> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(bytes) = fs::read(path)
-            && bytes.len() <= management::MAX_RECORD_BYTES
-            && let Ok(record) = management::decode_record(&bytes)
-        {
-            return Ok(record);
+    poll_file(path, Instant::now() + Duration::from_secs(5), || {
+        let bytes = fs::read(path)?;
+        if bytes.len() > management::MAX_RECORD_BYTES {
+            return Ok(None);
         }
-        if Instant::now() >= deadline {
-            return Err(format!("timed out waiting for record {}", path.display()).into());
-        }
-        thread::yield_now();
-    }
+        Ok(management::decode_record(&bytes).ok())
+    })
 }
 
 /// Names this test process, through the lease, as the one interactive client
@@ -496,7 +581,8 @@ fn acquire_management(
     record_path: &Path,
     identity: &LiveIdentity,
 ) -> TestResult<(ManagementServerMessage, ManagementClient)> {
-    let metadata = fs::symlink_metadata(record_path)?;
+    let metadata = fs::symlink_metadata(record_path)
+        .map_err(|error| io_context("stat management record", record_path, error))?;
     let record = ObjectIdentity {
         device: metadata.dev(),
         inode: metadata.ino(),
@@ -505,18 +591,7 @@ fn acquire_management(
         identity.management.path.clone(),
     ));
     let mut stream = connect_bounded(&management_path, Instant::now() + Duration::from_secs(5))?;
-    // macOS refuses socket options once Orbit has answered Busy and closed,
-    // and the read then ends at once, so that refusal is ignored.
-    for set in [
-        stream.set_read_timeout(Some(Duration::from_secs(2))),
-        stream.set_write_timeout(Some(Duration::from_secs(2))),
-    ] {
-        if let Err(error) = set
-            && error.raw_os_error() != Some(libc::EINVAL)
-        {
-            return Err(error.into());
-        }
-    }
+    set_management_timeouts(&stream, &management_path, STREAM_READ_BOUND)?;
     let write = stream.write_all(&management::encode_client_message(
         &ManagementClientMessage::Acquire {
             expected: identity.clone(),
@@ -524,34 +599,34 @@ fn acquire_management(
         },
     )?);
     let mut client = ManagementClient {
+        socket: management_path,
         reader: BufReader::new(stream),
     };
     let response = match read_management_message(&mut client.reader) {
         Ok(response) => response,
         Err(error) => {
-            write?;
-            return Err(error);
+            write.map_err(|write_error| {
+                io_context("write management Acquire", &client.socket, write_error)
+            })?;
+            return Err(error_context(
+                "read management Acquire response",
+                &client.socket,
+                error,
+            ));
         }
     };
     Ok((response, client))
 }
 
 fn connect_bounded(socket: &Path, deadline: Instant) -> TestResult<UnixStream> {
-    loop {
-        match UnixStream::connect(socket) {
-            Ok(stream) => return Ok(stream),
-            Err(error)
-                if Instant::now() < deadline
-                    && matches!(
-                        error.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-                    ) =>
-            {
-                thread::yield_now();
-            }
-            Err(error) => return Err(error.into()),
+    poll_until(deadline, || match UnixStream::connect(socket) {
+        Ok(stream) => Ok(Break(stream)),
+        Err(error) if matches!(error.kind(), NotFound | ConnectionRefused | Interrupted) => {
+            Ok(Continue(error))
         }
-    }
+        Err(error) => Err(error),
+    })
+    .map_err(|error| io_context("connect to socket", socket, error).into())
 }
 
 /// The read bound of the streams `connect_with_timeouts` opens: a reader
@@ -559,17 +634,24 @@ fn connect_bounded(socket: &Path, deadline: Instant) -> TestResult<UnixStream> {
 const STREAM_READ_BOUND: Duration = Duration::from_secs(2);
 
 fn connect_with_timeouts(socket: &Path, deadline: Instant) -> TestResult<UnixStream> {
-    loop {
+    connect_with_read_bound(socket, deadline, STREAM_READ_BOUND)
+}
+
+fn connect_with_read_bound(
+    socket: &Path,
+    deadline: Instant,
+    read_bound: Duration,
+) -> TestResult<UnixStream> {
+    poll_until(deadline, || {
         let stream = connect_bounded(socket, deadline)?;
-        match stream
-            .set_read_timeout(Some(STREAM_READ_BOUND))
-            .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(2))))
-        {
-            Ok(()) => return Ok(stream),
-            Err(_) if Instant::now() < deadline => thread::yield_now(),
-            Err(error) => return Err(error.into()),
-        }
-    }
+        let configure = stream
+            .set_read_timeout(Some(read_bound))
+            .and_then(|()| stream.set_write_timeout(Some(STREAM_READ_BOUND)));
+        Ok(match configure {
+            Ok(()) => Break(stream),
+            Err(error) => Continue(io_context("configure socket timeouts", socket, error).into()),
+        })
+    })
 }
 
 fn wait_file_text(path: &Path) -> TestResult<String> {
@@ -577,18 +659,43 @@ fn wait_file_text(path: &Path) -> TestResult<String> {
 }
 
 fn wait_file_text_matching(path: &Path, ready: impl Fn(&str) -> bool) -> TestResult<String> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(text) = fs::read_to_string(path)
-            && ready(&text)
+    poll_file(path, Instant::now() + Duration::from_secs(5), || {
+        let text = fs::read_to_string(path)?;
+        Ok(ready(&text).then_some(text))
+    })
+}
+
+fn poll_file<T>(
+    path: &Path,
+    deadline: Instant,
+    mut read: impl FnMut() -> io::Result<Option<T>>,
+) -> TestResult<T> {
+    poll_until(deadline, || match read() {
+        Ok(Some(value)) => Ok(Break(value)),
+        Ok(None) => Ok(Continue(io::ErrorKind::TimedOut.into())),
+        Err(error) if matches!(error.kind(), NotFound | Interrupted) => Ok(Continue(error)),
+        Err(error) => Err(error),
+    })
+    .map_err(|error| io_context("wait for file", path, error).into())
+}
+
+fn set_management_timeouts(stream: &UnixStream, path: &Path, read: Duration) -> io::Result<()> {
+    // macOS can refuse socket options after the peer closes.
+    for result in [
+        stream.set_read_timeout(Some(read)),
+        stream.set_write_timeout(Some(STREAM_READ_BOUND)),
+    ] {
+        if let Err(error) = result
+            && error.raw_os_error() != Some(libc::EINVAL)
         {
-            return Ok(text);
+            return Err(io_context(
+                "configure management socket timeouts",
+                path,
+                error,
+            ));
         }
-        if Instant::now() >= deadline {
-            return Err(format!("timed out waiting for content in {}", path.display()).into());
-        }
-        thread::yield_now();
     }
+    Ok(())
 }
 
 fn server_command() -> Command {
@@ -664,17 +771,19 @@ fn spawn_default_server(runtime: &Path) -> TestResult<Server> {
 }
 
 fn wait_bounded(server: &mut Server) -> TestResult<ExitStatus> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Some(status) = server.0.try_wait()? {
-            return Ok(status);
-        }
-        if Instant::now() >= deadline {
+    let status = poll_until(Instant::now() + Duration::from_secs(5), || {
+        Ok(match server.0.try_wait()? {
+            Some(status) => Break(status),
+            None => Continue(io::Error::from(io::ErrorKind::TimedOut)),
+        })
+    });
+    match status {
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
             server.0.kill()?;
             let _ = server.0.wait();
-            return Err("server did not exit within five seconds".into());
+            Err("server did not exit within five seconds".into())
         }
-        thread::yield_now();
+        status => Ok(status?),
     }
 }
 
@@ -696,16 +805,12 @@ fn wait_process_gone(pid: u32) -> TestResult {
     let Some(process) = positive_pid(pid) else {
         return Ok(());
     };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if rustix::process::test_kill_process(process) == Err(rustix::io::Errno::SRCH) {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(format!("process {pid} remained alive").into());
-        }
-        thread::yield_now();
-    }
+    poll_until(Instant::now() + Duration::from_secs(5), || {
+        Ok(match rustix::process::test_kill_process(process) {
+            Err(rustix::io::Errno::SRCH) => Break(()),
+            _ => Continue(format!("process {pid} remained alive").into()),
+        })
+    })
 }
 
 #[test]
@@ -723,9 +828,137 @@ fn invalid_process_ids_are_gone_and_cleanup_does_not_panic() {
     );
 }
 
+fn check_fd_entries(
+    fd_dir: &Path,
+    inherited_sockets: &[String],
+    read_link: impl Fn(&Path) -> io::Result<PathBuf>,
+    child_alive: impl Fn() -> bool,
+) -> TestResult {
+    let entries =
+        fs::read_dir(fd_dir).map_err(|e| io_context("read PTY child fd directory", fd_dir, e))?;
+    let (mut checked, mut vanished) = (0usize, false);
+    for descriptor in entries {
+        let entry_path = descriptor
+            .map_err(|e| io_context("iterate PTY child fd directory", fd_dir, e))?
+            .path();
+        match read_link(&entry_path) {
+            Ok(target) => {
+                checked += 1;
+                if inherited_sockets.iter().any(|s| target == Path::new(s)) {
+                    return Err(format!(
+                        "PTY child inherited an Orbit listener at {}: {}",
+                        entry_path.display(),
+                        target.display()
+                    )
+                    .into());
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => vanished = true,
+            Err(e) => return Err(io_context("read PTY child fd symlink", &entry_path, e).into()),
+        }
+    }
+    if checked == 0 || (vanished && !child_alive()) {
+        return Err(format!(
+            "PTY child fd scan of {} checked {checked} descriptors (vanished={vanished})",
+            fd_dir.display()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+#[test]
+fn fd_dir_listener_check_annotates_errors_and_handles_transient_fds() -> TestResult {
+    use io::ErrorKind::{NotFound, PermissionDenied};
+    use std::os::unix::fs::symlink;
+
+    let dir = TestDir::new("fd-check")?;
+    let sockets = [String::from("socket:[999]")];
+    let check_io = |err: Box<dyn std::error::Error>, kind, step: &str, path: &Path| {
+        let actual = err.downcast_ref::<io::Error>().map(io::Error::kind);
+        assert_eq!(actual, Some(kind));
+        let msg = err.to_string();
+        assert!(
+            msg.contains(step) && msg.contains(&path.display().to_string()),
+            "{msg}"
+        );
+    };
+    let read_fd = |p: &Path| fs::read_link(p);
+    let missing_dir = dir.0.join("missing-fd");
+    let err = check_fd_entries(&missing_dir, &sockets, read_fd, || true).unwrap_err();
+    check_io(err, NotFound, "read PTY child fd directory", &missing_dir);
+
+    let fd_dir = dir.0.join("fd");
+    fs::create_dir(&fd_dir)?;
+    assert!(check_fd_entries(&fd_dir, &sockets, read_fd, || true).is_err());
+
+    symlink("pipe:[1]", fd_dir.join("0"))?;
+    check_fd_entries(&fd_dir, &sockets, read_fd, || true)?;
+
+    let leaked = fd_dir.join("3");
+    symlink("socket:[999]", &leaked)?;
+    let leak = check_fd_entries(&fd_dir, &sockets, read_fd, || true)
+        .unwrap_err()
+        .to_string();
+    assert!(leak.contains(&leaked.display().to_string()) && leak.contains("socket:[999]"));
+    fs::remove_file(&leaked)?;
+
+    let transient = fd_dir.join("10");
+    symlink("pipe:[10]", &transient)?;
+    let fail_on = |kind| {
+        let target = transient.as_path();
+        move |p: &Path| {
+            if p == target {
+                Err(io::Error::from(kind))
+            } else {
+                fs::read_link(p)
+            }
+        }
+    };
+    check_fd_entries(&fd_dir, &sockets, fail_on(NotFound), || true)?;
+    assert!(check_fd_entries(&fd_dir, &sockets, fail_on(NotFound), || false).is_err());
+    let err = check_fd_entries(&fd_dir, &sockets, fail_on(PermissionDenied), || true).unwrap_err();
+    check_io(
+        err,
+        PermissionDenied,
+        "read PTY child fd symlink",
+        &transient,
+    );
+
+    let (missing_record, missing_sock) = (dir.0.join("missing.record"), dir.0.join("missing.sock"));
+    let ep = management::EndpointIdentity {
+        path: missing_sock.clone().into_os_string().into_vec(),
+        object: ObjectIdentity {
+            device: 0,
+            inode: 0,
+        },
+    };
+    let id = LiveIdentity {
+        session_id: "s".into(),
+        run_id: "r".into(),
+        component_generation: "c".into(),
+        record_generation: 1,
+        management_generation: 1,
+        process_id: 1,
+        process_start: 1,
+        uid: 0,
+        presentation: ep.clone(),
+        management: ep,
+    };
+    let err = acquire_management(&missing_record, &id).err().unwrap();
+    check_io(err, NotFound, "stat management record", &missing_record);
+    let err = Client::attach_with_bounds(&missing_sock, Duration::ZERO, STREAM_READ_BOUND)
+        .err()
+        .unwrap();
+    check_io(err, NotFound, "connect to socket", &missing_sock);
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 fn process_start_identity(pid: u32) -> TestResult<u64> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
+    let stat_path = PathBuf::from(format!("/proc/{pid}/stat"));
+    let stat = fs::read_to_string(&stat_path)
+        .map_err(|error| io_context("read process stat", &stat_path, error))?;
     let fields = stat.rsplit_once(')').ok_or("malformed process stat")?.1;
     Ok(fields
         .split_whitespace()
@@ -736,7 +969,12 @@ fn process_start_identity(pid: u32) -> TestResult<u64> {
 
 #[cfg(target_os = "macos")]
 fn process_start_identity(pid: u32) -> TestResult<u64> {
-    let info = native_process::bsd_info(pid.try_into()?, false)?;
+    let info = native_process::bsd_info(pid.try_into()?, false).map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("read macOS process info for pid {pid}: {error}"),
+        )
+    })?;
     if info.pbi_pid != pid || info.pbi_start_tvusec >= 1_000_000 {
         return Err("invalid macOS process start identity".into());
     }
@@ -880,9 +1118,10 @@ fn default_colors_follow_independent_osc_updates_resets_and_reattachment() -> Te
     Ok(())
 }
 
+const PALETTE: &str = "000102,101112,202122,303132,404142,505152,606162,707172,808182,909192,a0a1a2,b0b1b2,c0c1c2,d0d1d2,e0e1e2,f0f1f2";
+
 #[test]
 fn ansi_palette_launch_is_visible_and_survives_reattachment() -> TestResult {
-    const PALETTE: &str = "000102,101112,202122,303132,404142,505152,606162,707172,808182,909192,a0a1a2,b0b1b2,c0c1c2,d0d1d2,e0e1e2,f0f1f2";
     const fn rgb(r: u8, g: u8, b: u8) -> Rgb {
         Rgb { r, g, b }
     }
@@ -916,21 +1155,56 @@ fn ansi_palette_launch_is_visible_and_survives_reattachment() -> TestResult {
     assert_eq!(second.frame.colors.palette[1], rgb(0x10, 0x11, 0x12));
     drop(second);
     assert!(server.shutdown()?.success());
+    Ok(())
+}
 
+#[test]
+fn launch_rejects_invalid_color_values_before_starting_child() -> TestResult {
+    let dir = TestDir::new("invalid-launch-colors")?;
     let invalid_socket = dir.0.join("bad.sock");
     let child_marker = dir.0.join("child-started");
-    for (option, invalid) in [
-        ("--ansi-palette-v1", "incomplete"),
-        ("--default-colors-v1", "123456"),
+    for (options, diagnostic) in [
+        (
+            &[
+                "--default-colors-v1",
+                "--ansi-palette-v1",
+                PALETTE,
+                "012345,abcdef",
+            ][..],
+            "orbit: --default-colors-v1 requires a value",
+        ),
+        (
+            &[
+                "--ansi-palette-v1",
+                "--management-v10",
+                "session",
+                "run",
+                "component",
+                PALETTE,
+            ],
+            "orbit: --ansi-palette-v1 requires a value",
+        ),
+        (
+            &["--ansi-palette-v1", "incomplete"],
+            "orbit: --ansi-palette-v1 colors must be six hexadecimal digits",
+        ),
+        (
+            &["--default-colors-v1", "123456"],
+            "orbit: --default-colors-v1 must contain exactly 2 colors",
+        ),
     ] {
-        let status = server_command()
+        let output = server_command()
             .arg(&invalid_socket)
-            .args([option, invalid, "--", "/bin/sh", "-c", ": > \"$1\"", "sh"])
+            .args(options)
+            .args(["--", "/bin/sh", "-c", ": > \"$1\"", "sh"])
             .arg(&child_marker)
-            .status()?;
-        assert!(!status.success(), "{option}");
-        assert!(!invalid_socket.exists(), "{option}");
-        assert!(!child_marker.exists(), "{option}");
+            .stderr(Stdio::piped())
+            .output()?;
+        assert!(!child_marker.exists(), "{options:?} started its child");
+        assert!(!invalid_socket.exists(), "{options:?} left its socket");
+        let stderr = std::str::from_utf8(&output.stderr)?.trim_end();
+        assert_eq!(output.status.code(), Some(1), "{options:?}: {stderr}");
+        assert_eq!(stderr, diagnostic, "{options:?}");
     }
     Ok(())
 }
@@ -1109,15 +1383,10 @@ fn metadata_observer_streams_inactive_title_and_cwd_without_owning_input() -> Te
 
     let slow_started = Instant::now();
     fs::write(&slow, b"slow")?;
-    // Sleeping between polls leaves the CPU to the Orbit this waits for.
-    while fs::read_to_string(&slow_done).ok().as_deref() != Some("done") {
-        if slow_started.elapsed() >= slow_bound {
-            return Err(
-                format!("the slow phase's {SLOW_TITLES} titles took over {slow_bound:?}").into(),
-            );
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
+    poll_file(&slow_done, slow_started + slow_bound, || {
+        Ok((fs::read_to_string(&slow_done)? == "done").then_some(()))
+    })
+    .map_err(|error| format!("slow phase ({SLOW_TITLES} titles, {slow_bound:?}): {error}"))?;
     let slow_elapsed = slow_started.elapsed();
     let (_interactive, slow_frames, longest_frame_wait) = interactive
         .join()
@@ -1253,6 +1522,7 @@ fn writing_descendant_cannot_hold_server_open_after_known_child_exit() -> TestRe
     let dir = TestDir::new("writing-descendant")?;
     let socket = dir.0.join("orbit.sock");
     let descendant_pid_file = dir.0.join("descendant.pid");
+    let release = dir.0.join("release");
     let mut server = Server(
         server_command()
             .arg(&socket)
@@ -1260,9 +1530,11 @@ fn writing_descendant_cannot_hold_server_open_after_known_child_exit() -> TestRe
             .arg("/bin/sh")
             .arg("-c")
             .arg(
-                "sh -c 'trap \"\" HUP; printf \"%s\\n\" \"$$\" > \"$ORBIT_DESCENDANT_PID\"; while printf orbit; do sleep 0.05; done' & while [ ! -s \"$ORBIT_DESCENDANT_PID\" ]; do :; done",
+                "sh -c 'trap \"\" HUP; printf orbit || exit 1; printf \"%s\\n\" \"$$\" > \"$ORBIT_DESCENDANT_PID\"; while printf orbit; do sleep 0.05; done' & \
+                 while [ ! -e \"$ORBIT_RELEASE\" ]; do sleep 0.01; done",
             )
             .env("ORBIT_DESCENDANT_PID", &descendant_pid_file)
+            .env("ORBIT_RELEASE", &release)
             .spawn()?,
     );
 
@@ -1271,6 +1543,7 @@ fn writing_descendant_cannot_hold_server_open_after_known_child_exit() -> TestRe
         descendant_pid,
         process_start_identity(descendant_pid)?,
     )));
+    fs::write(&release, b"release")?;
 
     assert!(wait_bounded(&mut server)?.success());
     assert!(!socket.exists());
@@ -1534,14 +1807,25 @@ fn conformance_c9_selection_copy_is_authoritative_bounded_and_client_scoped() ->
 
 #[test]
 fn authoritative_viewport_survives_detach_and_slow_reader_pressure() -> TestResult {
+    const PRUNE_LINES: u32 = 1100;
+    const PRESSURE_WHEELS: u32 = 4096;
+    const READ_BOUND: Duration = Duration::from_secs(10);
+
     let dir = TestDir::new("viewport")?;
     let socket = dir.0.join("orbit.sock");
+    let attach = || Client::attach_with_bounds(&socket, READ_BOUND, READ_BOUND);
     let preview = dir.0.join("preview");
     let commit = dir.0.join("commit");
     let release = dir.0.join("release");
     let clear = dir.0.join("clear");
     let pressure = dir.0.join("pressure");
     let stop = dir.0.join("stop");
+    let prune_history = dir.0.join("prune-history");
+    let row_text = "abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJKLMNOPQRSTUVWXYZ-0123456789";
+    let history: String = (0..PRUNE_LINES)
+        .map(|line| format!("prune-{line:04}-{row_text}\n"))
+        .collect();
+    fs::write(&prune_history, history)?;
     let script = format!(
         "stty -echo; \
          i=0; while [ \"$i\" -lt 48 ]; do printf 'history-%02d\\n' \"$i\"; i=$((i + 1)); done; \
@@ -1560,7 +1844,7 @@ fn authoritative_viewport_survives_detach_and_slow_reader_pressure() -> TestResu
          while [ ! -e '{clear}' ] && [ ! -e '{stop}' ]; do sleep 0.01; done; \
          [ -e '{stop}' ] && exit; \
          printf '\\033[3J'; \
-         i=0; while [ \"$i\" -lt 1100 ]; do printf 'prune-%04d-abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJKLMNOPQRSTUVWXYZ-0123456789\\n' \"$i\"; i=$((i + 1)); done; \
+         cat '{prune_history}' || exit; \
          printf '\\033]2;pruned\\033\\\\'; \
          while [ ! -e '{pressure}' ] && [ ! -e '{stop}' ]; do sleep 0.01; done; \
          [ -e '{stop}' ] && exit; \
@@ -1570,6 +1854,7 @@ fn authoritative_viewport_survives_detach_and_slow_reader_pressure() -> TestResu
         commit = commit.display(),
         release = release.display(),
         clear = clear.display(),
+        prune_history = prune_history.display(),
         pressure = pressure.display(),
         stop = stop.display(),
     );
@@ -1583,7 +1868,7 @@ fn authoritative_viewport_survives_detach_and_slow_reader_pressure() -> TestResu
             .spawn()?,
     );
 
-    let mut first = Client::attach(&socket)?;
+    let mut first = attach()?;
     first.wait_title("history-ready")?;
     let presented_revision = first.frame.revision;
     fs::write(&preview, b"preview")?;
@@ -1631,7 +1916,7 @@ fn authoritative_viewport_survives_detach_and_slow_reader_pressure() -> TestResu
     let detached = first.frame.clone();
     drop(first);
 
-    let mut second = Client::attach(&socket)?;
+    let mut second = attach()?;
     assert_eq!(second.frame, detached);
     second.request_frame(&ClientMessage::Key(KeyEvent {
         action: KeyAction::Press,
@@ -1645,7 +1930,8 @@ fn authoritative_viewport_survives_detach_and_slow_reader_pressure() -> TestResu
     assert!(frame_text(&second.frame).contains("tail-after-pin"));
 
     fs::write(&clear, b"clear")?;
-    second.wait_title("pruned")?;
+    // The prune phase's hang bound scales with its PTY workload.
+    second.wait_title_within("pruned", Duration::from_millis(30) * PRUNE_LINES)?;
     second.request_frame(&ClientMessage::Resize(SurfaceSize {
         cols: 40,
         rows: 12,
@@ -1700,14 +1986,26 @@ fn authoritative_viewport_survives_detach_and_slow_reader_pressure() -> TestResu
         x: 1.0,
         y: 1.0,
     }))?;
-    let _ = second.reader.get_mut().write_all(&wheel.repeat(4096));
+    let slow = second.reader.get_mut();
+    slow.write_all(&wheel)
+        .map_err(|error| format!("start slow-reader pressure: {error}"))?;
+    slow.set_nonblocking(true)?;
+    match slow.write_all(&wheel.repeat((PRESSURE_WHEELS - 1) as usize)) {
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+        result => result?,
+    }
     fs::write(&pressure, b"pressure")?;
-    let mut busy = connect_with_timeouts(&socket, Instant::now() + Duration::from_secs(5))?;
+    let mut busy = connect_with_read_bound(&socket, Instant::now() + READ_BOUND, READ_BOUND)?;
     write_message(&mut busy, &ClientMessage::Hello)?;
-    assert_eq!(read_message(&mut busy)?, ServerMessage::Busy);
+    let reply = read_message(&mut busy).map_err(|error| format!("pressure contender: {error}"))?;
+    assert_eq!(reply, ServerMessage::Busy);
     drop(busy);
     drop(second);
-    let mut third = Client::attach(&socket)?;
+    // Orbit can drain the old client's queued wheel requests before it answers Hello.
+    let reattach_bound = Duration::from_millis(10) * PRESSURE_WHEELS;
+    let mut third = Client::attach_with_bounds(&socket, reattach_bound, reattach_bound)
+        .map_err(|error| format!("reattach after pressure: {error}"))?;
+    third.reader.get_ref().set_read_timeout(Some(READ_BOUND))?;
     third.wait_title("pressure-complete")?;
 
     fs::write(&stop, b"stop")?;
@@ -1928,22 +2226,31 @@ fn stale_socket_and_safe_signal_shutdown() -> TestResult {
     client.enter()?;
     let shell_pid = wait_file_text(&shell_pid_file)?.trim().parse()?;
     let foreground_pid_file = dir.0.join("foreground.pid");
+    let foreground_release = dir.0.join("foreground-release");
+    let _release_on_drop = ReleaseOnDrop(&foreground_release);
+    // The shell can miss the release file if teardown removes the directory first.
     client.paste(format!(
-        "sh -c 'trap \"\" HUP; echo $$ > {}; printf \"\\033]2;foreground-ready\\033\\\\\"; exec sleep 2'",
-        foreground_pid_file.display()
+        "sh -c 'trap \"\" HUP; echo $$ > \"{}\"; printf \"\\033]2;foreground-ready\\033\\\\\"; \
+         while [ -d \"{}\" ] && [ ! -e \"{}\" ]; do sleep 0.01; done'",
+        foreground_pid_file.display(),
+        dir.0.display(),
+        foreground_release.display()
     ))?;
     client.enter()?;
     client.wait_title("foreground-ready")?;
     let foreground_pid = fs::read_to_string(&foreground_pid_file)?
         .trim()
         .parse::<u32>()?;
+    let foreground_start = process_start_identity(foreground_pid)?;
+    let _foreground_cleanup = ProcessCleanup(Some((foreground_pid, foreground_start)));
     let mode = fs::metadata(&socket)?.permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
 
     assert!(server.shutdown()?.success());
     assert!(!socket.exists());
     wait_process_gone(shell_pid)?;
-    assert!(rustix::process::test_kill_process(positive_pid(foreground_pid).unwrap()).is_ok());
+    assert!(process_identity_matches(foreground_pid, foreground_start));
+    fs::write(&foreground_release, b"release")?;
     wait_process_gone(foreground_pid)?;
 
     fs::write(&socket, b"do not remove")?;
@@ -1976,7 +2283,7 @@ fn shutdown_hups_the_unreaped_direct_child() -> TestResult {
             .arg(
                 "trap 'printf hup > \"$ORBIT_HUP_MARKER\"; exit 0' HUP; \
                  printf '%s\n' \"$$\" > \"$ORBIT_CHILD_PID\"; \
-                 while :; do :; done",
+                 while :; do sleep 0.01; done",
             )
             .env("ORBIT_CHILD_PID", &child_pid_file)
             .env("ORBIT_HUP_MARKER", &hup_marker)
@@ -2016,7 +2323,7 @@ fn shutdown_escalates_foreground_and_permits_a_detached_process() -> TestResult 
             .arg(format!(
                 "{require_setsid} trap '' HUP; set -m; printf '%s\\n' \"$$\" > \"$ORBIT_INITIAL_PID\"; \
                  setsid --fork /bin/sh -c 'printf \"%s\\n\" \"$$\" > \"$ORBIT_DETACHED_PID\"; exec sleep 60' </dev/null >/dev/null 2>&1; \
-                 while [ ! -s \"$ORBIT_DETACHED_PID\" ]; do :; done; \
+                 while [ ! -s \"$ORBIT_DETACHED_PID\" ]; do sleep 0.01; done; \
                  /bin/sh -c 'trap \"\" HUP; printf \"%s\\n\" \"$$\" > \"$ORBIT_FOREGROUND_PID\"; exec sleep 60'",
             ))
             .env("ORBIT_INITIAL_PID", &initial_pid_file)
@@ -2080,20 +2387,20 @@ fn simultaneous_stale_socket_claim_has_one_reachable_owner() -> TestResult {
         fs::write(&release, b"release")?;
 
         let deadline = Instant::now() + Duration::from_secs(5);
-        let (loser_status, loser, winner) = loop {
+        let timeout = format!("both stale-socket contenders remained alive on attempt {attempt}");
+        let (loser_status, first_lost) = poll_until(deadline, || -> TestResult<_> {
             if let Some(status) = first.0.try_wait()? {
-                break (status, &mut first, &mut second);
+                return Ok(Break((status, true)));
             }
             if let Some(status) = second.0.try_wait()? {
-                break (status, &mut second, &mut first);
+                return Ok(Break((status, false)));
             }
-            if Instant::now() >= deadline {
-                return Err(format!(
-                    "both stale-socket contenders remained alive on attempt {attempt}"
-                )
-                .into());
-            }
-            thread::yield_now();
+            Ok(Continue(timeout.clone().into()))
+        })?;
+        let (loser, winner) = if first_lost {
+            (&mut first, &mut second)
+        } else {
+            (&mut second, &mut first)
         };
         assert!(
             !loser_status.success(),
@@ -2124,13 +2431,9 @@ fn signal_during_startup_removes_socket() -> TestResult {
     let dir = TestDir::new("startup-signal")?;
     let socket = dir.0.join("orbit.sock");
     let server = spawn_server(&socket)?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !socket.exists() {
-        if Instant::now() >= deadline {
-            return Err("server socket did not appear within five seconds".into());
-        }
-        thread::yield_now();
-    }
+    poll_file(&socket, Instant::now() + Duration::from_secs(5), || {
+        fs::symlink_metadata(&socket).map(Some)
+    })?;
 
     assert!(server.shutdown()?.success());
     assert!(!socket.exists());
@@ -2160,9 +2463,10 @@ fn managed_run_survives_launcher_loss_and_has_one_replacement_owner() -> TestRes
             "--",
             "/bin/sh",
             "-c",
-            "printf '%s' \"$$\" > \"$ORBIT_PTY_PID\"; \
+            "printf '%s' \"$$\" > \"$ORBIT_PTY_PID.tmp\" && mv \"$ORBIT_PTY_PID.tmp\" \"$ORBIT_PTY_PID\"; \
              while [ ! -e \"$ORBIT_WORK\" ]; do sleep 0.01; done; \
-             printf '\\033]2;survived\\033\\\\'; printf survived > \"$ORBIT_DONE\"; \
+             printf '\\033]2;survived\\033\\\\'; \
+             printf survived > \"$ORBIT_DONE.tmp\" && mv \"$ORBIT_DONE.tmp\" \"$ORBIT_DONE\"; \
              while :; do sleep 1; done",
         ])
         .env("ORBIT_PTY_PID", &pty_pid_path)
@@ -2172,7 +2476,11 @@ fn managed_run_survives_launcher_loss_and_has_one_replacement_owner() -> TestRes
     let mut launcher = Command::new("/bin/sh");
     launcher
         .arg("-c")
-        .arg("\"$@\" & orbit=$!; printf '%s' \"$orbit\" > \"$ORBIT_PID\"; wait \"$orbit\"")
+        .arg(
+            "\"$@\" & orbit=$!; \
+             printf '%s' \"$orbit\" > \"$ORBIT_PID.tmp\" && mv \"$ORBIT_PID.tmp\" \"$ORBIT_PID\"; \
+             wait \"$orbit\"",
+        )
         .arg("orbit-launcher")
         .arg(orbit.get_program())
         .args(orbit.get_args())
@@ -2185,7 +2493,9 @@ fn managed_run_survives_launcher_loss_and_has_one_replacement_owner() -> TestRes
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut launcher = launcher.spawn()?;
+    let mut launcher = launcher
+        .spawn()
+        .map_err(|error| io_context("spawn orbit launcher", Path::new("/bin/sh"), error))?;
 
     let orbit_pid = wait_file_text(&orbit_pid_path)?.parse::<u32>()?;
     let mut cleanup = ProcessCleanup(None);
@@ -2207,16 +2517,15 @@ fn managed_run_survives_launcher_loss_and_has_one_replacement_owner() -> TestRes
             format!("socket:[{}]", identity.presentation.object.inode),
             format!("socket:[{}]", identity.management.object.inode),
         ];
-        for descriptor in fs::read_dir(format!("/proc/{pty_pid}/fd"))? {
-            let target = fs::read_link(descriptor?.path())?;
-            assert!(
-                !inherited_sockets
-                    .iter()
-                    .any(|socket| target == Path::new(socket)),
-                "PTY child inherited an Orbit listener: {}",
-                target.display()
-            );
-        }
+        check_fd_entries(
+            &PathBuf::from(format!("/proc/{pty_pid}/fd")),
+            &inherited_sockets,
+            |path| fs::read_link(path),
+            || {
+                positive_pid(pty_pid)
+                    .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+            },
+        )?;
     }
 
     let mut wrong_identity = identity.clone();
@@ -2227,20 +2536,25 @@ fn managed_run_survives_launcher_loss_and_has_one_replacement_owner() -> TestRes
         ManagementServerMessage::Failure(ref failure)
             if failure.code == ManagementFailureCode::InvalidIdentity
     ));
-    drop(rejected);
-    thread::sleep(Duration::from_millis(50));
+    rejected.wait_eof("wait for rejected management connection EOF")?;
 
     let (response, mut initial_manager) = acquire_management(&record_path, &identity)?;
     assert_eq!(response, ManagementServerMessage::Lease(identity.clone()));
     allow_this_process(&mut initial_manager)?;
     let initial_revision = Client::attach(&socket)?.frame.revision;
 
-    rustix::process::kill_process(Pid::from_child(&launcher), Signal::KILL)?;
-    assert!(!launcher.wait()?.success());
-    drop(initial_manager);
-    thread::sleep(Duration::from_millis(150));
+    rustix::process::kill_process(Pid::from_child(&launcher), Signal::KILL)
+        .map_err(|error| format!("kill launcher pid {}: {error}", launcher.id()))?;
+    assert!(
+        !launcher
+            .wait()
+            .map_err(|error| format!("wait for launcher pid {}: {error}", launcher.id()))?
+            .success()
+    );
+    initial_manager.release()?;
 
-    fs::write(&work, b"continue")?;
+    fs::write(&work, b"continue")
+        .map_err(|error| io_context("write work release marker", &work, error))?;
     assert_eq!(wait_file_text(&done)?, "survived");
 
     let barrier = Arc::new(Barrier::new(3));
@@ -2251,7 +2565,7 @@ fn managed_run_survives_launcher_loss_and_has_one_replacement_owner() -> TestRes
         let identity = identity.clone();
         attempts.push(thread::spawn(move || {
             barrier.wait();
-            acquire_management(&record_path, &identity).unwrap()
+            acquire_management(&record_path, &identity).map_err(|error| error.to_string())
         }));
     }
     barrier.wait();
@@ -2259,7 +2573,10 @@ fn managed_run_survives_launcher_loss_and_has_one_replacement_owner() -> TestRes
     let mut winner = None;
     let mut busy = 0;
     for attempt in attempts {
-        let (response, client) = attempt.join().map_err(|_| "management race panicked")?;
+        let (response, client) = attempt
+            .join()
+            .map_err(|_| "management race thread panicked")?
+            .map_err(|error| format!("management race acquire failed: {error}"))?;
         match response {
             ManagementServerMessage::Lease(current) => {
                 assert_eq!(current, identity);
@@ -2284,8 +2601,7 @@ fn managed_run_survives_launcher_loss_and_has_one_replacement_owner() -> TestRes
     assert!(process_identity_matches(orbit_pid, identity.process_start));
     assert!(rustix::process::test_kill_process(positive_pid(pty_pid).unwrap()).is_ok());
 
-    let stop = management::encode_client_message(&ManagementClientMessage::Stop)?;
-    winner.reader.get_mut().write_all(&stop)?;
+    winner.send(&ManagementClientMessage::Stop)?;
     drop(winner);
     wait_process_gone(orbit_pid)?;
     let ManagementRecord::Tombstone(stopped) = wait_management_record(&record_path)? else {
@@ -2338,15 +2654,14 @@ fn management_authority_negatives_fail_closed_without_stopping_session() -> Test
     ));
 
     let silent = connect_bounded(&management_path, Instant::now() + Duration::from_secs(5))?;
-    thread::sleep(Duration::from_millis(1_150));
+    set_management_timeouts(&silent, &management_path, Duration::from_secs(5))?;
+    wait_eof(silent, &management_path, "wait for silent peer EOF")?;
     let (response, lease) = acquire_management(&record_path, &identity)?;
     assert_eq!(response, ManagementServerMessage::Lease(identity.clone()));
-    drop(silent);
-    drop(lease);
-    thread::sleep(Duration::from_millis(150));
+    lease.release()?;
 
     let mut malformed = connect_bounded(&management_path, Instant::now() + Duration::from_secs(5))?;
-    malformed.set_read_timeout(Some(Duration::from_secs(2)))?;
+    set_management_timeouts(&malformed, &management_path, STREAM_READ_BOUND)?;
     let mut oversized = [0; management::HEADER_BYTES];
     oversized[..4].copy_from_slice(b"ORBM");
     oversized[4..6].copy_from_slice(&management::VERSION.to_le_bytes());
@@ -2358,8 +2673,7 @@ fn management_authority_negatives_fail_closed_without_stopping_session() -> Test
         ManagementServerMessage::Failure(ref failure)
             if failure.code == ManagementFailureCode::InvalidRequest
     ));
-    drop(malformed);
-    thread::sleep(Duration::from_millis(150));
+    wait_eof(malformed, &management_path, "wait for malformed peer EOF")?;
 
     fs::set_permissions(&record_path, fs::Permissions::from_mode(0o640))?;
     let (response, rejected) = acquire_management(&record_path, &identity)?;
@@ -2368,14 +2682,12 @@ fn management_authority_negatives_fail_closed_without_stopping_session() -> Test
         ManagementServerMessage::Failure(ref failure)
             if failure.code == ManagementFailureCode::InvalidIdentity
     ));
-    drop(rejected);
+    rejected.wait_eof("wait for management record mode refusal EOF")?;
     fs::set_permissions(&record_path, fs::Permissions::from_mode(0o600))?;
-    thread::sleep(Duration::from_millis(150));
 
     let (response, lease) = acquire_management(&record_path, &identity)?;
     assert_eq!(response, ManagementServerMessage::Lease(identity.clone()));
-    drop(lease);
-    thread::sleep(Duration::from_millis(150));
+    lease.release()?;
 
     fs::remove_file(&socket)?;
     let replacement = UnixListener::bind(&socket)?;
@@ -2386,7 +2698,7 @@ fn management_authority_negatives_fail_closed_without_stopping_session() -> Test
         ManagementServerMessage::Failure(ref failure)
             if failure.code == ManagementFailureCode::InvalidIdentity
     ));
-    drop(rejected);
+    rejected.wait_eof("wait for replacement endpoint refusal EOF")?;
 
     fs::write(&natural_exit, b"exit")?;
     assert_eq!(server.wait()?.code(), Some(23));

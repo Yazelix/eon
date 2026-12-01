@@ -1,4 +1,4 @@
-//! Venus-owned title fitting, contours, coverage and header bands shared by every host.
+//! Host-neutral title fitting, contours, coverage and header bands owned by Venus.
 
 use crate::render::{shaping, uncovered};
 use crate::scene::{
@@ -9,8 +9,13 @@ use crate::{CellMetrics, DialogScene, PanelHeading, SceneRect, WorkspaceScene};
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, SwashCache, Wrap};
 use std::ops::Range;
 
+#[cfg(all(test, feature = "candidate-rune"))]
+thread_local! {
+    pub(crate) static TITLE_FIT_WORK: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
+}
+
 /// The single outer shape shared by a card's backdrop and terminal paint.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CardFill {
     pub bounds: SceneRect,
     pub radius: f32,
@@ -42,6 +47,37 @@ pub(crate) struct FrameTitleTab {
     pub(crate) title: FrameTitle,
     /// `start` of the mirrored action notch at the card's right, on headings that hold a button.
     pub(crate) action: Option<f32>,
+}
+
+/// Geometry the popup fitter reads from the workspace.
+#[cfg(feature = "candidate-rune")]
+#[derive(Clone, PartialEq)]
+pub(crate) struct PopupTitleInput {
+    pub label: String,
+    pub row: Option<SceneRect>,
+    pub card: SceneRect,
+    pub radius: f32,
+    pub clip: SceneRect,
+    pub frame_top: f32,
+    pub hide: Option<SceneRect>,
+    pub metrics: CellMetrics,
+    pub stroke: f32,
+    pub heading: PanelHeading,
+}
+
+pub(crate) fn fit_compact_popup_title(
+    fonts: &mut FontSystem,
+    metrics: CellMetrics,
+    label: &str,
+    row: SceneRect,
+    hide: Option<SceneRect>,
+) -> FrameTitle {
+    FrameTitle::fit(
+        fonts,
+        metrics,
+        label,
+        (hide.map_or(row.width, |hide| hide.left - row.left) - metrics.padding * 2.0).max(0.0),
+    )
 }
 
 #[derive(Clone)]
@@ -395,7 +431,11 @@ impl FrameTitle {
         label: &str,
         available: f32,
     ) -> Self {
+        #[cfg(all(test, feature = "candidate-rune"))]
+        TITLE_FIT_WORK.set([TITLE_FIT_WORK.get()[0] + 1, TITLE_FIT_WORK.get()[1], 1]);
         let (label, width) = fit_header_text(fonts, metrics, label, available);
+        #[cfg(all(test, feature = "candidate-rune"))]
+        TITLE_FIT_WORK.set([TITLE_FIT_WORK.get()[0], TITLE_FIT_WORK.get()[1], 0]);
         Self { label, width }
     }
 
@@ -434,7 +474,7 @@ impl FrameTitleTab {
             .bottom()
             .max(workspace.header.bottom());
         Self::new(
-            fonts,
+            |label, width| FrameTitle::fit(fonts, metrics, label, width),
             metrics,
             label,
             row,
@@ -449,7 +489,7 @@ impl FrameTitleTab {
     /// around that button, and its label stops before that notch.
     #[allow(clippy::too_many_arguments)]
     fn new(
-        fonts: &mut FontSystem,
+        mut fit: impl FnMut(&str, f32) -> FrameTitle,
         metrics: CellMetrics,
         label: &str,
         row: SceneRect,
@@ -464,7 +504,7 @@ impl FrameTitleTab {
             return None;
         }
         let Some(target) = action else {
-            return Self::at(fonts, metrics, label, row, card, top, row.top, stroke);
+            return Self::at(&mut fit, metrics, label, row, card, top, row.top, stroke);
         };
         // Both notches return to the top edge over the same run; flat edge stays between them.
         let return_run = title_tab_return(card.bounds.top - top);
@@ -472,7 +512,9 @@ impl FrameTitleTab {
             width: (target.left - metrics.padding - return_run - row.left).max(0.0),
             ..row
         };
-        let mut tab = Self::at(fonts, metrics, label, label_row, card, top, row.top, stroke)?;
+        let mut tab = Self::at(
+            &mut fit, metrics, label, label_row, card, top, row.top, stroke,
+        )?;
         // The title's return starts this far before the padded right edge of its label; the
         // mirrored one starts as far before the padded left edge of the button.
         let label_edge = card.bounds.left
@@ -488,7 +530,7 @@ impl FrameTitleTab {
 
     #[allow(clippy::too_many_arguments)]
     fn at(
-        fonts: &mut FontSystem,
+        mut fit: impl FnMut(&str, f32) -> FrameTitle,
         metrics: CellMetrics,
         label: &str,
         row: SceneRect,
@@ -526,7 +568,7 @@ impl FrameTitleTab {
             - metrics.padding
             - right_padding
             - (right_padding - stroke);
-        let title = FrameTitle::fit(fonts, metrics, label, available.max(0.0));
+        let title = fit(label, available.max(0.0));
         let right =
             card.bounds.left + metrics.padding + title.ink_width(metrics, stroke) + right_padding;
         if title.label.is_empty() {
@@ -569,7 +611,7 @@ impl FrameTitleTab {
             return None;
         }
         Self::new(
-            fonts,
+            |label, width| FrameTitle::fit(fonts, metrics, label, width),
             metrics,
             label,
             row,
@@ -609,6 +651,17 @@ impl FrameTitleTab {
         viewer: &DialogScene,
         stroke: f32,
     ) -> Option<(CardFill, Self)> {
+        Self::dialog_with_fit(metrics, viewer, stroke, |label, width| {
+            FrameTitle::fit(fonts, metrics, label, width)
+        })
+    }
+
+    pub(crate) fn dialog_with_fit(
+        metrics: CellMetrics,
+        viewer: &DialogScene,
+        stroke: f32,
+        fit: impl FnMut(&str, f32) -> FrameTitle,
+    ) -> Option<(CardFill, Self)> {
         let height = chrome_title_metrics(metrics).text_height;
         let row = SceneRect {
             // Keep the lower chrome title inside the existing heading band, clear of bar chips.
@@ -629,7 +682,7 @@ impl FrameTitleTab {
             radius: tokens::card_radius(metrics),
         };
         Self::new(
-            fonts,
+            fit,
             metrics,
             &viewer.kind.title(),
             row,
@@ -767,7 +820,7 @@ impl PaneTitleTab {
             .max(viewport.top);
         let top = (row.top - rise).floor().max(limit.ceil());
         let tab = FrameTitleTab::at(
-            fonts,
+            |label, width| FrameTitle::fit(fonts, metrics, label, width),
             metrics,
             pane.label(),
             SceneRect {
@@ -901,6 +954,12 @@ pub(crate) fn fit_header_text_after(
     buffer.set_size(None, Some(title.text_height));
     buffer.set_wrap(Wrap::None);
     let measure = |buffer: &mut Buffer, fonts: &mut FontSystem, text: &str| {
+        #[cfg(all(test, feature = "candidate-rune"))]
+        TITLE_FIT_WORK.set([
+            TITLE_FIT_WORK.get()[0],
+            TITLE_FIT_WORK.get()[1] + TITLE_FIT_WORK.get()[2],
+            TITLE_FIT_WORK.get()[2],
+        ]);
         buffer.set_text(
             text,
             &Attrs::new().family(Family::SansSerif),
@@ -919,11 +978,26 @@ pub(crate) fn fit_header_text_after(
     }
 
     // Cuts use the shaper's original cluster boundaries.
-    let mut boundaries: Vec<_> = buffer
+    let boundaries: Vec<_> = buffer
         .layout_runs()
         .flat_map(|run| run.glyphs.iter())
         .flat_map(|glyph| [glyph.start, glyph.end])
-        .filter(|index| *index >= prefix)
+        .collect();
+    fit_clusters(text, prefix, width, boundaries, |text| {
+        measure(&mut buffer, fonts, text)
+    })
+}
+
+pub(crate) fn fit_clusters(
+    text: &str,
+    prefix: usize,
+    width: f32,
+    boundaries: impl IntoIterator<Item = usize>,
+    mut measure: impl FnMut(&str) -> f32,
+) -> (String, f32) {
+    let mut boundaries: Vec<_> = boundaries
+        .into_iter()
+        .filter(|&index| index >= prefix)
         .collect();
     boundaries.extend([prefix, text.len()]);
     boundaries.sort_unstable();
@@ -931,7 +1005,7 @@ pub(crate) fn fit_header_text_after(
     let mut low = 0;
     let mut high = boundaries.len().saturating_sub(2);
     let identity = text[..prefix].trim_end();
-    let identity_width = measure(&mut buffer, fonts, identity);
+    let identity_width = measure(identity);
     let mut best = if identity_width <= width {
         (identity.to_owned(), identity_width)
     } else {
@@ -944,7 +1018,7 @@ pub(crate) fn fit_header_text_after(
             &text[..boundaries[kept.div_ceil(2)]],
             &text[boundaries[boundaries.len() - 1 - kept / 2]..]
         );
-        let measured = measure(&mut buffer, fonts, &candidate);
+        let measured = measure(&candidate);
         if measured <= width {
             best = (candidate, measured);
             low = kept + 1;

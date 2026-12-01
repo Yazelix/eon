@@ -73,7 +73,7 @@ Point `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY` at that display, and `TMPDIR` at
 disposable proof storage, then run:
 
 ```sh
-timeout 30s cargo test --locked --bin yazelix-venus live_output_keeps_application_input_admitted_before_repaint -- --ignored
+timeout 30s cargo test --locked --lib live_output_keeps_application_input_admitted_before_repaint -- --ignored
 ```
 
 The quit regression runs the same way. It drives the shortcut chain and workspace
@@ -82,7 +82,7 @@ changes, Enter queues one Stop, and a second Enter while it is in flight reaches
 no terminal and queues nothing:
 
 ```sh
-timeout 30s cargo test --locked --bin yazelix-venus quit_prompt_refreshes_and_a_stop_in_flight_holds_enter -- --ignored
+timeout 30s cargo test --locked --lib quit_prompt_refreshes_and_a_stop_in_flight_holds_enter -- --ignored
 ```
 
 The image regression runs the same way. It checks that oversize image uploads are
@@ -102,16 +102,68 @@ device and frame pass. Without arguments it shows fixed fixture frames. Given
 `yazelix-venus`'s launch arguments (eon-yp6vg.7.9), it runs Venus's own
 application with Rune as the native host. Building the entry requires the
 non-default `candidate-rune` feature. The shipping `yazelix-venus` package
-leaves the feature off, and the Nix graph check resolves it separately. On
-Linux, Eon's package also ships the entry as the separate
+leaves the feature off, and the Nix graph check resolves it separately. Eon's
+package also ships the entry on Linux and Apple Silicon macOS as the separate
 `venus-rune-preview` package, which `eon window new --rune-preview` opens
-(eon-yp6vg.7.4). Darwin waits for eon-yp6vg.57. eon-yp6vg.54 removes the
-entry.
+(eon-yp6vg.7.4, eon-yp6vg.71; Linux also installs an "Eon (Rune preview)"
+desktop entry). eon-yp6vg.54 removes the entry.
+
+The candidate uses Rune's upstream `App::on_close_request` from anomalyco/rune#2024.
+Venus defers native close requests to its workspace lifecycle policy. The
+separate AppKit `App::on_quit_request` hook still routes application Quit to
+that policy. Programmatic close and control EOF use the teardown path.
 
 On Linux it requires `WAYLAND_DISPLAY` before creating the event loop. Rune
 uses winit's Wayland backend with X11 disabled. On macOS both hosts use the
 native event loop. The launcher below and the lavapipe check are Linux-only.
-The candidate's first Darwin build and proof belong to eon-yp6vg.57.
+Run `nix develop -c eon-darwin-clippy` from the repository root to lint all
+candidate targets for `aarch64-apple-darwin` after the feature-off workspace
+pass. On Linux the candidate pass and focused invocations use the dev shell's
+pinned Zig for `cc` build scripts such as `blake3` and `psm` (which assembles
+`src/arch/aarch_aapcs64.s` with `-xassembler-with-cpp`). A non-empty
+`CC_aarch64_apple_darwin` or `AR_aarch64_apple_darwin` overrides that tool's
+default. On Apple Silicon the command uses the native C tools. The candidate
+ships in the Darwin package with a `mac-proof` `rune-preview` lifecycle and
+capture step (eon-yp6vg.71, native run pending post-landing `mac-proof`).
+
+### Resolved workspace geometry
+
+The supervised preview mounts the actual workspace as an instant-changing
+Rune tree. Each visible expanded pane, or the covering popup, gets a keyed
+terminal effect. The shared Venus scene supplies snapped physical edges for
+each slot. The applied native size and scale determine its full viewport
+before an Orbit resize, including during native occlusion. The compositor
+verifies the exact viewport, clip, origin, scale, and attachment against the
+effect drawn by Rune at pin `7d7bd5e4555a5a7aee4cadbd9f94b9de2bda21e2`.
+Pointer and caret geometry become eligible after the matching frame.
+Zoom-hidden columns keep their attachments and last sizes. A covering popup
+releases the covered Venus views.
+
+One renderer prepares held chrome, terminal, and overlay ranges using its
+shared atlas and image store. Rune draws the Shortcuts viewer in its shared
+dialog shell. The other dialogs use Venus's existing painter and wait for
+the workspace overlay to draw before admitting pointer input. Final-close
+and Quit require a fresh Enter after their first draw.
+The popup heading uses the existing header pilot when the packaged
+face, target, and overlay conditions qualify. A translucent window requests a
+premultiplied surface and uses a transparent clear. A surface that cannot
+provide premultiplied transparency returns the same startup error as Winit.
+
+The live host uses the applied physical target for the standalone root as
+well. The full-window `GRID_MARK` route serves fixture probes. The .54
+cutover can remove the Winit branches of workspace sizing, terminal hit and
+input routing, and the monolithic workspace painter once their replacement
+proofs cover the same behavior. Keep the standalone backdrop and the popup
+heading bridge while their callers use them.
+
+The optional frame-timing stream uses Venus's v2 format. Rune reports update
+and encode-through-submit intervals with a separate Venus preparation
+interval. The stock hook includes submit in encode and supplies no
+independent acquisition interval. For Decision 41, retain all slow frames
+and compare the paired Winit phase split on the same window, grid and refresh
+rate.
+
+### Fixed fixture mode
 
 Each line on stdin advances one fixture step. After the last step, the first
 step comes back as a fresh attachment. After a step's first presentation, the
@@ -121,6 +173,14 @@ presented the frame, not that the compositor shows it yet.
 `--host venus` draws the same steps with Venus's own windowed path and the
 hosted renderer's fixed look. That host is the parent the native pixel proof
 compares against.
+
+With application launch arguments, the Rune host passes the configured
+cursor tail to Venus's existing painter in `src/render/cursor_trail.rs`.
+The locked Rune revision `c22cc2d459cc6b80a3f4ecf45b136eed1d205507`
+supplies `Frame::dt` and `Compositor::animating` in
+`crates/rune/src/compose.rs`. The latter keeps frames coming while the
+tail moves. Blink still uses the application's `Tx::wake_after` deadline
+in `crates/rune/src/el/tx.rs`.
 
 Build it into a directory of its own:
 
@@ -158,3 +218,56 @@ VK_ICD_FILENAMES=<mesa>/share/vulkan/icd.d/lvp_icd.x86_64.json \
   timeout 600s cargo test --locked -p yazelix-venus --features candidate-rune \
   --lib rune_hosted_grid_matches_the_venus_parent -- --ignored
 ```
+
+### Measured popup header pilot
+
+`venus-rune-candidate --fixture header-pilot --host rune|venus` opens the
+private popup comparison at 1280 × 800 logical pixels. Set
+`EON_VENUS_TEST_SANS_FONT` to the packaged DejaVu Sans regular TTF. Both
+hosts shape the popup geometry with the same Venus font setup. Rune draws the
+fitted title and upper outline through its public text and compositor APIs.
+Use `EON_VENUS_TEST_HEADER_LOOK=notch|connected` to select the translucent
+Notch or opaque Connected fixture.
+
+Each stdin line advances the shared fixture. A completed presentation prints
+`drawn CYCLE STEP NAME WIDTH HEIGHT SCALE FOLLOW_UPS`. The dimensions are
+device pixels and the follow-up count is cumulative. A resize can produce a
+receipt for the current step at the newly painted geometry.
+
+For the Linux comparison, use a closure-only `FONTCONFIG_FILE` containing
+the package's font directories and the preview wrapper's library paths.
+Darwin uses the packaged font directories and native color emoji. Run the
+mounted layout test with `eon-test --run-ignored only` and the ignored
+`rune_header_pilot_outline_and_grid_match_venus` test on the headless Vulkan
+or Metal adapter used for the grid proof.
+
+### Generated active-terminal parity
+
+The feature-on `eon-test` suite runs `rune_differential_noop` to check
+deterministic traces, prepared state and replay. The GPU tests compare the
+selected terminal's prepared state and exact RGBA bytes at every step. Traces
+cover cell styles and widths, cursor blink, image placement and removal,
+scale changes, pane selection, popup visibility, and zoom.
+
+Run in the dev shell with packaged fonts and a headless adapter. On Linux,
+set the Vulkan loader library path and lavapipe ICD as for the fixture probe.
+On Apple Silicon use a native dev shell with Metal. The forced clip test
+requires a real one-pixel difference and decodes both reported PNGs.
+
+```sh
+cargo test --locked -p yazelix-venus --features candidate-rune \
+  --lib rune_differential -- --ignored --nocapture --test-threads=1
+```
+
+The default campaign runs 8 seeds × 16 steps. Seed 0 guarantees transition
+coverage and the other seeds choose every operation from the generator. Set
+`EON_VENUS_TEST_RUNE_DIFF_SOAK=smoke` for 2 × 64, or
+`EON_VENUS_TEST_RUNE_DIFF_SOAK=1` for 256 × 64. Use the
+`rune_differential_default_or_soak` filter to run only the campaign and a
+20-minute watchdog for the full soak. Set `EON_VENUS_TEST_RUNE_DIFF_DIR` to
+an existing scratch directory for the reduced failure's PNGs. An unset or
+empty value uses the system temporary directory.
+
+## AppKit event-path driver
+
+`venus/tests/appkit_event_driver.rs` (`harness = false`, paired with Linux `eon-bench events` under `eon-33cww.4.2`) runs 2-process isolated AppKit event-path proofs (`static-echo`, `moving-caret-30`, `moving-caret-60`, `held-repeat`, `configure-storm`, `modifier-storm`) against both `run_venus()` and `run_rune_candidate()` using `NSTextInputClient`, `dispatch2` main-queue dispatch, `mac-proof`'s `CGEvent` helpers, and Venus's `EON_BENCH_TRACE` stream (`present_revision`, `rebuild_begin`, `rebuild_end`, `resized`, `input`, `input_end`, `input_rejected`, `key_released`). Shared verdicts live in `venus/tests/appkit_event_driver/judge.rs` and run everywhere via `venus/tests/appkit_event_judge.rs`. On Apple Silicon macOS, `mac-proof run` invokes it automatically via `nix develop --command cargo test --locked -p yazelix-venus [--features candidate-rune] --test appkit_event_driver -- --host <venus|rune> --orbit <yazelix-orbit> --mac-proof <mac-proof> --only <fixtures> --deadline 180` with `EON_APPKIT_PROOF_OUT=<dir>` and `EON_APPKIT_RUN_ROOT=/tmp/ev-<pid>-<step>`.

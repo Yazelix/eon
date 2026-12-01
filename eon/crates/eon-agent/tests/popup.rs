@@ -128,7 +128,6 @@ fn popup_mode_validates_custom_commands_and_preserves_ordinary_launch() {
 
 #[test]
 fn popup_refusal_and_busy_lock_preserve_exit_codes() {
-    use fs2::FileExt;
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     config(root, "custom", "popup_command = ['true']");
@@ -154,7 +153,7 @@ fn popup_refusal_and_busy_lock_preserve_exit_codes() {
     );
     fs::write(&file, available).unwrap();
     let lock = fs::File::create(root.join("state.lock")).unwrap();
-    lock.lock_exclusive().unwrap();
+    lock.lock().unwrap();
     let busy = run(root, &["launch", "--popup"]);
     assert_eq!(busy.status.code(), Some(75), "{busy:?}");
     assert!(

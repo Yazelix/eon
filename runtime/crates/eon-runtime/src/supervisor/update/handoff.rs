@@ -9,6 +9,7 @@ use crate::{
     diagnostics::DiagnosticLog,
     generation::{Identity, NamespaceLock, current_generation, generation_directory},
     platform,
+    private_file::{Kind as Object, owned},
     sessions::{AttachName, RunningSession, validate_carried_lease},
     supervisor::{
         GenerationCleanup, LaunchMode, LaunchOptions, LifecycleLock, SESSION_CLEANUP_TIMEOUT,
@@ -39,7 +40,7 @@ use std::{
         fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd},
         unix::{
             ffi::OsStrExt,
-            fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
+            fs::{MetadataExt, OpenOptionsExt},
             net::{UnixListener, UnixStream},
         },
     },
@@ -204,9 +205,7 @@ impl Listener {
 
     fn validate(&self, path: &Path) -> io::Result<()> {
         let metadata = fs::symlink_metadata(path)?;
-        if !metadata.file_type().is_socket()
-            || metadata.uid() != effective_uid()
-            || metadata.mode() & 0o7777 != 0o600
+        if !owned(&metadata, Object::Socket)
             || (metadata.dev(), metadata.ino()) != (self.path.device, self.path.inode)
         {
             return Err(invalid("inherited listener path has changed"));
@@ -469,9 +468,7 @@ fn verify_lock(fd: &Descriptor, path: &Path) -> io::Result<()> {
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
             .open(path)?;
         let meta = probe.metadata()?;
-        if !meta.is_file()
-            || meta.uid() != effective_uid()
-            || meta.mode() & 0o7777 != 0o600
+        if !owned(&meta, Object::File)
             || object(&stat)
                 != (ObjectIdentity {
                     device: meta.dev(),
@@ -561,8 +558,8 @@ pub(super) fn begin(
         write_frame(&mut bytes, &carry.encode().map_err(io::Error::other)?);
         write_frame(&mut bytes, &check.encode().map_err(io::Error::other)?);
 
-        let lifecycle = owner.lifecycle.file.as_fd();
-        let namespace = namespace.lock().file.as_fd();
+        let lifecycle = owner.lifecycle.as_fd();
+        let namespace = namespace.lock().as_fd();
         let respond = reply.stream().as_fd();
         Descriptor::write(&mut bytes, lifecycle)?;
         Descriptor::write(&mut bytes, namespace)?;
@@ -804,9 +801,9 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
         verify_lock(fd, path)?;
     }
 
-    let lifecycle = LifecycleLock::inherited(lifecycle.take()?.into());
+    let lifecycle = LifecycleLock::from(File::from(lifecycle.take()?));
     let namespace =
-        NamespaceLock::inherited(&root, LifecycleLock::inherited(namespace.take()?.into()));
+        NamespaceLock::inherited(&root, LifecycleLock::from(File::from(namespace.take()?)));
     let mut control = ControlListener(control.take(&control_path)?);
     let mut update = UpdateListener(update.take(&update_path)?);
     let reply = Reply::inherited(reply.take()?.into());

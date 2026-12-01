@@ -10,6 +10,7 @@ use std::{
     fs,
     os::unix::{fs::DirBuilderExt, net::UnixDatagram},
     path::PathBuf,
+    process::Stdio,
     time::{Duration, Instant},
 };
 
@@ -102,13 +103,17 @@ pub fn run(args: &[String], options: &Options) -> Result {
 }
 
 fn call(launch: &Headless, program: &str, args: &[&str]) -> Result<String> {
-    let result = launch
-        .command("timeout")
-        .arg("10s")
-        .arg(program)
+    let mut command = launch.command(program);
+    command
         .args(args)
-        .output()
-        .map_err(error)?;
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let limits = eon_process::Limits::new(Duration::from_secs(10), 4 << 20);
+    let result = eon_process::run(&mut command, &limits).map_err(|e| match e {
+        eon_process::Error::Spawn(e) | eon_process::Error::Io(e) => error(e),
+        eon_process::Error::TooLarge => format!("{program}: output too large"),
+        _ => format!("{program}: timed out"),
+    })?;
     if !result.status.success() {
         return Err(format!(
             "{program}: {}: {}",

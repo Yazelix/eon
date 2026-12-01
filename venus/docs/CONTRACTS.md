@@ -487,6 +487,12 @@ re-proved when that platform or feature is next touched.
   first-frame progress is quiet inside an accepted workspace; standalone
   attachment retains progress messages. Actual attachment and rendering failures
   remain visible in both modes.
+  In the Rune-hosted candidate, Venus withdraws terminal input when Rune reports
+  loss of the active GPU device. If Rune supplies a replacement, Venus rebuilds
+  its renderer in the existing window and re-admits terminal input after a
+  current presentation with the selected attachment. If Rune gives up or Venus
+  cannot rebuild on a live replacement, Venus reports a fatal renderer failure
+  and ends only the client. GPU recovery never stops Orbit terminals.
 - **Important failures:** Standalone Busy is terminal; only supervised
   replacement retries it. Incompatible, Exited, model, invalid-input,
   worker-start, and persistent-renderer failures remain terminal and withdraw
@@ -517,6 +523,14 @@ re-proved when that platform or feature is next touched.
   Re-proof of VEN-C4's installed Linux failure-reporting slice on the beta
   candidate is pending under eon-igae.7.5; renderer-recreation and
   remote-state amendments retain their own approval and proof.
+  The Desk approved the Rune recovery wording on 2026-11-29 (eon-yp6vg.74).
+  `rune_recovery_native` covers standalone quiet loss on x86_64 Linux,
+  Sway 1.12 and lavapipe (exact candidate tree in the eon-yp6vg.74 proof record).
+  Rune `3bff6449` (tree `47582a50`) recovered from Wayland loss during
+  presentation in the unarmed and armed `unit_native_tests` legs on
+  x86_64-linux, Sway 1.12 and lavapipe Mesa 26.1.2 (eon-yp6vg.83).
+  A composed Venus run with loss during presentation, native Metal recovery,
+  and native popup header and close consent across loss remain open proof.
 
 ## VEN-C6 — Structured accessibility
 
@@ -726,6 +740,9 @@ re-proved when that platform or feature is next touched.
   by eon-overseer under Lucca's auto-decide mandate on 2026-11-11.
   Amended on 2026-11-23 by `eon-ici95.1` (approved by Lucca, relayed by
   eon-lead): EONW v48 and terminal routing for released shortcuts.
+  `eon-mpnuk` clarified prompt confirmation on 2026-11-28 (delegated Eon Desk).
+  `eon-yp6vg.15` extended the first-present Enter rule to peer-window Quit and
+  retired the Rune deferral on 2026-11-28 (Option A, delegated Eon Desk).
 - **Consumer:** One Venus surface controlled by an Eon workspace.
 - **Trigger:** Outside visible `VEN-C18` popup presentation, Eon supplies
   durable topology, a workspace action changes tab, pane, focus, order,
@@ -937,9 +954,9 @@ re-proved when that platform or feature is next touched.
     focused arrow traversal, and selected-terminal attachment retain their
     existing owners. Alt+H/L remains
     admitted while a popup is visible; inactive popup selections do not replace
-    the active tab's projection. Popup-only tabs may have no pane or selected
-    pane. Hiding their last visible popup yields an empty body with actionable
-    tabs and catalog shortcuts (VEN-C18).
+    the active tab's projection. Popup-only tabs present their shown
+    popup in place of a pane (VEN-C18). Dismissing it follows Runtime's
+    popup-hide rule (EON-C10).
   - Physical Alt+1 through Alt+9 focus the corresponding current tab position;
     Alt+0 focuses position 10. Venus resolves the position from the accepted
     snapshot and sends the existing stable `tN` through `FocusId`. A missing
@@ -981,14 +998,15 @@ re-proved when that platform or feature is next touched.
     The prompt closes itself when its named tab or pane leaves the snapshot or
     the workspace becomes unavailable; it is an AccessKit alert dialog. Venus
     words it from the current snapshot whenever it draws it, so an open prompt
-    re-words when the session count changes. While the snapshot lists other
-    sessions (EON-C33), the close removes only the shown session: the
-    subtitle reads "This closes session NAME and stops N terminals.", with
-    its name or `sN`, the footer "Enter Close · Esc Cancel", and the AccessKit
-    description "Press Enter to close it" where it otherwise reads "Press
-    Enter to quit". Runtime decides whether the sent close ends the window or
-    removes the session. When the argument is false, the close is sent at
-    once.
+    re-words when the session count or the target's popups change. A
+    last-pane close with popups uses EON-C8's conditional wording. For a
+    final close with a certain outcome while other sessions remain
+    (EON-C33), the subtitle reads "This closes session NAME and stops N
+    terminals.", with its name or `sN`. When closing a session or a named
+    pane the footer reads "Enter Close · Esc Cancel" and the AccessKit
+    description reads "Press Enter to close it"; for a definite window close
+    they use Quit wording. Runtime decides the outcome. When the argument
+    is false, the close is sent at once.
     A Stack's Close button always asks first, whatever the Stack runs, however
     many panes it holds and whatever the `--warning-close-last-tab` launch
     argument is. It sends one EONW v44 column close (EON-C8) naming that
@@ -1051,6 +1069,10 @@ re-proved when that platform or feature is next touched.
     terminal. When admitted, Alt+Shift+D still detaches. Venus consumes
     each intercepted shortcut press and matching release. With no Eon binding
     on them, Ctrl+T, Ctrl+Shift+W, and lowercase Ctrl+W remain terminal input.
+    Final-close (Alt+W, Alt+Shift+W), current-window Quit (Alt+Shift+Q) and
+    peer-window Quit prompts consume early Enter and require a fresh Enter
+    after the first successful present.
+    Escape, detach and the CLI remain available.
   - Compatible terminal output does not withdraw tab/pane focus actions or
     presented header hit targets while a repaint is pending.
   - Hit testing, AccessKit node identity, and actions retain the exact `tN`.
@@ -1671,16 +1693,34 @@ re-proved when that platform or feature is next touched.
   Amended on 2026-11-11 by `eon-t5boa`, approved by eon-overseer under Lucca's
   standing rule (plan v5, overseer decisions of 2026-11-10): Stack headings
   carry the right action notch too, holding VEN-C8's Close button.
+  Amended on 2026-11-26 by `eon-u788h`, approved by eon-desk:
+  activating the shown tab returns to its panes. The isolated installed
+  x86_64 Linux run at `492127bd08e2ad47e9565443d9ee23c218b8b6c1` covered
+  pointer activation. Venus tests cover AccessKit Click and Focus routing.
+  Native assistive-technology activation remains Candidate. See `eon-u788h`.
 - **Consumer:** One person using a Venus workspace supplied through EONW v5.
 - **Trigger:** The active tab selects a popup, its selection changes, or the
   person invokes an Eon-supplied catalog shortcut.
+  The person also clicks or accessibly activates the shown tab to return
+  to its panes.
 - **Result:** Workspace-only startup waits for a canonical snapshot before
   attaching its sole terminal endpoint. A selected popup replaces the entire
   pane stack while tabs remain visible and actionable. Each inactive tab's
-  selection and hidden popup instances remain Eon-owned. A popup-only tab may
-  have an empty body: no placeholder pane, attachment, resize failure, or alert.
-  While there is no attached terminal, focus may rest on the selected tab.
-  A terminal attaching in that tab returns keyboard focus to the terminal.
+  selection and hidden popup instances remain Eon-owned. Clicking or
+  accessibly activating the shown tab while a popup covers its panes reveals
+  the tab's selected pane. A transient popup stops. A keep-alive popup is
+  hidden and keeps running. A keep-alive popup previously covered by a
+  transient also stays alive and hidden. On a tab without panes, including a
+  pending tab's Project chooser (EON-C18), activation leaves the popup in
+  place. Selecting a different tab shows the pane or popup that tab last
+  selected. Each tab keeps its popup selection across switches.
+  A tab without panes presents the popup selected by Runtime (EON-C8).
+  A snapshot or local hide update that would leave a tab with neither a
+  pane nor a selected popup is not presented. Venus keeps its last accepted
+  view until the next valid snapshot arrives. If the startup snapshot fails
+  this rule, workspace startup admission fails.
+  While a terminal attaches, focus may rest on the selected tab. A terminal
+  attaching in that tab returns keyboard focus to the terminal.
   A catalog shortcut names the exact tab, entry and current instance, with
   Toggle intent from terminal focus and Focus intent from workspace chrome.
   Structural repeats remain consumed without sending duplicate actions.
@@ -1972,10 +2012,16 @@ re-proved when that platform or feature is next touched.
   relayed by eon-desk on 2026-11-14. Proved with the isolated installed 1x/2x
   x86_64 Linux Wayland candidate from render source
   `a967a13555383e110b3a1fc7c78ae3a6065d63b1` (`eon-wuau8.9`).
+  Amended on 2026-11-26 by `eon-u788h`, approved by eon-desk:
+  the session label is read-only with passive hover. See `eon-u788h` for
+  the 1280×800 installed x86_64 Linux capture and pointer observation at
+  `492127bd08e2ad47e9565443d9ee23c218b8b6c1`, and the Venus tests for its
+  static AccessKit node and keyboard traversal.
 - **Consumer:** One person using a Venus surface controlled by a full Eon
   workspace.
 - **Trigger:** The person points at, focuses, or activates the session header;
-  uses the Eon icon, session label, New tab, Keyboard shortcuts, or active-tab Close;
+  hovers the session label or uses the Eon icon, New tab, Keyboard shortcuts,
+  or active-tab Close;
   scrolls the tab region; or left-presses its empty drag region.
 - **Result:** The existing session tab strip remains one row at its existing
   height. Tabs keep their filled pills. Tab pills and the quota, CPU, RAM and disk widgets share
@@ -2038,19 +2084,14 @@ re-proved when that platform or feature is next touched.
   it. It reads the shown session's name, or its `sN` when unnamed, then
   ` N/M` when M ≥ 2, where N is its 1-based position in window order and M
   the count. The name is fitted to a tab's widest text, and ` N/M` stays
-  whole. It draws like the widgets, a filled capsule with primary text. Its
-  leading position, session name and count, and session-picker action
-  distinguish it from the tabs. Hover uses the tab hover fill; press uses a
-  separately owned quieter fill. Keyboard focus adds the mint outline.
-  A left press and release on it while the
-  presentation is current, or Enter or Space after Tab focuses it, invokes the
-  snapshot's `sessions` popup entry as that entry's key does. Its tooltip is
-  that entry's label and any chord, such as `Sessions — Alt+Shift+S`; it shares
-  the header controls' keyboard-focus behavior and precedes the tab pills in
-  Tab order. Without that entry it is inert text with no hover,
-  focus, tooltip or action. Its AccessKit node is a button, or a label while
-  inert, named `Session NAME, N of M` with the scene's rectangle. While
-  another session's `attention` is needs input, the needs-input badge (◆)
+  whole. It draws as a read-only filled capsule with primary text and no button
+  outline. Hover shows the configured `sessions` entry's label and available
+  shortcut, for example `Sessions — Alt+Shift+S`. With the shortcut unbound or
+  input locked, hover shows the entry's label alone. With the entry disabled,
+  there is no tooltip. The AccessKit node is static text with the scene's
+  rectangle and the existing accessible name, such as `Session NAME, N of M`.
+  The label has no Click or Focus actions and is skipped by Tab and Shift+Tab.
+  While another session's `attention` is needs input, the needs-input badge (◆)
   sits at the label's corner as on a tab, also while the agent sidebar is
   visible, without moving the label or the tabs, and the accessible name ends
   with `, another session needs input`; a change only to another
@@ -2972,8 +3013,8 @@ re-proved when that platform or feature is next touched.
 ## VEN-C31 — Static terminal images
 
 - **Status:** Proven on x86_64 Linux. A budget refusal and its resync have
-  not been observed in a running Eon; resync after device loss is unreachable
-  while VEN-C4 keeps that loss terminal.
+  not been observed in a running Eon. Device-loss recovery evidence is scoped
+  to the renderer host and platform named in Proof.
 - **Consumer:** A person viewing an Orbit terminal in an Eon window, in a pane
   or a popup, whose program shows static images (ORB-C16), such as Yazi's
   image previews.
@@ -3057,10 +3098,11 @@ re-proved when that platform or feature is next touched.
     within the budget is treated the same way: Venus captures the error instead
     of failing the renderer, and the entries show the marker.
   - **Resync.** Venus reattaches the terminal to recover:
-    - after device loss, once the renderer works again, since every image
-      texture is lost. Today non-destroyed device loss keeps VEN-C4's
-      terminal renderer failure, so this applies only to recoveries VEN-C4
-      allows;
+    - After GPU device loss, once a replacement renderer draws, Venus
+      reattaches each attached terminal holding images once for that recovery.
+      The former device's textures and attachment resource identities cannot
+      be reused. A selected attachment that reattaches must supply a current
+      frame before its new presentation can admit terminal input.
     - when a frame references a resource Venus freed, or one it refused for
       budget once the budget has room again.
 
@@ -3133,6 +3175,13 @@ re-proved when that platform or feature is next touched.
   file, and in the pane when Yazi quit. Tab switch, popup hide and window
   detach reattached the terminal, and its images drew again, after window
   detach at a larger configured font size. No capture showed a marker.
+- **Open proof:** The Desk approved Rune recovery on 2026-11-29 (eon-yp6vg.74).
+  `rune_recovery_native` and `every_short_recovery_order_preserves_input_admission`
+  cover the selected terminal. Rune `3bff6449` (tree `47582a50`) recovered from
+  Wayland loss during presentation in the unarmed and armed
+  `unit_native_tests` legs on x86_64-linux, Sway 1.12 and lavapipe Mesa 26.1.2
+  (eon-yp6vg.83). A composed Venus run with loss during presentation, native
+  multi-column resync, and native Metal recovery remain open proof.
 
 ## VEN-C32 — Attention inbox
 

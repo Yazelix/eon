@@ -61,6 +61,32 @@ fn private_directory(path: &Path) -> bool {
     })
 }
 
+/// Takes the update lock at `path`, beside the `what` it serializes; reports why not.
+pub(super) fn update_lock(report: &mut Report, path: &Path, what: &str) -> Option<fs::File> {
+    let failed = |report: &mut Report, message| report.fail("selection-failed", "resolve", message);
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|error| failed(report, format!("Cannot open {what} update lock: {error}")))
+        .ok()?;
+    match lock.try_lock() {
+        Ok(()) => return Some(lock),
+        Err(fs::TryLockError::WouldBlock) => {
+            let busy = format!("Another Eon update owns this {what}");
+            report.refuse("operation-busy", "resolve", busy);
+        }
+        Err(fs::TryLockError::Error(error)) => {
+            failed(report, format!("Cannot lock {what}: {error}"))
+        }
+    }
+    None
+}
+
 fn text(path: &Path) -> Option<String> {
     String::from_utf8(bounded_file(path)?).ok()
 }
@@ -416,41 +442,8 @@ fn transact(
         );
         return;
     }
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(before.prefix.join(".eon-update.lock"));
-    let _lock = match lock {
-        Ok(lock) => {
-            if let Err(error) = lock.try_lock() {
-                match error {
-                    fs::TryLockError::WouldBlock => report.refuse(
-                        "operation-busy",
-                        "resolve",
-                        "Another Eon update owns this prefix".into(),
-                    ),
-                    fs::TryLockError::Error(error) => report.fail(
-                        "selection-failed",
-                        "resolve",
-                        format!("Cannot lock prefix: {error}"),
-                    ),
-                }
-                return;
-            }
-            lock
-        }
-        Err(error) => {
-            report.fail(
-                "selection-failed",
-                "resolve",
-                format!("Cannot open prefix update lock: {error}"),
-            );
-            return;
-        }
+    let Some(_lock) = update_lock(report, &before.prefix.join(".eon-update.lock"), "prefix") else {
+        return;
     };
     // Metadata discovers the pinned URL; only the installed helper verifies its bytes.
     refresh(report, system);
@@ -509,7 +502,7 @@ fn transact(
         "eon update: downloading, verifying and selecting with the installed helper; Ctrl+C cancels"
     );
     let mut command = Command::new(before.helper.as_ref().unwrap());
-    let child = owned_child(&mut command)
+    command
         .env("EON_INSTALLER_FOREGROUND_CHECK", "1")
         .arg("install")
         .arg(&report.candidate_release.as_ref().unwrap().archive_url)
@@ -519,11 +512,8 @@ fn transact(
         .arg(&before.prefix)
         .stdin(Stdio::null())
         .stdout(Stdio::from(std::io::stderr()))
-        .stderr(Stdio::inherit())
-        .spawn();
-    let result = child
-        .map_err(Bounded::Spawn)
-        .and_then(|mut child| wait_child(&mut child, None, true));
+        .stderr(Stdio::inherit());
+    let result = spawn(&mut command).and_then(|child| Ok(collect(child, None, 0)?.status));
     match result {
         Ok(status) if status.success() => (),
         Ok(status) => match status.code() {
@@ -764,7 +754,10 @@ fn refresh(report: &mut Report, host: &dyn Host) {
 mod tests {
     use super::super::tests::{BUILD, Fake, Tree, at, invoked};
     use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::{
+        os::unix::fs::{PermissionsExt, symlink},
+        thread,
+    };
 
     const HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 

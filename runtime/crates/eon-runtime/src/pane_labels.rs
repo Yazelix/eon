@@ -423,9 +423,7 @@ mod tests {
     #[test]
     fn observer_retries_admission_keeps_latest_and_releases_its_slot() {
         use std::os::unix::net::UnixListener;
-        use std::time::Instant;
-        let root = crate::supervisor::temporary_directory();
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::test_support::TempDir::new();
         let endpoint = root.join("pane.sock");
         let listener = UnixListener::bind(&endpoint).unwrap();
         let server = thread::spawn(move || {
@@ -467,17 +465,11 @@ mod tests {
             title: "ready".into(),
             directory: "/tmp/two".into(),
         };
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while *observer.metadata.lock().unwrap() != expected {
-            assert!(
-                Instant::now() < deadline,
-                "metadata did not converge after Busy"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+        let converged = || *observer.metadata.lock().unwrap() == expected;
+        let what = "metadata did not converge after Busy";
+        crate::test_support::wait_until(what, Duration::from_secs(5), converged);
         drop(observer);
         server.join().unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn label(pin: Option<&str>, title: &str, directory: &str) -> String {

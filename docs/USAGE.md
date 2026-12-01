@@ -429,8 +429,9 @@ focus in the bar (F6), Tab reaches the icon and Enter opens it. Use arrows or
 Tab to choose, Enter to activate, and Escape to close; pressing outside also
 closes it. This window's Quit asks while a terminal is busy; another window's
 Quit always asks first. The icon keeps working with hints and the sidebar off,
-and stays reachable while tabs overflow; only a tiny width hides it. The session pill opens
-the Sessions picker, and the bottom version label names the supervising build.
+and stays reachable while tabs overflow; only a tiny width hides it. Hover the
+session label for the Sessions shortcut. The bottom version label names the
+supervising build.
 
 To inspect or stop work explicitly:
 
@@ -458,9 +459,12 @@ quits, Esc cancels, and Alt+Shift+D detaches instead; closing again leaves the p
 does not finish, the window says `Quit did not finish; press Alt+Shift+Q to
 retry.` and `eon` commands that reach it say to retry `eon window stop ID`. A
 terminal started for an explicit command, such as `pane create -- COMMAND`,
-counts as running, and so does the Agent popup; the Files and Git popups
-never do. Eon does not see a shell builtin or a background job of an idle
-shell. Outside Eon, `eon quit` quits the only running window, asking the same
+counts as running. Files and Git count as idle. An Agent popup counts as
+idle when a fresh Orbit report says its agent is idle, or when a fresh
+report has no attention record and confirms its default shell is at the
+prompt. A running agent without attention records counts as busy. Eon does
+not see a shell builtin or a background job of an idle shell. Outside Eon,
+`eon quit` quits the only running window, asking the same
 way with `Quit window NAME?`; when several run, it lists each by its ID
 and name with the `eon window stop ID` command that stops it, or
 `cannot stop: REASON` when this `eon` cannot stop it, and stops nothing. The
@@ -525,6 +529,22 @@ The registry belongs to this user's configured state directory
 (`$XDG_STATE_HOME/eon/sessions`, otherwise `~/.local/state/eon/sessions`);
 different state roots select independent registries.
 
+An invalid registry blocks new sessions and fresh windows; its failure names
+the damaged file, and when set-aside can move the registry it also names
+`eon session registry set-aside [--json]`. That command
+moves the whole registry, unchanged, to a sibling
+`sessions.set-aside-<time>-<random>` in the same state directory, where its
+files stay for diagnosis or recovery by hand. The next session starts a fresh
+registry with new IDs; running windows, their terminals and their sessions'
+old IDs inside the window are unaffected, while the registry no longer knows
+those IDs. A valid or absent registry is left alone (`status` `valid` or
+`absent`); JSON is `{status, registry, set_aside, validation_error}`. A busy
+registry exits 1 with `registry-busy`; an unsafe path is refused unchanged;
+a failure after the move is `registry-uncertain` and names the moved path.
+A file in a later format comes from a newer Eon build: run that build instead
+when it is available, since setting the registry aside takes its
+registrations out of use too.
+
 Creation validates its inputs, commits the registration, then starts terminals.
 Success retains `created: sN` and adds `created_persistent_id`. A failed start
 after registration reports that persistent ID and retains it without adding a
@@ -588,7 +608,7 @@ rest on the selected tab until a terminal attaches there.
 | Alt+M | Create a pane in the selected column |
 | Ctrl+Alt+M | Create a column right of the selected one, up to four per tab |
 | Alt+Shift+Z | Show the selected pane alone across the tab, or restore the columns; changing the selected pane, tab or layout also restores them |
-| Alt+W | Close the selected pane, stopping its terminal; the final tab's last pane quits the window, or closes the session while others remain |
+| Alt+W | Close the selected pane, stopping its terminal. If no popup survives, closing the final tab's last pane quits the window or closes the session while others remain. A busy popup can keep the tab open |
 | Alt+Shift+W | Close the active tab; closing the final tab quits the window, or closes the session while others remain |
 | Alt+Shift+N | Open an independent Eon window (also the desktop launcher's **New Eon Window** action) |
 | Alt+Shift+D | Detach: hide the window, keep terminals running |
@@ -672,13 +692,13 @@ Configure shortcut releases in `config.toml`
   also accept `enabled = false`; `project` and `files` stay enabled and accept
   `keybinding = ""` or another `keybinding`. Unbound popups remain reachable
   through `eon popup show ENTRY` (and `eon focus uN` once open); new tabs still
-  open on quick search, and the Eon Bar session label still opens Sessions.
+  open on quick search.
   See [Popups](CONFIGURATION.md#popups) for physical-key syntax and reserved
   keys.
 - **Session number keys (`[session] number_keys`).** Set
   `number_keys = false` to pass `Alt+Shift+1` … `Alt+Shift+9` and `Alt+Shift+0`
-  to the terminal. Use `Alt+Shift+S`, the Eon Bar session label or
-  `eon session switch` to switch sessions.
+  to the terminal. Use the configured Sessions shortcut, Commands > Switch
+  session, or `eon session switch` to switch sessions.
 - **Agent sidebar toggle (`[sidebar] enabled`).** Set `enabled = false` to
   turn off the agent sidebar and pass `Alt+Shift+H` to the terminal.
   `Alt+Shift+G` keeps its usual behavior. Use `[keys] release` for
@@ -746,12 +766,11 @@ tabs, controls, pane headers, and terminal content remain ordinary targets.
 A zoomed tab shows `▣` after its name, the same Restore mark as the pane
 header button. Its accessible name says `, zoomed`.
 While the window holds two or more sessions, or its one session has a name,
-an outlined label before the tabs names the shown session, or gives its ID
-such as `s2`, followed, when there are several, by its position and the
-count, as in `notes 2/3`.
-Clicking it, or Enter after Tab focuses it, opens the Sessions picker as
-Alt+Shift+S does, and its tooltip names that key. With the Sessions popup
-turned off the label is plain text. While another session has an agent that
+a read-only label before the tabs shows the session's name or ID, such as
+`s2`. With several sessions it also shows the position and count, as in
+`notes 2/3`. Hover the label to see the configured Sessions shortcut
+(Alt+Shift+S by default). Open the picker with that shortcut or
+Commands > Switch session. While another session has an agent that
 needs input, a ◆ badge sits on the label's corner, also while the sidebar is
 shown, and its accessible name adds `, another session needs input`. A long
 name is shortened while the position stays whole; quota chips hide before the
@@ -971,6 +990,14 @@ Most popups still hide on their own shortcut; Sessions' key confirms its
 selection instead, and quick search and Files switch to each other. Screen
 readers list `Hide popup <name>` and `Hide agent sidebar` as buttons.
 
+Click the shown tab to return to its panes while a popup is open. Transient
+popups such as Sessions, Commands and Anima close. Keep-alive popups such as
+Agent, Files and Git keep running out of view. The Project chooser stays
+open on a pending tab until you choose or dismiss it. Switching to another
+tab and back preserves each tab's popup selection. From the CLI, use
+`eon popup hide POPUP` to dismiss a specific popup. If it is covering
+another popup, use `eon focus PANE` to return directly to a pane.
+
 Each Stack tab has one Close button (`×`), in the same right notch when
 `heading = "notch"`; the label fits to its left. Every Stack shows it unless a
 pane is zoomed or the tab is too narrow for a full button; with pane frames off
@@ -1049,6 +1076,14 @@ the next time you open it. Anima is transient:
 closing its popup stops playback. Closing a transient popup such as Commands,
 Sessions or Anima, including after a session switch, returns to the popup
 it covered, such as Agent, or to the pane when it covered none.
+
+When a tab's last pane exits or closes, Eon uses the busy-close test on its
+remaining popups. If they are all idle, Eon stops them and closes the tab.
+If any are busy, Eon shows the most recently shown busy popup and keeps the
+tab. A tab whose only visible terminal is a keep-alive popup keeps it shown
+when you ask to hide it. Close the tab to stop its remaining popups, or open
+a pane to return to the pane view. `eon session --json` reports the same tab
+and popup selection.
 
 Editor starts the configured terminal editor in the tab's current directory.
 Hiding Editor or changing the tab directory keeps the editor and its open
@@ -1230,7 +1265,7 @@ A popup configured on Alt+Q takes the shortcut.
 When you scroll above live output, `↓ N rows` shows how many display rows back
 you are. It appears in Eon's pane header or at the top right of eonbase, updates
 as output continues, and disappears at live output. Click the whole pill to
-return there.
+return there. Typing or pasting also returns to live output.
 
 Two clicks select a word, three select a
 space/tab-delimited span, and four or more select the logical line across soft
@@ -1257,17 +1292,18 @@ line points agents to `eon --skill`.
 | `eon [--dir DIR] [--no-anima]` | Start the window with its first tab's terminal in DIR, with no quick search and no startup animation, or start it on quick search without the animation. `--dir` fails (exit 1) when the window already runs; use `eon tab create --dir DIR` or `eon window new --dir DIR` then |
 | `eon anima [STYLE] [CHILD OPTIONS...]` | Run pinned Anima in the caller's terminal without starting a session; `--help` lists styles and options |
 | `eon run [--dir DIR] [--no-anima] [-- COMMAND...]` | Start a fresh window on quick search, optionally for an exact first command; `--dir` and `--no-anima` as for `eon` |
-| `eon window new [--dir DIR] [--no-anima] [--rune-preview]` | Open an independent Eon window and print its window ID; `--dir` and `--no-anima` as for `eon`. `--rune-preview` (preview, Linux) opens it on the Rune preview client, as the "Eon (Rune preview)" desktop entry does; reattach and `eon window reload` keep that client, and Alt+Shift+N there opens a shipping window. A build without the preview client exits 1 |
+| `eon window new [--dir DIR] [--no-anima] [--rune-preview]` | Open an independent Eon window and print its window ID; `--dir` and `--no-anima` as for `eon`. `--rune-preview` (preview) opens it on the Rune preview client on Linux and Apple Silicon macOS (Linux also installs the "Eon (Rune preview)" desktop entry); reattach and `eon window reload` keep that client, and Alt+Shift+N there opens a shipping window. A build without the preview client exits 1 |
 | `eon window ls [--json]` | List every running window, the default window first: its ID (shortest unique prefix in text), name, Eon version, start time, live terminals and whether this `eon` controls it directly. Each window this `eon` cannot stop gets a line saying why. JSON adds the full `id`, `current`, `generation`, `state`, `busy`, `attach`, `stop` and `executable` |
 | `eon window attach [ID]` | Present a window after detach (no ID: `default`), through its active controlling Eon build when needed |
 | `eon window stop ID [--json]` | Stop only the selected window's terminals; `--json` prints `[{"window": ID, "results": [...]}]` |
 | `eon window stop previous [--json]` | Attempt Stop in every running window that another Eon build started, in either namespace, the caller's window last |
 | `eon window stop all [--json]` | Attempt Stop in every running window, the default one included, the caller's window last |
-| `eon quit [--json]` | Quit the window of the calling terminal, stopping its terminals; it asks first only while another terminal of the window runs something other than its idle shell, and names those terminals (the Files and Git popups never count; the Agent popup does); outside Eon, quit the only running window, or list the running windows and stop nothing when several run |
+| `eon quit [--json]` | Quit the window of the calling terminal, stopping its terminals; it asks first only while another terminal of the window runs something other than its idle shell, and names those terminals (Files and Git count as idle; an Agent popup follows the same busy rule as pane close); outside Eon, quit the only running window, or list the running windows and stop nothing when several run |
 | `eon quit --all [--json]` | Attempt Stop in every running window, as `eon window stop all` does, asking for each window as `eon quit` does |
 | `eon session ls [--json]` | List the window's sessions in order, with each one's local ID, persistent ID (JSON), name, whether it is shown, its tab count, its most urgent agent attention state, and its recency (0 for the shown one, then 1 for the one shown before it, and so on, the Sessions picker's order) |
 | `eon session [--json]` | Inspect the live tab, pane, popup, and terminal mapping, with each terminal's agent attention state, app and name; JSON includes each terminal's full agent attention record and the Codex, Claude and Google quota readings, and the calling terminal in `caller` (null without `EON_TERMINAL`; a `caller` line in human output only when present); JSON `running` holds this window and the other running Eon windows, each with its ID, generation, name, start time, live terminal count and `client` (`shipping`, or `rune-preview` for a `--rune-preview` window; a preview field); JSON `busy` lists the window's busy terminals, each with its session, tab, pane or popup, terminal and name, and `omitted` counts those past 32, with one `busy` line per terminal in human output |
 | `eon session registry [ID] [--json]` | Read host registrations without a window; registration alone says nothing about running terminals |
+| `eon session registry set-aside [--json]` | Move an invalid registry aside, unchanged, so the next session starts a fresh one; a valid or absent registry is left alone |
 | `eon session --id ID [--json]` | Inspect that exact member without changing the shown session |
 | `eon session new [--name NAME] [--no-focus] [--json]` | Add a session after the shown one, with one tab on quick search, and show it; with `--no-focus` the shown session stays. The reply names the new session's ID in `created` and its persistent ID in `created_persistent_id` (also printed in human output) |
 | `eon session switch SESSION [--json]` | Show session SESSION, with its tabs, panes and popups as it left them |
@@ -1277,12 +1313,12 @@ line points agents to `eon --skill`.
 | `eon tab create [--json] [--no-focus] --dir DIR [-- COMMAND [ARGS...]]` | Create a tab at DIR without quick search, optionally running an exact command from a calling terminal; `--no-focus` preserves the active tab, selection and popup. The JSON reply names the new tab and its pane in `created`, as `{"tab": "tN", "pane": "pN"}` |
 | `eon tab close TAB [--yes] [--json]` | Close any tab of the addressed session without changing the active tab, selection or shown popup; busy closes ask first, as described after this table. The final tab quits the window, or closes the session while others remain, asking first from a terminal |
 | `eon tab directory TAB [--json] -- DIRECTORY` | Set a tab's directory for future terminals; on a pending tab, use DIRECTORY as quick search would: start its first terminal there and hide its Files |
-| `eon tab switch TAB [--json]` | Make tab TAB the active tab of the session, as clicking it does; from an Eon terminal in a hidden session, its active tab changes and it stays hidden. Desktop focus stays where it is. A TAB that is not live exits 3 (`unknown-tab`) |
+| `eon tab switch TAB [--json]` | Make tab TAB active in the addressed session and restore its selection. Selecting the active tab preserves its shown popup. From an Eon terminal in a hidden session, the session stays hidden. Desktop focus stays where it is. A TAB that is no longer live exits 3 (`unknown-tab`) |
 | `eon tab move left\|right [--json]` | Move the active tab, or the calling terminal's tab, one position |
 | `eon pane create [--json] [--no-focus] [--tab TAB]` | Create a pane in the active tab's selected column, or in the calling pane's column; with `--no-focus`, the tab's selected pane and any shown popup stay as they are. With `--tab TAB`, the pane goes to tab TAB of the same session instead, and the active tab stays as it is. The JSON reply names the new pane and its tab in `created`, as `{"tab": "tN", "pane": "pN"}` |
 | `eon pane create [--json] [--no-focus] [--tab TAB] -- COMMAND...` | From an Eon terminal, run COMMAND exactly as given (no shell) in a new pane of the caller's column, or of tab TAB, at that tab's directory, with `--no-focus` and `created` as above; refused with exit 1 outside an Eon terminal |
 | `eon edit [--json] -- FILE` | Open FILE in the configured editor: packaged Helix and selected Neovim use the tab's Editor popup by default, retaining loaded buffers and unsaved edits (Neovim works without Helix too); `[editor] open_in = "pane"`, other editors, directories, disabled Editor and an existing Editor without Eon's listener use a new pane placed as `pane create` places it; JSON names Editor in the tab's `selected_popup`, or the new pane in `created` |
-| `eon pane close PANE [--yes] [--json]` | Close any pane of the addressed session, stopping its terminal without changing the active tab, selection or shown popup; busy closes ask first, as described after this table. The final tab's last pane quits the window, or closes the session while others remain, asking first from a terminal |
+| `eon pane close PANE [--yes] [--json]` | Close a named pane in the addressed session. Busy closes ask first. Closing a background pane leaves the active tab, selection and shown popup alone. When the last pane closes, the tab closes if its remaining popups are idle, or shows its most recently shown busy popup. Closing the final tab this way quits the window or closes its session while others remain |
 | `eon column close PANE --yes [--json]` | Close the column (Stack) holding PANE. Without `--yes`, list every terminal it would stop and fail `not-confirmed` (exit 1); never reads stdin. A changed scope fails `close-changed` (exit 1) and stops nothing |
 | `eon pane move up\|down [--json]` | Move the selected pane, or the calling pane, one position within its column |
 | `eon pane move left\|right [--json]` | Move the selected pane, or the calling pane, into the neighbouring column, as Ctrl+Alt+H/L does |
@@ -1308,6 +1344,7 @@ line points agents to `eon --skill`.
 | `eon config defaults [--json]` | Print built-in defaults as commented TOML or a nested JSON object, without reading user configuration |
 | `eon config schema --json` | Describe active configuration keys, types, defaults, bounds, choices and when changes take effect, without reading user configuration |
 | `eon config check [--json]` | Check config.toml for settings Eon would reject, without starting Eon or changing state |
+| `eon import nova [--from PATH] [--dry-run] [--json]` | Map Nova's `config.toml` into Eon settings that load cleanly. With no Eon `config.toml` it writes one; otherwise, or with `--dry-run`, it prints the TOML to paste and changes nothing. It lists each Nova setting it leaves out with a reason and names Nova's native files without touching them; see [Coming from Nova](#coming-from-nova) |
 | `eon --skill` | Print the `eon` agent skill this build ships, without starting a session or reading configuration |
 | `eon -V`, `eon --version` | Print this build's Eon version as `eon VERSION`, without starting a session or reading configuration |
 
@@ -1520,10 +1557,15 @@ TAB, the command refuses with exit 1 (`unavailable`); use `--no-focus` there.
 `tab close TAB` and `pane close PANE` close any named tab or pane in the
 caller's session, even when another session is shown, and refuse IDs in
 another session with exit 3 (`unknown-tab` or `unknown-pane`).
+`pane close PANE` waits for Eon to confirm the terminal has ended. If Eon
+cannot confirm the end within its deadline, it returns `pane-close-failed`
+(exit 1) and keeps the unconfirmed pane visible in the session.
 `pane close PANE` works from a calling terminal even while a popup covers the
-target tab, and the popup stays shown; it refuses the target tab's last pane
-while a popup covers it, or any pane of a popup-covered tab without a calling
-terminal (`unavailable`, exit 1).
+target tab, and the popup stays shown while panes remain. A validated Eon
+caller can close the last pane under a keep-alive popup. A transient popup
+still protects the last pane. The CLI may ask for confirmation before
+Runtime refuses that close as `unavailable` (exit 1). Without a calling
+terminal, a covered pane close is unavailable.
 The active tab and desktop focus stay where they are. Other session commands
 use the caller's session and retain their existing per-tab rules. A malformed
 caller changes nothing and exits 3, with no fallback. An ended or stale caller
@@ -1567,10 +1609,11 @@ unless `--yes` confirms that one close, for example
 The check uses the latest inspection; Eon checks the target again before
 stopping it, but not whether it became busy since.
 
-A busy close of the final tab, or of its last pane, names what it ends, the
-window or the session, whatever `warning_close_last_tab` says. An idle final
-close asks only a person at a terminal, while that setting is `true` and
-without `--yes`.
+A busy close of the final tab or its last pane names the window or session
+consequence, whatever `warning_close_last_tab` says. With popups remaining,
+the last-pane prompt says the window or session may close if no popup stays
+open. An idle final close asks only a person at a terminal, while that
+setting is `true` and without `--yes`.
 
 An eonbase window reports no busy terminals, so every tab or pane close there
 counts as busy state unknown: a terminal asks, a pipe needs a yes, and `--json`
@@ -1579,7 +1622,10 @@ needs `--yes`.
 An Eon terminal's supplied PATH initially puts its creation build first as `eon`, so
 `eon` keeps acting on its own window after you install a newer profile. That
 includes `eon` and `eon window new` typed there, which open that same build;
-open the newer build from the launcher or from a shell outside Eon. A session
+open the newer build from the launcher or from a shell outside Eon.
+`eon window reload ID` typed there presents that same build's Venus or Rune
+preview client; to present the newer profile's with the same EONW version, run
+its `eon` by path, such as `~/.nix-profile/bin/eon window reload ID`. A session
 command from another compatible build still finds the caller's supervisor in
 the inherited namespace. Discovery validates private directories and endpoints,
 has a bounded candidate count and timeout, and refuses ambiguous or incomplete
@@ -1772,8 +1818,8 @@ for `focused`, every key after the first needs the same focused terminal. The
 JSON reply adds `keys`, the number of keys Orbit accepted. If a later key
 fails, the command stops, sends no further key and exits 1 with `keys` and the
 `error`; when the failure left that key's delivery uncertain, `error.detail`
-says so. Key transport is not trust: never use it to accept a folder-trust or
-approval prompt on a person's behalf.
+says so. Key transport is not trust: never use it, or `--enter`, to accept a
+folder-trust or approval prompt on a person's behalf.
 
 A loop that presses Enter in several panes can hand `eon` its own input: a
 Nushell closure passes its element to the first external command, and in a
@@ -1865,6 +1911,10 @@ Orbit startup before Eon acquires its management lease fails startup and exits
 initial terminal's end status if the initial terminal ended on its own after
 management acquisition (even when later terminals stayed open after it), or 0
 when the initial terminal was closed or stopped explicitly.
+With `eon run -- COMMAND`, the window exits 0 if the first tab is closed
+before the deferred command starts or if dismissing its Files pair fails to
+start a pane, and reports the normal shell's status if a later start opens
+the shell after an attempt that may have run the command.
 
 ### Agents in Eon
 
@@ -1897,6 +1947,24 @@ Remove a skill by deleting its link: `rm ~/.claude/skills/eon` or
 An agent's sandbox does not contain what it does through `eon pane create`,
 `eon pane read` and `eon pane send`, and Codex needs `--no-daemon` in Eon; see
 [Sending to a terminal](#sending-to-a-terminal).
+
+**Starting an agent in a new folder.** Start agents in a project folder you
+have already trusted in that agent, as in `eon tab create --dir DIR --no-focus
+--json -- COMMAND...`. Claude Code also trusts the folders inside one it
+trusts. To reach other folders, pass an option such as `--add-dir DIR`, which
+Claude Code and Codex take, rather than starting the agent somewhere broader
+such as your home folder. In a folder it has not trusted, an agent may first ask
+whether you trust the folder, and only you can answer. Current Claude Code asks with
+"No, exit" selected and reports the prompt as needing input, so it appears
+under Alt+G and in the attention inbox. Codex asks in a Git repository it has
+not trusted, with "Trust and continue" selected, and reports nothing while it
+waits, so its pane shows no attention. An agent that starts another waits for
+its normal input prompt in `eon pane read` before sending text, `--enter` or
+`--key` (right after launch nothing may be drawn yet, and Enter at Codex's
+prompt trusts the folder), and leaves a trust prompt to you. Agents never grant trust
+for you by answering it, editing an agent's trust records or using an option
+that skips permission checks. [`eon agent launch`](#agent-commands) changes
+trust only where a backend you configured asks for it with `trusted_settings`.
 
 Optionally add a session-start hook. Merge the following `SessionStart` entry
 into `~/.claude/settings.json`, preserving your other settings and hooks:
@@ -2008,6 +2076,27 @@ Eon and eonbase use separate runtime namespaces. eonbase keeps native window
 decorations by default and accepts `--application-id ID` for an approved
 composition.
 
+## Coming from Nova
+
+`eon import nova` reads Nova's `config.toml` (`--from PATH`, else
+`$YAZELIX_CONFIG_HOME`, else `yazelix` under `$XDG_CONFIG_HOME` or
+`~/.config`) and maps what Eon has: the shell, Atuin, the editor, the welcome
+animation (Eon's Anima), the agent command, the Agent, Git, Menu (Eon's
+Commands) and Screen (Eon's Anima) keys, bar widgets and custom popups. Nova's
+`Alt Shift U` becomes Eon's `Alt+Shift+U`, and `false` leaves a key unbound.
+Each entry is checked by Eon's own configuration parser first, so the result
+loads without errors or warnings; a value Eon refuses, such as a 45-second
+animation, is listed with Eon's reason instead.
+
+When you have no Eon `config.toml`, the command writes one. When you do, it
+changes nothing and prints the TOML to paste; `--dry-run` always prints. It
+lists every Nova setting it leaves out with a one-line reason, such as
+`appearance.mode` (Eon has no light mode yet), and names Nova's native files
+(`helix`, `yazi`, `zellij`, `nu`, `rio`, `starship.toml`) without opening them.
+Nova on its defaults, with no `config.toml`, has nothing to import.
+`--json` returns the same as data; EON-C9 in `docs/CONTRACTS.md` lists the
+fields.
+
 ## Troubleshooting and reporting
 
 Run `eon doctor` from the affected Eon terminal or from the desktop shell if
@@ -2046,6 +2135,11 @@ arguments. A consumer that closes stdout early leaves the checks' exit status in
   (`~/.local/state/eon/logs/orbit` by default), named
   `GENERATION-TERMINAL-RUN.log`; Eon keeps the newest 100 plus those of running
   Orbit hosts.
+- **The first tab opened without quick search:** without `--dir`, a fresh
+  window's first tab starts on quick search. When its Files popup cannot
+  start, the tab gets a pane at the launch directory instead, and the
+  supervisor log above has a `t1 starts without its Files pair` line with the
+  reason.
 - **A command works in Yazelix Nova but not in Eon:** Eon's managed Nushell
   and Bash load your own shell configuration (`~/.config/nushell` and
   `~/.bashrc`), while Nova's Nushell reads `~/.config/yazelix/nu` in place of

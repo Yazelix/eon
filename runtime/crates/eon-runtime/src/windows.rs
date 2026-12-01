@@ -2,12 +2,13 @@ use super::{
     cli::{Inputs, calling_terminal},
     control::{Error, failure, report_failure, write_stdout},
     generation::{
-        Ask, DELEGATION_MARKER, GenerationRecord, ROUTE_MARKER, WorkspaceTarget, attach_generation,
-        caller_generation, current_generation, delegated_elsewhere, delegated_generation,
-        generation_directory, generation_running, preferred_window_generation,
-        private_directory_exists, probe_workspace_generation, resolve_workspace, route,
-        routed_generation, running_generations, running_generations_until, stop_generation,
-        stop_generations, valid_generation, window_cells, window_generation, window_json,
+        Ask, DELEGATION_MARKER, GenerationRecord, InventoryInspection, ROUTE_MARKER,
+        WorkspaceTarget, attach_generation, caller_generation, current_generation,
+        delegated_elsewhere, delegated_generation, generation_directory, generation_running,
+        preferred_window_generation, private_directory_exists, probe_workspace_generation,
+        resolve_workspace, route, routed_generation, running_generations,
+        running_generations_until, stop_generation, stop_generations, valid_generation,
+        window_cells, window_generation, window_json,
     },
     platform::socket_path_fits,
     supervisor::{
@@ -15,16 +16,18 @@ use super::{
         prepare_runtime, probe_supervisor, request_id, runtime_directory,
         validate_private_directory,
     },
-    workspace::{failure_json, json_escape, terminal_text, validate_initial_directory},
+    workspace::{
+        failure_object, json_line, json_text, object, terminal_text, validate_initial_directory,
+    },
 };
 use eon_workspace_protocol::v51::Failure;
 use std::{
     collections::hash_map::RandomState,
     env,
     ffi::{OsStr, OsString},
-    fs::{self, DirBuilder, OpenOptions},
+    fs::{self, DirBuilder},
     hash::BuildHasher,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -165,13 +168,13 @@ pub(super) fn default_namespace_id(generation: &str, preferred: &str) -> String 
 fn window_listing(
     inputs: &Inputs,
     remove_dead: bool,
-    deadline: Option<Instant>,
+    inspection: InventoryInspection,
 ) -> Result<Vec<Result<Listed, Uninspectable>>, String> {
     let base = base_runtime_directory("eon");
     let current = current_generation(inputs)?;
     let mut windows = Vec::new();
     let mut preferred = None;
-    match running_generations_until(inputs, &base, remove_dead, deadline) {
+    match running_generations_until(inputs, &base, remove_dead, inspection) {
         Ok(records) => {
             preferred = preferred_window_generation(
                 &base,
@@ -203,7 +206,7 @@ fn window_listing(
     for (id, root) in window_entries()? {
         let records = root
             .and_then(|root| {
-                running_generations_until(inputs, &root, remove_dead, deadline)
+                running_generations_until(inputs, &root, remove_dead, inspection)
                     .map(|records| (root, records))
             })
             .map_err(|error| format!("cannot inspect Eon window {id}: {error}"));
@@ -251,14 +254,14 @@ fn window_listing(
 /// Every running window: the default namespace's, this build's first, then
 /// each independent window's by ID (EON-C23).
 pub(super) fn running_windows(inputs: &Inputs) -> Result<Vec<Listed>, String> {
-    running_windows_until(inputs, None)
+    running_windows_until(inputs, Default::default())
 }
 
 fn running_windows_until(
     inputs: &Inputs,
-    deadline: Option<Instant>,
+    inspection: InventoryInspection,
 ) -> Result<Vec<Listed>, String> {
-    window_listing(inputs, true, deadline)?
+    window_listing(inputs, true, inspection)?
         .into_iter()
         .map(|found| found.map_err(|window| window.error))
         .collect()
@@ -341,13 +344,13 @@ fn match_id(argument: &str, ids: &[&str], aliases: &[Option<&str>]) -> Match {
 /// `default` also answers to its generation's hex digits, the form that
 /// durable text names it by.
 pub(super) fn select_window(inputs: &Inputs, argument: &str) -> Result<(Window, String), Failure> {
-    select_window_until(inputs, argument, None)
+    select_window_until(inputs, argument, Default::default())
 }
 
 fn select_window_until(
     inputs: &Inputs,
     argument: &str,
-    deadline: Option<Instant>,
+    inspection: InventoryInspection,
 ) -> Result<(Window, String), Failure> {
     let base = base_runtime_directory("eon");
     // A default-namespace directory that names no generation keeps its raw
@@ -380,7 +383,7 @@ fn select_window_until(
             return Err(unknown_window(argument));
         }
         // Selection is complete; failed discovery only changes its displayed label.
-        let listed = window_listing(inputs, false, deadline)
+        let listed = window_listing(inputs, false, inspection)
             .ok()
             .and_then(|entries| entries.into_iter().collect::<Result<Vec<_>, _>>().ok())
             .and_then(|windows| {
@@ -412,8 +415,8 @@ fn select_window_until(
             }
         }
     } else {
-        let inventory =
-            super::generation::generation_inventory_until(&base, deadline).map_err(unavailable)?;
+        let inventory = super::generation::generation_inventory_until(&base, inspection.deadline)
+            .map_err(unavailable)?;
         inventory
             .bounded(&base)
             .map_err(unavailable)?
@@ -428,13 +431,13 @@ fn select_window_until(
     }
     if argument == DEFAULT_WINDOW {
         return Ok((
-            Window::Default(default_generation(inputs, deadline)?),
+            Window::Default(default_generation(inputs, inspection)?),
             DEFAULT_WINDOW.into(),
         ));
     }
     // Every other argument is matched against every running window, so one
     // that two windows answer to is refused, never picked.
-    let listed = running_windows_until(inputs, deadline)
+    let listed = running_windows_until(inputs, inspection)
         .map_err(|error| unavailable(format!("cannot list Eon windows: {error}")))?;
     let damaged = |window: &Listed| window.root == base && !valid_generation(&window.record.id);
     let ids: Vec<&str> = listed.iter().map(|window| window.id.as_str()).collect();
@@ -499,18 +502,18 @@ fn select_window_until(
 pub(super) fn select_routed_window(
     inputs: &Inputs,
     argument: &str,
-    deadline: Option<Instant>,
+    inspection: InventoryInspection,
 ) -> Result<(Window, String), Failure> {
     if argument == DEFAULT_WINDOW
         && let Some(generation) = routed_generation(&base_runtime_directory("eon"), None)?
     {
         return Ok((Window::Default(generation), DEFAULT_WINDOW.into()));
     }
-    select_window_until(inputs, argument, deadline)
+    select_window_until(inputs, argument, inspection)
 }
 
 /// The same current-or-sole-running choice as an independent namespace.
-fn default_generation(inputs: &Inputs, deadline: Option<Instant>) -> Result<String, Failure> {
+fn default_generation(inputs: &Inputs, inspection: InventoryInspection) -> Result<String, Failure> {
     let unavailable = |detail| {
         failure(
             "supervisor-unavailable",
@@ -519,7 +522,7 @@ fn default_generation(inputs: &Inputs, deadline: Option<Instant>) -> Result<Stri
     };
     let current = current_generation(inputs).map_err(unavailable)?;
     let base = base_runtime_directory("eon");
-    let windows: Vec<_> = running_windows_until(inputs, deadline)
+    let windows: Vec<_> = running_windows_until(inputs, inspection)
         .map_err(unavailable)?
         .into_iter()
         .filter(|window| window.root == base)
@@ -557,8 +560,8 @@ fn default_generation(inputs: &Inputs, deadline: Option<Instant>) -> Result<Stri
 }
 
 /// Launch advice is valid only when no other window remains live.
-pub(super) fn missing_default(inputs: &Inputs, deadline: Option<Instant>) -> Failure {
-    match running_windows_until(inputs, deadline) {
+pub(super) fn missing_default(inputs: &Inputs, inspection: InventoryInspection) -> Failure {
+    match running_windows_until(inputs, inspection) {
         Ok(windows) => match windows.first() {
             None => failure("missing-supervisor", DEFAULT_NOT_RUNNING),
             Some(window) => failure(
@@ -682,7 +685,7 @@ pub(super) fn quit(inputs: &Inputs, json: bool, arguments: &[OsString]) -> Resul
         let root = runtime_directory("eon");
         let id = runtime_window(&root).unwrap_or_else(|| resolved.generation[3..].to_owned());
         // As `eon window ls` shows it, else in full.
-        let window = window_listing(inputs, true, None)
+        let window = window_listing(inputs, true, Default::default())
             .ok()
             .and_then(|windows| {
                 windows
@@ -798,20 +801,9 @@ pub(super) fn new_window(inputs: &Inputs, options: &LaunchOptions) -> Result<i32
         }
     };
     let log = root.join("launch.log");
-    let stderr = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&log)
-        .map_err(|error| format!("cannot create {}: {error}", log.display()))?;
+    let stderr = crate::private_file::create(&log)?;
     if options.rune_preview {
-        let marker = root.join(RUNE_PREVIEW);
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&marker)
-            .map_err(|error| format!("cannot create {}: {error}", marker.display()))?;
+        crate::private_file::create(&root.join(RUNE_PREVIEW))?;
     }
     let mut command = window_command(inputs, &root)?;
     command.arg("run");
@@ -891,7 +883,10 @@ pub(super) fn attach_window(inputs: &Inputs, argument: Option<&OsStr>) -> Result
         (_, Some(_)) => Err(delegated_elsewhere(&shown)),
         (Window::Default(generation), None) => {
             if !generation_running(inputs, &base, &generation)? {
-                return Ok(report_failure(&missing_default(inputs, None), false)?);
+                return Ok(report_failure(
+                    &missing_default(inputs, Default::default()),
+                    false,
+                )?);
             }
             attach_generation(inputs, &base, Some(&generation), Some(&shown))
         }
@@ -915,7 +910,7 @@ pub(super) fn reload_window(
     use super::control::{CONTROL_TIMEOUT, ControlResponse, EndpointFailureKind, send_action};
     use eon_workspace_protocol::v51::{Action, LifecycleResponse, WorkspaceAction};
     let argument = window_id_argument(argument)?;
-    let (window, shown) = match select_routed_window(inputs, argument, None) {
+    let (window, shown) = match select_routed_window(inputs, argument, Default::default()) {
         Ok(selected) => selected,
         Err(error) => return Ok(report_failure(&error, json)?),
     };
@@ -1014,15 +1009,10 @@ pub(super) fn reload_window(
             if runtime.generation == generation =>
         {
             if json {
-                write_stdout(format!(
-                    "{{\"window\":\"{}\",\"generation\":\"{}\",\"venus\":{},\"accepted\":true,\"replaced\":null,\"config_reloaded\":null}}\n",
-                    json_escape(&full_id),
-                    json_escape(&runtime.generation),
-                    runtime.venus.as_deref().map_or_else(
-                        || "null".into(),
-                        |path| format!("\"{}\"", json_escape(path))
-                    )
-                ))?;
+                write_stdout(json_line(&object! {
+                    window: &full_id, generation: &runtime.generation, venus: &runtime.venus,
+                    accepted: true, replaced: (), config_reloaded: (),
+                }))?;
             } else {
                 write_stdout(format!(
                     "Reload accepted for window {}; presenting Venus {}\n\
@@ -1052,10 +1042,9 @@ pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Resu
         Err(error) if argument == DEFAULT_WINDOW && error.code == "supervisor-unavailable" => {
             let error = failure("stop-failed", error.detail);
             if json {
-                write_stdout(format!(
-                    "[{{\"window\":\"default\",\"results\":[{}]}}]\n",
-                    failure_json(&error).trim_end()
-                ))?;
+                write_stdout(json_line(&[object! {
+                    window: DEFAULT_WINDOW, results: [object! { error: failure_object(&error) }],
+                }]))?;
                 return Ok(1);
             }
             return Ok(report_failure(&error, false)?);
@@ -1101,16 +1090,13 @@ pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Resu
     if !json {
         return Ok(stop()?);
     }
-    write_stdout(format!(
-        "[{{\"window\":\"{}\",\"results\":",
-        json_escape(&id)
-    ))?;
+    write_stdout(format!("[{{\"window\":{},\"results\":", json_text(&id)))?;
     // A namespace that cannot be listed still completes the result array.
     let status = match stop() {
         Ok(status) => status,
         Err(error) => {
-            let report = failure_json(&failure("stop-failed", error));
-            write_stdout(format!("[{}]", report.trim_end()))?;
+            let error = failure("stop-failed", error);
+            write_stdout(json_text(&[object! { error: failure_object(&error) }]))?;
             1
         }
     };
@@ -1166,7 +1152,7 @@ pub(super) fn listed_window(
     generation: Option<&str>,
     caller: Option<&str>,
 ) -> Result<Option<super::report::ListedWindow>, String> {
-    let windows = window_listing(inputs, false, None)?
+    let windows = window_listing(inputs, false, Default::default())?
         .into_iter()
         .map(|found| found.map_err(|window| window.error))
         .collect::<Result<Vec<_>, _>>()?;
@@ -1222,7 +1208,7 @@ pub(super) fn stop_windows(inputs: &Inputs, bulk: Bulk, json: bool) -> Result<i3
         records: Result<Vec<GenerationRecord>, String>,
     }
     let mut windows: Vec<Target> = Vec::new();
-    for found in window_listing(inputs, true, None)? {
+    for found in window_listing(inputs, true, Default::default())? {
         match found {
             Ok(window) => {
                 if bulk == Bulk::Previous && window.record.current() {
@@ -1282,9 +1268,9 @@ pub(super) fn stop_windows(inputs: &Inputs, bulk: Bulk, json: bool) -> Result<i3
     {
         if json {
             write_stdout(format!(
-                "{}{{\"window\":\"{}\",\"results\":[",
+                "{}{{\"window\":{},\"results\":[",
                 if index == 0 { "" } else { "," },
-                json_escape(id)
+                json_text(id)
             ))?;
         }
         // Scripts keep full IDs; people read the IDs `eon window ls` shows.
@@ -1419,7 +1405,10 @@ mod tests {
         const G: &str = "g1-11111111111111111111111111111111";
         if std::env::var_os("EON_TEST_EXACT_SELECTION").is_some() {
             let inputs = crate::fixtures::inputs();
-            let select = |id| super::select_window_until(&inputs, id, Some(Instant::now()));
+            let select = |id| {
+                let inspection = super::InventoryInspection::workspace(Some(Instant::now()));
+                super::select_window_until(&inputs, id, inspection)
+            };
             let (window, shown) = select(&G[3..]).unwrap();
             assert!(matches!(window, super::Window::Other(id) if id == G));
             assert_eq!(shown, &G[3..]);
@@ -1437,8 +1426,7 @@ mod tests {
             assert!(select(&G[3..]).is_err());
             return;
         }
-        let root = crate::supervisor::temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = crate::test_support::TempDir::private();
         for path in [
             root.clone(),
             root.join("generations"),
@@ -1456,7 +1444,6 @@ mod tests {
             .env("EON_TEST_EXACT_SELECTION", "1")
             .output()
             .unwrap();
-        fs::remove_dir_all(root).unwrap();
         assert!(result.status.success(), "{result:?}");
     }
 

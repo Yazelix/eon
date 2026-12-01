@@ -3,10 +3,9 @@
 //! libghostty's tracked gesture APIs, freezes the copied text, keeps the
 //! selection through compatible PTY output, and clears gesture state.
 
-use crate::errno;
+use crate::{errno, frame::plain_text};
 use libghostty_vt::{
     Terminal,
-    fmt::{Format, Formatter},
     point::{Coordinate, Point},
     selection::gesture::{
         Autoscroll, AutoscrollTickEvent, Behavior, Behaviors, DragEvent, Geometry, Gesture,
@@ -325,28 +324,11 @@ pub(crate) fn viewport_point(position: SelectionPosition, size: SurfaceSize) -> 
     })
 }
 
-/// The selection as plain unwrapped, trimmed text, or None if it is empty to
-/// libghostty or longer than one maximum copy.
+/// The selection as plain unwrapped text, trimmed as [`plain_text`] says, or
+/// None without a selection or when longer than one maximum copy.
 pub(crate) fn format_selection(terminal: &Terminal<'static, 'static>) -> Option<String> {
     let selection = terminal.selection().ok()??;
-    let mut formatter = Formatter::new(terminal).ok()?;
-    formatter
-        .set_selection(Some(selection))
-        .ok()?
-        .set_format(Format::Plain)
-        .ok()?
-        .set_unwrap(true)
-        .ok()?
-        .set_trim(true)
-        .ok()?;
-    let required = formatter.format_len().ok()?;
-    if required > session::MAX_COPY_BYTES {
-        return None;
-    }
-    let mut bytes = vec![0; required];
-    let written = formatter.format_buf(&mut bytes).ok()?;
-    bytes.truncate(written);
-    String::from_utf8(bytes).ok()
+    plain_text(terminal, Some(selection), true).filter(|text| text.len() <= session::MAX_COPY_BYTES)
 }
 
 #[cfg(test)]
@@ -591,6 +573,39 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(pointer.copied, "alpha beta\nsecond");
+    }
+
+    /// A copy keeps a combining mark on a trailing space; real trailing
+    /// spaces and a trailing row of spaces still go.
+    #[test]
+    fn a_copy_keeps_a_combining_mark_on_a_trailing_space() {
+        let mut terminal = terminal(8, 3);
+        terminal.vt_write("a \u{301}  \r\nb \u{301}\r\n   ".as_bytes());
+        let at = |x, y| {
+            terminal
+                .grid_ref(Point::Active(Coordinate { x, y }))
+                .unwrap()
+        };
+        terminal
+            .set_selection(Some(terminal.select(at(0, 0), at(7, 2), false)))
+            .unwrap();
+        let copied = format_selection(&terminal);
+        assert_eq!(copied.as_deref(), Some("a \u{301}\nb \u{301}"));
+    }
+
+    /// The copy bound counts trimmed text: rows padded past one maximum copy
+    /// still copy, while text past it does not. REP (CSI b) repeats the last
+    /// character across the row.
+    #[test]
+    fn the_copy_bound_counts_trimmed_text() {
+        for (row, copied) in [("x \x1b[998b", Some(1100 * 2 - 1)), ("x\x1b[999b", None)] {
+            let mut terminal = terminal(1000, 1100);
+            terminal.vt_write(vec![row; 1100].join("\r\n").as_bytes());
+            terminal
+                .set_selection(terminal.select_all().unwrap())
+                .unwrap();
+            assert_eq!(format_selection(&terminal).map(|text| text.len()), copied);
+        }
     }
 
     #[test]

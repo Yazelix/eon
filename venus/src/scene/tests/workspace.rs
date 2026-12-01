@@ -1194,9 +1194,10 @@ fn shortcut_viewer_clamps_scroll_and_keeps_fixed_dismissal_space() {
         ),
     }];
     let size = PhysicalSize::new(960, 600);
-    let prompt = |detach| {
+    let prompt = |pane, detach| {
         DialogScene::close_last_tab(
             &tab,
+            pane,
             &entries,
             detach,
             None,
@@ -1206,7 +1207,7 @@ fn shortcut_viewer_clamps_scroll_and_keeps_fixed_dismissal_space() {
             &crate::CellText(metrics),
         )
     };
-    let asked = prompt(Some("Alt+Shift+D".into()));
+    let asked = prompt(None, Some("Alt+Shift+D".into()));
     let panes = tab.panes().count();
     assert_eq!(
         asked.kind,
@@ -1230,12 +1231,13 @@ fn shortcut_viewer_clamps_scroll_and_keeps_fixed_dismissal_space() {
     assert!(asked.bounds.height < size.height as f32 / 2.0);
     assert_eq!(asked.kind.footer().len(), 2);
     // Without the detach chord the prompt drops its hint line and shrinks.
-    let taken = prompt(None);
+    let taken = prompt(None, None);
     assert_eq!(taken.kind.footer(), ["Enter Quit · Esc Cancel"]);
     assert!(taken.bounds.height < asked.bounds.height);
     // While other workspaces remain, the close removes the shown one instead.
     let workspace = DialogScene::close_last_tab(
         &tab,
+        None,
         &entries,
         Some("Alt+Shift+D".into()),
         Some("notes".into()),
@@ -1256,9 +1258,20 @@ fn shortcut_viewer_clamps_scroll_and_keeps_fixed_dismissal_space() {
             "Alt+Shift+D keeps it running instead"
         ]
     );
+    let conditional = prompt(Some("p1"), None);
+    assert_eq!(conditional.kind.title(), "Close the last pane?");
+    assert_eq!(
+        conditional.kind.subtitle(),
+        "This may quit the window if no popup stays open."
+    );
+    assert_eq!(conditional.kind.footer(), ["Enter Close · Esc Cancel"]);
+    let rows = &conditional.groups[0].rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].action, tab.panes().next().unwrap().label);
     // A list taller than the window scrolls within the prompt.
     let crowded = DialogScene::close_last_tab(
         &tab,
+        None,
         &entries,
         None,
         None,

@@ -2,16 +2,16 @@
 //! header tooltip and the native dialog, plus the pointer state that highlights them.
 use crate::contour::{
     CardFill, FrameTitle, FrameTitleTab, PaneTitleTab, bottom_title_row, buffer_ink,
-    chrome_title_metrics, fit_header_text, heading_button_gap, pane_rule_gaps,
-    physical_outline_width, rounded_outline_rects, status_glyph_ink, title_tab_bands,
+    chrome_title_metrics, fit_compact_popup_title, fit_header_text, heading_button_gap,
+    pane_rule_gaps, physical_outline_width, rounded_outline_rects, status_glyph_ink,
+    title_tab_bands,
 };
 
 use super::{
     CellFont, CellMetrics, CursorPoint, DrawStyleKind, PlacedText, RectangleBatch, Renderer,
     SceneColor,
-    cells::card_surfaces,
     palette::{
-        self, Palette, PaletteMode, blend_to_contrast, blend_to_contrast_pair, contrast_ratio,
+        self, Backing, blend_to_contrast, contrast_extreme, contrast_ratio, grey,
         relative_luminance,
     },
     shape_styled_text, shaping,
@@ -31,6 +31,26 @@ use glyphon::{
 use winit::dpi::PhysicalSize;
 
 const OPENAI_BLOSSOM_ID: u16 = 1;
+
+#[cfg(feature = "candidate-rune")]
+pub(super) struct PopupPilot {
+    pub(super) move_draws: bool,
+    cached: Option<(
+        crate::contour::PopupTitleInput,
+        Option<FrameTitleTab>,
+        Option<FrameTitle>,
+    )>,
+}
+
+#[cfg(feature = "candidate-rune")]
+impl PopupPilot {
+    pub(super) fn new(move_draws: bool) -> Self {
+        Self {
+            move_draws,
+            cached: None,
+        }
+    }
+}
 const CLAUDE_SPLAT_ID: u16 = 2;
 const EON_ICON_ID: u16 = 3;
 const CLAUDE_CODE_ID: u16 = 4;
@@ -233,7 +253,12 @@ fn hint_popup_layout<'a>(
     }
 }
 
-fn scroll_thumb(track: SceneRect, viewport: f32, scroll: f32, max_scroll: f32) -> SceneRect {
+pub(crate) fn scroll_thumb(
+    track: SceneRect,
+    viewport: f32,
+    scroll: f32,
+    max_scroll: f32,
+) -> SceneRect {
     let height = (track.height * viewport / (viewport + max_scroll))
         .max(track.width * 2.0)
         .min(track.height);
@@ -241,17 +266,6 @@ fn scroll_thumb(track: SceneRect, viewport: f32, scroll: f32, max_scroll: f32) -
         top: track.top + (track.height - height) * scroll / max_scroll,
         height,
         ..track
-    }
-}
-
-/// `fill` at `opacity` over a white desktop: a translucent card's lightest case, the one that
-/// bounds light text on it.
-fn over_bright_desktop(fill: SceneColor, opacity: f32) -> SceneColor {
-    let resolved = |value: u8| (f32::from(value) * opacity + 255.0 * (1.0 - opacity)).round() as u8;
-    SceneColor {
-        r: resolved(fill.r),
-        g: resolved(fill.g),
-        b: resolved(fill.b),
     }
 }
 
@@ -268,8 +282,7 @@ fn pane_id_color(
     name: SceneColor,
     selected: bool,
     live: bool,
-    fill: SceneColor,
-    opacity: f32,
+    surfaces: [SceneColor; 2],
 ) -> SceneColor {
     if !live {
         return name;
@@ -279,9 +292,9 @@ fn pane_id_color(
     } else {
         palette::DARK.pane_id
     };
-    // A bright desktop bounds the translucent fill; frame and hover remain opaque.
-    let resolved = over_bright_desktop(fill, opacity);
-    if contrast_ratio(dim, resolved) >= 4.5
+    if surfaces
+        .into_iter()
+        .all(|fill| contrast_ratio(dim, fill) >= 4.5)
         && contrast_ratio(dim, palette::DARK.bar_background) >= 4.5
     {
         dim
@@ -395,6 +408,7 @@ const ANTIGRAVITY_RGBA_256: &[u8; 256 * 256 * 4] =
 pub(super) struct HeaderInteraction {
     hovered_header: Option<(WorkspaceFocus, String)>,
     quota_hovered: Option<usize>,
+    workspace_label_hovered: bool,
     version_hovered: bool,
     hint_group_hovered: Option<usize>,
     hint_popup: bool,
@@ -869,41 +883,6 @@ pub(super) struct Spinners {
     focus: SceneColor,
 }
 
-/// What an attention badge's glyph sits on.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Backing {
-    /// An opaque bar pill and the darker bar around its overhanging badge.
-    BarPill(SceneColor),
-    /// An opaque surface of this color, already painted.
-    Surface(SceneColor),
-    /// A translucent card's nominal color; its painted color also depends on the desktop.
-    Translucent(SceneColor, f32, bool),
-}
-
-impl Backing {
-    /// A card in `fill` at the terminal-background `opacity`.
-    fn card(fill: SceneColor, opacity: f32, srgb_target: bool) -> Self {
-        if opacity >= 1.0 {
-            Self::Surface(fill)
-        } else {
-            Self::Translucent(fill, opacity, srgb_target)
-        }
-    }
-
-    fn nominal(self) -> SceneColor {
-        match self {
-            Self::BarPill(c) | Self::Surface(c) | Self::Translucent(c, ..) => c,
-        }
-    }
-
-    fn surfaces(self) -> [SceneColor; 2] {
-        match self {
-            Self::BarPill(c) | Self::Surface(c) => [c; 2],
-            Self::Translucent(c, opacity, srgb) => card_surfaces(c, opacity, srgb),
-        }
-    }
-}
-
 /// Whether Working and Background badges animate: only on a hardware adapter, and only while
 /// `--animate-working-badge` is true (VEN-C21).
 pub(super) fn spinners_turn(device: wgpu::DeviceType, animate: bool) -> bool {
@@ -936,22 +915,9 @@ impl Spinners {
             AttentionState::Working | AttentionState::Background => self.focus,
             AttentionState::Idle | AttentionState::Unavailable => palette::DARK.attention_idle,
         };
-        let (color, outline) = match backing {
-            Backing::BarPill(color) => (
-                blend_to_contrast(
-                    blend_to_contrast(base, palette::DARK.bar_background, 3.0),
-                    color,
-                    3.0,
-                ),
-                None,
-            ),
-            Backing::Surface(color) => (blend_to_contrast(base, color, 3.0), None),
-            Backing::Translucent(color, opacity, srgb) => {
-                match blend_to_contrast_pair(base, card_surfaces(color, opacity, srgb), 3.0) {
-                    Some(color) => (color, None),
-                    None => (base, Some(contrast_outline(base))),
-                }
-            }
+        let (color, outline) = match backing.ink(base, 3.0) {
+            Some(color) => (color, None),
+            None => (base, Some(contrast_extreme(base))),
         };
         let offset = rectangles.bytes.len();
         push_badge_glyph(rectangles, badge, self.phase, color, outline, row);
@@ -1058,10 +1024,10 @@ fn push_attention_row_surface(
     hovered: bool,
     radius: f32,
     surface: Backing,
-    background: SceneColor,
     spinners: &mut Spinners,
     rectangles: &mut RectangleBatch,
 ) -> (SceneColor, SceneColor, SceneColor) {
+    let background = surface.nominal();
     let fill = if row.focused || hovered {
         let hover = palette::DARK.chrome_highlight;
         Some(if contrast_ratio(hover, background) >= 1.5 {
@@ -1601,6 +1567,51 @@ impl Renderer {
         &mut self,
         workspace: &WorkspaceScene,
     ) -> Vec<Option<FrameTitleTab>> {
+        #[cfg(feature = "candidate-rune")]
+        let card_stroke = self.card_stroke_width();
+        #[cfg(feature = "candidate-rune")]
+        if let Some(pilot) = &mut self.popup_pilot
+            && let Some(label) = workspace.popup_label()
+            && workspace.sidebar().is_none()
+        {
+            let stroke = physical_outline_width(self.border_width, self.metrics.scale);
+            let card = workspace.card_fill(workspace.chrome, self.metrics, card_stroke);
+            let input = crate::contour::PopupTitleInput {
+                label: label.into(),
+                row: workspace.popup_title_row(self.metrics),
+                card: card.bounds,
+                radius: card.radius,
+                clip: workspace.chrome,
+                frame_top: workspace
+                    .tab_viewport
+                    .bottom()
+                    .max(workspace.header.bottom()),
+                hide: workspace.heading_action(crate::HeadingAction::HidePopup),
+                metrics: self.metrics,
+                stroke,
+                heading: self.panel_heading,
+            };
+            if pilot.cached.as_ref().is_none_or(|(key, ..)| key != &input) {
+                let tab = FrameTitleTab::popup(
+                    &mut self.fonts.font_system,
+                    self.metrics,
+                    workspace,
+                    stroke,
+                )
+                .map(|tab| tab.with_heading(self.panel_heading));
+                let compact = input.row.filter(|_| tab.is_none()).map(|row| {
+                    fit_compact_popup_title(
+                        &mut self.fonts.font_system,
+                        self.metrics,
+                        label,
+                        row,
+                        input.hide,
+                    )
+                });
+                pilot.cached = Some((input, tab, compact));
+            }
+            return vec![pilot.cached.as_ref().and_then(|(_, tab, _)| tab.clone())];
+        }
         FrameTitleTab::workspace(
             &mut self.fonts.font_system,
             self.metrics,
@@ -1614,6 +1625,39 @@ impl Renderer {
         .into_iter()
         .map(|tab| tab.map(|tab| tab.with_heading(self.panel_heading)))
         .collect()
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn fitted_popup_title(
+        &mut self,
+        workspace: &WorkspaceScene,
+        face: glyphon::fontdb::ID,
+    ) -> Option<crate::rune_candidate::header_pilot::Title> {
+        let row = workspace.popup_title_row(self.metrics)?;
+        self.workspace_title_tabs(workspace);
+        let (_, tab, compact) = self.popup_pilot.as_ref()?.cached.as_ref()?;
+        let title = tab
+            .as_ref()
+            .map(|tab| &tab.title)
+            .or(compact.as_ref())?
+            .clone();
+        let before = self.text.len();
+        self.build_frame_title(
+            &title,
+            row,
+            workspace.chrome,
+            palette::DARK.primary_text,
+            physical_outline_width(self.border_width, self.metrics.scale),
+        );
+        if self.text.len() == before {
+            return None;
+        }
+        let text = self.text.pop()?;
+        text.buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter())
+            .all(|glyph| glyph.font_id == face && glyph.glyph_id != 0)
+            .then(|| pilot_title(title, text, self.metrics))
     }
 
     /// Steps every drawn animated badge one frame by rewriting only its own uploaded vertices,
@@ -1709,28 +1753,6 @@ fn chip_outline_color(critical: bool) -> SceneColor {
     }
 }
 
-fn push_session_label_surface(
-    rectangles: &mut RectangleBatch,
-    visual: SceneRect,
-    state: HeaderButtonState,
-) {
-    let radius = tokens::capsule_radius(visual.height);
-    rectangles.push_rounded(visual, radius, session_label_fill(state));
-    if state.enabled && state.focused {
-        rectangles.push_rounded_outline(visual, radius, palette::DARK.accent);
-    }
-}
-
-fn session_label_fill(state: HeaderButtonState) -> SceneColor {
-    if state.enabled && state.pressed {
-        palette::DARK.session_pressed
-    } else if state.enabled && state.hovered {
-        palette::DARK.tab_hover
-    } else {
-        palette::DARK.tab_idle
-    }
-}
-
 fn tab_fill(selected: bool, hovered: bool) -> SceneColor {
     if selected {
         palette::DARK.tab_selected
@@ -1823,6 +1845,10 @@ impl Renderer {
         self.header.version_hovered = hovered;
     }
 
+    pub fn set_workspace_label_hovered(&mut self, hovered: bool) {
+        self.header.workspace_label_hovered = hovered;
+    }
+
     /// The shortcut hints keycap under the pointer, or whose popup it is over; whether that
     /// popup listing the group's hints shows (Escape or a press hides it until the pointer leaves
     /// them); and the popup row under the pointer.
@@ -1885,6 +1911,10 @@ impl Renderer {
         fit_header_text(&mut self.fonts.font_system, self.metrics, label, width)
     }
 
+    fn card_backing(&self, fill: SceneColor) -> Backing {
+        Backing::card(fill, self.background_opacity, self.config.format.is_srgb())
+    }
+
     /// Draws one sidebar or inbox row over `surface`, what its badge sits on unless the row is
     /// highlighted.
     fn push_attention_row(
@@ -1893,7 +1923,6 @@ impl Renderer {
         list: SceneRect,
         hovered: bool,
         surface: Backing,
-        background: SceneColor,
         rectangles: &mut RectangleBatch,
     ) {
         let line = self.metrics.height;
@@ -1905,7 +1934,6 @@ impl Renderer {
             hovered,
             tokens::inner_radius(self.metrics),
             surface,
-            background,
             &mut self.spinners,
             rectangles,
         );
@@ -2185,12 +2213,7 @@ impl Renderer {
             .workspace_label
             .as_ref()
             .and_then(|label| Some((label, label.tooltip.as_deref()?)))
-            .filter(|_| {
-                self.header.hovers(
-                    WorkspaceFocus::Header(WorkspaceHeaderControl::Workspaces),
-                    "",
-                )
-            })
+            .filter(|_| self.header.workspace_label_hovered)
         {
             (tooltip, label.rect)
         } else if let Some(control) = workspace
@@ -2542,7 +2565,6 @@ impl Renderer {
                 viewer.content,
                 false,
                 Backing::Surface(palette::DARK.dialog_background),
-                palette::DARK.dialog_background,
                 rectangles,
             );
         }
@@ -2669,6 +2691,9 @@ impl Renderer {
         );
         if let Some(sidebar) = workspace.sidebar() {
             // The card's translucent background and outline are drawn with the pane cards'.
+            let background = super::backdrop(backgrounds.last().copied());
+            let backing = self.card_backing(background);
+            let primary = palette::DARK.primary_text;
             let padding = self.metrics.padding;
             let text_height = chrome_title_metrics(self.metrics).text_height;
             let width = (sidebar.width - padding * 2.0).max(0.0);
@@ -2680,21 +2705,29 @@ impl Renderer {
             let stroke = physical_outline_width(self.border_width, self.metrics.scale);
             let tab = title_tabs.last().and_then(Option::as_ref);
             let hide = workspace.heading_action(crate::HeadingAction::HideSidebar);
+            let bar = palette::DARK.bar_background;
+            // A compact framed title crosses from the opaque frame into the card.
+            let crosses_frame = self.pane_frames && tab.is_none();
+            let adapted = backing.title_ink(primary, 4.5, crosses_frame);
+            let title_color = adapted.unwrap_or(primary);
             let gap = if let Some(tab) = tab {
-                self.build_frame_title(&tab.title, row, area, palette::DARK.primary_text, stroke)
+                self.build_frame_title(&tab.title, row, area, title_color, stroke)
             } else {
                 // A compact title stops before the button.
                 let width = hide.map_or(width, |hide| {
                     (hide.left - row.left - padding * 2.0).max(0.0)
                 });
-                self.build_border_title(SIDEBAR_TITLE, row, area, width, palette::DARK.primary_text)
+                self.build_border_title(SIDEBAR_TITLE, row, area, width, title_color)
             };
+            if adapted.is_none() && gap.width > padding {
+                rectangles.push_rounded(gap, tokens::inner_radius(self.metrics), bar);
+            }
             // Without its notch the button sits in a gap in the top edge.
             let button_gap = hide
                 .filter(|_| tab.is_none_or(|tab| tab.action.is_none()))
                 .map(|hide| heading_button_gap(hide, self.metrics));
             if self.pane_frames {
-                let card = crate::contour::CardFill {
+                let card = CardFill {
                     bounds: workspace.card_rect(area, self.metrics, self.card_stroke_width()),
                     radius: workspace.card_radius(),
                 };
@@ -2728,12 +2761,9 @@ impl Renderer {
                 rectangles,
                 crate::HeadingAction::HideSidebar,
                 "–",
-                palette::DARK.primary_text,
+                primary,
                 area,
-                backgrounds
-                    .last()
-                    .copied()
-                    .unwrap_or(palette::DARK.terminal_fallback),
+                background,
             );
             let list = workspace.sidebar_list;
             if workspace.sidebar_empty() {
@@ -2744,17 +2774,13 @@ impl Renderer {
                     width,
                     width,
                     list.height,
-                    palette::DARK.secondary_text,
+                    blend_to_contrast(palette::DARK.secondary_text, background, 4.5),
                     DrawStyleKind::Status(Wrap::WordOrGlyph),
                     sidebar,
                 );
             }
             rectangles.clip = Some(list);
-            let background = backgrounds
-                .last()
-                .copied()
-                .unwrap_or(palette::DARK.terminal_fallback);
-            let heading_name = blend_to_contrast(palette::DARK.primary_text, background, 4.5);
+            let heading_name = blend_to_contrast(primary, background, 4.5);
             let heading_number = blend_to_contrast(palette::DARK.pane_id, background, 4.5);
             for heading in &workspace.sidebar_headings {
                 let first = self.text.len();
@@ -2777,14 +2803,9 @@ impl Renderer {
                     );
                 }
             }
-            let card = Backing::card(
-                background,
-                self.background_opacity,
-                self.config.format.is_srgb(),
-            );
             for row in workspace.sidebar_rows() {
                 let hovered = self.header.hovers(WorkspaceFocus::Sidebar, &row.target);
-                self.push_attention_row(row, list, hovered, card, background, rectangles);
+                self.push_attention_row(row, list, hovered, backing, rectangles);
             }
             rectangles.clip = None;
             if let Some(track) = workspace.sidebar_scroll_track(self.metrics, stroke) {
@@ -2950,18 +2971,9 @@ impl Renderer {
                 None,
             ));
         }
-        // The session label shares the tab fills for hover and press, with the header controls'
-        // keyboard focus and Tab order while it opens the picker.
         if let Some(label) = &workspace.workspace_label {
-            let control = WorkspaceHeaderControl::Workspaces;
             let visual = workspace.bar_pill_rect(label.rect, self.metrics);
-            let state = HeaderButtonState {
-                hovered: self.header.hovers(WorkspaceFocus::Header(control), ""),
-                pressed: self.header.pressed_header == Some(control),
-                focused: focus == WorkspaceFocus::Header(control),
-                enabled: workspace.has_control(control),
-            };
-            push_session_label_surface(rectangles, visual, state);
+            push_bar_widget(rectangles, visual);
             self.push_chip_label(
                 &label.label,
                 chip_label_box(workspace, label.rect, self.metrics),
@@ -2975,7 +2987,7 @@ impl Renderer {
             if let Some(badge) = label.badge {
                 self.spinners.push_badge(
                     badge,
-                    Backing::BarPill(session_label_fill(state)),
+                    Backing::BarPill(palette::DARK.tab_idle),
                     rectangles,
                 );
             }
@@ -3175,64 +3187,121 @@ impl Renderer {
             let stroke = physical_outline_width(self.border_width, self.metrics.scale);
             let card =
                 workspace.card_fill(workspace.chrome, self.metrics, self.card_stroke_width());
+            let (primary, bar) = (palette::DARK.primary_text, palette::DARK.bar_background);
+            let background = super::backdrop(backgrounds.first().copied());
             let mut clip = workspace.chrome;
             let mut gaps = Vec::new();
+            #[cfg(feature = "candidate-rune")]
+            let pilot = self.popup_pilot.as_ref().and_then(|pilot| {
+                pilot
+                    .cached
+                    .as_ref()
+                    .filter(|_| workspace.sidebar().is_none())
+                    .map(|(_, tab, compact)| (pilot.move_draws, tab.clone(), compact.clone()))
+            });
+            #[cfg(feature = "candidate-rune")]
+            let migrating = pilot.as_ref().is_some_and(|(move_draws, ..)| *move_draws);
+            #[cfg(feature = "candidate-rune")]
+            let mut compact_cut = None;
             if let Some(row) = workspace.popup_title_row(self.metrics) {
                 let hide = workspace.heading_action(crate::HeadingAction::HidePopup);
-                let title = if let Some(tab) = FrameTitleTab::popup(
-                    &mut self.fonts.font_system,
-                    self.metrics,
-                    workspace,
-                    stroke,
-                )
-                .map(|tab| tab.with_heading(self.panel_heading))
-                {
+                let mut fit_tab = || {
+                    FrameTitleTab::popup(
+                        &mut self.fonts.font_system,
+                        self.metrics,
+                        workspace,
+                        stroke,
+                    )
+                    .map(|tab| tab.with_heading(self.panel_heading))
+                };
+                #[cfg(feature = "candidate-rune")]
+                let tab = pilot
+                    .as_ref()
+                    .map_or_else(&mut fit_tab, |(_, tab, _)| tab.clone());
+                #[cfg(not(feature = "candidate-rune"))]
+                let tab = fit_tab();
+                let cut = card.bounds.top + super::rounded_radius(card.bounds, card.radius);
+                let backing = self.card_backing(background);
+                // Like the Agents heading, a compact framed title also crosses the opaque frame.
+                let adapted = backing.title_ink(primary, 4.5, self.pane_frames && tab.is_none());
+                let title = if let Some(tab) = tab {
+                    #[cfg(feature = "candidate-rune")]
+                    if migrating {
+                        rectangles.pilot_cut = Some(cut);
+                    }
                     rectangles.push_title_tab_outline(
                         card,
                         &tab,
                         stroke,
                         palette::DARK.card_outline,
                     );
-                    let cut = card.bounds.top + super::rounded_radius(card.bounds, card.radius);
+                    #[cfg(feature = "candidate-rune")]
+                    {
+                        rectangles.pilot_cut = None;
+                    }
                     clip.top = cut;
                     clip.height = (workspace.chrome.bottom() - cut).max(0.0);
                     tab.title
                 } else {
                     // A compact title stops before the button, which sits in its own gap.
-                    let title = FrameTitle::fit(
-                        &mut self.fonts.font_system,
-                        self.metrics,
-                        label,
-                        (hide.map_or(row.width, |hide| hide.left - row.left)
-                            - self.metrics.padding * 2.0)
-                            .max(0.0),
-                    );
+                    let mut fit = || {
+                        fit_compact_popup_title(
+                            &mut self.fonts.font_system,
+                            self.metrics,
+                            label,
+                            row,
+                            hide,
+                        )
+                    };
+                    #[cfg(feature = "candidate-rune")]
+                    let title = pilot
+                        .as_ref()
+                        .and_then(|(_, _, compact)| compact.clone())
+                        .unwrap_or_else(&mut fit);
+                    #[cfg(not(feature = "candidate-rune"))]
+                    let title = fit();
+                    #[cfg(feature = "candidate-rune")]
+                    if migrating && !title.label.is_empty() {
+                        compact_cut = Some(cut);
+                    }
                     gaps.push(title.border_gap(row, self.metrics));
                     gaps.extend(hide.map(|hide| heading_button_gap(hide, self.metrics)));
                     title
                 };
-                self.build_frame_title(
+                #[cfg(feature = "candidate-rune")]
+                let before = self.text.len();
+                let gap = self.build_frame_title(
                     &title,
                     row,
                     workspace.chrome,
-                    palette::DARK.primary_text,
+                    adapted.unwrap_or(primary),
                     stroke,
                 );
+                if adapted.is_none() && gap.width > self.metrics.padding {
+                    rectangles.push_rounded(gap, tokens::inner_radius(self.metrics), bar);
+                }
+                #[cfg(feature = "candidate-rune")]
+                if migrating && self.text.len() > before {
+                    let text = self.text.pop().expect("popup title was just placed");
+                    rectangles.header_paint.title = Some(pilot_title(title, text, self.metrics));
+                    rectangles.header_paint.later_text = before;
+                }
                 self.push_heading_button(
                     workspace,
                     focus,
                     rectangles,
                     crate::HeadingAction::HidePopup,
                     "–",
-                    palette::DARK.primary_text,
+                    primary,
                     workspace.chrome,
-                    backgrounds
-                        .first()
-                        .copied()
-                        .unwrap_or(palette::DARK.terminal_fallback),
+                    background,
                 );
             }
             rectangles.clip = Some(clip);
+            #[cfg(feature = "candidate-rune")]
+            {
+                rectangles.pilot_cut = compact_cut;
+            }
             rectangles.push_card_outline(
                 card.bounds,
                 card.radius,
@@ -3240,6 +3309,10 @@ impl Renderer {
                 stroke,
                 palette::DARK.card_outline,
             );
+            #[cfg(feature = "candidate-rune")]
+            {
+                rectangles.pilot_cut = None;
+            }
             rectangles.clip = None;
         }
         let terminals = std::iter::once(workspace.terminal)
@@ -3253,6 +3326,9 @@ impl Renderer {
             if panes.is_empty() {
                 continue;
             }
+            let background = super::backdrop(backgrounds.get(column_index).copied());
+            let backing = self.card_backing(background);
+            let surfaces = backing.surfaces();
             let empty_gap = SceneRect {
                 left: card.right(),
                 ..SceneRect::default()
@@ -3305,7 +3381,22 @@ impl Renderer {
                 } else {
                     palette::DARK.secondary_text
                 };
-                let row = if self.pane_frames && index + 1 == panes.len() && !pane.selected {
+                let bottom_edge = self.pane_frames && index + 1 == panes.len() && !pane.selected;
+                let hovered = self.header.hovers(WorkspaceFocus::Panes, &pane.id);
+                let mut pill_fill = hovered.then_some(palette::DARK.chrome_highlight);
+                let title_color = if let Some(fill) = pill_fill {
+                    blend_to_contrast(color, fill, 4.5)
+                } else if let Some(ink) = backing.title_ink(color, 4.5, bottom_edge) {
+                    ink
+                } else if bottom_edge {
+                    // The bottom title spans the card and the opaque frame.
+                    pill_fill = Some(palette::DARK.bar_background);
+                    blend_to_contrast(color, palette::DARK.bar_background, 4.5)
+                } else {
+                    blend_to_contrast(color, background, 4.5)
+                };
+                let title_surfaces = pill_fill.map_or(surfaces, |fill| [fill; 2]);
+                let row = if bottom_edge {
                     bottom_title_row(
                         pane.rect,
                         outline.bounds.bottom(),
@@ -3324,7 +3415,7 @@ impl Renderer {
                         &notch.tab.title,
                         row,
                         rect,
-                        color,
+                        title_color,
                         physical_outline_width(
                             if current {
                                 self.focus_border_width
@@ -3335,19 +3426,10 @@ impl Renderer {
                         ),
                     )
                 } else {
-                    self.build_border_title(pane.label(), row, rect, width, color)
+                    self.build_border_title(pane.label(), row, rect, width, title_color)
                 };
-                let id_color = pane_id_color(
-                    color,
-                    current,
-                    pane.live,
-                    backgrounds
-                        .get(column_index)
-                        .copied()
-                        .unwrap_or(palette::DARK.terminal_fallback),
-                    self.background_opacity,
-                );
-                if id_color != color
+                let id_color = pane_id_color(title_color, current, pane.live, title_surfaces);
+                if id_color != title_color
                     && let Some(text) = self.text.get_mut(first_text)
                 {
                     color_label_identity(
@@ -3369,12 +3451,8 @@ impl Renderer {
                 );
                 rectangles.clip = Some(rect);
                 if pill.width > self.metrics.padding {
-                    if self.header.hovers(WorkspaceFocus::Panes, &pane.id) {
-                        rectangles.push_rounded(
-                            pill,
-                            tokens::inner_radius(self.metrics),
-                            palette::DARK.chrome_highlight,
-                        );
+                    if let Some(fill) = pill_fill {
+                        rectangles.push_rounded(pill, tokens::inner_radius(self.metrics), fill);
                     }
                     if notch.is_none() && current && focus == WorkspaceFocus::Panes {
                         rectangles.push_rounded_outline(
@@ -3420,10 +3498,7 @@ impl Renderer {
                                 enabled,
                             },
                             color,
-                            backgrounds
-                                .get(column_index)
-                                .copied()
-                                .unwrap_or(palette::DARK.terminal_fallback),
+                            background,
                         );
                     }
                 }
@@ -3436,12 +3511,7 @@ impl Renderer {
             {
                 let mut stack = crate::contour::stack_outline(workspace, first, fill);
                 let stroke = physical_outline_width(self.border_width, self.metrics.scale);
-                let color = stack_label_color(
-                    backgrounds
-                        .get(column_index)
-                        .copied()
-                        .unwrap_or(palette::DARK.terminal_fallback),
-                );
+                let color = stack_label_color(background);
                 let row = SceneRect {
                     height: chrome_title_metrics(self.metrics).text_height,
                     ..card
@@ -3501,17 +3571,7 @@ impl Renderer {
             // The Stack's Close, in the label's colour, over its card's outline.
             if let Some((close, color)) = stack_close {
                 self.push_heading_button(
-                    workspace,
-                    focus,
-                    rectangles,
-                    close,
-                    "×",
-                    color,
-                    card,
-                    backgrounds
-                        .get(column_index)
-                        .copied()
-                        .unwrap_or(palette::DARK.terminal_fallback),
+                    workspace, focus, rectangles, close, "×", color, card, background,
                 );
             }
         }
@@ -3704,26 +3764,26 @@ impl Renderer {
     }
 }
 
-const fn grey(v: u8) -> SceneColor {
-    SceneColor { r: v, g: v, b: v }
-}
-
-fn mix(a: SceneColor, b: SceneColor, s: u16) -> SceneColor {
-    palette::interpolate(a, b, f32::from(s) / 255.0)
-}
-
-fn contrast_outline(c: SceneColor) -> SceneColor {
-    let dark = contrast_ratio(c, grey(0)) >= contrast_ratio(c, grey(255));
-    grey(if dark { 0 } else { 255 })
-}
-
-fn palette_for(c: SceneColor) -> &'static Palette {
-    let mode = if contrast_outline(c).r == 255 {
-        PaletteMode::Dark
-    } else {
-        PaletteMode::Light
-    };
-    Palette::builtin(mode)
+#[cfg(feature = "candidate-rune")]
+fn pilot_title(
+    title: FrameTitle,
+    text: PlacedText,
+    metrics: CellMetrics,
+) -> crate::rune_candidate::header_pilot::Title {
+    crate::rune_candidate::header_pilot::Title {
+        source: title.label,
+        origin: [text.left, text.top],
+        clip: text.bounds(),
+        scale: metrics.scale,
+        size: text.buffer.metrics().font_size,
+        weight: f32::from(text.buffer.lines[0].attrs_list().defaults().weight.0),
+        line_height: chrome_title_metrics(metrics).text_height,
+        color: SceneColor {
+            r: text.color.r(),
+            g: text.color.g(),
+            b: text.color.b(),
+        },
+    }
 }
 
 /// Nearest blend of `source` toward black or white reaching `ratio` outside `backing`'s desktop range.
@@ -3735,12 +3795,12 @@ fn adapt_outside(source: SceneColor, backing: Backing, ratio: f64) -> Option<Sce
         (l <= low && contrast_ratio(c, dark) >= ratio)
             || (l >= high && contrast_ratio(c, light) >= ratio)
     };
-    let first = contrast_outline(backing.nominal());
+    let first = contrast_extreme(backing.nominal());
     let order = [first, grey(255 - first.r)];
     order.into_iter().any(ok).then_some(())?;
-    (0..=255).find_map(|s| {
+    (0..=255u8).find_map(|s| {
         order
-            .map(|e| mix(source, e, s))
+            .map(|e| palette::interpolate(source, e, f32::from(s) / 255.0))
             .into_iter()
             .find(|&c| ok(c))
     })
@@ -3749,8 +3809,8 @@ fn adapt_outside(source: SceneColor, backing: Backing, ratio: f64) -> Option<Sce
 /// Pull `color` toward `to` while keeping `>= min` contrast and never raising contrast.
 fn dim_toward(color: SceneColor, to: SceneColor, s: [SceneColor; 2], min: f64) -> SceneColor {
     let max = s.map(|bg| contrast_ratio(color, bg));
-    (1..=255)
-        .map(|i| mix(color, to, i))
+    (1..=255u8)
+        .map(|i| palette::interpolate(color, to, f32::from(i) / 255.0))
         .take_while(|&c| s.into_iter().all(|g| contrast_ratio(c, g) >= min))
         .filter(|&c| s.iter().zip(max).all(|(&g, m)| contrast_ratio(c, g) <= m))
         .last()
@@ -3760,16 +3820,16 @@ fn dim_toward(color: SceneColor, to: SceneColor, s: [SceneColor; 2], min: f64) -
 /// Neutral tile and letter colours adapted to the row's resolved backing and stale state.
 fn monogram_colors(backing: Backing, current: bool, dimmed: bool) -> (SceneColor, SceneColor) {
     let nom = backing.nominal();
-    let seed = palette_for(nom).chrome_highlight;
+    let seed = backing.palette().chrome_highlight;
     let tile =
         adapt_outside(seed, backing, 1.5).unwrap_or_else(|| blend_to_contrast(seed, nom, 1.5));
-    let letter = blend_to_contrast(palette_for(tile).primary_text, tile, 4.5);
+    let letter = blend_to_contrast(Backing::Surface(tile).palette().primary_text, tile, 4.5);
     if current || !dimmed {
         return (tile, letter);
     }
     let ceil = contrast_ratio(letter, tile);
     let mut st = dim_toward(tile, nom, backing.surfaces(), 1.5);
-    let mut sl = blend_to_contrast(palette_for(st).secondary_text, st, 4.5);
+    let mut sl = blend_to_contrast(Backing::Surface(st).palette().secondary_text, st, 4.5);
     if contrast_ratio(sl, st) > ceil {
         sl = dim_toward(letter, st, [st; 2], 4.5);
         if contrast_ratio(sl, st) > ceil {
@@ -3781,7 +3841,7 @@ fn monogram_colors(backing: Backing, current: bool, dimmed: bool) -> (SceneColor
 
 /// Contrast-adapted, stale-aware neutral ink and optional 1px contour for the generic agent mask.
 fn generic_icon_style(b: Backing, cur: bool, dim: bool) -> (SceneColor, Option<SceneColor>) {
-    let (nom, pal) = (b.nominal(), palette_for(b.nominal()));
+    let (nom, pal) = (b.nominal(), b.palette());
     let adapt = |c| adapt_outside(c, b, 4.5);
     let (fresh, out, refs, stale, to) = match adapt(pal.primary_text) {
         Some(f) => {
@@ -3790,11 +3850,11 @@ fn generic_icon_style(b: Backing, cur: bool, dim: bool) -> (SceneColor, Option<S
         }
         None => {
             // Black contour covers >= #757575 (4.56:1), white <= #767676 (4.54:1); ink covers the rest.
-            let dark = contrast_outline(nom) == grey(255);
+            let dark = contrast_extreme(nom) == grey(255);
             let cut = grey(if dark { 117 } else { 118 });
             let fit = |c| blend_to_contrast(blend_to_contrast(c, nom, 4.5), cut, 4.5);
             let (f, s) = (fit(pal.primary_text), fit(pal.secondary_text));
-            let o = contrast_outline(f);
+            let o = contrast_extreme(f);
             (f, Some(o), [nom, cut], s, o)
         }
     };
@@ -3884,7 +3944,7 @@ impl RectangleBatch {
         &mut self,
         bounds: SceneRect,
         padding: f32,
-        tab: Option<&(crate::contour::CardFill, FrameTitleTab)>,
+        tab: Option<&(CardFill, FrameTitleTab)>,
         stroke: f32,
     ) -> Vec<TextBounds> {
         if let Some((card, tab)) = tab {
@@ -3926,8 +3986,8 @@ impl RectangleBatch {
 
 #[cfg(test)]
 mod tests {
-    use super::super::cells::NERD_FONT_FAMILY;
-    use super::super::*;
+    use super::super::palette::blend_to_contrast_pair;
+    use super::super::{cells::NERD_FONT_FAMILY, *};
     use super::*;
     use glyphon::{cosmic_text::SubpixelBin, fontdb};
     #[cfg(target_os = "linux")]
@@ -3973,15 +4033,15 @@ mod tests {
             DEFAULT_FOCUS,
             palette::DARK.accent,
             SceneColor { r: 0, g: 0, b: 0 },
-            SceneColor {
-                r: 255,
-                g: 255,
-                b: 255,
-            },
+            grey(255),
             SceneColor { r: 255, g: 0, b: 0 },
             SceneColor { r: 0, g: 255, b: 0 },
             SceneColor { r: 0, g: 0, b: 255 },
         ]
+    }
+
+    fn card_surfaces(card: SceneColor, opacity: f32, srgb: bool) -> [SceneColor; 2] {
+        Backing::Translucent(card, opacity, srgb).surfaces()
     }
 
     fn vertex_color(vertex: &[u8]) -> SceneColor {
@@ -4766,19 +4826,17 @@ mod tests {
         }
     }
 
+    fn chrome_renderer(size: (u32, u32), scale: f64) -> Renderer {
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let fonts = FontSetup::new(&FontSettings::default()).unwrap();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        Renderer::hosted(device, queue, format, size, scale, fonts).unwrap()
+    }
+
     #[test]
     fn bar_dots_follow_text_ink_and_only_critical_outlines_light_up() {
         use eon_workspace_protocol::v51::{CodexQuota, CodexQuotaState, QuotaWindow};
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let mut renderer = Renderer::hosted(
-            device,
-            queue,
-            wgpu::TextureFormat::Rgba8Unorm,
-            (2200, 300),
-            1.0,
-            FontSetup::new(&FontSettings::default()).unwrap(),
-        )
-        .unwrap();
+        let mut renderer = chrome_renderer((2200, 300), 1.0);
         for scale in [1.0, 1.5, 2.0] {
             let size = PhysicalSize::new((2200.0 * scale) as u32, (300.0 * scale) as u32);
             renderer.resize(size, scale);
@@ -4983,19 +5041,14 @@ mod tests {
 
     #[test]
     fn stack_labels_keep_primary_text_unless_a_light_background_needs_contrast() {
-        let gray = |value| SceneColor {
-            r: value,
-            g: value,
-            b: value,
-        };
         // Dark terminals keep primary text at any `background_opacity`: the label is judged
         // against the terminal's own colour, so a black terminal at 0.5, or the default at 0.3,
         // over a dark desktop never darkens it.
-        for fill in [palette::DARK.terminal_fallback, gray(0), gray(40)] {
+        for fill in [palette::DARK.terminal_fallback, grey(0), grey(40)] {
             assert_eq!(stack_label_color(fill), palette::DARK.primary_text);
         }
         // Light ones darken the label just enough to read at 4.5:1.
-        for fill in [gray(255), gray(244), gray(170)] {
+        for fill in [grey(255), grey(244), grey(170)] {
             let color = stack_label_color(fill);
             assert_ne!(color, palette::DARK.primary_text);
             assert!(contrast_ratio(color, fill) >= 4.5, "{fill:?}");
@@ -5003,6 +5056,197 @@ mod tests {
                 contrast_ratio(color, fill) < 4.7,
                 "{fill:?} darkens no further than needed"
             );
+        }
+    }
+
+    fn title_contrast_renderer(size: PhysicalSize<u32>) -> Renderer {
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let mut renderer = Renderer::hosted(
+            device,
+            queue,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            (size.width, size.height),
+            1.0,
+            FontSetup::new(&FontSettings::default()).unwrap(),
+        )
+        .unwrap();
+        renderer.background_opacity = 0.8;
+        renderer
+    }
+
+    #[test]
+    fn agents_heading_contrasts_with_its_own_card() {
+        let size = PhysicalSize::new(1280, 800);
+        let mut renderer = title_contrast_renderer(size);
+        let mut snapshot = popup_sidebar_snapshot();
+        snapshot.tabs[0].selected_popup = Some("u1".into());
+        let metrics = renderer.metrics();
+        let workspace =
+            WorkspaceScene::from_snapshot(&snapshot, size, metrics, 0.0, 0.0, |_, text| {
+                renderer.fit_tab_text(text)
+            });
+        let dark = palette::DARK.terminal_fallback;
+        let light = grey(255);
+        for (frames, has_tab) in [(true, true), (true, false), (false, false)] {
+            renderer.pane_frames = frames;
+            let mut title_tabs = renderer.workspace_title_tabs(&workspace);
+            let pane_tabs = renderer.workspace_pane_tabs(&workspace);
+            assert_eq!(title_tabs.last().unwrap().is_some(), frames);
+            if !has_tab {
+                *title_tabs.last_mut().unwrap() = None;
+            }
+            let compact = frames && !has_tab;
+            for (opacity, pane_fill, sidebar_fill, opaque_pill) in [
+                (0.8, dark, light, compact),
+                (0.8, light, dark, false),
+                (0.1, dark, light, true),
+                (0.1, light, dark, true),
+            ] {
+                renderer.background_opacity = opacity;
+                renderer.text.clear();
+                let mut batch = RectangleBatch::new(size.width, size.height);
+                renderer.build_workspace(
+                    &workspace,
+                    WorkspaceFocus::Terminal,
+                    &mut batch,
+                    &[pane_fill, sidebar_fill],
+                    &title_tabs,
+                    &pane_tabs,
+                );
+                let text = renderer
+                    .text
+                    .iter()
+                    .find(|text| {
+                        text.buffer
+                            .layout_runs()
+                            .any(|run| run.text == SIDEBAR_TITLE)
+                    })
+                    .expect("painted Agents heading");
+                let ink = rgb(text.color);
+                let bar = palette::DARK.bar_background;
+                let pill = opaque_pill.then_some(bar);
+                let rule = crate::contour::title_rule_y(
+                    text.top,
+                    chrome_title_metrics(metrics).text_height,
+                );
+                for y in [rule - 2.5, rule + 2.5] {
+                    assert_eq!(paint_at(&batch, (text.left + 8.0, y)), pill);
+                }
+                let surfaces = pill.map_or_else(
+                    || card_surfaces(sidebar_fill, opacity, true),
+                    |fill| [fill; 2],
+                );
+                for fill in surfaces {
+                    assert!(contrast_ratio(ink, fill) >= 4.5, "{ink:?} on {fill:?}");
+                }
+                if compact {
+                    assert!(contrast_ratio(ink, bar) >= 4.5);
+                }
+                if sidebar_fill == dark {
+                    assert_eq!(ink, palette::DARK.primary_text);
+                }
+                // The popup card title adapts to the popup terminal's background (eon-zcvbh).
+                let popup = renderer.text.iter().find(|text| {
+                    (text.buffer.layout_runs()).any(|run| Some(run.text) == workspace.popup_label())
+                });
+                let (ink, top) = popup.map(|text| (rgb(text.color), text.top)).unwrap();
+                let rule = crate::contour::title_rule_y(top, metrics.height);
+                let left = popup.unwrap().left + 8.0;
+                let surfaces = paint_at(&batch, (left, rule - 2.5))
+                    .map_or_else(|| card_surfaces(pane_fill, opacity, true), |fill| [fill; 2]);
+                assert!(
+                    surfaces
+                        .iter()
+                        .all(|&fill| contrast_ratio(ink, fill) >= 4.5)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pane_header_labels_contrast_with_their_painted_backing() {
+        let size = PhysicalSize::new(1280, 800);
+        let mut renderer = title_contrast_renderer(size);
+        let mut snapshot = popup_sidebar_snapshot();
+        snapshot.sidebar = eon_workspace_protocol::v51::Sidebar::Closed;
+        let panes = &mut snapshot.tabs[0].columns[0].panes;
+        panes[0].label = "p1  Upper pane".into();
+        panes[1].label = "p2  Lower pane".into();
+        let [dark, middle, light] = [8, 160, 244].map(grey);
+        let palette = &palette::DARK;
+        for (frames, selected, hovered, background) in [
+            (true, "p1", false, grey(255)),
+            (true, "p1", false, light),
+            (true, "p1", false, middle),
+            (true, "p1", false, dark),
+            (true, "p2", true, light),
+            (false, "p2", true, light),
+        ] {
+            snapshot.tabs[0].selected_pane = Some(selected.into());
+            snapshot.tabs[0].columns[0].expanded = selected.into();
+            let metrics = renderer.metrics();
+            let workspace =
+                WorkspaceScene::from_snapshot(&snapshot, size, metrics, 0.0, 0.0, |_, text| {
+                    renderer.fit_tab_text(text)
+                });
+            renderer.pane_frames = frames;
+            renderer.text.clear();
+            renderer.set_hovered_header(hovered.then(|| (WorkspaceFocus::Panes, selected.into())));
+            let title_tabs = renderer.workspace_title_tabs(&workspace);
+            let pane_tabs = renderer.workspace_pane_tabs(&workspace);
+            let mut batch = RectangleBatch::new(size.width, size.height);
+            renderer.build_workspace(
+                &workspace,
+                WorkspaceFocus::Terminal,
+                &mut batch,
+                &[background],
+                &title_tabs,
+                &pane_tabs,
+            );
+            for pane in &workspace.panes {
+                let (text, run) = renderer
+                    .text
+                    .iter()
+                    .flat_map(|text| text.buffer.layout_runs().map(move |run| (text, run)))
+                    .find(|(_, run)| run.text == pane.label())
+                    .expect("painted pane title");
+                let bottom = frames && selected == "p1" && pane.id == "p2";
+                let pill = if hovered && pane.selected {
+                    Some(palette.chrome_highlight)
+                } else if bottom && background != dark {
+                    Some(palette.bar_background)
+                } else {
+                    None
+                };
+                let card =
+                    workspace.card_fill(workspace.chrome, metrics, renderer.card_stroke_width());
+                let center = if bottom {
+                    card.bounds.bottom()
+                } else {
+                    text.top + 8.0
+                };
+                for y in [center - 2.5, center + 2.5] {
+                    assert_eq!(paint_at(&batch, (text.left + 8.0, y)), pill);
+                }
+                let surfaces =
+                    pill.map_or_else(|| card_surfaces(background, 0.8, true), |fill| [fill; 2]);
+                assert_eq!(run.glyphs.first().unwrap().start, 0);
+                assert!(run.glyphs.last().unwrap().start > pane.id.len() + 1);
+                for glyph in run.glyphs {
+                    let ink = rgb(glyph.color_opt.unwrap_or(text.color));
+                    for fill in surfaces {
+                        assert!(contrast_ratio(ink, fill) >= 4.5, "{} on {fill:?}", run.text);
+                    }
+                }
+                if background == dark {
+                    let seed = if pane.selected {
+                        palette.primary_text
+                    } else {
+                        palette.secondary_text
+                    };
+                    assert_eq!(rgb(text.color), seed);
+                }
+            }
         }
     }
 
@@ -5014,7 +5258,8 @@ mod tests {
             b: 248,
         };
         let black = SceneColor { r: 0, g: 0, b: 0 };
-        let dim = pane_id_color(name, true, true, black, 0.8);
+        let surfaces = |opacity| card_surfaces(black, opacity, true);
+        let dim = pane_id_color(name, true, true, surfaces(0.8));
         assert_ne!(dim, name);
         assert!(
             contrast_ratio(
@@ -5026,18 +5271,17 @@ mod tests {
                 }
             ) >= 4.5
         );
-        assert_eq!(pane_id_color(name, true, true, black, 0.3), name);
+        assert_eq!(pane_id_color(name, true, true, surfaces(0.3)), name);
         assert_eq!(
             pane_id_color(
                 name,
                 true,
                 true,
-                SceneColor {
+                [SceneColor {
                     r: 230,
                     g: 220,
                     b: 200
-                },
-                1.0
+                }; 2]
             ),
             name
         );
@@ -5164,11 +5408,7 @@ mod tests {
                     g: 42,
                     b: 54,
                 },
-                SceneColor {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                },
+                grey(255),
             ] {
                 let identity = blend_to_contrast(palette::DARK.pane_id, background, 4.5);
                 let name = blend_to_contrast(palette::DARK.primary_text, background, 4.5);
@@ -5223,9 +5463,7 @@ mod tests {
     }
 
     #[test]
-    fn bar_surfaces_keep_distinct_session_hover_press_and_mint_focus() {
-        assert_ne!(palette::DARK.tab_idle, palette::DARK.tab_hover);
-        type Surface = fn(&mut RectangleBatch, SceneRect, HeaderButtonState);
+    fn bar_controls_keep_distinct_hover_press_and_mint_focus() {
         for scale in [1.0, 1.125, 1.25, 1.5, 2.0] {
             let visual = SceneRect {
                 left: 8.0 * scale,
@@ -5233,109 +5471,45 @@ mod tests {
                 width: 40.0 * scale,
                 height: 16.0 * scale,
             };
-            let state = HeaderButtonState {
-                hovered: false,
-                pressed: false,
-                focused: false,
-                enabled: true,
-            };
-            let bytes = |draw: fn(&mut RectangleBatch, SceneRect, HeaderButtonState), state| {
-                let mut batch = RectangleBatch::new(128, 128);
-                draw(&mut batch, visual, state);
-                batch.bytes
-            };
-            let idle = bytes(push_session_label_surface, state);
-            let hover = bytes(
-                push_session_label_surface,
-                HeaderButtonState {
-                    hovered: true,
-                    ..state
-                },
-            );
-            let press = bytes(
-                push_session_label_surface,
-                HeaderButtonState {
-                    pressed: true,
-                    ..state
-                },
-            );
-            assert_ne!(idle, hover);
-            assert_ne!(hover, press);
-            for (draw, fills) in [
-                (
-                    push_session_label_surface as Surface,
-                    [
-                        palette::DARK.tab_idle,
-                        palette::DARK.tab_hover,
-                        palette::DARK.session_pressed,
-                    ],
-                ),
-                (
-                    push_bar_control_surface as Surface,
-                    [
-                        palette::DARK.bar_background,
-                        palette::DARK.control_hover,
-                        palette::DARK.chrome_highlight,
-                    ],
-                ),
+            for (hovered, pressed, fill) in [
+                (false, false, palette::DARK.bar_background),
+                (true, false, palette::DARK.control_hover),
+                (true, true, palette::DARK.chrome_highlight),
             ] {
-                for (state, fill) in [
-                    (state, fills[0]),
-                    (
-                        HeaderButtonState {
-                            hovered: true,
-                            ..state
-                        },
-                        fills[1],
-                    ),
-                    (
-                        HeaderButtonState {
-                            hovered: true,
-                            pressed: true,
-                            ..state
-                        },
-                        fills[2],
-                    ),
-                ] {
-                    let surface = bytes(draw, state);
-                    let expected = [fill.r, fill.g, fill.b].map(|v| f32::from(v) / 255.0);
-                    let last = vertex_chunks(&surface).last().unwrap();
-                    for (i, value) in expected.into_iter().enumerate() {
-                        let offset = (i + 2) * 4;
-                        assert_eq!(
-                            f32::from_ne_bytes(last[offset..offset + 4].try_into().unwrap()),
-                            value
-                        );
-                    }
-                    let focused = bytes(
-                        draw,
-                        HeaderButtonState {
-                            focused: true,
-                            ..state
-                        },
+                let state = HeaderButtonState {
+                    hovered,
+                    pressed,
+                    focused: false,
+                    enabled: true,
+                };
+                let mut surface = RectangleBatch::new(128, 128);
+                push_bar_control_surface(&mut surface, visual, state);
+                let last = vertex_chunks(&surface.bytes).last().unwrap();
+                for (i, component) in [fill.r, fill.g, fill.b].into_iter().enumerate() {
+                    let offset = (i + 2) * 4;
+                    assert_eq!(
+                        f32::from_ne_bytes(last[offset..offset + 4].try_into().unwrap()),
+                        f32::from(component) / 255.0
                     );
-                    let mut outline = RectangleBatch::new(128, 128);
-                    outline.push_rounded_outline(
-                        visual,
-                        tokens::capsule_radius(visual.height),
-                        palette::DARK.accent,
-                    );
-                    assert!(focused.starts_with(&surface));
-                    assert!(focused.ends_with(&outline.bytes));
                 }
-            }
-            assert_eq!(
-                idle,
-                bytes(
-                    push_session_label_surface,
+                let mut focused = RectangleBatch::new(128, 128);
+                push_bar_control_surface(
+                    &mut focused,
+                    visual,
                     HeaderButtonState {
-                        hovered: true,
-                        pressed: true,
                         focused: true,
-                        enabled: false,
-                    }
-                )
-            );
+                        ..state
+                    },
+                );
+                let mut outline = RectangleBatch::new(128, 128);
+                outline.push_rounded_outline(
+                    visual,
+                    tokens::capsule_radius(visual.height),
+                    palette::DARK.accent,
+                );
+                assert!(focused.bytes.starts_with(&surface.bytes));
+                assert!(focused.bytes.ends_with(&outline.bytes));
+            }
         }
     }
 
@@ -5993,6 +6167,12 @@ mod tests {
         }
     }
 
+    fn popup_sidebar_renderer() -> Renderer {
+        let mut renderer = chrome_renderer((1280, 800), 1.0);
+        renderer.background_opacity = 0.8;
+        renderer
+    }
+
     #[test]
     fn popup_keeps_workspace_backdrop_colors() {
         use super::super::{
@@ -6009,7 +6189,7 @@ mod tests {
             expanded: selected.id.clone(),
             panes: vec![selected],
         });
-        let [left, right, popup] = [240, 60, 9].map(|r| SceneColor { r, g: r, b: r });
+        let [left, right, popup] = [240, 60, 9].map(grey);
         let [left_scene, right_scene, popup_scene] =
             [left, right, popup].map(|background| crate::Scene {
                 background,
@@ -6021,17 +6201,7 @@ mod tests {
         model.record_pane_background(Some(b"/tmp/p1.sock"), Some(&left_scene));
         model.record_pane_background(Some(b"/tmp/p2.sock"), Some(&right_scene));
         let size = PhysicalSize::new(1280, 800);
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let mut renderer = Renderer::hosted(
-            device,
-            queue,
-            wgpu::TextureFormat::Rgba8Unorm,
-            (1280, 800),
-            1.0,
-            FontSetup::new(&FontSettings::default()).unwrap(),
-        )
-        .unwrap();
-        renderer.background_opacity = 0.8;
+        let mut renderer = popup_sidebar_renderer();
         renderer.panel_heading = crate::PanelHeading::Notch;
         let metrics = renderer.metrics();
         let peers = [Some(&left_scene)];
@@ -6135,6 +6305,105 @@ mod tests {
     }
 
     #[test]
+    fn covered_sidebar_uses_its_tabs_last_leftmost_background() {
+        use eon_workspace_protocol::v51::Response;
+
+        let size = PhysicalSize::new(1280, 800);
+        let mut renderer = popup_sidebar_renderer();
+        let metrics = renderer.metrics();
+        let scene = |background| crate::Scene {
+            background,
+            ..super::super::tests::padding_scene()
+        };
+        let popup = scene(grey(90));
+        let mut generation = 0;
+        let mut render = |model: &mut crate::WorkspaceModel| {
+            let snapshot = model.snapshot().unwrap();
+            let endpoint = crate::active_popup(snapshot).unwrap().endpoint.clone();
+            let ws = WorkspaceScene::from_snapshot(snapshot, size, metrics, 0.0, 0.0, |_, text| {
+                (text.into(), text.len() as f32 * metrics.width)
+            });
+            model.record_pane_background(Some(&endpoint), Some(&popup));
+            ws.column_backgrounds
+                .replace(model.column_backgrounds(false));
+            let popup = Some(&popup);
+            generation += 1;
+            renderer.rebuild_if_needed(
+                popup,
+                None,
+                0.0,
+                Some(&ws),
+                &[],
+                None,
+                WorkspaceFocus::Terminal,
+                "",
+                true,
+                "",
+                generation,
+            );
+            let cards = card_backdrops(&ws, popup, &[], metrics, renderer.card_stroke_width());
+            let heading = &ws.sidebar_headings[0];
+            let ink = renderer
+                .text
+                .iter()
+                .find(|text| text.left == heading.rect.left && text.top == heading.rect.top)
+                .unwrap()
+                .color;
+            (cards[0].1, cards.last().unwrap().1, ink)
+        };
+        let mut failures = Vec::new();
+        let mut check = |stage, model: &mut crate::WorkspaceModel, background| {
+            let ink = blend_to_contrast(palette::DARK.primary_text, background, 4.5);
+            let expected = (grey(90), background, Color::rgb(ink.r, ink.g, ink.b));
+            let actual = render(model);
+            if actual != expected {
+                failures.push((stage, actual, expected));
+            }
+        };
+        for level in [0, 32, 240] {
+            let mut snapshot = popup_sidebar_snapshot();
+            let mut other = snapshot.tabs[0].clone();
+            other.id = "t2".into();
+            other.columns[0].panes.truncate(1);
+            let pane = &mut other.columns[0].panes[0];
+            pane.id = "p3".into();
+            pane.session = "terminal-p3".into();
+            pane.endpoint = b"/tmp/p3.sock".to_vec();
+            other.columns[0].expanded = "p3".into();
+            other.selected_pane = Some("p3".into());
+            other.popups[0].id = "u2".into();
+            other.popups[0].session = "terminal-u2".into();
+            other.popups[0].endpoint = b"/tmp/u2.sock".to_vec();
+            other.selected_popup = Some("u2".into());
+            snapshot.tabs.push(other);
+            snapshot.workspaces[0].tab_count = 2;
+            let mut model = crate::WorkspaceModel::default();
+            model.apply(Response::Snapshot(snapshot.clone()));
+            model.record_pane_background(Some(b"/tmp/p2.sock"), Some(&scene(grey(level))));
+            snapshot.tabs[0].selected_popup = Some("u1".into());
+            model.apply(Response::Snapshot(snapshot.clone()));
+            check("before close", &mut model, grey(level));
+
+            let first = &mut snapshot.tabs[0];
+            first.columns[0].panes.pop().unwrap();
+            first.columns[0].expanded = "p1".into();
+            first.selected_pane = Some("p1".into());
+            model.apply(Response::Snapshot(snapshot.clone()));
+            check("after close", &mut model, grey(level));
+
+            snapshot.active_tab = "t2".into();
+            model.apply(Response::Snapshot(snapshot.clone()));
+            check("unseen tab", &mut model, palette::DARK.terminal_fallback);
+            snapshot.active_tab = "t1".into();
+            model.apply(Response::Snapshot(snapshot));
+            check("return to tab", &mut model, grey(level));
+            model.record_pane_background(Some(b"/tmp/p1.sock"), Some(&scene(grey(70))));
+            check("replacement frame", &mut model, grey(70));
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    #[test]
     fn popup_and_pane_rows_share_surfaces_in_every_state() {
         let snapshot = popup_sidebar_snapshot();
         let metrics = CellMetrics::for_scale(1.0);
@@ -6156,11 +6425,7 @@ mod tests {
                 row.focused = focused;
                 row.current = current;
                 row.glyph.dimmed = dimmed;
-                let white = SceneColor {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                };
+                let white = grey(255);
                 for (surface, background) in [
                     (
                         Backing::card(palette::DARK.terminal_fallback, 0.8, true),
@@ -6180,7 +6445,6 @@ mod tests {
                             hovered,
                             metrics.padding / 2.0,
                             surface,
-                            background,
                             &mut Spinners::new(false, focus),
                             &mut rectangles,
                         );
@@ -6247,7 +6511,6 @@ mod tests {
                         hovered,
                         tokens::inner_radius(metrics),
                         Backing::Surface(background),
-                        background,
                         &mut Spinners::new(false, DEFAULT_FOCUS),
                         &mut batch,
                     );
@@ -6309,26 +6572,10 @@ mod tests {
                 palette::DARK.bar_background,
                 palette::DARK.chrome_highlight,
                 SceneColor { r: 4, g: 5, b: 7 },
-                SceneColor {
-                    r: 80,
-                    g: 80,
-                    b: 80,
-                },
-                SceneColor {
-                    r: 100,
-                    g: 100,
-                    b: 100,
-                },
-                SceneColor {
-                    r: 128,
-                    g: 128,
-                    b: 128,
-                },
-                SceneColor {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                },
+                grey(80),
+                grey(100),
+                grey(128),
+                grey(255),
             ] {
                 for focus in focus_colors() {
                     let current_color = blend_to_contrast(focus, background, 3.0);
@@ -6366,7 +6613,6 @@ mod tests {
                                     hovered,
                                     tokens::inner_radius(metrics),
                                     surface,
-                                    background,
                                     &mut Spinners::new(false, focus),
                                     &mut batch,
                                 );
@@ -6434,15 +6680,9 @@ mod tests {
                                         "{background:?}, {text:?}"
                                     );
                                 }
-                                let surfaces = match backing {
-                                    Backing::Surface(color) | Backing::BarPill(color) => [color; 2],
-                                    Backing::Translucent(color, opacity, srgb) => {
-                                        card_surfaces(color, opacity, srgb)
-                                    }
-                                };
                                 for vertex in vertex_chunks(&badge.bytes) {
                                     let color = vertex_color(vertex);
-                                    for under in surfaces {
+                                    for under in backing.surfaces() {
                                         assert!(
                                             contrast_ratio(color, under) >= 3.0,
                                             "{state:?}: {color:?} on {under:?}"
@@ -6654,18 +6894,9 @@ mod tests {
                     palette::DARK.bar_background,
                     palette::DARK.tab_idle,
                     palette::DARK.tab_hover,
-                    palette::DARK.session_pressed,
                     palette::DARK.tab_selected,
-                    SceneColor {
-                        r: 119,
-                        g: 119,
-                        b: 119,
-                    },
-                    SceneColor {
-                        r: 255,
-                        g: 255,
-                        b: 255,
-                    },
+                    grey(119),
+                    grey(255),
                     SceneColor {
                         r: 10,
                         g: 80,
@@ -6723,11 +6954,7 @@ mod tests {
                                             | AttentionState::Unavailable
                                     ) {
                                         let black = SceneColor { r: 0, g: 0, b: 0 };
-                                        let white = SceneColor {
-                                            r: 255,
-                                            g: 255,
-                                            b: 255,
-                                        };
+                                        let white = grey(255);
                                         let outline = if contrast_ratio(source, black)
                                             >= contrast_ratio(source, white)
                                         {
@@ -6784,11 +7011,7 @@ mod tests {
 
     #[test]
     fn card_surfaces_match_native_srgb_premultiplication() {
-        let white = SceneColor {
-            r: 255,
-            g: 255,
-            b: 255,
-        };
+        let white = grey(255);
         assert_eq!(
             card_surfaces(white, 0.3, true),
             [
@@ -6920,11 +7143,7 @@ mod tests {
                 ],
             ),
             (
-                SceneColor {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                },
+                grey(255),
                 [
                     (0.06, false),
                     (0.08, true),
@@ -6966,11 +7185,7 @@ mod tests {
     #[test]
     fn glyph_contours_preserve_gaps_alpha_clipping_and_spinner_rewrites() {
         let core = DEFAULT_FOCUS;
-        let outline = SceneColor {
-            r: 255,
-            g: 255,
-            b: 255,
-        };
+        let outline = grey(255);
         for size in [1.0, 6.0, 10.0, 12.0, 16.0, 20.0, 24.0, 32.0] {
             for state in [
                 AttentionState::Working,
@@ -7203,7 +7418,6 @@ mod tests {
                 palette::DARK.tab_idle,
                 palette::DARK.tab_hover,
                 palette::DARK.tab_selected,
-                palette::DARK.session_pressed,
             ] {
                 for state in [
                     AttentionState::NeedsInput,
@@ -7248,11 +7462,6 @@ mod tests {
 
     #[test]
     fn focus_color_adaptation_reaches_three_to_one_without_unnecessary_blending() {
-        let gray = |value| SceneColor {
-            r: value,
-            g: value,
-            b: value,
-        };
         // Any focus color, black and white included, reads at 3:1 on any surface: one that
         // already does is kept, any other blends no further than it needs, which the search over
         // increasing blends guarantees.
@@ -7265,9 +7474,9 @@ mod tests {
                         palette::DARK.bar_background,
                         palette::DARK.chrome_highlight,
                         palette::DARK.dialog_background,
-                        gray(25),
-                        gray(119),
-                        gray(255),
+                        grey(25),
+                        grey(119),
+                        grey(255),
                     ] {
                         let color = blend_to_contrast(focus, surface, 3.0);
                         let ratio = contrast_ratio(color, surface);
@@ -7450,16 +7659,7 @@ mod tests {
     fn antigravity_mark_is_never_tinted_by_row_background() {
         let scale = 1.0;
         let size = PhysicalSize::new(1280, 800);
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let mut renderer = Renderer::hosted(
-            device,
-            queue,
-            wgpu::TextureFormat::Rgba8Unorm,
-            (size.width, size.height),
-            scale,
-            FontSetup::new(&FontSettings::default()).unwrap(),
-        )
-        .unwrap();
+        let mut renderer = chrome_renderer((size.width, size.height), scale);
         renderer.background_opacity = 1.0;
         let metrics = renderer.metrics();
         let mut snapshot = popup_sidebar_snapshot();
@@ -7497,11 +7697,7 @@ mod tests {
                 g: 241,
                 b: 245,
             },
-            SceneColor {
-                r: 255,
-                g: 255,
-                b: 255,
-            },
+            grey(255),
             SceneColor {
                 r: 48,
                 g: 58,
@@ -7534,7 +7730,6 @@ mod tests {
                         clip,
                         hovered,
                         Backing::Surface(background),
-                        background,
                         &mut RectangleBatch::new(size.width, size.height),
                     );
                     let mark = renderer
@@ -7755,16 +7950,7 @@ mod tests {
     fn production_tab_and_overflow_callers_keep_background_soft_and_animated() {
         for scale in [1.0, 1.5, 2.0] {
             let size = PhysicalSize::new((800.0 * scale) as u32, (600.0 * scale) as u32);
-            let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-            let mut renderer = Renderer::hosted(
-                device,
-                queue,
-                wgpu::TextureFormat::Rgba8Unorm,
-                (size.width, size.height),
-                scale,
-                FontSetup::new(&FontSettings::default()).unwrap(),
-            )
-            .unwrap();
+            let mut renderer = chrome_renderer((size.width, size.height), scale);
             let metrics = renderer.metrics();
             let mut snapshot = popup_sidebar_snapshot();
             snapshot.sidebar = eon_workspace_protocol::v51::Sidebar::Closed;
@@ -7858,16 +8044,7 @@ mod tests {
     fn sidebar_and_inbox_render_full_row_symbols_and_keep_text_positions() {
         for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
             let size = PhysicalSize::new((1600.0 * scale) as u32, (900.0 * scale) as u32);
-            let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-            let mut renderer = Renderer::hosted(
-                device,
-                queue,
-                wgpu::TextureFormat::Rgba8Unorm,
-                (size.width, size.height),
-                scale,
-                FontSetup::new(&FontSettings::default()).unwrap(),
-            )
-            .unwrap();
+            let mut renderer = chrome_renderer((size.width, size.height), scale);
             renderer.background_opacity = 1.0;
             let metrics = renderer.metrics();
             for (app, id) in [
@@ -7932,11 +8109,7 @@ mod tests {
                                 && state == AttentionState::Idle
                                 && adapter == wgpu::DeviceType::Cpu
                             {
-                                let white = SceneColor {
-                                    r: 255,
-                                    g: 255,
-                                    b: 255,
-                                };
+                                let white = grey(255);
                                 for (background, hovered, focused, expected) in [
                                     (
                                         palette::DARK.terminal_fallback,
@@ -7958,7 +8131,6 @@ mod tests {
                                             row.rect,
                                             hovered,
                                             Backing::Surface(background),
-                                            background,
                                             &mut RectangleBatch::new(size.width, size.height),
                                         );
                                         let mark = renderer
@@ -8066,16 +8238,7 @@ mod tests {
 
     #[test]
     fn quota_chip_draw_inputs_keep_provider_glyphs_and_tints() {
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let mut renderer = Renderer::hosted(
-            device,
-            queue,
-            wgpu::TextureFormat::Rgba8Unorm,
-            (320, 180),
-            1.0,
-            FontSetup::new(&FontSettings::default()).unwrap(),
-        )
-        .unwrap();
+        let mut renderer = chrome_renderer((320, 180), 1.0);
         let rect = SceneRect {
             left: 10.0,
             top: 20.0,
@@ -8197,10 +8360,7 @@ mod tests {
         let card = |c, o| Backing::card(c, o, true);
         let desktops = [0, 50, 100, 116, 117, 119, 154, 255].map(grey);
         let is_k = |t: &PlacedText| t.buffer.lines.first().map(|l| l.text()) == Some("K");
-        let (dev, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let fonts = FontSetup::new(&FontSettings::default()).unwrap();
-        let fmt = wgpu::TextureFormat::Rgba8Unorm;
-        let mut r = Renderer::hosted(dev, queue, fmt, (1280, 800), 1.0, fonts).unwrap();
+        let mut r = chrome_renderer((1280, 800), 1.0);
         let (m, sz) = (r.metrics(), PhysicalSize::new(1280, 800));
         let fit = |_: crate::scene::HeaderText<'_>, t: &str| (t.into(), t.len() as f32 * m.width);
         let scene = WorkspaceScene::from_snapshot(&popup_sidebar_snapshot(), sz, m, 0.0, 0.0, fit);
@@ -8215,7 +8375,7 @@ mod tests {
             r.text.clear();
             let mut b = RectangleBatch::new(1280, 800);
             b.clip = Some(clip);
-            r.push_attention_row(row, clip, hov, surface, surface.nominal(), &mut b);
+            r.push_attention_row(row, clip, hov, surface, &mut b);
             b.bytes
         };
         let plain = |s| (s, false, false);
@@ -8272,7 +8432,7 @@ mod tests {
                 assert!(gs.iter().all(|g| (g.left, g.top) == (slot.left, slot.top)));
                 let (ink, out) = if ids == [GENERIC_AGENT_OUTLINE_ID, GENERIC_AGENT_ID] {
                     let (o, i) = (rgb(gs[0].color), rgb(gs[1].color));
-                    assert!(o == contrast_outline(i) && cr(i, o) >= 4.5 && cr(i, nom) >= 4.5);
+                    assert!(o == contrast_extreme(i) && cr(i, o) >= 4.5 && cr(i, nom) >= 4.5);
                     (i, Some(o))
                 } else {
                     assert_eq!(ids, [GENERIC_AGENT_ID]);
@@ -9272,14 +9432,7 @@ mod tests {
                 |_, text| renderer.fit_tab_text(text),
                 Some(hints),
             );
-            for background in [
-                SceneColor { r: 4, g: 5, b: 7 },
-                SceneColor {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                },
-            ] {
+            for background in [SceneColor { r: 4, g: 5, b: 7 }, grey(255)] {
                 renderer.text.clear();
                 let title_tabs = renderer.workspace_title_tabs(&workspace);
                 let pane_tabs = renderer.workspace_pane_tabs(&workspace);
@@ -10114,7 +10267,6 @@ mod tests {
                         workspace.sidebar_list,
                         false,
                         Backing::card(palette::DARK.terminal_fallback, 0.8, true),
-                        palette::DARK.terminal_fallback,
                         &mut RectangleBatch::new(1600, 900),
                     );
                     let lines: Vec<_> = renderer
@@ -10457,10 +10609,7 @@ mod tests {
         use accesskit::ActivationHandler;
         use eon_workspace_protocol::v51::{CodexQuota, CodexQuotaState, QuotaWindow, Response};
         let sz = PhysicalSize::new(1280, 800);
-        let (dev, queue) = wgpu::Device::noop(&Default::default());
-        let fonts = FontSetup::new(&FontSettings::default()).unwrap();
-        let fmt = wgpu::TextureFormat::Rgba8Unorm;
-        let mut r = Renderer::hosted(dev, queue, fmt, (1280, 800), 1.0, fonts).unwrap();
+        let mut r = chrome_renderer((1280, 800), 1.0);
         let m = r.metrics();
         let (t0, t1, r_old, r_mv) = (8_000_000, 8_000_600, 8_259_200, 8_432_000);
         let push =

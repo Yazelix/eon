@@ -21,10 +21,23 @@ name = "rune_candidate"
 path = "tests/rune_candidate.rs"
 required-features = ["candidate-rune"]
 
+[[test]]
+name = "appkit_event_driver"
+path = "tests/appkit_event_driver.rs"
+harness = false
+
+[[test]]
+name = "rune_recovery_native"
+path = "tests/rune_recovery_native.rs"
+harness = false
+required-features = ["gpu-recovery-proof"]
+
 [features]
 # Private Rune host candidate (eon-yp6vg.7). Shipping builds omit this feature.
 # The single switch (eon-yp6vg.54) removes it. See docs/CRATES.md, Rune candidate dependency.
 candidate-rune = ["dep:rune"]
+# Isolated destructive GPU probe for the candidate; retire with the .54 switch.
+gpu-recovery-proof = ["candidate-rune"]
 
 [dependencies]
 accesskit = "=0.25.2"
@@ -35,9 +48,9 @@ jiff = { version = "=0.2.38", default-features = false, features = ["std", "tz-s
 orbit-protocol = { path = "../orbit/crates/protocol" }
 pollster = { version = "=1.0.1", default-features = false }
 # Only `accessibility`, which the chrome needs. Off: embedded-fonts (Venus registers its own),
-# dbus and svg (unused), x11 (Linux uses Wayland), metal-backend and ogg-audio (refused),
+# dbus, hunspell and svg (unused), x11 (Linux uses Wayland), metal-backend and ogg-audio (refused),
 # tooling and frame-profile (debug builds keep tooling; frame proofs opt in).
-rune = { git = "https://github.com/Yazelix/eon-rune", rev = "c22cc2d459cc6b80a3f4ecf45b136eed1d205507", default-features = false, features = ["accessibility"], optional = true }
+rune = { git = "https://github.com/Yazelix/eon-rune", rev = "a865358c1cbab00e54bbc1ef585c5dcf55c4a7a5", default-features = false, features = ["accessibility"], optional = true }
 serde_json = "=1.0.151"
 unicode-script = "=0.5.8"
 # `noop` serves the headless renderer tests; wgpu never uses it unless enabled. Here
@@ -50,6 +63,8 @@ rustix = { version = "=1.1.4", default-features = false, features = ["event", "f
 
 [target.'cfg(target_os = "linux")'.dependencies]
 accesskit_winit = { version = "=0.34.2", default-features = false, features = ["accesskit_unix", "async-io"] }
+# Bounded `nvidia-smi` reads for the bar's GPU reading, which exists only on Linux.
+eon-process = { path = "../eon/crates/eon-process" }
 wgpu = { version = "=30.0.1", default-features = false, features = ["vulkan"] }
 winit = { version = "=0.30.13", default-features = false, features = ["wayland", "wayland-dlopen"] }
 wl-clipboard-rs = { version = "=0.9.3", default-features = false }
@@ -64,6 +79,15 @@ wgpu = { version = "=30.0.1", default-features = false, features = ["metal"] }
 
 [dev-dependencies]
 accesskit_consumer = "=0.39.2"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+rustix = { version = "=1.1.4", default-features = false, features = ["net", "process", "termios"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+dispatch2 = { version = "=0.3.1", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["libc", "NSEvent", "NSGraphicsContext", "NSRunningApplication", "NSView", "NSWindow", "NSWorkspace", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventTypes"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSGeometry", "NSNotification", "NSRange"] }
 
 [lints.rust]
 unsafe_code = "deny"

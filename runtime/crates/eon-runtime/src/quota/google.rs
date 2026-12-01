@@ -9,7 +9,6 @@ use std::{
     os::unix::{fs::DirBuilderExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc,
     time::{Duration, Instant},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -72,8 +71,10 @@ pub(super) fn version_check_on(path: Option<&OsStr>, limit: Duration) -> AgyChec
         return AgyCheck::Unavailable("no executable agy on an absolute PATH entry");
     };
     let deadline = Instant::now() + limit;
-    // Keep the sender alive: a disconnected stop channel reads as a stop request.
-    let (_running, stop) = mpsc::channel();
+    // Keep the writer alive: a closed stop pipe reads as a stop request.
+    let Ok((stop, _running)) = std::io::pipe() else {
+        return AgyCheck::Unavailable("agy --version could not run or failed");
+    };
     let report = in_private_directory(|directory| {
         let mut remaining = MAX_BYTES;
         super::run_command(
@@ -159,7 +160,7 @@ pub(super) fn command(program: &Path, directory: &Path, args: &[&str]) -> Comman
 pub(super) fn fetch(
     program: &Path,
     timeout: Duration,
-    stop: &mpsc::Receiver<()>,
+    stop: &std::io::PipeReader,
 ) -> Result<Option<Vec<u8>>, Failure> {
     let deadline = Instant::now() + timeout;
     fetch_with(program, move |command, remaining| {

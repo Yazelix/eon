@@ -29,6 +29,9 @@ use super::{
     update::UpdateListener,
     workspace::{self, LaunchCommand, SessionEnd, SessionOperation, WorkspaceSet},
 };
+use eon_workspace_protocol::launch::{
+    LEVELS, Levels, NEW_WINDOW_EXECUTABLE, NEW_WINDOW_PREFIX, remove_inherited,
+};
 use eon_workspace_protocol::v51::{
     Action, Availability, BusyTerminals, CloseConsent, CloseEnd, CloseScope, CloseTerminal,
     Editing, Ended, FILES_ENTRY, Failure, Focus, InvokeIntent, LifecycleResponse, Request,
@@ -47,7 +50,7 @@ use std::{
     os::fd::{AsFd, AsRawFd, OwnedFd},
     os::unix::{
         ffi::OsStrExt,
-        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        fs::{DirBuilderExt, PermissionsExt},
         net::UnixStream,
     },
     path::{Path, PathBuf},
@@ -68,8 +71,22 @@ pub(crate) use update::{
 pub(super) use eon_workspace_protocol::{
     PRESENTATION_ADMISSION_TIMEOUT, SESSION_CLEANUP_TIMEOUT, TERMINAL_START_TIMEOUT,
 };
+/// Time for an ordinary pane close to confirm the end of its terminal.
+pub(super) const PANE_CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long an ending supervisor waits to close its detach notice (EON-C8).
 const NOTICE_CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
+/// How long a control loop turn with no client waits for one before it turns
+/// again for reconcile, tend and the pair drive.
+const IDLE: Duration = Duration::from_millis(25);
+
+/// `IDLE`, or a test thread's own cap.
+fn idle() -> Duration {
+    #[cfg(test)]
+    if let Some(idle) = tests::IDLE_CAP.with(std::cell::Cell::get) {
+        return idle;
+    }
+    IDLE
+}
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn request_id() -> String {
@@ -91,7 +108,7 @@ pub(super) fn temporary_directory() -> PathBuf {
         std::process::id(),
         NEXT_TEST.fetch_add(1, Ordering::Relaxed)
     ));
-    fs::create_dir(&path).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
     path
 }
 
@@ -150,10 +167,7 @@ pub(super) fn probe_supervisor(
 fn validate_owned_private_directory(path: &Path, kind: &str) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| format!("cannot inspect {kind} {}: {error}", path.display()))?;
-    if !metadata.file_type().is_dir()
-        || metadata.uid() != effective_uid()
-        || metadata.mode() & 0o7777 != 0o700
-    {
+    if !crate::private_file::owned(&metadata, crate::private_file::Kind::Directory) {
         return Err(format!(
             "{kind} {} must be an owned private directory",
             path.display()
@@ -262,7 +276,7 @@ pub(super) fn launch_current(
         let lifecycle_lock_path = supervisor_lock_path(&root, &generation);
         let runtime = generation_directory(&root, &generation);
         let socket = runtime.join("eon.sock");
-        let endpoint_failure = match probe_supervisor(inputs, &socket, &generation) {
+        match probe_supervisor(inputs, &socket, &generation) {
             Ok((active_mode, supervisor)) => {
                 missing_deadline = None;
                 if active_mode != mode {
@@ -308,36 +322,24 @@ pub(super) fn launch_current(
                     EndpointFailureKind::Dead
                         | EndpointFailureKind::Starting
                         | EndpointFailureKind::Unreachable
-                ) =>
-            {
-                error
-            }
+                ) => {}
             Err(error) => return Err(error.detail),
-        };
-        let lifecycle_lock = if matches!(
-            endpoint_failure.kind,
-            EndpointFailureKind::Dead | EndpointFailureKind::Starting
-        ) {
-            let Some(lock) = try_lock_supervisor_lifecycle(&lifecycle_lock_path)? else {
-                let deadline = missing_deadline.get_or_insert_with(|| {
-                    Instant::now() + SESSION_CLEANUP_TIMEOUT.saturating_add(Duration::from_secs(1))
-                });
-                if Instant::now() >= *deadline {
-                    return Err(format!(
-                        "timed out waiting for Eon supervisor lifecycle {}",
-                        lifecycle_lock_path.display()
-                    ));
-                }
-                drop(namespace_lock);
-                thread::sleep(Duration::from_millis(25));
-                continue;
-            };
-            lock
-        } else {
-            // Never wait for a lifecycle while holding namespace arbitration.
+        }
+        // A live supervisor holds its lifecycle lock for its whole life, so
+        // re-probe a busy or starting one rather than wait for the lock.
+        let Some(lifecycle_lock) = try_lock_supervisor_lifecycle(&lifecycle_lock_path)? else {
+            let deadline = missing_deadline.get_or_insert_with(|| {
+                Instant::now() + SESSION_CLEANUP_TIMEOUT.saturating_add(Duration::from_secs(1))
+            });
+            if Instant::now() >= *deadline {
+                return Err(format!(
+                    "timed out waiting for Eon supervisor lifecycle {}",
+                    lifecycle_lock_path.display()
+                ));
+            }
+            // Never wait while holding namespace arbitration.
             drop(namespace_lock);
-            let waited = lock_supervisor_lifecycle(&lifecycle_lock_path)?;
-            drop(waited);
+            thread::sleep(Duration::from_millis(25));
             continue;
         };
         match probe_supervisor(inputs, &socket, &generation) {
@@ -727,29 +729,25 @@ fn venus_command(
             command.arg("--eon-icon").arg(icon);
         }
         let load = &bar.load;
+        let levels = |command: &mut Command, chip: &str, levels: Levels| {
+            for (level, value) in LEVELS.into_iter().zip(levels) {
+                command
+                    .arg(format!("--{chip}-{level}-percent"))
+                    .arg(value.to_string());
+            }
+        };
         if shown("ram") {
-            command
-                .arg("--ram-notice-percent")
-                .arg(load.ram_notice_percent.to_string())
-                .arg("--ram-warning-percent")
-                .arg(load.ram_warning_percent.to_string())
-                .arg("--ram-critical-percent")
-                .arg(load.ram_critical_percent.to_string());
+            levels(&mut command, "ram", load.ram);
         }
         if shown("cpu") {
+            levels(&mut command, "cpu", load.cpu);
             command
-                .arg("--cpu-notice-percent")
-                .arg(load.cpu_notice_percent.to_string())
-                .arg("--cpu-warning-percent")
-                .arg(load.cpu_warning_percent.to_string())
-                .arg("--cpu-critical-percent")
-                .arg(load.cpu_critical_percent.to_string())
                 .arg("--cpu-average-seconds")
                 .arg(load.cpu_average_seconds.to_string())
                 .arg("--cpu-temperature-warning-celsius")
-                .arg(load.cpu_temperature_warning_celsius.to_string())
+                .arg(load.cpu_temperature_celsius[0].to_string())
                 .arg("--cpu-temperature-critical-celsius")
-                .arg(load.cpu_temperature_critical_celsius.to_string());
+                .arg(load.cpu_temperature_celsius[1].to_string());
         }
         if shown("gpu") {
             command
@@ -757,13 +755,7 @@ fn venus_command(
                 .arg(bar.gpu_interval_seconds.to_string());
         }
         if shown("disk") {
-            command
-                .arg("--disk-notice-percent")
-                .arg(load.disk_notice_percent.to_string())
-                .arg("--disk-warning-percent")
-                .arg(load.disk_warning_percent.to_string())
-                .arg("--disk-critical-percent")
-                .arg(load.disk_critical_percent.to_string());
+            levels(&mut command, "disk", load.disk);
             if let Some(path) = &bar.disk_path {
                 command.arg("--disk-path").arg(path);
             }
@@ -808,11 +800,11 @@ fn venus_process_command(
     {
         launch.native_window_environment(&mut command, config, &runtime_directory("eon"));
     } else {
-        super::launch_environment::clear_native_window_environment(&mut command);
+        remove_inherited(&mut command, NEW_WINDOW_PREFIX);
         if mode == LaunchMode::Workspace
             && let Ok(executable) = env::current_exe()
         {
-            command.env("EON_NEW_WINDOW_EXECUTABLE", executable);
+            command.env(NEW_WINDOW_EXECUTABLE, executable);
         }
     }
     command
@@ -1504,6 +1496,7 @@ fn supervise(
                     |_| Ok(()),
                 )
                 .map_err(&startup_error)?
+                .0
             } else {
                 let recovered = if sessions.is_empty() {
                     vec![(
@@ -1597,13 +1590,13 @@ fn supervise(
                     &mut failed_starts,
                     &mut |until| start_pump.wait(until),
                 )
-                .map_err(&startup_error)?,
+                .map_err(|error| startup_error(error.detail))?,
             );
             initial_child.clear();
         }
         let mut workspaces = if mode == LaunchMode::Workspace {
             Some(if sessions.is_empty() {
-                WorkspaceSet::registered_pending(
+                let (workspaces, unpaired) = WorkspaceSet::registered_pending(
                     registry.clone(),
                     registration.as_ref().unwrap().clone(),
                     workspace_ids.as_ref().unwrap().clone(),
@@ -1638,7 +1631,14 @@ fn supervise(
                         )
                     },
                 )
-                .map_err(&startup_error)?
+                .map_err(&startup_error)?;
+                if let Some(detail) = unpaired {
+                    log.record(&format!(
+                        "t1 starts without its Files pair, at {}: {detail}",
+                        launch_directory.display()
+                    ));
+                }
+                workspaces
             } else {
                 WorkspaceSet::registered_recovered(
                     registry.clone(),
@@ -1863,7 +1863,13 @@ fn service(
                 }?;
                 state.end_turn(Instant::now());
                 match accepted {
-                    Accepted::None => thread::sleep(Duration::from_millis(25)),
+                    // A client that connects during the wait is served at once,
+                    // so a key is decided on the screen it was sent for.
+                    Accepted::None => {
+                        #[cfg(test)]
+                        tests::idle_entered();
+                        control_listener.wait_for_client(idle(), log);
+                    }
                     Accepted::Replied { shutdown: true } => {
                         return Ok(state.initial_status.unwrap_or(0));
                     }
@@ -2306,6 +2312,12 @@ impl SupervisorState {
             .workspaces
             .as_ref()
             .ok_or_else(|| failure("session-unavailable", "eonbase has no Eon session"))?;
+        if !workspaces.has_sessions() {
+            return Err(failure(
+                "generation-ending",
+                "the window's last terminal ended",
+            ));
+        }
         // An accepted action may remove its caller's workspace.
         let mut snapshot = workspaces.snapshot_in(workspace).or_else(|error| {
             if error.code == "unknown-session" {
@@ -2357,12 +2369,28 @@ impl SupervisorState {
         Some(attention.busy(&snapshots, &self.sessions, exclude, now))
     }
 
+    fn settle_paneless(&mut self, tabs: &[String], close_idle: bool) -> Vec<String> {
+        let (Some(workspaces), Some(attention)) = (&mut self.workspaces, &self.attention) else {
+            return Vec::new();
+        };
+        let now = Instant::now();
+        workspaces.settle_paneless(tabs, close_idle, |id, entry| {
+            self.sessions
+                .iter()
+                .find(|run| run.id == id)
+                .is_none_or(|run| attention.is_busy(run, Some(entry), now))
+        })
+    }
+
     /// The window now as EON-C39 projects it: every workspace prepared as
     /// an inspection prepares it, with the same `viewing`, so a subscriber
     /// never makes a raise seen that Inspect would not, and every busy
     /// terminal without EONW's bound. Eonbase has none.
     fn projection(&mut self) -> Option<Projection> {
         let workspaces = self.workspaces.as_ref()?;
+        if !workspaces.has_sessions() {
+            return None;
+        }
         let viewing = self
             .venus
             .as_ref()
@@ -2418,10 +2446,19 @@ impl SupervisorState {
         }
     }
 
+    fn settle_initial_reservation(&mut self) {
+        if let Some(set) = &mut self.workspaces
+            && !set.settle_initial_reservation()
+        {
+            self.initial_child.clear();
+        }
+    }
+
     /// The loop turn's work before its control request: follows the window's
     /// terminals, focus and attention. The turn publishes it to subscribers
     /// once, with its action's change (EON-C39).
     fn tend(&mut self, now: Instant, inherited: Option<AttachName>) {
+        self.settle_initial_reservation();
         self.failed_starts.reap(&self.log);
         managed_environment::note_desktop_locale(&self.log);
         self.pair_dispatches.reap();
@@ -2590,6 +2627,7 @@ fn reap_finished_sessions(
     config: &Path,
 ) -> Result<(), String> {
     let mut index = 0;
+    let mut paneless = Vec::new();
     while index < state.sessions.len() {
         let session = &mut state.sessions[index];
         let finished = match session_finished(session) {
@@ -2607,6 +2645,7 @@ fn reap_finished_sessions(
             state.log.record(&session_end_line(&session, code));
             let venus = state.presentation_name();
             if let Some(workspace) = &mut state.workspaces {
+                paneless.extend(workspace.paneless_after_end(&session.id));
                 let component_generation = &state.component_generation;
                 let sessions = &mut state.sessions;
                 let failed_starts = &mut state.failed_starts;
@@ -2640,6 +2679,12 @@ fn reap_finished_sessions(
             index += 1;
         }
     }
+    if let Err(error) = settle_idle_popups(state, &paneless, "tab-close-failed") {
+        state.log.note(&format!(
+            "Cannot close idle popups after an exit: {}",
+            error.detail
+        ));
+    }
     Ok(())
 }
 
@@ -2665,7 +2710,7 @@ fn close_workspace_tab(
             "closing tab {tab}: stopping {}",
             sessions.join(", ")
         ));
-        stop_closed_sessions(state, sessions, "tab-close-failed", &[])?;
+        stop_closed_sessions(state, sessions, "tab-close-failed", &[], None)?;
         Ok(reply_workspace)
     })();
     let elapsed = started.elapsed().as_millis();
@@ -2700,8 +2745,15 @@ fn close_workspace_pane(
         .as_mut()
         .ok_or_else(|| failure("session-unavailable", "eonbase has no Eon session"))?;
     let reply_workspace = workspace.caller_workspace_id(caller.as_deref())?;
-    let sessions = workspace.prepare_close_pane(&request.id, caller.as_deref(), pane)?;
-    stop_closed_sessions(state, sessions, "pane-close-failed", &[])?;
+    let (sessions, final_tab) =
+        workspace.prepare_close_pane(&request.id, caller.as_deref(), pane)?;
+    let paneless: Vec<_> = workspace
+        .paneless_after_end(&sessions[0])
+        .into_iter()
+        .collect();
+    let timeout = (!final_tab).then_some(PANE_CLOSE_TIMEOUT);
+    stop_closed_sessions(state, sessions, "pane-close-failed", &[], timeout)?;
+    settle_idle_popups(state, &paneless, "pane-close-failed")?;
     closed_response(
         state,
         runtime,
@@ -2727,7 +2779,13 @@ fn close_workspace_column(
     // Keep topology fixed between comparing the scope and sending its stops.
     let reply_workspace = scope.terminals[0].target.workspace.clone();
     stop_consented(state, &scope, candidates)?;
-    consented_close_response(state, runtime, generation, Some(&reply_workspace))
+    scoped_close_response(
+        state,
+        runtime,
+        generation,
+        "column-close-failed",
+        Some(&reply_workspace),
+    )
 }
 
 /// Rebuild the exact scope in this supervisor turn; marks never decide consent.
@@ -2876,7 +2934,7 @@ fn stop_consented_runs(
         .map(|terminal| terminal.target.terminal.clone())
         .chain(untracked.iter().cloned())
         .collect();
-    let mut result = stop_closed_sessions(state, closing, "column-close-failed", &untracked);
+    let mut result = stop_closed_sessions(state, closing, "column-close-failed", &untracked, None);
     if let Err(error) = &mut result
         && !scope.untracked.is_empty()
     {
@@ -2906,11 +2964,12 @@ fn stop_consented_runs(
     result
 }
 
-/// A column close never sweeps: a late arrival stays for the person's Stop.
-fn consented_close_response(
+/// A scoped close never sweeps: a late arrival stays for the person's Stop.
+fn scoped_close_response(
     state: &mut SupervisorState,
     runtime: &Path,
     generation: &str,
+    code: &str,
     reply_workspace: Option<&str>,
 ) -> Result<Response, Failure> {
     if !state.sessions.is_empty()
@@ -2950,7 +3009,7 @@ fn consented_close_response(
                 Err(detail) => detail,
             };
             Err(failure(
-                "column-close-failed",
+                code,
                 format!(
                     "{detail}; {}",
                     stop_incomplete(LaunchMode::Workspace, state.window.as_deref(), generation)
@@ -2975,7 +3034,7 @@ fn close_workspace(
         .ok_or_else(|| failure("session-unavailable", "eonbase has no Eon session"))?;
     let reply_workspace = workspace.caller_workspace_id(caller.as_deref())?;
     let sessions = workspace.prepare_close_workspace(&request.id, caller.as_deref(), target)?;
-    stop_closed_sessions(state, sessions, "session-close-failed", &[])?;
+    stop_closed_sessions(state, sessions, "session-close-failed", &[], None)?;
     closed_response(
         state,
         runtime,
@@ -2993,28 +3052,51 @@ fn stop_closed_sessions(
     sessions: Vec<String>,
     code: &str,
     untracked: &[String],
+    timeout: Option<Duration>,
 ) -> Result<(), Failure> {
-    let (ended, errors) = stop_owned_sessions(&mut state.sessions, &sessions, &state.log);
+    let (ended, errors) = stop_owned_sessions(
+        &mut state.sessions,
+        &sessions,
+        &state.log,
+        timeout.unwrap_or(SESSION_CLEANUP_TIMEOUT),
+    );
+    let mut paneless = Vec::new();
     for (id, natural_status) in ended {
         if untracked.contains(&id) {
             continue;
         }
-        state
+        let workspace = state
             .workspaces
             .as_mut()
-            .expect("workspace close retains its owner")
-            .session_ended(&id, SessionEnd::Closed, |_| {
-                Err("a close cannot start a replacement terminal".into())
-            })?;
+            .expect("workspace close retains its owner");
+        paneless.extend(workspace.paneless_after_end(&id));
+        workspace.session_ended(&id, SessionEnd::Closed, |_| {
+            Err("a close cannot start a replacement terminal".into())
+        })?;
         if id == "terminal-1" && natural_status.is_some() {
             state.initial_status = natural_status;
         }
     }
+    state.settle_paneless(&paneless, false);
     if errors.is_empty() {
         Ok(())
     } else {
         Err(failure(code, errors.join("; ")))
     }
+}
+
+fn settle_idle_popups(
+    state: &mut SupervisorState,
+    paneless: &[String],
+    code: &str,
+) -> Result<(), Failure> {
+    let stops = state.settle_paneless(paneless, true);
+    if stops.is_empty() {
+        return Ok(());
+    }
+    let result = stop_closed_sessions(state, stops, code, &[], None);
+    state.settle_paneless(paneless, false);
+    result
 }
 
 /// A close that stopped the window's last terminal ends its generation, and
@@ -3199,6 +3281,7 @@ fn reconcile(state: &mut SupervisorState, inputs: &Inputs, config: &Path) {
     if let Err(error) = reap_finished_sessions(state, inputs, config) {
         state.reconciliation.get_or_insert(error);
     }
+    state.settle_initial_reservation();
 }
 
 /// Reports the turn's reconciliation error, once, where a request path or
@@ -3394,6 +3477,7 @@ fn apply_session_operation(
     };
     let mut pending = false;
     let mut quick_start = None;
+    let initial_pane = matches!(command, LaunchCommand::Pane) && session.id == "terminal-1";
     let child = match command {
         LaunchCommand::Files {
             argv,
@@ -3416,7 +3500,6 @@ fn apply_session_operation(
             }
             command.argv
         }
-        LaunchCommand::Pane if session.id == "terminal-1" => initial_child.clone(),
         LaunchCommand::Pane => Vec::new(),
     };
     if let Some(marker) = &quick_start {
@@ -3437,13 +3520,21 @@ fn apply_session_operation(
         &session.id,
         component_generation,
         &directory,
-        &child,
+        if initial_pane { initial_child } else { &child },
         tab.as_deref(),
         log,
         Instant::now() + TERMINAL_START_TIMEOUT,
         failed_starts,
         &mut |until| start_pump.wait(until),
     );
+    if initial_pane
+        && started
+            .as_ref()
+            .err()
+            .is_none_or(|error| error.orbit_spawned)
+    {
+        initial_child.clear();
+    }
     let mut running = match started {
         Ok(running) => running,
         Err(error) => {
@@ -3460,7 +3551,7 @@ fn apply_session_operation(
                     log.record(&cleanup);
                 }
             }
-            return Err(error);
+            return Err(error.detail);
         }
     };
     if let Some(marker) = &quick_start {
@@ -3469,9 +3560,6 @@ fn apply_session_operation(
     // Before the reply that shows Venus the terminal (EON-C11).
     name_presentation(std::slice::from_mut(&mut running), venus, true, log);
     sessions.push(running);
-    if session.id == "terminal-1" {
-        initial_child.clear();
-    }
     Ok(())
 }
 
@@ -3480,7 +3568,8 @@ fn stop_owned_session(
     id: &str,
     log: &DiagnosticLog,
 ) -> Result<Option<i32>, String> {
-    let (ended, errors) = stop_owned_sessions(sessions, &[id.to_owned()], log);
+    let (ended, errors) =
+        stop_owned_sessions(sessions, &[id.to_owned()], log, SESSION_CLEANUP_TIMEOUT);
     match ended.into_iter().next() {
         Some((_, status)) => Ok(status),
         None => Err(errors.join("; ")),
@@ -3497,10 +3586,11 @@ fn stop_owned_sessions(
     sessions: &mut Vec<RunningSession>,
     ids: &[String],
     log: &DiagnosticLog,
+    timeout: Duration,
 ) -> (Vec<(String, Option<i32>)>, Vec<String>) {
     // Reconciling, stopping and reconciling after a failed stop share one
     // bound (EON-C8).
-    let deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let remaining = || deadline.saturating_duration_since(Instant::now());
     let mut errors = ids
         .iter()
@@ -3835,71 +3925,24 @@ pub(super) fn supervisor_lock_path(root: &Path, generation: &str) -> PathBuf {
     root.join(format!("supervisor-{generation}.lock"))
 }
 
-pub(super) struct LifecycleLock {
-    file: fs::File,
-    created: bool,
-}
+pub(super) type LifecycleLock = crate::private_file::PrivateLock;
 
-impl LifecycleLock {
-    fn inherited(file: fs::File) -> Self {
-        Self {
-            file,
-            created: false,
-        }
-    }
-}
-
-impl std::ops::Deref for LifecycleLock {
-    type Target = fs::File;
-    fn deref(&self) -> &fs::File {
-        &self.file
-    }
-}
-
-fn open_supervisor_lifecycle_lock(path: &Path) -> Result<LifecycleLock, String> {
+/// The lifecycle lock by `deadline`; `None` while a live owner holds it.
+fn open_lifecycle(path: &Path, deadline: Instant) -> Result<Option<LifecycleLock>, String> {
     #[cfg(test)]
     crate::fixtures::assert_not_update_validator("the lifecycle lock");
-    let mut options = fs::OpenOptions::new();
-    options
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW);
-    let (file, created) = match options.create_new(true).open(path) {
-        Ok(file) => (file, true),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (
-            options.create_new(false).open(path).map_err(|error| {
-                format!("cannot open Eon lifecycle lock {}: {error}", path.display())
-            })?,
-            false,
-        ),
-        Err(error) => {
-            return Err(format!(
-                "cannot open Eon lifecycle lock {}: {error}",
-                path.display()
-            ));
-        }
-    };
-    let metadata = file.metadata().map_err(|error| {
-        format!(
-            "cannot inspect Eon lifecycle lock {}: {error}",
-            path.display()
-        )
-    })?;
-    if !metadata.file_type().is_file() || metadata.uid() != effective_uid() {
-        return Err(format!(
-            "Eon lifecycle lock {} must be an owned regular file",
-            path.display()
-        ));
+    #[cfg(test)]
+    if let Some(marker) = env::var_os("EON_TEST_LIFECYCLE_MARKER") {
+        fs::write(marker, b"locking").map_err(|error| error.to_string())?;
     }
-    file.set_permissions(fs::Permissions::from_mode(0o600))
-        .map_err(|error| {
-            format!(
-                "cannot protect Eon lifecycle lock {}: {error}",
-                path.display()
-            )
-        })?;
-    Ok(LifecycleLock { file, created })
+    match LifecycleLock::acquire(path, crate::private_file::Access::Create, false, deadline) {
+        Ok(lock) => Ok(Some(lock)),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        Err(error) => Err(format!(
+            "cannot lock Eon supervisor lifecycle {}: {error}",
+            path.display()
+        )),
+    }
 }
 
 /// Called while holding the lifecycle lock; no IDs are published before this barrier.
@@ -3919,48 +3962,17 @@ fn replacement_id_range(mut now: impl FnMut() -> io::Result<Duration>) -> Result
 }
 
 pub(super) fn lock_supervisor_lifecycle(path: &Path) -> Result<LifecycleLock, String> {
-    let file = open_supervisor_lifecycle_lock(path)?;
     let deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT.saturating_add(Duration::from_secs(1));
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(25));
-            }
-            Err(fs::TryLockError::WouldBlock) => {
-                return Err(format!(
-                    "timed out waiting for Eon supervisor lifecycle {}",
-                    path.display()
-                ));
-            }
-            Err(fs::TryLockError::Error(error))
-                if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(fs::TryLockError::Error(error)) => {
-                return Err(format!(
-                    "cannot lock Eon supervisor lifecycle {}: {error}",
-                    path.display()
-                ));
-            }
-        }
-    }
+    open_lifecycle(path, deadline)?.ok_or_else(|| {
+        format!(
+            "timed out waiting for Eon supervisor lifecycle {}",
+            path.display()
+        )
+    })
 }
 
 pub(super) fn try_lock_supervisor_lifecycle(path: &Path) -> Result<Option<LifecycleLock>, String> {
-    let file = open_supervisor_lifecycle_lock(path)?;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(Some(file)),
-            Err(fs::TryLockError::WouldBlock) => return Ok(None),
-            Err(fs::TryLockError::Error(error))
-                if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(fs::TryLockError::Error(error)) => {
-                return Err(format!(
-                    "cannot lock Eon supervisor lifecycle {}: {error}",
-                    path.display()
-                ));
-            }
-        }
-    }
+    open_lifecycle(path, Instant::now())
 }
 
 /// Who asks over the workspace socket: the supervised presentation process
@@ -4716,6 +4728,7 @@ fn dispatch_registered_request(
                     matches!(action, Action::FocusAttention { tab, .. }
                     if workspace.attention_destination(caller.as_deref(), tab).is_some())
                 });
+            let dismissal = workspace.paneless_dismissal(caller.as_deref(), &action);
             let venus = state.venus.as_ref().and_then(|venus| venus.name);
             let component_generation = &state.component_generation;
             let sessions = &mut state.sessions;
@@ -4881,7 +4894,20 @@ fn dispatch_registered_request(
                     direct_cross_workspace,
                 );
             }
+            let ended = !workspace.has_sessions();
+            if result.is_ok()
+                && let Some(tab) = dismissal
+            {
+                state.settle_paneless(&[tab], false);
+            }
             match result {
+                Ok(()) if ended => closed(scoped_close_response(
+                    state,
+                    runtime,
+                    generation,
+                    "popup-stop",
+                    reply_workspace.as_deref(),
+                )),
                 Ok(()) => (
                     ControlResponse::Workspace(
                         match state.workspace_snapshot_in(reply_workspace.as_deref()) {
@@ -5475,6 +5501,21 @@ mod tests {
     thread_local! {
         /// Pending pairs this thread settled through `MarkPair { pending: false }`.
         pub(super) static SETTLED_PAIRS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// The idle cap of this thread's control loop, instead of `IDLE`.
+        pub(super) static IDLE_CAP: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+        /// Holds this thread's control loop once, at its first idle entry, when its
+        /// listener is bound and the loop owns `accept`: it signals, then waits for
+        /// the release.
+        static IDLE_ENTRY: std::cell::RefCell<Option<IdleEntry>> = const { std::cell::RefCell::new(None) };
+    }
+
+    type IdleEntry = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
+    pub(super) fn idle_entered() {
+        if let Some((entered, release)) = IDLE_ENTRY.with(|entry| entry.borrow_mut().take()) {
+            entered.send(()).unwrap();
+            release.recv().unwrap();
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -5518,6 +5559,7 @@ mod tests {
         self,
         tests::{leased_orbit, orbit_pid, script},
     };
+    use crate::test_support::{ChildGuard, TempDir, wait_for, wait_until};
     use crate::workspace::{LaunchCommand, Session, SessionOperation};
     use orbit_protocol::management::Screen;
     use std::{
@@ -5535,8 +5577,7 @@ mod tests {
 
     #[test]
     fn lifecycle_lock_creation_claims_short_ids_only_once() {
-        let root = temporary_directory();
-        fs::create_dir_all(&root).unwrap();
+        let root = TempDir::new();
         let path = root.join("lifecycle.lock");
         let first = super::try_lock_supervisor_lifecycle(&path)
             .unwrap()
@@ -5558,7 +5599,6 @@ mod tests {
         assert!(!next.created);
         assert!(super::replacement_id_range(crate::platform::boot_time).unwrap() > range);
         drop(next);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5602,7 +5642,7 @@ mod tests {
 
     #[test]
     fn retained_starts_keep_an_empty_owner_alive_and_make_stop_retryable() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let (failed_starts, input, pid) = sessions::tests::retained_start(&root);
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eonbase");
         let mut state = SupervisorState {
@@ -5680,13 +5720,12 @@ mod tests {
         );
         assert!(state.terminals_finished());
         assert!(crate::platform::process(pid).unwrap().is_none());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn an_unconfirmed_initial_start_exits_when_its_child_is_reaped() {
         const GENERATION: &str = "g1-00000000000000000000000000000001";
-        let root = temporary_directory();
+        let root = TempDir::new();
         let runtime = root.join("generations").join(GENERATION);
         prepare_runtime(&runtime).unwrap();
         let pid_file = root.join("child.pid");
@@ -5700,50 +5739,17 @@ mod tests {
                 gate.display(),
             ),
         );
-        let worker_root = root.clone();
-        let worker_runtime = runtime.clone();
-        let supervisor = std::thread::spawn(move || {
-            let mut inputs = crate::fixtures::inputs();
-            inputs.orbit = launcher;
-            let log = DiagnosticLog::open_in(Ok(worker_root.join("logs")), GENERATION, "eonbase");
-            let lock =
-                super::lock_supervisor_lifecycle(&worker_root.join("lifecycle.lock")).unwrap();
-            let settings = super::WindowSettings::read(
-                worker_root.clone(),
-                LaunchMode::Terminal,
-                &inputs,
-                &super::LaunchOptions::default(),
-                Some(&log),
-            )
-            .unwrap();
-            super::supervise(
-                &inputs,
-                settings,
-                lock,
-                None,
-                &worker_runtime,
-                None,
-                &[],
-                Some(worker_root.clone()),
-                GENERATION,
-                LaunchMode::Terminal,
-                "",
-                false,
-                &log,
-                Duration::from_millis(250),
-            )
-        });
+        let supervisor = spawn_terminal_supervisor(&root, GENERATION, launcher, || {});
         let deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT;
-        let pid = loop {
-            if let Some(pid) = fs::read_to_string(&pid_file)
-                .ok()
-                .and_then(|text| text.parse::<u32>().ok())
-            {
-                break pid;
-            }
-            assert!(Instant::now() < deadline, "fake Orbit was not started");
-            std::thread::sleep(Duration::from_millis(1));
-        };
+        let pid = wait_for(
+            "fake Orbit was not started",
+            deadline.saturating_duration_since(Instant::now()),
+            || {
+                fs::read_to_string(&pid_file)
+                    .ok()
+                    .and_then(|text| text.parse::<u32>().ok())
+            },
+        );
         let socket = runtime.join("eon.sock");
         let inspected = crate::control::send_action_from_until(
             &socket,
@@ -5764,18 +5770,134 @@ mod tests {
         assert!(crate::platform::process(pid).unwrap().is_some());
         fs::remove_file(runtime.join("orbit.sock.record")).unwrap();
         fs::write(gate, "exit").unwrap();
-        let deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT;
-        while !supervisor.is_finished() {
-            assert!(
-                Instant::now() < deadline,
-                "bootstrap owner did not exit after reaping its child"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        wait_until(
+            "bootstrap owner did not exit after reaping its child",
+            SESSION_CLEANUP_TIMEOUT,
+            || supervisor.is_finished(),
+        );
         assert_eq!(supervisor.join().unwrap().unwrap(), 1);
         assert!(crate::platform::process(pid).unwrap().is_none());
         assert!(!socket.exists());
-        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Runs a Terminal-mode supervisor of `generation` under `root` on its own
+    /// thread, with `launcher` as its Orbit and a 250 ms start timeout; `setup`
+    /// runs first on that thread.
+    fn spawn_terminal_supervisor(
+        root: &Path,
+        generation: &'static str,
+        launcher: PathBuf,
+        setup: impl FnOnce() + Send + 'static,
+    ) -> std::thread::JoinHandle<Result<i32, String>> {
+        let root = root.to_path_buf();
+        std::thread::spawn(move || {
+            setup();
+            let runtime = root.join("generations").join(generation);
+            let mut inputs = crate::fixtures::inputs();
+            inputs.orbit = launcher;
+            let log = DiagnosticLog::open_in(Ok(root.join("logs")), generation, "eonbase");
+            let lock = super::lock_supervisor_lifecycle(&root.join("lifecycle.lock")).unwrap();
+            let settings = super::WindowSettings::read(
+                root.clone(),
+                LaunchMode::Terminal,
+                &inputs,
+                &super::LaunchOptions::default(),
+                Some(&log),
+            )
+            .unwrap();
+            super::supervise(
+                &inputs,
+                settings,
+                lock,
+                None,
+                &runtime,
+                None,
+                &[],
+                Some(root.clone()),
+                generation,
+                LaunchMode::Terminal,
+                "",
+                false,
+                &log,
+                Duration::from_millis(250),
+            )
+        })
+    }
+
+    #[test]
+    fn a_request_written_during_the_idle_wait_is_served_without_waiting_it_out() {
+        use eon_workspace_protocol::v51::{
+            LifecycleResponse, Request, decode_lifecycle_response, encode_request,
+        };
+        use std::io::Write;
+        const GENERATION: &str = "g1-00000000000000000000000000000001";
+        let root = TempDir::new();
+        let runtime = root.join("generations").join(GENERATION);
+        prepare_runtime(&runtime).unwrap();
+        let gate = root.join("child-exit");
+        let launcher = root.join("marked-orbit");
+        script(
+            &launcher,
+            &format!(
+                "#!/bin/sh\nprintf 1 > \"$2.record\"\ncount=0\nwhile [ ! -e '{}' ] && [ \"$count\" -lt 3000 ]; do count=$((count+1)); sleep 0.01; done\n",
+                gate.display(),
+            ),
+        );
+        // A 5 s idle cap, and the loop held at its first idle entry, which comes
+        // after the loop's own `accept` found no client on its bound listener.
+        let (entered, idle_entry) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let supervisor = spawn_terminal_supervisor(&root, GENERATION, launcher, move || {
+            IDLE_CAP.with(|idle| idle.set(Some(Duration::from_secs(5))));
+            IDLE_ENTRY.with(|entry| *entry.borrow_mut() = Some((entered, released)));
+        });
+        let socket = runtime.join("eon.sock");
+        let inspect = || Action::Workspace(WorkspaceAction::InspectRuntime);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        idle_entry.recv_timeout(Duration::from_secs(10)).unwrap();
+
+        // The request is whole in the listen backlog before the loop starts its idle
+        // wait, and the clock starts before the release: only a wait that ends on
+        // a waiting client answers within 2 s of a 5 s cap, however threads run.
+        let mut client = UnixStream::connect(&socket).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let request = encode_request(&Request {
+            id: super::request_id(),
+            caller: None,
+            action: inspect(),
+        })
+        .unwrap();
+        client.write_all(&request).unwrap();
+        let started = Instant::now();
+        release.send(()).unwrap();
+        let mut reply = Vec::new();
+        client.read_to_end(&mut reply).unwrap();
+        let elapsed = started.elapsed();
+        assert!(matches!(
+            decode_lifecycle_response(&reply),
+            Ok(LifecycleResponse::Runtime(_))
+        ));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "answered after {elapsed:?}"
+        );
+
+        fs::remove_file(runtime.join("orbit.sock.record")).unwrap();
+        fs::write(gate, "exit").unwrap();
+        // Each request wakes the loop to notice the reaped Orbit.
+        while !supervisor.is_finished() {
+            assert!(Instant::now() < deadline, "the supervisor did not exit");
+            let _ = crate::control::send_action_from_until(
+                &socket,
+                None,
+                inspect(),
+                Instant::now() + Duration::from_secs(1),
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(supervisor.join().unwrap().unwrap(), 1);
     }
 
     #[cfg(target_os = "linux")]
@@ -6218,7 +6340,8 @@ mod tests {
         let mut late =
             start_column_run(&state, &root, "terminal-10", &root.join("terminal-10.sock"));
         let error =
-            super::consented_close_response(&mut state, &root, "g1-test", None).unwrap_err();
+            super::scoped_close_response(&mut state, &root, "g1-test", "column-close-failed", None)
+                .unwrap_err();
         assert_eq!(error.code, "column-close-failed");
         assert!(
             error
@@ -6385,9 +6508,15 @@ mod tests {
                 );
                 assert!(error.detail.contains("eon window stop "), "{error:?}");
                 assert_eq!(
-                    super::consented_close_response(&mut state, &root, "g1-test", None)
-                        .unwrap_err()
-                        .code,
+                    super::scoped_close_response(
+                        &mut state,
+                        &root,
+                        "g1-test",
+                        "column-close-failed",
+                        None
+                    )
+                    .unwrap_err()
+                    .code,
                     "column-close-failed",
                     "a retry cannot answer Ended while the run lives"
                 );
@@ -6396,19 +6525,16 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{context}: resume failed: {error}"));
             let deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT;
             // Wait for Orbit to finish changing its record and sockets, leaving discovery to reap it.
-            let exited_start = loop {
-                let process = crate::platform::process(extra_pid as u32)
-                    .unwrap_or_else(|error| panic!("{context}: observe resumed Orbit: {error}"))
-                    .unwrap_or_else(|| panic!("{context}: child vanished before discovery"));
-                if process.ended {
-                    break process.start;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "{context}: resumed Orbit did not exit after {error:?}"
-                );
-                std::thread::sleep(Duration::from_millis(10));
-            };
+            let exited_start = wait_for(
+                &format!("{context}: resumed Orbit did not exit after {error:?}"),
+                deadline.saturating_duration_since(Instant::now()),
+                || {
+                    let process = crate::platform::process(extra_pid as u32)
+                        .unwrap_or_else(|error| panic!("{context}: observe resumed Orbit: {error}"))
+                        .unwrap_or_else(|| panic!("{context}: child vanished before discovery"));
+                    process.ended.then_some(process.start)
+                },
+            );
             let untracked = sessions::untracked_runs(
                 &root,
                 LaunchMode::Workspace,
@@ -6577,7 +6703,7 @@ mod tests {
 
     #[test]
     fn a_scrollback_record_precedes_its_editor_and_only_a_confirmed_failure_discards() {
-        let runtime = temporary_directory();
+        let runtime = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(runtime.join("logs")), "g1-test", "eon");
         let mut store = Snapshots::new(&runtime);
         let session = |id: &str| Session {
@@ -6668,7 +6794,6 @@ mod tests {
             }
         }
         assert!(!runtime.join("snapshots").exists());
-        fs::remove_dir_all(runtime).unwrap();
     }
 
     // Environment-sensitive startup runs in its own process, never changing the test runner.
@@ -6736,8 +6861,7 @@ mod tests {
     fn c38_supervisor_startup_gates_recovery_and_retains_identity() {
         use crate::session_registry::Registry;
         for case in ["config", "launch", "base", "busy"] {
-            let root = temporary_directory();
-            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+            let root = TempDir::private();
             let runtime = root
                 .join("a")
                 .join(current_generation(&crate::fixtures::inputs()).unwrap());
@@ -6749,11 +6873,9 @@ mod tests {
                 lock.lock().unwrap();
                 let marker = root.join("state/eon/sessions/.tmp-test-retrying");
                 Some(std::thread::spawn(move || {
-                    let deadline = Instant::now() + Duration::from_secs(5);
-                    while !marker.exists() {
-                        assert!(Instant::now() < deadline, "startup did not retry busy");
-                        std::thread::sleep(Duration::from_millis(1));
-                    }
+                    wait_until("startup did not retry busy", Duration::from_secs(5), || {
+                        marker.exists()
+                    });
                     lock.unlock().unwrap();
                 }))
             } else {
@@ -6807,17 +6929,99 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
-            fs::remove_dir_all(root).unwrap();
         }
     }
 
     #[test]
+    fn busy_launch_process() {
+        let Some(root) = std::env::var_os("EON_TEST_BUSY_LAUNCH_ROOT").map(PathBuf::from) else {
+            return;
+        };
+        let result = super::launch_current(
+            &crate::fixtures::inputs(),
+            LaunchMode::Terminal,
+            &[],
+            false,
+            false,
+            "eon",
+            &super::LaunchOptions::default(),
+        );
+        fs::write(root.join("launch-result"), format!("{result:?}")).unwrap();
+    }
+
+    #[test]
+    fn launch_reprobes_a_busy_supervisor_that_keeps_its_lifecycle_lock() {
+        use eon_workspace_protocol::v51::{LifecycleResponse, encode_lifecycle_response};
+        use std::{io::Write, thread};
+        let root = TempDir::new();
+        let generation = current_generation(&crate::fixtures::inputs()).unwrap();
+        let runtime = root.join("runtime");
+        let socket = super::prepare_generation_runtime(&runtime, &generation)
+            .unwrap()
+            .join("eon.sock");
+        let (listener, queued) = crate::fixtures::busy_listener(&socket);
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        let lock = super::supervisor_lock_path(&runtime, &generation);
+        let _held = super::lock_supervisor_lifecycle(&lock).unwrap();
+        let mut child = ChildGuard::new(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "supervisor::tests::busy_launch_process"])
+                .env("EON_TEST_BUSY_LAUNCH_ROOT", &root)
+                .env("EON_TEST_LIFECYCLE_MARKER", root.join("locking"))
+                .env("EON_RUNTIME_DIR", &runtime)
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // The launch met the full queue and reached the held lifecycle lock.
+        while !root.join("locking").exists() {
+            if child.try_wait().unwrap().is_some() {
+                let result = fs::read_to_string(root.join("launch-result"));
+                panic!("the launch returned before locking: {result:?}");
+            }
+            assert!(Instant::now() < deadline, "the launch never locked");
+            thread::sleep(Duration::from_millis(1));
+        }
+        drop(queued);
+        listener.set_nonblocking(true).unwrap();
+        let left = || {
+            Some(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(1)),
+            )
+        };
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "the launch did not return");
+            let Ok((stream, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            let mut stream = UnixStream::from(std::os::fd::OwnedFd::from(stream));
+            stream.set_nonblocking(false).unwrap();
+            // I/O ends by the test's deadline; Darwin refuses the option only
+            // once the peer has hung up, which bound_io allows.
+            super::bound_io(&stream, stream.set_read_timeout(left())).unwrap();
+            // A drained client closed without a request.
+            if stream.read(&mut [0; 4096]).is_ok_and(|read| read > 0) {
+                let reply = LifecycleResponse::Failure(super::failure("fixture", "drained"));
+                super::bound_io(&stream, stream.set_write_timeout(left())).unwrap();
+                let _ = stream.write_all(&encode_lifecycle_response(&reply).unwrap());
+            }
+        }
+        let result = fs::read_to_string(root.join("launch-result")).unwrap();
+        assert!(result.contains("inspection: drained"), "{result}");
+    }
+
+    #[test]
     fn c38_restart_keeps_live_terminals_reachable_when_registry_is_unavailable() {
-        use crate::{control, session_registry::Registry};
+        use crate::{
+            control,
+            session_registry::{Registry, SetAside},
+        };
         let generation = current_generation(&crate::fixtures::inputs()).unwrap();
         for case in ["corrupt", "permissions", "held", "state-root", "worker"] {
-            let root = temporary_directory();
-            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+            let root = TempDir::private();
             let runtime = root
                 .join("a")
                 .join(current_generation(&crate::fixtures::inputs()).unwrap());
@@ -6839,7 +7043,7 @@ mod tests {
             if case == "permissions" {
                 fs::set_permissions(&registry_root, fs::Permissions::from_mode(0o755)).unwrap();
             }
-            script(&root.join("venus"), "#!/bin/sh\nexec sleep 60\n");
+            script(&root.join("venus"), "#!/bin/sh\nexec cat >/dev/null\n");
             let mut inputs = crate::fixtures::inputs();
             inputs.orbit = std::env::var_os("ORBIT_BIN").unwrap().into();
             let log = DiagnosticLog::open_in(Ok(root.join("orbit-logs")), &generation, "eon");
@@ -6965,6 +7169,35 @@ mod tests {
                 .unwrap(),
                 control::ControlResponse::Workspace(super::Response::Failure(_))
             ));
+            // EON-C38: a member whose registration completed unsuccessfully
+            // stays unregistered after set-aside.
+            let mut kept = registry_root.clone();
+            if case == "corrupt" {
+                let Ok(SetAside::Moved { destination, .. }) = registry.set_aside() else {
+                    panic!("the corrupt registry was not set aside");
+                };
+                kept = destination;
+                let Ok(control::ControlResponse::Workspace(super::Response::Snapshot(after))) =
+                    control::send_action(&socket, Action::Workspace(WorkspaceAction::Inspect))
+                else {
+                    panic!("no snapshot after set-aside");
+                };
+                assert_eq!(after.workspaces[0].persistent_id, None);
+                assert_eq!(
+                    after.workspaces[0].registration_error,
+                    snapshot.workspaces[0].registration_error
+                );
+                assert!(matches!(
+                    control::send_action(
+                        &socket,
+                        Action::ReadTerminal {
+                            target: "p1".into()
+                        }
+                    )
+                    .unwrap(),
+                    control::ControlResponse::Workspace(super::Response::Text(_))
+                ));
+            }
             let stopped =
                 control::send_stop_on(UnixStream::connect(&socket).unwrap(), &generation).unwrap();
             assert!(matches!(
@@ -6981,17 +7214,23 @@ mod tests {
                 Some(Pid::from_raw(pid).unwrap()),
                 rustix::process::WaitOptions::empty(),
             );
+            let log = fs::read_dir(root.join("logs"))
+                .unwrap()
+                .map(|entry| entry.unwrap())
+                .find(|entry| entry.file_type().unwrap().is_file())
+                .unwrap();
+            let log = fs::read_to_string(log.path()).unwrap();
+            assert!(
+                log.contains("Eon Desktop exited: exit status: 0"),
+                "{case}: {log}"
+            );
             drop(held);
             if case == "corrupt" {
-                assert_eq!(
-                    fs::read(registry_root.join("allocator.json")).unwrap(),
-                    b"{"
-                );
+                assert_eq!(fs::read(kept.join("allocator.json")).unwrap(), b"{");
             }
             if case == "permissions" {
                 assert_eq!(fs::metadata(&registry_root).unwrap().mode() & 0o7777, 0o755);
             }
-            fs::remove_dir_all(root).unwrap();
         }
     }
 
@@ -7005,101 +7244,123 @@ mod tests {
 
     #[test]
     fn c38_registered_recovery_retries_and_publishes_the_confirmed_same_member() {
-        use crate::session_registry::{Operation, Registry, Worker};
+        use crate::session_registry::{Fault, Operation, Registry, SetAside, Worker};
         use eon_workspace_protocol::v51::{Change, SubscriptionMessage, WorkspaceChange};
-        let (root, inputs, mut state, old_peer) = subscribed_window();
-        drop(old_peer);
-        let registry_root = root.join("registry");
-        let registry = Registry::in_test_directory(registry_root.clone());
-        registry.create(None).unwrap();
-        state.workspaces = Some(
-            WorkspaceSet::registered_recovered(
-                Some(registry.clone()),
-                None,
-                crate::workspace::IdAllocator::new(root.clone(), 0).unwrap(),
-                root.clone(),
-                Some(root.clone()),
-                vec![(
-                    1,
-                    Session {
-                        id: "terminal-1".into(),
-                        endpoint: root.join("orbit.sock"),
-                    },
-                )],
-                inputs.defaults.popups.clone(),
-            )
-            .unwrap(),
-        );
-        state.subscribers =
-            crate::subscriptions::Subscribers::new("g1-00000000000000000000000000000001");
-        let before = state.workspace_snapshot_in(None).unwrap();
-        let Dispatched::Subscribe(subscriber) = super::dispatch(
-            super::Incoming::Request(super::Request {
-                id: "recovered-subscribe".into(),
-                caller: None,
-                action: Action::Subscribe {
-                    filter: Default::default(),
-                    after: None,
-                },
-            }),
-            &mut state,
-            &inputs,
-            &root,
-            &root,
-            "g1-00000000000000000000000000000001",
-            None,
-        ) else {
-            panic!("subscription refused");
-        };
-        let (stream, mut peer) = UnixStream::pair().unwrap();
-        state
-            .subscribers
-            .attach(stream, *subscriber, Instant::now());
-        let initial = subscription_messages(&mut peer);
-        assert!(
-            matches!(&initial[0], SubscriptionMessage::Subscribed(subscribed)
-            if subscribed.snapshot.as_ref().unwrap().workspaces[0].workspace.persistent_id.is_none())
-        );
-        let lock = fs::File::open(registry_root.join("registry.lock")).unwrap();
-        lock.lock().unwrap();
-        let mut worker = Worker::start(registry.clone()).unwrap();
-        worker.submit(Operation::Register).unwrap();
-        state.registry_worker = Some(worker);
-        state.registry_pending = Some(super::RegistryPending::Recovery("s1".into()));
-        std::thread::sleep(Duration::from_millis(100));
-        state.poll_registry(&inputs, &root, &root, "g1-00000000000000000000000000000001");
-        assert!(
-            state.workspace_snapshot_in(None).unwrap().workspaces[0]
-                .persistent_id
-                .is_none()
-        );
-        drop(lock);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while state.registry_pending.is_some() {
-            assert!(
-                Instant::now() < deadline,
-                "recovered registration did not retry"
+        for set_aside in [false, true] {
+            let (root, inputs, mut state, old_peer) = subscribed_window();
+            drop(old_peer);
+            let registry_root = root.join("registry");
+            let registry = Registry::in_test_directory(registry_root.clone());
+            let old = registry.create(None).unwrap();
+            state.workspaces = Some(
+                WorkspaceSet::registered_recovered(
+                    Some(registry.clone()),
+                    None,
+                    crate::workspace::IdAllocator::new(root.clone(), 0).unwrap(),
+                    root.clone(),
+                    Some(root.clone()),
+                    vec![(
+                        1,
+                        Session {
+                            id: "terminal-1".into(),
+                            endpoint: root.join("orbit.sock"),
+                        },
+                    )],
+                    inputs.defaults.popups.clone(),
+                )
+                .unwrap(),
             );
+            state.subscribers =
+                crate::subscriptions::Subscribers::new("g1-00000000000000000000000000000001");
+            let before = state.workspace_snapshot_in(None).unwrap();
+            let Dispatched::Subscribe(subscriber) = super::dispatch(
+                super::Incoming::Request(super::Request {
+                    id: "recovered-subscribe".into(),
+                    caller: None,
+                    action: Action::Subscribe {
+                        filter: Default::default(),
+                        after: None,
+                    },
+                }),
+                &mut state,
+                &inputs,
+                &root,
+                &root,
+                "g1-00000000000000000000000000000001",
+                None,
+            ) else {
+                panic!("subscription refused");
+            };
+            let (stream, mut peer) = UnixStream::pair().unwrap();
+            state
+                .subscribers
+                .attach(stream, *subscriber, Instant::now());
+            let initial = subscription_messages(&mut peer);
+            assert!(
+                matches!(&initial[0], SubscriptionMessage::Subscribed(subscribed)
+                if subscribed.snapshot.as_ref().unwrap().workspaces[0].workspace.persistent_id.is_none())
+            );
+            let lock = fs::File::open(registry_root.join("registry.lock")).unwrap();
+            lock.lock().unwrap();
+            let mut worker_registry = registry.clone();
+            if set_aside {
+                worker_registry.inject(Some(Fault::HandOffBusyRetry));
+            }
+            let mut worker = Worker::start(worker_registry).unwrap();
+            worker.submit(Operation::Register).unwrap();
+            state.registry_worker = Some(worker);
+            state.registry_pending = Some(super::RegistryPending::Recovery("s1".into()));
+            std::thread::sleep(Duration::from_millis(100));
             state.poll_registry(&inputs, &root, &root, "g1-00000000000000000000000000000001");
-            state.end_turn(Instant::now());
-            std::thread::sleep(Duration::from_millis(1));
+            assert!(
+                state.workspace_snapshot_in(None).unwrap().workspaces[0]
+                    .persistent_id
+                    .is_none()
+            );
+            // EON-C38: still pending while its registry is damaged and set aside,
+            // the retry registers it in the fresh registry under a new namespace.
+            // The lock is held until the retry pauses, so it always pauses.
+            if set_aside {
+                wait_until("registration did not retry", Duration::from_secs(5), || {
+                    registry_root.join(".tmp-test-retrying").exists()
+                });
+            }
+            drop(lock);
+            if set_aside {
+                fs::write(registry_root.join("junk.txt"), b"{}").unwrap();
+                let moved = registry.set_aside();
+                assert!(matches!(moved, Ok(SetAside::Moved { .. })), "{moved:?}");
+                fs::create_dir(&registry_root).unwrap();
+                fs::set_permissions(&registry_root, fs::Permissions::from_mode(0o700)).unwrap();
+                fs::write(registry_root.join(".tmp-test-release"), b"go").unwrap();
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while state.registry_pending.is_some() {
+                assert!(
+                    Instant::now() < deadline,
+                    "recovered registration did not retry"
+                );
+                state.poll_registry(&inputs, &root, &root, "g1-00000000000000000000000000000001");
+                state.end_turn(Instant::now());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let after = state.workspace_snapshot_in(None).unwrap();
+            let id = registry.list().unwrap().last().unwrap().id.clone();
+            assert_eq!(id[..32] != old.id[..32], set_aside);
+            assert_eq!(
+                after.workspaces[0].persistent_id.as_deref(),
+                Some(id.as_str())
+            );
+            assert_eq!(after.workspaces[0].registration_error, None);
+            assert_eq!(after.workspace, before.workspace);
+            assert_eq!(after.tabs, before.tabs);
+            let messages = subscription_messages(&mut peer);
+            assert!(messages.iter().any(|message| matches!(message,
+                SubscriptionMessage::Event(event) if matches!(&event.change,
+                    Change::Workspace { change: WorkspaceChange::Registered, workspace }
+                        if workspace.workspace.id == "s1" && workspace.workspace.persistent_id.as_deref() == Some(id.as_str())))), "{messages:?}");
+            drop((peer, state));
         }
-        let after = state.workspace_snapshot_in(None).unwrap();
-        let id = registry.list().unwrap().last().unwrap().id.clone();
-        assert_eq!(
-            after.workspaces[0].persistent_id.as_deref(),
-            Some(id.as_str())
-        );
-        assert_eq!(after.workspaces[0].registration_error, None);
-        assert_eq!(after.workspace, before.workspace);
-        assert_eq!(after.tabs, before.tabs);
-        let messages = subscription_messages(&mut peer);
-        assert!(messages.iter().any(|message| matches!(message,
-            SubscriptionMessage::Event(event) if matches!(&event.change,
-                Change::Workspace { change: WorkspaceChange::Registered, workspace }
-                    if workspace.workspace.id == "s1" && workspace.workspace.persistent_id.as_deref() == Some(id.as_str())))), "{messages:?}");
-        drop((peer, state));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -7108,8 +7369,7 @@ mod tests {
             control,
             session_registry::{Fault, Operation, Registry, Worker},
         };
-        let root = temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = TempDir::private();
         let inputs = crate::fixtures::inputs();
         let registry_root = root.join("registry");
         let mut registry = Registry::in_test_directory(registry_root.clone());
@@ -7146,10 +7406,10 @@ mod tests {
             super::await_initial_registration(&listener, &mut worker, &starting)
         });
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !registry_root.join(".tmp-test-waiting").exists() {
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        wait_until("registration did not wait", left, || {
+            registry_root.join(".tmp-test-waiting").exists()
+        });
         let control::ControlResponse::Lifecycle(
             eon_workspace_protocol::v51::LifecycleResponse::Runtime(status),
         ) = control::send_action(&socket, Action::Workspace(WorkspaceAction::InspectRuntime))
@@ -7180,7 +7440,6 @@ mod tests {
         }
         assert_eq!(registry.list().unwrap().len(), 2);
         assert!(!root.join("orbit.sock.record").exists());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -7207,7 +7466,8 @@ mod tests {
                 |_, _| Ok(Default::default()),
                 |_| Ok(()),
             )
-            .unwrap(),
+            .unwrap()
+            .0,
         );
         registry.inject(Some(Fault::WaitBeforeRecordPublication));
         state.registry_worker = Some(Worker::start(registry.clone()).unwrap());
@@ -7248,13 +7508,11 @@ mod tests {
             *pending = Some(stream);
         }
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !registry_root.join(".tmp-test-waiting").exists() {
-            assert!(
-                Instant::now() < deadline,
-                "worker did not reach the publication barrier"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_until(
+            "worker did not reach the publication barrier",
+            deadline.saturating_duration_since(Instant::now()),
+            || registry_root.join(".tmp-test-waiting").exists(),
+        );
         let replay = super::dispatch(
             super::Incoming::Request(request),
             &mut state,
@@ -7342,7 +7600,6 @@ mod tests {
             "only retained metadata may finish after Stop"
         );
         drop((client, listener, peer, state));
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// A supervisor keeps a `Subscribe`'s connection for the stream, which
@@ -7350,7 +7607,7 @@ mod tests {
     /// an ordinary failure reply (EON-C39).
     #[test]
     fn a_subscription_keeps_its_connection_and_changes_nothing() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let inputs = crate::fixtures::inputs();
         let workspace = WorkspaceSet::pending(
             root.clone(),
@@ -7510,7 +7767,6 @@ mod tests {
         peer.read_to_end(&mut rest).unwrap();
         assert!(!rest.is_empty());
         drop(state);
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// EON-C39: the events of a change an action makes are written to a
@@ -7528,7 +7784,6 @@ mod tests {
         assert_eq!(renames(&held), [Some("renamed".to_owned())], "{held:?}");
         drop(control);
         drop(state);
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// A deferred registry action completes on a later turn; the tending
@@ -7563,14 +7818,13 @@ mod tests {
         );
         drop(control);
         drop(state);
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// A pending window with one unfiltered subscriber that has read its
     /// snapshot, and that subscriber's end of the connection.
-    fn subscribed_window() -> (PathBuf, crate::cli::Inputs, SupervisorState, UnixStream) {
+    fn subscribed_window() -> (TempDir, crate::cli::Inputs, SupervisorState, UnixStream) {
         use eon_workspace_protocol::v51::SubscriptionMessage;
-        let root = temporary_directory();
+        let root = TempDir::new();
         let inputs = crate::fixtures::inputs();
         let workspace = WorkspaceSet::pending(
             root.clone(),
@@ -7777,7 +8031,7 @@ mod tests {
     #[test]
     fn attention_reaches_subscribers_in_the_loop_turn_that_polls_it() {
         use eon_workspace_protocol::v51::{AttentionState, Change, SubscriptionMessage};
-        let root = temporary_directory();
+        let root = TempDir::new();
         let inputs = crate::fixtures::inputs();
         let session = leased_orbit(
             &root,
@@ -7887,7 +8141,6 @@ mod tests {
         }
         stop_generation_sessions(&mut state, &root, LaunchMode::Workspace).unwrap();
         drop(state);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -8049,12 +8302,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn reload_venus(root: &Path, name: &str) -> PathBuf {
         let path = root.join(name);
-        fs::write(
+        script(
             &path,
-            format!("#!/bin/sh\n{}\nexec cat >/dev/null\n", ready_focus()),
-        )
-        .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            &format!("#!/bin/sh\n{}\nexec cat >/dev/null\n", ready_focus()),
+        );
         path
     }
 
@@ -8088,18 +8339,16 @@ mod tests {
                 .unwrap();
             let mut inputs = crate::fixtures::inputs();
             inputs.venus = root.join("venus");
-            fs::write(
+            script(
                 &inputs.venus,
-                format!(
+                &format!(
                     "#!/bin/sh\nprintf '%s\\n' \"$@\" >\"$0.$$.args\"\n\
                  if [ -e \"$0.reject-connected\" ]; then\n\
                    for arg; do [ \"$arg\" != connected ] || exit 9; done\n\
                  fi\n{}\nexec cat >/dev/null\n",
                     ready_focus()
                 ),
-            )
-            .unwrap();
-            fs::set_permissions(&inputs.venus, fs::Permissions::from_mode(0o700)).unwrap();
+            );
             let backend = root.join("codexbar");
             script(&backend, "printf broken");
             let initial_widgets: &[&str] = if reject_connected {
@@ -8404,7 +8653,6 @@ mod tests {
         );
         assert!(shown().is_none());
         drop(state);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -8453,17 +8701,15 @@ mod tests {
             );
             let failed = root.join("fail-admission");
             let newer = root.join("newer-venus");
-            fs::write(
+            script(
                 &newer,
-                format!(
+                &format!(
                     "#!/bin/sh\n[ ! -e '{}' ] || exit 7\n{}\nread -r _ <'{}'\nexit {outcome}\n",
                     failed.display(),
                     ready_focus(),
                     gate.display()
                 ),
-            )
-            .unwrap();
-            fs::set_permissions(&newer, fs::Permissions::from_mode(0o700)).unwrap();
+            );
             let layout = fixture.state.workspaces.as_ref().unwrap().snapshot();
             let run = fixture.state.sessions[0].run_id().to_owned();
             let host = orbit_pid(&fixture.state.sessions[0]);
@@ -8636,11 +8882,16 @@ mod tests {
         let attached = root.join("attached");
         let executable = std::env::current_exe().unwrap();
         inputs.venus = root.join("attaching-venus");
-        fs::write(&inputs.venus, format!(
-            "#!/bin/sh\n{}\nEON_RELOAD_ATTACH_ENDPOINT='{}' EON_RELOAD_ATTACH_RESULT='{}' exec '{}' --exact supervisor::tests::reload_attachment_process --nocapture >/dev/null\n",
-            ready_focus(), fixture.state.sessions[0].endpoint.display(), attached.display(), executable.display()
-        )).unwrap();
-        fs::set_permissions(&inputs.venus, fs::Permissions::from_mode(0o700)).unwrap();
+        script(
+            &inputs.venus,
+            &format!(
+                "#!/bin/sh\n{}\nEON_RELOAD_ATTACH_ENDPOINT='{}' EON_RELOAD_ATTACH_RESULT='{}' exec '{}' --exact supervisor::tests::reload_attachment_process --nocapture >/dev/null\n",
+                ready_focus(),
+                fixture.state.sessions[0].endpoint.display(),
+                attached.display(),
+                executable.display()
+            ),
+        );
         let command = venus_command(
             &inputs,
             &inputs.venus,
@@ -8667,14 +8918,11 @@ mod tests {
             .unwrap(),
         );
         let wait_for_attachment = |pid: u32| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while fs::read_to_string(&attached).ok().as_deref() != Some(&pid.to_string()) {
-                assert!(
-                    Instant::now() < deadline,
-                    "Venus {pid} did not attach and echo input"
-                );
-                thread::sleep(Duration::from_millis(5));
-            }
+            wait_until(
+                &format!("Venus {pid} did not attach and echo input"),
+                Duration::from_secs(5),
+                || fs::read_to_string(&attached).ok().as_deref() == Some(&pid.to_string()),
+            )
         };
         wait_for_attachment(fixture.state.venus.as_ref().unwrap().child.id());
         let layout = fixture.state.workspaces.as_ref().unwrap().snapshot();
@@ -8694,16 +8942,14 @@ mod tests {
             );
             let started = root.join(format!("{name}-pid"));
             let candidate = root.join(name);
-            fs::write(
+            script(
                 &candidate,
-                format!(
+                &format!(
                     "#!/bin/sh\nprintf '%s' \"$$\" >'{}'\nread -r _ <'{}'\n{failure}\n",
                     started.display(),
                     gate.display()
                 ),
-            )
-            .unwrap();
-            fs::set_permissions(&candidate, fs::Permissions::from_mode(0o700)).unwrap();
+            );
             let old_pid = fixture.state.venus.as_ref().unwrap().child.id();
             fs::remove_file(&attached).unwrap();
             let release = thread::spawn(move || {
@@ -8795,7 +9041,6 @@ mod tests {
         assert_eq!(state.workspaces.as_ref().unwrap().snapshot(), before);
         drop(control);
         drop(state);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -8819,7 +9064,7 @@ mod tests {
                     .contains(["EONW", "ORBS", "ORBF"][index])
             );
         }
-        let root = temporary_directory();
+        let root = TempDir::new();
         let path = reload_venus(&root, "venus");
         assert!(
             super::validate_reload(&inputs, &path, versions)
@@ -8838,7 +9083,6 @@ mod tests {
             .join(".")
             .join(bash.file_name().unwrap());
         assert!(super::validate_reload(&inputs, &noncanonical, versions).is_err());
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// The pane's attention and the window's queue, as Inspect shows them.
@@ -9048,7 +9292,7 @@ mod tests {
 
     #[test]
     fn native_peer_requires_the_current_live_presentation_identity() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let start = || {
             let mut command = Command::new("/bin/sh");
@@ -9107,7 +9351,6 @@ mod tests {
         assert!(!first.is_native_peer(peer));
         assert_eq!(principal(&first, peer), Principal::Owner, "an exited Venus");
         drop((first, second));
-        fs::remove_dir_all(root).unwrap();
     }
 
     const ADMISSION_GENERATION: &str = "g1-00000000000000000000000000000001";
@@ -9184,6 +9427,113 @@ mod tests {
         )
     }
 
+    fn lease_test_popup(state: &mut SupervisorState, root: &Path, entry: &str) -> UnixStream {
+        state
+            .workspaces
+            .as_mut()
+            .unwrap()
+            .dispatch(
+                "show",
+                None,
+                crate::workspace::tests::invoke("t1", entry),
+                crate::workspace::tests::prepared,
+                |_| Ok(()),
+            )
+            .unwrap();
+        let (popup, peer, _) = sessions::tests::tombstoned_session(
+            root,
+            2,
+            orbit_protocol::management::TerminationReason::ExplicitStop,
+        );
+        state.sessions.push(popup);
+        peer
+    }
+
+    #[test]
+    fn dismissing_the_windows_last_transient_popup_replies_ended() {
+        use eon_workspace_protocol::v51::PopupTarget;
+
+        let root = TempDir::new();
+        let inputs = crate::fixtures::inputs();
+        let (mut state, pane, _) = leased_window(&root);
+        let peer = lease_test_popup(&mut state, &root, "anima");
+        drop(pane);
+        super::reap_finished_sessions(&mut state, &inputs, &root).unwrap();
+        let snapshot = state.workspace_snapshot().unwrap();
+        let tab = &snapshot.tabs[0];
+        assert!(tab.columns.is_empty());
+        let action = Action::DismissPopup(PopupTarget {
+            tab: tab.id.clone(),
+            instance: tab.selected_popup.clone().unwrap(),
+        });
+        drop(peer);
+        let (reply, shutdown) = super::dispatch_control_request(
+            super::Request {
+                id: "dismiss".into(),
+                caller: None,
+                action,
+            },
+            &mut state,
+            &inputs,
+            &root,
+            &root,
+            ADMISSION_GENERATION,
+        );
+        assert!(
+            shutdown
+                && matches!(
+                    reply,
+                    super::ControlResponse::Workspace(super::Response::Ended(_))
+                ),
+            "{reply:?}"
+        );
+        assert!(state.workspace_snapshot().is_none());
+    }
+
+    #[test]
+    fn failed_automatic_popup_stop_keeps_the_popup_after_either_pane_end() {
+        for natural in [false, true] {
+            let root = TempDir::new();
+            let (mut state, pane_peer, pane) = leased_window(&root);
+            state.attention = Some(crate::attention::Attention::new(true));
+            let popup_peer = lease_test_popup(&mut state, &root, "files");
+            let record = sessions::tests::record(&state.sessions[1]);
+            fs::set_permissions(record, fs::Permissions::from_mode(0o644)).unwrap();
+            drop((pane_peer, popup_peer));
+            if natural {
+                reap_finished_sessions(&mut state, &crate::fixtures::inputs(), &root).unwrap();
+                assert!(
+                    read_logs(&root.join("logs"))
+                        .contains("Cannot close idle popups after an exit")
+                );
+            } else {
+                state.sessions[0] = leased_orbit(&root, "exec sleep 30");
+                let terminal = &state.sessions[0];
+                let request = super::Request {
+                    id: "close".into(),
+                    caller: Some(sessions::terminal_identity(&terminal.id, terminal.run_id())),
+                    action: Action::ClosePane { pane: pane.clone() },
+                };
+                let error = super::close_workspace_pane(
+                    &request,
+                    &pane,
+                    &mut state,
+                    &root,
+                    ADMISSION_GENERATION,
+                )
+                .unwrap_err();
+                assert_eq!(error.code, "pane-close-failed");
+            }
+            let tab = &state.workspace_snapshot().unwrap().tabs[0];
+            assert!(tab.columns.is_empty());
+            assert_eq!(tab.selected_popup.as_ref(), Some(&tab.popups[0].id));
+            let [popup] = state.sessions.as_slice() else {
+                panic!("only the popup survives");
+            };
+            assert_eq!(popup.id, tab.popups[0].session);
+        }
+    }
+
     /// The fixture popups and a Scrollback entry, `scrollback`.
     fn scrollback_catalog() -> crate::managed_environment::PopupCatalog {
         let mut catalog = crate::fixtures::inputs().defaults.popups;
@@ -9223,7 +9573,7 @@ mod tests {
     fn a_capture_answers_reads_as_dispatch_does() {
         use super::{ControlResponse, LifecycleResponse, WorkspaceAction};
         use eon_workspace_protocol::v51::{BusyTerminals, Response};
-        let root = temporary_directory();
+        let root = TempDir::new();
         let (mut state, peer, _) = leased_window(&root);
         let inputs = crate::fixtures::inputs();
         let caller = sessions::terminal_identity(&state.sessions[0].id, state.sessions[0].run_id());
@@ -9305,13 +9655,12 @@ mod tests {
             .is_some()
         );
         drop((state, peer));
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// A Stop in the operation makes the state before it wrong to answer from.
     #[test]
     fn a_stop_ends_the_start_capture() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let (mut state, peer, _) = leased_window(&root);
         let inputs = crate::fixtures::inputs();
         let capture = super::capture_reads(&mut state, &inputs, None);
@@ -9333,7 +9682,6 @@ mod tests {
         );
         assert!(!state.start_pump.armed());
         drop((state, peer));
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// The failure code of a refused reply, in whichever framing it came.
@@ -9495,7 +9843,7 @@ mod tests {
             }),
         ];
         for (effect, action) in cases {
-            let root = temporary_directory();
+            let root = TempDir::new();
             let (mut state, peer, pane) = leased_window(&root);
             let tab = state.workspaces.as_ref().unwrap().snapshot().tabs[0]
                 .id
@@ -9517,7 +9865,6 @@ mod tests {
                 "{action:?} wrote a snapshot"
             );
             drop((state, peer));
-            fs::remove_dir_all(root).unwrap();
         }
 
         // The Reserved Stop.
@@ -9566,7 +9913,7 @@ mod tests {
                 )
             }),
         ] {
-            let root = temporary_directory();
+            let root = TempDir::new();
             let (mut state, mut peer, pane) = leased_window(&root);
             let action = match action {
                 Action::ReadTerminal { .. } => Action::ReadTerminal { target: pane },
@@ -9580,7 +9927,6 @@ mod tests {
             let request = orbit.join().unwrap();
             assert!(expected(&request), "{action:?} sent {request:?}");
             drop(state);
-            fs::remove_dir_all(root).unwrap();
         }
     }
 
@@ -9679,7 +10025,7 @@ mod tests {
         }
 
         // A request path reports reconciliation and records no exit itself.
-        let root = temporary_directory();
+        let root = TempDir::new();
         let (mut state, peer, _) = leased_window(&root);
         drop(peer);
         let request = super::Request {
@@ -9699,12 +10045,27 @@ mod tests {
         super::reconcile(&mut state, &inputs, &root);
         assert!(state.sessions.is_empty(), "the turn records the exit");
         drop(state);
-        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_start_after_pair_exit_retires_the_command_during_reconciliation() {
+        let source = crate::workspace::checkpoint::tests::source_b();
+        let reason = orbit_protocol::management::TerminationReason::NaturalExit;
+        let (pair, peer, _) = sessions::tests::tombstoned_session(&source.runtime, 2, reason);
+        drop(peer);
+        let mut state = admission_state(&source.runtime, Some(source.set), vec![pair]);
+        state.initial_child.push("initial-command".into());
+        let mut inputs = crate::fixtures::inputs();
+        inputs.presentation_protocols = Err("injected pre-spawn failure".into());
+        super::reconcile(&mut state, &inputs, &source.root);
+        assert!(state.sessions.is_empty());
+        assert!(state.initial_child.is_empty());
+        fs::remove_dir_all(source.root).unwrap();
     }
 
     #[test]
     fn caller_free_lifecycle_inspection_does_not_reconcile_an_exited_terminal() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let (mut state, peer, _) = leased_window(&root);
         drop(peer);
         let before = observable(&state);
@@ -9741,14 +10102,13 @@ mod tests {
             "the normal turn reconciles the exit"
         );
         drop(state);
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Codex 5: the refusals that precede admission keep their failures.
     #[test]
     fn failures_before_admission_are_unchanged() {
         use crate::managed_environment::TerminalAccess;
-        let root = temporary_directory();
+        let root = TempDir::new();
         let read = Action::ReadTerminal {
             target: "pane-1".into(),
         };
@@ -9796,7 +10156,6 @@ mod tests {
         assert_eq!(refusal(&reply), Some("unavailable"));
         assert!(lease_untouched(&peer));
         drop((stopping, peer));
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// EON-C36: `terminal_access = "none"` refuses a focused, forced key in
@@ -9908,7 +10267,6 @@ mod tests {
             })
         ));
         drop(state);
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// EON-C31: a replacement Venus inherits no focus report, and one whose
@@ -10067,9 +10425,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn detach_notice_counts_the_terminal_started_by_pair_dismissal() {
-        let root = temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-        let pair_root = temporary_directory();
+        let root = TempDir::private();
+        let pair_root = TempDir::new();
         let mut inputs = crate::fixtures::inputs();
         inputs.orbit = std::env::var_os("ORBIT_BIN").unwrap().into();
         let workspace = WorkspaceSet::pending(
@@ -10143,8 +10500,6 @@ mod tests {
         let tab = state.workspaces.as_ref().unwrap().snapshot().tabs[0].clone();
         stop_generation_sessions(&mut state, &root, LaunchMode::Workspace).unwrap();
         drop(state);
-        fs::remove_dir_all(root).unwrap();
-        fs::remove_dir_all(pair_root).unwrap();
         assert!(!tab.pending);
         assert_eq!(tab.popups.len(), 1);
         assert_eq!(tab.selected_popup, None);
@@ -10156,9 +10511,8 @@ mod tests {
     fn hiding_files_cancels_startup_and_leave_in_the_action_reply() {
         use eon_workspace_protocol::v51::{PopupTarget, Response};
 
-        let root = temporary_directory();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-        let pair_root = temporary_directory();
+        let root = TempDir::private();
+        let pair_root = TempDir::new();
         let mut inputs = crate::fixtures::inputs();
         inputs.orbit = std::env::var_os("ORBIT_BIN").unwrap().into();
         let workspace = WorkspaceSet::pending(
@@ -10211,8 +10565,6 @@ mod tests {
         let leave_at_reply =
             crate::pair::drive_leave(&mut state.sessions[0], true, Instant::now(), &state.log);
         stop_generation_sessions(&mut state, &root, LaunchMode::Workspace).unwrap();
-        fs::remove_dir_all(root).unwrap();
-        fs::remove_dir_all(pair_root).unwrap();
         let super::ControlResponse::Workspace(reply) = reply else {
             panic!("hide returned a lifecycle reply");
         };
@@ -10260,18 +10612,15 @@ mod tests {
 
     #[test]
     fn a_terminal_whose_stop_fails_during_a_close_ends_or_stays_only_in_its_tab() {
-        let roots = [
-            temporary_directory(),
-            temporary_directory(),
-            temporary_directory(),
-        ];
+        let roots = [TempDir::new(), TempDir::new(), TempDir::new()];
         let mut sessions = roots
             .iter()
             .map(|root| leased_orbit(root, "exec sleep 30"))
             .collect::<Vec<_>>();
         sessions[1].id = "terminal-2".into();
         sessions[2].id = "terminal-3".into();
-        let log = DiagnosticLog::open_in(Ok(roots[0].join("logs")), "g1-test", "eon");
+        let mut state = end_status_test_state(sessions, &roots[0].join("logs"));
+        let sessions = &mut state.sessions;
         // A dead worker sends Orbit down its failure path, which removes its
         // Live record and publishes no result: the run reconciles as ended.
         let first_orbit_log = sessions[0].orbit_log.clone().unwrap();
@@ -10280,23 +10629,18 @@ mod tests {
         let pending = ready.with_extension("quick.initial.pending");
         fs::write(&ready, b"").unwrap();
         kill_worker(&sessions[0]);
-        let deadline = Instant::now() + Duration::from_secs(5);
         let record = sessions::tests::record(&sessions[0]);
-        while record.exists() {
-            assert!(Instant::now() < deadline, "Orbit kept its Live record");
-            std::thread::yield_now();
-        }
+        wait_until("Orbit kept its Live record", Duration::from_secs(5), || {
+            !record.exists()
+        });
         assert_eq!(
-            stop_owned_session(&mut sessions, "terminal-1", &log),
+            stop_owned_session(sessions, "terminal-1", &state.log),
             Ok(Some(1))
         );
         assert_eq!(sessions.len(), 2);
         assert!(!pending.exists(), "dead Orbit left a pending fzf request");
         assert!(!ready.exists(), "dead Orbit left an fzf ready marker");
-        let owner_loss = fs::read_dir(roots[0].join("logs"))
-            .unwrap()
-            .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
-            .collect::<String>();
+        let owner_loss = read_logs(&roots[0].join("logs"));
         assert!(
             owner_loss.lines().any(|line| {
                 line.contains("terminal terminal-1 ended without a terminal result (Orbit status 137); Orbit exited without publishing a terminal result")
@@ -10311,45 +10655,12 @@ mod tests {
         let second_orbit_log = sessions[0].orbit_log.clone().unwrap();
         let record = sessions::tests::record(&sessions[0]).to_path_buf();
         fs::set_permissions(&record, fs::Permissions::from_mode(0o644)).unwrap();
-        let error = stop_owned_session(&mut sessions, "terminal-2", &log).unwrap_err();
+        let error = stop_owned_session(sessions, "terminal-2", &state.log).unwrap_err();
         assert!(
             error.ends_with(&format!("; Orbit log: {}", second_orbit_log.display())),
             "{error}"
         );
         assert_eq!(sessions.len(), 2);
-        let mut state = SupervisorState {
-            created_build: "g1-00000000000000000000000000000001".into(),
-            active_build: "g1-00000000000000000000000000000001".into(),
-            failed_starts: sessions::FailedStarts::default(),
-            start_pump: Default::default(),
-            registry_worker: None,
-            registry_pending: None,
-            started_at: 1,
-            window: None,
-            running: None,
-            component_generation: "g1-00000000000000000000000000000001".into(),
-            application_id: String::new(),
-            decorations: false,
-            workspaces: None,
-            sessions,
-            venus: None,
-            venus_path: None,
-            initial_child: Vec::new(),
-            initial_status: None,
-            stopping: None,
-            reconciliation: None,
-            quotas: None,
-            attention: None,
-            pane_labels: super::super::pane_labels::Labels::default(),
-            agents: window_agents(),
-            notices: crate::notification::Notices::default(),
-            subscribers: crate::subscriptions::Subscribers::new("g1-test"),
-            scrollback: crate::scrollback::Snapshots::new(Path::new("/unused")),
-            editor_sockets: Sockets::default(),
-            pair_dispatches: crate::pair::Dispatches::default(),
-            visits: Vec::new(),
-            log,
-        };
         let inputs = crate::fixtures::inputs();
         for _ in 0..2 {
             assert_eq!(
@@ -10358,10 +10669,7 @@ mod tests {
             );
         }
         assert_eq!(state.sessions.len(), 2);
-        let log = fs::read_dir(roots[0].join("logs"))
-            .unwrap()
-            .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
-            .collect::<String>();
+        let log = read_logs(&roots[0].join("logs"));
         assert_eq!(
             log.matches("terminal terminal-2 stays in its tab after a failed stop")
                 .count(),
@@ -10372,9 +10680,6 @@ mod tests {
             Ok(None)
         );
         fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
-        for root in roots {
-            fs::remove_dir_all(root).unwrap();
-        }
     }
 
     #[test]
@@ -10382,7 +10687,7 @@ mod tests {
         // Each child ignores SIGHUP, so its Orbit waits out the 500 ms grace
         // before SIGKILL (ORB-C12): stopped one at a time, the seven healthy
         // terminals the close names would take 3.5 seconds.
-        let roots = (0..9).map(|_| temporary_directory()).collect::<Vec<_>>();
+        let roots = (0..9).map(|_| TempDir::new()).collect::<Vec<_>>();
         let mut sessions = roots
             .iter()
             .map(|root| leased_orbit(root, "trap '' HUP; exec sleep 30"))
@@ -10408,7 +10713,8 @@ mod tests {
         .collect::<Vec<_>>();
 
         let started = Instant::now();
-        let (ended, errors) = stop_owned_sessions(&mut sessions, &ids, &log);
+        let (ended, errors) =
+            stop_owned_sessions(&mut sessions, &ids, &log, SESSION_CLEANUP_TIMEOUT);
         let elapsed = started.elapsed();
         assert!(
             elapsed < Duration::from_millis(2500),
@@ -10447,14 +10753,11 @@ mod tests {
             Ok(None)
         );
         fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
-        for root in roots {
-            fs::remove_dir_all(root).unwrap();
-        }
     }
 
     #[test]
     fn a_close_waits_for_unreconciled_ends_within_one_shared_bound() {
-        let roots = (0..3).map(|_| temporary_directory()).collect::<Vec<_>>();
+        let roots = (0..3).map(|_| TempDir::new()).collect::<Vec<_>>();
         let mut sessions = roots
             .iter()
             .map(|root| leased_orbit(root, "exec sleep 30"))
@@ -10470,7 +10773,8 @@ mod tests {
         let ids = ["terminal-1", "terminal-2", "terminal-3"].map(String::from);
 
         let started = Instant::now();
-        let (ended, errors) = stop_owned_sessions(&mut sessions, &ids, &log);
+        let (ended, errors) =
+            stop_owned_sessions(&mut sessions, &ids, &log, SESSION_CLEANUP_TIMEOUT);
         let elapsed = started.elapsed();
         assert!(
             elapsed < SESSION_CLEANUP_TIMEOUT + Duration::from_millis(1500),
@@ -10490,18 +10794,11 @@ mod tests {
         for session in &mut sessions {
             sessions::tests::end_stalled(session);
         }
-        for root in roots {
-            fs::remove_dir_all(root).unwrap();
-        }
     }
 
     #[test]
     fn a_terminal_whose_own_exit_cannot_be_reconciled_stays_only_in_its_tab() {
-        let roots = [
-            temporary_directory(),
-            temporary_directory(),
-            temporary_directory(),
-        ];
+        let roots = [TempDir::new(), TempDir::new(), TempDir::new()];
         let go = roots[0].join("go");
         let mut sessions = vec![
             leased_orbit(
@@ -10523,50 +10820,15 @@ mod tests {
         // then no longer validates.
         let orbit = orbit_pid(&sessions[0]);
         fs::write(&go, "").unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !crate::platform::process(orbit.cast_unsigned())
-            .unwrap()
-            .expect("Orbit was reaped")
-            .ended
-        {
-            assert!(std::time::Instant::now() < deadline, "Orbit never exited");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_until("Orbit never exited", Duration::from_secs(5), || {
+            crate::platform::process(orbit.cast_unsigned())
+                .unwrap()
+                .expect("Orbit was reaped")
+                .ended
+        });
         let record = sessions::tests::record(&sessions[0]).to_path_buf();
         fs::set_permissions(&record, fs::Permissions::from_mode(0o644)).unwrap();
-        let mut state = SupervisorState {
-            created_build: "g1-00000000000000000000000000000001".into(),
-            active_build: "g1-00000000000000000000000000000001".into(),
-            failed_starts: sessions::FailedStarts::default(),
-            start_pump: Default::default(),
-            registry_worker: None,
-            registry_pending: None,
-            started_at: 1,
-            window: None,
-            running: None,
-            component_generation: "g1-00000000000000000000000000000001".into(),
-            application_id: String::new(),
-            decorations: false,
-            workspaces: None,
-            sessions,
-            venus: None,
-            venus_path: None,
-            initial_child: Vec::new(),
-            initial_status: None,
-            stopping: None,
-            reconciliation: None,
-            quotas: None,
-            attention: None,
-            pane_labels: super::super::pane_labels::Labels::default(),
-            agents: window_agents(),
-            notices: crate::notification::Notices::default(),
-            subscribers: crate::subscriptions::Subscribers::new("g1-test"),
-            scrollback: crate::scrollback::Snapshots::new(Path::new("/unused")),
-            editor_sockets: Sockets::default(),
-            pair_dispatches: crate::pair::Dispatches::default(),
-            visits: Vec::new(),
-            log: DiagnosticLog::open_in(Ok(roots[0].join("logs")), "g1-test", "eon"),
-        };
+        let mut state = end_status_test_state(sessions, &roots[0].join("logs"));
         let inputs = crate::fixtures::inputs();
         for _ in 0..2 {
             assert_eq!(
@@ -10581,12 +10843,7 @@ mod tests {
         );
         assert!(retry.elapsed() < std::time::Duration::from_secs(1));
         assert_eq!(state.sessions.len(), 3);
-        let log = || {
-            fs::read_dir(roots[0].join("logs"))
-                .unwrap()
-                .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
-                .collect::<String>()
-        };
+        let log = || read_logs(&roots[0].join("logs"));
         assert_eq!(
             log()
                 .matches("terminal terminal-1 stays in its tab until its end reconciles")
@@ -10626,14 +10883,11 @@ mod tests {
             stop_owned_session(&mut state.sessions, "terminal-2", &state.log),
             Ok(None)
         );
-        for root in roots {
-            fs::remove_dir_all(root).unwrap();
-        }
     }
 
     #[test]
     fn orbit_stderr_is_logged_and_owner_loss_names_the_file() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let launcher = root.join("orbit-with-stderr");
         script(
             &launcher,
@@ -10718,12 +10972,11 @@ mod tests {
             failure.ends_with(&format!("; Orbit log: {}", orbit_log.display())),
             "{failure}"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_generation_stop_that_loses_orbit_names_its_log() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let session = leased_orbit(&root, "exec sleep 30");
         let orbit_log = session.orbit_log.clone().unwrap();
         kill_worker(&session);
@@ -10785,7 +11038,6 @@ mod tests {
             1,
             "{supervisor_log}"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// After a failed Stop, Eon names the window by its durable ID, never
@@ -10893,7 +11145,7 @@ mod tests {
     #[test]
     fn recovery_stops_a_pending_pair_but_adopts_a_committed_one() {
         for pending in [true, false] {
-            let root = temporary_directory();
+            let root = TempDir::new();
             let mut session = leased_orbit(&root, "exec sleep 30");
             let endpoint = session.endpoint.clone();
             let marker = sessions::pending_pair_marker(&endpoint);
@@ -10982,7 +11234,6 @@ mod tests {
                     Ok(None)
                 );
             }
-            fs::remove_dir_all(root).unwrap();
         }
     }
 
@@ -10993,7 +11244,7 @@ mod tests {
         };
         use std::time::{Duration, Instant};
 
-        let root = temporary_directory();
+        let root = TempDir::new();
         let snapshot = Snapshot {
             focus: None,
             input_lock: crate::fixtures::input_lock(),
@@ -11104,17 +11355,11 @@ mod tests {
                 .unwrap()
                 .contains("Eon Desktop exited: signal: 9 (SIGKILL)")
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn diagnostic_log_keeps_presentation_stderr_and_exit_signal() {
-        use std::{
-            thread,
-            time::{Duration, Instant},
-        };
-
-        let root = temporary_directory();
+        let root = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let mut command = Command::new("/bin/sh");
         command.args([
@@ -11130,11 +11375,9 @@ mod tests {
             &log,
         )
         .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while process.exited().unwrap().is_none() {
-            assert!(Instant::now() < deadline);
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_until("presentation did not exit", Duration::from_secs(5), || {
+            process.exited().unwrap().is_some()
+        });
         drop(process);
         let path = fs::read_dir(root.join("logs"))
             .unwrap()
@@ -11153,7 +11396,6 @@ mod tests {
         assert!(text.contains("Eon Desktop started: pid "), "{text}");
         assert!(output < exit, "{text}");
         assert_eq!(text.matches("Eon Desktop exited").count(), 1, "{text}");
-        fs::remove_dir_all(root).unwrap();
     }
 
     fn terminal_presentation(
@@ -11213,7 +11455,7 @@ mod tests {
     fn version_badge_uses_supervising_product_and_visibility_at_each_launch() {
         let mut inputs = crate::fixtures::inputs();
         inputs.version = "9.8.7-alpha.2+proof";
-        let root = temporary_directory();
+        let root = TempDir::new();
         let launch_input = |inputs: &crate::Inputs, mode: LaunchMode, flag: &str| {
             let command = venus_command(
                 inputs,
@@ -11525,13 +11767,12 @@ mod tests {
             assert!(failure.contains(error), "{source:?}: {failure}");
             assert!(window_bar(LaunchMode::Terminal, &root, &inputs, None).is_ok());
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn configured_typography_reaches_both_product_launches() {
         let inputs = crate::fixtures::inputs();
-        let root = temporary_directory();
+        let root = TempDir::new();
         fs::write(
             root.join("config.toml"),
             r#"
@@ -11585,13 +11826,12 @@ rows = 30
                     "30"
                 ]));
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn configured_cursor_tail_reaches_both_product_launches() {
         let inputs = crate::fixtures::inputs();
-        let root = temporary_directory();
+        let root = TempDir::new();
         for value in ["random", "preset:ice", "custom:#12ABCF"] {
             fs::write(
                 root.join("config.toml"),
@@ -11689,13 +11929,12 @@ rows = 30
             .get_args()
             .all(|argument| argument != "--cursor-trail-color")
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn padding_color_configuration_reaches_each_launch() {
         let inputs = crate::fixtures::inputs();
-        let root = temporary_directory();
+        let root = TempDir::new();
         for value in [
             None,
             Some("extend"),
@@ -11754,13 +11993,12 @@ rows = 30
                     .contains("padding_color")
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn configured_outline_widths_reach_only_workspace_launches() {
         let inputs = crate::fixtures::inputs();
-        let root = temporary_directory();
+        let root = TempDir::new();
         for setting in ["border_width", "focus_border_width"] {
             let flag = format!("--{}", setting.replace('_', "-"));
             for value in [None, Some(1), Some(2), Some(3)] {
@@ -11818,13 +12056,12 @@ rows = 30
                 );
             }
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn configured_focus_color_reaches_only_workspace_launches() {
         let inputs = crate::fixtures::inputs();
-        let root = temporary_directory();
+        let root = TempDir::new();
         for value in [None, Some("preset:ice"), Some("custom:#12ABCF")] {
             fs::write(
                 root.join("config.toml"),
@@ -11898,13 +12135,12 @@ rows = 30
                     .any(|pair| pair == ["--focus-color", value])
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn configured_panel_heading_reaches_workspace_launches_and_rereads_on_reopen() {
         let inputs = crate::fixtures::inputs();
-        let root = temporary_directory();
+        let root = TempDir::new();
         // The reopen path uses this same resolver and command projection.
         for (source, expected) in [
             ("", "connected"),
@@ -11961,13 +12197,12 @@ rows = 30
                     .unwrap_err();
             assert!(error.contains("heading"), "{error}");
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn configured_pane_frames_reach_only_workspace_launches() {
         let inputs = crate::fixtures::inputs();
-        let root = temporary_directory();
+        let root = TempDir::new();
         for (source, expected) in [
             ("", "true"),
             ("[terminal]\npane_frames = true\n", "true"),
@@ -12017,13 +12252,12 @@ rows = 30
                     .contains("pane_frames")
             );
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn configured_local_host_detection_reaches_every_launch() {
         let inputs = crate::fixtures::inputs();
-        let root = temporary_directory();
+        let root = TempDir::new();
         for (source, expected) in [
             ("", "true"),
             ("[terminal]\ndetect_local_hosts = false\n", "false"),
@@ -12066,7 +12300,6 @@ rows = 30
                 .unwrap_err()
                 .contains("detect_local_hosts")
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -12269,7 +12502,7 @@ rows = 30
 
     #[test]
     fn runtime_directory_is_private() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let runtime = root.join("runtime");
 
         prepare_runtime(&runtime).unwrap();
@@ -12287,12 +12520,11 @@ rows = 30
             )
         );
         assert_eq!(fs::metadata(&runtime).unwrap().mode() & 0o777, 0o777);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn configuration_directory_is_private_only_when_created() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let config = root.join("config");
 
         prepare_configuration(&config).unwrap();
@@ -12301,7 +12533,6 @@ rows = 30
         fs::set_permissions(&config, fs::Permissions::from_mode(0o755)).unwrap();
         prepare_configuration(&config).unwrap();
         assert_eq!(fs::metadata(&config).unwrap().mode() & 0o777, 0o755);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -12362,7 +12593,7 @@ rows = 30
 
     #[test]
     fn a_signalled_initial_command_sets_initial_status_and_logs_signal() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let go = root.join("go");
         let session = leased_orbit(
             &root,
@@ -12373,14 +12604,11 @@ rows = 30
         );
         let orbit = orbit_pid(&session).cast_unsigned();
         fs::write(&go, "").unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !crate::platform::process(orbit)
-            .unwrap()
-            .is_some_and(|process| process.ended)
-        {
-            assert!(std::time::Instant::now() < deadline, "Orbit never exited");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_until("Orbit never exited", Duration::from_secs(5), || {
+            crate::platform::process(orbit)
+                .unwrap()
+                .is_some_and(|process| process.ended)
+        });
 
         let record_bytes = fs::read(sessions::tests::record(&session)).unwrap();
         let record = orbit_protocol::management::decode_record(&record_bytes).unwrap();
@@ -12415,12 +12643,11 @@ rows = 30
             }),
             "{log}"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn an_orbit_killed_by_signal_reports_status_one_and_logs_orbit_signal() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let session = leased_orbit(&root, "exec sleep 30");
         let orbit_log = session.orbit_log.clone().unwrap();
         let orbit = orbit_pid(&session);
@@ -12448,12 +12675,11 @@ rows = 30
             }),
             "{log}"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_recovered_orbit_without_known_exit_logs_unknown_status_and_reports_one() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let launcher = root.join("orbit-grandchild");
         script(
             &launcher,
@@ -12505,12 +12731,11 @@ rows = 30
             rustix::process::Pid::from_raw(sh_pid),
             rustix::process::WaitOptions::empty(),
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_signalled_program_reconciled_during_close_logs_its_signal() {
-        let root = temporary_directory();
+        let root = TempDir::new();
         let go = root.join("go");
         let session = leased_orbit(
             &root,
@@ -12521,14 +12746,11 @@ rows = 30
         );
         let orbit = orbit_pid(&session).cast_unsigned();
         fs::write(&go, "").unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !crate::platform::process(orbit)
-            .unwrap()
-            .is_some_and(|process| process.ended)
-        {
-            assert!(std::time::Instant::now() < deadline, "Orbit never exited");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_until("Orbit never exited", Duration::from_secs(5), || {
+            crate::platform::process(orbit)
+                .unwrap()
+                .is_some_and(|process| process.ended)
+        });
 
         let log_root = root.join("logs");
         let log = DiagnosticLog::open_in(Ok(log_root.clone()), "g1-test", "eon");
@@ -12549,6 +12771,5 @@ rows = 30
             }),
             "{supervisor_log}"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -804,8 +804,12 @@ names its socket. CLI JSON names a session `session` and a terminal
     VEN-C8). The admitted detach shortcut works while the prompt is open. While
     other sessions remain, the prompt shows too, with EON-C33's wording:
     "This closes session NAME and stops N terminals." and "Enter Close ·
-    Esc Cancel". The prompt follows the current snapshot, so an open prompt
-    re-words when the session count changes. If the snapshot gains a tab
+    Esc Cancel". For the last pane with remaining popups, the prompt
+    instead reads "Close the last pane?" and says that closing it may quit
+    the window or close the named session if no popup stays open, with
+    "Enter Close · Esc Cancel". The prompt follows the current snapshot, so
+    an open prompt re-words when the session count or the target's popups
+    change. If the snapshot gains a tab
     while the prompt is open, Enter closes only the named tab and the window
     stays. When the setting is false, a final close happens at once.
     Venus receives the setting as a launch argument (VEN-C8).
@@ -886,17 +890,21 @@ names its socket. CLI JSON names a session `session` and a terminal
     session (EON-C10), independently of the caller's tab and the active tab.
     Eon stops that pane's terminal and prunes its confirmed end through the
     normal terminal-exit owner, so its column, its tab and focus follow the
-    ended-terminal rules below. Closing the final tab's last pane acts as
-    final-tab close does, stopping that tab's popups with it. While a popup
-    or picker covers the target tab, a close without a calling terminal is
-    unavailable; a validated calling terminal of the addressed session may
-    close a non-last pane in that tab, leaving its popup shown and selected,
-    but may not close the tab's last pane. A close in a background tab
+    ended-terminal rules below. While a popup or picker covers the target
+    tab, a close without a calling terminal is unavailable. A validated
+    calling terminal of the addressed session may close an exact pane
+    beneath a popup, leaving it shown while panes remain. The last pane
+    can be closed beneath a keep-alive popup and follows the ended-terminal
+    rule below. A transient popup covering the last pane still makes its
+    explicit close unavailable. A close in a background tab
     preserves the active tab's selection and popup and never shows another
     session or moves desktop focus. A close in the active tab keeps every
     surviving selected identity when possible and otherwise follows the
-    ended-terminal rules. A failed stop reports failure and keeps the pane;
-    a terminal that ended naturally during the request is reconciled as an
+    ended-terminal rules. If the pane's stop is unconfirmed, the close
+    reports failure and keeps the pane. If popup cleanup fails after the
+    pane's end is confirmed, the close reports failure with the pane
+    removed and unconfirmed popups tracked under the ended-terminal rules.
+    A terminal that ended naturally during the request is reconciled as an
     exit. When bound (EON-C20), Venus maps Alt+W directly to the
     selected pane without a mode;
     `eon pane close PANE` sends the same target-bearing EONW action.
@@ -908,10 +916,10 @@ names its socket. CLI JSON names a session `session` and a terminal
     included, with the end `session` while other sessions remain (EON-C33)
     and `window` otherwise. With the end `window` the scope also lists every
     live run of the generation that no tab tracks, such as a terminal that
-    became ready after its start timed out. Pane close's popup rule applies
-    with the column in the pane's place: while a popup or picker covers the
-    tab, a close without a calling terminal is `unavailable`, and a validated
-    calling terminal may close a column but not the tab's only one. An
+    became ready after its start timed out. While a popup or picker covers
+    the tab, a close without a calling terminal is `unavailable`, and a
+    validated calling terminal may close any column except the tab's only
+    one. An
     unknown pane fails `unknown-pane`; a scope whose untracked runs cannot be
     listed fails `column-close-failed`. Both stop nothing.
 
@@ -951,9 +959,34 @@ names its socket. CLI JSON names a session `session` and a terminal
     `column-close-failed` naming it, and the window stays for a Stop, as an
     incomplete Stop does (EON-C11). A terminal that does not end fails
     `column-close-failed` and stays in its tab.
-  - Ended terminals leave no dead pane or empty tab; focus moves deterministically
-    to the same identity when possible, otherwise the following sibling at the
-    removed index, otherwise the preceding sibling. A session left empty
+  - When an established tab's last pane ends, on its own or by a pane
+    close, Runtime applies EON-C11's busy-close test to every remaining
+    popup terminal. If any are busy, it keeps the tab and shows its most
+    recently shown busy popup. Keep-alive popups stay running. If that
+    selection displaces a shown idle transient, Runtime first confirms
+    that transient's stop. If the stop fails, it keeps the transient shown,
+    preserves the busy popup, and reports the failure. A never-shown
+    popup follows those already shown, in the tab's existing popup order.
+    After in-place supervisor replacement, the restored shown popup starts
+    the new show order and remaining popups fall back to inventory order.
+    If all are idle, it stops the remaining popup runs together and closes
+    the tab after their ends are confirmed. Automatic popup stops share a
+    five-second bound. A failed stop keeps the unconfirmed runs tracked and
+    shows a surviving popup. A requested close returns the failure. On a
+    natural exit, Runtime records the failure in its window diagnostic log.
+    The same rule applies when a pane-less tab's shown popup ends on its
+    own. An explicit close of a tab, column or session or dismissal of a
+    transient popup stops only its own scope. When its confirmed ends
+    leave a tab with only surviving popups, Runtime shows a
+    survivor, preferring the most recently shown busy one if available.
+    The transition changes no other tab's popup, shown session or desktop
+    focus, except for the focus rules on removal below.
+  - Every published tab has a pane or a selected live popup belonging to
+    that tab. This includes pending tabs, whose Project chooser follows
+    EON-C18. Ended terminals leave no dead pane or empty tab. Focus moves
+    deterministically to the same identity when possible, otherwise the
+    following sibling at the removed index, otherwise the preceding
+    sibling. A session left empty
     while other sessions remain is removed, and if it was shown, the most
     recently shown remaining session is shown (EON-C33); the last session
     left empty closes Venus and the supervisor. A column whose last pane ends disappears; if it
@@ -969,7 +1002,8 @@ names its socket. CLI JSON names a session `session` and a terminal
     bar while retaining the selected terminal title for compositor semantics.
 - **Important failures:** Unknown or stale identity, a close target outside
   the addressed session, pane close under a popup or picker without a
-  calling terminal or naming the tab's last pane, creating a fifth column,
+  calling terminal or under a transient popup when naming the tab's last pane,
+  creating a fifth column,
   durable close in the picker-bound tab, invalid transition, unavailable
   endpoint, duplicate identity, or partial
   recovery leaves accepted topology unchanged. A request ID repeated within
@@ -1216,11 +1250,15 @@ names its socket. CLI JSON names a session `session` and a terminal
   Amended on 2026-11-21 by `eon-260mh.2.3` (approved by eon-lead under
   Lucca's delegation): children the supervisor starts no longer inherit a
   Neovim server's `NVIM` or `NVIM_LISTEN_ADDRESS`.
+  Amended on 2026-11-26 (approved by eon-desk under Lucca's standing
+  2026-11-13 delegation) by `eon-rxdur`: `eon import nova` creates an absent
+  Eon `config.toml` from Nova's configuration and otherwise changes no file.
 - **Consumer:** People and agents inspecting Eon configuration defaults and
-  paths or checking configuration, Eon terminals launched under Nushell or Bash,
+  paths, checking configuration or importing Nova configuration, Eon terminals
+  launched under Nushell or Bash,
   and every terminal, popup, Venus and quota reader the supervisor starts.
-- **Trigger:** Eon prints configuration defaults or paths, checks configuration,
-  or constructs a child launch environment.
+- **Trigger:** Eon prints configuration defaults or paths, checks or imports
+  configuration, or constructs a child launch environment.
 - **Result:**
   - `eon config defaults` prints a TOML configuration representing this build's
     defaults, with comments explaining defaults that require omission or remain
@@ -1261,6 +1299,41 @@ names its socket. CLI JSON names a session `session` and a terminal
     but a closed pipe, exits 1 with the reason on stderr; a closed stdout pipe
     still exits 0 with no stderr output. `eon --help` names `config.toml`
     beside `config path` and `config defaults`.
+  - `eon import nova [--from PATH] [--dry-run] [--json]` reads Nova's root
+    `config.toml`: `PATH`, else the first of `$YAZELIX_CONFIG_HOME/config.toml`,
+    `yazelix/config.toml` under an absolute `$XDG_CONFIG_HOME`, or
+    `.config/yazelix/config.toml` under `$HOME`. It maps the Nova settings that
+    have an Eon counterpart into Eon configuration and lists every other Nova
+    setting with a reason. Every entry it emits has passed Eon Runtime's
+    configuration parser and resolvers with no warning, so the emitted TOML
+    loads cleanly. It only reads Nova's files and reports native files found
+    beside Nova's `config.toml` without opening them. When Nova's configuration
+    root exists but holds no `config.toml`, Nova runs on its defaults: the
+    command maps nothing, reports the native files it finds there, changes
+    nothing on disk and exits 0 with `mode` `nova-defaults` and an empty
+    `toml`; `source_path` names the absent file. With `--dry-run`, or when
+    Eon's `config.toml` path already exists in any form, it changes nothing on
+    disk and prints the TOML to paste. Otherwise it creates the configuration
+    root like `eon config path` and publishes `config.toml` atomically,
+    never replacing a file that appears meanwhile (it then prints instead).
+    Success exits 0 even when settings are left out. With `--json` it prints
+    one object on stdout and nothing on stderr: `source_path` and
+    `destination_path` (absolute paths, null only when not yet resolved),
+    `mode` (`written`, `print-only-exists`, `dry-run` or `nova-defaults`),
+    `mapped` (objects with `nova`, `eon`, `value` and nullable `note`),
+    `unmapped` (objects with `nova` and `reason`), `sidecars` (objects with
+    `path` and `notice`), `toml`, `warnings` (strings, such as a temporary file
+    left after publishing) and `error`. `error` is null on success; on failure
+    it is `{code, detail}`, `mode` and `toml` are null, `mapped`, `unmapped`,
+    `sidecars` and `warnings` are empty, and the command exits 1. The codes
+    are `missing-nova-configuration` (`--from PATH` does not exist, or no Nova
+    configuration root exists), `unreadable-nova-configuration`,
+    `invalid-nova-configuration`, `unreadable-configuration` (Eon root
+    discovery or destination inspection) and `unwritable-configuration`
+    (nothing was published). Human failures exit 1 with the detail on stderr.
+    Invalid arguments exit 2 with usage on stderr. Other stdout write failures
+    exit 1 with a diagnostic on stderr; a closed pipe keeps the exit status and
+    prints no diagnostic. Consumers allow additional fields.
   - Eon selects exact Nushell, Bash, Starship, Zoxide, fzf, Atuin, Carapace,
     Helix, Yazi, and LazyGit artifacts. The `no-helix` product package selects
     the same artifacts without Helix. It provides no `hx` or `eon-hx`, and
@@ -1398,7 +1471,9 @@ names its socket. CLI JSON names a session `session` and a terminal
   Eon supplies product defaults; Runtime prints them through the configuration
   model used by its resolver. Documentation examples are generated from, or
   checked against, that output.
-- **Boundary:** No global aliases, user-file mutation, prompt/completion schema,
+- **Boundary:** No global aliases, user-file mutation (except `eon import nova`
+  creating an absent Eon `config.toml`; it never changes an existing Eon file or
+  any Nova file), prompt/completion schema,
   shell framework, automatic Direnv, mise installation or trust management,
   history/sync policy, plugin surface,
   editor replacement, or remote/headless clipboard bridge. The environment
@@ -1505,6 +1580,24 @@ names its socket. CLI JSON names a session `session` and a terminal
   retired shell evidence does not cover the current managed shells.
 
 ## EON-C10 — Typed workspace control
+
+- Amended on 2026-11-28 (approved by Lucca, relayed by eon-lead) by
+  `eon-bq146`: `eon session registry set-aside [--json]` runs without a
+  window, caller or supervisor and applies EON-C38 Set-aside. It exits 0
+  when it moves the registry and when the registry is valid or absent,
+  including a missing state directory.
+  JSON is `{status, registry, set_aside, validation_error}`: `status` is
+  `set-aside`, `valid` or `absent`; `registry` and `set_aside` are
+  absolute paths encoded as other CLI JSON paths are; `set_aside` and
+  `validation_error` (the bounded `{code, detail}` that made the registry
+  invalid) are null unless it moved. `registry-busy` exits 1 and moves
+  nothing; a refusal or failed move exits 1 with `session-registry`; any
+  failure after the move (its inspection or its durability) exits 1 with
+  `registry-uncertain`, names the moved path, and must not be retried
+  blindly. Syntax exits 2;
+  window and generation selectors are invalid here. A registry failure
+  that set-aside can resolve names the failing path and the command; its
+  code stays `session-registry`.
 
 - **Amendment (2026-11-25):** `eon-dm8m6`, approved by eon-desk under
   Lucca's 2026-11-13 delegation for contract text: a Files invocation that
@@ -1735,6 +1828,10 @@ names its socket. CLI JSON names a session `session` and a terminal
   Amended on 2026-11-10 (approved plan v5, relayed by eon-overseer) by
   `eon-cq38r`: `eon column close` and Runtime-owned sidebar show/hide on EONW v39.
   The `eon keys [--json]` keymap inspection clause is Candidate (`eon-configurability-qkq8.4`).
+  Amended on 2026-11-26 by `eon-u788h`, approved by eon-desk:
+  tab activation to reveal panes follows VEN-C18. The isolated installed
+  x86_64 Linux run at `492127bd08e2ad47e9565443d9ee23c218b8b6c1` checked
+  tab switching and popup dismissal through the CLI. See `eon-u788h`.
 - **Consumer:** One local CLI or approved composition controlling a live Eon
   supervisor.
 - **Trigger:** The client submits one versioned session or supervisor-lifecycle
@@ -2102,10 +2199,12 @@ names its socket. CLI JSON names a session `session` and a terminal
   - `eon tab directory TAB [--json] -- DIRECTORY` on a pending tab is a pick:
     it commits exactly as a pair pick does (EON-C18).
   - `eon tab switch TAB [--json]` makes live tab TAB the active tab of the
-    addressed session, as clicking it in the tab bar does: it sends the same
-    EONW `FocusId` action, so TAB shows the pane and popup it last selected and
-    every other tab keeps its selection. Run from an Eon terminal it addresses
-    the caller's session, whichever tab the caller is in; when that session is
+    addressed session. It sends the EONW `FocusId` action for TAB, so TAB shows
+    the pane and popup it last selected and every other tab keeps its selection.
+    This is the selection performed when a person clicks a different tab.
+    Activating the already-shown tab to reveal its panes follows VEN-C18.
+    Run from an Eon terminal it addresses the caller's session, whichever tab
+    the caller is in; when that session is
     hidden its active tab changes and it stays hidden. It never moves desktop
     focus or shows another session. Switching to the active tab returns the
     unchanged snapshot. A TAB that is not a `tN` identity is a usage error
@@ -2152,17 +2251,22 @@ names its socket. CLI JSON names a session `session` and a terminal
   - `eon popup hide POPUP [--json]` hides popup `uN` of the addressed
     session, as its owning window's dismissal would:
 
-    - a keep-alive popup is hidden and keeps running;
-    - a transient popup stops;
+    - a keep-alive popup keeps running and is hidden if the tab has a pane;
+      in an established tab without panes, the shown keep-alive popup stays
+      shown and dismissal succeeds;
+    - a transient popup stops; a tab without panes shows a survivor or
+      closes when empty under EON-C8's ended-terminal rule;
     - dismissing a pending tab's pair starts its first pane (EON-C18).
 
     The CLI reads the owning tab from session inspection, then sends EONW
     `DismissPopup`. It changes no other tab, pane, popup or desktop focus,
-    except that a stopped transient popup's tab shows again the popup it
-    covered, as the window's own dismissal does (EON-C33). A POPUP that the
+    except that a stopped transient popup restores the popup it covered
+    when panes remain (EON-C33), or follows EON-C8's removal and selection
+    rules when only popups remain. A POPUP that the
     addressed session does not list fails with
     `unknown-popup`; one that leaves between the read and the dismissal fails
-    with `stale-popup`. Both exit 3 and change nothing.
+    with `stale-popup`. Both exit 3 and change nothing. When this dismissal
+    ends the window, success returns `Ended` in place of a Snapshot.
   - `eon files reveal PATH [--tab TAB] [--json]` selects Files in the
     target tab of the addressed session. An explicit TAB may be inactive.
     With no TAB, the validated caller's tab is used, or the addressed
@@ -2213,8 +2317,8 @@ names its socket. CLI JSON names a session `session` and a terminal
     Selection removed by an active-target close follows EON-C8's exit rules.
   - Before every tab or pane close, including with `--json` or `--yes`, the
     CLI successfully inspects the addressed session and validates the
-    named target. It uses EON-C11's busy classification for the terminals
-    that this close will stop, including the caller when it is a target.
+    named target. It uses EON-C11's busy classification for the runs the
+    request directly targets, including the caller when it is a target.
     An unavailable busy list or a nonzero omitted count is unknown and
     requires confirmation. A busy or unknown close in human mode lists its
     affected terminals and asks for confirmation; cancellation stops
@@ -2226,16 +2330,28 @@ names its socket. CLI JSON names a session `session` and a terminal
     Busy confirmation is independent of `warning_close_last_tab`. It uses
     the latest successful inspection, not an atomic inspect-and-close
     transaction; Runtime revalidates the exact live target before stopping.
-  - Closing a session's final tab or that tab's last pane ends the window
-    when it is the last session (EON-C8), or removes that session while
-    others remain (EON-C33). With `warning_close_last_tab = true`, its
+    The CLI checks callerless covered-pane refusal from the snapshot.
+    For an authenticated caller naming a covered last pane, popup lifetime
+    comes from Runtime's launch catalog. The CLI may ask, or in JSON mode
+    return `not-confirmed`, before Runtime can refuse a transient cover
+    as `unavailable`. A refusal stops nothing.
+  - Closing a session's final tab ends the window when it is the last
+    session (EON-C8), or removes that session while others remain
+    (EON-C33). Closing that tab's last pane does the same when no popup
+    survives EON-C8's ended-terminal rule. A final-pane close with popups
+    warns of the possible final-close consequence under the same setting
+    and names the exact pane it closes. Busy confirmation uses the named
+    pane as its scope. The disposition of the remaining popups uses the
+    shared busy test when Runtime reconciles the pane's end.
+    With `warning_close_last_tab = true`, its
     default, a human-mode CLI at a terminal asks first even when the target
     is idle, unless `--yes` was given. An idle final close in JSON mode or
     without a terminal retains its existing no-prompt behavior. A busy
     final close requires the busy confirmation above, even in those modes
     or with the warning setting false. When both warnings apply, ask once
-    with the final-close consequence and busy terminal list. The idle
-    final-close question and cancel note retain their existing wording,
+    with the final-close consequence and busy terminal list. For a
+    last-pane close with popups the consequence is conditional. Other idle
+    final-close questions and cancel notes retain their existing wording,
     naming the session while other sessions remain. A close that
     cannot inspect first fails without closing. Successful JSON and human
     result shapes and exit statuses remain unchanged, including `Ended`
@@ -2366,12 +2482,13 @@ names its socket. CLI JSON names a session `session` and a terminal
   controlling build (EON-C11, Routing). Otherwise an unavailable or incompatible
   selected supervisor fails explicitly without starting, presenting or
   restarting it. In
-  a tab without panes, a popup caller's `pane move` refuses, and so does its
-  `pane create` without `--no-focus` when dismissing that popup would end the
-  tab's last terminal; both change nothing and exit 1. While a popup covers the
-  target tab, `pane close` naming that tab's last
-  pane changes nothing and exits 1. Without a calling terminal, a pane
-  close under a popup also refuses a non-last pane, including Alt+W. An
+  a tab without panes, a popup caller's `pane move` refuses. A focused
+  `pane create` with a named or caller-relative target also refuses when
+  dismissing a transient would stop its target's last terminal, including
+  in the session's only tab. These refusals change nothing and exit 1. While a transient
+  popup covers a tab, a `pane close` naming its last pane changes nothing
+  and exits 1. Without a calling terminal, pane close under any popup
+  changes nothing and exits 1, including Alt+W. An
   unavailable editor changes nothing and exits 1. An empty COMMAND is
   a usage error (exit 2); a command pane requested without a calling terminal,
   or whose program is missing or not executable, changes nothing and exits 1.
@@ -2460,8 +2577,11 @@ names its socket. CLI JSON names a session `session` and a terminal
   launched at another directory is parked in the same step: it leaves the popup
   and becomes an ordinary pane at the end of the tab's selected column, or the
   first column of a tab without panes, keeping its Orbit terminal, process and
-  directory. It is the selected, expanded pane when its popup was shown or the
-  tab had no panes; otherwise the tab's selection is unchanged. Parking starts
+  directory. A tab without panes is a valid target for parking. A tab with
+  neither panes nor a shown popup can occur only during a Runtime
+  transition before the resulting layout is published (EON-C8). The parked Agent is the selected,
+  expanded pane when its popup was shown or the tab had no panes. In other
+  cases the tab keeps its selection. Parking starts
   and stops nothing and cannot fail on terminal or column capacity. The next
   Agent invocation starts a fresh agent at the new directory. Files defaults to
   Alt+Shift+Y and runs the pinned Yazi at the tab directory with Eon's packaged
@@ -2532,7 +2652,7 @@ names its socket. CLI JSON names a session `session` and a terminal
   listener.
   Anima defaults to Alt+Shift+A and launches the pinned random native animation
   as a transient popup. A dismissal, replacement, or tab close stops its Orbit
-  terminal, restores the prior tab focus, and leaves no hidden animation running.
+  terminal and leaves no hidden animation running. Tab focus follows EON-C8.
   Scrollback defaults to Alt+Shift+E. Pressed in the active tab, the
   supervisor exports the terminal the tab shows (its shown popup, else its
   selected pane) through ORB-C17's `ReadHistory`, writes that text to a new
@@ -2547,8 +2667,9 @@ names its socket. CLI JSON names a session `session` and a terminal
   no terminal, and the file is not kept. When the popup's terminal ends
   (the editor exits, or the popup is dismissed, replaced, hidden, or its tab
   or window closes), the supervisor removes that directory without following
-  links, and the popup it covered, or the pane, shows again. Dismissing or
-  replacing the popup stops the editor, discarding unsaved edits; to keep
+  links. With panes remaining, its covered popup or pane shows again. A tab
+  without panes follows EON-C8. Dismissing or replacing the popup stops the
+  editor, discarding unsaved edits; to keep
   them, save under another name first. A supervisor removes, when it starts,
   every snapshot directory whose supervisor is no longer running, except one
   that belongs to a popup it adopts in recovery, which it removes when that
@@ -3556,9 +3677,19 @@ popup or automatic tutorial launch.
     and that reply is less than 3 s old, EON-C31's stale bound. The Files and
     Git popups count as idle whatever they run, because their operations are
     short and rare and counting them would make every quit ask once Files was
-    opened. Every other live terminal is busy, including a terminal
+    opened. An Agent popup, including one configured with an explicit
+    command, counts as idle when a complete ProgramStatus reply younger
+    than 3 s for its exact run reports idle EON-C31 attention. If that
+    reply has no agent record (unavailable attention), the popup counts
+    as idle only when the default-shell foreground test above also
+    finds its shell at the prompt. A running Agent program without
+    attention records counts as busy.
+    An Agent popup with no good reply yet, a stale or incomplete reply,
+    or working, background, needs-input, error or unseen-finish attention
+    counts as busy. Every other live terminal is busy, including a terminal
     recovered under EON-C15, whose start Eon does not know, and one whose
-    foreground Orbit could not read. Eon does not see a program that runs in
+    foreground Orbit could not read. EON-C8 uses this same classification
+    over every remaining popup, before the public busy-list bound. Eon does not see a program that runs in
     the shell's own process group, such as a shell builtin or any command
     under a shell without job control, nor a background job of an idle shell.
     The supervisor derives the list from EON-C31's cached replies and never
@@ -3978,6 +4109,8 @@ popup or automatic tutorial launch.
     and discovers untracked runs through the same bounded generation record
     and lease validation used for recovery, including late-Ready pickers.
     It succeeds only after matching tombstones and cleanup.
+    A run that ended on its own during the Stop is reconciled as an exit,
+    omitted from Stopped's stopped terminal IDs, and does not fail the Stop.
   - Eon removes exact owned dead residue only after the recorded process is
     absent or dead.
   - When an acquired Orbit dies without publishing a
@@ -4249,8 +4382,9 @@ popup or automatic tutorial launch.
     - Quick search and Files each show one persistent footer: "Enter Use · Tab
       Browse from here · Esc Close" and "Enter Open · Alt+Enter Use folder ·
       Tab Search · Esc Close".
-  - Alt+Z shows the pair on quick search and Alt+Shift+Y shows it on Files;
-    each hides the pair when its own screen is already shown.
+  - Alt+Z shows the pair on quick search and Alt+Shift+Y shows it on Files.
+    When its own screen is already shown, each dismisses the pair under
+    EON-C10's popup-hide rule.
   - A pick sets the owning tab's directory, as `eon tab directory` with its
     `EON_TAB` would; Yazi does not move. It refuses when that tab no longer
     lists the pair, as after a supervisor recovery. A notification reports a
@@ -4265,8 +4399,9 @@ popup or automatic tutorial launch.
     established tab changes its directory and leaves running panes alone.
     Closing the pair on a pending tab is dismissal: the tab keeps the pair as
     its Files popup and starts its first pane at the validated starting
-    directory. On an established tab, closing hides the pair and keeps its
-    state. Explicitly closing a pending tab stops its pair and removes that tab
+    directory. On an established tab, closing keeps the pair running and
+    follows EON-C10's popup-hide rule. Explicitly closing a pending tab
+    stops its pair and removes that tab
     without starting a pane; when it is the final tab, the close acts as
     EON-C8's final-tab close.
   - `eon tab create --dir DIR` skips the pending pair: its tab is
@@ -6242,6 +6377,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   that recovered work. No replacement terminal starts to compensate for a
   registry failure. This neither infers old groups/layouts nor expands EON-C15
   recovery guarantees.
+  Amended on 2026-11-26 by `eon-u788h`, approved by eon-desk:
+  the session label is read-only and previews the picker shortcut. See
+  VEN-C21 and `eon-u788h` for the installed hover, click and capture evidence.
 - **Consumer:** One full-Eon user, or an agent working for them, who keeps
   several separate sets of work in one Eon window.
 - **Trigger:** Alt+Shift+S or Commands > Switch session; Alt+Shift+1
@@ -6312,9 +6450,10 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     while other sessions remain, it is removed. If it was shown, the most
     recently shown remaining session is shown; otherwise the shown session
     stays. Only the last session's final close or last
-    exit ends the window. While other sessions remain, the final-close
-    prompt reads "Close the last tab? This closes session NAME and stops N
-    terminals."; with one session it keeps "This quits the window".
+    exit ends the window. When the outcome is certain and other sessions
+    remain, the final-close prompt reads "Close the last tab? This closes
+    session NAME and stops N terminals."; with one session it keeps "This
+    quits the window". The last-pane prompt with popups follows EON-C8.
   - **Targeting.** Run from an Eon terminal, every session-scoped command
     acts in that terminal's session, found through `EON_TERMINAL`, and
     EON-C10's per-tab rules apply inside it. Run outside Eon, commands act on
@@ -6348,15 +6487,16 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     rows (`eon-workspace-switching-shn4.6` and
     `eon-workspace-switching-shn4.8`, as EON-C10 describes).
   - **Eon Bar.** While the window holds two or more sessions, or its one
-    session has a name, the Eon Bar shows a leading label before the tabs:
-    the shown session's name or `sN`, followed by `N/M` when there are
-    several. Its accessible name reads "Session NAME, N of M", clicking it
-    opens the picker, and it shows a badge while a hidden session needs
-    input. The badge is the EON-C31 needs-input tab marker at the label's
-    corner; it moves neither the label nor the tabs, and the accessible name
-    then ends with ", another session needs input"
-    (`eon-workspace-switching-shn4.7` and `eon-workspace-switching-shn4.8`,
-    as VEN-C21 describes).
+    session has a name, the Eon Bar shows a leading read-only label before the
+    tabs. It shows the session's name or `sN` and, with several sessions, its
+    `N/M` position. Hover names the Sessions picker and its currently available
+    shortcut, Alt+Shift+S by default. The picker is available through its
+    configured shortcut and Commands > Switch session. The label has no button
+    outline, activation or keyboard focus. Its accessible name reads
+    “Session NAME, N of M”. The EON-C31 needs-input marker appears at the
+    label's corner while a hidden session needs input, without moving the
+    label or tabs. The accessible name then ends with “, another session needs
+    input” (VEN-C21).
   - **Attention.** Each session carries the most urgent normalized EON-C31
     state of its terminals. The Alt+G queue (EON-C31) spans every session of
     the window, and a jump to a terminal in a hidden session shows that
@@ -7111,6 +7251,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   rule) by `eon-remote-workspaces-52i4.4`: restated as current behavior after
   slice 2a landed, naming the registry's format, the outcomes of a mutation
   and the limits that remain. No behavior changed.
+  Amended on 2026-11-28 (approved by Lucca, relayed by eon-lead) by
+  `eon-bq146`: an explicit command sets an invalid registry aside, and its
+  failures name the failing path.
 - **Consumer:** Local Eon session clients and the host's ID-targeted session
   operations: the `eon session` commands and JSON (EON-C10), event
   subscribers (EON-C39) and Venus. Remote clients are planned under the
@@ -7182,18 +7325,76 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     list and lookup use shared locks; mutations use exclusive locks. A
     registry that cannot be set up is a recovered member's visible
     registration error and blocks neither recovery nor control binding.
+  - **Set-aside.** `eon session registry set-aside` acts only on a
+    registry that exists and fails validation. It requires a state
+    directory owned by the user that others cannot write, and that its
+    group can write only when it is the user's own primary group. It locks
+    the registry directory and, when present, its `registry.lock`, without
+    waiting; checks after locking and again after validation, just before
+    moving, that both are still the ones it locked; and renames the whole
+    registry directory, unchanged, to a new sibling
+    `sessions.set-aside-<unique>` in the same state directory with an
+    atomic rename that never replaces anything; then it syncs the state
+    directory and releases the locks. Nothing in the registry is created,
+    rewritten, re-moded or deleted. A valid or absent registry, or a
+    missing state directory (including one below an existing symbolic
+    link to a directory), is left unchanged. It moves nothing when the
+    state directory is owned by another user, cannot be opened, is reached
+    through a dangling link or a link to a non-directory, or other users
+    can write it; when the
+    registry path is a symbolic link, not a directory, owned by another
+    user or cannot be opened; when `registry.lock` is a link, not a
+    regular file, owned by another user or cannot be opened; when the
+    filesystem lacks atomic no-replace rename; or when the registry
+    changes while it works; a held lock is busy. Any failure after the
+    rename is an uncertain result that names the new path, and the move is
+    never undone. First-time lock creation takes the registry directory
+    lock before checking the directory's mode, validating and creating
+    `registry.lock`, so no process of a build with set-aside can write to
+    or create a lock in a registry that set-aside moves; when
+    `registry.lock` exists, no process of any build can. Two narrow limits
+    remain in the instant between the last check and the rename. Because
+    no system call renames a directory by identity, a process the state
+    directory trusts can replace the registry directory, and the
+    replacement is what moves. And an already-running older build, which
+    does not take the directory lock on first-time creation, paused after
+    preparing an initially valid, empty, lockless registry when something
+    else damaged it, can create and hold `registry.lock` before the
+    rename. In both cases the post-rename inspection detects the mismatch
+    or the unexpected lock, reports an uncertain result naming both paths,
+    and deletes nothing; in the older-build case the paused process could
+    still write by path into a newly initialized registry until it
+    finishes. An older build whose `registry.lock` is removed while it
+    holds it can likewise write by path into a newly initialized registry
+    until it finishes. Detection is not complete for such an older build:
+    if its lock creation is already in flight when the rename happens, it may
+    add an empty `registry.lock` to the set-aside directory after a
+    successful result; that process then fails its own lock check and
+    writes nothing anywhere, and no original byte changes. These
+    transitional windows end once running builds include set-aside. The
+    next registration starts
+    a fresh registry with a new namespace, so no ID of the set-aside
+    registry is issued again, and nothing rebinds one. Supervisors are not
+    contacted: live members keep their IDs as window-local targets;
+    registry lookup, rename and in-place update of a member whose ID was
+    set aside fail as for a missing registration; recovered members whose
+    registration attempt has completed unsuccessfully stay unregistered
+    until their supervisor next starts. Running terminals are unaffected.
 - **Important failures:**
   - Unknown, stale or ambiguous targets, corrupt or unknown registry
     versions, unsafe ownership, modes or links, and persistence failures give
     explicit diagnostics rather than guessed targets or a replacement with
     the same name.
-  - Malformed state remains in place for diagnosis. Every read validates the
-    whole registry, and Eon never repairs, replaces or removes what fails.
+  - Every read validates the whole registry and names the failing path.
+    Eon never repairs, rewrites or deletes what fails; malformed state
+    stays in place for diagnosis until set-aside moves it out of use.
   - Registry failure authorizes no terminal stop, destructive cleanup,
     duplicate process launch or fallback local creation. An invalid
-    non-temporary registry entry refuses registry operations: no new session
-    or fresh launch without recoverable terminals succeeds until corrected.
-    Running terminals, their recovery and eonbase are unaffected.
+    non-temporary registry entry refuses registry operations: no new
+    session or fresh launch without recoverable terminals succeeds until
+    the registry is corrected or set aside. A failure that set-aside can
+    resolve names it. Running terminals, their recovery and eonbase are
+    unaffected.
 - **Owner:** Eon Runtime owns persistent IDs, registry state and target
   resolution. Eon projects that authority through its existing command and
   picker boundaries. Orbit remains the authority for terminal and run state
@@ -7206,10 +7407,13 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     state. Restoring original membership and layout after a supervisor
     restart belongs to slice 2b (`eon-remote-workspaces-52i4.6`) and its
     amendments to EON-C15 and EON-C33.
-  - Nothing removes a registration or a reserved ID, and a temporary file
-    left by an interrupted write is ignored, not cleaned. Forget is row I4 of
-    the acceptance matrix.
-  - No command repairs or sets aside a registry that fails validation.
+  - Nothing deletes a registration or a reserved ID; set-aside moves them,
+    with their whole registry, out of use. A temporary file left by an
+    interrupted write is ignored, not cleaned. Forget is row I4 of the
+    acceptance matrix.
+  - No command repairs a registry, salvages records from one, or moves a
+    set-aside registry back; set-aside is the only operation on an invalid
+    registry.
   - No remote target, SSH transport, takeover or moving live work across
     hosts. A remote target will name its host and session ID, and one window
     uses one host (reserved EON-C34).

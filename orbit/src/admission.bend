@@ -13,9 +13,6 @@ type Signal is Data:
   Unsupported{}
   # The attached interactive client sent a role again.
   Repeat{}
-  # The interactive client or the observer is gone.
-  Left{}
-  Unobserved{}
   # A connection arrived while another peer negotiates its role.
   Crowded{}
   # The metadata observer sent a message, which it may not.
@@ -68,10 +65,6 @@ def decide(signal: Signal, interactive: Bool, observer: Bool) -> Answer:
           Reject{}
         case False{}:
           Quiet{}
-    case Left{}:
-      Quiet{}
-    case Unobserved{}:
-      Quiet{}
     case Crowded{}:
       TurnAway{}
     case Spoke{}:
@@ -102,10 +95,6 @@ def next(slots: Slots, signal: Signal) -> Slots:
           Slots{interactive, observer}
         case Repeat{}:
           Slots{False{}, observer}
-        case Left{}:
-          Slots{False{}, observer}
-        case Unobserved{}:
-          Slots{interactive, False{}}
         case Crowded{}:
           Slots{interactive, observer}
         case Spoke{}:
@@ -150,10 +139,6 @@ def audit_slots(signal: Signal, answer: Answer, interactive: Bool, observer: Boo
       Clean{Slots{False{}, observer}}
     case Repeat{} Quiet{} False{} _:
       Clean{Slots{False{}, observer}}
-    case Left{} Quiet{} _ _:
-      Clean{Slots{False{}, observer}}
-    case Unobserved{} Quiet{} _ _:
-      Clean{Slots{interactive, False{}}}
     case Crowded{} TurnAway{} _ _:
       Clean{Slots{interactive, observer}}
     case Spoke{} Expel{} _ True{}:

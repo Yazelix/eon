@@ -1,9 +1,21 @@
 # These groups preserve mutexes that libtest otherwise keeps within one process.
 [test-groups]
 rota-slots = { max-threads = 1 }
+nix-boat-slots = { max-threads = 4 }
 orbit-fork-and-socket = { max-threads = 1 }
 update-signals = { max-threads = 1 }
 real-pty = { max-threads = 1 }
+
+[profile.default]
+default-filter = 'not (package(=eon-bench) & binary(=gate)) & not test(/(^|::)soak(_|::|$)/)'
+
+[profile.bench-gate]
+default-filter = 'package(=eon-bench) & binary(=gate)'
+
+[profile.soak]
+default-filter = 'test(/(^|::)soak(_|::|$)/) & not (package(=eon-bench) & binary(=gate))'
+slow-timeout = { period = "60s", terminate-after = 5 }
+global-timeout = "25m"
 
 [[profile.default.overrides]]
 filter = '''
@@ -21,10 +33,16 @@ package(/^yazelix-orbit$/) & (
     | test(=socket::tests::nonreading_observer_converges_on_the_latest_metadata)
     | test(=socket::tests::observer_pressure_is_metadata_its_queue_cannot_take)
     | test(=socket::tests::listener_enforces_private_exact_socket_cleanup)
+    | test(=socket::tests::listener_keeps_a_live_socket_whose_accept_queue_is_full)
     | test(=socket::tests::worker_bound_admits_a_maximum_scroll_outcome_behind_a_started_maximum_frame)
 )
 '''
 test-group = "orbit-fork-and-socket"
+
+# A blocking stale-socket probe would wait in connect(2) on Linux; fail it.
+[[profile.default.overrides]]
+filter = 'package(/^yazelix-orbit$/) & test(=socket::tests::listener_keeps_a_live_socket_whose_accept_queue_is_full)'
+slow-timeout = { period = "15s", terminate-after = 2 }
 
 [[profile.default.overrides]]
 filter = 'package(/^eon$/) & test(/^update::tests::(confirmation_|a_backend_that_hangs_is_stopped$)/)'
@@ -43,3 +61,23 @@ success-output = "final"
 [[profile.default.overrides]]
 filter = 'package(/^eon-boat$/) & binary(/^slot$/)'
 test-group = "rota-slots"
+
+[profile.nix-eon-check]
+retries = 0
+
+[[profile.nix-eon-check.overrides]]
+filter = 'package(/^eon-boat$/) & binary(/^slot$/)'
+test-group = "nix-boat-slots"
+
+# Start the long cases observed in the last minute of the Nix check earlier.
+[[profile.nix-eon-check.overrides]]
+filter = '''
+package(/^eon-boat$/) & binary(/^slot$/) & (
+    test(=lost_boat_contact_after_start_stops_vm_without_duplicate_local_run)
+    | test(=post_start_plan_and_reserve_loss_clean_up_without_local_replay)
+    | test(=review_lost_result_deletes_the_vm_with_its_unfinished_children)
+    | test(=slow_boat_stop_reads_final_usage_before_one_delete)
+    | test(=three_boat_leases_run_together_and_grant_waiters_in_fifo_order)
+)
+'''
+priority = 1

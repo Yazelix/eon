@@ -54,6 +54,423 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### `fs2` replaced by std file locks (eon-57t2p.11)
+
+For `eon-57t2p.11` over `788a4421`, `eon-agent` (`rota-cli`) and `eon-boat` drop
+their `fs2 = "=0.4.3"` dependency for the standard library's `File::lock`,
+`try_lock`, `try_lock_shared` and `unlock`, which take the same `flock` locks
+on Linux and Darwin. `Cargo.lock` loses exactly four packages: `fs2 0.4.3` and
+its Windows-only `winapi 0.3.9`, `winapi-i686-pc-windows-gnu 0.4.0` and
+`winapi-x86_64-pc-windows-gnu 0.4.0`. No package is added and no other
+version, checksum, dependency list or feature changes.
+`archive-notices propose-audit-renewal` against realized notice input
+`/nix/store/s2b6z7l5gng79yi5bkkiyd6jw3is1z4r-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `3701b310` → `72fc9989` for Eon, `03ed1b0f` →
+`acb6c8da` for Orbit, `39777783` → `7ab64b55` for Venus, and `6512b42d` →
+`56632092` for `venus-rune-preview`. The other producers' graphs are
+unchanged. Earlier omission falsifiers below used Eon's runtime `fs2 0.4.3`;
+a later one on Eon needs another audited runtime package. This records no new
+license decision.
+
+### Rune bounded clipboard read deadline pin bump (eon-yp6vg.68)
+
+For `eon-yp6vg.68` Step 2 over `38bd0515`, `Cargo.toml`, `venus/Cargo.toml`,
+`Cargo.lock` (13 `Yazelix/eon-rune` `source =` lines only), `flake.nix`, and
+`nix/notices/inputs.nix` advance the pinned `Yazelix/eon-rune` revision linearly
+from `ffe13280` (`eon-pin-yp6vg-78-v2`) to `a865358c` (`eon-pin-yp6vg-68-v2`,
+tree `9f2a0ab2`, `outputHashes."rune-0.0.1" = sha256-6Vx7hGY/3MpGj8U4JGXVw1jOKhM6dMqSyni+Gq3Dlpc=`).
+Zero external packages, versions, checksums, dependency lists, features, or
+target runtime/native selections change; the root `LICENSE` hash matches
+`ffe13280` byte for byte (`sha256-sf5pr+L2/giE78iTbatpu986MZs4KKll7hME+9amACE=`).
+`archive-notices propose-audit-renewal` against realized notice input
+`/nix/store/xgqp8f5hf79y5bll2jhnhmsna131pzwb-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `77886461` → `3701b310` for Eon, `8367446c` →
+`03ed1b0f` for Orbit, `dfed5a55` → `39777783` for Venus, and `4d78c990` →
+`6512b42d` for `venus-rune-preview`. The other producers' graphs in
+`audit-exceptions.json` are unchanged. This records no new license decision.
+
+### Shared `eon-process` workspace leaf crate (eon-57t2p.4)
+
+For `eon-57t2p.4` over `779047b0`, workspace-internal leaf crate
+`eon/crates/eon-process` (`Apache-2.0`, depending only on existing
+`rustix 1.1.4` and dev-dep `eon-test-support`) joins the root workspace;
+`Cargo.lock` gains only the local `eon-process 0.1.0` stanza and local
+dependency edges from `eon`, `eon-bench`, `eon-boat`, `eon-runtime`, and
+`yazelix-venus` (zero external packages, versions, checksums, or features
+change). `nix/notices/about.toml` adds `[eon-process.clarify]` pointing at
+`../../../LICENSE` (`Apache-2.0`, SHA-256 `c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4`),
+matching `[eon-boat.clarify]` and `[eon-manifest.clarify]`.
+`archive-notices propose-audit-renewal` against realized notice input
+`/nix/store/sma4v87l58hrarc9dm3zh7is499r5q2j-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `d1d2a630` → `77886461` for Eon, `d62e42de` →
+`8367446c` for Orbit, `f6d1ad54` → `dfed5a55` for Venus, and `82d98483` →
+`4d78c990` for `venus-rune-preview`. The other producers' graphs in
+`audit-exceptions.json` are unchanged. This records no new license decision.
+
+### Rune attention-only `request_attention` pin bump (eon-yp6vg.78)
+
+For `eon-yp6vg.78` Step 2 R2 over `b258fce6`, `Cargo.toml`, `venus/Cargo.toml`,
+`Cargo.lock` (13 `Yazelix/eon-rune` `source =` lines only), `flake.nix`, and
+`nix/notices/inputs.nix` advance the pinned `Yazelix/eon-rune` revision linearly
+from `3bff6449` (`eon-pin-yp6vg-83`) to `ffe13280` (`eon-pin-yp6vg-78-v2`, tree
+`e4c74681`, `narHash = sha256-zuQ90tCZUr25xl2yuQaHYz9XbwYPxX0H0YaoBhJpeoo=`).
+Zero external packages, versions, checksums, dependency lists, features, or
+target runtime/native selections change; the root `LICENSE` hash matches
+`3bff6449` byte for byte (`sha256-sf5pr+L2/giE78iTbatpu986MZs4KKll7hME+9amACE=`).
+`archive-notices propose-audit-renewal` against realized notice input
+`/nix/store/qgb81d7z5gsap8j0fsz6ffw2qvdcqnrz-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `eada24eb` → `d1d2a630` for Eon, `cba3ef6f` →
+`d62e42de` for Orbit, `05218c7c` → `f6d1ad54` for Venus, and `a2a6f28d` →
+`82d98483` for `venus-rune-preview`. The other producers' graphs in
+`audit-exceptions.json` are unchanged. This records no new license decision.
+
+### Fleet tooling leaves the root workspace for `lab/` (eon-t5jhe)
+
+For `eon-t5jhe` over `eef5c244`, the local tools `agent-bench`, `agent-jail`,
+`mac-proof` and `review-tier` move from the root workspace to the separate
+`lab/` workspace with its own `lab/Cargo.lock`. The workspace `Cargo.lock`
+loses exactly those four local stanzas and `libc` from the dependency list of
+`objc2-core-graphics 0.3.2`, whose `libc` feature only `mac-proof` enabled; no
+registry package, version, checksum or source changes, and that macOS-only
+crate selects nothing in these Linux contexts. A TOML comparison of the two
+locks finds no other difference. `archive-notices propose-audit-renewal`
+against realized notice input
+`/nix/store/xwgh8gn6vz04wmfd7hm1ksdxw8n6s93n-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `b61c5a2f` → `eada24eb` for Eon, `11626180` →
+`cba3ef6f` for Orbit, `bd8e0860` → `05218c7c` for Venus, and `0824b9e0` →
+`a2a6f28d` for `venus-rune-preview`. The other nine producers' graphs are
+unchanged. This records no new license decision.
+
+### Rune during-present Wayland GPU recovery pin bump (eon-yp6vg.83)
+
+For `eon-yp6vg.83` Step 2 R2 over `93c136bb`, `Cargo.toml`, `venus/Cargo.toml`,
+`Cargo.lock` (13 `Yazelix/eon-rune` `source =` lines only), `flake.nix`, and
+`nix/notices/inputs.nix` advance the pinned `Yazelix/eon-rune` revision linearly
+from `0ec56152` (`eon-pin-yp6vg-81`) to `3bff6449` (`eon-pin-yp6vg-83`, tree
+`47582a50`, `narHash = sha256-1M9frMbeowfyVedlU6Tz7ZLIEWgxK+iNEvjthDTGonE=`).
+Zero external packages, versions, checksums, dependency lists, features, or
+target runtime/native selections change; the root `LICENSE` hash matches
+`0ec56152` byte for byte. `archive-notices propose-audit-renewal` against
+realized notice input
+`/nix/store/fi1ygh1j1klj7rdd4pcr24xmpymb0a04-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `cdd775e7` → `b61c5a2f` for Eon, `1f62be7b` →
+`11626180` for Orbit, `042ec4e6` → `bd8e0860` for Venus, and `8c5f23d5` →
+`0824b9e0` for `venus-rune-preview`. The other nine producers' graphs are
+unchanged. This records no new license decision.
+
+### `eon-boat` `eon-test-support` workspace dev-dep edge (eon-7zy2m)
+
+For `eon-7zy2m` R5 over `583a6a99`, `eon/crates/eon-boat/Cargo.toml` adds
+workspace-internal `eon-test-support = { path = "../eon-test-support" }` under
+`[dev-dependencies]` so `eon-boat`'s timeout tests use the shared `FakeClock`
+helper. The workspace `Cargo.lock` gains only one line (`"eon-test-support",` in
+`eon-boat`'s dependency list) and zero new packages, versions, checksums,
+sources, or target runtime/native selections. `archive-notices
+propose-audit-renewal` against realized notice input
+`/nix/store/gwf3f1q3xxk198dr5g0bwdcnc8fv1ky6-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `5efa7a62` → `cdd775e7` for Eon, `d0a93457` →
+`1f62be7b` for Orbit, `7fd8690c` → `042ec4e6` for Venus, and `f2021fb6` →
+`8c5f23d5` for `venus-rune-preview`. The other nine producers' graphs are
+unchanged. This records no new license decision.
+
+### Rune native accessibility proxy hooks pin bump (eon-yp6vg.81)
+
+For `eon-yp6vg.81` over `e95ce9b6`, `Cargo.toml`, `venus/Cargo.toml`,
+`Cargo.lock` (13 `Yazelix/eon-rune` `source =` lines only), `flake.nix`, and
+`nix/notices/inputs.nix` advance the pinned `Yazelix/eon-rune` revision along
+the verified linear ancestry chain `a5530777` (`eon-pin-yp6vg-79`) →
+`a521039c` (`eon-pin-yp6vg-74`, per-device GPU loss-signal hook) → `0ec56152`
+(`eon-pin-yp6vg-81`, tree `c3805504`, `narHash =
+sha256-xrZav/bucfhn4OuZoWnVCypPTHy5+xas/mt9ashO/jA=`), confirmed with
+`git merge-base --is-ancestor` returning 0 for both edges. Zero external
+packages, versions, checksums, dependency lists, features, or target
+runtime/native selections change; the root `LICENSE` hash matches `a5530777`
+byte for byte. `archive-notices propose-audit-renewal` against realized notice
+input `/nix/store/zxs71hgpjh1120dkgh5flhj6rkhma0iv-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `c158523e` → `5efa7a62` for Eon, `53337a3d` →
+`d0a93457` for Orbit, `53746208` → `7fd8690c` for Venus, and `8d0e074f` →
+`f2021fb6` for `venus-rune-preview`. The other nine producers' graphs are
+unchanged. This records no new license decision.
+
+### AppKit event-path driver macOS `objc2-core-graphics` dev-dep edge (eon-33cww.4.2)
+
+For `eon-33cww.4.2` R6 over `84432772`, `venus/Cargo.toml` adds
+`objc2-core-graphics = "=0.3.2"` (with `CGEvent` and `CGEventTypes`) and
+`objc2-app-kit`'s `"objc2-core-graphics"` feature strictly under
+`[target.'cfg(target_os = "macos")'.dev-dependencies]` so the macOS AppKit
+event-path test driver constructs right-mouse `NSEvent`s via
+`NSEvent::mouseEventWithType` -> `.CGEvent()` -> `NSEvent::eventWithCGEvent`.
+The workspace `Cargo.lock` gains only one line (`"objc2-core-graphics",` in
+`yazelix-venus`'s dependency list) and zero new packages, versions, checksums,
+sources, or target runtime/native selections on Linux. `archive-notices
+propose-audit-renewal` against realized notice input
+`/nix/store/pazdhqwviqyrfbhcahyfd5nzs84zdnhd-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `ee53a0d3` → `c158523e` for Eon, `c7f4daaf` →
+`53337a3d` for Orbit, `308b2bee` → `53746208` for Venus, and `32e43804` →
+`8d0e074f` for `venus-rune-preview`. The other nine producers' graphs are
+unchanged. This records no new license decision.
+
+### Rune AccessKit viewport and state pin bump (eon-yp6vg.79)
+
+For `eon-yp6vg.79` over `e3ff86a4`, `Cargo.toml`, `venus/Cargo.toml`,
+`Cargo.lock` (13 `Yazelix/eon-rune` `source =` lines only), `flake.nix`, and
+`nix/notices/inputs.nix` move the pinned `Yazelix/eon-rune` revision from
+`7d7bd5e4` (`eon-pin-yp6vg-67`) to direct child `a5530777` (`eon-pin-yp6vg-79`,
+tree `ede79e1c`, `narHash = sha256-4i3QtcPXN6Gnp0J+mKfIsXwkkoJbrz0NCRssjzFnX5Y=`).
+Zero external packages, versions, checksums, dependency lists, features, or
+`LICENSE` bytes change. `archive-notices propose-audit-renewal` against
+realized notice input
+`/nix/store/2lkdr78bna5xks164n4d5i0nx53rvifp-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `6ca8a906` → `ee53a0d3` for Eon, `720c38b9` →
+`c7f4daaf` for Orbit, `6b215181` → `308b2bee` for Venus, and `388aab89` →
+`32e43804` for `venus-rune-preview`. The other nine producers' graphs are
+unchanged. This records no new license decision.
+
+### Runtime PTY test-support dev-dep edge (eon-fwmt2)
+
+For `eon-fwmt2` over `ab2cbb48`, `runtime/crates/eon-runtime/Cargo.toml` adds a
+single `[dev-dependencies]` edge to the existing workspace-local,
+zero-dependency `eon-test-support` crate (`eon-o0a5j`). The workspace
+`Cargo.lock` gains only one line (`"eon-test-support"`) under `eon-runtime`'s
+dependency list and zero external packages, versions, checksums, sources, or
+target runtime/native selections. `archive-notices propose-audit-renewal`
+against realized notice input
+`/nix/store/s208zygmspm2bzyj2i2jrg43w93jbrac-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `fc7f61b1` → `6ca8a906` for Eon, `e5ee11d4` →
+`720c38b9` for Orbit, `8aec42a0` → `6b215181` for Venus, and `5a91a5d9` →
+`388aab89` for `venus-rune-preview`. The other nine producers' graphs are
+unchanged. This records no new license decision.
+
+### Workspace-control test-support dev-dep edge (eon-j47ar)
+
+For `eon-j47ar` over `a69f6434`, `eon/crates/eon/Cargo.toml` adds a single
+`[dev-dependencies]` edge to the existing workspace-local, zero-dependency
+`eon-test-support` crate (`eon-o0a5j`). The workspace `Cargo.lock` gains only
+one line (`"eon-test-support"`) under `eon`'s dependency list and zero external
+packages, versions, checksums, sources, or target runtime/native selections.
+The four workspace producers sharing `Cargo.lock` renew their `graph_sha256`
+context digests with identical runtime/native feature selections, ELF audit
+sets, and exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9): `be810d22` → `fc7f61b1` for Eon,
+`f81749ba` → `e5ee11d4` for Orbit, `5bc3a21c` → `8aec42a0` for Venus, and
+`19197720` → `5a91a5d9` for `venus-rune-preview`. The other nine producers'
+graphs are unchanged.
+
+### Shared fake-clock and readiness test helper member (eon-o0a5j)
+
+For `eon-o0a5j` over `018c3e0d`, root `Cargo.toml` adds a `dev-dependency`-only
+workspace member `eon-test-support` (`eon/crates/eon-test-support`, pure Rust
+`std`, zero third-party dependencies, zero normal or build edges from any
+shipped binary). The workspace `Cargo.lock` gains only one local 3-line
+`[[package]]` stanza (`name = "eon-test-support"`, `version = "0.1.0"`) and
+zero external packages, versions, checksums, sources, or target runtime/native
+selections. The four workspace producers that share `Cargo.lock` change
+context: `eon`, `orbit`, `venus`, and `venus-rune-preview`. Deleting only those
+three normalized lines (`[[package]]`, `name = "eon-test-support"`,
+`version = "<local>"`) from each candidate canonical `graph.json` lock
+reproduces the accepted base graphs byte for byte: `be810d22` → `3bb67edb` for
+Eon, `f81749ba` → `e3718a2d` for Orbit, `5bc3a21c` → `b6b92d4e` for Venus, and
+`19197720` → `27786595` for `venus-rune-preview`. The other nine producers'
+graphs are unchanged. Each graph differs from its base solely in that local
+member stanza, so all producer runtime/native feature selections, ELF audit
+sets, exception identities, and host/unselected classes carry over unchanged:
+Eon 9 host / 2 unselected, Orbit 6 / 1, Venus 15 / 4, and `venus-rune-preview`
+20 / 9. All four `inspect-audit` replays against the actual binaries reproduce
+their saved `graph.json` and `observation.json` byte for byte. The strict
+`propose-audit-renewal` proposal changes only these eight `graph_sha256`
+fields, and parsed, equals the checked-in `nix/notices/audit-exceptions.json`.
+Zoxide's `prove-audit-omission` accepts the retained root under the root-only
+baseline and rejects omitted `anyhow 1.0.98` with both the base and renewed
+exception data.
+
+- Vendor at `/nix/store/nz1g7z84bjp4jq0kjc6dl5ln12iw9ina-cargo-vendor-dir`.
+- Proposal input at `/nix/store/ksq4lx8c1ylw4nacyrpgq4x83i1y2njb-eon-archive-notice-input.json` (candidate over `018c3e0d`, before this renewal).
+
+### AppKit event-path driver dev-dep edge (eon-33cww.4.2)
+
+For `eon-33cww.4.2` over `a4b87f81`, `venus/Cargo.toml` adds a `harness = false`
+test target (`appkit_event_driver`) with macOS-only dev-dependencies (`dispatch2`,
+`objc2-app-kit`, `objc2-foundation`) and Unix dev-dependency features on `rustix`.
+The workspace `Cargo.lock` gains only one edge (`"dispatch2",` in `yazelix-venus`'s
+dependency list) and zero new packages, versions, checksums, sources, or target
+runtime/native selections on Linux (`dispatch2`, `objc2-app-kit`, and
+`objc2-foundation` are `cfg(target_os = "macos")` dev-dependencies only). The
+four workspace producers that share `Cargo.lock` change context: `eon`, `orbit`,
+`venus`, and `venus-rune-preview`. Deleting only that one ` "dispatch2",` line
+from `yazelix-venus`'s stanza in each candidate canonical `graph.json` lock
+reproduces the accepted base graphs byte for byte: `3bb67edb` → `562fcad4` for
+Eon, `e3718a2d` → `ce72bd78` for Orbit, `b6b92d4e` → `7f495d9f` for Venus, and
+`27786595` → `69114db0` for `venus-rune-preview`. The other nine producers'
+graphs are unchanged. Each graph differs from its base solely in that lock line,
+so all producer runtime/native feature selections, ELF audit sets, exception
+identities, and host/unselected classes carry over unchanged: Eon 9 host / 2
+unselected, Orbit 6 / 1, Venus 15 / 4, and `venus-rune-preview` 20 / 9. All four
+`inspect-audit` replays against the actual binaries reproduce their saved
+`graph.json` and `observation.json` byte for byte. The strict
+`propose-audit-renewal` proposal changes only these eight `graph_sha256` fields,
+and parsed, equals the checked-in `nix/notices/audit-exceptions.json`. Zoxide's
+`prove-audit-omission` accepts the retained root under the root-only baseline
+and rejects omitted `anyhow 1.0.98` with both the base and renewed exception data.
+
+- Vendor at `/nix/store/59hg4x8rpgmv7jkirh7hz3bi76rckg7x-cargo-vendor-dir`.
+- Proposal input at `/nix/store/bskj3mxr7xjr19zagzpsm2rjr4f4b2rp-eon-archive-notice-input.json` (candidate `00726b3f` over `a4b87f81`, before this renewal).
+
+### Rune crate split cutover (eon-yp6vg.67)
+
+The cutover over `ffaad90d` moves the optional preview to `7d7bd5e4`.
+Eon, Orbit and shipping Venus change only through the normalized workspace
+lock. Restoring the `lock` field from the landed `17ad5297` audit input
+reproduces all three accepted shipping graphs byte for byte. That input
+records the same base digests as `ffaad90d`. The preview also changes its
+selected runtime and native graphs and binary audit records. The other
+producer digests with exceptions hold.
+
+| Producer | Previous digest prefix | Renewed digest prefix | Host / unselected |
+| --- | --- | --- | --- |
+| eon | `065c7b2c` | `562fcad4` | 9 / 2 |
+| orbit | `8d9eb57d` | `ce72bd78` | 6 / 1 |
+| venus | `669fbd77` | `7f495d9f` | 15 / 4 |
+| venus-rune-preview | `34e1087b` | `69114db0` | 20 / 9 |
+
+The one new preview exception is `spellbook 0.4.2`. Rune disables
+`rune-spell` defaults. The locked Rust graph enables Hunspell only for
+Rune's wasm32 target. The x86_64 Linux preview's offline runtime and
+normal/build trees exclude `spellbook`, and its producer build phase
+contains no `spellbook` compilation. The ELF audit over-reports that
+identity. The exact exception covers only the preview's observed graph.
+
+The replayed `inspect-audit` outputs match the realized graphs and
+observations for all four binaries. Every host exception is absent from the
+runtime tree. Every unselected identity is also absent from the normal/build
+tree and build-phase compile lines. The strict renewal first refused the
+changed exception set. After checking `spellbook`, its proposal changed
+eight hashes and matched the checked-in exception data. The Zoxide
+omission witness still rejects removal of `anyhow 1.0.98`.
+
+`taffy 0.15.0` and `blake3 1.8.7` retain their locked versions and
+checksums in the preview graph. Their original license supplement and
+native CC0 notice entry apply to the same source identities.
+`psm 0.1.31` compiles `src/arch/x86_64.s` into the preview through `stacker`.
+The native catalogue binds the exact locked crate to its original MIT notice.
+`stacker 0.1.25` declares `cc` for its Windows-only C shim. The Linux archive
+keeps its Rust crate notice and excludes the unbuilt shim from native notices.
+
+- Vendor at `/nix/store/9mpkchb2cvjkcaw6b76wvm9r7lb2amp7-cargo-vendor-dir`.
+- Base input at `/nix/store/r56law9kzk8djzdljy9ibi0n16z1yjx6-eon-archive-notice-input.json` (recorded for `17ad5297`, with the digests accepted at `ffaad90d`).
+- Proposal input at `/nix/store/i3zfcirgy1s1g7a7rvpa8x1ps022ai1m-eon-archive-notice-input.json` (before renewal).
+
+### Eon toml edge (eon-rxdur)
+
+For `eon-rxdur` over `04553be2`, the `eon` crate gains a direct dependency on
+`toml 1.1.4+spec-1.1.0`, with the same pin and features `eon-runtime` already
+uses. The workspace `Cargo.lock` gains that one edge in `eon`'s dependency
+list and no package, version, checksum, source or feature selection. The four
+producers that share the lock change context: `eon`, `orbit`, `venus` and
+`venus-rune-preview`. Deleting the one ` "toml 1.1.4+spec-1.1.0",` line from
+`eon`'s entry in each candidate canonical `graph.json` lock reproduces the
+accepted base graphs byte for byte: `065c7b2c` → `2de28260` for Eon,
+`8d9eb57d` → `1bfadfd3` for Orbit, `669fbd77` → `e9e02cae` for Venus and
+`34e1087b` → `656cec82` for `venus-rune-preview`. The other nine producers'
+graphs are unchanged. Each graph differs from its base only in that lock
+line, so the producer feature selections, audit exception identities and
+their classes are the base's: Eon 9 host-only and 2 unselected, Orbit 6 and 1,
+Venus 15 and 4, and `venus-rune-preview` 20 and 8. The `inspect-audit` replay
+against the actual Eon binary reproduces its saved `graph.json` and
+`observation.json`. The strict `propose-audit-renewal` proposal changes these
+eight `graph_sha256` fields, and parsed, it equals the checked-in file.
+
+- Vendor at `/nix/store/nhfdp69qi6njhmpf2sflnaz57qdkv307-cargo-vendor-dir`.
+- Proposal input at `/nix/store/r56law9kzk8djzdljy9ibi0n16z1yjx6-eon-archive-notice-input.json` (candidate over `04553be2`, before this renewal).
+
+### Rune winit APIs pin (eon-yp6vg.57)
+
+For `eon-yp6vg.57` over `a03d7f88`, the `dpi` and `winit` source records move
+from `c1dacc9d` to `c7b36f8a`, which descends from it. The four workspace
+producers that share the lock change context: `eon`, `orbit`, `venus` and
+`venus-rune-preview`. Reversing the winit revision in their canonical graphs,
+both the full revision and the 8-character form in Venus's native
+linked-dependency records, reproduces the accepted base graphs byte for byte:
+`2de28260` → `58b9cfc7` for Eon, `1bfadfd3` → `f905a6a6` for Orbit,
+`e9e02cae` → `a9e46774` for Venus and `656cec82` → `a1b8522a` for
+`venus-rune-preview`. The other nine producers' graphs are unchanged. Because
+each graph differs from its base only in that revision, the producer feature
+selections, audit exception identities and their classes are the base's: Eon
+9 host-only and 2 unselected, Orbit 6 and 1, Venus 15 and 4, and
+`venus-rune-preview` 20 and 8, as `eon-33cww.4.1` confirmed from the exact
+trees and build logs. The `inspect-audit` replays against the actual binaries
+reproduce each saved `graph.json` and `observation.json`. The strict
+`propose-audit-renewal` proposal changes these eight `graph_sha256` fields, and
+parsed, it equals the checked-in file. Zoxide's `prove-audit-omission` accepts
+the retained root under the root-only baseline and rejects omitted
+`anyhow 1.0.98` with the renewed data.
+
+- Vendor at `/nix/store/gg7g6lssgvf05ni5y97x04cxpy1sxdri-cargo-vendor-dir`.
+- Base input at `/nix/store/67wqwg2ff14ql01vcnmabrx0kb39lfdb-eon-archive-notice-input.json` (edge `a03d7f88`).
+- Proposal input at `/nix/store/pffj2gpmwnd23kljjgwk8i499z16hmn9-eon-archive-notice-input.json` (candidate over `a03d7f88`, before this renewal).
+
+### Benchmark input-method fixtures (eon-33cww.4.1)
+
+For `eon-33cww.4.1` over `70561545`, the Eon, Orbit, Venus and
+`venus-rune-preview` contexts change only through the normalized lock. It gains
+the registry crate `wayland-protocols-misc 0.3.12` and its edge from the
+benchmark-only `eon-bench` stanza, which no shipped producer selects. Each
+producer's context, runtime crates, native packages and binary audit sets are
+byte-identical to the base, and the other nine producers' graphs are unchanged.
+Putting the base lock back into each candidate `graph.json` reproduces the
+accepted `graph_sha256` byte for byte: `58b9cfc7` → `408ad9b3` for Eon,
+`f905a6a6` → `20812e3b` for Orbit, `a9e46774` → `1825ea83` for Venus and
+`a1b8522a` → `1f43ef16` for `venus-rune-preview`.
+
+Each changed producer section records the exact vendor's runtime and
+normal/build Cargo trees and its build log. Every host identity is in the
+normal/build tree only, and every unselected identity is in neither tree and is
+not compiled in the producer's own build phase (Eon 9/2, Orbit 6/1, Venus 15/4,
+`venus-rune-preview` 20/8). Build logs are read with ANSI colour codes removed:
+cargo colours its `Compiling` lines, and a plain-text search finds none. The
+`inspect-audit` replays against the actual binaries reproduce each saved
+`graph.json` and `observation.json`. The strict `propose-audit-renewal`
+proposal changes these eight `graph_sha256` fields, and parsed, it equals the
+checked-in file. Zoxide's `prove-audit-omission` accepts the retained root
+under the root-only baseline and rejects omitted `anyhow 1.0.98` with the
+renewed data.
+
+- Vendor at `/nix/store/6fax4hwf5r2hyg10119zirylzxcpb5hh-cargo-vendor-dir`.
+- Base input at `/nix/store/knxh7iiaj8xk584ikblns1vayv6div1s-eon-archive-notice-input.json` (edge `70561545`).
+- Proposal input at `/nix/store/9rb740r88q26r5s0hh8haw059h6qcl8s-eon-archive-notice-input.json` (candidate tree `1e621696`, before this renewal).
+
 ### libghostty-rs vt-1.0.2 pin (eon-zw2qz)
 
 For `eon-zw2qz` over `2acd356a`, the Eon, Orbit and Venus contexts change
@@ -551,6 +968,82 @@ tree; evidence does not depend on a report file claiming its own acceptance.
 
 ## eon
 
+Renewed on 2026-11-27 for `eon-33cww.4.2` to context
+`3bb67edb2bb2c2f43b6fce2bb96648baca93bface82d7ea94fe4a4b036c1c00b`.
+Deleting `yazelix-venus`'s macOS dev-dep `dispatch2` lock edge reproduces
+`562fcad4…` byte for byte. The 9 host and 2 unselected identities keep their
+classes.
+
+- Source at `/nix/store/8l49c5khgymx2v0mcfvsf0xzjfqrgam2-source` (candidate `00726b3f` over `a4b87f81`, before this renewal's own edits).
+- Vendor at `/nix/store/59hg4x8rpgmv7jkirh7hz3bi76rckg7x-cargo-vendor-dir`.
+- Observation at `/nix/store/sm95lls1bsi5b9z0xm5idq5k98a6ddwd-eon-cargo-notices-0.1.29/audit/observation.json`.
+- Binary at `/nix/store/4qgci75g5zng1rlzr7c3ndgzlxz1yk36-eon-rust-0.1.29/bin/eon`
+  with SHA-256 `f8b1fcc8c40eefaaa382ac880896e58da889e43187c21aa247ec57125f01ac78`.
+- Observed build flags `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release --package eon`.
+
+Historical (`eon-yp6vg.67`, `9dfb254d`):
+
+Renewed on 2026-11-26 for `eon-yp6vg.67` to context
+`562fcad4a51e35ed069fd6b9549144cfab7a4b3cbb37833e2b4df12130c661f1`.
+Restoring the base `lock` field reproduces `065c7b2c…`. The 9 host and
+2 unselected identities keep their classes.
+
+- Source at `/nix/store/7n2ng3b37z8zrmqqaf58nidymirvxba3-source`.
+- Vendor at `/nix/store/9mpkchb2cvjkcaw6b76wvm9r7lb2amp7-cargo-vendor-dir`.
+- Base input at `/nix/store/r56law9kzk8djzdljy9ibi0n16z1yjx6-eon-archive-notice-input.json`.
+- Observation at `/nix/store/zmip613qznfi6w9g7l181li32rkapi35-eon-cargo-notices-0.1.29/audit/observation.json`.
+- Binary at `/nix/store/j4qs0q7z1pri6ks5nx63px08ywny49xp-eon-rust-0.1.29/bin/eon`
+  with SHA-256 `b2ba7050b57d2f27c732b3f2c6f5b8eba71bc52c9ef00dba22c2266abbef334b`.
+- Observed build flags `-j 4 --target x86_64-unknown-linux-gnu --offline --profile release --package eon`.
+
+Historical (`eon-rxdur`, `17ad5297`):
+
+Renewed on 2026-11-26 for `eon-rxdur` to context
+`065c7b2cfab5b925d96e3a42e21c905484c8bf85420d26dc7976d37b933fec0d`.
+Deleting the `eon` lock entry's `toml` edge reproduces `2de28260…`.
+
+- Source at `/nix/store/x7jfff03341dlj3sggaiw4b3bh5xcbrh-source` (candidate over edge `04553be2`, before this renewal's own edits).
+- Vendor at `/nix/store/nhfdp69qi6njhmpf2sflnaz57qdkv307-cargo-vendor-dir`.
+- Observation at `/nix/store/8lmzvb7wz3n3r5dk4idahcj5vhdbwsfz-eon-cargo-notices-0.1.29`.
+- Binary at `/nix/store/wif3bzciah9p4mikrcri0px9k6i6m3b6-eon-rust-0.1.29/bin/eon`
+  with SHA-256 `4c49e82a6941f05ec8c5095c6fcadab07d359ff2be210c6253fa06f9679ab0d7`.
+- Observed build flags `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release --package eon`.
+
+Historical (`eon-yp6vg.57`):
+
+Renewed on 2026-11-26 for `eon-yp6vg.57` to context
+`2de282601af32298979ad5f99258f0449dee47bad73b9aaaeacd9563c2a8a87d`.
+Reversing the winit revision reproduces `58b9cfc7…`.
+
+- Source at `/nix/store/2nxgz7lk0zqdil29v3rbfcgrw5v11pnh-source` (candidate over edge `a03d7f88`, before this renewal's own edits).
+- Vendor at `/nix/store/gg7g6lssgvf05ni5y97x04cxpy1sxdri-cargo-vendor-dir`.
+- Observation at `/nix/store/8xs1866nks35780jknfi4w1hjnbz9mh7-eon-cargo-notices-0.1.29`.
+- Binary at `/nix/store/bh5dd5nn467hsjg16ka2shxdzyyyxyk3-eon-rust-0.1.29/bin/eon`
+  with SHA-256 `5709feafec5a775ebd89d3ea5fd552ab71d2261ae03339b0f90db7256701bd50`.
+- Observed build flags `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release --package eon`.
+
+Historical (`eon-33cww.4.1`):
+
+Renewed on 2026-11-25 for `eon-33cww.4.1` to context
+`58b9cfc776d2a2d6e582c3c5d9a7e1d5ebda18426eae33c3d93ee2ac9249c170`.
+Only `lock` changes. It gains the bench-only `wayland-protocols-misc 0.3.12`
+and its `eon-bench` edge, and restoring the base normalized lock reproduces
+`408ad9b3…` byte for byte. The exact vendor's runtime and normal/build trees
+have 93 and 106 identities. The 9 host identities are in the normal/build tree
+only. The 2 unselected identities are in neither tree, and the
+producer's build log does not compile them.
+
+- Source at `/nix/store/rrvf8x2fzpxj82rhnkazvw5cqmvfi3v6-source` (candidate tree `1e621696` over edge `70561545`, before this renewal's own edits).
+- Vendor at `/nix/store/6fax4hwf5r2hyg10119zirylzxcpb5hh-cargo-vendor-dir`.
+- Target: `x86_64-unknown-linux-gnu`; manifest: `eon/crates/eon/Cargo.toml`;
+  root: `eon`; default features, no added features.
+- Observation at `/nix/store/5avjz0xfkcnnsspvwm6aqpqm5r6qig53-eon-cargo-notices-0.1.29`.
+- Binary at `/nix/store/nnmi9d09xi5p425bafycq6jlh0rm7j1k-eon-rust-0.1.29/bin/eon`
+  with SHA-256 `fd52648c7cd6ccce7707f7ce1d2182bcd6ce40039c124cb8e0934bcc629dcea1`.
+- Observed build flags `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release --package eon`.
+
+Historical (`eon-tfrjz`):
+
 Renewed on 2026-11-23 for `eon-tfrjz` to context
 `3fbd74f79d03931a7624eb62383b3a2ac7ecc206d29adf4e5bfba9a4056f7dc9`
 in the single archive variant. Only `context.toolchain.rust` changes (`1.96.1` → `1.100.0`);
@@ -867,6 +1360,82 @@ binaries, inventory and independent artwork obligations.
 
 ## orbit
 
+Renewed on 2026-11-27 for `eon-33cww.4.2` to context
+`e3718a2d73d6641037056c3fb74b38f06d08a3290f80acd04c1b9975234c9c76`.
+Deleting `yazelix-venus`'s macOS dev-dep `dispatch2` lock edge reproduces
+`ce72bd78…` byte for byte. The 6 host and 1 unselected identities keep their
+classes.
+
+- Source at `/nix/store/qrhz1pxcban2yda6cd9y28kmrc25pbnd-source` (candidate `00726b3f` over `a4b87f81`, before this renewal's own edits).
+- Vendor at `/nix/store/59hg4x8rpgmv7jkirh7hz3bi76rckg7x-cargo-vendor-dir`.
+- Observation at `/nix/store/jpapvi06pyl7n6s64b3zc8r172x040pj-orbit-cargo-notices-0.1.0/audit/observation.json`.
+- Binary at `/nix/store/y1pm3hhsbi793s00fy91i8ljzxzb4ql5-yazelix-orbit-0.1.0/bin/yazelix-orbit`
+  with SHA-256 `b2293388d7e4b74da7da08b7ef457b60b4bdb65acc10c6831d79f88ea3b2fc3f`.
+- Observed build flags `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release --package yazelix-orbit`.
+
+Historical (`eon-yp6vg.67`, `9dfb254d`):
+
+Renewed on 2026-11-26 for `eon-yp6vg.67` to context
+`ce72bd78ba6c324b0c384fd023e998f8b9de2f9616b48ca63749decca9174c41`.
+Restoring the base `lock` field reproduces `8d9eb57d…`. The 6 host and
+1 unselected identities keep their classes.
+
+- Source at `/nix/store/zapd3psvx18cn0jjf3p2q8hrjbc3mq5n-source`.
+- Vendor at `/nix/store/9mpkchb2cvjkcaw6b76wvm9r7lb2amp7-cargo-vendor-dir`.
+- Base input at `/nix/store/r56law9kzk8djzdljy9ibi0n16z1yjx6-eon-archive-notice-input.json`.
+- Observation at `/nix/store/mv6vsfdyz8wdp5r3gkcwf8sh9j0l387h-orbit-cargo-notices-0.1.0/audit/observation.json`.
+- Binary at `/nix/store/nllvfan32cdkv1826ym09yyvg1c2fwyd-yazelix-orbit-0.1.0/bin/yazelix-orbit`
+  with SHA-256 `b2293388d7e4b74da7da08b7ef457b60b4bdb65acc10c6831d79f88ea3b2fc3f`.
+- Observed build flags `-j 4 --target x86_64-unknown-linux-gnu --offline --profile release --package yazelix-orbit`.
+
+Historical (`eon-rxdur`, `17ad5297`):
+
+Renewed on 2026-11-26 for `eon-rxdur` to context
+`8d9eb57d7976f4efad8418ae9cae59bf056c41b12ca5ef87a7b0af08e952f26e`.
+Deleting the `eon` lock entry's `toml` edge reproduces `1bfadfd3…`.
+
+- Source at `/nix/store/qd9l24bkqzxk0g2lss5acpjrfzxc9kh3-source` (candidate over edge `04553be2`, before this renewal's own edits).
+- Vendor at `/nix/store/nhfdp69qi6njhmpf2sflnaz57qdkv307-cargo-vendor-dir`.
+- Observation at `/nix/store/38srwfgvjcdmf0hxzh0i86xlrh3alhnx-orbit-cargo-notices-0.1.0`.
+- Binary at `/nix/store/d76cg119nf1rmfpskq9zpr4yx4xwl6m5-yazelix-orbit-0.1.0/bin/yazelix-orbit`
+  with SHA-256 `b2293388d7e4b74da7da08b7ef457b60b4bdb65acc10c6831d79f88ea3b2fc3f`.
+- Observed build flags `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release --package yazelix-orbit`.
+
+Historical (`eon-yp6vg.57`):
+
+Renewed on 2026-11-26 for `eon-yp6vg.57` to context
+`1bfadfd3fb58dfcd62f843adf6ff79d458566afae233461b92396fe2aae1af00`.
+Reversing the winit revision reproduces `f905a6a6…`.
+
+- Source at `/nix/store/kb6ypy3sgjb907b033r9s7sjyb4a781i-source` (candidate over edge `a03d7f88`, before this renewal's own edits).
+- Vendor at `/nix/store/gg7g6lssgvf05ni5y97x04cxpy1sxdri-cargo-vendor-dir`.
+- Observation at `/nix/store/akbfnvpdqcw5wzs2ylq6jhjiw3dbayzb-orbit-cargo-notices-0.1.0`.
+- Binary at `/nix/store/jdly16ibps1sdfyzpwyd2jq18fxah7z8-yazelix-orbit-0.1.0/bin/yazelix-orbit`
+  with SHA-256 `6862153d1dc50dc997eba9dcdfef6826663a397d88ce5bc34b9dfc1e0dda2688`.
+- Observed build flags `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release --package yazelix-orbit`.
+
+Historical (`eon-33cww.4.1`):
+
+Renewed on 2026-11-25 for `eon-33cww.4.1` to context
+`f905a6a6c166b6df39e0558324eb472c2990b6d008d75495ad3ab9db0b66efe7`.
+Only `lock` changes. It gains the bench-only `wayland-protocols-misc 0.3.12`
+and its `eon-bench` edge, and restoring the base normalized lock reproduces
+`20812e3b…` byte for byte. The exact vendor's runtime and normal/build trees
+have 8 and 15 identities. The 6 host identities are in the normal/build tree
+only. The 1 unselected identity is in neither tree, and the
+producer's build log does not compile it.
+
+- Source at `/nix/store/l2dmr9ny3j6k604k5hfnzn8ynb29wh9m-source` (candidate tree `1e621696` over edge `70561545`, before this renewal's own edits).
+- Vendor at `/nix/store/6fax4hwf5r2hyg10119zirylzxcpb5hh-cargo-vendor-dir`.
+- Target: `x86_64-unknown-linux-gnu`; manifest: `orbit/Cargo.toml`;
+  root: `yazelix-orbit`; default features, no added features.
+- Observation at `/nix/store/3lfsww39d2rm4vmy2914dap16jjjqjfx-orbit-cargo-notices-0.1.0`.
+- Binary at `/nix/store/210ah2gnys5m4mr4xp5253qiwf5dvdb6-yazelix-orbit-0.1.0/bin/yazelix-orbit`
+  with SHA-256 `ecdb10c1dbf30efa63b191be338f9663c0dc12cbfcab832b110926e685788a3c`.
+- Observed build flags `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release --package yazelix-orbit`.
+
+Historical (`eon-tfrjz`):
+
 Renewed on 2026-11-23 for `eon-tfrjz` to context
 `3865499b6087726fd01c4c1d4d397ec85ae751d03a1428d34786eb388fd8884b`
 in the single archive variant. Only `context.toolchain.rust` changes (`1.96.1` → `1.100.0`);
@@ -1175,6 +1744,82 @@ Binary `/nix/store/pl9b7z1vyzcvb7yfydii994m9fh10ikj-yazelix-orbit-0.1.0/bin/yaze
 - Result: 6 exact host exceptions; 1 exact unselected exceptions; zero unselected identities compiled in the build phase.
 
 ## venus
+
+Renewed on 2026-11-27 for `eon-33cww.4.2` to context
+`b6b92d4efb95d3e86a99ae4b71f7cdf19076dc874b5655a13dfa05ad4129901f`.
+Deleting `yazelix-venus`'s macOS dev-dep `dispatch2` lock edge reproduces
+`7f495d9f…` byte for byte. The 15 host and 4 unselected identities keep their
+classes.
+
+- Source at `/nix/store/j13bhwmzafj9k8fs1624bmdwpsw0b680-source` (candidate `00726b3f` over `a4b87f81`, before this renewal's own edits).
+- Vendor at `/nix/store/59hg4x8rpgmv7jkirh7hz3bi76rckg7x-cargo-vendor-dir`.
+- Observation at `/nix/store/9s57njmicl33k9dxrxric79hibcpbpqv-venus-cargo-notices-0.1.0/audit/observation.json`.
+- Binary at `/nix/store/g2pxis7k1zab2dk53zj9slw0q6rf8g1v-yazelix-venus-0.1.0/bin/.yazelix-venus-wrapped`
+  with SHA-256 `f91813df46bf4f72fb9bf7dfa4702406872a1a2c763560a847cf469d91b51366`.
+- Observed build flags `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release --package yazelix-venus`.
+
+Historical (`eon-yp6vg.67`, `9dfb254d`):
+
+Renewed on 2026-11-26 for `eon-yp6vg.67` to context
+`7f495d9fb2e1fc859c6f65d524214e7bf7b65755a1065e3cb77030b183596aa4`.
+Restoring the base `lock` field reproduces `669fbd77…`. The 15 host and
+4 unselected identities keep their classes.
+
+- Source at `/nix/store/q5sndg939535z8ayb54693c30bvraaxh-source`.
+- Vendor at `/nix/store/9mpkchb2cvjkcaw6b76wvm9r7lb2amp7-cargo-vendor-dir`.
+- Base input at `/nix/store/r56law9kzk8djzdljy9ibi0n16z1yjx6-eon-archive-notice-input.json`.
+- Observation at `/nix/store/zs3lq812pswga89d84ikh7q883cyih2k-venus-cargo-notices-0.1.0/audit/observation.json`.
+- Binary at `/nix/store/hdn074a5nzgm2h77qwby1vjnvg5ryz1v-yazelix-venus-0.1.0/bin/.yazelix-venus-wrapped`
+  with SHA-256 `d6d2ed404119cb5d29796e9364111f71641ccdc8764f311ce5a3193a23a99a09`.
+- Observed build flags `-j 4 --target x86_64-unknown-linux-gnu --offline --profile release --package yazelix-venus`.
+
+Historical (`eon-rxdur`, `17ad5297`):
+
+Renewed on 2026-11-26 for `eon-rxdur` to context
+`669fbd779a65f77ec503152a56657880740adcb4c83f1dbecc4900c33a3658d6`.
+Deleting the `eon` lock entry's `toml` edge reproduces `e9e02cae…`.
+
+- Source at `/nix/store/44x81cf23hahv5yn3glvvfqwpz8lpwhy-source` (candidate over edge `04553be2`, before this renewal's own edits).
+- Vendor at `/nix/store/nhfdp69qi6njhmpf2sflnaz57qdkv307-cargo-vendor-dir`.
+- Observation at `/nix/store/h46r559w5q5sqyckgm8pvzj3zjw1y7g2-venus-cargo-notices-0.1.0`.
+- Binary at `/nix/store/xi20m64daph9s1fds89rzpv4xgpl44n8-yazelix-venus-0.1.0/bin/.yazelix-venus-wrapped`
+  with SHA-256 `01a75cda6d890ca4ba3f2934b245528e842b85214a28199eb4470640381b101d`.
+- Observed build flags `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release --package yazelix-venus`.
+
+Historical (`eon-yp6vg.57`):
+
+Renewed on 2026-11-26 for `eon-yp6vg.57` to context
+`e9e02caeda1e303ffbc2c91e3454af99b35da437b8ab9aa87b5634c741f753f6`.
+Reversing the winit revision reproduces `a9e46774…`.
+
+- Source at `/nix/store/zik9dyrm1sv8z2qh6cqwm8447ac802p4-source` (candidate over edge `a03d7f88`, before this renewal's own edits).
+- Vendor at `/nix/store/gg7g6lssgvf05ni5y97x04cxpy1sxdri-cargo-vendor-dir`.
+- Observation at `/nix/store/81w0w6grc4x543xi058i3g0dsriia86j-venus-cargo-notices-0.1.0`.
+- Binary at `/nix/store/5psbww3f54wvphf5j8faszvp9772p205-yazelix-venus-0.1.0/bin/.yazelix-venus-wrapped`
+  with SHA-256 `01a75cda6d890ca4ba3f2934b245528e842b85214a28199eb4470640381b101d`.
+- Observed build flags `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release --package yazelix-venus`.
+
+Historical (`eon-33cww.4.1`):
+
+Renewed on 2026-11-25 for `eon-33cww.4.1` to context
+`a9e4677440f96de7bee418196aaa32877196137ca391a36097dff3395daeccdf`.
+Only `lock` changes. It gains the bench-only `wayland-protocols-misc 0.3.12`
+and its `eon-bench` edge, and restoring the base normalized lock reproduces
+`1825ea83…` byte for byte. The exact vendor's runtime and normal/build trees
+have 185 and 217 identities. The 15 host identities are in the normal/build tree
+only. The 4 unselected identities are in neither tree, and the
+producer's build log does not compile them.
+
+- Source at `/nix/store/8a6si34lczp6asmkysh309v3dwq0hkb6-source` (candidate tree `1e621696` over edge `70561545`, before this renewal's own edits).
+- Vendor at `/nix/store/6fax4hwf5r2hyg10119zirylzxcpb5hh-cargo-vendor-dir`.
+- Target: `x86_64-unknown-linux-gnu`; manifest: `venus/Cargo.toml`;
+  root: `yazelix-venus`; default features, no added features.
+- Observation at `/nix/store/1jq31c33an6d38a85xkagrh06604dj0r-venus-cargo-notices-0.1.0`.
+- Binary at `/nix/store/v726gyj7895hzgmgl1xqhfxz20gvf1gn-yazelix-venus-0.1.0/bin/.yazelix-venus-wrapped`
+  with SHA-256 `8f4b569c66352a75dce7da918904a2bfe581fd54337904ffe40b7a3e73893f84`.
+- Observed build flags `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release --package yazelix-venus`.
+
+Historical (`eon-tfrjz`):
 
 Renewed on 2026-11-23 for `eon-tfrjz` to context
 `d2b3ae735959fe5f29c94b9a8d5712cdf1b83d6b1c29589686d4672bb349c3d1`
@@ -1501,6 +2146,88 @@ Binary `/nix/store/7sz2z1rbi2sgyk5w21bq8v7difbgnwnk-yazelix-venus-0.1.0/bin/.yaz
 - Result: 15 exact host exceptions; 4 exact unselected exceptions; zero unselected identities compiled in the build phase.
 
 ## venus-rune-preview
+
+Renewed on 2026-11-27 for `eon-33cww.4.2` to context
+`277865958ad25eeac6b83d6df50b306b18c52ede98d11a641a2c9d232f7ee712`.
+Deleting `yazelix-venus`'s macOS dev-dep `dispatch2` lock edge reproduces
+`69114db0…` byte for byte. The 20 host and 9 unselected identities keep their
+classes.
+
+- Source at `/nix/store/j13bhwmzafj9k8fs1624bmdwpsw0b680-source` (candidate `00726b3f` over `a4b87f81`, before this renewal's own edits).
+- Vendor at `/nix/store/59hg4x8rpgmv7jkirh7hz3bi76rckg7x-cargo-vendor-dir`.
+- Observation at `/nix/store/bzbcqshk1059v1g70rkrh81raakam5v9-venus-rune-preview-cargo-notices-0.1.0/audit/observation.json`.
+- Binary at `/nix/store/2pm3sx3fz7wj0wfs7dx2gnb2nds4q0ck-venus-rune-preview-0.1.0/bin/.venus-rune-candidate-wrapped`
+  with SHA-256 `a89954fe9c48002af258b3c189d2e0455c4c5f20a4d7afdd46105283dd8c091e`.
+- Observed build flags `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release --features=candidate-rune --package yazelix-venus --bin venus-rune-candidate`.
+
+Historical (`eon-yp6vg.67`, `9dfb254d`):
+
+Renewed on 2026-11-26 for `eon-yp6vg.67` from `34e1087b…` to context
+`69114db012ebd2ee59ca61040222f156c85ea4bd89a6b30064782356351894cc`.
+The split is 20 host and 9 unselected identities. The new unselected
+identity is `spellbook 0.4.2` (MPL-2.0), which Rune selects only for wasm32
+Hunspell. It is absent from both selected Linux Cargo trees and the producer
+build log. The ELF audit reports it, so the exception names that exact version.
+
+- Source at `/nix/store/q5sndg939535z8ayb54693c30bvraaxh-source`.
+- Vendor at `/nix/store/9mpkchb2cvjkcaw6b76wvm9r7lb2amp7-cargo-vendor-dir`.
+- Base input at `/nix/store/r56law9kzk8djzdljy9ibi0n16z1yjx6-eon-archive-notice-input.json`.
+- Observation at `/nix/store/jb8gahd15sf4xhv11y9ah9ra8m1mb4yr-venus-rune-preview-cargo-notices-0.1.0/audit/observation.json`.
+- Binary at `/nix/store/6x99n4x8qa1zi6rp51xx7q3s3wy1z31g-venus-rune-preview-0.1.0/bin/.venus-rune-candidate-wrapped`
+  with SHA-256 `cf5520c38d8cbc1f393a014ba7b9efa806e8abfc29f214c49ad7166c433012d3`.
+- Observed build flags `-j 4 --target x86_64-unknown-linux-gnu --offline --profile release --features=candidate-rune --package yazelix-venus --bin venus-rune-candidate`.
+
+Historical (`eon-rxdur`, `17ad5297`):
+
+Renewed on 2026-11-26 for `eon-rxdur` to context
+`34e1087b12214050153bb117dc1fa65e22b9f97658ee587d93645e823a728401`.
+Deleting the `eon` lock entry's `toml` edge reproduces `656cec82…`.
+
+- Source at `/nix/store/44x81cf23hahv5yn3glvvfqwpz8lpwhy-source` (candidate over edge `04553be2`, before this renewal's own edits).
+- Vendor at `/nix/store/nhfdp69qi6njhmpf2sflnaz57qdkv307-cargo-vendor-dir`.
+- Observation at `/nix/store/5a4dkhbz9qmk7xclyjcwc05f3l79p08d-venus-rune-preview-cargo-notices-0.1.0`.
+- Binary at `/nix/store/hnkwr7pz69i30ryrxn1x20hlwbp62jj9-venus-rune-preview-0.1.0/bin/.venus-rune-candidate-wrapped`
+  with SHA-256 `a1c87b29b45029a399d48d89c646cd5fbf86dd627d58c1bafa517678f1d043e2`.
+- Observed build flags `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release --features=candidate-rune --package yazelix-venus --bin venus-rune-candidate`.
+
+Historical (`eon-yp6vg.57`):
+
+Renewed on 2026-11-26 for `eon-yp6vg.57` to context
+`656cec82e17bf33d98adcad692457d2f59cffac7e6c02ed7982e3919df1b66bd`.
+Reversing the winit revision reproduces `a1b8522a…`. The 20 host and 8
+unselected identities below keep their class in the `--features candidate-rune`
+trees.
+
+- Source at `/nix/store/zik9dyrm1sv8z2qh6cqwm8447ac802p4-source` (candidate over edge `a03d7f88`, before this renewal's own edits).
+- Vendor at `/nix/store/gg7g6lssgvf05ni5y97x04cxpy1sxdri-cargo-vendor-dir`.
+- Observation at `/nix/store/7h40jsj6pg79x60a521n0alx547m5dhz-venus-rune-preview-cargo-notices-0.1.0`.
+- Binary at `/nix/store/3rkk141r9vm5wryd5a3da788fn40wiya-venus-rune-preview-0.1.0/bin/.venus-rune-candidate-wrapped`
+  with SHA-256 `a1c87b29b45029a399d48d89c646cd5fbf86dd627d58c1bafa517678f1d043e2`.
+- Observed build flags `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release --features=candidate-rune --package yazelix-venus --bin venus-rune-candidate`.
+
+Historical (`eon-33cww.4.1`):
+
+Renewed on 2026-11-25 for `eon-33cww.4.1` to context
+`a1b8522abfddbefb6138b63e9fc27288787c42adb70a0674c7e1c9efa3a1a170`.
+Only `lock` changes. It gains the bench-only `wayland-protocols-misc 0.3.12`
+and its `eon-bench` edge, and restoring the base normalized lock reproduces
+`1f43ef16…` byte for byte. The exact vendor's runtime and normal/build trees
+have 247 and 284 identities. The 20 host identities are in the normal/build tree
+only. The 8 unselected identities are in neither tree, and the
+producer's build log does not compile them.
+With ANSI colour codes removed, its build log does have `Compiling` lines (123),
+and none of them is an unselected identity.
+
+- Source at `/nix/store/8a6si34lczp6asmkysh309v3dwq0hkb6-source` (candidate tree `1e621696` over edge `70561545`, before this renewal's own edits).
+- Vendor at `/nix/store/6fax4hwf5r2hyg10119zirylzxcpb5hh-cargo-vendor-dir`.
+- Target: `x86_64-unknown-linux-gnu`; manifest: `venus/Cargo.toml`;
+  root: `yazelix-venus`; default features plus `candidate-rune`.
+- Observation at `/nix/store/wwhagakpv72p7j56b0mwz2n7pc2ir9x6-venus-rune-preview-cargo-notices-0.1.0`.
+- Binary at `/nix/store/vi23n1qyzazai13znfixp66mr3pp069v-venus-rune-preview-0.1.0/bin/.venus-rune-candidate-wrapped`
+  with SHA-256 `4abf5d54b67c58c524b0e40aa5e7275dfb529d51f525524c7c5d77241ff446c2`.
+- Observed build flags `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release --features=candidate-rune --package yazelix-venus --bin venus-rune-candidate`.
+
+Historical (`eon-yp6vg.7.4`):
 
 First recorded on 2026-11-25 for `eon-yp6vg.7.4`, which ships the Rune
 candidate entry as the Linux-only `venus-rune-preview` package. The producer

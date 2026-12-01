@@ -79,13 +79,50 @@ inside the shell. Switching the value rebuilds the target directory once, and
 backtraces keep file and line but drop module prefixes from function names.
 
 Run `nix develop -c eon-darwin-clippy` from the repository root before review.
-It compiles and lints all targets in the root Cargo workspace, including test
-targets, for `aarch64-apple-darwin` with warnings treated as errors. The Linux
-dev shell supplies the Darwin Rust standard library. The Apple Silicon dev
-shell uses its native standard library. Pass Cargo options for a focused
-check, for example `nix develop -c eon-darwin-clippy -p agent-bench`.
+It first checks the root Cargo workspace with default features, then checks
+`yazelix-venus` with `candidate-rune` enabled. Both passes lint all targets
+for `aarch64-apple-darwin` and treat warnings as errors. The Linux dev shell
+supplies the Darwin Rust standard library. The Apple Silicon dev shell uses
+its native standard library. Pass Cargo options for a single focused check,
+for example `nix develop -c eon-darwin-clippy -p eon-bench`.
 Standalone Cargo workspaces have separate proof routes. Native builds and
 test execution use the macOS proof routes below.
+
+### The lab workspace
+
+Fleet tooling lives in `lab/`, a Cargo workspace apart from the root one, with
+its own `lab/Cargo.lock`: `agent-bench`, `agent-jail`, `review-tier` and
+`mac-proof`. It uses Cargo's own workspace mechanism, as `installer/` does:
+Cargo finds a package's workspace as the nearest enclosing `[workspace]`, and
+`--manifest-path` selects one ([The Cargo Book: Workspaces](https://doc.rust-lang.org/cargo/reference/workspaces.html)).
+Root `eon-test`, Clippy and `eon-darwin-clippy` therefore skip these crates,
+and their source and lock stay out of Eon's crate inputs and audited
+dependency graphs. A change to `lab/`, or to `orbit/crates/protocol`,
+`eon/crates/eon-process` and `eon/crates/eon-agent/tests/fixtures`, which lab
+crates read, is proved with:
+
+```sh
+nix develop -c eon-test --manifest-path lab/Cargo.toml --workspace
+nix develop -c cargo fmt --manifest-path lab/Cargo.toml --all --check
+nix develop -c cargo clippy --locked --manifest-path lab/Cargo.toml --workspace --all-targets -- -D warnings
+nix develop -c eon-darwin-clippy --manifest-path lab/Cargo.toml --workspace
+```
+
+`eon-test` fetches `lab/Cargo.lock` before its offline run, and its
+no-argument run includes mac-proof's `linux_only_list_matches_this_workspace`,
+which reads both workspaces and checks that lab reaches the root tree only
+through `mac-proof`'s `orbit-protocol` path dependency and the `eon-process`
+path dependency of `agent-bench`, `agent-jail` and `mac-proof`. Their batch
+children (usage reads, jail hooks and probes, mac-proof steps) run through
+`eon-process`: the child leads its own process group, its exit decides even
+while a descendant holds its pipes (usage reads also wait for both pipes'
+end, failing closed at the deadline), every return stops that group, a clean
+exit included, and the caller is its only waiter. `mac-proof remote`'s own
+children, the run over ssh (or a local shell) and the transfers, stay in
+mac-proof's group, so a terminal's Ctrl-C reaches them. Darwin's
+`workspace-tests` job runs the lab suite too, and `mac-proof run` tests each
+root and lab package with its own manifest. Run review-tier as
+`nix develop -c cargo run --locked -q --manifest-path lab/Cargo.toml -p review-tier -- …`.
 
 One Cargo workspace holds Orbit (`orbit/`), Venus (`venus/`), Eon Runtime with
 EONW (`runtime/`) and Eon (`eon/`). `eon/crates/eon` owns executable assembly
@@ -94,11 +131,12 @@ the canonical EONW package. `eon/crates/eon/tests/workspace_control.rs`
 exercises the real Eon binary, aliases and self-launches.
 
 The package's wrapper supplies each component's path in an `EON_*` variable.
-On Linux, `EON_VENUS_RUNE_PREVIEW` names the `venus-rune-preview` client that
-`eon window new --rune-preview` and the "Eon (Rune preview)" desktop entry
-open (eon-yp6vg.7.4). The `accelerando` package check proves that wrapper value,
-both desktop entries, and that the preview's wrapper sets shipping Venus's
-environment.
+`EON_VENUS_RUNE_PREVIEW` names the `venus-rune-preview` client that
+`eon window new --rune-preview` opens on Linux and Apple Silicon macOS
+(eon-yp6vg.7.4, eon-yp6vg.71); Linux also installs the "Eon (Rune preview)"
+desktop entry. The `accelerando` package check proves that wrapper value and
+that the preview's wrapper sets shipping Venus's environment on both platforms
+(plus both desktop entries on Linux).
 Full-Eon and no-Helix wrappers record their environment changes in
 `share/eon/launch-environment` and pass original values through private
 `EON_LAUNCH_*` entries. Eon consumes these at single-threaded process entry,
@@ -130,6 +168,13 @@ retries. Executable-test counts appear in nextest's
 belong to the separate doctest step. Executable test failures exit 100; build
 failures exit 101. Use the exit status to decide whether the run passed.
 
+Stress runs (`--stress-count`, `--stress-duration`) invoke the pinned patched
+`cargo-nextest` directly with `--no-fail-fast`, printing `Summary [...] ...
+stress run iterations: P passed[, F failed]` on stderr. They exit non-zero
+(`100` for test failures, `105` for setup-script failures) whenever any
+iteration fails—even if the final iteration passes—via
+`nix/cargo-nextest-stress-exit.patch` (eval assert forces removal at `0.9.148`).
+
 Arguments pass to nextest, for example `eon-test -p yazelix-venus`.
 `eon-test list --workspace --message-format json` lists tests and ignored status;
 `eon-test --doc -p eon-runtime` selects doctests separately. Focused executable
@@ -138,17 +183,20 @@ runs do not include doctests. `list` and `--doc` must be the first argument to
 `eon-test list` to build and discover tests without executing them.
 Use native nextest controls: `--run-ignored only`, `--test-threads N` and
 `--no-capture` before `--`, and `--cargo-profile NAME` for the Cargo profile.
-`.config/nextest.toml` preserves the Orbit fork/socket, update signal and real-PTY
-test locks across nextest processes. Other tests run with nextest's default
-CPU-count concurrency, configurable with `--test-threads`; the three groups stay
-at one concurrent test to preserve their safety constraints. The config also
-shows the output of Orbit's
-`metadata_observer_streams_inactive_title_and_cwd_without_owning_input` when it
-passes: one line on where its slow phase's time goes. Nextest discovers this
-config for the root workspace. Separate `--manifest-path` workspaces use their
-own nextest configuration; their tests have no shared lock groups.
+`.config/nextest.toml` defines workspace test locks and Orbit's metadata observer timing.
+Separate `--manifest-path` workspaces use their own config. Default workspace runs
+exclude eon-bench's `gate` binary (profile `bench-gate`) and soak-named tests (profile `soak`).
 
-The runner provides cargo-nextest from the flake's nixpkgs pin. Its sandbox
+Quarantine new real-process, PTY, Boat or VM tests in `mod soak`, `mod soak_*`
+or `soak_*` functions. Update name-keyed overrides in `.config/nextest.toml` in the same rename.
+Graduate after three consecutive scheduled passes that ran the test and record their run IDs in its bead.
+For Darwin, also pass `nix develop -c eon-test --workspace --profile soak --no-tests=fail`
+on an isolated Apple Silicon host. Quarantining a package's only macOS tests makes mac-proof's
+per-package `eon-test` exit 4. A failed, skipped or missing night or a material change resets the streak.
+The lead records red soak nights in the owning bead. For a red nightly Tier 1 run, the lead files a bug
+naming the tested SHA and blocks the next release until the gate is green.
+
+The runner invokes cargo-nextest directly from the flake's patched nixpkgs pin. Its sandbox
 environment, namespaces, sockets and writable paths are the same for nextest and
 doctests. It needs unprivileged user namespaces and supports
 x86_64 Linux only. It is proved on a non-NixOS host; on NixOS the hidden `/run`
@@ -169,9 +217,9 @@ hidden with private mounts. Writable checkout, Cargo cache and target paths
 inside those directories or containing them are refused before directory
 creation or fetching, even when the canonical Eon directory does not exist yet.
 Other caller-supplied paths, including `ORBIT_BIN`, remain visible read-only.
-The runner also passes the dev shell's `EON_TEST_QUICK_FZF`, `_YAZI`, `_ZOXIDE`
-and `_FILES_CONFIG`: Eon Runtime's quick search tests compose those real tools
-under a real Orbit and fail when they are unset.
+The runner also passes the dev shell's `EON_TEST_QUICK_FZF`, `_YAZI`, `_ZOXIDE`,
+`_FILES_CONFIG` and `_YAZI_KEYMAP`: Eon Runtime's quick search tests compose those
+real tools under a real Orbit, check packaged keymaps, and fail when they are unset.
 A synthetic sentinel check verifies mount ordering and write isolation before
 any test executable runs; it never places a sentinel in the real account home.
 This protects EON-C43's internal host-policy tests; `eon slot` remains Planned.
@@ -182,6 +230,63 @@ private Linux account; otherwise they print a skip reason and access no slot
 policy/state. This includes direct Cargo and Nix package-test harnesses, whose
 OS account database is not remapped by this runner. The macOS runner is unchanged,
 and canonical slot-home resolution returns an explicit Unsupported error there.
+
+### Deterministic test helper (`eon-test-support`)
+
+For deterministic virtual-time and OS-boundary readiness waits, add
+`eon-test-support` under `[dev-dependencies]` only (never `[dependencies]` or
+`[build-dependencies]`; enforced by orbit-governance's dependency-direction
+test (`eon-test`), and forbidden for standalone crates `orbit-protocol`,
+`eon-workspace-protocol`, and `rota-cli`):
+
+```toml
+[dev-dependencies]
+eon-test-support = { path = "<relative>/eon/crates/eon-test-support" }
+```
+
+Import `eon_test_support::{FakeClock, poll_until, wait_unix_connect}`:
+
+- `FakeClock`: thread-safe virtual clock (`FakeClock::new(false)` parks
+  `sleep` waiters for lockstep `advance` / `advance_to` /
+  `advance_to_next_waiter` / `wait_for_waiters`; `FakeClock::new(true)`
+  advances virtual time immediately on `sleep` with zero wall-clock wait).
+  In lockstep `thread::scope` tests, place a tiny RAII `Drop` guard at the top
+  of the scope body whose `Drop` calls `clock.advance(Duration::MAX)` so any
+  assertion panic or `wait_for_waiters` timeout unblocks parked sleepers
+  instead of hanging `thread::scope`.
+- `poll_until(label, timeout, probe)`: adaptive backoff (`1, 2, 4, 8, 16,
+  25 ms`, clamped to remaining budget), passing `remaining: Duration` into
+  `probe` and guaranteeing one final probe with `remaining == Duration::ZERO`
+  at or after expiry. Blocking probes must recompute the remaining budget
+  before each blocking operation (`deadline.saturating_duration_since(Instant::now())`)
+  and either clamp `remaining.max(Duration::from_millis(1))` or perform no
+  blocking I/O on the final `remaining == Duration::ZERO` probe
+  (`set_read_timeout(Some(Duration::ZERO))` returns `InvalidInput`). Return
+  `Ok(Err(e))` from `probe` to abort early on fatal states.
+- `wait_unix_connect(path, timeout)` (`#[cfg(unix)]`): connects to a local
+  Unix socket via `poll_until`, retrying transient startup errors (`NotFound`,
+  `ConnectionRefused`, `Interrupted`, `WouldBlock`) and failing fast on
+  permanent errors (such as `PermissionDenied` or paths longer than the
+  platform's `sun_path`). `timeout` bounds retry/backoff polling (`NotFound`,
+  `ConnectionRefused`, etc.) and does not bound a single kernel-blocked
+  `UnixStream::connect` against a full Linux accept queue.
+
+Boat's remote-path deadlines and waits (`eon/crates/eon-boat`, `lib.rs` and
+`attach.rs`) read time through its private `now()` and `pause()`. Its unit
+tests swap both for a `FakeClock` and answer
+`Client::invoke` from a script (`tests::sim`), so its timing laws
+(backoff, patience, budgets, stop and teardown deadlines) run in
+milliseconds at their real production values. In the slot suite, only one
+end-to-end test still waits on a production timer: the 30 s budget re-read.
+
+Runtime's unit tests share `runtime/crates/eon-runtime/src/test_support.rs`:
+`TempDir` (a `temporary_directory()` root removed on drop; a failed removal
+fails a passing test), `ChildGuard` (killed and reaped on drop, `finish` for a
+checked stop) and `wait_until`/`wait_for` over `poll_until`, each call keeping
+its own bound. Executable mock scripts go through `sessions::tests::script`,
+which a child shell writes, so a child forked meanwhile by a parallel test
+never holds the file open for writing and exec cannot fail with ETXTBSY
+(`eon-1fxc`).
 
 ## macOS proof harness
 
@@ -247,7 +352,7 @@ cancellation groups.
 `workspace-tests` builds release Orbit directly from source and supplies it as
 `ORBIT_BIN`, so a failing package dependency cannot block test collection. It
 runs release-profile ordinary workspace executable tests through `eon-test`
-and nextest without fail-fast, then workspace doctests without fail-fast,
+and nextest without fail-fast, then Tier 1 via `bench-gate` and workspace doctests without fail-fast,
 then ignored tests from `eon` and `eon-runtime`, then Orbit's Darwin clippy,
 then Orbit's ignored `real_pty` checks, each ignored set one at a time. Later
 phases still run after a test failure; any failed phase keeps the job failed.
@@ -274,16 +379,16 @@ aarch64-darwin package, checks Orbit's terminfo with macOS's own ncurses
 shared inputs once in `check-inputs`. It then builds each check, skipping
 checks whose inputs failed (or whose input status is unknown). If combined
 derivation evaluation fails, paths are evaluated individually; checks that
-still fail evaluation run their own build. It runs `eon-test` once per
-workspace package, including compilation of the Linux-only packages' Darwin
-stubs and test targets. Only packages listed in mac-proof's
+still fail evaluation run their own build. It runs `eon-test` once per root
+and lab package, with that package's workspace manifest, including compilation
+of the Linux-only packages' Darwin stubs and test targets. Only packages listed in mac-proof's
 `LINUX_ONLY_TEST_PACKAGES` (`agent-jail`, `eon-boat`, `rota-cli`) may report
 `not-applicable`, and only on exit 4 with nextest's `no tests to run` diagnostic.
 If a listed package gains macOS tests, or its name disappears from workspace
 metadata, the run fails so the exclusion must be removed. An unlisted package
-with no tests still fails. mac-proof's own tests, which run on Linux too, read
-every workspace package's source, with the default features the Mac builds it
-with, and require the list to equal the packages
+with no tests still fails. mac-proof's own tests, which the no-argument
+`eon-test` runs on Linux too, read every root and lab package's source, with
+the default features the Mac builds it with, and require the list to equal the packages
 that are gated with `#![cfg(target_os = "linux")]` and compile no tests on
 macOS, so a new Linux-only package fails there until it is listed. Listing a
 package removes it from the macOS proof. Not-applicable has a recorded reason,
@@ -348,7 +453,12 @@ Orbit's refusal of an attaching client that is not Eon, `eon pane read` and
 Accessibility and Screen Recording, captures of Venus's window also check its
 background translucency over the backdrop, a Kitty image, zoom and the
 Shortcuts dialog. Granting either permission takes a click in System
-Settings. A step that lacks what it
+Settings. `rune-preview`'s `1280×800` resize also uses System Events
+Automation (Apple Events), which cannot be pre-added in System Settings: macOS
+prompts on the first Apple Event (`mac-proof final` triggers this at start;
+System Settings lists the app only afterwards), and over SSH macOS refuses
+immediately with `-1743` so `rune-preview` skips resize, records
+`resize_error`, and is left for Yu. A step that lacks what it
 needs is skipped and listed for Yu in `summary.txt`. A run whose only non-passing
 steps are these skips passes and reports how many steps were left for Yu; each
 step's status stays skipped. Command+C on a pointer selection, the Eon Bar's chips
@@ -369,9 +479,13 @@ command and the candidate's packaged `eon` and `hx`; the step then types
 private workspace. When the step fails while its window still runs, its log
 ends with the session, each pane's text, the step's processes and, when
 permitted, a capture; a personal Mac's pane text and screen stay out. The main
-CLI/driver scenario runs separately. Linux's
-`macos-app` Nix check builds the icon/resources and tests the native launcher's
-bounded PATH import; it proves no LaunchServices behavior.
+CLI/driver scenario runs separately, and `rune-preview` checks packaged
+`eon window new --no-anima --rune-preview` launch, `client: "rune-preview"`,
+live scale-1 window capture (`capture-geometry.json`, requesting `1280×800`),
+kill + `attach` and `reload` with terminal liveness, and clean stop (native
+proof pending the post-landing `mac-proof` run). Linux's `macos-app` Nix check builds the
+icon/resources and tests the native launcher's bounded PATH import; it proves
+no LaunchServices behavior.
 
 The current automatic step and private guided test app supply `run` arguments;
 neither proves the product bundle's no-argument Finder/Dock launch or a click
@@ -386,7 +500,12 @@ Run `nix run github:Yazelix/eon/<rev>#mac-proof -- final` on the Apple Silicon
 Mac. Grant the terminal app Screen Recording (window captures) and
 Accessibility (automatic keys) in System Settings > Privacy & Security;
 the command opens missing grants' panes and asks you to quit and reopen the
-terminal app before rerunning.
+terminal app before rerunning. Automation for System Events (Apple Events
+window resize in `rune-preview`) cannot be pre-added in System Settings: macOS
+prompts on the first Apple Event and lists the app only afterwards (over SSH,
+macOS refuses immediately with `-1743` so `rune-preview` skips resize and
+records `resize_error`). `mac-proof final` sends one harmless System Events
+query at start so you can choose Allow while present.
 
 On macOS 27 or later, macOS asks once whether your terminal app may "bypass the
 system private window picker and directly access your screen and audio". The
@@ -442,9 +561,9 @@ stops the check; a rerun starts over, and leftovers may need
 
 ## Benchmark harness
 
-`nix run .#bench -- <suite> --out DIR` runs a suite of `eon-bench`
-(`eon/tools/eon-bench`), a development tool outside Eon's closure; `eon-test`
-runs its tests. `libc` supplies PTYs, termios and the machine facts, whose
+`nix run .#bench -- <suite> --out DIR` runs `eon-bench` (`eon/tools/eon-bench`), a development
+tool outside Eon's closure. Default `eon-test` runs its ordinary tests. Run the [Tier 1 gate](#output-regression-gate) explicitly.
+`libc` supplies PTYs, termios and the machine facts, whose
 layouts differ by platform, and the in-tree `orbit-protocol` crate its Orbit
 client's wire format; it has no other dependency. `eon-bench COMMAND --help`
 documents each command, its flags and defaults.
@@ -547,9 +666,10 @@ counts `pty_bytes` and `pty_reads`.
 
 ### Output regression gate
 
-`eon-test` runs the bench crate's timing-free attached-Orbit check: all six
-seeded corpora as 64 KiB whole-unit prefixes at 80x24, paced by status replies
-and client drains. Published revisions must be contiguous, and the client
+Run Tier 1 with `nix develop -c eon-test -p eon-bench --profile bench-gate --no-tests=fail`. Darwin `workspace-tests` includes it.
+For standalone mac-proof, run Tier 1 separately on the same Mac and tree.
+This timing-free attached-Orbit check drives six seeded 64 KiB whole-unit prefixes
+at 80x24, paced by status replies and client drains. Published revisions must be contiguous, and the client
 must receive a strictly increasing selection of them, never one twice, that
 ends at the last one published, after every chunk and at the end (ORB-C4). A
 client that falls behind may skip revisions, because Orbit replaces a queued
@@ -568,7 +688,7 @@ A text projection does not prove style/graphics fidelity.
 
 The text oracles are frozen captures from the accepted Orbit. After an approved
 terminal-behavior change, run
-`nix develop -c eon-test -p eon-bench --test gate --no-capture`.
+`nix develop -c eon-test -p eon-bench --profile bench-gate --no-tests=fail --no-capture`.
 A mismatch prints replacement text between `ACTUAL-BEGIN` and
 `ACTUAL-END`; verify it against the intended behavior, update only that corpus's
 `eon/tools/eon-bench/tests/fixtures/gate/<id>.txt`, then rerun for the next case.
@@ -1395,6 +1515,26 @@ and retained regular evidence files, excluding itself. Store raw evidence in the
 coordinator's evidence store and record identities/hashes in the owning bead;
 add no benchmark tables or charts to the repository.
 
+### Venus event-path fixtures
+
+`eon-bench events` takes the same candidate, tree and `--renderer` flags as
+`frames` and runs six fixtures on the private Sway: static-echo,
+moving-caret-30, moving-caret-60, held-repeat, configure-storm and
+modifier-storm (`--only` selects them). Each uses a virtual keyboard and real
+fcitx5, or a bounded echo input method for static-echo. Each cell writes
+`receipt.json` with pass, fail or error and its window counts, all judged from
+Venus's own `WAYLAND_DEBUG=client` log; `result.json` gathers the cells. A cell
+that leaves private processes behind stops the remaining cells.
+
+To run the same fixtures on Hyprland nested in the private Sway, use
+`nix run .#bench-wayland -- events --compositor hyprland
+--renderer /dev/dri/renderD128` with the same candidate and output flags.
+Select a render node you can open read/write. The test package pins Hyprland
+0.57.2 with Aquamarine 0.16 for the nested configure fix and a Sway parent
+advertising xdg-shell v6. The configure fixture resizes the private parent and
+checks the size at both compositors. Retire each pin or override once the
+baseline packages pass the same nested receipts.
+
 ## Sources of truth
 
 - [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) — naming, ownership, and sequencing;
@@ -1494,13 +1634,14 @@ eonbase installs Eon's built executable under its own name, so the eon crate
 compiles once for both.
 
 On Linux, `.#default`, `.#eonbase` and `.#checks.x86_64-linux.default` require
-`.#checks.x86_64-linux.eon-tests` as a build-only dependency. This Crane
-cargoNextest check runs every eon/eon-runtime executable
-test: regular tests in parallel under `.config/nextest.toml`'s process locks,
-then ignored tests one at a time against packaged release Orbit. Cargo runs
-their doctests separately. The check retains its discovered test inventory in
-`test-list.json`; build it directly with
+`.#checks.x86_64-linux.eon-tests` as a build-only dependency. This Crane check runs the default
+profile's executable tests for Eon, Runtime, Rota and Boat under the workspace process locks,
+then selected ignored tests one at a time against packaged release Orbit. Cargo runs their
+doctests separately. The check retains `test-list.json`. Build it directly with
 `nix build --out-link result-eon-tests .#checks.x86_64-linux.eon-tests`.
+The Linux Nix check uses the `nix-eon-check` profile to allow up to four
+independent Boat slot tests at a time. The default profile serializes them
+to limit subprocess contention in development runs.
 
 Eon's Linux package compiles the release executable with thin LTO.
 The `eon-rust` derivation builds that executable independently of the selected

@@ -9,16 +9,18 @@
 //!   `Application` on Rune (`application::rune_host`, eon-yp6vg.7.9);
 //! - a new GPU device or target format is terminal, not rebuilt (eon-yp6vg.7.10);
 //! - no Rune accessibility tree for the terminal (the VEN-C1 Rune-hosted gap);
-//! - the cursor stays visible, and the hosted renderer draws no cursor tail.
+//! - the fixture cursor stays visible and uses a static cursor.
 
-mod fixtures;
+pub(crate) mod dialog;
+pub(crate) mod fixtures;
+pub(crate) mod header_pilot;
 
 #[cfg(test)]
 pub(crate) use fixtures::messages as fixture_messages;
 
 use crate::{
-    ImageKey, ModelEffect, Renderer, Scene, SessionModel,
-    render::{FontSettings, FontSetup, HOSTED_LOOK, PresentOutcome},
+    CellMetrics, ImageKey, ModelEffect, Renderer, Scene, SessionModel, WorkspaceScene,
+    render::{FontSettings, FontSetup, HOSTED_LOOK, HostedLook, PresentOutcome, RenderError},
 };
 use orbit_protocol::session::{decode_server_message, encode_server_message};
 use std::{
@@ -29,6 +31,7 @@ use std::{
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+type WorkspaceKey = (winit::dpi::PhysicalSize<u32>, CellMetrics, usize);
 
 /// Which host draws the fixtures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,20 +50,38 @@ pub(crate) const STEP_COUNT: usize = fixtures::STEPS.len();
 const GRID_MARK: u32 = 1;
 const GRID_KEY: &str = "grid";
 /// Rune's frame clear, outside the slot. The slot paints its own backdrop.
-const RUNE_CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+pub(crate) const RUNE_CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 /// Runs `host` until its window closes. Errors are render, GPU, geometry or admission
 /// failures.
 pub fn run(host: Host) -> Result {
+    run_fixture(host, false)
+}
+
+/// Runs the private measured popup fixture.
+pub fn run_header_pilot(host: Host) -> Result {
+    run_fixture(host, true)
+}
+
+fn run_fixture(host: Host, pilot: bool) -> Result {
     validate_fixtures()?;
     // The Darwin package sets this list; Linux gets its fonts from FONTCONFIG_FILE.
-    let fonts = FontSetup::with_directories(
+    let mut fonts = FontSetup::with_directories(
         &FontSettings::default(),
         std::env::var_os("EON_VENUS_FONT_DIRS").as_deref(),
     )?;
+    let (look, family) = if pilot {
+        let path = std::env::var_os("EON_VENUS_TEST_SANS_FONT");
+        (
+            header_pilot::look()?,
+            Some(header_pilot::fonts(&mut fonts, host == Host::Rune, path)?),
+        )
+    } else {
+        (HOSTED_LOOK, None)
+    };
     match host {
-        Host::Rune => rune_host::run(fonts),
-        Host::Venus => venus_host::run(fonts),
+        Host::Rune => rune_host::run(fonts, look, family),
+        Host::Venus => venus_host::run(fonts, look, pilot),
     }
 }
 
@@ -83,6 +104,7 @@ pub(crate) struct Entry {
     pub(crate) generation: u64,
     /// Image effects in message order, for the renderer to apply before the next draw.
     pending: Vec<ModelEffect>,
+    header_workspace: Option<(WorkspaceKey, WorkspaceScene)>,
 }
 
 impl Entry {
@@ -93,6 +115,7 @@ impl Entry {
             model: SessionModel::new(),
             generation: 0,
             pending: Vec::new(),
+            header_workspace: None,
         };
         entry.apply_step()?;
         Ok(entry)
@@ -129,6 +152,36 @@ impl Entry {
         self.model
             .scene()
             .expect("every fixture step ends with a frame")
+    }
+
+    fn title_step(&self) -> usize {
+        match self.step {
+            0 | 1 => 0,
+            2 => 2,
+            _ => 3,
+        }
+    }
+
+    fn prepare_header_workspace(&mut self, renderer: &mut Renderer) {
+        let title_step = self.title_step();
+        let key = (renderer.size(), renderer.metrics(), title_step);
+        if self
+            .header_workspace
+            .as_ref()
+            .is_none_or(|(cached, _)| *cached != key)
+        {
+            self.header_workspace = Some((key, fixtures::header_workspace(renderer, title_step)));
+        }
+    }
+
+    fn prepare_hosted_header(
+        &mut self,
+        renderer: &mut Renderer,
+    ) -> std::result::Result<(), RenderError> {
+        self.sync_images(renderer);
+        self.prepare_header_workspace(renderer);
+        let (_, workspace) = self.header_workspace.as_ref().unwrap();
+        renderer.prepare_hosted_workspace(self.scene(), workspace, self.generation)
     }
 
     /// (cycle, step, name) of the current step.
@@ -181,16 +234,6 @@ impl Entry {
     }
 }
 
-/// How close to where it was prepared a slot must draw for the prepared grid to draw in it.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Fit {
-    /// Exactly there: the fixtures' window never resizes, so any move is a fault.
-    Exact,
-    /// Within a device pixel ([`SlotGeometry::same_slot`]): the Venus host, whose window the
-    /// compositor resizes.
-    Near,
-}
-
 /// A slot's device-pixel rectangle and scale, compared after rounding: Rune snaps slot rects
 /// to the pixel grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,51 +258,23 @@ impl SlotGeometry {
         f32::from_bits(self.scale_bits)
     }
 
-    /// Whether a slot drawn at `self` is the one prepared at `prepared`: the same scale, and
-    /// each edge within one device pixel, since the layout rect in points and the drawn rect in
-    /// device pixels round separately.
-    pub(crate) fn same_slot(self, prepared: SlotGeometry) -> bool {
-        self.scale_bits == prepared.scale_bits
-            && self
-                .rect
-                .iter()
-                .zip(prepared.rect)
-                .all(|(at, prepared)| at.abs_diff(prepared) <= 1)
-    }
-
-    /// Where a grid prepared at `self` draws in a slot that drew at `at`, as a viewport in a
-    /// pass whose top-left is `origin` and whose size is `target`. It keeps the prepared size,
-    /// so cells stay pixel-exact; a slot within a pixel of it leaves at most a strip of clear.
-    /// Under `Fit::Near` a grid a pixel past the target's far edge shifts back inside. None when
-    /// the slot has moved further than `fit` allows, or the prepared grid would leave the target.
+    /// Use the prepared viewport only if the fixture still occupies that exact slot.
     pub(crate) fn viewport(
         self,
         at: SlotGeometry,
-        fit: Fit,
         origin: [f32; 2],
         target: [u32; 2],
     ) -> Option<[f32; 4]> {
-        let near = match fit {
-            Fit::Exact => at == self,
-            Fit::Near => at.same_slot(self),
-        };
         let (width, height) = self.size();
-        let size = [width as f32, height as f32];
-        let mut corner = [at.rect[0] as f32 - origin[0], at.rect[1] as f32 - origin[1]];
-        if let Fit::Near = fit {
-            // The prepared size and the drawn rect round separately, so a grid at the pass's far
-            // edge can come out a pixel past it on every frame; it shifts back by that pixel
-            // instead of counting as a move. A real resize still leaves it outside.
-            for ((corner, size), end) in corner.iter_mut().zip(size).zip(target) {
-                *corner = corner.min(end as f32 - size).max(*corner - 1.0);
-            }
-        }
-        let [left, top] = corner;
-        let inside = left >= 0.0
+        let (width, height) = (width as f32, height as f32);
+        let left = at.rect[0] as f32 - origin[0];
+        let top = at.rect[1] as f32 - origin[1];
+        (at == self
+            && left >= 0.0
             && top >= 0.0
-            && left + size[0] <= target[0] as f32
-            && top + size[1] <= target[1] as f32;
-        (near && inside).then_some([left, top, size[0], size[1]])
+            && left + width <= target[0] as f32
+            && top + height <= target[1] as f32)
+            .then_some([left, top, width, height])
     }
 
     /// The refusal a slot that keeps drawing away from where it was prepared ends with.
@@ -309,8 +324,17 @@ fn read_advances(mut advance: impl FnMut() + Send + 'static) {
 }
 
 /// The line each host prints once a step's frame is presented.
-fn report_drawn((cycle, step): (u64, usize)) {
-    println!("drawn {cycle} {step} {}", fixtures::STEPS[step]);
+type Receipt = (u64, usize, Option<SlotGeometry>);
+
+fn report_drawn((cycle, step, geometry): Receipt, follow_ups: u64) {
+    let name = fixtures::STEPS[step];
+    if let Some(geometry) = geometry {
+        let (width, height) = geometry.size();
+        let scale = geometry.scale();
+        println!("drawn {cycle} {step} {name} {width} {height} {scale} {follow_ups}");
+    } else {
+        println!("drawn {cycle} {step} {name}");
+    }
 }
 
 pub(crate) mod rune_host {
@@ -325,44 +349,92 @@ pub(crate) mod rune_host {
     /// Rune's app state: the entry, and the step the compositor last drew.
     pub(crate) struct State {
         pub(crate) entry: Entry,
-        pub(crate) drawn: Option<(u64, usize)>,
+        pub(crate) drawn: Option<Receipt>,
+        pub(crate) follow_ups: u64,
+        pub(crate) header: Option<(&'static str, Option<header_pilot::Title>)>,
+        renderer: Option<Renderer>,
+        early_workspace: Option<std::result::Result<(), RenderError>>,
     }
 
-    pub(crate) fn view(_: &State, _: &mut Cx<State>) -> El {
-        grid_view()
+    impl State {
+        pub(crate) fn new(entry: Entry, family: Option<&'static str>) -> Self {
+            Self {
+                entry,
+                drawn: None,
+                follow_ups: 0,
+                header: family.map(|name| (name, None)),
+                renderer: None,
+                early_workspace: None,
+            }
+        }
+
+        pub(crate) fn advance(&mut self) {
+            let previous = self.entry.title_step();
+            self.entry.advance();
+            self.early_workspace = None;
+            // Fit against the last drawable before Rune builds the next view.
+            if previous != self.entry.title_step()
+                && let (Some((_, title)), Some(renderer)) = (&mut self.header, &mut self.renderer)
+            {
+                let prepared = self.entry.prepare_hosted_header(renderer);
+                if prepared.is_ok() {
+                    *title = renderer.header_paint.title.clone();
+                }
+                self.early_workspace = Some(prepared);
+            }
+        }
     }
 
-    pub(crate) fn run(fonts: FontSetup) -> Result {
+    pub(crate) fn view(state: &State, _: &mut Cx<State>) -> El {
+        let grid = grid_view();
+        match &state.header {
+            Some((family, title)) => grid
+                .child(header_pilot::marker())
+                .children(title.iter().map(|title| title.view(family))),
+            None => grid,
+        }
+    }
+
+    pub(crate) fn run(fonts: FontSetup, look: HostedLook, family: Option<&'static str>) -> Result {
         let failure = Failure::default();
         let entry = Entry::new()?;
         let mut app = App::new(AppSpec::new(
             "Eon (Rune candidate)",
-            (1000.0, 640.0),
+            if family.is_some() {
+                (1280.0, 800.0)
+            } else {
+                (1000.0, 640.0)
+            },
             || unreachable!("App::init supplies the state"),
             view,
         ))
         .args(Vec::new())
         .srgb_blend(false)
-        .init(move || State { entry, drawn: None });
+        .init(move || State::new(entry, family));
+        if family.is_some() {
+            app = app.window_options(rune::WindowOptions {
+                transparent: look.background_opacity < 1.0,
+                min_size: Some((0.0, 0.0)),
+                ..Default::default()
+            });
+        }
         let handle = app.handle();
         let mut printed = None;
+        let mut compositor = GridCompositor::new(fonts, failure.clone(), Some(handle.clone()));
+        compositor.look = look;
         app = app
-            .compositor(GridCompositor::new(
-                fonts,
-                failure.clone(),
-                Some(handle.clone()),
-            ))
+            .compositor(compositor)
             .on_frame_drawn(move |rt: &rune::Runtime<State>| {
                 let state = &rt.state;
                 if let Some(drawn) = state.drawn
                     && printed != Some(drawn)
                 {
                     printed = Some(drawn);
-                    report_drawn(drawn);
+                    report_drawn(drawn, state.follow_ups);
                 }
             });
         let advancing = handle.clone();
-        read_advances(move || advancing.update(|state: &mut State, _| state.entry.advance()));
+        read_advances(move || advancing.update(|state: &mut State, _| state.advance()));
         app.try_run()?;
         failure.into_result()
     }
@@ -370,10 +442,12 @@ pub(crate) mod rune_host {
     /// Draws the hosted Venus renderer at the grid slot, inside Rune's frame pass.
     pub(crate) struct GridCompositor {
         fonts: Option<FontSetup>,
-        renderer: Option<(Renderer, FrameTarget)>,
+        target: Option<FrameTarget>,
         prepared: Option<SlotGeometry>,
         failure: Failure,
         quit: Option<AppHandle<State>>,
+        pub(crate) look: HostedLook,
+        instances: Vec<rune::render::Instance>,
         /// Effect-slot hook calls in the last frame, for the proofs.
         pub(crate) hook_calls: u32,
         /// Whether the last frame's hook drew the grid.
@@ -388,10 +462,12 @@ pub(crate) mod rune_host {
         ) -> Self {
             Self {
                 fonts: Some(fonts),
-                renderer: None,
+                target: None,
                 prepared: None,
                 failure,
                 quit,
+                look: HOSTED_LOOK,
+                instances: Vec::new(),
                 hook_calls: 0,
                 drew: false,
             }
@@ -406,34 +482,63 @@ pub(crate) mod rune_host {
 
         /// Admits the frame's device and format, and prepares the scene at the slot's
         /// geometry before any pass is open.
-        fn prepare(&mut self, f: &mut Frame<'_, State>) -> Option<SlotGeometry> {
-            let (geometry, target) =
-                match preflight(f, self.renderer.as_ref().map(|(_, target)| *target)) {
-                    Ok(preflight) => preflight,
+        pub(crate) fn prepare(&mut self, f: &mut Frame<'_, State>) -> Option<SlotGeometry> {
+            let pilot = f.rt.state.header.is_some();
+            if pilot && !f.format.is_srgb() {
+                self.fail("the measured header pilot requires an sRGB target".into());
+                return None;
+            }
+            if pilot && self.look.background_opacity < 1.0 && !f.rt.transparent {
+                self.fail("the measured header pilot requires a transparent surface".into());
+                return None;
+            }
+            let (geometry, target) = match preflight(f, self.target) {
+                Ok(preflight) => preflight,
+                Err(message) => {
+                    self.fail(message);
+                    return None;
+                }
+            };
+            if f.rt.state.renderer.is_none() {
+                let size_scale = (geometry.size(), f64::from(geometry.scale()));
+                match hosted_renderer(f, size_scale, self.fonts.take()?, self.look) {
+                    Ok(mut renderer) => {
+                        if pilot {
+                            renderer.enable_header_pilot(true);
+                        }
+                        f.rt.state.renderer = Some(renderer);
+                        self.target = Some(target);
+                    }
                     Err(message) => {
                         self.fail(message);
                         return None;
                     }
-                };
-            if self.renderer.is_none() {
-                let fonts = self.fonts.take()?;
-                match hosted_renderer(f, geometry, fonts) {
-                    Ok(renderer) => self.renderer = Some((renderer, target)),
-                    Err(error) => {
-                        self.fail(error);
-                        return None;
-                    }
                 }
             }
-            let (renderer, _) = self.renderer.as_mut()?;
+            let state = &mut f.rt.state;
+            let renderer = state.renderer.as_mut()?;
             if self.prepared != Some(geometry) {
                 resize_to(renderer, geometry);
+                state.early_workspace = None;
             }
-            let entry = &mut f.rt.state.entry;
-            entry.sync_images(renderer);
-            if let Err(error) =
-                renderer.prepare_hosted(entry.scene(), true, entry.generation, "", "")
-            {
+            let entry = &mut state.entry;
+            let result = if pilot {
+                state
+                    .early_workspace
+                    .take()
+                    .unwrap_or_else(|| entry.prepare_hosted_header(renderer))
+            } else {
+                entry.sync_images(renderer);
+                renderer.prepare_hosted(
+                    entry.scene(),
+                    (None, 0.0),
+                    (true, f.dt as f32),
+                    entry.generation,
+                    "",
+                    "",
+                )
+            };
+            if let Err(error) = result {
                 self.fail(error.to_string());
                 return None;
             }
@@ -444,10 +549,32 @@ pub(crate) mod rune_host {
 
     impl Compositor<State> for GridCompositor {
         fn render(&mut self, f: &mut Frame<'_, State>) {
+            f.rt.state.drawn = None;
             let prepared = self.prepare(f);
-            let renderer =
-                prepared.and_then(|_| self.renderer.as_ref().map(|(renderer, _)| renderer));
-            let drawn = draw_slot(f, renderer.zip(prepared), Fit::Exact);
+            let mut follow_up = None;
+            let submission = if let Some((_, mounted)) = &f.rt.state.header {
+                let paint = prepared
+                    .and(f.rt.state.renderer.as_ref())
+                    .map(|r| &r.header_paint);
+                if let Some(paint) = paint.filter(|paint| &paint.title != mounted) {
+                    follow_up = Some(paint.title.clone());
+                }
+                if !compose_chrome_instances(
+                    f.rt,
+                    paint.filter(|_| follow_up.is_none()),
+                    None,
+                    &mut self.instances,
+                ) {
+                    (self.hook_calls, self.drew) = (0, false);
+                    self.fail("the measured header pilot frame is missing instance marks".into());
+                    return;
+                }
+                Some((self.instances.as_slice(), [0.0; 4]))
+            } else {
+                None
+            };
+            let mut renderer = f.rt.state.renderer.take();
+            let drawn = draw_instances(f, renderer.as_ref().zip(prepared), submission);
             self.hook_calls = drawn.hook_calls;
             self.drew = drawn.slot.is_some();
             // The fixtures' window never resizes, so a moved slot stays a refusal here.
@@ -458,18 +585,28 @@ pub(crate) mod rune_host {
             }) {
                 self.fail(refusal);
             }
-            if let Some((renderer, _)) = self.renderer.as_mut() {
+            if let Some(renderer) = renderer.as_mut() {
                 renderer.end_frame_hosted();
             }
-            if self.drew {
+            f.rt.state.renderer = renderer;
+            if let Some(next) = follow_up {
+                if f.rt.update_if(|state, _| {
+                    state.header.as_mut().unwrap().1 = next;
+                    state.follow_ups += 1;
+                    true
+                }) && let Some(handle) = &self.quit
+                {
+                    handle.wake();
+                }
+            } else if self.drew {
                 let entry = &f.rt.state.entry;
-                f.rt.state.drawn = Some((entry.cycle, entry.step));
+                let geometry = prepared.filter(|_| f.rt.state.header.is_some());
+                f.rt.state.drawn = Some((entry.cycle, entry.step, geometry));
             }
         }
     }
 
-    /// The grid slot's view: one effect slot filling the window. Shared with the supervised
-    /// candidate host (eon-yp6vg.7.9).
+    /// The fixed fixture grid slot fills the window.
     pub(crate) fn grid_view() -> El {
         // The grid follows the drawable immediately, including in animated commits.
         el().w_full()
@@ -483,6 +620,19 @@ pub(crate) mod rune_host {
         f: &Frame<'_, S>,
         admitted: Option<FrameTarget>,
     ) -> std::result::Result<(SlotGeometry, FrameTarget), String> {
+        let target = frame_target(f, admitted)?;
+        let Some((rect, _)) = f.rt.presented(GRID_KEY) else {
+            return Err("the grid slot is not in the frame".into());
+        };
+        let scale = f.rt.env.scale;
+        let geometry = SlotGeometry::new(rect.map(|value| value * scale), scale);
+        Ok((geometry, target))
+    }
+
+    pub(crate) fn frame_target<S: 'static>(
+        f: &Frame<'_, S>,
+        admitted: Option<FrameTarget>,
+    ) -> std::result::Result<FrameTarget, String> {
         let target = (f.device_key(), f.format);
         if admitted.is_some_and(|admitted| admitted != target) {
             return Err(format!(
@@ -493,27 +643,24 @@ pub(crate) mod rune_host {
         if f.srgb_blend() || f.rt.srgb_blend() {
             return Err("the Venus grid requires a linear-blended frame".into());
         }
-        let Some((rect, _)) = f.rt.presented(GRID_KEY) else {
-            return Err("the grid slot is not in the frame".into());
-        };
-        let scale = f.rt.env.scale;
-        let geometry = SlotGeometry::new(rect.map(|value| value * scale), scale);
-        Ok((geometry, target))
+        Ok(target)
     }
 
-    /// A hosted renderer on the frame's device and format, at the slot's geometry.
+    /// A hosted renderer on the frame's device and format, at Venus's applied geometry.
     pub(crate) fn hosted_renderer<S: 'static>(
         f: &Frame<'_, S>,
-        geometry: SlotGeometry,
+        (size, scale): ((u32, u32), f64),
         fonts: FontSetup,
+        look: HostedLook,
     ) -> std::result::Result<Renderer, String> {
-        Renderer::hosted(
+        Renderer::hosted_with_look(
             f.device.clone(),
             f.queue.clone(),
             f.format,
-            geometry.size(),
-            f64::from(geometry.scale()),
+            size,
+            scale,
             fonts,
+            look,
         )
         .map_err(|error| error.to_string())
     }
@@ -534,68 +681,128 @@ pub(crate) mod rune_host {
         pub(crate) slot: Option<SlotGeometry>,
         /// Why the prepared grid could not draw.
         pub(crate) refusal: Option<String>,
-        /// Where the slot drew when it had moved since it was prepared further than the pass's
-        /// `Fit` allows (a resize landing between the two); the grid did not draw.
+        /// Where the slot moved after preparation, causing the grid to be skipped.
         pub(crate) moved: Option<SlotGeometry>,
+        #[cfg(test)]
+        pub(crate) clip: Option<[f32; 4]>,
     }
 
-    /// Runs Rune's frame pass, drawing `prepared`'s renderer at the grid slot when the slot
-    /// sits where it was prepared, within `fit`, in the prepared target. With nothing prepared
-    /// the frame still draws Rune's clear, so the surface is committed.
+    /// Draw the renderer at its prepared slot in isolated renderer tests.
+    #[cfg(test)]
     pub(crate) fn draw_slot<S: 'static>(
         f: &mut Frame<'_, S>,
         prepared: Option<(&Renderer, SlotGeometry)>,
-        fit: Fit,
     ) -> Drawn {
-        f.ui.prepare(
-            f.device,
-            f.queue,
-            &mut f.rt.text.atlas,
-            &f.rt.instances,
-            f.size,
-        );
+        draw_instances(f, prepared, None)
+    }
+
+    pub(crate) fn draw_instances<S: 'static>(
+        f: &mut Frame<'_, S>,
+        prepared: Option<(&Renderer, SlotGeometry)>,
+        submission: Option<(&[rune::render::Instance], [f32; 4])>,
+    ) -> Drawn {
+        let (instances, clear) = submission.unwrap_or((&f.rt.instances, RUNE_CLEAR));
+        f.ui.prepare(f.device, f.queue, &mut f.rt.text.atlas, instances, f.size);
         let target_format = f.format;
         let mut refusal = None;
         let mut moved = None;
         let mut calls = 0;
         let mut slot = None;
-        f.ui.draw_with(f.encoder, f.target, RUNE_CLEAR, &mut |pass,
-                                                              site: &EffectSite<
-            '_,
-        >| {
-            calls += 1;
-            let Some((renderer, prepared)) = prepared else {
-                return;
-            };
-            if site.mark != GRID_MARK {
-                return;
-            }
-            let at = SlotGeometry::new(site.instance.rect, site.scale);
-            if site.format != target_format || site.in_layer || site.srgb_blend {
-                refusal = Some(format!(
-                    "incompatible Venus grid pass ({:?}, in a layer: {}, sRGB blend: {})",
-                    site.format, site.in_layer, site.srgb_blend
-                ));
-                return;
-            }
-            let Some([left, top, width, height]) =
-                prepared.viewport(at, fit, site.origin, site.size)
-            else {
-                moved = Some(at);
-                return;
-            };
-            pass.set_viewport(left, top, width, height, 0.0, 1.0);
-            match renderer.draw_hosted(pass) {
-                Ok(()) => slot = Some(at),
-                Err(error) => refusal = Some(error.to_string()),
-            }
-        });
+        #[cfg(test)]
+        let mut clip = None;
+        f.ui.draw_with(
+            f.encoder,
+            f.target,
+            clear,
+            &mut |pass, site: &EffectSite<'_>| {
+                calls += 1;
+                let Some((renderer, prepared)) = prepared else {
+                    return;
+                };
+                if site.mark != GRID_MARK {
+                    return;
+                }
+                let at = SlotGeometry::new(site.instance.rect, site.scale);
+                if site.format != target_format || site.in_layer || site.srgb_blend {
+                    refusal = Some(format!(
+                        "incompatible Venus grid pass ({:?}, in a layer: {}, sRGB blend: {})",
+                        site.format, site.in_layer, site.srgb_blend
+                    ));
+                    return;
+                }
+                let Some([left, top, width, height]) =
+                    prepared.viewport(at, site.origin, site.size)
+                else {
+                    moved = Some(at);
+                    return;
+                };
+                pass.set_viewport(left, top, width, height, 0.0, 1.0);
+                match renderer.draw_hosted(pass) {
+                    Ok(()) => slot = Some(at),
+                    Err(error) => refusal = Some(error.to_string()),
+                }
+                #[cfg(test)]
+                if slot == Some(at) {
+                    clip = Some(site.instance.clip);
+                }
+            },
+        );
         Drawn {
             hook_calls: calls,
             slot,
             refusal,
             moved,
+            #[cfg(test)]
+            clip,
         }
+    }
+
+    pub(crate) fn compose_chrome_instances<S: 'static>(
+        rt: &rune::Runtime<S>,
+        header: Option<&header_pilot::HeaderPaint>,
+        dialog: Option<&dialog::Paint>,
+        out: &mut Vec<rune::render::Instance>,
+    ) -> bool {
+        out.clear();
+        if rt.marks.len() != rt.instances.len() {
+            return false;
+        }
+        for (instance, &mark) in rt.instances.iter().zip(&rt.marks) {
+            if chrome_effect(instance, header_pilot::OUTLINE) {
+                if let Some(header) = header {
+                    for &(rect, color, alpha) in &header.outline {
+                        header_pilot::push_band(out, rect, color, alpha, instance.clip);
+                    }
+                }
+            } else if chrome_effect(instance, dialog::FRAME) {
+                if let Some(dialog) = dialog {
+                    dialog.append_frame(out, instance.clip);
+                }
+            } else if (mark != header_pilot::TITLE
+                || header.is_some_and(|paint| paint.title.is_some()))
+                && (mark != dialog::PAINT || dialog.is_some())
+            {
+                out.push(*instance);
+            }
+        }
+        true
+    }
+
+    pub(crate) fn chrome_effect(instance: &rune::render::Instance, tag: u32) -> bool {
+        instance.params[1] == rune::render::KIND_EFFECT && instance.border[..2] == [tag as f32, 0.0]
+    }
+
+    pub(crate) fn without_chrome(
+        instances: &[rune::render::Instance],
+    ) -> &[rune::render::Instance] {
+        let end = instances
+            .iter()
+            .position(|instance| {
+                chrome_effect(instance, header_pilot::OUTLINE)
+                    || chrome_effect(instance, dialog::FRAME)
+            })
+            .unwrap_or(instances.len());
+        &instances[..end]
     }
 }
 
@@ -615,14 +822,16 @@ mod venus_host {
         entry: Entry,
         window: Option<Arc<Window>>,
         renderer: Option<Renderer>,
-        drawn: Option<(u64, usize)>,
+        drawn: Option<Receipt>,
         failure: Failure,
+        pilot: bool,
+        look: HostedLook,
     }
 
     /// Wakes the loop for one advance.
     struct Advance;
 
-    pub(super) fn run(fonts: FontSetup) -> Result {
+    pub(super) fn run(fonts: FontSetup, look: HostedLook, pilot: bool) -> Result {
         let mut builder = EventLoop::<Advance>::with_user_event();
         // Linux: Wayland only (the binary has already refused without it). macOS: the
         // native AppKit loop, the builder's default.
@@ -641,6 +850,8 @@ mod venus_host {
             renderer: None,
             drawn: None,
             failure: failure.clone(),
+            pilot,
+            look,
         };
         event_loop.run_app(&mut parent)?;
         failure.into_result()
@@ -651,9 +862,15 @@ mod venus_host {
             if self.window.is_some() {
                 return;
             }
+            let size = if self.pilot {
+                (1280.0, 800.0)
+            } else {
+                (1000.0, 640.0)
+            };
             let attributes = Window::default_attributes()
                 .with_title("Eon (Venus parent)")
-                .with_inner_size(winit::dpi::LogicalSize::new(1000.0, 640.0));
+                .with_inner_size(winit::dpi::LogicalSize::new(size.0, size.1))
+                .with_transparent(self.look.background_opacity < 1.0);
             let window = match event_loop.create_window(attributes) {
                 Ok(window) => Arc::new(window),
                 Err(error) => {
@@ -665,7 +882,7 @@ mod venus_host {
             let Some(fonts) = self.fonts.take() else {
                 return;
             };
-            let look = HOSTED_LOOK;
+            let look = self.look;
             match pollster::block_on(Renderer::new(
                 Arc::clone(&window),
                 event_loop,
@@ -682,7 +899,12 @@ mod venus_host {
                 None,
                 fonts,
             )) {
-                Ok(renderer) => self.renderer = Some(renderer),
+                Ok(mut renderer) => {
+                    if self.pilot {
+                        renderer.enable_header_pilot(false);
+                    }
+                    self.renderer = Some(renderer);
+                }
                 Err(error) => {
                     self.failure.set(error.to_string());
                     event_loop.exit();
@@ -727,11 +949,19 @@ mod venus_host {
                 return;
             };
             self.entry.sync_images(renderer);
+            if self.pilot {
+                self.entry.prepare_header_workspace(renderer);
+            }
+            let workspace = self
+                .entry
+                .header_workspace
+                .as_ref()
+                .map(|(_, workspace)| workspace);
             let outcome = renderer.render(
                 Some(self.entry.scene()),
                 None,
                 0.0,
-                None,
+                workspace,
                 &[],
                 None,
                 crate::WorkspaceFocus::Terminal,
@@ -742,10 +972,17 @@ mod venus_host {
             );
             match outcome {
                 Ok(PresentOutcome::Presented(_)) => {
-                    let position = (self.entry.cycle, self.entry.step);
+                    let geometry = self.pilot.then(|| {
+                        let size = renderer.size();
+                        SlotGeometry::new(
+                            [0.0, 0.0, size.width as f32, size.height as f32],
+                            renderer.metrics().scale,
+                        )
+                    });
+                    let position = (self.entry.cycle, self.entry.step, geometry);
                     if self.drawn != Some(position) {
                         self.drawn = Some(position);
-                        report_drawn(position);
+                        report_drawn(position, 0);
                     }
                 }
                 Ok(_) => {
@@ -760,6 +997,37 @@ mod venus_host {
             }
         }
     }
+}
+
+/// Runs a compositor on a private target; only capture frames need a readback.
+#[cfg(test)]
+pub(crate) fn offscreen_frame<S: 'static>(
+    (device, queue): (&wgpu::Device, &wgpu::Queue),
+    ui: &mut rune::render::Renderer,
+    rt: &mut rune::Runtime<S>,
+    (size, target): ((u32, u32), &rune::render::Offscreen),
+    (dt, readback): (f64, bool),
+    render: impl FnOnce(&mut rune::Frame<'_, S>),
+) -> Option<Vec<u8>> {
+    let format = ui.format();
+    let mut encoder = device.create_command_encoder(&Default::default());
+    render(&mut rune::Frame {
+        device,
+        queue,
+        encoder: &mut encoder,
+        target: &target.view,
+        format,
+        size,
+        dt,
+        update_ms: 0.0,
+        rt,
+        ui,
+    });
+    if readback {
+        target.copy(&mut encoder);
+    }
+    queue.submit([encoder.finish()]);
+    readback.then(|| target.read(device))
 }
 
 #[cfg(test)]

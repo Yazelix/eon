@@ -17,7 +17,9 @@ does not override them.
    (the lead, who starts this review) ran it from a checkout of edge; the
    author's own run does not count. Its path lines show why the slice has
    its tier; review those paths hardest.
-4. The diff.
+4. The diff, beside the author's converge `new_surface.py` report when
+   present: take a fresh eyes and simplification pass over this diff, and
+   judge each new dependency and `pub` item go or stay.
 
 As a reviewing agent, do not build or run anything, `review-tier` included:
 the tier run belongs to the reviewer of record. The author's recorded checks
@@ -37,10 +39,7 @@ One line per finding:
 - No file and line, no finding. A missing piece cites where it belongs: the
   line whose change requires it.
 - **Blocker:** the slice would ship a defect, break a rule in AGENTS.md or
-  docs/AGENT-RULES.md, or its proof does not cover the candidate tree. A
-  change to `review-tier`'s rules that lowers any tier (moves a pattern or
-  token down, adds to the Medium or Low list, or removes a High pattern or
-  token) without Lucca's recorded approval is always a blocker.
+  docs/AGENT-RULES.md, or its proof does not cover the candidate tree.
 - **Should-fix:** real, worth fixing in this slice, not dangerous.
 - **Nit:** at most three per review. Nits never block.
 - Name the mechanism, not the symptom: say what happens, to whom, and why
@@ -76,8 +75,10 @@ of the eon-uxgal evidence inventory).
   or a layout that only fits the larger size.
 - **Desktop focus** (rule 9). Code that activates windows or takes focus
   where a background or non-activating surface would do.
-- **Tier rules lowered.** A change to `review-tier`'s rule table that moves a
-  path or token to a lower tier without Lucca's recorded approval.
+- **Tier rules lowered** (always a blocker). A change to `review-tier`'s
+  rules that lowers any tier (moves a pattern or token down, adds to the
+  Medium or Low list, or removes a High pattern or token) without Lucca's
+  recorded approval.
 - **Companion code left behind.** An interface, argument list, offset or
   routing change whose dependents were not updated: a test in another crate
   that pins the old argv, derived widths sized for the old offset, a
@@ -110,6 +111,36 @@ of the eon-uxgal evidence inventory).
   (R06)
 - **Compatibility shims.** Aliases, fallbacks or polish for older builds;
   Eon keeps no legacy code.
+- **Code bloat, missed deletions, and duplicate tests.** Verify the author's
+  deletion check (and ask *"what can be deleted?"* on large diffs), check
+  production and test net lines against the bead's separate line budgets, and
+  challenge tests whose guarded failure duplicates existing coverage or
+  belongs as a table row. Non-defect deletion, budget-overrun, and
+  duplicate-test findings default to `[should-fix]`. Deleting a guard, an error
+  path, a validation, or a boundary between concepts without naming the check
+  that replaces it is a `[blocker]` that outranks any line saving.
+- **Guards instead of deletion** (should-fix). A fix that wraps old code in a
+  new guard or fallback without saying why the old path is not deleted.
+- **Restated or clock-bound tests** (should-fix). Flag new tests that just
+  restate a decision, or that use a real clock or real processes for logic.
+  A new `sleep`-based wait in a logic test is a blocker.
+
+## Plan reviews
+
+Send a code bead's plan back when its plan check
+([Beads](docs/AGENT-RULES.md#beads)) has no Step-1 table, a requirement or
+clause nobody owns, no reuse or deletion search, no production and test
+budgets, or planned tests that restate a decision. A plan for a High-tier
+bead, a new subsystem or a hot path also needs each part of
+[First-principles plans](docs/AGENT-RULES.md#first-principles-plans) that
+applies: LIMITS in numbers with the bottleneck, measurable limits becoming
+regression checks; METHOD with two or three sourced options,
+dependency-first, a one-line reason for own code, and the picked method
+recorded in existing docs; BUTTON (when adopting, replacing, rewriting,
+forking or keeping a dependency, language or subsystem) with the
+free-switch judgment and the transition cost; PROOF (for discrete decision
+logic) with invariants, the strongest affordable checker, and, for a
+decision-logic bug fix, the law that would have caught it.
 
 ## Required evidence
 
@@ -132,19 +163,9 @@ result blocks landing.
 | a visible surface | a 1280×800 capture | author |
 | an output or render path | the eon-bench gate from the Verification table | author |
 
-`darwin: proof` covers macOS platform code (launch, the app bundle,
-`cfg(target_os = "macos")` paths and mac-proof routes) and macOS-sensitive
-code (sockets, paths, temp dirs, platform labels, shared memory, temporary
-file and process APIs). Cross-Clippy checks compilation. Native proof
-exercises runtime behavior such as socket discovery and Darwin alternatives
-to `/dev/shm` and `O_TMPFILE`.
-
-For `darwin: proof`, the lead may reuse native evidence when the delta
-from the tested tree to the reviewed tree classifies `darwin: none`.
-Record each native run's tested tree, run ID and result. A red post-landing
-Darwin result automatically files a P0 bug naming the landing commit and
-blocks the next release until a fix-forward or revert restores green native
-Darwin.
+What `darwin: proof` covers, native-evidence reuse and the post-landing P0
+rule are in [Proof and Review](docs/AGENT-RULES.md#proof-and-review)
+(Darwin). Record each native run's tested tree, run ID and result.
 
 ## Skip or skim
 

@@ -5,6 +5,130 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- On macOS, `eon update`'s `[y/N]` question waits for the answer instead of
+  keeping a CPU core busy (`eon-n7gc3`).
+- Eon's private state files and locks are opened without following links or
+  waiting on a FIFO and must be the user's own regular files in mode 0600: a
+  stored quota reading that is a link, another user's or in any other mode is
+  ignored until the next reading replaces it, while such a shared schedule is
+  left in place and the window keeps its in-memory schedule; a supervisor
+  lifecycle lock in any other mode is refused instead of re-moded. `eon agent`
+  refuses a lockfile, including `slot ls`'s queue lock, that is a link, a FIFO
+  or another user's. `eon update`'s prefix and profile locks share one code
+  path (`eon-57t2p.11`).
+- An empty or relative `XDG_RUNTIME_DIR` no longer puts Orbit's default socket
+  in the current directory: `yazelix-orbit serve` and standalone Venus both use
+  `/tmp/yazelix-orbit-UID`, as when it is unset. Likewise `eon agent` ignores
+  an empty or relative `XDG_CONFIG_HOME` and uses `~/.config/rota/config.toml`
+  (`eon-57t2p.14`).
+- Short helper commands end when the command exits, even when a background
+  process it started still holds its output, and that process is stopped:
+  `eon update`'s nix and curl calls, `eon doctor`'s checks, the quota readers,
+  Venus's GPU reading, Boat's control calls and `eon agent`'s checks and
+  guards. Output past a fixed limit is an error instead of growing without
+  bound or being cut off silently (`eon update`: 17 MiB; Boat: 1 MiB)
+  (`eon-57t2p.4`).
+- The Rune preview shows the Window menu and close and quit confirmations.
+  Quitting another window requires a fresh Enter after the prompt appears.
+- Copied selections keep a combining mark, such as a decomposed accent, that
+  sits on a trailing space, and no longer end in a stray line feed after a row
+  of spaces (`eon-0nn1p.14`).
+- The popup card title and the empty Agents sidebar hint adapt to light and
+  dark terminal backgrounds, and a column whose terminal colour is not yet
+  known under a popup uses the same dark fallback as everywhere else
+  (`eon-zcvbh`, `eon-57t2p.10`).
+- `eon agent slot ls` unions eight `/proc/locks` reads to avoid dropping live
+  slot holders and waiters when concurrent lock churn shifts `/proc/locks`
+  across page boundaries (`eon-3vomn`).
+- Eon workspace commands use a short inspection deadline for each window
+  during selection, so a frozen unrelated window no longer holds up
+  `eon session` for the full control timeout (`eon-7mu23`).
+- `eon run -- COMMAND` stays bound to the window's first tab even when a later
+  tab picks its directory first. Closing the first tab before it starts
+  cancels the command and the window exits 0. If a startup attempt may have
+  run the command, a later start in that tab opens the normal shell
+  (`eon-quick-search-parity-23y9.8`).
+- When Rune supplies a replacement GPU device, Venus rebuilds the renderer
+  and recovers terminal images in the same window while Orbit keeps running
+  (`eon-yp6vg.74`). The Rune preview also recovers when the GPU is lost during
+  Wayland presentation (`eon-yp6vg.83`).
+- Snapshot-based workspace shortcuts work during redraw. `Ctrl+Alt+M`,
+  `Ctrl+Alt+H/L` and a fresh Sessions invocation need presented geometry.
+  Final-close and Quit require a fresh Enter after their first frame (`eon-mpnuk`).
+- After Esc closes a popup, the next popup shortcut works on the first press
+  (`eon-tsrto`).
+- `eon session registry set-aside` moves an invalid session registry aside,
+  unchanged, so new sessions and windows start again with a fresh registry;
+  registry failures now name the damaged file and this command, and a file
+  from a later Eon build says so (`eon-bq146`, EON-C38, EON-C10).
+- `eon window stop` no longer fails when a terminal ends on its own during the
+  Stop (`eon-wx1uc`).
+- The Agents sidebar heading adapts to light and dark terminal backgrounds
+  (`eon-h69sg`).
+- Orbit publishes its presentation socket once it is listening. Standalone
+  presentation socket names beginning with `~` are reserved (`eon-fsxwy`).
+- A fast second Alt+Z no longer hides a quick search that is still starting,
+  or dismisses a pending tab, and shortcuts no longer wait up to 25 ms for
+  the window's idle turn (`eon-quick-search-parity-23y9.11`).
+- Pressing the Sessions shortcut twice confirms the picker even when the
+  second key arrives before the opening reply or its first redraw
+  (`eon-qx62f`).
+- Orbit rejects incomplete launch options before starting a terminal, even
+  when another launch flag follows the missing value (`eon-k77x4`).
+- When a fresh window's first tab cannot start its Files popup, so it opens a
+  pane at the launch directory instead of quick search, the supervisor log
+  now says why (`eon-w6gsx`).
+- `eon update`, `eon report` and `eon tutor` no longer wait past a helper
+  command's time limit when the helper exits but a process it started still
+  holds its output. At the limit, Eon stops the processes left in the
+  helper's process group and reports the time limit; a process that left
+  that group is not signalled (`eon-ifnv0`).
+- Editor popup reuse makes a final connect attempt after waiting and, on Linux,
+  retries a transiently full listener accept queue within its 100 ms connect
+  window (matching macOS) (`eon-5wu6m`).
+- When the last pane ends, Eon closes the tab if its popups are idle or shows
+  the most recently shown busy popup. A validated caller can close a named
+  last pane under a keep-alive popup. Quit, close prompts, and session JSON
+  omit idle Agent popups from their busy lists (`eon-puvjb`).
+
+- Claude quota keeps updating when CodexBar reports a Sonnet or Opus weekly
+  lane, and a model-only weekly lane is no longer shown as the all-models
+  Claude week (`eon-kgmlz`, EON-C27).
+- On macOS, Orbit keeps a live terminal's socket when its connection queue is
+  full, so a second start beside it fails with "server already listening"
+  instead of removing the socket. On Linux that start no longer waits for the
+  live Orbit to accept (`eon-260mh.18`).
+- A busy or starting Eon supervisor is reported unreachable, not dead or
+  corrupt, and a launch retries it for a bounded time (`eon-260mh.19`).
+- Venus pane labels adapt to light and dark terminal backgrounds set with
+  OSC 11 (`eon-4vtmu`).
+- The Agents sidebar keeps the tab's terminal background when its leftmost
+  pane closes behind a popup. An unseen tab uses the default dark terminal
+  fallback until its pane supplies a background (`eon-r9vnp`).
+- Venus stops sending typing, input-method commits and keyboard paste to
+  Orbit after GPU device loss. To keep an Eon workspace's terminals running,
+  turn off input lock if active, then detach with Alt+Shift+D
+  (Option+Shift+D on macOS) before reopening. For standalone Venus,
+  close and reopen the window (`eon-jahn6`, VEN-C4).
+- When Eon retries an Orbit attachment, the notice explains that an earlier
+  client may still hold the terminal or the window may be waiting for admission
+  (`eon-dlvwy`).
+- The Eon Bar session label is read-only and shows the Sessions shortcut on
+  hover. Click the shown tab to return to its panes from a popup. Transient
+  popups close, keep-alive popups keep running hidden, and a pending tab
+  keeps its chooser (`eon-u788h`, EON-C10, EON-C33).
+- `eon import nova` brings Nova settings into Eon: the shell, Atuin, the
+  editor, the welcome animation, the agent command, popup keys, bar widgets and
+  custom popups. With no Eon `config.toml` it writes one that loads without
+  errors or warnings; otherwise, or with `--dry-run`, it prints the TOML to
+  paste and changes nothing. It lists each setting it leaves out with a reason,
+  names Nova's native files without touching them, and never changes Nova's
+  files. `--json` returns the same as data (`eon-rxdur`, EON-C9).
+- Pasting into a pane scrolled back into its history returns it to live
+  output, as typing does, so the pasted text lands in view (`eon-41sxd`,
+  ORB-C8).
+- `eon pane close` gives ordinary pane closes more time to confirm termination
+  under load, reducing false `pane-close-failed` errors (`eon-7nor8`).
 - Google quota chips keep working when agy updates. Eon reads Google quota
   from any agy version whose `/usage` report passes its checks, and keeps the
   last good reading when a report does not. `eon doctor` names the agy
@@ -15,12 +139,27 @@ installation, and proven contract changes.
   and H goes back to where you were. Alt+Shift+Y from quick search keeps
   Files where it is (`eon-dm8m6`, EON-C10).
 - `eon window new --rune-preview` opens a window on the Rune preview client,
-  beside the shipping client, which stays the default. On Linux the profile
-  ships the client and an "Eon (Rune preview)" desktop entry that runs it.
-  On macOS the flag exits 1 until the client builds there (`eon-yp6vg.57`).
+  beside the shipping client, which stays the default. Both Linux and Apple
+  Silicon macOS profiles ship the preview client; Linux also installs an
+  "Eon (Rune preview)" desktop entry that runs it.
   `eon session --json` names each running window's `client` (`shipping` or
   `rune-preview`). The preview is temporary: `eon-yp6vg.54` removes the flag
-  and the entry when Rune becomes the client (`eon-yp6vg.7.4`).
+  and the entry when Rune becomes the client (`eon-yp6vg.7.4`, `eon-yp6vg.71`).
+- Touchpad scrolling in the Rune preview moves the terminal between Orbit's
+  whole-row updates (`eon-yp6vg.69`).
+- The packaged Rune preview displays split workspace columns, popups, and
+  workspace controls, including the window menu and confirmation dialogs
+  (`eon-yp6vg.9`).
+- The packaged Rune preview uses the rebased Rune engine, including Rune's
+  upstream window-close handling (`eon-yp6vg.67`).
+- On macOS, `eon window attach` of an open, unfocused Rune preview window
+  requests informational attention (a Dock bounce) without taking focus, as
+  the shipping client does; before, the preview ignored it (`eon-yp6vg.78`).
+- On Linux, a Rune preview paste from a clipboard owner that stops sending
+  ends after 5 s with the "Native clipboard text is unavailable" notice, and
+  later copies and pastes work; before, it blocked them (`eon-yp6vg.68`).
+- The Rune preview draws the configured Venus cursor tail and lets the
+  window rest once the tail settles (`eon-qofz0`).
 - The Agents sidebar shows a pane's tag (`eon pane rename PANE NAME --tag TAG`)
   at the end of its row's second line, such as `1h · p25 · eon-igae.25`. On a
   narrow sidebar only the tag shortens, with `…`, and screen readers hear the

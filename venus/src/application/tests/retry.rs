@@ -22,6 +22,42 @@ fn orbit_retry_schedule_is_bounded_and_resettable() {
 }
 
 #[test]
+fn orbit_retry_retires_previous_terminal_interaction() {
+    let arguments = crate::launch::launch_arguments([OsString::from("orbit.sock")], None).unwrap();
+    let mut app = Application::new(arguments, EventSink::Host(Arc::new(|_| true)));
+    let now = Instant::now();
+    app.terminal.orbit_retry.schedule(now);
+    app.terminal
+        .selection_scroll
+        .edge(Some(session::VerticalDirection::Up), now, None);
+    app.terminal.pending_return_to_live = true;
+    app.terminal
+        .deferred_selection
+        .push_back(ClientMessage::Selection(SelectionAction::Cancel));
+    app.terminal.selection_gate.finish_sent();
+    let key = winit::keyboard::PhysicalKey::Code(KeyCode::KeyA);
+    app.input.commit_key(key, ElementState::Pressed);
+
+    let _input = Transport::capture_next();
+    app.retry_orbit(app.terminal.orbit_retry.deadline.unwrap());
+
+    assert!(app.terminal.transport.is_some());
+    assert_eq!(
+        (
+            app.terminal.selection_scroll.next,
+            app.terminal.pending_return_to_live,
+            app.terminal.deferred_selection.len(),
+            &app.terminal.selection_gate,
+            app.input.held_keys(),
+            app.input
+                .suppresses_retired_key(key, ElementState::Released, false),
+        ),
+        (None, false, 0, &SelectionGate::Ready, 0, true),
+        "retry must retire selection, viewport and key state from the previous attachment"
+    );
+}
+
+#[test]
 fn a_refused_image_resyncs_once_until_its_placements_change_or_the_budget_gains_room() {
     let shown = vec![SceneRect {
         left: 1.0,
@@ -62,10 +98,34 @@ fn workspace_recovery_requires_the_same_selected_live_endpoint() {
 
 #[test]
 fn only_supervised_orbit_busy_is_retryable() {
-    let busy = TransportEvent::Server(ServerMessage::Busy);
+    let detail =
+        "An earlier client still holds this terminal, or this window is not admitted yet; retrying";
+    for supervised in [true, false] {
+        let arguments = crate::launch::launch_arguments(
+            [OsString::from("orbit.sock")],
+            supervised.then(|| OsString::from("stdin-focus-v2")),
+        )
+        .unwrap();
+        let mut app = Application::new(arguments, EventSink::Host(Arc::new(|_| true)));
+        app.column_views.push(TerminalView::new(None));
+        app.handle_transport(TransportEvent::Server(ServerMessage::Busy));
+        app.handle_column_transport(0, TransportEvent::Server(ServerMessage::Busy));
 
-    assert!(managed_busy_is_retryable(true, &busy));
-    assert!(!managed_busy_is_retryable(false, &busy));
+        let status = app.status_for(false, app.presentation_candidate(None));
+        let column = &app.column_views[0];
+        assert_eq!(app.terminal.orbit_retry.deadline.is_some(), supervised);
+        assert_eq!(column.orbit_retry.deadline.is_some(), supervised);
+        if supervised {
+            assert_eq!(status, format!("Orbit connection lost: {detail}"));
+            assert!(matches!(
+                column.model.connection(),
+                ConnectionState::Lost { detail: actual } if actual == detail
+            ));
+        } else {
+            assert_eq!(status, "Orbit already has an attached presentation client.");
+            assert!(matches!(column.model.connection(), ConnectionState::Busy));
+        }
+    }
     assert!(!managed_busy_is_retryable(
         true,
         &TransportEvent::Server(ServerMessage::Accepted),

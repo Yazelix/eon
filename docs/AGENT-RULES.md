@@ -11,6 +11,56 @@ A bead must name its contract, prerequisites, acceptance checks, and scope
 boundary, and its reference gate when the change is consequential (see
 Contract-Driven Method).
 
+- **Plan check and line budgets.** Every code bead states separate net-line
+  budgets for production and test lines in the bead, with no fleet-wide cap.
+  Its plan (for a small bead, the lead's dispatch check) holds a Step-1 table,
+  `requirement or contract clause | who needs it | what breaks without it`
+  (a bug fix fills one row), and one line on what the bead reuses or deletes
+  instead of adding. Before dispatch, the lead verifies the plan check and
+  both bead budgets. The lead strikes a clause nobody owns, and Lucca rules
+  on product requirements. Any overrun requires written justification before
+  review. A budget caps growth; it is never a reason to merge distinct
+  concepts, compress clear structure, or drop error handling.
+- **Internal tools.** The first slice of any internal tool, harness, or
+  automation must yield one result that a named owner uses to decide; record
+  that owner in the bead body before building further.
+
+### First-principles plans
+
+High-tier beads, new subsystems, and hot paths (Venus frame and input paths,
+Orbit publication, and transports) require a written plan before code edits;
+small fixes are exempt. Qualifying plans include:
+
+- **LIMITS.** State the theoretical floor or ceiling in numbers (time, bytes,
+  wakeups, syscalls) and identify the bottleneck at that limit, measured where
+  possible ("speed of light" analysis). Measurable limits become regression
+  checks.
+- **METHOD.** List two or three known methods, patterns, or papers with
+  sources, pick one with the reason, and give one line per rejected option.
+  The first option is always dependency-first: name the exact upstream API in
+  Rune, `libghostty`, or a crate already in `Cargo.lock`. Writing our own code
+  needs a one-line reason, and code moved into our own fork counts as ours.
+  Record the picked method and its source in the subsystem's existing docs
+  with no separate ADR folder.
+- **BUTTON** (whenever a plan adopts, replaces, rewrites, forks, or keeps a
+  dependency, language, or subsystem). Picture a button that switches to the
+  end state instantly and for free. First, would we press it, judging the end
+  state alone today, in one year, and in five years? If no, stop. Second, if
+  yes, price the real transition path and decide whether now is the time; Eon
+  is built for the long haul, so a clearly better end state justifies a real
+  transition cost staged so nothing ships broken in between.
+- **PROOF** (whenever a plan touches discrete decision logic: state machines,
+  ordering, admission, tickets, focus or layout rules, or codecs). List the
+  invariants and the strongest affordable checker: a Bend proof for Orbit
+  policy, a Kani harness on real Rust, generated model-based tests, or
+  `"none"` with a one-line reason. Every bug fixed in decision logic adds the
+  law that would have caught it (for example, `eon-04qsk`: an event that
+  changes nothing triggers no refresh).
+
+Plan reviewers send back a qualifying plan that omits a required section or
+leaves a required question unanswered, and any plan that fails the plan check
+or plans tests that restate a decision.
+
 ## Contract-Driven Method
 
 Index durable contracts with their owner: `EON-C<number>` in
@@ -88,25 +138,24 @@ installed UI that is one dogfood observation.
 | Exact external component pin only | Manifest/lock identity and affected downstream build. |
 | Installed runtime, UI, or product-configuration interaction | Affected profile refresh plus one isolated outermost installed dogfood observation per accepted batch. |
 | Shared runtime/wire protocol, component manifest, security, runtime/build dependency, or lifecycle boundary | Full affected Rust and Nix surfaces. |
+| The `lab/` tooling workspace, or `orbit/crates/protocol`, `eon/crates/eon-process` and `eon/crates/eon-agent/tests/fixtures`, which lab crates read | `eon-test`, `cargo fmt --check`, `cargo clippy` and `eon-darwin-clippy`, each with `--manifest-path lab/Cargo.toml` over the whole lab workspace (commands in docs/DEVELOPMENT.md); a lab-only change needs no root suite, whose no-argument `eon-test` still runs mac-proof's `linux_only_list_matches_this_workspace` over both workspaces. |
 | Promotion or release | Complete delivery and promotion proof. |
-| Output or render path, or preparation for a release | Tier 1 frame invariants in `eon-test`, plus `eon-bench gate --baseline "${XDG_STATE_HOME:-$HOME/.local/state}/eon-bench/baseline-<machine>.json"` on that machine (baselines stay local and are never committed; two complete runs; the same cell's p50 and p95 must both exceed baseline by more than 25% in both runs to fail); without a baseline for this machine, record one with the parent revision's Eon and Orbit using `--record-baseline`, or name the missing Tier 2 check in the owning bead. |
+| Output or render path, or preparation for a release | Tier 1 frame invariants via `nix develop -c eon-test -p eon-bench --profile bench-gate --no-tests=fail`, plus `eon-bench gate --baseline "${XDG_STATE_HOME:-$HOME/.local/state}/eon-bench/baseline-<machine>.json"` on that machine (baselines stay local and are never committed; two complete runs; the same cell's p50 and p95 must both exceed baseline by more than 25% in both runs to fail); without a baseline for this machine, record one with the parent revision's Eon and Orbit using `--record-baseline`, or name the missing Tier 2 check in the owning bead. |
 
 Every route preserves Git and user state, validates trust boundaries, keeps
 exact pins exact, preserves live terminals, and retains the cheapest check for a
 known regression.
 
-Before review of a code, test or script candidate, the author runs
-`nix develop -c eon-test` over the whole workspace, not only changed crates;
+Before review of a code, test or script candidate, the author runs `eon-test`
+over each whole workspace it changes (root, and `lab/` by its row above);
 before pushing a landing, the lead runs `nix build`, batching landings
 that come close together. On Linux, `.#default`, `.#eonbase` and
 `.#checks.x86_64-linux.default` require the cached dev-profile
-`.#checks.x86_64-linux.eon-tests` check: all eon/eon-runtime
-executable tests, their ignored tests afterwards one at a time against
+`.#checks.x86_64-linux.eon-tests` check: default-profile executable tests for
+Eon, Runtime, Rota and Boat, then selected ignored tests one at a time against
 packaged release Orbit, and their doctests. Linux Nix verification executes
 these tests in the dev profile. Orbit, Venus and Darwin retain their existing
-package test routes. This catches downstream failures such as the
-2026-11-07 Venus launch argument that broke the package build through another
-crate's pinned-argv test.
+package test routes.
 
 Changes to Orbit or Venus crates also keep `cargo fmt --check` and
 `cargo clippy --locked --all-targets -- -D warnings` green for the changed
@@ -122,21 +171,21 @@ crate.
   checks, status, or gap changes. Existing indexed proofs stay valid as
   written.
 - **Tier.** The reviewer, not the author, runs `nix develop -c cargo run -q
-  -p review-tier -- classify <edge> <candidate>` from a checkout of the
-  landing target, the current edge commit, so Cargo builds the tool from
-  that source; the candidate's copy of the tool never judges. The tool refuses to
-  run when its own source differs from that edge commit's. It classifies the
+  --manifest-path lab/Cargo.toml -p review-tier -- classify <edge> <candidate>`
+  from a checkout of the landing target, the current edge commit, so Cargo builds
+  the tool from that source; the candidate's copy never judges. The tool refuses
+  to run when its own source differs from that edge commit's. It classifies the
   diff from the merge base of edge and the candidate to the candidate's
   tree, and the tier is the highest that any changed path, mode or line
   reaches; `review-tier rules` lists the rules, and a path they do not name
-  is High. A `classify` error counts as High. The review ledger records the
-  whole output: the edge commit, the classifier's tree hash, and the base
-  and candidate trees; that run is the one that counts. When fixes raise the
-  tier, the candidate gets the higher tier's full review. At landing the
-  lead re-runs `classify` against the edge it lands on; a different
-  candidate tree or a higher tier sends the slice back. A change to the
-  rules that lowers any tier needs Lucca's approval, as a contract change
-  does.
+  is High. A `classify` error counts as High. One ledger line per slice in
+  its bead records the whole output (the edge commit, the classifier's tree
+  hash, and the base and candidate trees; that run is the one that counts)
+  and each reviewer's pass count and findings. When fixes raise the tier,
+  the candidate gets the higher tier's full review. At landing the lead
+  re-runs `classify` against the edge it lands on; a different candidate
+  tree or a higher tier sends the slice back. A change to the rules that
+  lowers any tier needs Lucca's approval, as a contract change does.
 - **Darwin.** The lead uses `classify`'s `darwin:` line to set the
   proof required on `edge`. The author and lead run
   `nix develop -c eon-darwin-clippy` on the exact candidate and merged
@@ -167,32 +216,34 @@ crate.
   (Codex at `xhigh` when it holds the seat).
 - **Medium** (ordinary product code, tests, assets, and Markdown that a build
   or test reads): `converge` with fresh Codex (`gpt-6.1-sol`) and Gemini 4
-  Neon reviewers, both read-only and at `high` effort. The same two seats
-  apply for every builder. Neon provides the cross-lab review for an
-  OpenAI-built slice, and Codex provides it for a Gemini-built slice.
-  Both are cross-lab for a Claude-built slice. Each reviewer runs in a
-  fresh session independent of the builder. If either reviewer is
-  unavailable, the slice waits and the lead reports the hold.
+  Neon reviewers, both read-only and at `high` effort, for every builder, so
+  at least one is outside the builder's lab.
 - **Low** (other Markdown, and Beads planning): one fresh read-only
   second-lab review.
 - **Second-lab seat at High and Low.** It defaults to Gemini 4 Neon at
-  `high` effort, run headless and read-only, with the diff and `REVIEW.md`
-  given to it as files. Codex (`gpt-6.1-sol` at the tier's effort: `xhigh`
-  for High, `high` for Low) is the fallback when the Google pools
-  are under the floors that the lead's Google-account policy sets, the
-  account is at its run cap, or Neon fails twice. A fresh Claude review is the
-  last fallback at Low. The seat never goes to the builder's lab: when Gemini
-  built the change, Codex takes it; when an OpenAI model built it, Neon keeps
-  it and Codex does not fall back in; when Claude built it, a Claude review is
-  not a fallback. When no eligible reviewer is available, the slice waits and
-  the lead reports it. The High Opus seat stays with fresh Opus even on a
-  Claude-built change. Lucca decided the High and Low routing on 2026-11-21.
+  `high` effort. Codex (`gpt-6.1-sol` at `xhigh` for High, `high` for Low)
+  is the fallback when the Google pools are under the floors that the lead's
+  Google-account policy sets, the account is at its run cap, or Neon fails
+  twice. A fresh Claude review is the last fallback at Low. The seat never
+  goes to the builder's lab: when Gemini built the change, Codex takes it;
+  when an OpenAI model built it, Neon keeps it and Codex does not fall back
+  in; when Claude built it, a Claude review is not a fallback. The High Opus
+  seat stays with fresh Opus even on a Claude-built change. Lucca decided the
+  High and Low routing on 2026-11-21.
+- **Holds.** At every tier, each reviewer runs in a fresh session independent
+  of the builder, and a seat with no available eligible reviewer holds the
+  slice while the lead reports the hold.
 - **Re-checks.** After the first round, each reviewer re-checks only fixes to
   its own findings and the author's rebuttals; text-only fixes need no
   re-check. A full re-review is required only when a fix changes behavior
   beyond its finding or crosses a trust boundary. The tier's reviewer
   assignments replace converge's default reviewers for the full review
   and any re-checks. Codex and Neon re-check at their seat's effort.
+- **Deletion pass before review.** Before requesting code review on any code
+  bead, the builder lists what could be deleted in the touched area alongside
+  the check that protects each deletion, or records `"no safe deletion found"`.
+  Reviewers verify this check and flag missed non-defect deletions as
+  should-fix findings.
 - **Checks.** The author runs the checks on the exact staged tree. The
   bead's proof record leads with evidence: the tree, and for each check its
   command, environment, exit status and summary line (nextest's `Summary`
@@ -208,7 +259,7 @@ crate.
   tier. Keep the brief, report and log outside the repository, as for Codex,
   and stop a run at 30 minutes. Require a non-empty report. An empty report
   or a timeout counts as a failed run. After two failures, apply the tier's
-  seat rules. Standard and rolled-back Medium reviews wait for Neon.
+  seat rules.
 - **Running Codex.** Every review brief names `REVIEW.md` and the tier. Keep
   the brief, report and log outside the repository, under
   `~/.cache/eon-agents/<session>/` (the scratchpad may be wiped), and run,
@@ -216,11 +267,10 @@ crate.
   model_reasoning_effort=<effort> -s read-only -C <repo> -o <report> - <
   <brief> > <log> 2>&1`, so stdin is the brief and ends; check `<log>` for
   progress within a few minutes. Require a completed, non-empty report to
-  fill the seat. Medium waits when its Codex seat is unavailable.
-  For gate or validator code, every review brief carries a scope line:
-  corner cases that no supported closure produces are nits unless they
-  let a real defect pass.
-- **Reviewer evals.** `eon/tools/review-tier/evals/cases.toml` holds the
+  fill the seat. For gate or validator code, every review brief carries a
+  scope line: corner cases that no supported closure produces are nits
+  unless they let a real defect pass.
+- **Reviewer evals.** `lab/review-tier/evals/cases.toml` holds the
   reverts and regressions since 2026-10-14 whose bad commit is known and
   whose defect shows in the diff: the commit, the file and lines, and the
   words that name the failure mechanism. The change that fixes a revert,
@@ -237,10 +287,9 @@ crate.
   slices require subsequent Medium slices to use High's converge process
   with fresh Opus, Codex at `xhigh`, and Neon at `high`. Medium's reviewer
   eligibility still applies to Codex and Neon, so a fresh same-lab
-  reviewer can fill its lab's seat. Every reviewer runs in a fresh session
-  independent of the builder. The slice waits if any reviewer is unavailable.
-  A rolled-back tier returns only when each cause has an eval case that
-  the reduced review catches, 50 slices under the stricter review are
+  reviewer can fill its lab's seat, and rolled-back Medium has no fallback
+  seat. A rolled-back tier returns only when each cause has an eval case
+  that the reduced review catches, 50 slices under the stricter review are
   recorded, and Lucca approves.
 - **Close record.** The lead closes each landed bead with `br close
   --reason "Landed; see the close record."` and a `--transition-comment`
@@ -249,18 +298,26 @@ crate.
   `--agent-name`. The record names the landing's base and source, not the
   landing commit, which carries it; before that commit leaves the landing
   worktree, `review-tier record check <bead> <commit>` must pass on it.
-  `eon/tools/review-tier/record-policy.toml` lists every value a record may
-  hold; a failed check is recorded with its exit status. Landing receipts
-  and other bead comments follow the same rule as the record: no local
-  paths, accounts, quotas or session IDs.
-
-Record one ledger line per slice in its bead: the `classify` output's tier
-and trees, pass count and findings from every reviewer.
+  `lab/review-tier/record-policy.toml` lists every value a record may
+  hold; a failed check is recorded with its exit status. It holds the
+  `size-report` proof, one `skip` per step of the tier's workflow that did
+  not run, and, while Lucca's feature pause of 2026-11-28 lasts, the
+  `class` (`fix`, `beta-fix`, `rune` or `refactor`; the bead states the
+  reason). A check that failed and then passed on one tree records
+  `inconclusive` failures/runs with its open flake bead as `known_failure`,
+  and lands only with the lead's one-line decision on that bead. Landing
+  receipts and other bead comments follow the same rule as the record: no
+  local paths, accounts, quotas or session IDs.
 
 ## Testing Discipline
 
-Before adding a test, name the meaningful failure it detects beyond existing
-coverage and the supported project harness that runs it. Follow upstream test
+Before adding a test, name the distinct failure it detects beyond existing
+coverage and the supported project harness that runs it. Combine equivalent
+cases as table rows inside one test. Reviewers challenge duplicate tests,
+tests that only restate a decision (a chosen constant or wording no contract
+fixes), and logic tests that use a real clock (`Instant::now()` loops,
+wall-clock deadlines) or real processes, which belong to tests of the OS
+boundary; a logic test adds no `sleep`-based wait. Follow upstream test
 conventions; do not ship ignored tests or bespoke harness scaffolding merely
 to accompany a patch. If no suitable harness exists, retain a runnable
 reproducer and red/green evidence with the issue and report the gap in
@@ -351,8 +408,8 @@ checkout.
 ## Product Boundary
 
 Among workspace crates, Venus and Eon Runtime depend only on the protocol crates
-`orbit-protocol` and `eon-workspace-protocol`, Eon's crates depend on Eon
-Runtime and the protocol crates, and only Orbit depends on `libghostty-vt`.
+`orbit-protocol` and `eon-workspace-protocol` and the child-output leaf `eon-process`,
+Eon's crates also on Eon Runtime, and only Orbit depends on `libghostty-vt`.
 The protocol crates stay standalone, with no workspace-inherited settings, so
 projects outside this repository can use them. The managed-agent core
 `rota-cli` (`eon/crates/eon-agent`, library `rota`) is standalone too: it

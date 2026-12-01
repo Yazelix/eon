@@ -1,5 +1,5 @@
 use super::*;
-use crate::application::shortcuts::ALT_SHIFT;
+use crate::application::shortcuts::{ALT_SHIFT, WORKSPACES_ENTRY};
 use eon_workspace_protocol::v51::{InvokeIntent, Pane, Tab};
 
 #[test]
@@ -254,12 +254,11 @@ fn close_prompt_asks_for_a_final_close() {
 
     // The prompt keeps its close while the named tab and pane live, even when a tab appears
     // and becomes active.
-    let prompt = |action| ClosePrompt {
-        target: PromptTarget::CloseTab {
+    let prompt = |action| {
+        ClosePrompt::new(PromptTarget::CloseTab {
             tab: "t1".into(),
             action,
-        },
-        scroll: 0.0,
+        })
     };
     let tab_prompt = prompt(close_tab("t1"));
     assert_eq!(two.active_tab, "t2");
@@ -546,32 +545,47 @@ fn output_keeps_presented_geometry_until_a_structural_transition() {
 }
 
 #[test]
-fn published_accessibility_focus_waits_for_eon_queue_admission() {
-    for (target, admitted, expected_focus, expected_action) in [
+fn accessibility_tab_click_reveals_the_pane_and_focus_selects_the_tab() {
+    let mut snapshot = stack_snapshot(&[&["p1", "p2"]]);
+    show_test_popup(&mut snapshot);
+    for (target, click, admitted, expected_focus, expected_action) in [
         (
-            AccessibilityTarget::Tab("t2".into()),
+            AccessibilityTarget::Tab("t1".into()),
+            true,
+            true,
+            Some(WorkspaceFocus::Terminal),
+            Some(CommonAction::FocusId("p1".into())),
+        ),
+        (
+            AccessibilityTarget::Tab("t1".into()),
+            false,
             true,
             Some(WorkspaceFocus::Tabs),
-            CommonAction::FocusId("t2".into()),
+            Some(CommonAction::FocusId("t1".into())),
         ),
         (
             AccessibilityTarget::Pane("pane-3".into()),
             false,
+            false,
             None,
-            CommonAction::FocusId("pane-3".into()),
+            Some(CommonAction::FocusId("pane-3".into())),
+        ),
+        (
+            AccessibilityTarget::Terminal,
+            false,
+            true,
+            Some(WorkspaceFocus::Terminal),
+            None,
         ),
     ] {
+        let request = accessibility_workspace_request(target, click, Some(&snapshot));
         let mut queued = None;
-        let focus = accessibility_workspace_focus(target, |action| {
+        let focus = accessibility_workspace_focus(request, |action| {
             queued = Some(action);
             admitted
         });
-        assert_eq!((focus, queued), (expected_focus, Some(expected_action)));
+        assert_eq!((focus, queued), (expected_focus, expected_action));
     }
-    assert_eq!(
-        accessibility_workspace_focus(AccessibilityTarget::Terminal, |_| unreachable!()),
-        Some(WorkspaceFocus::Terminal)
-    );
 }
 
 #[test]
@@ -738,8 +752,37 @@ pub(super) fn stack_snapshot(columns: &[&[&str]]) -> Snapshot {
     snapshot
 }
 
+#[test]
+fn activating_a_tab_returns_to_its_panes_only_when_it_is_already_shown() {
+    let uncovered = stack_snapshot(&[&["p1", "p2"]]);
+    let mut snapshot = uncovered.clone();
+    show_test_popup(&mut snapshot);
+    let mut other = stack_snapshot(&[&["p3"]]).tabs.remove(0);
+    other.id = "t2".into();
+    let focus = |id: &str| Some(CommonAction::FocusId(id.into()));
+    assert_eq!(tab_activation(&snapshot, "t1"), focus("p1"));
+
+    snapshot.tabs.push(other);
+    for (active, target, expected) in [
+        ("t1", "t2", focus("t2")),
+        ("t2", "t1", focus("t1")),
+        ("t2", "t2", focus("t2")),
+        ("t1", "t1", focus("p1")),
+    ] {
+        snapshot.active_tab = active.into();
+        assert_eq!(tab_activation(&snapshot, target), expected);
+    }
+    snapshot.tabs[0].columns.clear();
+    snapshot.tabs[0].selected_pane = None;
+    for pending in [false, true] {
+        snapshot.tabs[0].pending = pending;
+        assert_eq!(tab_activation(&snapshot, "t1"), None);
+    }
+    assert_eq!(tab_activation(&uncovered, "t1"), focus("t1"));
+}
+
 /// Runtime's answer to a column close naming `pane`: one idle pane terminal.
-fn close_scope(pane: &str) -> CloseScope {
+pub(in crate::application) fn close_scope(pane: &str) -> CloseScope {
     use eon_workspace_protocol::v51::{CloseTerminal, TargetId, TerminalTarget};
     CloseScope {
         generation: "g7".into(),
@@ -811,24 +854,20 @@ fn stack_close_first_asks_runtime_with_no_consent() {
 }
 
 #[test]
-fn tab_focus_tracks_traversal_attachment_and_removal() {
+fn tab_focus_tracks_traversal_and_removal() {
     let one = stack_snapshot(&[&["p1"]]);
     let mut two = one.clone();
     let mut other = stack_snapshot(&[&["p2"]]).tabs.remove(0);
     other.id = "t2".into();
     two.tabs.push(other);
 
-    let mut empty = two.clone();
-    empty.tabs[0].columns.clear();
-    empty.tabs[0].selected_pane = None;
-    let mut traversal = empty.clone();
+    let mut traversal = two.clone();
     traversal.active_tab = "t2".into();
     let mut remaining = traversal.clone();
     remaining.tabs.remove(0);
 
     let focus = WorkspaceFocus::Tabs;
-    assert!(!workspace_focus_lost(focus, &empty, &traversal));
-    assert!(workspace_focus_lost(focus, &empty, &two));
+    assert!(!workspace_focus_lost(focus, &two, &traversal));
     assert!(!workspace_focus_lost(focus, &two, &one));
     assert!(workspace_focus_lost(focus, &two, &remaining));
     assert!(workspace_focus_lost(
@@ -1069,11 +1108,6 @@ fn sidebar_rows_take_f6_focus_step_by_arrow_and_follow_their_jump() {
 
 #[test]
 fn eon_bar_controls_reuse_existing_actions_and_local_viewer() {
-    // The workspace label opens the picker as its key does, from the snapshot's entry.
-    assert_eq!(
-        workspace_header_action(WorkspaceHeaderControl::Workspaces, "t7"),
-        WorkspaceHeaderAction::PickWorkspace
-    );
     let mut snapshot = Snapshot {
         focus: None,
         released_shortcuts: Default::default(),
@@ -1113,7 +1147,6 @@ fn eon_bar_controls_reuse_existing_actions_and_local_viewer() {
         attention_queue: Vec::new(),
     };
     assert_eq!(workspace_picker_tooltip(&snapshot.entries, false), None);
-    assert_eq!(invoke_popup(&snapshot, WORKSPACES_ENTRY, true), None);
     snapshot.entries.push(PopupEntry {
         id: WORKSPACES_ENTRY.into(),
         label: "Sessions".into(),
@@ -1139,13 +1172,25 @@ fn eon_bar_controls_reuse_existing_actions_and_local_viewer() {
             intent: InvokeIntent::Toggle,
         })
     );
-    assert_eq!(invoke_popup(&snapshot, WORKSPACES_ENTRY, true), key);
+    assert_eq!(
+        workspace_picker_tooltip(&snapshot.entries, true).as_deref(),
+        Some("Sessions")
+    );
+    if let PopupKey::Bound(shortcut) = &mut snapshot.entries[0].shortcut {
+        shortcut.key = "KeyB".into();
+    }
+    assert_eq!(
+        workspace_picker_tooltip(&snapshot.entries, false).as_deref(),
+        Some(match NATIVE_PLATFORM {
+            NativePlatform::Linux => "Sessions — Alt+Shift+B",
+            NativePlatform::Macos => "Sessions — Option+Shift+B",
+        })
+    );
     snapshot.entries.last_mut().unwrap().shortcut = PopupKey::Unbound;
     assert_eq!(
         workspace_picker_tooltip(&snapshot.entries, false).as_deref(),
         Some("Sessions")
     );
-    assert_eq!(invoke_popup(&snapshot, WORKSPACES_ENTRY, true), key);
     assert_eq!(
         workspace_header_action(WorkspaceHeaderControl::NewTab, "t7"),
         WorkspaceHeaderAction::Workspace(CommonAction::CreateTab)
@@ -1159,27 +1204,25 @@ fn eon_bar_controls_reuse_existing_actions_and_local_viewer() {
         WorkspaceHeaderAction::Workspace(CommonAction::CloseTab { tab: "t7".into() })
     );
     assert_eq!(
-        cycle_header_focus(WorkspaceFocus::Tabs, false, false, true, false),
+        cycle_header_focus(WorkspaceFocus::Tabs, false, true, false),
         Some(WorkspaceFocus::Header(WorkspaceHeaderControl::NewTab))
     );
     assert_eq!(
         cycle_header_focus(
             WorkspaceFocus::Header(WorkspaceHeaderControl::NewTab),
             true,
-            false,
             true,
             false
         ),
         Some(WorkspaceFocus::Tabs)
     );
     assert_eq!(
-        cycle_header_focus(WorkspaceFocus::Panes, false, false, true, false),
+        cycle_header_focus(WorkspaceFocus::Panes, false, true, false),
         None
     );
     assert_eq!(
         cycle_header_focus(
             WorkspaceFocus::Header(WorkspaceHeaderControl::NewTab),
-            false,
             false,
             false,
             false
@@ -1191,34 +1234,9 @@ fn eon_bar_controls_reuse_existing_actions_and_local_viewer() {
             WorkspaceFocus::Header(WorkspaceHeaderControl::CloseTab),
             true,
             false,
-            false,
             false
         ),
         Some(WorkspaceFocus::Header(WorkspaceHeaderControl::NewTab))
-    );
-    // A workspace label that opens the picker is the first header control.
-    let label = WorkspaceFocus::Header(WorkspaceHeaderControl::Workspaces);
-    assert_eq!(
-        cycle_header_focus(WorkspaceFocus::Tabs, false, true, true, false),
-        Some(label)
-    );
-    assert_eq!(
-        cycle_header_focus(label, false, true, true, false),
-        Some(WorkspaceFocus::Header(WorkspaceHeaderControl::NewTab))
-    );
-    assert_eq!(
-        cycle_header_focus(
-            WorkspaceFocus::Header(WorkspaceHeaderControl::NewTab),
-            true,
-            true,
-            true,
-            false
-        ),
-        Some(label)
-    );
-    assert_eq!(
-        cycle_header_focus(label, true, true, true, false),
-        Some(WorkspaceFocus::Tabs)
     );
 }
 
@@ -1282,11 +1300,11 @@ fn window_menu_navigation_keeps_peer_identity_and_rejects_ended_targets() {
     );
     let focus = WorkspaceFocus::Header(control);
     assert_eq!(
-        cycle_header_focus(WorkspaceFocus::Tabs, false, true, true, true),
+        cycle_header_focus(WorkspaceFocus::Tabs, false, true, true),
         Some(focus)
     );
     assert_eq!(
-        cycle_header_focus(focus, true, true, true, true),
+        cycle_header_focus(focus, true, true, true),
         Some(WorkspaceFocus::Tabs)
     );
     let mut snapshot = quit_snapshot();
@@ -1295,10 +1313,16 @@ fn window_menu_navigation_keeps_peer_identity_and_rejects_ended_targets() {
     peer.generation = "g1-11111111111111111111111111111111".into();
     let action = WindowMenuAction::peer(&peer);
     snapshot.running.as_mut().unwrap().others = Some(vec![peer]);
-    let prompt = ClosePrompt {
-        target: PromptTarget::QuitOtherWindow(action.clone()),
-        scroll: 0.0,
+    #[cfg(feature = "candidate-rune")]
+    rune_host::tests::peer_quit_after_first_present(action.clone());
+    let mut prompt = ClosePrompt::new(PromptTarget::QuitOtherWindow(action.clone()));
+    let now = Instant::now();
+    assert!(!prompt.accepts_enter(now, 0));
+    let scene = DialogKind::QuitOtherWindow {
+        name: "peer".into(),
     };
+    prompt.presented(Some(&scene), now, 0);
+    assert!(prompt.accepts_enter(now, 0));
     assert!(prompt.names_live_target(&snapshot));
     let actions = [
         WindowMenuAction::Detach,
@@ -1378,10 +1402,7 @@ fn quit_asks_only_while_busy() {
     next.active_tab = "t2".into();
     assert!(!quit_prompt_changed(&snapshot, &next));
 
-    let prompt = ClosePrompt {
-        target: PromptTarget::QuitWindow,
-        scroll: 0.0,
-    };
+    let prompt = ClosePrompt::new(PromptTarget::QuitWindow);
     assert!(prompt.names_live_target(&snapshot));
     // eonbase has no running-windows summary, so nothing quits and an open prompt closes.
     snapshot.running = None;
@@ -1485,6 +1506,7 @@ fn quit_progress_follows_workspace_events() {
     let answered = |ticket| WorkspaceEvent::Answered {
         ticket,
         accepted: false,
+        popup: None,
     };
     assert_eq!(quit.on_workspace(Some(&idle), &answered(4)), None);
     assert_eq!(quit, QuitProgress::Stopping(5));
@@ -1543,6 +1565,7 @@ fn a_stack_close_answer_is_the_confirm_before_its_ticket() {
     let answered = |ticket| WorkspaceEvent::Answered {
         ticket,
         accepted: false,
+        popup: None,
     };
     let pending = |consented| {
         Some(PendingClose {
@@ -1613,7 +1636,8 @@ fn a_stack_close_answer_is_the_confirm_before_its_ticket() {
                     answer,
                     WorkspaceEvent::Answered {
                         ticket: 7,
-                        accepted: true
+                        accepted: true,
+                        popup: None,
                     }
                 ]
             ),
@@ -1674,6 +1698,7 @@ fn a_window_focus_change_forgets_a_pending_stack_close() {
             &WorkspaceEvent::Answered {
                 ticket: 7,
                 accepted: false,
+                popup: None,
             },
         );
         (forgotten, ask)
@@ -1733,6 +1758,24 @@ fn enter_approves_only_after_the_delay_and_a_full_turn() {
     let wrapped = Some(Shown { at, turn: u64::MAX });
     assert!(!enter_approves(at + ms(400), wrapped, 0));
     assert!(enter_approves(at + ms(400), wrapped, 1));
+
+    let arguments = crate::launch::launch_arguments(["orbit.sock".into()], None).unwrap();
+    let mut app = Application::new(arguments, EventSink::Host(Arc::new(|_| true)));
+    let mut prompt = ClosePrompt::new(PromptTarget::CloseColumn {
+        scope: close_scope("p3"),
+        changed: false,
+    });
+    prompt.shown = shown;
+    app.close_prompt = Some(prompt);
+    for (turn, deadline) in [
+        (10, Some(at + ms(400))),
+        (11, Some(at + ms(400))),
+        (12, None),
+    ] {
+        app.turns = turn;
+        assert_eq!(app.advance_deadlines(at + ms(399)), deadline);
+        assert!(!app.native_requests.redraw);
+    }
 }
 
 #[test]
@@ -1743,14 +1786,11 @@ fn a_consented_stack_close_survives_resize_before_repaint() {
 
     let at = Instant::now();
     let scope = close_scope("p3");
-    let prompt = ClosePrompt {
-        target: PromptTarget::CloseColumn {
-            scope: scope.clone(),
-            changed: false,
-            shown: Some(Shown { at, turn: 5 }),
-        },
-        scroll: 0.0,
-    };
+    let mut prompt = ClosePrompt::new(PromptTarget::CloseColumn {
+        scope: scope.clone(),
+        changed: false,
+    });
+    prompt.shown = Some(Shown { at, turn: 5 });
     // Resize invalidates targets, then Enter arrives before a replacement frame.
     presentation.invalidate();
     assert!(!stack_close_admitted(&presentation, None));
@@ -1764,78 +1804,86 @@ fn a_consented_stack_close_survives_resize_before_repaint() {
 #[test]
 fn a_stack_close_prompt_waits_for_its_own_frame_and_discards_early_enters() {
     let ms = Duration::from_millis;
-    let prompt = |pane: &str, changed| ClosePrompt {
-        target: PromptTarget::CloseColumn {
-            scope: close_scope(pane),
-            changed,
-            shown: None,
+    let stack = |changed| PromptTarget::CloseColumn {
+        scope: close_scope("p3"),
+        changed,
+    };
+    let kinds = [
+        DialogKind::CloseStack {
+            stack: Some(1),
+            terminals: 1,
+            running: 0,
+            end: CloseEnd::Column,
+            session: "s1".into(),
+            detach: None,
+            changed: false,
         },
-        scroll: 0.0,
-    };
-    let shown = |prompt: &ClosePrompt| match &prompt.target {
-        PromptTarget::CloseColumn { shown, .. } => *shown,
-        _ => None,
-    };
-    let list = DialogKind::CloseStack {
-        stack: Some(1),
-        terminals: 1,
-        running: 0,
-        end: CloseEnd::Column,
-        session: "s1".into(),
-        detach: None,
-        changed: false,
+        DialogKind::CloseLastTab {
+            terminals: 1,
+            detach: None,
+            workspace: None,
+        },
+        DialogKind::QuitWindow {
+            terminals: Some(1),
+            running: 0,
+            detach: None,
+        },
+        DialogKind::QuitOtherWindow {
+            name: "peer".into(),
+        },
+        DialogKind::CloseLastPane {
+            detach: None,
+            workspace: None,
+        },
+        DialogKind::WindowMenu,
+    ];
+    let tab = "t1".to_string();
+    let close = PromptTarget::CloseTab {
+        tab: tab.clone(),
+        action: WorkspaceAction::Workspace(CommonAction::CloseTab { tab }),
     };
     let t0 = Instant::now();
-
-    // Until a frame showing its list is presented, no Enter counts, however late.
-    let mut first = prompt("p3", false);
-    assert!(!first.accepts_enter(t0 + ms(5_000), 100));
-    // A presented frame that drew nothing, or another dialog ahead of it, is not that frame.
-    first.presented(None, t0, 5);
-    first.presented(Some(&DialogKind::WindowMenu), t0, 5);
-    assert_eq!(shown(&first), None);
-    assert!(!first.accepts_enter(t0 + ms(5_000), 100));
-    // The first frame that drew the list starts the delay, and later frames never move it.
-    first.presented(Some(&list), t0, 5);
-    let started = Some(Shown { at: t0, turn: 5 });
-    assert_eq!(shown(&first), started);
-    first.presented(Some(&list), t0 + ms(300), 9);
-    assert_eq!(shown(&first), started);
-    // An early Enter is refused and leaves nothing behind: the delay neither restarts nor
-    // holds the key, so the same prompt accepts a later Enter on its original schedule.
-    assert!(!first.accepts_enter(t0 + ms(10), 7));
-    assert_eq!(shown(&first), started);
-    assert!(first.accepts_enter(t0 + ms(400), 7));
-
-    // A prompt for a second answer starts with nothing shown: an Enter queued behind the
-    // first cannot approve its list, whenever it arrives, until that list's own frame.
-    let mut second = prompt("p3", true);
-    assert_eq!(shown(&second), None);
+    let peer = quit_snapshot().running.unwrap().this;
+    let targets = [
+        stack(false),
+        close,
+        PromptTarget::QuitWindow,
+        PromptTarget::QuitOtherWindow(WindowMenuAction::peer(&peer)),
+    ];
+    for (expected, target) in targets.into_iter().enumerate() {
+        let mut prompt = ClosePrompt::new(target);
+        assert!(!prompt.accepts_enter(t0 + ms(5_000), 100));
+        prompt.presented(None, t0, 5);
+        let matching = &kinds[expected];
+        for kind in kinds.iter().filter(|kind| *kind != matching) {
+            prompt.presented(Some(kind), t0, 5);
+            assert_eq!(prompt.shown, None, "prompt {expected}, frame {kind:?}");
+        }
+        prompt.presented(Some(matching), t0, 5);
+        prompt.presented(Some(matching), t0 + ms(300), 9);
+        assert_eq!(prompt.shown, Some(Shown { at: t0, turn: 5 }));
+        assert_eq!(prompt.accepts_enter(t0, 5), expected != 0);
+        assert!(prompt.accepts_enter(t0 + CONFIRM_DELAY, 7));
+        #[cfg(feature = "candidate-rune")]
+        if expected == 3 {
+            prompt.withdraw_draw();
+            assert!(!prompt.accepts_enter(t0 + ms(5_000), 100));
+            prompt.presented(Some(matching), t0, 5);
+            assert!(prompt.accepts_enter(t0, 6));
+        }
+    }
+    let mut pane = ClosePrompt::new(PromptTarget::CloseTab {
+        tab: "t1".into(),
+        action: WorkspaceAction::ClosePane { pane: "p3".into() },
+    });
+    assert!(!pane.accepts_enter(t0, 5));
+    pane.presented(Some(&kinds[4]), t0, 5);
+    assert!(pane.accepts_enter(t0, 5));
+    let mut second = ClosePrompt::new(stack(true));
     assert!(!second.accepts_enter(t0 + ms(5_000), 100));
-    second.presented(Some(&list), t0 + ms(500), 20);
+    second.presented(Some(&kinds[0]), t0 + ms(500), 20);
     assert!(!second.accepts_enter(t0 + ms(899), 30));
     assert!(second.accepts_enter(t0 + ms(900), 22));
-
-    // The tab, pane and quit prompts keep answering at once, and keep no shown time.
-    for target in [
-        PromptTarget::CloseTab {
-            tab: "t1".into(),
-            action: WorkspaceAction::Workspace(CommonAction::CloseTab { tab: "t1".into() }),
-        },
-        PromptTarget::CloseTab {
-            tab: "t1".into(),
-            action: WorkspaceAction::ClosePane { pane: "p1".into() },
-        },
-        PromptTarget::QuitWindow,
-    ] {
-        let mut prompt = ClosePrompt {
-            target,
-            scroll: 0.0,
-        };
-        assert!(prompt.accepts_enter(t0, 0));
-        prompt.presented(Some(&list), t0, 0);
-        assert_eq!(shown(&prompt), None);
-    }
 }
 
 #[test]
@@ -1871,14 +1919,10 @@ fn a_stack_close_consent_repeats_exactly_what_was_listed() {
     );
 
     // The prompt lives while the answer's pane is a pane of any tab, the active one or not.
-    let prompt = ClosePrompt {
-        target: PromptTarget::CloseColumn {
-            scope,
-            changed: false,
-            shown: None,
-        },
-        scroll: 0.0,
-    };
+    let prompt = ClosePrompt::new(PromptTarget::CloseColumn {
+        scope,
+        changed: false,
+    });
     let mut snapshot = stack_snapshot(&[&["p1"], &["p2", "p3"]]);
     assert!(prompt.names_live_target(&snapshot));
     snapshot.active_tab = "t9".into();
@@ -1996,6 +2040,7 @@ fn a_degraded_report_reaches_the_diagnostics_and_nothing_else() {
         WorkspaceEvent::Answered {
             ticket: 1,
             accepted: true,
+            popup: None,
         },
         WorkspaceEvent::Unavailable {
             notice: "Cannot reach Eon.".into(),

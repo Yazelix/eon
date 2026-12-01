@@ -167,8 +167,16 @@ pub fn run() {
     }
 
     // A termination signal stops the run: the tombstone records an explicit
-    // stop and the signal that ended the child.
-    {
+    // stop and the signal that ended the child. A tombstone that cannot be
+    // written fails the stop with one line naming the run, and a directory
+    // that cannot be written keeps the live record.
+    struct Writable<'a>(&'a Path);
+    impl Drop for Writable<'_> {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
+    for read_only in [true, false] {
         let directory = TempDir::new();
         let shell = child_script(&directory, "#!/bin/sh\nwhile :; do sleep 1; done\n");
         let mut server =
@@ -176,8 +184,27 @@ pub fn run() {
         let record_path = suffixed(&server.path, ".record");
         wait_for(&record_path);
         live(&record_path);
+        // Restored on any exit, so TempDir can remove the directory.
+        let _writable = read_only.then(|| {
+            fs::set_permissions(&*directory, fs::Permissions::from_mode(0o500)).expect("chmod");
+            Writable(&directory)
+        });
         signal(server.pid(), libc::SIGTERM);
-        server.communicate(30.0).assert_silent(0);
+        let finished = server.communicate(30.0);
+        if read_only {
+            assert!(
+                finished.code() == Some(1)
+                    && finished.stderr.starts_with(b"orbit: ")
+                    && finished.stderr.iter().filter(|&&byte| byte == b'\n').count() == 1
+                    && finished.stderr.ends_with(b"; session session-1, run run-1\n"),
+                "status {:?}, stderr {:?}",
+                finished.status,
+                String::from_utf8_lossy(&finished.stderr)
+            );
+            live(&record_path);
+            continue;
+        }
+        finished.assert_silent(0);
         let tombstone = tombstone(&record_path);
         assert_eq!(
             (tombstone.reason, tombstone.outcome),

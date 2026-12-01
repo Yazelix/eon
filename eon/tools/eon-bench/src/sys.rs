@@ -1,35 +1,9 @@
 //! The benchmark's only unsafe code, each piece behind a safe function whose
-//! callers cannot break its preconditions: the fork-to-exec hooks, the
+//! callers cannot break its preconditions: the fork-to-exec session hook, the
 //! signal record, this process's resource usage and, outside Linux, the load
 //! average. No safe API covers these; `lib.rs` allows unsafe code here alone.
 
 use std::process::Command;
-
-/// Has `command`'s process get SIGKILL when this process dies, however it
-/// dies, and refuse to start if this process died before it could ask
-/// (Linux; elsewhere a no-op). A spawn from a thread that ends first kills
-/// it too, so callers spawn from the main thread.
-pub(crate) fn die_with_parent(command: &mut Command) -> &mut Command {
-    #[cfg(target_os = "linux")]
-    {
-        use rustix::process::{self, Pid, Signal};
-        use std::os::unix::process::CommandExt;
-        let parent = std::process::id();
-        // SAFETY: the hook runs in the forked child before exec and makes only
-        // the prctl and getppid system calls; errno converts to io::Error
-        // without allocating.
-        unsafe {
-            command.pre_exec(move || {
-                process::set_parent_process_death_signal(Some(Signal::KILL))?;
-                if u32::try_from(Pid::as_raw(process::getppid())) != Ok(parent) {
-                    return Err(rustix::io::Errno::SRCH.into());
-                }
-                Ok(())
-            });
-        }
-    }
-    command
-}
 
 /// Starts `command` in a new session whose controlling terminal is its
 /// stdin, which the caller has set to a PTY slave.

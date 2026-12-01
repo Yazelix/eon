@@ -50,7 +50,7 @@ pub(crate) fn make_fifo(path: &std::path::Path) {
 /// Returns the listener and the clients keeping its accept queue full.
 pub(crate) fn busy_listener(path: &std::path::Path) -> (socket2::Socket, Vec<socket2::Socket>) {
     use socket2::{Domain, SockAddr, Socket, Type};
-    use std::io::ErrorKind;
+    use std::io::ErrorKind::{ConnectionRefused, WouldBlock};
 
     let address = SockAddr::unix(path).unwrap();
     let listener = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
@@ -63,12 +63,7 @@ pub(crate) fn busy_listener(path: &std::path::Path) -> (socket2::Socket, Vec<soc
         client.set_nonblocking(true).unwrap();
         match client.connect(&address) {
             Ok(()) => queued.push(client),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::WouldBlock | ErrorKind::ConnectionRefused
-                ) =>
-            {
+            Err(error) if matches!(error.kind(), WouldBlock | ConnectionRefused) => {
                 assert!(!queued.is_empty(), "the listener refused its first client");
                 return (listener, queued);
             }
@@ -132,18 +127,11 @@ pub(crate) fn inputs() -> Inputs {
                 "version",
             ],
             bar_load: BarLoad {
-                ram_notice_percent: 60,
-                ram_warning_percent: 75,
-                ram_critical_percent: 90,
-                cpu_notice_percent: 60,
-                cpu_warning_percent: 75,
-                cpu_critical_percent: 90,
+                ram: [60, 75, 90],
+                cpu: [60, 75, 90],
+                disk: [60, 75, 90],
                 cpu_average_seconds: 30,
-                cpu_temperature_warning_celsius: 85,
-                cpu_temperature_critical_celsius: 95,
-                disk_notice_percent: 60,
-                disk_warning_percent: 75,
-                disk_critical_percent: 90,
+                cpu_temperature_celsius: [85, 95],
             },
             bar_gpu_interval_seconds: 30,
             bar_disk_path: "~",
