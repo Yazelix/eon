@@ -1254,7 +1254,7 @@ fn paste_requires_current_focus_attachment_and_device() {
     let prior = host.app.terminal.model.notice().map(str::to_owned);
     let window = host.app.window.as_ref().unwrap();
     window.renderer.lose_device_for_test();
-    host.app.paste_clipboard();
+    host.app.paste_clipboard(read_native_clipboard);
     assert_eq!(host.app.terminal.model.notice(), prior.as_deref());
 }
 

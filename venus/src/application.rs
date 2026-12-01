@@ -80,9 +80,9 @@ use scroll::{
 
 use shortcuts::{
     HintPopupLatch, NativeShortcutAction, NativeShortcutExt, ShortcutDirection, command_q,
-    detach_chord, invoke_popup, native_key_shortcut, native_pointer_shortcut, paste_shortcut,
-    popup_shortcut, position_key_action, quit_retry_chord, shortcut, shortcut_groups,
-    shortcut_hints_for, sideways_move_opens_column, workspace_picker_tooltip, workspace_shortcut,
+    detach_chord, invoke_popup, native_key_shortcut, native_pointer_shortcut, popup_shortcut,
+    position_key_action, quit_retry_chord, shortcut, shortcut_groups, shortcut_hints_for,
+    sideways_move_opens_column, workspace_picker_tooltip, workspace_shortcut,
 };
 
 #[cfg(test)]
@@ -6941,7 +6941,43 @@ impl Application {
         self.presentation.presented_revision()
     }
 
-    fn paste_clipboard(&mut self) {
+    fn handle_keyboard_shortcut<R: Read>(
+        &mut self,
+        event: &ShortcutKey,
+        presentation_current: bool,
+        read: impl FnOnce() -> std::result::Result<R, String>,
+    ) -> bool {
+        let key = event.physical_key;
+        let (state, repeat) = (event.state, event.repeat);
+        let locked = self.input_locked();
+        let shortcut = (!locked)
+            .then(|| native_key_shortcut(key, self.input.modifiers(), self.popup_entries()))
+            .flatten()
+            .map(|shortcut| shortcut.action);
+        let pastes = !locked
+            && (key == PhysicalKey::Code(KeyCode::Paste)
+                || shortcut == Some(NativeShortcutAction::Paste));
+        let copies = shortcut == Some(NativeShortcutAction::Copy);
+        if self.handle_shortcut_key(event) {
+            bench_trace("input_consumed", "shortcut");
+        } else if self.input.consumes_shortcut(key, state, repeat, pastes) {
+            if shortcut_is_ready(state, repeat) {
+                self.paste_clipboard(read);
+            }
+        } else if self.input.consumes_shortcut(key, state, repeat, copies) {
+            if copy_is_ready(self.input.is_selecting(), state, repeat) {
+                self.send_or_defer_selection(
+                    ClientMessage::Selection(SelectionAction::Copy),
+                    presentation_current,
+                );
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn paste_clipboard<R: Read>(&mut self, read: impl FnOnce() -> std::result::Result<R, String>) {
         if !self.terminal_text_allowed() {
             return;
         }
@@ -6952,7 +6988,7 @@ impl Application {
         if !self.terminal.model.is_attached() {
             return;
         }
-        self.complete_paste(read_native_clipboard().and_then(clipboard_paste_message));
+        self.complete_paste(read().and_then(clipboard_paste_message));
     }
 
     fn complete_paste(&mut self, result: std::result::Result<ClientMessage, String>) {
@@ -7660,37 +7696,11 @@ impl Application {
                     bench_trace("input_consumed", "retired-key");
                     return;
                 };
-                let modifiers = self.input.modifiers();
-                let locked = self.input_locked();
-                let pastes =
-                    !locked && paste_shortcut(event.physical_key, modifiers, self.popup_entries());
-                let copies = !locked
-                    && native_key_shortcut(event.physical_key, modifiers, self.popup_entries())
-                        .is_some_and(|shortcut| shortcut.action == NativeShortcutAction::Copy);
-                if self.handle_shortcut_key(&ShortcutKey::of(&event)) {
-                    bench_trace("input_consumed", "shortcut");
-                } else if self.input.consumes_shortcut(
-                    event.physical_key,
-                    event.state,
-                    event.repeat,
-                    pastes,
-                ) {
-                    if shortcut_is_ready(event.state, event.repeat) {
-                        self.paste_clipboard();
-                    }
-                } else if self.input.consumes_shortcut(
-                    event.physical_key,
-                    event.state,
-                    event.repeat,
-                    copies,
-                ) {
-                    if copy_is_ready(self.input.is_selecting(), event.state, event.repeat) {
-                        self.send_or_defer_selection(
-                            ClientMessage::Selection(SelectionAction::Copy),
-                            presentation_current,
-                        );
-                    }
-                } else if let Some(message) = self.input.key(&event)
+                if !self.handle_keyboard_shortcut(
+                    &ShortcutKey::of(&event),
+                    presentation_current,
+                    read_native_clipboard,
+                ) && let Some(message) = self.input.key(&event)
                     && (self.send(message) || event.state == ElementState::Released)
                 {
                     self.input.commit_key(event.physical_key, event.state);
