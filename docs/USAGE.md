@@ -546,9 +546,10 @@ when it is available, since setting the registry aside takes its
 registrations out of use too.
 
 Creation validates its inputs, commits the registration, then starts terminals.
-Success retains `created: sN` and adds `created_persistent_id`. A failed start
-after registration reports that persistent ID and retains it without adding a
-member. A registry failure starts no fresh terminal. `registry-busy` exits 1
+Success retains `created: sN` and adds `created_persistent_id`. If the
+first checkpoint write fails after registration, the error reports the
+persistent ID. Its tab remains addressable. Inspect the session by that ID
+before explicitly starting a pane. A registry failure starts no fresh terminal. `registry-busy` exits 1
 and means no identity was allocated or record published for that request.
 Registry I/O does not block inspection, attention processing or Stop.
 Startup and recovery retry temporary registry contention on the worker for up
@@ -572,9 +573,13 @@ Renaming or clearing a name persists before memory, events and success. A
 post-publication sync failure reports uncertainty, retains the last confirmed
 in-memory name, and rereads disk under the lock on the next change. Close,
 natural exit and empty-session cleanup retain registrations. Disconnect and
-reconnect keep the current mapping; supervisor restart recovery gives its
-merged session a new ID after confirmation, while old registrations remain
-queryable. Registry failure never hides or stops those recovered terminals.
+reconnect keep the current mapping. On the same boot the replacement
+supervisor restores saved sessions by exact ID. Surviving terminals outside
+the saved layout share a new Recovered session. If the checkpoint is damaged,
+`eon session --json` reports the reason and the path of any preserved copy.
+Existing terminals stay usable while registration is pending. New panes wait
+for exact registration confirmation. A stopped slot shows its reason and has
+no process endpoint.
 
 A **session** is the whole collection of tabs and panes. A **tab** groups
 panes around its launch directory and shows them in one to four side-by-side
@@ -1915,6 +1920,13 @@ With `eon run -- COMMAND`, the window exits 0 if the first tab is closed
 before the deferred command starts or if dismissing its Files pair fails to
 start a pane, and reports the normal shell's status if a later start opens
 the shell after an attempt that may have run the command.
+After a failed Start with a durable intent, the initial tab's next Start uses
+a fresh terminal ID. The private Update handoff waits until this retry is
+abandoned or its replacement terminal exits, so the supervisor can report
+the original tab's exit status.
+The private Update schema cannot carry a recovered window's diagnostic or a
+previous checkpoint failure. Update refuses before handoff while either is
+visible, preserving the report and any archive path for the current window.
 
 ### Agents in Eon
 
@@ -2176,8 +2188,9 @@ option-looking name; put `--json` before `--` to request JSON with a literal nam
 Rename targets the explicit pane in the addressed session, including background
 tabs, and preserves selections and focus. Commands offers **Rename pane** and
 **Clear pane name** for the popup tab's selected pane; Enter on an empty name
-clears it, and Escape cancels. Pins follow pane moves and survive presentation
-detach/reattach, but end with the pane or supervisor and are not recovered.
+clears it, and Escape cancels. Pins and tags follow pane moves, survive
+presentation detach/reattach, and return with the pane on exact same-boot
+checkpoint recovery.
 `eon session --json` and action replies expose each pane's full `label` and
 nullable `pinned_name`, including panes without agent-attention records.
 

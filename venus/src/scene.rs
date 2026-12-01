@@ -9,8 +9,8 @@ use crate::{
     render::CellMetrics,
 };
 #[cfg(test)]
-use eon_workspace_protocol::v51::{ALT, SHIFT};
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{ALT, SHIFT};
+use eon_workspace_protocol::v52::{
     Attention, AttentionKind, AttentionState, BusyTerminals, ClaudeQuotaState, CloseEnd,
     CloseScope, CodexQuotaState, GoogleQuotaState, MAX_COLUMNS, MAX_QUOTA_WINDOWS, PopupEntry,
     QuotaWindow, Sidebar, Snapshot, Tab, TargetId,
@@ -817,7 +817,7 @@ pub enum WindowMenuAction {
 
 impl WindowMenuAction {
     #[must_use]
-    pub fn peer(window: &eon_workspace_protocol::v51::WindowEntry) -> Self {
+    pub fn peer(window: &eon_workspace_protocol::v52::WindowEntry) -> Self {
         Self::QuitOther {
             // The full generation hex names a default-namespace peer across upgrades.
             id: window.window.clone().unwrap_or_else(|| {
@@ -833,8 +833,8 @@ impl WindowMenuAction {
 }
 
 #[must_use]
-pub fn window_summary(window: &eon_workspace_protocol::v51::WindowEntry) -> String {
-    use eon_workspace_protocol::v51::WindowState;
+pub fn window_summary(window: &eon_workspace_protocol::v52::WindowEntry) -> String {
+    use eon_workspace_protocol::v52::WindowState;
     let id = window
         .window
         .as_deref()
@@ -1645,7 +1645,7 @@ impl DialogScene {
 
     #[must_use]
     pub fn quit_other_window(
-        window: &eon_workspace_protocol::v51::WindowEntry,
+        window: &eon_workspace_protocol::v52::WindowEntry,
         size: PhysicalSize<u32>,
         metrics: CellMetrics,
         scroll: f32,
@@ -1678,7 +1678,7 @@ impl DialogScene {
     }
     #[must_use]
     pub fn window_menu(
-        running: &eon_workspace_protocol::v51::RunningWindows,
+        running: &eon_workspace_protocol::v52::RunningWindows,
         entries: &[PopupEntry],
         highlighted: Option<&WindowMenuAction>,
         size: PhysicalSize<u32>,
@@ -2305,17 +2305,11 @@ impl DialogScene {
             let rows = tab
                 .panes()
                 .map(|pane| ShortcutRow::new("Pane", pane.label.clone()))
-                .chain(tab.popups.iter().map(|popup| {
-                    ShortcutRow::new(
-                        "Popup",
-                        entries
-                            .iter()
-                            .find(|entry| entry.id == popup.entry)
-                            .expect("EONW validates popup entries")
-                            .label
-                            .as_str(),
-                    )
-                }))
+                .chain(
+                    tab.popups
+                        .iter()
+                        .map(|popup| ShortcutRow::new("Popup", popup.display_label(entries))),
+                )
                 .collect::<Vec<_>>();
             (
                 DialogKind::CloseLastTab {
@@ -2876,13 +2870,7 @@ fn sidebar_contents(
             .popups
             .iter()
             .map(|popup| {
-                let label = snapshot
-                    .entries
-                    .iter()
-                    .find(|entry| entry.id == popup.entry)
-                    .expect("EONW validates popup entries")
-                    .label
-                    .as_str();
+                let label = popup.display_label(&snapshot.entries);
                 (&popup.id, &popup.attention, label, true, None, None)
             })
             .chain(tab.panes().map(|pane| {
@@ -4590,15 +4578,7 @@ impl WorkspaceScene {
                 pane_scroll: 0.0,
                 tab_scroll_limit,
                 pane_scroll_limit: 0.0,
-                popup_label: popup.map(|popup| {
-                    snapshot
-                        .entries
-                        .iter()
-                        .find(|entry| entry.id == popup.entry)
-                        .expect("EONW validates popup entries")
-                        .label
-                        .clone()
-                }),
+                popup_label: popup.map(|popup| popup.display_label(&snapshot.entries).to_owned()),
                 popup_hide: None,
                 sidebar_hide: None,
                 zoomed: false,

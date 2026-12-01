@@ -41,7 +41,7 @@ impl Drop for Window {
 }
 
 fn snapshot_pending_reason(
-    snapshot: &eon_workspace_protocol::v51::Snapshot,
+    snapshot: &eon_workspace_protocol::v52::Snapshot,
 ) -> Result<Option<&'static str>, String> {
     let workspaces = &snapshot.workspaces;
     if let Some(error) = workspaces
@@ -56,7 +56,7 @@ fn snapshot_pending_reason(
     if snapshot.running.as_ref().is_none_or(|r| r.others.is_none()) {
         return Ok(Some("running windows scan never settled"));
     }
-    let settled = |pane: &eon_workspace_protocol::v51::Pane| {
+    let settled = |pane: &eon_workspace_protocol::v52::Pane| {
         pane.live
             && ![
                 "  connecting",
@@ -155,7 +155,7 @@ impl Window {
     }
 
     /// Fetches a workspace snapshot over `eon.sock`, if the supervisor answers.
-    fn snapshot(&self) -> Option<eon_workspace_protocol::v51::Snapshot> {
+    fn snapshot(&self) -> Option<eon_workspace_protocol::v52::Snapshot> {
         match control::send_action(
             &self.runtime.join("eon.sock"),
             Action::Workspace(WorkspaceAction::Inspect),
@@ -177,7 +177,7 @@ impl Window {
     fn state(
         &self,
     ) -> (
-        eon_workspace_protocol::v51::Snapshot,
+        eon_workspace_protocol::v52::Snapshot,
         Option<Vec<u8>>,
         Vec<std::ffi::OsString>,
     ) {
@@ -327,7 +327,7 @@ fn a_real_window_answers_inspect_and_keeps_serving_eonw() {
         .unwrap_or_else(|refusal| panic!("{refusal}"));
     assert_eq!(inspected.lifetime, window.generation);
     assert_eq!(inspected.pid, window.pid());
-    assert_eq!(inspected.eonw, eon_workspace_protocol::v51::VERSION);
+    assert_eq!(inspected.eonw, eon_workspace_protocol::v52::VERSION);
     assert_eq!(inspected.eonr, crate::checkpoint::VERSION);
     assert!(
         inspected

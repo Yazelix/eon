@@ -6,7 +6,7 @@ use crate::application::tests::{
 use crate::rune_candidate::fixture_messages;
 use crate::rune_candidate::offscreen_frame;
 use crate::rune_candidate::rune_host::grid_view;
-use eon_workspace_protocol::v51::Response;
+use eon_workspace_protocol::v52::Response;
 use std::{ffi::OsString, os::unix::fs::PermissionsExt, sync::mpsc};
 use winit::{
     event::{DeviceId, Touch, TouchPhase},
@@ -475,7 +475,7 @@ fn a_workspace_wake_projects_the_last_snapshot_and_recovers_focus_in_one_build()
 
 #[test]
 fn unrelated_snapshots_preserve_warm_dialogs_and_the_next_sidebar_scroll() {
-    use eon_workspace_protocol::v51::{
+    use eon_workspace_protocol::v52::{
         Attention, AttentionState, QuotaFailure, QuotaFailureReason,
     };
     let mut host = busy_host(|| {});
@@ -568,7 +568,7 @@ fn rune_inbox_updates_and_resize_do_not_build_the_legacy_dialog() {
 
 #[test]
 fn quota_clock_changes_settle_without_the_clock_chip() {
-    use eon_workspace_protocol::v51::{CodexQuota, CodexQuotaState, QuotaWindow};
+    use eon_workspace_protocol::v52::{CodexQuota, CodexQuotaState, QuotaWindow};
     let mut host = busy_host(|| {});
     let app = &mut host.app;
     app.bar_items = vec![BarItem::CodexQuota5h];
@@ -1530,7 +1530,7 @@ fn set_menu_peer(host: &mut Host, generation: &str, count: usize) -> WindowMenuA
     let action = WindowMenuAction::peer(&peer);
     let mut peers = vec![peer.clone()];
     peers.extend(
-        (1..count).map(|i| eon_workspace_protocol::v51::WindowEntry {
+        (1..count).map(|i| eon_workspace_protocol::v52::WindowEntry {
             window: Some(format!("{i:08x}")),
             generation: format!("g1-{i:032x}"),
             ..peer.clone()
@@ -1538,10 +1538,10 @@ fn set_menu_peer(host: &mut Host, generation: &str, count: usize) -> WindowMenuA
     );
     running.others = Some(peers);
     running.omitted = u16::from(count > 1);
-    snapshot.entries = vec![eon_workspace_protocol::v51::PopupEntry {
+    snapshot.entries = vec![eon_workspace_protocol::v52::PopupEntry {
         id: "commands".into(),
         label: "Commands".into(),
-        shortcut: eon_workspace_protocol::v51::PopupKey::Unbound,
+        shortcut: eon_workspace_protocol::v52::PopupKey::Unbound,
     }];
     host.app
         .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snapshot)));
@@ -2057,7 +2057,7 @@ fn live_popup_outline_overlap_uses_held_paint_without_quitting() {
     let host = compose_test_workspace(busy_host(|| {}), |host| {
         let mut snapshot = busy_window_snapshot(b"p1.sock".to_vec());
         show_test_popup(&mut snapshot);
-        snapshot.sidebar = eon_workspace_protocol::v51::Sidebar::Closed;
+        snapshot.sidebar = eon_workspace_protocol::v52::Sidebar::Closed;
         host.app
             .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snapshot)));
         let workspace = host.app.workspace_scene().unwrap();
@@ -2543,7 +2543,7 @@ fn occluded_resize_and_scale_reach_orbit_before_a_new_draw() {
 
 #[test]
 fn canonical_workspace_slots_follow_snapshot_zoom_and_popup_without_motion() {
-    use eon_workspace_protocol::v51::{Column, Sidebar, decode_response, encode_response};
+    use eon_workspace_protocol::v52::{Column, Sidebar, decode_response, encode_response};
     use rune::{
         Env, Runtime,
         render::{EffectSite, Kind},
@@ -2610,7 +2610,7 @@ fn canonical_workspace_slots_follow_snapshot_zoom_and_popup_without_motion() {
                     let panes = (0..2)
                         .map(|offset| {
                             let id = format!("p{}", index * 2 + offset + 1);
-                            eon_workspace_protocol::v51::Pane {
+                            eon_workspace_protocol::v52::Pane {
                                 label: id.clone(),
                                 session: format!("s{}", index * 2 + offset + 1),
                                 endpoint: format!("/tmp/unused-rune-{id}.sock").into_bytes(),
@@ -2732,7 +2732,7 @@ fn canonical_workspace_slots_follow_snapshot_zoom_and_popup_without_motion() {
 #[test]
 #[ignore = "needs an isolated Vulkan or Metal adapter, see venus/docs/DEVELOPMENT.md"]
 fn partitioned_workspace_pixels_match_the_full_venus_painter() {
-    use eon_workspace_protocol::v51::{Column, Sidebar};
+    use eon_workspace_protocol::v52::{Column, Sidebar};
 
     let gpu = rune::render::Gpu::headless();
     let size = (1280, 800);
@@ -2765,7 +2765,7 @@ fn partitioned_workspace_pixels_match_the_full_venus_painter() {
     let pane = snapshot.tabs[0].columns[0].panes[0].clone();
     snapshot.tabs[0].columns.push(Column {
         expanded: "p2".into(),
-        panes: vec![eon_workspace_protocol::v51::Pane {
+        panes: vec![eon_workspace_protocol::v52::Pane {
             id: "p2".into(),
             label: "p2".into(),
             session: "s2".into(),

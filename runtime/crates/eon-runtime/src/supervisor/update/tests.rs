@@ -23,7 +23,7 @@ use crate::{
         tests::catalog,
     },
 };
-use eon_workspace_protocol::v51::{Action, Request, Response, WorkspaceAction, encode_request};
+use eon_workspace_protocol::v52::{Action, Request, Response, WorkspaceAction, encode_request};
 use orbit_protocol::management::{
     Foreground, ProcessIdentity, ProgramProcesses, ProgramRecord, ProgramState, ProgramStatus,
     TerminationReason,
@@ -54,6 +54,7 @@ struct Window {
 
 impl Window {
     fn export(&mut self, now: Instant) -> Result<Vec<u8>> {
+        self.state.start_pump.durability.model_export = true;
         self.state
             .export(&self.root, now, BOOT)
             .map(|export| export.bytes)
@@ -114,6 +115,7 @@ fn windowed(
     runtime: PathBuf,
 ) -> Window {
     let mut state = admission_state(&root, Some(set), sessions);
+    state.start_pump.durability.model_export = true;
     state.attention = Some(Attention::new(true));
     state.started_at = 1_763_590_000_000;
     state.initial_child = ["sh", "-c", ""].map(OsString::from).to_vec();
@@ -396,6 +398,32 @@ fn export_refuses_unsettled_snapshots_and_editor_sockets() {
 
 #[test]
 fn export_refuses_supervisor_facts_the_checkpoint_cannot_carry() {
+    let diagnostic =
+        "the Update schema cannot carry this window's recovery or checkpoint diagnostic";
+    refuses(
+        diagnostic,
+        |window| {
+            let original = window.state.workspaces.clone();
+            window.state.workspaces.as_mut().unwrap().set_recovery(
+                eon_workspace_protocol::v52::Recovery {
+                    state: eon_workspace_protocol::v52::RecoveryState::Degraded,
+                    code: "invalid".into(),
+                    detail: "saved layout was damaged".into(),
+                    preserved_path: Some(b"/preserved".to_vec()),
+                },
+            );
+            original
+        },
+        |window, original| window.state.workspaces = original,
+    );
+    refuses(
+        diagnostic,
+        |window| {
+            window.state.start_pump.durability.last_checkpoint_failure =
+                Some(failure("checkpoint-failed", "directory sync failed"))
+        },
+        |window, ()| window.state.start_pump.durability.last_checkpoint_failure = None,
+    );
     for status in [328, -1] {
         refuses(
             "terminal-1's exit status does not fit the checkpoint",

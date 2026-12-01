@@ -836,7 +836,7 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
         if update::fault("restore") {
             return Err(invalid("injected restore failure"));
         }
-        let state = import(
+        let mut state = import(
             &target,
             &check.checkpoint,
             &scope,
@@ -862,12 +862,68 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
             active_launcher: crate::generation::installed_launcher(inputs),
             ..previous.clone()
         };
-        if let Err(error) = namespace.publish_active(&previous, &next, &lifecycle) {
-            if Identity::read(&runtime).ok().flatten().as_ref() != Some(&next) {
-                return Err(invalid(error));
-            }
-            log.note(&error);
+        // Both namespace and lifecycle locks are still ours. Match the canonical
+        // source checkpoint against the sealed exchange before changing ownership.
+        let checkpoint_path = runtime.join("recovery.checkpoint");
+        let (bytes, object) =
+            crate::private_file::read(&checkpoint_path, crate::checkpoint::MAX_BYTES)
+                .map_err(invalid)?
+                .ok_or_else(|| invalid("the source recovery checkpoint is absent"))?;
+        let mut source = crate::checkpoint::Checkpoint::decode(&bytes, &scope.header, &[])
+            .map_err(io::Error::other)?;
+        let (exchange, _) = crate::checkpoint::update::decode(&check.checkpoint, &scope)
+            .map_err(io::Error::other)?;
+        let optional = exchange
+            .sections
+            .into_iter()
+            .filter(|section| section.name != crate::checkpoint::update::SECTION)
+            .collect::<Vec<_>>();
+        if source.core != exchange.core || source.sections != optional {
+            return Err(invalid(
+                "the durable checkpoint differs from the Update exchange",
+            ));
         }
+        source.header.active_build.clone_from(&next.active_build);
+        source.core.revision = source
+            .core
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| invalid("checkpoint revision exhausted"))?;
+        let next_bytes = source.encode().map_err(io::Error::other)?;
+        // Stage and sync B's bytes while both canonical files still name A.
+        // Only the two renames straddle the ownership change.
+        use crate::private_file::{self, PublishError, Stage};
+        let mut changing_identity = false;
+        let published = private_file::publish_with(&checkpoint_path, &next_bytes, false, |stage| {
+            if stage == Stage::Rename {
+                private_file::revalidate(&checkpoint_path, Some(object))?;
+                changing_identity = true;
+                namespace.publish_active(&previous, &next, &lifecycle)?;
+                #[cfg(test)]
+                if crate::update::fault("checkpoint-rename") {
+                    return Err(PublishError::Failed(
+                        "injected checkpoint rename failure".into(),
+                    ));
+                }
+            }
+            Ok(())
+        });
+        if let Err(error) = published {
+            let mut detail = format!("cannot publish target recovery checkpoint: {error:?}");
+            if changing_identity
+                && matches!(error, PublishError::Failed(_))
+                && private_file::revalidate(&checkpoint_path, Some(object)).is_ok()
+                && Identity::read(&runtime).ok().flatten().as_ref() == Some(&next)
+                && let Err(rollback) = namespace.publish_active(&next, &previous, &lifecycle)
+            {
+                detail.push_str(&format!("; cannot restore source identity: {rollback}"));
+            }
+            return Err(invalid(detail));
+        }
+        state
+            .start_pump
+            .open_checkpoint(source.header.clone(), Some(source))
+            .map_err(invalid)?;
         if let Err(error) = next.project_launcher(&runtime) {
             log.note(&error);
         }
@@ -887,10 +943,7 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
             return Err(error);
         }
     };
-    let _cleanup = GenerationCleanup {
-        runtime: &runtime,
-        log: &log,
-    };
+    let cleanup = GenerationCleanup::new(&runtime, &log);
     control.0.enable_cleanup();
     update.0.enable_cleanup();
     let last = if venus.is_some() {
@@ -922,6 +975,7 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
         inputs,
         &settings.config,
         &lifecycle,
+        &cleanup,
         &runtime,
         generation,
         LaunchMode::Workspace,

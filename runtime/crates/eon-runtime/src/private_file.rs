@@ -191,6 +191,22 @@ pub(super) fn read(
     path: &Path,
     maximum: usize,
 ) -> Result<Option<(Vec<u8>, SocketIdentity)>, String> {
+    let file = read_prefix(path, maximum.saturating_add(1))?;
+    if file
+        .as_ref()
+        .is_some_and(|(bytes, _)| bytes.len() > maximum)
+    {
+        return Err(format!("{} exceeds {maximum} bytes", path.display()));
+    }
+    Ok(file)
+}
+
+/// Read at most `limit` bytes, retaining the verified file and directory
+/// identity checks even when the caller only examines a format header.
+pub(super) fn read_prefix(
+    path: &Path,
+    limit: usize,
+) -> Result<Option<(Vec<u8>, SocketIdentity)>, String> {
     let directory = path.parent().ok_or("private file has no parent")?;
     // A missing directory holds no file.
     let Some(parent) = object(directory)? else {
@@ -202,12 +218,9 @@ pub(super) fn read(
     };
     let mut bytes = Vec::new();
     (&file)
-        .take(maximum as u64 + 1)
+        .take(limit as u64)
         .read_to_end(&mut bytes)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    if bytes.len() > maximum {
-        return Err(format!("{} exceeds {maximum} bytes", path.display()));
-    }
     if validate(&file, path, effective_uid())? != expected {
         return Err(format!("{} changed while it was read", path.display()));
     }
@@ -217,22 +230,54 @@ pub(super) fn read(
 
 /// Publishes through this publisher's fixed temp, which the caller's lock serializes.
 pub(super) fn publish(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    publish_sync(path, bytes, false, File::sync_all)
+    publish_with(path, bytes, false, |_| Ok(())).map_err(PublishError::into_detail)
 }
 
 /// Publishes through a temp of its own, for writers no lock serializes: the
 /// last rename wins and replaces whatever entry `path` held.
 pub(super) fn publish_unique(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    publish_sync(path, bytes, true, File::sync_all)
+    publish_with(path, bytes, true, |_| Ok(())).map_err(PublishError::into_detail)
 }
 
-fn publish_sync(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stage {
+    Write,
+    FileSync,
+    Rename,
+    DirectorySync,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum PublishError {
+    Failed(String),
+    Uncertain(String),
+    Cancelled,
+}
+
+impl From<String> for PublishError {
+    fn from(detail: String) -> Self {
+        Self::Failed(detail)
+    }
+}
+
+impl PublishError {
+    fn into_detail(self) -> String {
+        match self {
+            Self::Failed(detail) | Self::Uncertain(detail) => detail,
+            Self::Cancelled => "publication cancelled before rename".into(),
+        }
+    }
+}
+
+pub(super) fn publish_with(
     path: &Path,
     bytes: &[u8],
     unique: bool,
-    sync_directory: impl FnOnce(&File) -> std::io::Result<()>,
-) -> Result<(), String> {
-    let directory = path.parent().ok_or("private file has no parent")?;
+    mut before: impl FnMut(Stage) -> Result<(), PublishError>,
+) -> Result<(), PublishError> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| "private file has no parent".to_owned())?;
     validate_private_directory(directory)?;
     let parent = object(directory)?;
     let directory_file = OpenOptions::new()
@@ -246,7 +291,10 @@ fn publish_sync(
         Some(open(path)?.map(|(_, identity)| identity))
     };
     let mut temporary_name = std::ffi::OsString::from(".");
-    temporary_name.push(path.file_name().ok_or("private file has no name")?);
+    temporary_name.push(
+        path.file_name()
+            .ok_or_else(|| "private file has no name".to_owned())?,
+    );
     temporary_name.push(if unique {
         format!(".{}", crate::supervisor::request_id())
     } else {
@@ -269,23 +317,30 @@ fn publish_sync(
     validate(&file, &temporary, effective_uid())?;
     let mut published = false;
     let result = (|| {
+        before(Stage::Write)?;
         file.write_all(bytes)
-            .and_then(|()| file.sync_all())
+            .map_err(|error| format!("cannot write {}: {error}", temporary.display()))?;
+        before(Stage::FileSync)?;
+        file.sync_all()
             .map_err(|error| format!("cannot write {}: {error}", temporary.display()))?;
         revalidate_directory(directory, parent)?;
         if let Some(expected) = expected {
             revalidate(path, expected)?;
         }
         validate(&file, &temporary, effective_uid())?;
+        before(Stage::Rename)?;
         fs::rename(&temporary, path)
             .map_err(|error| format!("cannot publish {}: {error}", path.display()))?;
         published = true;
-        sync_directory(&directory_file).map_err(|error| {
-            format!(
-                "{} publication is uncertain after rename: {error}",
-                path.display()
-            )
-        })
+        before(Stage::DirectorySync)
+            .map_err(PublishError::into_detail)
+            .and_then(|()| directory_file.sync_all().map_err(|error| error.to_string()))
+            .map_err(|detail| {
+                PublishError::Uncertain(format!(
+                    "{} publication is uncertain after rename: {detail}",
+                    path.display()
+                ))
+            })
     })();
     if !published && validate(&file, &temporary, effective_uid()).is_ok() {
         let _ = fs::remove_file(&temporary);
@@ -333,10 +388,14 @@ mod tests {
         });
         assert_eq!(read(&path, 100).unwrap().unwrap().0, b"unique");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
-        let error = publish_sync(&path, b"committed but uncertain", false, |_| {
-            Err(std::io::Error::other("injected sync failure"))
+        let error = publish_with(&path, b"committed but uncertain", false, |stage| {
+            if stage == Stage::DirectorySync {
+                return Err("injected sync failure".to_owned().into());
+            }
+            Ok(())
         })
-        .unwrap_err();
+        .unwrap_err()
+        .into_detail();
         assert!(error.contains("uncertain after rename"), "{error}");
         assert_eq!(
             read(&path, 100).unwrap().unwrap().0,

@@ -26,6 +26,10 @@ impl<'a> Quiesce<'a> {
         if let Some(what) = state.unsettled() {
             return Err(what);
         }
+        if state.start_pump.durability.selection.is_some() {
+            return Err("a selection checkpoint is pending");
+        }
+        state.park_checkpoint();
         let notices = state.notices.park();
         let mut guard = Self {
             state,
@@ -152,6 +156,7 @@ impl<'a> Quiesce<'a> {
 
 impl Drop for Quiesce<'_> {
     fn drop(&mut self) {
+        self.state.resume_checkpoint();
         if let Some(quotas) = &self.state.quotas {
             quotas.set_park(false);
         }

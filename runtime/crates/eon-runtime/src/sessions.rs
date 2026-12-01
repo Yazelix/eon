@@ -9,7 +9,7 @@ use super::{
         validate_private_directory,
     },
 };
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     Failure, MAX_HISTORY_TEXT_BYTES, MAX_PASTE_BYTES, MAX_SESSIONS, MAX_TERMINAL_METADATA_BYTES,
     MAX_TERMINAL_TEXT_BYTES,
 };
@@ -662,6 +662,7 @@ fn remove_dead_endpoints(identity: &LiveIdentity) -> Result<(), String> {
     )
 }
 
+#[cfg(test)]
 pub(super) fn recover_sessions(
     runtime: &Path,
     mode: LaunchMode,
@@ -677,11 +678,20 @@ pub(super) fn recover_sessions(
         orbit_logs,
         deadline,
     )?;
+    settle_recovered_sessions(runtime, sessions, deadline, false)
+}
+
+pub(super) fn settle_recovered_sessions(
+    runtime: &Path,
+    sessions: Vec<RunningSession>,
+    deadline: Instant,
+    retain_picker: bool,
+) -> Result<(Vec<RunningSession>, bool), String> {
     // A pending tab's pair is stopped, never adopted as a pane (EON-C18); a
     // committed tab's Files carries no marker and recovers as a pane.
-    let (pairs, sessions): (Vec<_>, Vec<_>) = sessions
-        .into_iter()
-        .partition(|session| fs::symlink_metadata(pending_pair_marker(&session.endpoint)).is_ok());
+    let (pairs, sessions): (Vec<_>, Vec<_>) = sessions.into_iter().partition(|session| {
+        !retain_picker && fs::symlink_metadata(pending_pair_marker(&session.endpoint)).is_ok()
+    });
     let recovered_pair = !pairs.is_empty();
     for mut pair in pairs {
         stop_managed_sessions(
@@ -1973,8 +1983,8 @@ pub(super) fn validate_carried_lease(
 }
 
 impl RunningSession {
-    pub(super) fn inventory(&self) -> eon_workspace_protocol::v51::TerminalInventory {
-        eon_workspace_protocol::v51::TerminalInventory {
+    pub(super) fn inventory(&self) -> eon_workspace_protocol::v52::TerminalInventory {
+        eon_workspace_protocol::v52::TerminalInventory {
             terminal: self.id.clone(),
             run: self.identity.run_id.clone(),
             origin_build: self.origin_build.clone(),
@@ -2119,6 +2129,39 @@ pub(super) fn start_orbit(
     failed_starts: &mut FailedStarts,
     wait: &mut dyn FnMut(Instant),
 ) -> Result<RunningSession, StartFailure> {
+    start_orbit_with_id(
+        &request_id(),
+        inputs,
+        config,
+        socket,
+        session_id,
+        component_generation,
+        directory,
+        child,
+        tab,
+        log,
+        deadline,
+        failed_starts,
+        wait,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn start_orbit_with_id(
+    run_id: &str,
+    inputs: &Inputs,
+    config: &Path,
+    socket: &Path,
+    session_id: &str,
+    component_generation: &str,
+    directory: &Path,
+    child: &[OsString],
+    tab: Option<&str>,
+    log: &DiagnosticLog,
+    deadline: Instant,
+    failed_starts: &mut FailedStarts,
+    wait: &mut dyn FnMut(Instant),
+) -> Result<RunningSession, StartFailure> {
     let origin_build = super::generation::current_generation(inputs)?;
     let [_, orbs, orbf] = *inputs
         .presentation_protocols
@@ -2133,14 +2176,13 @@ pub(super) fn start_orbit(
             management.display()
         ).into());
     }
-    let run_id = request_id();
     let record_path = artifact_path(socket, ".record");
     let mut orbit_command = orbit_command(
         inputs,
         config,
         socket,
         session_id,
-        &run_id,
+        run_id,
         component_generation,
         directory,
         child,
@@ -2151,7 +2193,7 @@ pub(super) fn start_orbit(
         .orbit_directory()
         .map_err(str::to_string)
         .and_then(|directory| {
-            diagnostics::open_orbit_log(directory, component_generation, session_id, &run_id)
+            diagnostics::open_orbit_log(directory, component_generation, session_id, run_id)
         })
         .map(|(file, path)| (Stdio::from(file), Some(path)))
         .unwrap_or_else(|error| {
@@ -2161,9 +2203,13 @@ pub(super) fn start_orbit(
             (Stdio::null(), None)
         });
     orbit_command.stderr(orbit_stderr);
+    #[cfg(test)]
+    crate::supervisor::durability::tests::crash_start_at("before-record");
     let claim = ReadyClaim::create(&record_path).map_err(|error| format!(
         "{error}; command was not started by this request; resolve the launch record before retrying"
     ))?;
+    #[cfg(test)]
+    crate::supervisor::durability::tests::crash_start_at("empty-record");
     let spawned = orbit_command.spawn();
     // Only Orbit should retain the log's open file description and liveness lock.
     drop(orbit_command);
@@ -2220,7 +2266,7 @@ pub(super) fn start_orbit(
                     let (number, endpoint) = validate_management_identity(
                         &identity,
                         component_generation,
-                        Some(&run_id),
+                        Some(run_id),
                         true,
                     )?;
                     if identity.session_id != session_id || endpoint != socket {
@@ -2311,7 +2357,7 @@ pub(super) fn start_orbit(
             let error = match rollback_unleased_orbit(
                 &mut orbit,
                 &claim,
-                (&run_id, component_generation, socket),
+                (run_id, component_generation, socket),
                 SESSION_CLEANUP_TIMEOUT,
                 wait,
             ) {
@@ -5220,7 +5266,7 @@ pub(crate) mod tests {
         let (mut session, peer, tombstone) =
             tombstoned_session(&root, 1, TerminationReason::NaturalExit);
         let code =
-            |result: Result<bool, eon_workspace_protocol::v51::Failure>| result.unwrap_err().code;
+            |result: Result<bool, eon_workspace_protocol::v52::Failure>| result.unwrap_err().code;
         let paste = || LeaseInput::Paste("zq7".into());
 
         let orbit = answer(
@@ -5472,7 +5518,7 @@ pub(crate) mod tests {
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let (mut session, peer, _) = tombstoned_session(&root, 1, TerminationReason::NaturalExit);
         let key = || LeaseInput::key(orbs::PhysicalKey::ARROW_LEFT, orbs::Modifiers::SHIFT);
-        let expect = |failure: eon_workspace_protocol::v51::Failure, code, detail, uncertain| {
+        let expect = |failure: eon_workspace_protocol::v52::Failure, code, detail, uncertain| {
             assert_eq!(failure.code, code, "{failure:?}");
             assert!(failure.detail.ends_with(detail), "{failure:?}");
             assert_eq!(

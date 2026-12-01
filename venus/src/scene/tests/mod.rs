@@ -1,5 +1,5 @@
 use super::*;
-use eon_workspace_protocol::v51::Pane;
+use eon_workspace_protocol::v52::Pane;
 
 pub(crate) mod bar;
 mod links;

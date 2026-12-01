@@ -20,7 +20,7 @@ use super::{
         failure_object, json_line, json_text, object, terminal_text, validate_initial_directory,
     },
 };
-use eon_workspace_protocol::v51::Failure;
+use eon_workspace_protocol::v52::Failure;
 use std::{
     collections::hash_map::RandomState,
     env,
@@ -616,6 +616,7 @@ fn ambiguous_window(argument: &str, windows: &[String]) -> Failure {
 /// its whole detail past EONW's detail limit.
 fn cli_failure(code: &str, detail: String) -> Failure {
     Failure {
+        checkpoint: None,
         code: code.into(),
         detail,
     }
@@ -757,6 +758,7 @@ pub(super) fn quit(inputs: &Inputs, json: bool, arguments: &[OsString]) -> Resul
                 // This CLI inventory is not an EONW message; retain every candidate.
                 Ok(report_failure(
                     &Failure {
+                        checkpoint: None,
                         code: "ambiguous-window".into(),
                         detail,
                     },
@@ -908,7 +910,7 @@ pub(super) fn reload_window(
     arguments: &[OsString],
 ) -> Result<i32, Error> {
     use super::control::{CONTROL_TIMEOUT, ControlResponse, EndpointFailureKind, send_action};
-    use eon_workspace_protocol::v51::{Action, LifecycleResponse, WorkspaceAction};
+    use eon_workspace_protocol::v52::{Action, LifecycleResponse, WorkspaceAction};
     let argument = window_id_argument(argument)?;
     let (window, shown) = match select_routed_window(inputs, argument, Default::default()) {
         Ok(selected) => selected,

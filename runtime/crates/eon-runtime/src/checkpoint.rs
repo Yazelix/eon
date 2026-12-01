@@ -4,7 +4,7 @@
 // export and S4b-1 (eon-t3fyd.8) its import.
 #![cfg_attr(not(test), allow(dead_code))]
 
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     MAX_COLUMNS, MAX_DIRECTORY_BYTES, MAX_ENTRIES, MAX_ENTRY_ID_BYTES, MAX_LABEL_BYTES,
     MAX_PANE_NAME_BYTES, MAX_PANE_NAME_CHARS, MAX_SESSIONS, MAX_TABS, MAX_WORKSPACES,
     validate_pane_name,
@@ -161,6 +161,24 @@ impl std::error::Error for Error {}
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
 impl Header {
+    fn decode(input: &mut Decoder<'_>) -> Result<Self> {
+        if input.take(4)? != b"EONR" {
+            return Err(Error::Invalid("magic"));
+        }
+        let version = input.u16()?;
+        if version != VERSION {
+            return Err(Error::UnsupportedVersion(version));
+        }
+        let header = Header {
+            namespace: input.text("namespace", MAX_DIRECTORY_BYTES)?,
+            generation: input.fixed_identity()?,
+            created_build: input.fixed_identity()?,
+            active_build: input.fixed_identity()?,
+        };
+        header.validate()?;
+        Ok(header)
+    }
+
     fn validate(&self) -> Result<()> {
         path("namespace", self.namespace.as_bytes())?;
         for (field, value) in [
@@ -209,20 +227,7 @@ impl Checkpoint {
             return Err(Error::Invalid("size"));
         }
         let mut input = Decoder::new(bytes);
-        if input.take(4)? != b"EONR" {
-            return Err(Error::Invalid("magic"));
-        }
-        let version = input.u16()?;
-        if version != VERSION {
-            return Err(Error::UnsupportedVersion(version));
-        }
-        let header = Header {
-            namespace: input.text("namespace", MAX_DIRECTORY_BYTES)?,
-            generation: input.fixed_identity()?,
-            created_build: input.fixed_identity()?,
-            active_build: input.fixed_identity()?,
-        };
-        header.validate()?;
+        let header = Header::decode(&mut input)?;
         header.require_scope(expected)?;
         let core_bytes = input.blob()?;
         let sections = input.list("sections", MAX_SECTIONS, |input| {
@@ -723,7 +728,8 @@ impl<'a> Decoder<'a> {
     }
 }
 
+pub(super) mod recovery;
 pub(crate) mod update;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
