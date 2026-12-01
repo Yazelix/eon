@@ -6,7 +6,7 @@ use super::{
     workspace,
 };
 use eon_workspace_protocol::stop;
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     Action, Error as ProtocolError, Failure, HEADER_BYTES, LifecycleResponse, MAX_DETAIL_BYTES,
     Request, Response, Runtime, VERSION, WorkspaceAction, declared_message_len,
     declared_response_len, decode_lifecycle_response, decode_request, decode_response,
@@ -351,6 +351,8 @@ fn send_stop_until(
         )
     })?;
     write_until(&mut stream, &request, deadline)?;
+    #[cfg(test)]
+    record_stop_frame(&request);
     let mut reply = vec![0; stop::HEADER_BYTES];
     read_until(&mut stream, &mut reply, deadline)?;
     let invalid = |error: stop::Error| {
@@ -383,9 +385,24 @@ fn send_stop_until(
     let length = stop::reply_len(&reply).map_err(invalid)?;
     reply.resize(length, 0);
     read_until(&mut stream, &mut reply[stop::HEADER_BYTES..], deadline)?;
+    #[cfg(test)]
+    record_stop_frame(&reply);
     stop::decode_reply(&reply)
         .map(StopAnswer::Reply)
         .map_err(invalid)
+}
+
+#[cfg(test)]
+fn record_stop_frame(bytes: &[u8]) {
+    if let Some(path) = std::env::var_os("EON_TEST_STOP_WIRE_TRACE") {
+        fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
+    }
 }
 
 fn write_until(
@@ -1117,6 +1134,7 @@ pub(super) fn failure(code: impl Into<String>, detail: impl Into<String>) -> Fai
         detail = "unspecified Eon session failure".into();
     }
     Failure {
+        checkpoint: None,
         code: code.into(),
         detail,
     }
@@ -1563,16 +1581,16 @@ mod tests {
     #[test]
     fn a_slow_reader_holds_the_supervisor_no_longer_than_the_reply_deadline() {
         let history = |text: String| {
-            super::Response::History(eon_workspace_protocol::v51::TerminalHistory {
-                target: eon_workspace_protocol::v51::TerminalTarget {
+            super::Response::History(eon_workspace_protocol::v52::TerminalHistory {
+                target: eon_workspace_protocol::v52::TerminalTarget {
                     workspace: "s1".into(),
                     tab: "t1".into(),
-                    id: eon_workspace_protocol::v51::TargetId::Pane("p1".into()),
+                    id: eon_workspace_protocol::v52::TargetId::Pane("p1".into()),
                     terminal: "terminal-1".into(),
                 },
                 caller: None,
                 revision: 1,
-                screen: eon_workspace_protocol::v51::Screen::Primary,
+                screen: eon_workspace_protocol::v52::Screen::Primary,
                 rows: 24,
                 columns: 80,
                 title: String::new(),

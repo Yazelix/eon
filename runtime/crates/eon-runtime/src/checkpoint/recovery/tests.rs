@@ -542,3 +542,76 @@ fn file_and_rewrite_share_the_encoded_size_limit() {
     ));
     assert_eq!(fs::metadata(&runtime.path).unwrap().len(), oversized);
 }
+
+#[test]
+fn a_live_slot_cannot_name_another_run_on_the_next_commit() {
+    let runtime = Runtime::new();
+    let old = runtime.seed();
+    let mut next = runtime.next_core();
+    next.sessions[0].tabs[0].columns[0].panes[0]
+        .run
+        .run_id
+        .push('x');
+    assert_eq!(
+        submit_and_wait(&mut runtime.worker(), next),
+        Err(Error::SlotRemapped)
+    );
+    assert_eq!(fs::read(&runtime.path).unwrap(), old);
+}
+
+#[test]
+fn recovery_preserves_owned_originals_and_refuses_foreign_active_builds() {
+    let mut runtime = Runtime::new();
+    let bytes = runtime.seed();
+    let header = &runtime.original.header;
+    let directory = runtime.path.parent().unwrap();
+    let valid = Source::inspect(header, &header.active_build).unwrap();
+    let linked = valid.preserve(directory).unwrap().unwrap();
+    assert_eq!(
+        fs::metadata(&linked).unwrap().ino(),
+        fs::metadata(&runtime.path).unwrap().ino()
+    );
+    assert_eq!(fs::read(&linked).unwrap(), bytes);
+    let foreign = format!("g1-{:032x}", 23456);
+    assert!(
+        Source::inspect(header, &foreign)
+            .err()
+            .unwrap()
+            .contains("checkpoint-build-mismatch")
+    );
+    assert_eq!(fs::read(&runtime.path).unwrap(), bytes);
+    for version in [1u16, 2] {
+        let mut foreign_checkpoint = runtime.original.clone();
+        foreign_checkpoint.header.active_build = foreign.clone();
+        let mut oversized = foreign_checkpoint.encode().unwrap();
+        oversized[4..6].copy_from_slice(&version.to_le_bytes());
+        fs::write(&runtime.path, &oversized).unwrap();
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(&runtime.path)
+            .unwrap();
+        file.set_len(MAX_BYTES as u64 + 1).unwrap();
+        let id = private_file::object(&runtime.path).unwrap();
+        let diagnostic = Source::inspect(header, &header.active_build).err().unwrap();
+        assert!(
+            diagnostic.contains(if version == 1 {
+                "checkpoint-build-mismatch"
+            } else {
+                "unsupported EONR checkpoint version"
+            }),
+            "{diagnostic}"
+        );
+        assert_eq!(private_file::object(&runtime.path).unwrap(), id);
+    }
+    fs::write(&runtime.path, &bytes).unwrap();
+    runtime.original.header.created_build = foreign;
+    let damaged = Source::inspect(
+        &runtime.original.header,
+        &runtime.original.header.active_build,
+    )
+    .unwrap();
+    assert!(damaged.damage.as_deref().unwrap().contains("created_build"));
+    let moved = damaged.preserve(directory).unwrap().unwrap();
+    assert!(!runtime.path.exists());
+    assert_eq!(fs::read(moved).unwrap(), bytes);
+}

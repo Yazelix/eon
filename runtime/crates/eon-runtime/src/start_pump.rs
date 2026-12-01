@@ -13,7 +13,7 @@ use super::{
     control::{self, Client, ControlResponse, Dispatched, Incoming},
     diagnostics::DiagnosticLog,
 };
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     Action, BusyTerminals, LifecycleResponse, Request, Response, WorkspaceAction,
 };
 use std::{
@@ -82,6 +82,7 @@ impl Capture {
 /// The control socket's server while a start waits; see the module text.
 #[derive(Default)]
 pub(super) struct StartPump {
+    pub(crate) durability: crate::supervisor::durability::Durability,
     /// A clone of the supervisor's non-blocking control listener; `None`
     /// before it exists and in unit fixtures, where waiting only sleeps.
     listener: Option<UnixListener>,
@@ -94,6 +95,7 @@ impl StartPump {
     pub(super) fn new(listener: Option<UnixListener>, log: Arc<DiagnosticLog>) -> Self {
         Self {
             listener,
+            durability: Default::default(),
             capture: None,
             held: VecDeque::new(),
             log: Some(log),
@@ -118,6 +120,23 @@ impl StartPump {
     /// Whether it holds no client and no start capture.
     pub(super) fn is_idle(&self) -> bool {
         self.held.is_empty() && self.capture.is_none()
+    }
+
+    /// Take ownership of one connection, leaving deferred structural requests in order.
+    pub(super) fn publication_client(&self) -> Option<Client> {
+        if self.held.len() >= HELD_LIMIT {
+            return None;
+        }
+        let (stream, _) = self.listener.as_ref()?.accept().ok()?;
+        control::read_client(stream)
+    }
+
+    pub(super) fn has_deferred_clients(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    pub(super) fn defer_client(&mut self, client: Client) {
+        self.held.push_back(client);
     }
 
     /// The oldest held client, which the loop serves before any new one.
@@ -209,7 +228,10 @@ impl StartPump {
                 .capture
                 .as_ref()
                 .and_then(|capture| capture.answer(request, Instant::now())),
-            Ok(Incoming::Stop(_)) => None,
+            Ok(Incoming::Stop(generation)) => {
+                self.observe_stop_while_writing(generation);
+                None
+            }
         };
         match reply {
             Some(reply) => {
@@ -227,7 +249,7 @@ mod tests {
         control::{Incoming, failure},
         test_support::TempDir,
     };
-    use eon_workspace_protocol::v51::{
+    use eon_workspace_protocol::v52::{
         Action, HEADER_BYTES, Request, Response, WorkspaceAction, declared_message_len,
         decode_response, encode_request,
     };

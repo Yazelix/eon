@@ -79,19 +79,20 @@ pub(super) struct Failure {
 }
 
 impl Failure {
-    pub(super) fn into_control(self) -> eon_workspace_protocol::v51::Failure {
-        self.bounded(eon_workspace_protocol::v51::MAX_DETAIL_BYTES)
+    pub(super) fn into_control(self) -> eon_workspace_protocol::v52::Failure {
+        self.bounded(eon_workspace_protocol::v52::MAX_DETAIL_BYTES)
     }
 
     /// The control failure with its detail cut to `bound` bytes, keeping `tail()`.
-    pub(super) fn bounded(self, bound: usize) -> eon_workspace_protocol::v51::Failure {
+    pub(super) fn bounded(self, bound: usize) -> eon_workspace_protocol::v52::Failure {
         let mut detail = self.to_string();
         if detail.len() > bound {
             let tail = format!("...{}", self.tail());
             detail.truncate(detail.floor_char_boundary(bound - tail.len()));
             detail.push_str(&tail);
         }
-        eon_workspace_protocol::v51::Failure {
+        eon_workspace_protocol::v52::Failure {
+            checkpoint: None,
             code: if self.publication == Publication::Uncertain {
                 "registry-uncertain"
             } else if self.busy {
@@ -191,6 +192,7 @@ struct Locked {
 #[derive(Debug, Clone)]
 pub(super) enum Operation {
     Register,
+    Lookup(String),
     Create { name: Option<String> },
     Rename { id: String, name: Option<String> },
 }
@@ -356,6 +358,7 @@ impl Registry {
     pub(super) fn perform(&self, operation: Operation) -> Completion {
         match operation {
             Operation::Register => self.retry_busy(|| self.create(None)).map(Some),
+            Operation::Lookup(id) => self.retry_busy(|| self.lookup(&id)),
             Operation::Create { name } => self.create(name.as_deref()).map(Some),
             Operation::Rename { id, name } => self.rename(&id, name.as_deref()),
         }
@@ -1089,7 +1092,7 @@ pub(super) fn validate_id(id: &str) -> Result<(), Failure> {
 
 fn validate_name(name: Option<&str>) -> Result<(), Failure> {
     if let Some(name) = name {
-        eon_workspace_protocol::v51::validate_workspace_name(name)
+        eon_workspace_protocol::v52::validate_workspace_name(name)
             .map_err(|error| Failure::new(error.to_string()))?;
     }
     Ok(())

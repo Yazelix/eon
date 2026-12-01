@@ -117,6 +117,7 @@ impl Window {
         )
         .unwrap();
         let mut state = crate::supervisor::tests::admission_state(&root, Some(set), vec![session]);
+        state.start_pump.durability.model_export = true;
         state.component_generation = LIFE.into();
         state.created_build = ACTIVE.into();
         state.active_build = ACTIVE.into();
@@ -258,7 +259,7 @@ exec "$EON_TEST_EXE" --exact supervisor::update::preflight::tests::target_proces
     fn protected(
         &self,
     ) -> (
-        eon_workspace_protocol::v51::Snapshot,
+        eon_workspace_protocol::v52::Snapshot,
         Vec<u8>,
         Vec<(OsString, u64, u64)>,
     ) {
@@ -433,7 +434,7 @@ fn admission_and_lost_reply_leave_a_live_window_untouched() {
         wrong.with_extension("verdict"),
         TargetVerdict {
             target_build: OTHER.into(),
-            eonw: eon_workspace_protocol::v51::VERSION,
+            eonw: eon_workspace_protocol::v52::VERSION,
             update_schema: 1,
         }
         .encode()
@@ -495,7 +496,7 @@ fn admission_and_lost_reply_leave_a_live_window_untouched() {
     assert_eq!(last.refusal, None, "{last:?}");
     assert_eq!(
         last.detail,
-        format!("target EONW {}", eon_workspace_protocol::v51::VERSION)
+        format!("target EONW {}", eon_workspace_protocol::v52::VERSION)
     );
     assert_eq!(
         sockets,

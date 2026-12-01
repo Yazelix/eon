@@ -1,7 +1,7 @@
 //! Runtime's launch boundary with Venus: the `[bar]` settings it passes as Venus flags, the font
 //! family rule both check, and the private new-window environment handoff for Venus's children.
 
-use crate::v51::MAX_QUOTA_SCOPE_BYTES;
+use crate::v52::MAX_QUOTA_SCOPE_BYTES;
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},

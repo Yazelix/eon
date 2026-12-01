@@ -4,7 +4,7 @@
 //! publishes and serves subscribers; nothing here touches a connection.
 
 use super::{supervisor::request_id, workspace::resolve_selector};
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     self as eonw, AttentionState as State, Failure, Snapshot, TargetId, TerminalTarget,
 };
 use std::{
@@ -28,6 +28,8 @@ pub(super) enum Kind {
     Attention,
     Queue,
     Busy,
+    Recovery,
+    Checkpoint,
 }
 
 /// A workspace as `eon session ls --json` lists it, plus its active tab.
@@ -139,6 +141,8 @@ pub(super) enum PopupChange {
 /// One EON-C39 event, carrying the objects as they are after it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Event {
+    RecoveryDegraded(eonw::Recovery),
+    CheckpointFailed(Failure),
     Workspace(WorkspaceChange, WorkspaceItem),
     Tab(TabChange, TabItem),
     Pane(PaneChange, PaneItem),
@@ -171,6 +175,8 @@ impl Event {
             Self::Attention { .. } => Kind::Attention,
             Self::Queue { .. } => Kind::Queue,
             Self::Busy { .. } => Kind::Busy,
+            Self::RecoveryDegraded(_) => Kind::Recovery,
+            Self::CheckpointFailed(_) => Kind::Checkpoint,
         }
     }
 
@@ -210,6 +216,8 @@ impl Event {
             Self::Attention { .. } => "attention",
             Self::Queue { .. } => "queue",
             Self::Busy { .. } => "busy",
+            Self::RecoveryDegraded(_) => "recovery-degraded",
+            Self::CheckpointFailed(_) => "checkpoint-failed",
         }
     }
 
@@ -259,6 +267,18 @@ impl Event {
                     .states
                     .extend(attention.as_ref().map(|attention| attention.state));
             }
+            Self::RecoveryDegraded(_) => {}
+            Self::CheckpointFailed(f) => {
+                if let Some(effect) = &f.checkpoint {
+                    values.terminals.extend(
+                        effect
+                            .started
+                            .iter()
+                            .chain(&effect.stopped)
+                            .map(String::as_str),
+                    );
+                }
+            }
             Self::Busy { target, .. } => {
                 values.workspaces.push(&target.workspace);
                 values.tabs.push(&target.tab);
@@ -287,6 +307,8 @@ struct Values<'a> {
 /// popups and attention, the attention queue and every busy terminal.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Projection {
+    recovery: Option<eonw::Recovery>,
+    checkpoint_failure: Option<Failure>,
     created_build: String,
     active_build: String,
     workspaces: Vec<WorkspaceState>,
@@ -362,6 +384,8 @@ impl Projection {
             })
             .collect();
         Self {
+            recovery: first.recovery.clone(),
+            checkpoint_failure: first.checkpoint_failure.clone(),
             created_build: first.created_build.clone(),
             active_build: first.active_build.clone(),
             workspaces,
@@ -417,7 +441,7 @@ impl Projection {
             terminal.session() == session
                 && match terminal.holder {
                     Holder::Pane { pane, .. } => pane.live,
-                    Holder::Popup(_) => true,
+                    Holder::Popup(popup) => popup.stopped_reason.is_none(),
                 }
         })
     }
@@ -504,6 +528,17 @@ impl Projection {
             return Vec::new();
         }
         let mut events = Vec::new();
+        if self.recovery != next.recovery
+            && let Some(r) = &next.recovery
+            && r.state == eonw::RecoveryState::Degraded
+        {
+            events.push(Event::RecoveryDegraded(r.clone()));
+        }
+        if self.checkpoint_failure != next.checkpoint_failure
+            && let Some(error) = &next.checkpoint_failure
+        {
+            events.push(Event::CheckpointFailed(error.clone()));
+        }
         let old_tabs = self.tabs();
         let new_tabs = next.tabs();
         let old_terminals: HashMap<_, _> = self
@@ -557,7 +592,10 @@ impl Projection {
                         if old_workspace.item.id != *id || moved_tabs.contains(tab.id.as_str()) {
                             events.push(Event::Tab(TabChange::Moved, next.tab_item(id, tab, true)));
                         }
-                        if old_tab.directory != tab.directory || old_tab.pending != tab.pending {
+                        if old_tab.directory != tab.directory
+                            || old_tab.pending != tab.pending
+                            || old_tab.inert != tab.inert
+                        {
                             events.push(Event::Tab(
                                 TabChange::Directory,
                                 next.tab_item(id, tab, false),
@@ -878,6 +916,8 @@ pub(super) struct Filter {
 /// without EONW's 32-terminal bound.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SnapshotState {
+    pub(super) recovery: Option<eonw::Recovery>,
+    pub(super) checkpoint_failure: Option<Failure>,
     pub(super) created_build: String,
     pub(super) active_build: String,
     pub(super) workspaces: Vec<WorkspaceItem>,
@@ -903,6 +943,7 @@ impl Filter {
         projection: &Projection,
     ) -> Result<Self, Failure> {
         let missing = |code: &str, detail: String| Failure {
+            checkpoint: None,
             code: code.into(),
             detail,
         };
@@ -1019,6 +1060,8 @@ impl Filter {
             .cloned()
             .collect();
         SnapshotState {
+            recovery: projection.recovery.clone(),
+            checkpoint_failure: projection.checkpoint_failure.clone(),
             created_build: projection.created_build.clone(),
             active_build: projection.active_build.clone(),
             workspaces: workspaces
@@ -1177,13 +1220,14 @@ impl Events {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use eon_workspace_protocol::v51::{
+    use eon_workspace_protocol::v52::{
         AttentionRecord, BusyTerminal, Column, PopupGeometry, QueueEntry, Sidebar, WorkspaceInfo,
     };
     use std::collections::BTreeMap;
 
     pub(crate) fn pane(id: &str, session: &str) -> eonw::Pane {
         eonw::Pane {
+            stopped_reason: None,
             id: id.into(),
             label: id.into(),
             pinned_name: None,
@@ -1197,6 +1241,10 @@ pub(super) mod tests {
 
     pub(crate) fn popup(id: &str, entry: &str, session: &str) -> eonw::Popup {
         eonw::Popup {
+            stopped_reason: None,
+            catalog_missing: false,
+            launch_directory: None,
+            saved_label: None,
             id: id.into(),
             entry: entry.into(),
             session: session.into(),
@@ -1213,6 +1261,7 @@ pub(super) mod tests {
         popups: Vec<eonw::Popup>,
     ) -> eonw::Tab {
         eonw::Tab {
+            inert: false,
             id: id.into(),
             directory: b"/home".to_vec(),
             pending: false,
@@ -1270,6 +1319,8 @@ pub(super) mod tests {
         workspaces
             .into_iter()
             .map(|(id, _, tabs)| Snapshot {
+                checkpoint_failure: None,
+                recovery: None,
                 focus: None,
                 input_lock: crate::fixtures::input_lock(),
                 input_locked: false,
@@ -1437,7 +1488,9 @@ pub(super) mod tests {
                     Event::Attention { target, .. } | Event::Busy { target, .. } => {
                         target.terminal.clone()
                     }
-                    Event::Queue { .. } => String::new(),
+                    Event::Queue { .. }
+                    | Event::RecoveryDegraded(_)
+                    | Event::CheckpointFailed(_) => String::new(),
                 };
                 format!("{} {id}", event.name()).trim_end().to_owned()
             })
@@ -1492,6 +1545,8 @@ pub(super) mod tests {
     /// selection, and busy terminals keep window order.
     fn apply(state: &mut SnapshotState, event: &Event) {
         match event {
+            Event::RecoveryDegraded(r) => state.recovery = Some(r.clone()),
+            Event::CheckpointFailed(f) => state.checkpoint_failure = Some(f.clone()),
             Event::Workspace(change, item) => {
                 let index = state.workspaces.iter().position(|w| w.id == item.id);
                 match (change, index) {
@@ -1690,6 +1745,7 @@ pub(super) mod tests {
         member.persistent_id = None;
         let mut failed = pending.clone();
         failed.workspaces[0].item.registration_error = Some(eonw::Failure {
+            checkpoint: None,
             code: "registry-busy".into(),
             detail: "held".into(),
         });
@@ -2493,6 +2549,30 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn starting_a_pane_in_an_inert_tab_updates_a_tab_only_stream() {
+        let mut before = base();
+        *tab_mut(&mut before, "t2") = tab("t2", vec![], vec![]);
+        tab_mut(&mut before, "t2").inert = true;
+        let filter = resolve(
+            FilterSpec {
+                kinds: vec![Kind::Tab],
+                ..Default::default()
+            },
+            &before,
+        );
+        let after = base();
+        let mut rebuilt = filter.snapshot(&before);
+        for event in before
+            .diff(&after)
+            .iter()
+            .filter(|event| filter.admits(event))
+        {
+            apply(&mut rebuilt, event);
+        }
+        assert_eq!(rebuilt, filter.snapshot(&after));
+    }
+
+    #[test]
     fn the_stream_ends_once_every_named_workspace_tab_and_target_is_gone() {
         let before = base();
         let named = resolve(
@@ -2522,7 +2602,9 @@ pub(super) mod tests {
             &before,
         );
         let mut dismissed = before.clone();
-        tab_mut(&mut dismissed, "t1").popups.clear();
+        let stopped = &mut tab_mut(&mut dismissed, "t1").popups[0];
+        stopped.stopped_reason = Some(eonw::StoppedReason::Ended);
+        stopped.endpoint.clear();
         assert!(!popup.gone(&dismissed));
         workspace_mut(&mut dismissed, "s1")
             .tabs
@@ -2988,7 +3070,7 @@ pub(super) mod tests {
         projection.queue = queue;
     }
 
-    /// What the v51 codec checks of a pane or popup event: but for a close,
+    /// What the v52 codec checks of a pane or popup event: but for a close,
     /// its `column` and `expanded` and its `chosen` agree with the order it
     /// carries, and only a close may carry the empty order of a gone tab.
     fn assert_placed(event: &Event) {
@@ -3173,6 +3255,42 @@ pub(super) mod tests {
             queue: has(Kind::Queue).then(|| state.attention_queue.clone()),
             busy: has(Kind::Busy).then_some(busy),
         }
+    }
+
+    #[test]
+    fn recovery_and_checkpoint_failure_match_live_events_and_repair_snapshots() {
+        let before = base();
+        let filter = resolve(FilterSpec::default(), &before);
+        let mut recovered = before.clone();
+        let recovery = eonw::Recovery {
+            state: eonw::RecoveryState::Degraded,
+            code: "checkpoint-invalid".into(),
+            detail: "invalid selection".into(),
+            preserved_path: Some(b"/run/saved".to_vec()),
+        };
+        let mut failure = crate::control::failure("checkpoint-failed", "directory sync failed");
+        failure.checkpoint = Some(Box::new(eonw::CheckpointEffect {
+            durability: eonw::Durability::Uncertain,
+            started: vec!["terminal-1".into()],
+            stopped: vec![],
+            registrations: vec![],
+        }));
+        recovered.recovery = Some(recovery.clone());
+        recovered.checkpoint_failure = Some(failure.clone());
+        let events = before.diff(&recovered);
+        assert_eq!(
+            events,
+            [
+                Event::RecoveryDegraded(recovery),
+                Event::CheckpointFailed(failure)
+            ]
+        );
+        let mut delivered = filter.snapshot(&before);
+        for event in &events {
+            assert!(filter.admits(event));
+            apply(&mut delivered, event);
+        }
+        assert_eq!(delivered, filter.snapshot(&recovered));
     }
 
     /// A `--tab t1 --kind workspace,tab` stream keeps the workspaces and t1

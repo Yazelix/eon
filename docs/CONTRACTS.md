@@ -674,7 +674,7 @@ names its socket. CLI JSON names a session `session` and a terminal
     windows start their tab and pane identity counters at 1 under EON-C15's
     lifecycle-lock creation rule. Displayed identity numbers can be long and
     need not be contiguous after supervisor replacement.
-  - `eon pane rename PANE NAME [--json]` pins a name; `eon pane rename PANE --clear [--json]` restores automatic naming. `--` permits an option-looking NAME. Names are trimmed; an empty result clears the pin. Invalid names fail without mutation. Rename addresses an explicit pane anywhere in the addressed session and changes no session, tab, pane or popup selection or desktop focus. Window rename and clear actions use the same mutation. Pins follow pane moves, survive presentation detach and reattach, and end with the pane or supervisor; recovery does not restore them. Session inspection and action replies expose each pane's `label` and nullable `pinned_name`, independently of attention records. Each pane also has EON-C10's optional tag, with its rename, validation, lifecycle and JSON rules.
+  - `eon pane rename PANE NAME [--json]` pins a name; `eon pane rename PANE --clear [--json]` restores automatic naming. `--` permits an option-looking NAME. Names are trimmed; an empty result clears the pin. Invalid names fail without mutation. Rename addresses an explicit pane anywhere in the addressed session and changes no session, tab, pane or popup selection or desktop focus. Window rename and clear actions use the same mutation. Pins follow the pane across moves, presentation detach/reattach and exact same-boot checkpoint recovery. Session inspection and action replies expose each pane's `label` and nullable `pinned_name`, independently of attention records. Each pane also has EON-C10's optional tag, with its rename, validation, lifecycle and JSON rules.
   - On each new or reopened full-Eon surface, `[terminal] pane_frames` in
     `config.toml` defaults to `true` and draws each pane as its own card,
     stacked without gaps in its column's allocated card area: a rounded border
@@ -981,8 +981,9 @@ names its socket. CLI JSON names a session `session` and a terminal
     survivor, preferring the most recently shown busy one if available.
     The transition changes no other tab's popup, shown session or desktop
     focus, except for the focus rules on removal below.
-  - Every published tab has a pane or a selected live popup belonging to
-    that tab. This includes pending tabs, whose Project chooser follows
+  - Outside EON-C15 recovery, every published tab has a pane or a selected
+    live popup belonging to that tab. Recovery can retain stopped slots and
+    an inert tab until explicitly changed or the window's final live run ends. This includes pending tabs, whose Project chooser follows
     EON-C18. Ended terminals leave no dead pane or empty tab. Focus moves
     deterministically to the same identity when possible, otherwise the
     following sibling at the removed index, otherwise the preceding
@@ -992,7 +993,7 @@ names its socket. CLI JSON names a session `session` and a terminal
     left empty closes Venus and the supervisor. A column whose last pane ends disappears; if it
     held the selection, selection moves to the following column, otherwise the
     preceding one.
-  - Same-boot recovered runs, sorted by their positive canonical terminal
+  - In flat recovery, runs sorted by their positive canonical terminal
     numbers, project into one column of a new synthetic tab, with a new pane
     object for each run and the first pane selected. Their IDs come from the
     replacement supervisor's range under EON-C15. This does not restore prior
@@ -1024,8 +1025,8 @@ names its socket. CLI JSON names a session `session` and a terminal
 - **Consumes:** the EONW session/popup values in EON-C10, Orbit terminal
   identities/endpoints and Venus `VEN-C8`.
 - **Boundary:** No arbitrary split tree, vertical splits, column resizing,
-  arbitrary reorder target, cross-tab pane movement, picker relocation, durable layout
-  restoration, a per-pane terminal restart action, closing tabs or panes
+  arbitrary reorder target, cross-tab pane movement, picker relocation, layout
+  restoration beyond EON-C15's same-boot checkpoint, a per-pane terminal restart action, closing tabs or panes
   outside the addressed session, terminal content/history, provider state
   (except EON-C31's attention values), plugin surface, remote access,
   reconstructed terminal state, or notifications other than the
@@ -1853,8 +1854,8 @@ names its socket. CLI JSON names a session `session` and a terminal
     actions use the same mutation. Omitting `--tag`, including ordinary rename
     and clear-name actions, preserves the tag. Runtime owns the tag separately
     from the pin and automatic label; Eon treats it as plain text.
-    Pins and tags follow pane moves, survive presentation detach and reattach,
-    and end with the pane or supervisor; recovery does not restore them.
+    Pins and tags follow the pane through moves, presentation reattachment and
+    exact same-boot checkpoint recovery. Removing the pane removes its metadata.
     Each canonical EONW pane record carries the optional tag. `eon session
     --json`, action replies, subscription snapshots/gaps and pane events expose
     `tag` beside `pinned_name`, as a string or null wherever the pin travels,
@@ -2501,11 +2502,11 @@ names its socket. CLI JSON names a session `session` and a terminal
 - **Owner:** Eon Runtime supervisor session/action state and CLI projection;
   its canonical EONW package owns types, codec and result ordering. Eon supplies
   validated component facts and product defaults.
-- **Consumes:** Current EONW v51 and accepted Orbit management operations.
+- **Consumes:** Current EONW v52 and accepted Orbit management operations.
 - **Boundary:** Additive lifecycle tags do not widen the pinned Venus workspace
   consumer. There is no event stream or subscription policy other than
   EON-C39's event subscription, and no remote transport,
-  plugin/MCP API, authorization framework, durable restoration, terminal
+  plugin/MCP API, authorization framework, restoration beyond EON-C15, terminal
   content (except a program's own EON-C31 status report text and terminal
   title, EON-C35's read of visible text, retained history, title and working
   directory, the Scrollback popup's private snapshot, and EON-C36's input), or
@@ -2513,7 +2514,7 @@ names its socket. CLI JSON names a session `session` and a terminal
   child-protocol escape hatch.
 - **Package owner:** The canonical EONW crate lives in
   `runtime/crates/eon-workspace-protocol` with its accepted package/API and
-  v51 bytes. Venus, Eon Runtime and Eon consume it by path.
+  v52 bytes. Venus, Eon Runtime and Eon consume it by path.
   See [package selection](ARCHITECTURE.md#in-tree-package-selection).
   EONW v48 appends one byte to the v47 Snapshot payload. Bits 0, 1, 2, and 3
   mean that the window has released physical Alt+M, Alt+W, Alt+Q, and Alt+G,
@@ -4004,6 +4005,13 @@ popup or automatic tutorial launch.
 
 ## EON-C15 — Same-boot Orbit recovery
 
+- **Full Eon checkpoint.** The [local session recovery contract](LOCAL-SESSION-RECOVERY.md)
+  specifies EONR v1, Start intent and confirmation, reconciliation and Stop
+  cleanup. The CLI reserves a generation under a separate short-lived guard
+  and releases the guard before sending one Reserved Stop. The reply bytes stay
+  unchanged. The CLI reports a durable clear only when it proves it using its
+  own locked reservation.
+
 - **Amendment 2026-11-12:** `eon-agent-parity-a9g0.1.4`, approved by
   eon-overseer under Lucca's standing rule (01:10 and 01:15 UTC): disjoint
   supervisor ranges for session, tab, pane and popup identities, with range 0
@@ -4033,18 +4041,18 @@ popup or automatic tutorial launch.
     new-terminal start operation. Recovery remains one shared five-second
     operation. These are fixed lifecycle budgets; clients consume their
     canonical ceilings rather than independently choosing startup allowances.
-  - Replacement eonbase recovers exactly one live run; replacement full Eon
-    acquires at most 256 valid runs, sorts positive canonical terminal numbers
-    numerically, and projects them into one new synthetic session and tab,
-    with a new pane object for each run and the first pane selected. Their IDs
-    come from the replacement supervisor's range below. That tab receives the
-    replacement supervisor's launch directory as fresh policy.
-  - New terminal creation continues at checked `max(N)+1` among recovered
-    `terminal-N` identities. Session, tab, pane and popup identities are allocated
+  - Replacement eonbase recovers exactly one live run. Full Eon acquires the
+    complete set of at most 256 valid runs before restoring checkpoint slots
+    that match both terminal and run identity. Additional runs share a new
+    Recovered session. If a matching checkpoint is damaged, or a recordless
+    legacy generation qualifies for flat recovery, the synthetic tab displays
+    acquired terminals in numeric order and uses the new launch directory.
+  - New terminal creation continues above both the saved high-water mark and
+    the largest acquired `terminal-N`, with checked arithmetic. Session, tab, pane and popup identities are allocated
     separately and never reassigned to different objects within the same window
     and generation on the same boot, including across supervisor replacement.
-    Prior grouping, focus, argv, launch directories and request history are not
-    restored.
+    Exact recovery restores saved grouping, launch directories and valid
+    selection. It never replays commands, input or request history.
   - Each full-Eon supervisor obtains one range for each local identity prefix
     `s`, `t`, `p` and `u`. Range 0 belongs to the launch that creates the window
     generation's lifecycle lock; every other launch uses its boot-clock range.
@@ -4087,8 +4095,8 @@ popup or automatic tutorial launch.
     existing exact identity, UID, record and endpoint checks. It restores the
     window's existing identity range and counters and completed-request
     deduplication from its checkpoint, and allocates no replacement-supervisor
-    range. Actual supervisor loss keeps this contract's synthetic-session and
-    new-range recovery.
+    range. After actual supervisor loss, restored slots retain their saved
+    identities and newly allocated objects use the replacement range.
   - Before spawn, Eon creates and retains the exact empty owned mode-0600
     management record inode. Orbit locks it, marks publication and atomically
     replaces it with Ready. Local Child rollback requires winning the lock on
@@ -4159,7 +4167,7 @@ popup or automatic tutorial launch.
   and exact residue; Orbit `ORB-C13` owns live identity, Ready, lease, terminal state,
   `ORB-C12` cleanup, tombstone, and endpoint cleanup.
 - **Consumes:** Orbit `ORB-C12`, `ORB-C13`, management v10, and Venus `VEN-C14`.
-- **Boundary:** Same boot and login only; no prior-topology persistence, Orbit or
+- **Boundary:** Same boot and login only; no Orbit or
   machine restart recovery, logout/reboot survival, remote authority, service
   manager, broker, or compatibility adapter. Tombstones grant no authority and
   must be reconciled before their session slot is reused.
@@ -4292,8 +4300,8 @@ popup or automatic tutorial launch.
   - Current EONW v7 returns the exact accepted raw path bytes. Venus derives a
     bounded `N  leaf` or `N  /` label while retaining `tN` for actions and
     exposing identity plus bounded path context to accessibility.
-  - Same-boot recovery assigns the synthetic tab the replacement supervisor's
-    launch directory as fresh policy and never infers prior policy from a pane.
+  - Exact checkpoint recovery restores saved tab launch-directory bytes. A
+    synthetic recovery tab uses the replacement supervisor's launch directory.
   - A worktree tab (EON-C42) is a tab whose launch directory is the root of a Git
     worktree. Runtime stores nothing else about it; the Boundary's "persistence"
     is unchanged.
@@ -4308,7 +4316,7 @@ popup or automatic tutorial launch.
 - **Consumes:** Current EONW v7, Orbit terminal startup, and Venus `VEN-C8`.
 - **Boundary:** No manual names, path canonicalization, retained directory
   handles, filesystem watching, shell-`cd` tracking, pane-CWD inference,
-  retargeting of existing processes, persistence, picker UI, or compatibility
+  retargeting of existing processes, persistence beyond EON-C15, picker UI, or compatibility
   service accepting EONW v1 and v2.
 - **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`, `eon-monorepo-2oko.6`.
   - **Qualification:** The evidence at
@@ -6370,13 +6378,12 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Close, natural terminal exit and empty-session pruning remove only current
   window membership and retain registrations. Disconnect and reconnect to the
   same supervisor preserve the `sN`/persistent-ID mapping. After a supervisor
-  restart, old registrations remain queryable. Existing merged-terminal
-  recovery exposes the normally recoverable validated runs without waiting for
-  registry work. Its member has `persistent_id: null` until a fresh registration
-  is confirmed, and a registration failure is shown without hiding or stopping
-  that recovered work. No replacement terminal starts to compensate for a
-  registry failure. This neither infers old groups/layouts nor expands EON-C15
-  recovery guarantees.
+  restart, old registrations remain queryable. Exact checkpoint recovery
+  restores recorded membership after validating each run. Additional live
+  runs share a freshly registered Recovered member. Pending or failed lookup
+  leaves the public persistent ID null and reports the registry diagnostic.
+  Live terminals remain usable. A new Start requires confirmed registration
+  for its target member. See [local session recovery](LOCAL-SESSION-RECOVERY.md).
   Amended on 2026-11-26 by `eon-u788h`, approved by eon-desk:
   the session label is read-only and previews the picker shortcut. See
   VEN-C21 and `eon-u788h` for the installed hover, click and capture evidence.
@@ -6508,9 +6515,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     together, and attach shows the last shown session; closing the window
     follows EON-C8's close rule. `eon window stop`, `eon quit` and Commands >
     Quit this window stop every session of the window. Same-boot recovery
-    projects every recovered run into one new synthetic session and tab with
-    IDs from the replacement supervisor's range under EON-C15; names and
-    membership are not recovered.
+    restores recorded session membership, names from the registry and the
+    last committed valid selection under EON-C15. Extras and flat recovery
+    use a synthetic session in the replacement range.
 - **Important failures:** These leave every session unchanged and return
   EON-C10's typed failure: an unknown or stale `sN` or a name that matches
   nothing (exit 3); a name that matches more than one session
@@ -7313,9 +7320,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     registration has no persistent ID; it remains usable by its window-local
     handle, and its registration error is visible to the person and the CLI.
     No transient value is presented as a persistent identity. Once the
-    registry confirms it, the recovered member is registered under a new ID;
-    this window's earlier registrations remain readable but are not rebound
-    to its recovered member.
+    registry confirms a saved ID, the original member exposes that exact ID.
+    Extras and degraded recovery use a fresh registration. Earlier registrations
+    remain readable and a name is never used to guess membership.
   - **Availability.** Registry work does not hold the supervisor's control
     loop: unrelated inspection, attention processing and Stop remain
     serviceable while a registry operation is pending. Interactive create and
@@ -7569,6 +7576,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
       the snapshot lists it.
     - `tab`: `tab-created`, `tab-moved`, `tab-directory`, `tab-closed` and
       `tab-activated`, each with its `session` and the tab.
+      `tab-directory` reports a change to the directory or its content state,
+      including an inert tab gaining its first pane.
       `tab-created`, `tab-moved` and `tab-closed` also carry `tabs`, the
       session's tab IDs in order.
     - `pane`: `pane-created`, `pane-moved`, `pane-renamed`, `pane-ended`,
@@ -7579,6 +7588,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
       tab's columns in order as `{panes, expanded}` with pane IDs.
     - `popup`: `popup-created`, `popup-shown`, `popup-hidden` and
       `popup-closed`, each with its `session`, `tab` and the popup.
+    - `recovery-degraded` and `checkpoint-failed` carry the bounded recovery
+      diagnostic or the affected IDs and durability. Initial and gap snapshots
+      expose the same fields under the [recovery contract](LOCAL-SESSION-RECOVERY.md).
     - `attention`: the terminal's `session`, `tab`, `pane` or `popup` (the
       other null), `terminal`, `previous` state (null when it had none) and
       its full EON-C31 `attention` object (null when it has none). It is
@@ -8976,8 +8988,8 @@ reference to existing pane creation, not by the unapproved targeting beads.
   - No removal when a tab, session or window closes, by any route; no notice or event
     about worktrees. `eon-el45.7` spikes that and drafts it as a later amendment.
   - No Eon registry of worktrees, and no record of a tab's tie to one beyond the launch
-    directory; no restore of that tie after same-boot recovery, which gives its synthetic
-    tab a fresh launch directory (EON-C15).
+    directory. An exact checkpoint restores those directory bytes. A synthetic
+    recovery tab has fresh policy and cannot establish prior worktree use (EON-C15).
   - Eon sees a worktree's use only through the tab launch directories of the addressed
     window. It does not see another window's tabs, a pane that changed directory, a
     recovered synthetic tab, a process that outlived its terminal, or a program outside Eon. A

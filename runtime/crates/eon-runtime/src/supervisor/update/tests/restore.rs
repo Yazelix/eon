@@ -360,6 +360,7 @@ fn an_imported_window_exports_the_checkpoint_it_was_imported_from() {
                 .all(|row| row.checkpoint_extra().unwrap().default_shell)
         );
 
+        state.start_pump.durability.model_export = true;
         let again = state
             .export(&exported.window.root, exported.now, BOOT)
             .unwrap();
@@ -888,7 +889,7 @@ fn dispatch(
 }
 
 #[cfg(target_os = "linux")]
-fn snapshot(state: &SupervisorState) -> eon_workspace_protocol::v51::Snapshot {
+fn snapshot(state: &SupervisorState) -> eon_workspace_protocol::v52::Snapshot {
     state.workspaces.as_ref().unwrap().snapshot()
 }
 
@@ -965,7 +966,7 @@ fn a_pending_picker_completes_once_after_import_and_requests_stay_deduplicated()
     use crate::sessions::{
         mark_pending_pair, pending_pair_marker, stop_managed_sessions, tests::leased_orbit_at,
     };
-    use eon_workspace_protocol::v51::PopupTarget;
+    use eon_workspace_protocol::v52::PopupTarget;
 
     let mut source = source_b();
     source.advance_ids(10);
@@ -1047,6 +1048,7 @@ fn a_pending_picker_completes_once_after_import_and_requests_stay_deduplicated()
     );
 
     // A second Update of the same window.
+    state.start_pump.durability.model_export = true;
     let now = Instant::now();
     let export = state.export(&lifetime.root, now, BOOT).unwrap();
     let rows = std::mem::take(&mut state.sessions);

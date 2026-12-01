@@ -1,13 +1,14 @@
 use super::*;
 use crate::application::shortcuts::{ALT_SHIFT, WORKSPACES_ENTRY};
-use eon_workspace_protocol::v51::{InvokeIntent, Pane, Tab};
+use eon_workspace_protocol::v52::{InvokeIntent, Pane, Tab};
 
 #[test]
 fn sidebar_wheel_routes_only_the_visible_card() {
-    use eon_workspace_protocol::v51::{Attention, AttentionState, Column, Sidebar};
+    use eon_workspace_protocol::v52::{Attention, AttentionState, Column, Sidebar};
     let mut snapshot = quit_snapshot();
     snapshot.sidebar = Sidebar::Open;
     let pane = Pane {
+        stopped_reason: None,
         id: "p1".into(),
         label: "p1".into(),
         pinned_name: None,
@@ -28,6 +29,7 @@ fn sidebar_wheel_routes_only_the_visible_card() {
         })
         .collect();
     snapshot.tabs = vec![Tab {
+        inert: false,
         id: "t1".into(),
         directory: b"/work".to_vec(),
         pending: false,
@@ -129,6 +131,7 @@ fn close_prompt_asks_for_a_final_close() {
     use orbit_protocol::session::Modifiers;
 
     let pane = |id: &str| Pane {
+        stopped_reason: None,
         label: id.into(),
         pinned_name: None,
         tag: None,
@@ -139,12 +142,13 @@ fn close_prompt_asks_for_a_final_close() {
         attention: None,
     };
     let tab = |id: &str, panes: &[&str]| Tab {
+        inert: false,
         id: id.into(),
         directory: b"/tmp".to_vec(),
         pending: false,
         selected_pane: panes.first().map(|pane| (*pane).into()),
         selected_popup: None,
-        columns: vec![eon_workspace_protocol::v51::Column {
+        columns: vec![eon_workspace_protocol::v52::Column {
             panes: panes.iter().map(|id| pane(id)).collect(),
             expanded: panes
                 .first()
@@ -154,6 +158,8 @@ fn close_prompt_asks_for_a_final_close() {
         attention_rollup: None,
     };
     let snapshot = |tabs: Vec<Tab>| Snapshot {
+        checkpoint_failure: None,
+        recovery: None,
         focus: None,
         released_shortcuts: Default::default(),
         input_locked: false,
@@ -163,7 +169,7 @@ fn close_prompt_asks_for_a_final_close() {
         active_build: "g1-00000000000000000000000000000001".into(),
         workspace: "s1".into(),
         active_workspace: "s1".into(),
-        workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+        workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
             id: "s1".into(),
             persistent_id: Some("s1".into()),
             registration_error: None,
@@ -173,7 +179,7 @@ fn close_prompt_asks_for_a_final_close() {
             recency: 0,
         }],
         active_tab: "t1".into(),
-        geometry: eon_workspace_protocol::v51::PopupGeometry {
+        geometry: eon_workspace_protocol::v52::PopupGeometry {
             side_margin: 8.0,
             vertical_margin: 4.0,
         },
@@ -187,7 +193,7 @@ fn close_prompt_asks_for_a_final_close() {
         claude_quota_failure: None,
         running: None,
         busy: None,
-        sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+        sidebar: eon_workspace_protocol::v52::Sidebar::Open,
         attention_queue: Vec::new(),
     };
     let close_tab =
@@ -223,7 +229,7 @@ fn close_prompt_asks_for_a_final_close() {
     let mut shared = one.clone();
     shared
         .workspaces
-        .push(eon_workspace_protocol::v51::WorkspaceInfo {
+        .push(eon_workspace_protocol::v52::WorkspaceInfo {
             id: "s2".into(),
             persistent_id: Some("s2".into()),
             registration_error: None,
@@ -243,11 +249,11 @@ fn close_prompt_asks_for_a_final_close() {
     // An open prompt is worded from each snapshot, so one that adds a workspace repaints
     // it as closing the shown workspace.
     let mut model = WorkspaceModel::default();
-    model.apply(eon_workspace_protocol::v51::Response::Snapshot(one.clone()));
+    model.apply(eon_workspace_protocol::v52::Response::Snapshot(one.clone()));
     let worded = |model: &WorkspaceModel| close_prompt_workspace(model.snapshot().unwrap());
     assert_eq!(worded(&model), None);
     assert_eq!(
-        model.apply(eon_workspace_protocol::v51::Response::Snapshot(shared)),
+        model.apply(eon_workspace_protocol::v52::Response::Snapshot(shared)),
         (true, false)
     );
     assert_eq!(worded(&model).as_deref(), Some("s1"));
@@ -295,7 +301,7 @@ fn close_prompt_asks_for_a_final_close() {
         id: "files".into(),
         label: "Files".into(),
         shortcut: PopupKey::Bound(Shortcut {
-            modifiers: eon_workspace_protocol::v51::ALT | eon_workspace_protocol::v51::SHIFT,
+            modifiers: eon_workspace_protocol::v52::ALT | eon_workspace_protocol::v52::SHIFT,
             key: "KeyD".into(),
         }),
     }];
@@ -319,7 +325,7 @@ fn close_prompt_asks_for_a_final_close() {
         id: "agent".into(),
         label: "Agent".into(),
         shortcut: PopupKey::Bound(Shortcut {
-            modifiers: eon_workspace_protocol::v51::ALT | eon_workspace_protocol::v51::SHIFT,
+            modifiers: eon_workspace_protocol::v52::ALT | eon_workspace_protocol::v52::SHIFT,
             key: "KeyQ".into(),
         }),
     }];
@@ -332,6 +338,7 @@ fn close_prompt_asks_for_a_final_close() {
 #[test]
 fn zoom_names_the_tab_panes_columns_and_selected_pane() {
     let pane = |id: &str| Pane {
+        stopped_reason: None,
         label: id.into(),
         pinned_name: None,
         tag: None,
@@ -341,11 +348,12 @@ fn zoom_names_the_tab_panes_columns_and_selected_pane() {
         live: true,
         attention: None,
     };
-    let column = |panes: &[&str]| eon_workspace_protocol::v51::Column {
+    let column = |panes: &[&str]| eon_workspace_protocol::v52::Column {
         panes: panes.iter().map(|id| pane(id)).collect(),
         expanded: panes[0].into(),
     };
     let tab = |id: &str, selected: &str, columns| Tab {
+        inert: false,
         pending: false,
         selected_popup: None,
         popups: Vec::new(),
@@ -356,6 +364,8 @@ fn zoom_names_the_tab_panes_columns_and_selected_pane() {
         attention_rollup: None,
     };
     let snapshot = |active: &str, tabs: Vec<Tab>| Snapshot {
+        checkpoint_failure: None,
+        recovery: None,
         focus: None,
         released_shortcuts: Default::default(),
         input_locked: false,
@@ -365,7 +375,7 @@ fn zoom_names_the_tab_panes_columns_and_selected_pane() {
         active_build: "g1-00000000000000000000000000000001".into(),
         workspace: "s1".into(),
         active_workspace: "s1".into(),
-        workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+        workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
             id: "s1".into(),
             persistent_id: Some("s1".into()),
             registration_error: None,
@@ -376,7 +386,7 @@ fn zoom_names_the_tab_panes_columns_and_selected_pane() {
         }],
         active_tab: active.into(),
         tabs,
-        geometry: eon_workspace_protocol::v51::PopupGeometry {
+        geometry: eon_workspace_protocol::v52::PopupGeometry {
             side_margin: 8.0,
             vertical_margin: 4.0,
         },
@@ -389,7 +399,7 @@ fn zoom_names_the_tab_panes_columns_and_selected_pane() {
         claude_quota_failure: None,
         running: None,
         busy: None,
-        sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+        sidebar: eon_workspace_protocol::v52::Sidebar::Open,
         attention_queue: Vec::new(),
     };
     let two = |selected| {
@@ -493,7 +503,7 @@ fn zoom_names_the_tab_panes_columns_and_selected_pane() {
                 &[],
                 "t1",
                 Some("p2"),
-                eon_workspace_protocol::v51::Sidebar::Open,
+                eon_workspace_protocol::v52::Sidebar::Open,
                 Default::default()
             ),
             Some(WorkspaceAction::Workspace(CommonAction::Focus(direction)))
@@ -664,6 +674,7 @@ fn heading_hide_sends_the_cli_actions() {
     let mut snapshot = quit_snapshot();
     snapshot.tabs = vec![
         Tab {
+            inert: false,
             pending: false,
             selected_popup: None,
             popups: Vec::new(),
@@ -674,6 +685,7 @@ fn heading_hide_sends_the_cli_actions() {
             columns: Vec::new(),
         },
         Tab {
+            inert: false,
             pending: false,
             selected_popup: None,
             popups: Vec::new(),
@@ -691,7 +703,7 @@ fn heading_hide_sends_the_cli_actions() {
     assert_eq!(
         heading_request(&snapshot, HeadingAction::HidePopup),
         Some(WorkspaceAction::DismissPopup(
-            eon_workspace_protocol::v51::PopupTarget {
+            eon_workspace_protocol::v52::PopupTarget {
                 tab: "t1".into(),
                 instance: "u1".into(),
             }
@@ -722,6 +734,7 @@ fn heading_hide_sends_the_cli_actions() {
 pub(super) fn stack_snapshot(columns: &[&[&str]]) -> Snapshot {
     let mut snapshot = quit_snapshot();
     snapshot.tabs = vec![Tab {
+        inert: false,
         pending: false,
         selected_popup: None,
         popups: Vec::new(),
@@ -731,10 +744,11 @@ pub(super) fn stack_snapshot(columns: &[&[&str]]) -> Snapshot {
         attention_rollup: None,
         columns: columns
             .iter()
-            .map(|panes| eon_workspace_protocol::v51::Column {
+            .map(|panes| eon_workspace_protocol::v52::Column {
                 panes: panes
                     .iter()
                     .map(|id| Pane {
+                        stopped_reason: None,
                         label: (*id).into(),
                         pinned_name: None,
                         tag: None,
@@ -783,7 +797,7 @@ fn activating_a_tab_returns_to_its_panes_only_when_it_is_already_shown() {
 
 /// Runtime's answer to a column close naming `pane`: one idle pane terminal.
 pub(in crate::application) fn close_scope(pane: &str) -> CloseScope {
-    use eon_workspace_protocol::v51::{CloseTerminal, TargetId, TerminalTarget};
+    use eon_workspace_protocol::v52::{CloseTerminal, TargetId, TerminalTarget};
     CloseScope {
         generation: "g7".into(),
         pane: pane.into(),
@@ -907,6 +921,7 @@ fn workspace_switch_retires_item_focus_even_when_ids_match() {
 fn held_popup_hide_never_dismisses_a_popup_shown_in_its_place() {
     let mut snapshot = quit_snapshot();
     snapshot.tabs = vec![Tab {
+        inert: false,
         pending: false,
         selected_popup: None,
         popups: Vec::new(),
@@ -955,7 +970,7 @@ fn held_popup_hide_never_dismisses_a_popup_shown_in_its_place() {
 
 #[test]
 fn sidebar_rows_take_f6_focus_step_by_arrow_and_follow_their_jump() {
-    use eon_workspace_protocol::v51::{Attention, AttentionState, Column, PopupGeometry};
+    use eon_workspace_protocol::v52::{Attention, AttentionState, Column, PopupGeometry};
 
     // F6 visits the sidebar between the terminal and the tabs, only while it has rows.
     assert_eq!(
@@ -993,6 +1008,7 @@ fn sidebar_rows_take_f6_focus_step_by_arrow_and_follow_their_jump() {
     );
 
     let pane = |id: &str, attention: bool| Pane {
+        stopped_reason: None,
         label: id.into(),
         pinned_name: None,
         tag: None,
@@ -1006,6 +1022,7 @@ fn sidebar_rows_take_f6_focus_step_by_arrow_and_follow_their_jump() {
         }),
     };
     let tab = |id: &str, panes: Vec<Pane>| Tab {
+        inert: false,
         pending: false,
         selected_popup: None,
         popups: Vec::new(),
@@ -1022,6 +1039,8 @@ fn sidebar_rows_take_f6_focus_step_by_arrow_and_follow_their_jump() {
         }],
     };
     let mut snapshot = Snapshot {
+        checkpoint_failure: None,
+        recovery: None,
         focus: None,
         released_shortcuts: Default::default(),
         input_locked: false,
@@ -1031,7 +1050,7 @@ fn sidebar_rows_take_f6_focus_step_by_arrow_and_follow_their_jump() {
         active_build: "g1-00000000000000000000000000000001".into(),
         workspace: "s1".into(),
         active_workspace: "s1".into(),
-        workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+        workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
             id: "s1".into(),
             persistent_id: Some("s1".into()),
             registration_error: None,
@@ -1058,7 +1077,7 @@ fn sidebar_rows_take_f6_focus_step_by_arrow_and_follow_their_jump() {
         claude_quota_failure: None,
         running: None,
         busy: None,
-        sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+        sidebar: eon_workspace_protocol::v52::Sidebar::Open,
         attention_queue: Vec::new(),
     };
     let scene = WorkspaceScene::from_snapshot(
@@ -1094,6 +1113,10 @@ fn sidebar_rows_take_f6_focus_step_by_arrow_and_follow_their_jump() {
     }
     show_test_popup(&mut snapshot);
     snapshot.tabs[1].popups.push(Popup {
+        stopped_reason: None,
+        catalog_missing: false,
+        launch_directory: None,
+        saved_label: None,
         id: "u1".into(),
         entry: "files".into(),
         session: "session-u1".into(),
@@ -1109,6 +1132,8 @@ fn sidebar_rows_take_f6_focus_step_by_arrow_and_follow_their_jump() {
 #[test]
 fn eon_bar_controls_reuse_existing_actions_and_local_viewer() {
     let mut snapshot = Snapshot {
+        checkpoint_failure: None,
+        recovery: None,
         focus: None,
         released_shortcuts: Default::default(),
         input_locked: false,
@@ -1120,12 +1145,13 @@ fn eon_bar_controls_reuse_existing_actions_and_local_viewer() {
         active_workspace: "s1".into(),
         workspaces: Vec::new(),
         active_tab: "t1".into(),
-        geometry: eon_workspace_protocol::v51::PopupGeometry {
+        geometry: eon_workspace_protocol::v52::PopupGeometry {
             side_margin: 8.0,
             vertical_margin: 4.0,
         },
         entries: Vec::new(),
         tabs: vec![Tab {
+            inert: false,
             id: "t1".into(),
             directory: b"/tmp".to_vec(),
             pending: false,
@@ -1143,7 +1169,7 @@ fn eon_bar_controls_reuse_existing_actions_and_local_viewer() {
         claude_quota_failure: None,
         running: None,
         busy: None,
-        sidebar: eon_workspace_protocol::v51::Sidebar::Off,
+        sidebar: eon_workspace_protocol::v52::Sidebar::Off,
         attention_queue: Vec::new(),
     };
     assert_eq!(workspace_picker_tooltip(&snapshot.entries, false), None);
@@ -1151,7 +1177,7 @@ fn eon_bar_controls_reuse_existing_actions_and_local_viewer() {
         id: WORKSPACES_ENTRY.into(),
         label: "Sessions".into(),
         shortcut: PopupKey::Bound(Shortcut {
-            modifiers: eon_workspace_protocol::v51::ALT | eon_workspace_protocol::v51::SHIFT,
+            modifiers: eon_workspace_protocol::v52::ALT | eon_workspace_protocol::v52::SHIFT,
             key: "KeyS".into(),
         }),
     });
@@ -1242,9 +1268,11 @@ fn eon_bar_controls_reuse_existing_actions_and_local_viewer() {
 
 /// A running window, generation g7, with three live terminals and none busy.
 pub(super) fn quit_snapshot() -> Snapshot {
-    use eon_workspace_protocol::v51::{BusyTerminals, RunningWindows, WindowEntry, WindowState};
+    use eon_workspace_protocol::v52::{BusyTerminals, RunningWindows, WindowEntry, WindowState};
 
     Snapshot {
+        checkpoint_failure: None,
+        recovery: None,
         focus: None,
         released_shortcuts: Default::default(),
         input_locked: false,
@@ -1256,7 +1284,7 @@ pub(super) fn quit_snapshot() -> Snapshot {
         active_workspace: "s1".into(),
         workspaces: vec![],
         active_tab: "t1".into(),
-        geometry: eon_workspace_protocol::v51::PopupGeometry {
+        geometry: eon_workspace_protocol::v52::PopupGeometry {
             side_margin: 8.0,
             vertical_margin: 4.0,
         },
@@ -1286,7 +1314,7 @@ pub(super) fn quit_snapshot() -> Snapshot {
             terminals: vec![],
             omitted: 0,
         }),
-        sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+        sidebar: eon_workspace_protocol::v52::Sidebar::Open,
         attention_queue: Vec::new(),
     }
 }
@@ -1347,8 +1375,8 @@ fn window_menu_navigation_keeps_peer_identity_and_rejects_ended_targets() {
 }
 
 /// p1 runs a command.
-pub(super) fn busy_p1() -> eon_workspace_protocol::v51::BusyTerminals {
-    use eon_workspace_protocol::v51::{BusyTerminal, BusyTerminals, TargetId, TerminalTarget};
+pub(super) fn busy_p1() -> eon_workspace_protocol::v52::BusyTerminals {
+    use eon_workspace_protocol::v52::{BusyTerminal, BusyTerminals, TargetId, TerminalTarget};
 
     BusyTerminals {
         terminals: vec![BusyTerminal {
@@ -1412,7 +1440,7 @@ fn quit_asks_only_while_busy() {
 
 #[test]
 fn a_link_result_stays_newer_than_a_notice_shown_again_after_the_slow_notice() {
-    use eon_workspace_protocol::v51::Response;
+    use eon_workspace_protocol::v52::Response;
 
     let snapshot = quit_snapshot();
     let mut model = WorkspaceModel::default();
@@ -1462,7 +1490,7 @@ fn a_link_result_stays_newer_than_a_notice_shown_again_after_the_slow_notice() {
 
 #[test]
 fn quit_progress_follows_workspace_events() {
-    use eon_workspace_protocol::v51::{Failure, Response};
+    use eon_workspace_protocol::v52::{Failure, Response};
 
     let idle = quit_snapshot();
     let mut busy = idle.clone();
@@ -1471,6 +1499,7 @@ fn quit_progress_follows_workspace_events() {
         |snapshot: &Snapshot| WorkspaceEvent::Response(Response::Snapshot(snapshot.clone()));
     let failure = || {
         WorkspaceEvent::Response(Response::Failure(Failure {
+            checkpoint: None,
             code: "stop-incomplete".into(),
             detail: "window cleanup is incomplete; retry `eon window stop 00000007`".into(),
         }))
@@ -1526,6 +1555,7 @@ fn quit_progress_follows_workspace_events() {
     // what runs: the quit waits for a snapshot, and a command started since still asks.
     assert_eq!(quit.begin(Some(&idle)), None);
     let no_attention = WorkspaceEvent::Response(Response::Failure(Failure {
+        checkpoint: None,
         code: "no-attention".into(),
         detail: "no agent needs attention".into(),
     }));
@@ -1559,7 +1589,7 @@ fn quit_progress_follows_workspace_events() {
 
 #[test]
 fn a_stack_close_answer_is_the_confirm_before_its_ticket() {
-    use eon_workspace_protocol::v51::{Failure, Response};
+    use eon_workspace_protocol::v52::{Failure, Response};
 
     let confirm = |pane: &str| WorkspaceEvent::Response(Response::Confirm(close_scope(pane)));
     let answered = |ticket| WorkspaceEvent::Answered {
@@ -1625,6 +1655,7 @@ fn a_stack_close_answer_is_the_confirm_before_its_ticket() {
 
     // A request answered by a snapshot or a failure asks nothing and is over.
     let failure = WorkspaceEvent::Response(Response::Failure(Failure {
+        checkpoint: None,
         code: "close-changed".into(),
         detail: "the column changed".into(),
     }));
@@ -1659,7 +1690,7 @@ fn a_stack_close_answer_is_the_confirm_before_its_ticket() {
 
 #[test]
 fn a_window_focus_change_forgets_a_pending_stack_close() {
-    use eon_workspace_protocol::v51::Response;
+    use eon_workspace_protocol::v52::Response;
     use winit::event::{DeviceId, TouchPhase};
 
     let device_id = DeviceId::dummy();
@@ -1888,7 +1919,7 @@ fn a_stack_close_prompt_waits_for_its_own_frame_and_discards_early_enters() {
 
 #[test]
 fn a_stack_close_consent_repeats_exactly_what_was_listed() {
-    use eon_workspace_protocol::v51::{CloseTerminal, TargetId, TerminalTarget, UntrackedRun};
+    use eon_workspace_protocol::v52::{CloseTerminal, TargetId, TerminalTarget, UntrackedRun};
 
     let mut scope = close_scope("p3");
     scope.end = CloseEnd::Window;
@@ -1970,7 +2001,7 @@ fn a_close_request_quits_where_alt_shift_q_does() {
 #[test]
 fn a_window_whose_worker_did_not_start_keeps_its_way_back_and_detaches_on_close() {
     let mut model = WorkspaceModel::default();
-    model.apply(eon_workspace_protocol::v51::Response::Snapshot(
+    model.apply(eon_workspace_protocol::v52::Response::Snapshot(
         quit_snapshot(),
     ));
     assert_eq!(
@@ -2049,7 +2080,7 @@ fn a_degraded_report_reaches_the_diagnostics_and_nothing_else() {
         WorkspaceEvent::NoWorker {
             detail: "os text".into(),
         },
-        WorkspaceEvent::Response(eon_workspace_protocol::v51::Response::Snapshot(
+        WorkspaceEvent::Response(eon_workspace_protocol::v52::Response::Snapshot(
             quit_snapshot(),
         )),
     ] {
@@ -2157,7 +2188,7 @@ fn pane_button_focus_wraps_and_skips_disabled_zoom() {
 
 #[test]
 fn google_quota_events_keep_navigation() {
-    use eon_workspace_protocol::v51::{
+    use eon_workspace_protocol::v52::{
         GoogleQuota, GoogleQuotaState, QuotaFailure, QuotaFailureReason, QuotaWindow,
     };
     let base = quit_snapshot();
@@ -2206,7 +2237,7 @@ fn google_quota_events_keep_navigation() {
 
 #[test]
 fn google_quota_expiry_depends_on_facts() {
-    use eon_workspace_protocol::v51::{
+    use eon_workspace_protocol::v52::{
         GoogleQuota, GoogleQuotaState, QuotaFailure, QuotaFailureReason, QuotaWindow,
     };
     let mut snapshot = quit_snapshot();

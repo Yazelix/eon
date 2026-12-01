@@ -1,7 +1,7 @@
 //! Namespace arbitration; lifecycle ownership remains with the selected lifetime.
 use super::{
-    Identity, MAX_GENERATIONS, cleanup_metadata, generation_candidates, generation_directory,
-    generation_inventory, preferred_generation, valid_generation,
+    Identity, MAX_GENERATIONS, generation_candidates, generation_directory, generation_inventory,
+    preferred_generation, recovery_stop, valid_generation,
 };
 use crate::{
     cli::Inputs,
@@ -66,7 +66,7 @@ impl NamespaceLock {
                 try_lock_supervisor_lifecycle(&supervisor_lock_path(&self.root, id))
             {
                 // Existing cleanup retains every host, unknown object and unsafe record.
-                let _ = cleanup_metadata(&runtime);
+                recovery_stop::cleanup(&runtime, false)?;
             }
         }
         generation_candidates(&self.root)
@@ -90,6 +90,16 @@ impl NamespaceLock {
                 .as_ref()
                 .map_or(id, |record| record.active_build.as_str());
             if Some(id) == exclude || active != build {
+                continue;
+            }
+            if recovery_stop::has_release_evidence(&runtime)?
+                && let Some(_lifecycle) =
+                    try_lock_supervisor_lifecycle(&supervisor_lock_path(&self.root, id))?
+                && matches!(
+                    recovery_stop::cleanup(&runtime, true)?,
+                    recovery_stop::Release::Released
+                )
+            {
                 continue;
             }
             matches.push(id.into());

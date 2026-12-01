@@ -191,6 +191,22 @@ pub(super) fn read(
     path: &Path,
     maximum: usize,
 ) -> Result<Option<(Vec<u8>, SocketIdentity)>, String> {
+    let file = read_prefix(path, maximum.saturating_add(1))?;
+    if file
+        .as_ref()
+        .is_some_and(|(bytes, _)| bytes.len() > maximum)
+    {
+        return Err(format!("{} exceeds {maximum} bytes", path.display()));
+    }
+    Ok(file)
+}
+
+/// Read at most `limit` bytes, retaining the verified file and directory
+/// identity checks even when the caller only examines a format header.
+pub(super) fn read_prefix(
+    path: &Path,
+    limit: usize,
+) -> Result<Option<(Vec<u8>, SocketIdentity)>, String> {
     let directory = path.parent().ok_or("private file has no parent")?;
     // A missing directory holds no file.
     let Some(parent) = object(directory)? else {
@@ -202,12 +218,9 @@ pub(super) fn read(
     };
     let mut bytes = Vec::new();
     (&file)
-        .take(maximum as u64 + 1)
+        .take(limit as u64)
         .read_to_end(&mut bytes)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    if bytes.len() > maximum {
-        return Err(format!("{} exceeds {maximum} bytes", path.display()));
-    }
     if validate(&file, path, effective_uid())? != expected {
         return Err(format!("{} changed while it was read", path.display()));
     }
@@ -278,7 +291,10 @@ pub(super) fn publish_with(
         Some(open(path)?.map(|(_, identity)| identity))
     };
     let mut temporary_name = std::ffi::OsString::from(".");
-    temporary_name.push(path.file_name().ok_or_else(|| "private file has no name".to_owned())?);
+    temporary_name.push(
+        path.file_name()
+            .ok_or_else(|| "private file has no name".to_owned())?,
+    );
     temporary_name.push(if unique {
         format!(".{}", crate::supervisor::request_id())
     } else {

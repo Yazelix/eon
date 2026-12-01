@@ -443,12 +443,43 @@ fn source(root: &Path, inputs: &Inputs) {
     let control = ControlListener::bind(&runtime.join("eon.sock")).unwrap();
     state.start_pump =
         crate::start_pump::StartPump::new(control.try_clone_listener(), Arc::clone(&log));
+    let header = crate::checkpoint::Header {
+        namespace: root.to_str().unwrap().into(),
+        generation: LIFE.into(),
+        created_build: state.created_build.clone(),
+        active_build: state.active_build.clone(),
+    };
+    let mut old = crate::checkpoint::Checkpoint {
+        header: header.clone(),
+        core: state
+            .workspaces
+            .as_ref()
+            .unwrap()
+            .recovery_core(7, &|id| {
+                crate::supervisor::durability::live_run(&state.sessions, id)
+            })
+            .unwrap(),
+        sections: vec![crate::checkpoint::Section {
+            required: false,
+            name: "future-notes".into(),
+            payload: vec![0xff, 0, 0x80],
+        }],
+    };
+    // Reserve one unused terminal number before Update, as a vanished popup can.
+    old.core.terminal_id_high_water += 1;
+    state
+        .workspaces
+        .as_mut()
+        .unwrap()
+        .advance_recovered_allocator(old.core.terminal_id_high_water)
+        .unwrap();
+    crate::private_file::publish(&runtime.join("recovery.checkpoint"), &old.encode().unwrap())
+        .unwrap();
+    state.start_pump.open_checkpoint(header, Some(old)).unwrap();
+
     let listener = UpdateListener::bind(&runtime, &log).unwrap();
     drop(namespace);
-    let _cleanup = GenerationCleanup {
-        runtime: &runtime,
-        log: &log,
-    };
+    let cleanup = GenerationCleanup::new(&runtime, &log);
     let foreign = update::fault("foreign-fd").then(|| {
         let file = File::create(root.join("foreign")).unwrap();
         rustix::io::fcntl_setfd(&file, rustix::io::FdFlags::empty()).unwrap();
@@ -458,6 +489,7 @@ fn source(root: &Path, inputs: &Inputs) {
         inputs,
         root,
         &lifecycle,
+        &cleanup,
         &runtime,
         LIFE,
         LaunchMode::Workspace,
@@ -610,6 +642,15 @@ done
             .stderr(output);
         if let Some(fault) = fault {
             command.env("EON_UPDATE_TEST_FAULT", fault);
+            if matches!(fault, "checkpoint-writer-gate" | "checkpoint-rename-gate") {
+                command.env("EON_TEST_STOP_WRITER_GATE", root.join("worker.sock"));
+            }
+            if fault == "checkpoint-unlink-sync" {
+                command.env(
+                    "EON_TEST_STOP_FAIL_DIR_SYNC",
+                    generation_directory(&root, LIFE),
+                );
+            }
             let helper = fault.strip_prefix("held-").and_then(|hold| match hold {
                 "zoxide" => Some((hold, "zoxide")),
                 "codex" => Some((hold, "codexbar")),
@@ -759,6 +800,55 @@ echo '{{}}'
 
     fn commit(&self, request: &Preflight) -> UnixStream {
         self.send(&request.encode_commit().unwrap())
+    }
+
+    fn verify_next_checkpoint(&self, build: &str) {
+        use eon_workspace_protocol::v52::{Action, Response};
+        let header = crate::checkpoint::Header {
+            namespace: self.root.to_str().unwrap().into(),
+            generation: LIFE.into(),
+            created_build: current_generation(&inputs(&self.root, "a")).unwrap(),
+            active_build: build.to_owned(),
+        };
+        let read = || {
+            crate::checkpoint::Checkpoint::decode(
+                &fs::read(self.path("recovery.checkpoint")).unwrap(),
+                &header,
+                &[],
+            )
+            .unwrap()
+        };
+        let before = read();
+        assert!(before.core.revision >= 7);
+        let pane = &before.core.sessions[0].tabs[0].columns[0].panes[0].id;
+        let reply = crate::control::send_action(
+            &self.path("eon.sock"),
+            Action::RenamePane {
+                pane: pane.clone(),
+                name: Some("continued".into()),
+                tag: None,
+            },
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                reply,
+                crate::control::ControlResponse::Workspace(Response::Snapshot(_))
+            ),
+            "{reply:?}"
+        );
+        let after = read();
+        assert!(after.core.revision > before.core.revision);
+        assert!(after.core.terminal_id_high_water >= before.core.terminal_id_high_water);
+        assert_eq!(
+            after.core.sessions[0].tabs[0].columns[0].panes[0]
+                .pinned_name
+                .as_deref(),
+            Some("continued")
+        );
+        assert_eq!(after.sections.len(), 1);
+        assert_eq!(after.sections[0].name, "future-notes");
+        assert_eq!(after.sections[0].payload, [0xff, 0, 0x80]);
     }
 
     fn record(&self, terminal: usize) -> PathBuf {
@@ -1010,6 +1100,7 @@ fn update_keeps_exact_resources_and_reaps_the_exiting_host() {
         platform::process(ending.process_id).unwrap().is_none()
     });
     assert!(platform::process(program).unwrap().is_some());
+    fixture.verify_next_checkpoint(&b.active_build);
     fixture.stop();
     until("remaining host and PTY program stop", || {
         platform::process(live.process_id).unwrap().is_none()
@@ -1091,6 +1182,7 @@ fn update_refuses_before_or_after_exec_without_destroying_work() {
         ("host-version", false, false),
         ("malformed-import", true, false),
         ("restore", true, false),
+        ("checkpoint-rename", true, false),
         ("venus-identity", true, true),
     ] {
         let mut fixture = Fixture::start(Some(fault), false, attached);
@@ -1106,7 +1198,10 @@ fn update_refuses_before_or_after_exec_without_destroying_work() {
             fixture.preflight(&request);
         }
         let response = fixture.read(fixture.commit(&request));
-        if fault == "host-version" || fault == "exec-return" || fault == "restore" {
+        if matches!(
+            fault,
+            "host-version" | "exec-return" | "restore" | "checkpoint-rename"
+        ) {
             let refusal = Refused::decode(&response, eonu::Direction::Reply)
                 .unwrap_or_else(|error| panic!("{fault}: {error} {}", fixture.transcript()));
             let expected = if fault == "host-version" {
@@ -1115,6 +1210,27 @@ fn update_refuses_before_or_after_exec_without_destroying_work() {
                 Code::Internal
             };
             assert_eq!(refusal.code, expected, "{refusal:?}");
+            if fault == "checkpoint-rename" {
+                assert!(
+                    refusal
+                        .detail
+                        .contains("injected checkpoint rename failure"),
+                    "{refusal:?}"
+                );
+                let source = crate::checkpoint::Header {
+                    namespace: fixture.root.to_str().unwrap().into(),
+                    generation: LIFE.into(),
+                    created_build: a.created_build.clone(),
+                    active_build: a.active_build.clone(),
+                };
+                let saved = crate::checkpoint::Checkpoint::decode(
+                    &fs::read(fixture.path("recovery.checkpoint")).unwrap(),
+                    &source,
+                    &[],
+                )
+                .unwrap();
+                assert_eq!(saved.core.revision, 7);
+            }
         } else {
             assert!(response.is_empty(), "{fault}");
         }
@@ -1159,6 +1275,7 @@ fn update_refuses_before_or_after_exec_without_destroying_work() {
                 assert_eq!(last.refusal, Some(refusal.code));
                 assert_eq!(last.detail, refusal.detail);
                 assert!(last.detail.contains("cannot replace the supervisor"));
+                fixture.verify_next_checkpoint(&still_a.active_build);
             }
             fixture.stop();
         }
@@ -1298,7 +1415,7 @@ fn update_cannot_audit_while_an_observer_is_between_socket_and_cloexec() {
 /// another EONW before dispatch. The Stop after it is the window's one Stop.
 #[test]
 fn update_drains_a_held_lease_and_leaves_queued_clients_to_their_owner() {
-    use eon_workspace_protocol::v51::{
+    use eon_workspace_protocol::v52::{
         Action, Request, Response, VERSION, WorkspaceAction, decode_response, encode_request,
     };
     use rustix::process::{Pid, Signal, kill_process};
@@ -1339,7 +1456,7 @@ fn update_drains_a_held_lease_and_leaves_queued_clients_to_their_owner() {
         Response::Snapshot(snapshot) => snapshot,
         other => panic!("{other:?}\n{}", fixture.transcript()),
     };
-    let names = |snapshot: &eon_workspace_protocol::v51::Snapshot| {
+    let names = |snapshot: &eon_workspace_protocol::v52::Snapshot| {
         snapshot
             .workspaces
             .iter()
@@ -1412,3 +1529,5 @@ fn update_drains_a_held_lease_and_leaves_queued_clients_to_their_owner() {
     assert_eq!(fixture.live_host(1), host);
     fixture.stop();
 }
+
+mod recovery_stop;

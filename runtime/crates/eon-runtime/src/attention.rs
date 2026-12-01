@@ -6,7 +6,7 @@
 mod helpers;
 
 use super::sessions::{self, ProgramStatusRead, RunningSession};
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     self as eonw, Action, AttentionKind, AttentionRecord, AttentionState as State, Sidebar,
     Snapshot,
 };
@@ -67,6 +67,13 @@ impl Target {
             .iter()
             .find(|item| item.id == entry)
             .map(|item| item.label.as_str())
+            .or_else(|| {
+                workspace.tabs[self.tab]
+                    .popups
+                    .iter()
+                    .find(|popup| popup.id == self.id)
+                    .and_then(|popup| popup.saved_label.as_deref())
+            })
     }
 
     /// The notice uses explicit names, without the terminal-derived pane label.
@@ -120,13 +127,28 @@ pub(super) fn targets(workspaces: &[Snapshot]) -> (Vec<Target>, Option<String>) 
             let panes = tab.panes().map(|pane| {
                 let focused =
                     tab.selected_popup.is_none() && tab.selected_pane.as_ref() == Some(&pane.id);
-                (&pane.id, &pane.session, None, focused)
+                (
+                    &pane.id,
+                    &pane.session,
+                    None,
+                    focused,
+                    pane.stopped_reason.is_none(),
+                )
             });
             let popups = tab.popups.iter().map(|popup| {
                 let focused = tab.selected_popup.as_ref() == Some(&popup.id);
-                (&popup.id, &popup.session, Some(&popup.entry), focused)
+                (
+                    &popup.id,
+                    &popup.session,
+                    Some(&popup.entry),
+                    focused,
+                    popup.stopped_reason.is_none(),
+                )
             });
-            for (position, (id, session, entry, focused)) in panes.chain(popups).enumerate() {
+            for (position, (id, session, entry, focused, live)) in panes.chain(popups).enumerate() {
+                if !live {
+                    continue;
+                }
                 if active && focused {
                     focus = Some(session.clone());
                 }
@@ -1238,7 +1260,7 @@ mod tests {
     use super::*;
     use crate::test_support::TempDir;
     use ProgramState::{Blocked, Done, Error, Idle, Working};
-    use eon_workspace_protocol::v51::{Column, Pane, Popup, PopupGeometry, Tab};
+    use eon_workspace_protocol::v52::{Column, Pane, Popup, PopupGeometry, Tab};
     use rustix::process::{Pid, Signal, kill_process};
     use std::{slice, thread};
 
@@ -1283,6 +1305,7 @@ mod tests {
     /// each terminal is named by its session.
     fn tab(id: &str, panes: &[&str], popups: &[(&str, &str)], shown: Option<&str>) -> Tab {
         Tab {
+            inert: false,
             id: id.into(),
             directory: b"/".to_vec(),
             pending: false,
@@ -1292,6 +1315,7 @@ mod tests {
                 panes: panes
                     .iter()
                     .map(|session| Pane {
+                        stopped_reason: None,
                         label: format!("pane-{session}"),
                         pinned_name: None,
                         tag: None,
@@ -1307,6 +1331,10 @@ mod tests {
             popups: popups
                 .iter()
                 .map(|(entry, session)| Popup {
+                    stopped_reason: None,
+                    catalog_missing: false,
+                    launch_directory: None,
+                    saved_label: None,
                     id: format!("popup-{session}"),
                     entry: (*entry).into(),
                     session: (*session).into(),
@@ -1320,6 +1348,8 @@ mod tests {
 
     fn snapshot(active: &str, tabs: Vec<Tab>) -> Snapshot {
         Snapshot {
+            checkpoint_failure: None,
+            recovery: None,
             focus: None,
             input_lock: crate::fixtures::input_lock(),
             input_locked: false,
@@ -1329,7 +1359,7 @@ mod tests {
             active_build: "g1-00000000000000000000000000000001".into(),
             workspace: "s1".into(),
             active_workspace: "s1".into(),
-            workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+            workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                 id: "s1".into(),
                 persistent_id: Some("s1".into()),
                 registration_error: None,
@@ -2912,7 +2942,7 @@ mod tests {
             managed_environment::{PopupCatalog, PopupCommand, PopupDefinition},
             workspace::{Session, WorkspaceSet},
         };
-        use eon_workspace_protocol::v51::{PopupKey, WorkspaceAction};
+        use eon_workspace_protocol::v52::{PopupKey, WorkspaceAction};
         let mut window = WorkspaceSet::with_recovered_sessions(
             "/runtime".into(),
             "/".into(),
@@ -3122,7 +3152,7 @@ mod tests {
         // carries its own rollup.
         let mut reply = before[1].clone();
         reply.workspaces = ["s1", "s2"]
-            .map(|id| eon_workspace_protocol::v51::WorkspaceInfo {
+            .map(|id| eon_workspace_protocol::v52::WorkspaceInfo {
                 id: id.into(),
                 persistent_id: Some(id.into()),
                 registration_error: None,
@@ -3372,7 +3402,7 @@ mod tests {
     #[test]
     fn a_subscriber_reads_attention_in_the_turn_that_applies_it() {
         use crate::{events::Projection, subscriptions::Subscribers};
-        use eon_workspace_protocol::v51::{
+        use eon_workspace_protocol::v52::{
             Change, EventKind, Filter, HEADER_BYTES, SubscriptionMessage, declared_message_len,
             decode_subscription_message,
         };
@@ -3600,7 +3630,7 @@ mod tests {
 
     #[test]
     fn busy_needs_the_default_shell_a_child_foreground_and_a_fresh_reply() {
-        use eon_workspace_protocol::v51::{PopupEntry, PopupKey, TargetId};
+        use eon_workspace_protocol::v52::{PopupEntry, PopupKey, TargetId};
         let root = TempDir::new();
         let mut sessions: Vec<_> = (1..=12)
             .map(|number| {

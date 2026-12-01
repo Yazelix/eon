@@ -18,7 +18,7 @@ pub(crate) fn header_workspace(
     step: usize,
 ) -> crate::WorkspaceScene {
     use crate::{HeaderText, WorkspaceScene};
-    use eon_workspace_protocol::v51::{
+    use eon_workspace_protocol::v52::{
         ALT, Popup, PopupEntry, PopupGeometry, PopupKey, SHIFT, Shortcut, Sidebar, Snapshot, Tab,
         WorkspaceInfo,
     };
@@ -30,6 +30,8 @@ pub(crate) fn header_workspace(
     };
     let build = "g1-00000000000000000000000000000001";
     let snapshot = Snapshot {
+        recovery: None,
+        checkpoint_failure: None,
         focus: None,
         released_shortcuts: Default::default(),
         input_locked: false,
@@ -53,6 +55,7 @@ pub(crate) fn header_workspace(
             recency: 0,
         }],
         tabs: vec![Tab {
+            inert: false,
             id: "t1".into(),
             directory: b"/tmp".to_vec(),
             pending: false,
@@ -61,6 +64,10 @@ pub(crate) fn header_workspace(
             columns: vec![],
             attention_rollup: None,
             popups: vec![Popup {
+                catalog_missing: false,
+                saved_label: None,
+                launch_directory: None,
+                stopped_reason: None,
                 id: "u1".into(),
                 entry: "agent".into(),
                 session: "popup".into(),

@@ -284,10 +284,10 @@ pub(super) fn import(
 // EONU's own bounds must cover what a window can hold; an owner raising its
 // bound breaks this build and forces an EONU decision (eon-t3fyd.7).
 const _: () = {
-    use eon_workspace_protocol::{update as eonu, v51};
-    assert!(eonu::MAX_HOSTS >= v51::MAX_SESSIONS);
+    use eon_workspace_protocol::{update as eonu, v52};
+    assert!(eonu::MAX_HOSTS >= v52::MAX_SESSIONS);
     assert!(eonu::MAX_ID_BYTES >= orbit_protocol::management::MAX_ID_BYTES);
-    assert!(eonu::MAX_PATH_BYTES >= v51::MAX_DIRECTORY_BYTES);
+    assert!(eonu::MAX_PATH_BYTES >= v52::MAX_DIRECTORY_BYTES);
     assert!(eonu::MAX_CHECKPOINT_BYTES >= crate::checkpoint::MAX_BYTES);
 };
 
@@ -315,7 +315,7 @@ impl SupervisorState {
             active_build: self.active_build.clone(),
             active_launcher: launcher,
             // The one place EONU learns the workspace version: as a number.
-            eonw: eon_workspace_protocol::v51::VERSION,
+            eonw: eon_workspace_protocol::v52::VERSION,
             eonr: crate::checkpoint::VERSION,
             update_schema: update::SCHEMA,
             presentation: if self.venus.is_some() {
@@ -373,14 +373,25 @@ impl SupervisorState {
         };
         let captured = u64::try_from(boot.as_nanos())
             .map_err(|_| Error::Unsettled("the boot clock exceeds the checkpoint"))?;
-        let (core, mut update) = model::capture(
+        let (revision, optional) = self.checkpoint_export()?;
+        let (mut core, mut update) = model::capture(
             workspaces,
             &self.sessions,
             Some(attention),
-            1,
+            revision,
             now,
             captured,
         )?;
+        if let Some(committed) = self.start_pump.committed_checkpoint() {
+            core.terminal_id_high_water = core
+                .terminal_id_high_water
+                .max(committed.core.terminal_id_high_water);
+            if core != committed.core {
+                return Err(Error::Unsettled(
+                    "the captured topology differs from its durable revision",
+                ));
+            }
+        }
         update.supervisor =
             Supervisor {
                 started_at_ms: self.started_at,
@@ -406,7 +417,7 @@ impl SupervisorState {
             header: header.clone(),
             range: update.allocator.range,
         };
-        let bytes = update::encode(header, core, &update, Vec::new())?;
+        let bytes = update::encode(header, core, &update, optional)?;
         Ok(Export { bytes, scope })
     }
 
@@ -414,9 +425,24 @@ impl SupervisorState {
     /// completes it; the owners' own refusals follow in `model::capture`. A
     /// new owner with work in flight joins this list.
     fn unsettled(&mut self) -> Option<&'static str> {
+        if !matches!(
+            self.start_pump.durability.initial_retry,
+            super::durability::InitialRetry::None
+        ) {
+            return Some(
+                "the first pane is retrying a consumed terminal ID or still owns its exit status",
+            );
+        }
         let (Some(workspaces), Some(_)) = (&self.workspaces, &self.attention) else {
             return Some("only a full Eon window can be updated");
         };
+        if workspaces.has_recovery_report()
+            || self.start_pump.durability.last_checkpoint_failure.is_some()
+        {
+            return Some(
+                "the Update schema cannot carry this window's recovery or checkpoint diagnostic",
+            );
+        }
         let runtime = workspaces.runtime_directory().to_owned();
         let checks: [(bool, &'static str); 10] = [
             (self.stopping.is_some(), "the window is stopping"),
