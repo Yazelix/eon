@@ -5,7 +5,7 @@ use super::{
     managed_environment, platform,
     private_file::{self, Kind, owned},
     supervisor::{
-        LaunchMode, SESSION_CLEANUP_TIMEOUT, effective_uid, request_id, status_code, stop,
+        LaunchMode, SESSION_CLEANUP_TIMEOUT, effective_uid, status_code, stop,
         validate_private_directory,
     },
 };
@@ -2116,38 +2116,6 @@ impl From<String> for StartFailure {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn start_orbit(
-    inputs: &Inputs,
-    config: &Path,
-    socket: &Path,
-    session_id: &str,
-    component_generation: &str,
-    directory: &Path,
-    child: &[OsString],
-    tab: Option<&str>,
-    log: &DiagnosticLog,
-    deadline: Instant,
-    failed_starts: &mut FailedStarts,
-    wait: &mut dyn FnMut(Instant),
-) -> Result<RunningSession, StartFailure> {
-    start_orbit_with_id(
-        &request_id(),
-        inputs,
-        config,
-        socket,
-        session_id,
-        component_generation,
-        directory,
-        child,
-        tab,
-        log,
-        deadline,
-        failed_starts,
-        wait,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn start_orbit_with_id(
     run_id: &str,
     inputs: &Inputs,
     config: &Path,
@@ -4833,6 +4801,7 @@ pub(crate) mod tests {
         inputs.orbit = orbit.into();
         let log = DiagnosticLog::open_in(Ok(runtime.join("launch-logs")), "g1-test", "eon");
         super::start_orbit(
+            &crate::supervisor::request_id(),
             &inputs,
             runtime,
             &crate::workspace::terminal_endpoint(runtime, number),
@@ -5008,6 +4977,7 @@ pub(crate) mod tests {
         inputs.orbit = launcher;
         let log = DiagnosticLog::open_in(Ok(root.join("launch-logs")), "g1-test", "eon");
         let error = super::start_orbit(
+            &crate::supervisor::request_id(),
             &inputs,
             &root,
             &root.join("orbit.sock"),

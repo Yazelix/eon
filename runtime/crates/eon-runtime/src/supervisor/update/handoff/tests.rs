@@ -188,6 +188,20 @@ fn update_process() {
         preflight::reply_for_test(&inputs, &lifetime, &mut out);
         return;
     }
+    if env::var_os("EON_TEST_RECOVER_ADOPTED").is_some() {
+        inputs.venus = root.join("recovery-venus");
+        let result = launch_current(
+            &inputs,
+            LaunchMode::Workspace,
+            &[],
+            true,
+            false,
+            "eon",
+            &LaunchOptions::default(),
+        );
+        assert_eq!(result, Ok(0));
+        return;
+    }
     if mode == "a" {
         if update::fault("fresh-launch-fd") || update::fault("fresh-launch-display") {
             fresh_source(&root, inputs);
@@ -342,6 +356,7 @@ fn source(root: &Path, inputs: &Inputs) {
     .map(|(number, action)| {
         let command = format!("echo \"$$\" > \"$EON_TEST_HANDOFF_ROOT/pty-{number}\"; {action}");
         sessions::start_orbit(
+            &crate::supervisor::request_id(),
             inputs,
             root,
             &crate::workspace::terminal_endpoint(&runtime, number),
@@ -475,6 +490,9 @@ fn source(root: &Path, inputs: &Inputs) {
         .unwrap();
     crate::private_file::publish(&runtime.join("recovery.checkpoint"), &old.encode().unwrap())
         .unwrap();
+    if update::fault("captured-topology") {
+        old.core.sessions[0].tabs[0].columns[0].panes[0].pinned_name = Some("different".into());
+    }
     state.start_pump.open_checkpoint(header, Some(old)).unwrap();
 
     let listener = UpdateListener::bind(&runtime, &log).unwrap();
@@ -1173,6 +1191,237 @@ fn update_does_not_send_a_second_reply_or_report_attached_admission_early() {
         );
         fixture.stop();
     }
+}
+
+pub(super) fn adoption_directory_sync(
+    checkpoint: &Path,
+) -> Result<(), crate::private_file::PublishError> {
+    if update::fault("checkpoint-adoption-conflict") {
+        fs::write(checkpoint, b"conflicting checkpoint").unwrap();
+    } else if !update::fault("checkpoint-adoption-sync") {
+        return Ok(());
+    }
+    Err(crate::private_file::PublishError::Failed(
+        "injected target directory sync failure".into(),
+    ))
+}
+
+#[test]
+fn update_cannot_report_refusal_for_conflicting_readback_or_failed_rollback() {
+    for fault in ["checkpoint-adoption-conflict", "checkpoint-rename"] {
+        let mut fixture = Fixture::start(Some(fault), true, false);
+        let request = fixture.request(16);
+        let original = fs::read(fixture.path("recovery.checkpoint")).unwrap();
+        let host = fixture.live_host(1);
+        fixture.preflight(&request);
+        let reply = fixture.commit(&request);
+        until("target exec", || fixture.root.join("entered-b").exists());
+        // A competing owner of A prevents rollback after B's identity has been published.
+        let _competing = if fault == "checkpoint-rename" {
+            let id = &request.expected_active_build;
+            let lock = lock_supervisor_lifecycle(&supervisor_lock_path(&fixture.root, id)).unwrap();
+            prepare_runtime(&generation_directory(&fixture.root, id)).unwrap();
+            Some(lock)
+        } else {
+            None
+        };
+        fs::write(fixture.root.join("release"), "").unwrap();
+        assert!(fixture.read(reply).is_empty(), "{fault}");
+        fixture.wait();
+        let detail = fs::read_to_string(fixture.root.join("result")).unwrap();
+        assert!(
+            detail.contains("cannot establish write ownership") && detail.contains(LIFE),
+            "{detail}"
+        );
+        assert_eq!(
+            Identity::read(fixture.path("identity").parent().unwrap())
+                .unwrap()
+                .unwrap()
+                .active_build,
+            request.target_build
+        );
+        assert_eq!(
+            fs::read(fixture.path("recovery.checkpoint")).unwrap(),
+            if fault == "checkpoint-rename" {
+                original
+            } else {
+                b"conflicting checkpoint".to_vec()
+            }
+        );
+        assert_eq!(fixture.live_host(1), host);
+    }
+}
+
+#[test]
+fn update_uncertain_target_save_keeps_one_owner_and_gates_external_effects() {
+    use crate::control::{ControlResponse::Workspace, send_action};
+    use eon_workspace_protocol::v52::{Action, Response, TerminalInput, WorkspaceAction};
+    for restart in [false, true] {
+        let mut fixture = Fixture::start(Some("checkpoint-adoption-sync"), false, false);
+        let host = fixture.live_host(1);
+        let pty = fixture.pty(1);
+        let request = fixture.request(12);
+        let socket = fixture.path("eon.sock");
+        fs::write(fixture.path("hold-sync"), "").unwrap();
+        fixture.preflight(&request);
+        assert!(fixture.read(fixture.commit(&request)).is_empty());
+        let observed = fixture.inspect();
+        let last = observed.last.unwrap();
+        assert_eq!(last.request, request.request);
+        assert_eq!(last.operation, Operation::Commit);
+        assert!(last.detail.contains("save unconfirmed"));
+        assert_eq!(observed.active_build, request.target_build);
+        assert_eq!(fixture.live_host(1), host);
+        let registry = Registry::in_test_directory(fixture.root.join("state/eon/sessions"));
+        let members = registry.list().unwrap();
+        let action = |action| send_action(&socket, action).unwrap();
+        let inspect = || match action(Action::Workspace(WorkspaceAction::Inspect)) {
+            Workspace(Response::Snapshot(snapshot)) => snapshot,
+            other => panic!("cannot inspect adopted window: {other:?}"),
+        };
+        assert!(
+            inspect()
+                .checkpoint_failure
+                .unwrap()
+                .detail
+                .contains("save unconfirmed")
+        );
+        assert!(matches!(
+            action(Action::SendTerminal {
+                target: "p1".into(),
+                input: TerminalInput::Paste("q".into()),
+                force: true
+            }),
+            Workspace(Response::Sent(_))
+        ));
+        assert!(matches!(
+            action(Action::Workspace(WorkspaceAction::NewWorkspace { name: Some("never-created".into()), focus: false })),
+            Workspace(Response::Failure(ref e)) if e.detail.contains("save unconfirmed")
+        ));
+        assert_eq!(registry.list().unwrap(), members);
+        assert_eq!(fixture.inspect().hosts, observed.hosts);
+        // A later admitted Preflight owns last; its result cannot identify the old Commit.
+        let mut later = request.clone();
+        later.request = [13; 16];
+        later
+            .expected_active_build
+            .clone_from(&request.target_build);
+        later
+            .target_build
+            .clone_from(&request.expected_active_build);
+        later.target_wrapper = bin(&fixture.root, "a")
+            .join("eon")
+            .into_os_string()
+            .into_vec();
+        let refused = fixture.read(fixture.send(&later.encode().unwrap()));
+        assert_eq!(
+            Refused::decode(&refused, eonu::Direction::Reply)
+                .unwrap()
+                .code,
+            Code::Unsettled
+        );
+        let recent = fixture.inspect().last.unwrap();
+        assert_eq!(
+            (recent.request, recent.operation),
+            (later.request, Operation::Preflight)
+        );
+        assert!(inspect().checkpoint_failure.is_some());
+        if restart {
+            fixture.child.kill().unwrap();
+            fixture.child.wait().unwrap();
+            let lock = NamespaceLock::acquire(&fixture.root).unwrap();
+            assert_eq!(lock.select(&request.expected_active_build).unwrap(), None);
+            assert_eq!(
+                lock.select(&request.target_build).unwrap().as_deref(),
+                Some(LIFE)
+            );
+            drop(lock);
+            sessions::tests::script(
+                &fixture.root.join("recovery-venus"),
+                "#!/bin/sh\nif [ \"$EON_VENUS_PRESENTATION_CONTROL\" = stdin-ready-focus-v2 ]; then printf ready-v1; fi\nexec cat >/dev/null\n",
+            );
+            let log = File::options()
+                .append(true)
+                .open(fixture.root.join("transcript"))
+                .unwrap();
+            fixture.child = Command::new(bin(&fixture.root, "b").join("eon"))
+                .env("EON_TEST_HANDOFF_ROOT", &fixture.root)
+                .env("EON_TEST_RECOVER_ADOPTED", "1")
+                .env("EON_RUNTIME_DIR", &fixture.root)
+                .env("XDG_STATE_HOME", fixture.root.join("state"))
+                .env("EON_CONFIG_HOME", &fixture.root)
+                .env("HOME", &fixture.root)
+                .env_remove(WINDOW_RUNTIME)
+                .stdin(Stdio::null())
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .spawn()
+                .unwrap();
+            until("fresh B recovery", || {
+                fixture.assert_running();
+                crate::update::inspect(
+                    fixture.path("eon.sock").parent().unwrap(),
+                    Instant::now() + Duration::from_millis(150),
+                )
+                .is_ok_and(|row| {
+                    row.active_build == request.target_build
+                        && row.hosts.len() == observed.hosts.len()
+                })
+            });
+            assert_eq!(fixture.live_host(1), host);
+            assert_eq!(fixture.pty(1), pty);
+        } else {
+            fs::remove_file(fixture.path("hold-sync")).unwrap();
+            fixture.verify_next_checkpoint(&request.target_build);
+            assert!(inspect().checkpoint_failure.is_none());
+        }
+        fixture.stop();
+    }
+}
+
+#[test]
+fn update_refuses_independently_changed_captured_or_durable_topology() {
+    let mut fixture = Fixture::start(Some("captured-topology"), false, false);
+    let request = fixture.request(14);
+    let reply = fixture.read(fixture.send(&request.encode().unwrap()));
+    let refusal = Refused::decode(&reply, eonu::Direction::Reply).unwrap();
+    assert!(
+        refusal.detail.contains("the captured topology differs"),
+        "{refusal:?}"
+    );
+    fixture.stop();
+
+    let mut fixture = Fixture::start(None, true, false);
+    let request = fixture.request(15);
+    fixture.preflight(&request);
+    let reply = fixture.commit(&request);
+    until("target exec", || fixture.root.join("entered-b").exists());
+    let path = fixture.path("recovery.checkpoint");
+    let header = Header {
+        namespace: fixture.root.to_str().unwrap().into(),
+        generation: LIFE.into(),
+        created_build: request.expected_active_build.clone(),
+        active_build: request.expected_active_build.clone(),
+    };
+    let mut saved =
+        crate::checkpoint::Checkpoint::decode(&fs::read(&path).unwrap(), &header, &[]).unwrap();
+    saved.sections[0].payload.push(9);
+    crate::private_file::publish(&path, &saved.encode().unwrap()).unwrap();
+    fs::write(fixture.root.join("release"), "").unwrap();
+    let refusal = Refused::decode(&fixture.read(reply), eonu::Direction::Reply).unwrap();
+    assert!(
+        refusal.detail.contains("the durable checkpoint differs"),
+        "{refusal:?}"
+    );
+    assert_eq!(
+        Identity::read(path.parent().unwrap())
+            .unwrap()
+            .unwrap()
+            .active_build,
+        request.expected_active_build
+    );
+    assert_eq!(fs::read(path).unwrap(), saved.encode().unwrap());
+    fixture.wait();
 }
 
 #[test]

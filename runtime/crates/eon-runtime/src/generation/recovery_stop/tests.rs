@@ -50,7 +50,7 @@ fn build_lookup_does_not_lose_an_independent_sync_failure() {
             .require_available(B, A)
             .unwrap_err();
         assert!(
-            failure.contains("injected generation directory sync failure"),
+            failure.contains("already occupies another lifetime"),
             "{failure}"
         );
         return;
@@ -68,11 +68,18 @@ fn build_lookup_does_not_lose_an_independent_sync_failure() {
     let archive = runtime.join(archive_name(1));
     private_file::publish(&archive, b"preserved").unwrap();
     let result = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "generation::recovery_stop::tests::build_lookup_does_not_lose_an_independent_sync_failure"])
+        .args(["--exact", "generation::recovery_stop::tests::build_lookup_does_not_lose_an_independent_sync_failure", "--nocapture"])
         .env("EON_TEST_STOP_LOOKUP_ROOT",&root)
         .env("EON_TEST_STOP_FAIL_DIR_SYNC",&runtime)
         .output().unwrap();
     assert!(result.status.success(), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stdout)
+            .contains("injected generation directory sync failure")
+            || String::from_utf8_lossy(&result.stderr)
+                .contains("injected generation directory sync failure"),
+        "{result:?}"
+    );
     assert!(
         !runtime.join("identity").exists(),
         "fault occurs after metadata unlink"
@@ -83,6 +90,8 @@ fn build_lookup_does_not_lose_an_independent_sync_failure() {
         lookup().is_err(),
         "identity-less B with residue must remain occupied"
     );
+    let unrelated = NamespaceLock::acquire(&root).unwrap().select(A).unwrap();
+    assert!(unrelated.is_none(), "B residue must not occupy build A");
     fs::remove_file(residue).unwrap();
     lookup().unwrap();
     assert_eq!(fs::read(archive).unwrap(), b"preserved");

@@ -1,5 +1,6 @@
 //! Crash recovery uses only the topology core and independently acquired Orbit runs.
 use super::*;
+use crate::checkpoint::recovery::Damage;
 use crate::checkpoint::{self as disk, Core, Run, RunKind};
 use crate::sessions::RunningSession;
 use eon_workspace_protocol::v52::{Recovery, StoppedReason};
@@ -8,7 +9,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 #[derive(Clone, Default, Debug, PartialEq)]
 pub(super) struct SavedWorkspace {
     pub(super) expected_registration: Option<String>,
-    from_checkpoint: bool,
+    pub(super) registration_saved: bool,
+    pub(super) registration_due: bool,
     pub(super) saved_empty_tabs: HashSet<String>,
     pub(super) stopped: BTreeMap<String, Run>,
     pub(super) labels: BTreeMap<String, String>,
@@ -109,7 +111,7 @@ impl Workspace {
                 self.recovered
                     .expected_registration
                     .clone()
-                    .filter(|_| self.recovered.from_checkpoint)
+                    .filter(|_| self.recovered.registration_saved)
             }),
             active_tab: self.tabs.get(self.active).map(|tab| tab.id.clone()),
             tabs,
@@ -190,9 +192,64 @@ impl WorkspaceSet {
             .find(|workspace| workspace.id == target && workspace.persistent_id.is_none())?;
         Some(match &member.recovered.expected_registration {
             Some(id) => Operation::Lookup(id.clone()),
-            None if !member.recovered.from_checkpoint => Operation::Register,
-            None => return None,
+            None => Operation::Register,
         })
+    }
+
+    pub(crate) fn registration_unavailable(&mut self, error: Failure) {
+        for member in &mut self.workspaces {
+            if member.persistent_id.is_none() {
+                member.registration_error = Some(error.clone());
+            }
+        }
+    }
+
+    pub(crate) fn has_saved_registrations(&self) -> bool {
+        self.workspaces
+            .iter()
+            .any(|w| w.recovered.registration_saved)
+    }
+
+    pub(crate) fn queue_registration(&mut self, target: &str) {
+        if let Some(member) = self.workspaces.iter_mut().find(|w| w.id == target) {
+            member.recovered.registration_due = true;
+        }
+    }
+
+    pub(crate) fn next_registration(&mut self) -> Option<(String, Operation)> {
+        let member = self
+            .workspaces
+            .iter_mut()
+            .find(|w| w.persistent_id.is_none() && w.recovered.registration_due)?;
+        member.recovered.registration_due = false;
+        let target = member.id.clone();
+        let operation = self.recovery_registration(&target)?;
+        Some((target, operation))
+    }
+
+    pub(crate) fn restore_registrations(&mut self, result: Result<Vec<Registration>, Failure>) {
+        for member in &mut self.workspaces {
+            if !member.recovered.registration_saved || member.persistent_id.is_some() {
+                continue;
+            }
+            let id = member.recovered.expected_registration.as_ref().unwrap();
+            match &result {
+                Ok(records) => match records.iter().find(|r| &r.id == id) {
+                    Some(record) => {
+                        member.persistent_id = Some(record.id.clone());
+                        member.name.clone_from(&record.name);
+                        member.registration_error = None;
+                    }
+                    None => {
+                        member.registration_error = Some(action_error(
+                            "session-registry",
+                            "recovered registration is missing",
+                        ))
+                    }
+                },
+                Err(error) => member.registration_error = Some(error.clone()),
+            }
+        }
     }
 
     /// All live records have passed C15 acquisition. Only matching pairs can occupy saved slots.
@@ -205,36 +262,29 @@ impl WorkspaceSet {
         home: Option<PathBuf>,
         directory: &Path,
         catalog: PopupCatalog,
-    ) -> Result<(Self, Option<String>), String> {
+    ) -> Result<(Self, Option<String>), Damage> {
         let acquired: HashMap<_, _> = sessions.iter().map(|s| (s.id.as_str(), s)).collect();
         let mut claimed = HashSet::new();
         let mut slots = 0usize;
-        let registrations = match &registry {
-            Some(r) => r.list().map_err(|error| error.into_control()),
-            None => Err(action_error(
-                "session-registry",
-                "session registry is unavailable",
-            )),
-        };
         let mut members = Vec::with_capacity(core.sessions.len());
         for saved in &core.sessions {
             if saved.tabs.is_empty() {
-                return Err("invalid: saved session has no tabs".into());
+                return Err(Damage::Invalid("saved session has no tabs".into()));
             }
             let mut state = SavedWorkspace {
-                from_checkpoint: true,
+                registration_saved: saved.persistent_id.is_some(),
+                registration_due: saved.persistent_id.is_none(),
                 expected_registration: saved.persistent_id.clone(),
                 ..Default::default()
             };
-            let mut restore_run = |id: &str, run: &Run| -> Result<Session, String> {
+            let mut restore_run = |id: &str, run: &Run| -> Result<Session, Damage> {
                 slots += 1;
                 let endpoint = if let Some(live) = acquired.get(run.terminal_id.as_str()) {
                     if live.run_id() != run.run_id {
                         // Both identities cannot share a terminal-N in a fresh valid core.
-                        return Err(
-                            "invalid: saved slot and acquired run disagree on terminal identity"
-                                .into(),
-                        );
+                        return Err(Damage::Invalid(
+                            "saved slot and acquired run disagree on terminal identity".into(),
+                        ));
                     }
                     claimed.insert(live.id.as_str());
                     live.endpoint.clone()
@@ -266,7 +316,7 @@ impl WorkspaceSet {
                     let expanded = panes
                         .iter()
                         .position(|p| p.id == column.expanded)
-                        .ok_or("invalid: missing expanded pane")?;
+                        .ok_or_else(|| Damage::Invalid("missing expanded pane".into()))?;
                     columns.push(Column { panes, expanded });
                 }
                 let mut popups = Vec::new();
@@ -297,27 +347,15 @@ impl WorkspaceSet {
                     covered_popup: None,
                 });
             }
-            let registration = registrations.as_ref().ok().and_then(|records| {
-                records
-                    .iter()
-                    .find(|r| Some(&r.id) == saved.persistent_id.as_ref())
-            });
-            let error = if registration.is_none() {
-                Some(registrations.as_ref().err().cloned().unwrap_or_else(|| {
-                    action_error(
-                        "session-registry",
-                        "saved session registration is unconfirmed",
-                    )
-                }))
-            } else {
-                None
-            };
             members.push(Workspace {
                 recovered: state,
                 id: saved.id.clone(),
-                persistent_id: registration.map(|r| r.id.clone()),
-                registration_error: error,
-                name: registration.and_then(|r| r.name.clone()),
+                persistent_id: None,
+                registration_error: Some(action_error(
+                    "registry-busy",
+                    "restored session registration is pending",
+                )),
+                name: None,
                 catalog: catalog.clone(),
                 home: home.clone(),
                 active: tabs
@@ -343,9 +381,7 @@ impl WorkspaceSet {
         if slots + extras.len() > MAX_SESSIONS
             || (!extras.is_empty() && members.len() == eon_workspace_protocol::v52::MAX_WORKSPACES)
         {
-            return Err(
-                "over-capacity: saved layout and extra live terminals exceed capacity".into(),
-            );
+            return Err(Damage::Capacity);
         }
         let extra_member = if extras.is_empty() {
             None
@@ -365,7 +401,7 @@ impl WorkspaceSet {
             Some(id)
         };
         if members.is_empty() {
-            return Err("invalid: recovered window has no sessions".into());
+            return Err(Damage::Invalid("recovered window has no sessions".into()));
         }
         let shown = members
             .iter()
@@ -394,7 +430,8 @@ impl WorkspaceSet {
         set.advance_recovered_allocator(
             core.terminal_id_high_water
                 .max(sessions.iter().map(|s| s.number as u64).max().unwrap_or(0)),
-        )?;
+        )
+        .map_err(Damage::Invalid)?;
         Ok((set, extra_member))
     }
 }

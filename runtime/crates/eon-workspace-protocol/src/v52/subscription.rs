@@ -858,7 +858,7 @@ fn encode_change(encoder: &mut Encoder, change: &Change) -> Result<()> {
             encode_state(encoder, *previous);
             encode_attention(encoder, attention.as_ref());
         }
-        Change::RecoveryDegraded(r) => super::encode_recovery(encoder, Some(r)),
+        Change::RecoveryDegraded(r) => super::write_recovery_detail(encoder, r),
         Change::CheckpointFailed(f) => super::write_failure(encoder, f),
         Change::Queue(queue) => encode_queue(encoder, queue),
         Change::Busy { target, busy, name } => {
@@ -943,10 +943,9 @@ fn decode_change(decoder: &mut Decoder<'_>) -> Result<Change> {
             previous: decode_state(decoder, "previous state")?,
             attention: decode_attention(decoder)?,
         },
-        EventKind::Recovery => Change::RecoveryDegraded(super::decode_recovery(decoder)?.ok_or(
-            Error::InvalidValue {
-                field: "degraded recovery",
-            },
+        EventKind::Recovery => Change::RecoveryDegraded(super::read_recovery_detail(
+            decoder,
+            super::RecoveryState::Degraded,
         )?),
         EventKind::Checkpoint => Change::CheckpointFailed(super::decode_failure(decoder)?),
         EventKind::Queue => Change::Queue(decode_queue(decoder)?),

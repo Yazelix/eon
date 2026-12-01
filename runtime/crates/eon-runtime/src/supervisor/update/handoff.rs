@@ -832,6 +832,7 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
             RunningSession::resume_lease(candidate, stream, host, log.orbit_directory().ok())
         })
         .collect();
+    let mut ownership_uncertain = false;
     let restore = (|| {
         if update::fault("restore") {
             return Err(invalid("injected restore failure"));
@@ -890,11 +891,21 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
             .checked_add(1)
             .ok_or_else(|| invalid("checkpoint revision exhausted"))?;
         let next_bytes = source.encode().map_err(io::Error::other)?;
+        // Prepare the writer before changing either canonical name. A thread-start
+        // failure can still leave the source build wholly intact.
+        state
+            .start_pump
+            .open_checkpoint(source.header.clone(), Some(source))
+            .map_err(invalid)?;
         // Stage and sync B's bytes while both canonical files still name A.
         // Only the two renames straddle the ownership change.
         use crate::private_file::{self, PublishError, Stage};
         let mut changing_identity = false;
         let published = private_file::publish_with(&checkpoint_path, &next_bytes, false, |stage| {
+            #[cfg(test)]
+            if stage == Stage::DirectorySync {
+                tests::adoption_directory_sync(&checkpoint_path)?;
+            }
             if stage == Stage::Rename {
                 private_file::revalidate(&checkpoint_path, Some(object))?;
                 changing_identity = true;
@@ -908,31 +919,63 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
             }
             Ok(())
         });
+        let mut pending_save = None;
         if let Err(error) = published {
-            let mut detail = format!("cannot publish target recovery checkpoint: {error:?}");
-            if changing_identity
-                && matches!(error, PublishError::Failed(_))
-                && private_file::revalidate(&checkpoint_path, Some(object)).is_ok()
-                && Identity::read(&runtime).ok().flatten().as_ref() == Some(&next)
-                && let Err(rollback) = namespace.publish_active(&next, &previous, &lifecycle)
-            {
-                detail.push_str(&format!("; cannot restore source identity: {rollback}"));
+            let detail = format!("cannot publish target recovery checkpoint: {error:?}");
+            if !changing_identity {
+                return Err(invalid(detail));
             }
-            return Err(invalid(detail));
+            ownership_uncertain = true;
+            if matches!(error, PublishError::Uncertain(_))
+                && crate::checkpoint::recovery::verify_published(&runtime, &next_bytes, Some(&next))
+                    .is_ok()
+            {
+                log.note(&detail);
+                let notice = "target adopted; save unconfirmed. Resolve storage and make an explicit workspace change to confirm the save.";
+                state.start_pump.adoption_needs_sync(next.clone(), notice);
+                pending_save = Some(notice);
+            } else {
+                // Restore A only while its original checkpoint object and bytes still match.
+                // A failed rollback or conflicting readback cannot certify a pre-effect refusal.
+                if matches!(error, PublishError::Failed(_))
+                    && private_file::revalidate(&checkpoint_path, Some(object)).is_ok()
+                    && private_file::read(&checkpoint_path, crate::checkpoint::MAX_BYTES)
+                        .is_ok_and(|found| found.is_some_and(|(disk, _)| disk == bytes))
+                {
+                    let owner = Identity::read(&runtime).map_err(invalid)?;
+                    if owner.as_ref() == Some(&next) {
+                        namespace
+                            .publish_active(&next, &previous, &lifecycle)
+                            .map_err(invalid)?;
+                    }
+                    if crate::checkpoint::recovery::verify_published(
+                        &runtime,
+                        &bytes,
+                        Some(&previous),
+                    )
+                    .is_ok()
+                    {
+                        ownership_uncertain = false;
+                    }
+                }
+                return Err(invalid(detail));
+            }
         }
-        state
-            .start_pump
-            .open_checkpoint(source.header.clone(), Some(source))
-            .map_err(invalid)?;
         if let Err(error) = next.project_launcher(&runtime) {
             log.note(&error);
         }
-        Ok((state, venus))
+        Ok((state, venus, pending_save))
     })();
     drop(namespace);
-    let (state, venus) = match restore {
+    let (state, venus, pending_save) = match restore {
         Ok(restored) => restored,
         Err(error) => {
+            if ownership_uncertain {
+                return Err(invalid(format!(
+                    "{error}; cannot establish write ownership of lifetime {generation}; inspect {} before relaunching",
+                    runtime.display()
+                )));
+            }
             if let Some(reply) = reply {
                 reply.commit(Err(refusal(
                     carry.request,
@@ -946,15 +989,22 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
     let cleanup = GenerationCleanup::new(&runtime, &log);
     control.0.enable_cleanup();
     update.0.enable_cleanup();
-    let last = if venus.is_some() {
+    let last = if venus.is_some() || pending_save.is_some() {
         // S5a (eon-t3fyd.11) must send UPDATED(ready) after target admission, before enabling Commit.
         drop(reply);
         Outcome {
             request: carry.request,
             operation: Operation::Commit,
             refusal: None,
-            detail: "supervisor adopted the target; target presentation admission is pending"
-                .into(),
+            detail: match (pending_save, venus.is_some()) {
+                (Some(detail), true) => {
+                    format!("{detail} Target presentation admission is pending.")
+                }
+                (Some(detail), false) => detail.to_owned(),
+                (None, _) => {
+                    "supervisor adopted the target; target presentation admission is pending".into()
+                }
+            },
         }
     } else {
         let result = Ok(Updated {

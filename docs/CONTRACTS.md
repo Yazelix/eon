@@ -983,8 +983,9 @@ names its socket. CLI JSON names a session `session` and a terminal
     focus, except for the focus rules on removal below.
   - Outside EON-C15 recovery, every published tab has a pane or a selected
     live popup belonging to that tab. Recovery can retain stopped slots and
-    an inert tab until explicitly changed or the window's final live run ends. This includes pending tabs, whose Project chooser follows
-    EON-C18. Ended terminals leave no dead pane or empty tab. Focus moves
+    an inert tab until explicitly changed or the window's final live run ends.
+    A pending tab shows the Project chooser under EON-C18. On a normal
+    terminal exit, the ended pane and any empty tab are removed. Focus moves
     deterministically to the same identity when possible, otherwise the
     following sibling at the removed index, otherwise the preceding
     sibling. A session left empty
@@ -2548,6 +2549,11 @@ names its socket. CLI JSON names a session `session` and a terminal
   ASCII punctuation keys). Other payload layouts, the six-byte prefix and
   Reserved Stop remain unchanged. Workspace requests and snapshots keep
   exact-version admission.
+  EONW v52 carries recovery state and checkpoint failures in workspace and
+  subscription snapshots. Tabs can be inert; stopped panes and popups carry
+  their stopped reason, and a popup can outlive its catalog entry. C39 adds
+  `recovery-degraded` and `checkpoint-failed` events. Reserved Stop keeps its
+  request and reply bytes.
   The Google wire amendment (`eon-o9f3h.1`) adds optional Google quota and
   failure records to Snapshot: fresh/stale state, observation and windows,
   with at most six scoped windows, only 300/10080-minute periods and unique
@@ -3815,7 +3821,10 @@ popup or automatic tutorial launch.
   assembly/default/validator/graph/Cargo/Nix-generated inputs.
 - **Consumes:** Orbit management v10 (`ORB-C15` foreground), `ORB-C3`
   admission, EON-C31 polling, and Venus `VEN-C14`.
-- **Boundary:** No manager daemon, persisted topology, machine-restart recovery,
+- **Boundary:** Same-boot recovery persists local workspace topology. Only the
+  private Update exchange carries its transient presentation and mutation
+  state. Public in-place Commit remains gated on presentation admission.
+  No manager daemon, machine-restart recovery,
   PTY handoff, old-generation backport, updater, Nix evaluation, package-channel
   identity, presentation compatibility window, remote runtime, plugin API, service-manager
   requirement, or automatic eviction. Naming the presenting Venus keeps stray
@@ -4009,7 +4018,7 @@ popup or automatic tutorial launch.
   specifies EONR v1, Start intent and confirmation, reconciliation and Stop
   cleanup. The CLI reserves a generation under a separate short-lived guard
   and releases the guard before sending one Reserved Stop. The reply bytes stay
-  unchanged. The CLI reports a durable clear only when it proves it using its
+  unchanged. The CLI reports a durable clear in JSON only when it proves it using its
   own locked reservation.
 
 - **Amendment 2026-11-12:** `eon-agent-parity-a9g0.1.4`, approved by
@@ -4438,8 +4447,11 @@ popup or automatic tutorial launch.
   - Venus keeps the tab bar visible and replaces the pane stack with the pair,
     using Eon's fixed popup margins. The
     previous terminal is not composited underneath. Attach and recovery never
-    create an automatic pair; recovering only a stale initial pending pair stops
-    it and applies the validated launch-directory fallback. A pending tab's pair
+    create an automatic pair. With checkpoint recovery, preserve a verified
+    surviving Files run as ordinary Files. Clear its pending chooser state;
+    recovery does not replay a pick or start a first pane. In legacy recovery
+    without a private record, recovering only a stale initial pending pair
+    stops it and applies the validated launch-directory fallback. A legacy pending tab's pair
     whose supervisor was lost while a pick or dismissal committed it, or whose
     pending mark could not be restored after its first pane failed to start,
     recovers as a pane instead (EON-C15).

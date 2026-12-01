@@ -2,7 +2,7 @@
 
 use super::{Checkpoint, Core, Header, MAX_BYTES};
 use crate::{
-    generation::generation_directory,
+    generation::{Identity, generation_directory},
     private_file::{self, PublishError, Stage},
     supervisor::validate_private_directory,
 };
@@ -97,9 +97,38 @@ fn commit(
     private_file::publish_with(path, &bytes, false, before).map_err(Error::Publish)
 }
 
+/// Check both canonical files before accepting a delayed directory sync.
+pub(crate) fn verify_published<'a>(
+    runtime: &'a Path,
+    expected: &[u8],
+    owner: Option<&Identity>,
+) -> Result<private_file::Directory<'a>, String> {
+    let directory = private_file::Directory::open(runtime)?;
+    if let Some(owner) = owner
+        && Identity::read(runtime)?.as_ref() != Some(owner)
+    {
+        return Err("private identity no longer matches the adopted build and launcher".into());
+    }
+    if !private_file::read(&runtime.join("recovery.checkpoint"), MAX_BYTES)?
+        .is_some_and(|(bytes, _)| bytes == expected)
+    {
+        return Err("canonical checkpoint no longer matches the published revision".into());
+    }
+    directory.check()?;
+    Ok(directory)
+}
+
+enum Work {
+    Publish(Core),
+    Confirm {
+        checkpoint: Box<Checkpoint>,
+        owner: Option<Identity>,
+    },
+}
+
 /// One serial publisher with bounded requests and completions.
 pub(crate) struct Worker {
-    sender: Option<SyncSender<Core>>,
+    sender: Option<SyncSender<Work>>,
     receiver: Receiver<Completion>,
     cancelled: Arc<AtomicBool>,
     pending: usize,
@@ -147,25 +176,51 @@ impl Worker {
     ) -> Result<Self, Error> {
         header.validate().map_err(Error::Codec)?;
         let path = path(&header);
-        let (sender, operations) = mpsc::sync_channel::<Core>(MAX_PENDING);
+        let (sender, operations) = mpsc::sync_channel::<Work>(MAX_PENDING);
         let (results, receiver) = mpsc::sync_channel(MAX_PENDING);
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancelled = Arc::clone(&cancelled);
         thread::Builder::new()
             .name("eon-recovery-checkpoint".into())
             .spawn(move || {
-                while let Ok(core) = operations.recv() {
-                    let revision = core.revision;
-                    let result = if worker_cancelled.load(Ordering::Acquire) {
-                        Err(Error::Publish(PublishError::Cancelled))
-                    } else {
-                        commit(&path, &header, core, |stage| {
-                            before(stage)?;
-                            if stage == Stage::Rename && worker_cancelled.load(Ordering::Acquire) {
-                                return Err(PublishError::Cancelled);
-                            }
-                            Ok(())
-                        })
+                while let Ok(work) = operations.recv() {
+                    let (revision, result) = match work {
+                        Work::Publish(core) => {
+                            let revision = core.revision;
+                            let result = if worker_cancelled.load(Ordering::Acquire) {
+                                Err(Error::Publish(PublishError::Cancelled))
+                            } else {
+                                commit(&path, &header, core, |stage| {
+                                    before(stage)?;
+                                    if stage == Stage::Rename
+                                        && worker_cancelled.load(Ordering::Acquire)
+                                    {
+                                        return Err(PublishError::Cancelled);
+                                    }
+                                    Ok(())
+                                })
+                            };
+                            (revision, result)
+                        }
+                        Work::Confirm { checkpoint, owner } => {
+                            let runtime =
+                                path.parent().expect("checkpoint has a lifetime directory");
+                            let result = (|| {
+                                let bytes = checkpoint.encode().map_err(Error::Codec)?;
+                                let directory = verify_published(runtime, &bytes, owner.as_ref())
+                                    .map_err(Error::Io)?;
+                                #[cfg(test)]
+                                if crate::update::fault("checkpoint-adoption-sync")
+                                    && runtime.join("hold-sync").exists()
+                                {
+                                    return Err(Error::Io(
+                                        "injected pending directory sync".into(),
+                                    ));
+                                }
+                                directory.sync().map_err(Error::Io)
+                            })();
+                            (checkpoint.core.revision, result)
+                        }
                     };
                     if results.send((revision, result)).is_err() {
                         break;
@@ -184,23 +239,42 @@ impl Worker {
     }
 
     pub(crate) fn submit(&mut self, core: Core) -> Result<(), Error> {
-        let sender = self.sender.as_ref().ok_or(Error::Closed)?;
+        if self.sender.is_none() {
+            return Err(Error::Closed);
+        }
         let revision = core.revision;
         if self.admitted.is_some_and(|admitted| {
             revision < admitted || (revision == admitted && !self.retry_latest)
         }) {
             return Err(Error::StaleRevision);
         }
+        self.enqueue(Work::Publish(core))?;
+        self.admitted = Some(revision);
+        self.retry_latest = false;
+        Ok(())
+    }
+
+    pub(crate) fn confirm(
+        &mut self,
+        checkpoint: Checkpoint,
+        owner: Option<Identity>,
+    ) -> Result<(), Error> {
+        self.enqueue(Work::Confirm {
+            checkpoint: Box::new(checkpoint),
+            owner,
+        })
+    }
+
+    fn enqueue(&mut self, work: Work) -> Result<(), Error> {
+        let sender = self.sender.as_ref().ok_or(Error::Closed)?;
         if self.pending == MAX_PENDING {
             return Err(Error::Busy);
         }
-        sender.try_send(core).map_err(|error| match error {
+        sender.try_send(work).map_err(|error| match error {
             mpsc::TrySendError::Full(_) => Error::Busy,
             mpsc::TrySendError::Disconnected(_) => Error::WorkerEnded,
         })?;
         self.pending += 1;
-        self.admitted = Some(revision);
-        self.retry_latest = false;
         Ok(())
     }
 
@@ -253,10 +327,36 @@ impl Drop for Worker {
 #[cfg(test)]
 mod tests;
 
+#[derive(Debug, Clone)]
+pub(crate) enum Damage {
+    Invalid(String),
+    Io(String),
+    Capacity,
+}
+
+impl Damage {
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::Invalid(_) => "invalid",
+            Self::Io(_) => "io-failure",
+            Self::Capacity => "over-capacity",
+        }
+    }
+
+    pub(crate) fn detail(&self) -> &str {
+        match self {
+            Self::Invalid(detail) | Self::Io(detail) => detail,
+            Self::Capacity => "saved layout and extra live terminals exceed capacity",
+        }
+    }
+}
+
 /// The inspected object is retained through any preserve-before-replace operation.
 pub(crate) struct Source {
     pub(crate) checkpoint: Option<Checkpoint>,
-    pub(crate) damage: Option<String>,
+    pub(crate) damage: Option<Damage>,
+    #[cfg(test)]
+    pub(crate) fail_preserve: Option<Stage>,
     object: Option<crate::control::SocketIdentity>,
     parent: Option<crate::control::SocketIdentity>,
 }
@@ -296,6 +396,8 @@ impl Source {
         let mut source = Self {
             checkpoint: None,
             damage: None,
+            #[cfg(test)]
+            fail_preserve: None,
             object,
             parent,
         };
@@ -310,10 +412,10 @@ impl Source {
                         e @ (super::Error::UnknownRequiredSection(_)
                         | super::Error::UnsupportedVersion(_)),
                     ) => return Err(format!("checkpoint-unavailable: {e}")),
-                    Err(e) => source.damage = Some(e.to_string()),
+                    Err(e) => source.damage = Some(Damage::Invalid(e.to_string())),
                 }
             }
-            Err(e) => source.damage = Some(e),
+            Err(e) => source.damage = Some(Damage::Io(e)),
             Ok(None) => {
                 if object.is_some() {
                     return Err("checkpoint-unavailable: checkpoint entry disappeared".into());
@@ -323,26 +425,29 @@ impl Source {
         Ok(source)
     }
 
-    /// The lifecycle lock is held. Linking a valid file preserves its canonical
-    /// name through an uncertain archive sync; damaged entries move without overwrite.
+    /// No terminal survived: move the original into the archive so the lifetime can be released.
+    pub(crate) fn retire(&self, runtime: &Path) -> Result<(), String> {
+        let directory = private_file::Directory::open(runtime)?;
+        private_file::revalidate_directory(runtime, self.parent)?;
+        private_file::settle_temp(&directory, &runtime.join(".recovery.checkpoint.tmp"))?;
+        self.archive(runtime, false).map(|_| ())
+    }
+
+    /// A valid layout stays at its canonical name until its replacement is ready.
     pub(crate) fn preserve(&self, runtime: &Path) -> Result<Option<PathBuf>, String> {
-        use std::{
-            fs::OpenOptions,
-            hash::{BuildHasher, RandomState},
-            os::unix::fs::OpenOptionsExt,
-        };
+        self.archive(runtime, self.checkpoint.is_some())
+    }
+
+    fn archive(&self, runtime: &Path, keep_canonical: bool) -> Result<Option<PathBuf>, String> {
+        use std::hash::{BuildHasher, RandomState};
         let Some(object) = self.object else {
             if let Some(error) = &self.damage {
-                return Err(error.clone());
+                return Err(error.detail().to_owned());
             }
             return Ok(None);
         };
         private_file::revalidate_directory(runtime, self.parent)?;
-        let directory = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(runtime)
-            .map_err(|e| e.to_string())?;
+        let directory = private_file::Directory::open(runtime)?;
         let name = "recovery.checkpoint";
         let canonical = runtime.join(name);
         let random = RandomState::new();
@@ -351,19 +456,30 @@ impl Source {
             let target = crate::generation::recovery_stop::archive_name(nonce);
             private_file::revalidate_directory(runtime, self.parent)?;
             private_file::revalidate(&canonical, Some(object))?;
-            let result = if self.checkpoint.is_some() {
+            let metadata = std::fs::symlink_metadata(&canonical).map_err(|e| e.to_string())?;
+            if !private_file::owned(&metadata, private_file::Kind::File) {
+                return Err(format!(
+                    "unsafe checkpoint {}; leave it in place",
+                    canonical.display()
+                ));
+            }
+            #[cfg(test)]
+            if self.fail_preserve == Some(Stage::Rename) {
+                return Err("injected failure before preserving checkpoint".into());
+            }
+            let result = if keep_canonical {
                 rustix::fs::linkat(
-                    &directory,
+                    &directory.file,
                     name,
-                    &directory,
+                    &directory.file,
                     target.as_str(),
                     rustix::fs::AtFlags::empty(),
                 )
             } else {
                 rustix::fs::renameat_with(
-                    &directory,
+                    &directory.file,
                     name,
-                    &directory,
+                    &directory.file,
                     target.as_str(),
                     rustix::fs::RenameFlags::NOREPLACE,
                 )
@@ -379,9 +495,11 @@ impl Source {
             {
                 return Err("preserved checkpoint object changed".into());
             }
-            directory
-                .sync_all()
-                .map_err(|e| format!("cannot sync preserved checkpoint: {e}"))?;
+            #[cfg(test)]
+            if self.fail_preserve == Some(Stage::DirectorySync) {
+                return Err("injected failure syncing preserved checkpoint".into());
+            }
+            directory.sync()?;
             private_file::revalidate_directory(runtime, self.parent)?;
             return Ok(Some(runtime.join(target)));
         }

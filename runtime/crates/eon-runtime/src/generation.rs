@@ -1979,9 +1979,6 @@ fn report_stopped(
         write_stdout(result)?;
     } else {
         write_stdout(format!("stopped {subject}: {}\n", terminals.join(", ")))?;
-        if let Some(cleared) = checkpoint_cleared {
-            eprintln!("{subject} checkpoint_cleared: {cleared}");
-        }
     }
     Ok(0)
 }

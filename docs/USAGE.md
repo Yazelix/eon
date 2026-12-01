@@ -579,7 +579,12 @@ the saved layout share a new Recovered session. If the checkpoint is damaged,
 `eon session --json` reports the reason and the path of any preserved copy.
 Existing terminals stay usable while registration is pending. New panes wait
 for exact registration confirmation. A stopped slot shows its reason and has
-no process endpoint.
+no process endpoint. Showing stopped Files or revealing a path there reports
+that reason. Close the stopped entry to open a fresh Files instance.
+A replacement that finds no surviving terminals reports this once and
+archives the private checkpoint. When cleanup succeeds, run `eon` again
+to start a new window. An unsafe checkpoint stays at its original path;
+inspect its diagnostic before attempting to save more work.
 
 A **session** is the whole collection of tabs and panes. A **tab** groups
 panes around its launch directory and shows them in one to four side-by-side
@@ -1927,6 +1932,11 @@ the original tab's exit status.
 The private Update schema cannot carry a recovered window's diagnostic or a
 previous checkpoint failure. Update refuses before handoff while either is
 visible, preserving the report and any archive path for the current window.
+If the target has taken over but the checkpoint directory sync failed, it
+reports that saving is unconfirmed. Existing terminals remain usable.
+The next structural change retries the sync before taking effect. After a
+lost Commit reply, match both the last inspected request ID and its operation;
+a later preflight can replace that result.
 
 ### Agents in Eon
 

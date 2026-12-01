@@ -335,31 +335,34 @@ pub(super) fn launch_current(
         }
         // A live supervisor holds its lifecycle lock for its whole life, so
         // re-probe a busy or starting one rather than wait for the lock.
-        let Some(lifecycle_lock) = try_lock_supervisor_lifecycle(&lifecycle_lock_path)? else {
-            let deadline = missing_deadline.get_or_insert_with(|| {
-                Instant::now() + SESSION_CLEANUP_TIMEOUT.saturating_add(Duration::from_secs(1))
-            });
-            if Instant::now() >= *deadline {
-                return Err(format!(
-                    "timed out waiting for Eon supervisor lifecycle {}",
-                    lifecycle_lock_path.display()
-                ));
+        if let Some(lifecycle_lock) = try_lock_supervisor_lifecycle(&lifecycle_lock_path)? {
+            match probe_supervisor(inputs, &socket, &generation) {
+                Err(error) if error.kind == EndpointFailureKind::Dead => {
+                    prepare_generation_runtime(&root, &generation)?;
+                    if mode != LaunchMode::Workspace
+                        || lifecycle_lock.created
+                        || super::generation::recovery_stop::prepare_reuse(&runtime)?
+                    {
+                        break (generation, lifecycle_lock, namespace_lock);
+                    }
+                }
+                Ok(_) => continue,
+                Err(error) => return Err(error.detail),
             }
-            // Never wait while holding namespace arbitration.
-            drop(namespace_lock);
-            thread::sleep(Duration::from_millis(25));
-            continue;
-        };
-        match probe_supervisor(inputs, &socket, &generation) {
-            Err(error) if error.kind == EndpointFailureKind::Dead => {
-                break (generation, lifecycle_lock, namespace_lock);
-            }
-            Ok(_) => {
-                drop(lifecycle_lock);
-                continue;
-            }
-            Err(error) => return Err(error.detail),
         }
+        // A post-Stop CLI needs the lifecycle lock to finish its observation.
+        // Release it and namespace arbitration before waiting and selecting again.
+        drop(namespace_lock);
+        let deadline = missing_deadline.get_or_insert_with(|| {
+            Instant::now() + SESSION_CLEANUP_TIMEOUT.saturating_add(Duration::from_secs(1))
+        });
+        if Instant::now() >= *deadline {
+            return Err(format!(
+                "timed out waiting for Eon supervisor lifecycle {}",
+                lifecycle_lock_path.display()
+            ));
+        }
+        thread::sleep(Duration::from_millis(25));
     };
     let display = isolate_launch_descriptors()
         .map_err(|error| format!("cannot isolate launch descriptors: {error}"))?;
@@ -374,10 +377,6 @@ pub(super) fn launch_current(
             options,
             Some(&log),
         )?;
-        prepare_generation_runtime(&root, &generation)?;
-        if mode == LaunchMode::Workspace && !lifecycle_lock.created {
-            super::generation::recovery_stop::prepare_reuse(&runtime)?;
-        }
         prepare_configuration(&settings.config)?;
         supervise(
             inputs,
@@ -1415,7 +1414,18 @@ fn supervise(
                 .as_ref()
                 .is_some_and(|source| source.checkpoint.is_none() && source.damage.is_none());
         if !pristine {
-            return Err("no live recovery: no surviving terminal in this lifetime".into());
+            let detail = "no live recovery: no surviving terminal in this lifetime";
+            let release = || {
+                Snapshots::retire(runtime)?;
+                if let Some(source) = &loaded {
+                    source.retire(runtime)?;
+                }
+                cleanup_metadata(runtime)
+            };
+            return Err(match release() {
+                Ok(()) => detail.into(),
+                Err(error) => format!("{detail}; {} retained: {error}", runtime.display()),
+            });
         }
         loaded = None;
     }
@@ -1497,9 +1507,21 @@ fn supervise(
             None
         }
     };
-    if (restored.is_none() || recovered_registration.is_some())
-        && let Some(worker) = &mut registry_worker
-        && let Err(error) = worker.submit(session_registry::Operation::Register)
+    if let (Some(members), Some(target)) = (&mut restored, recovered_registration) {
+        members.queue_registration(&target);
+    }
+    let list_saved = restored
+        .as_ref()
+        .is_some_and(WorkspaceSet::has_saved_registrations);
+    let initial_registration = if list_saved {
+        Some(session_registry::Operation::List)
+    } else if restored.is_none() {
+        Some(session_registry::Operation::Register)
+    } else {
+        None
+    };
+    if let (Some(operation), Some(worker)) = (initial_registration, &mut registry_worker)
+        && let Err(error) = worker.submit(operation)
     {
         registry_setup_error = Some(error);
         registry_worker = None;
@@ -1683,6 +1705,7 @@ fn supervise(
         if sessions.is_empty() && (mode == LaunchMode::Terminal || recovered_pair) {
             sessions.push(
                 start_orbit(
+                    &crate::supervisor::request_id(),
                     inputs,
                     config,
                     &initial_endpoint,
@@ -1766,11 +1789,8 @@ fn supervise(
         };
         if let Some(error) = registry_setup_error
             && let Some(workspaces) = &mut workspaces
-            && let Some(target) = recovered_registration
-                .clone()
-                .or_else(|| (!recovered_identity).then(|| workspaces.snapshot().workspace))
         {
-            workspaces.registered_recovery(&target, Err(error));
+            workspaces.registration_unavailable(error.into_control());
         }
         Ok::<_, String>(workspaces)
     })();
@@ -1803,16 +1823,20 @@ fn supervise(
         }
     };
     let registration_pending = if recovering && registry_worker.is_some() {
-        recovered_registration.or_else(|| {
-            (!recovered_identity).then(|| workspaces.as_ref().unwrap().snapshot().workspace)
-        })
+        if list_saved {
+            Some(RegistryPending::List)
+        } else {
+            (!recovered_identity).then(|| {
+                RegistryPending::Recovery(workspaces.as_ref().unwrap().snapshot().workspace)
+            })
+        }
     } else {
         None
     };
     let mut state = SupervisorState::assemble(
         Carried {
             registry_worker,
-            registry_pending: registration_pending.map(RegistryPending::Recovery),
+            registry_pending: registration_pending,
             started_at,
             window,
             running,
@@ -2185,7 +2209,9 @@ fn await_initial_registration(
             return Ok(None);
         }
         if let Some(result) = worker.poll() {
-            return result.map_err(|error| error.to_string());
+            return result
+                .map(|mut records| records.pop())
+                .map_err(|error| error.to_string());
         }
         thread::sleep(Duration::from_millis(25));
     }
@@ -2346,6 +2372,7 @@ impl SupervisorState {
 }
 
 enum RegistryPending {
+    List,
     Recovery(String),
     Action {
         request: Request,
@@ -2371,6 +2398,18 @@ impl SupervisorState {
     }
 
     fn poll_registry(&mut self, inputs: &Inputs, config: &Path, runtime: &Path, generation: &str) {
+        if self.registry_pending.is_none()
+            && self.stopping.is_none()
+            && !self.start_pump.durability.sync_pending()
+            && let Some(worker) = &mut self.registry_worker
+            && let Some(members) = &mut self.workspaces
+            && let Some((target, operation)) = members.next_registration()
+        {
+            match worker.submit(operation) {
+                Ok(()) => self.registry_pending = Some(RegistryPending::Recovery(target)),
+                Err(error) => members.registered_recovery(&target, Err(error)),
+            }
+        }
         let Some(result) = self
             .registry_worker
             .as_mut()
@@ -2379,7 +2418,15 @@ impl SupervisorState {
             return;
         };
         match self.registry_pending.take() {
+            Some(RegistryPending::List) if self.stopping.is_none() => {
+                if let Some(members) = &mut self.workspaces {
+                    members.restore_registrations(
+                        result.map_err(session_registry::Failure::into_control),
+                    );
+                }
+            }
             Some(RegistryPending::Recovery(target)) if self.stopping.is_none() => {
+                let result = result.map(|mut records| records.pop());
                 if let Some(workspaces) = &mut self.workspaces {
                     let registration = result
                         .as_ref()
@@ -2402,7 +2449,7 @@ impl SupervisorState {
                 if let Some(workspaces) = &mut self.workspaces {
                     workspaces.release_registration(&request.id);
                 }
-                let reply = match result {
+                let reply = match result.map(|mut records| records.pop()) {
                     Ok(Some(registration)) if self.stopping.is_none() => {
                         // A completion is a turn of its own.
                         reconcile(self, inputs, config);
@@ -2559,10 +2606,50 @@ impl SupervisorState {
         snapshot.generation = self.component_generation.clone();
         snapshot.created_build = self.created_build.clone();
         snapshot.active_build = self.active_build.clone();
-        snapshot.checkpoint_failure = self.start_pump.durability.last_checkpoint_failure.clone();
+        self.project_checkpoint_failure(&mut snapshot);
         snapshot.busy = self.busy(None);
         snapshot.focus = Some(self.keyboard_focus());
         Ok(snapshot)
+    }
+
+    fn project_checkpoint_failure(&self, snapshot: &mut Snapshot) {
+        let Some(mut failure) = self.start_pump.durability.last_checkpoint_failure.clone() else {
+            return;
+        };
+        let saved = self.start_pump.committed_checkpoint();
+        let unsaved: Vec<_> = snapshot
+            .workspaces
+            .iter()
+            .filter(|member| {
+                member.persistent_id.as_ref().is_some_and(|id| {
+                    !saved.is_some_and(|checkpoint| {
+                        checkpoint
+                            .core
+                            .sessions
+                            .iter()
+                            .any(|s| s.id == member.id && s.persistent_id.as_ref() == Some(id))
+                    }) || (self.start_pump.durability.sync_pending()
+                        && failure
+                            .checkpoint
+                            .as_ref()
+                            .is_some_and(|effect| effect.registrations.contains(id)))
+                })
+            })
+            .map(|member| member.id.as_str())
+            .collect();
+        if !unsaved.is_empty() {
+            failure.detail = format!(
+                "Session registration not saved to the workspace checkpoint ({}). {}",
+                unsaved.join(", "),
+                failure.detail
+            );
+            failure.detail.truncate(
+                failure
+                    .detail
+                    .floor_char_boundary(eon_workspace_protocol::v52::MAX_DETAIL_BYTES),
+            );
+        }
+        snapshot.checkpoint_failure = Some(failure);
     }
 
     /// The window's busy terminals without `exclude`, derived from the
@@ -2624,8 +2711,7 @@ impl SupervisorState {
             snapshot.generation = self.component_generation.clone();
             snapshot.created_build = self.created_build.clone();
             snapshot.active_build = self.active_build.clone();
-            snapshot.checkpoint_failure =
-                self.start_pump.durability.last_checkpoint_failure.clone();
+            self.project_checkpoint_failure(&mut snapshot);
             prepared.push(snapshot);
         }
         let busy = match &self.attention {
@@ -3864,7 +3950,7 @@ fn apply_session_operation(
         }
         return Err(error);
     }
-    let started = sessions::start_orbit_with_id(
+    let started = sessions::start_orbit(
         run_id,
         inputs,
         config,
@@ -4416,6 +4502,9 @@ fn dispatch_as(
             return Dispatched::Reply(refused(&request.action, error), false);
         }
     };
+    if let Err(error) = state.confirm_before_change(inputs, config, &request, required.effects) {
+        return Dispatched::Reply(refused(&request.action, error), false);
+    }
     if matches!(request.action, Action::Subscribe { .. }) && state.stopping.is_none() {
         let reply = match subscribe(state, &request, generation) {
             Ok(subscriber) => Dispatched::Subscribe(Box::new(subscriber)),
@@ -6257,6 +6346,7 @@ mod tests {
         let mut inputs = crate::fixtures::inputs();
         inputs.orbit = std::env::var_os("ORBIT_BIN").unwrap().into();
         super::start_orbit(
+            &crate::supervisor::request_id(),
             &inputs,
             root,
             endpoint,
@@ -7375,6 +7465,7 @@ mod tests {
             inputs.orbit = std::env::var_os("ORBIT_BIN").unwrap().into();
             let log = DiagnosticLog::open_in(Ok(root.join("orbit-logs")), &generation, "eon");
             let live = super::start_orbit(
+                &crate::supervisor::request_id(),
                 &inputs,
                 &root,
                 &runtime.join("orbit.sock"),

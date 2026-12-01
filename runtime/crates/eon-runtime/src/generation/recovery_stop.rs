@@ -3,16 +3,16 @@
 use super::{ENDPOINTS, valid_generation};
 use crate::{
     control::{SocketIdentity, remove_stale_socket, socket_identity_from},
-    private_file::{self, Access, Kind, PrivateLock},
+    private_file::{self, Access, Directory, Kind, PrivateLock},
     supervisor::{
         effective_uid, lock_supervisor_lifecycle, supervisor_lock_path, validate_private_directory,
     },
 };
 use std::{
     ffi::OsStr,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -74,47 +74,12 @@ fn verify_file(file: &File, path: &Path) -> Result<SocketIdentity, String> {
     Ok(identity)
 }
 
-struct Directory<'a> {
-    path: &'a Path,
-    file: File,
-    identity: SocketIdentity,
-}
-
-impl<'a> Directory<'a> {
-    fn open(path: &'a Path) -> Result<Self, String> {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(path)
-            .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-        let metadata = file.metadata().map_err(|e| e.to_string())?;
-        if !private_file::owned(&metadata, Kind::Directory) {
-            return Err(format!("unsafe generation directory {}", path.display()));
-        }
-        let identity = socket_identity_from(&metadata);
-        private_file::revalidate_directory(path, Some(identity))?;
-        Ok(Self {
-            path,
-            file,
-            identity,
-        })
+fn sync_stop_directory(dir: &Directory<'_>) -> Result<(), String> {
+    #[cfg(test)]
+    if std::env::var_os("EON_TEST_STOP_FAIL_DIR_SYNC").as_deref() == Some(dir.path.as_os_str()) {
+        return Err("injected generation directory sync failure".into());
     }
-
-    fn check(&self) -> Result<(), String> {
-        private_file::revalidate_directory(self.path, Some(self.identity))
-    }
-
-    fn sync(&self) -> Result<(), String> {
-        self.check()?;
-        #[cfg(test)]
-        if std::env::var_os("EON_TEST_STOP_FAIL_DIR_SYNC").as_deref() == Some(self.path.as_os_str())
-        {
-            return Err("injected generation directory sync failure".into());
-        }
-        self.file
-            .sync_all()
-            .map_err(|e| format!("cannot sync {}: {e}", self.path.display()))
-    }
+    dir.sync()
 }
 
 pub(crate) struct Reservation<'a> {
@@ -158,7 +123,7 @@ impl<'a> Reservation<'a> {
         dir.check()?;
         let reserved = verify_file(&self.lock, &path)?;
         let cleared = matches!(inspect(dir, Some(reserved), [None, None]), Ok(Ok(entries))
-            if entries.metadata.is_empty() && entries.revalidate(dir).is_ok() && dir.sync().is_ok());
+            if entries.metadata.is_empty() && entries.revalidate(dir).is_ok() && sync_stop_directory(dir).is_ok());
         // Even a negative observation releases our own still verified record.
         if dir.check().is_ok()
             && verify_file(&self.lock, &path).is_ok()
@@ -193,7 +158,7 @@ impl Entries {
             private_file::revalidate(path, Some(*expected))?;
             fs::remove_file(path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
         }
-        dir.sync()
+        sync_stop_directory(dir)
     }
 }
 
@@ -269,7 +234,7 @@ pub(crate) fn clear(runtime: &Path, sockets: Sockets) -> Result<(), String> {
         private_file::revalidate(&path, Some(expected))?;
         fs::remove_file(&path).map_err(|e| format!("cannot clear {}: {e}", path.display()))?;
     }
-    dir.sync()?;
+    sync_stop_directory(&dir)?;
     let Some(_guard) = guard(runtime)? else {
         return Err("Stop reservation guard is busy".into());
     };
@@ -325,14 +290,17 @@ fn reclaim_orphan(dir: &Directory<'_>) -> Result<Record, String> {
 /// After taking a dead owner's lifecycle, even a directly selected lifetime
 /// must let its Stop CLI inspect first. Retire the stale control endpoint under
 /// the guard so a previously confirmed CLI cannot reserve the replacement.
-pub(crate) fn prepare_reuse(runtime: &Path) -> Result<(), String> {
-    let _guard = guard(runtime)?.ok_or("Stop reservation guard is busy")?;
+pub(crate) fn prepare_reuse(runtime: &Path) -> Result<bool, String> {
+    let Some(_guard) = guard(runtime)? else {
+        return Ok(false);
+    };
     let dir = Directory::open(runtime)?;
     if matches!(reclaim_orphan(&dir)?, Record::Held) {
-        return Err("Stop CLI holds reservation".into());
+        return Ok(false);
     }
     remove_stale_socket(&runtime.join("eon.sock"), "Eon supervisor")?;
-    dir.check()
+    dir.check()?;
+    Ok(true)
 }
 
 /// Under lifecycle ownership, reclaim an orphaned reservation and release the metadata.

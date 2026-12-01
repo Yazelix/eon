@@ -1,6 +1,6 @@
 # Slice 2b: recover original local sessions and layout
 
-**Slice 2b, revised 2026-12-01.** The runtime contracts are indexed in
+**Draft · slice 2b.** The runtime contracts are indexed in
 [CONTRACTS.md](CONTRACTS.md). Yu approved visible safe degraded
 recovery, original structure and safe selected state, and local same-boot
 recovery without cross-version takeover. This revision incorporates Lucca's
@@ -12,8 +12,15 @@ The startup, Stop and archive clauses below incorporate
 The CLI's rule for reporting a durable clear follows
 [Lucca's decision on concurrent cleanup](https://github.com/Yazelix/eon/pull/14#issuecomment-7210230809)
 and [follow-up on CLI death](https://github.com/Yazelix/eon/pull/14#issuecomment-7283230536).
-The implementation on Draft PR #13 uses the corrected Stop lock order below.
+The implementation on [PR #13](https://github.com/Yazelix/eon/pull/13)
+uses the corrected Stop lock order below.
 The acceptance matrix defines the observations required for this slice.
+On Linux, build the historical CLI in a clean checkout of upstream
+`8dde993e5953468ee19fc57fb907ed228acc5959` with
+`nix develop -c cargo build --locked -p eon`. Point `EON_R9_BASELINE_CLI`
+at that checkout's `target/debug/eon`, then run
+`nix develop -c eon-test r9-compat` in the candidate checkout. Record the
+printed executable digest and result separately from the workspace suite.
 
 ## Verified baseline and ownership
 
@@ -25,7 +32,7 @@ restore/reconcile and `.6.3` degraded/CLI/proof. Their existing splits and
 assignment rules remain authoritative. Slice 2a is landed; the `eon-hyil8`
 dependency has been removed. This slice needs neither a global session manager
 nor migration between windows. The private identity writer and retention
-prerequisite (`eon-t3fyd.14`) has landed. Draft PR #13 connects the private
+prerequisite (`eon-t3fyd.14`) has landed. PR #13 connects the private
 store and worker to the production supervisor.
 A recordless build-derived generation uses the existing flat recovery path.
 
@@ -270,8 +277,12 @@ Recovery promises the last committed selection, not the last visible click.
    to kill or an implicitly replayable command.
 6. Missing targets remain stopped placeholders only alongside at least one
    acquired live run. If **no live run is acquired, do not open a recovered
-   window**; retain checkpoint diagnostics and report no live recovery. A
-   normal fresh launch is a separate action, not a substitute recovery.
+   window**. Report no live recovery on this launch. Sweep expired scrollback
+   snapshots, settle the validated private publisher temporary file under the
+   lifecycle lock, and archive any safe checkpoint. Release the lifetime once the
+   directory contains only eligible metadata and verified archives. The next
+   bare launch of that build can start fresh. Report any residue that still
+   prevents release.
 7. A sibling natural exit prunes its own live target but preserves recovered
    stopped siblings. The **last live exit still ends the local window under
    C8**; no placeholder-only window or persistence-retry owner remains.
@@ -344,12 +355,15 @@ current flat recovery behavior; mere file absence does not prove legacy.
 More than 256 live runs or any C15 acquisition violation still refuses the
 whole recovery, never truncates it.
 
-Preserve a damaged or unreadable checkpoint by a no-overwrite rename to a
+Preserve a damaged, user-owned mode-0600 regular checkpoint by a no-overwrite rename to a
 unique sibling `recovery.checkpoint.preserved.<nonce>`, syncing the parent. Keep it, never
 delete it. Then commit a fresh checkpoint for the synthetic topology before
 allowing new durable structure/Start. A missing file needs no rename. If
 preservation or fresh commit fails, keep the diagnostic and write refusal;
-never overwrite an unpreserved damaged file. Safe existing input, reading,
+never overwrite an unpreserved damaged file. Leave a symlink, FIFO, directory,
+wrong-owner or non-0600 checkpoint at its original path. Keep its verified
+live terminals accessible but refuse checkpoint writes and new Starts.
+Safe existing input, reading,
 Inspect, navigation, close and canonical Stop continue. Successful preservation
 and fresh commit reopen checkpoint-gated mutations, not the old topology;
 new Starts additionally wait for confirmed C38 registration; the recovery diagnostic
@@ -497,6 +511,15 @@ mutation-deduplication results. The on-disk recovery writer preserves unknown
 optional sections. A reader refuses an unknown required section or an active
 build mismatch. Crash recovery never replays input, commands or historical
 events. Update admission and transfer of live leases remain subject to C11.
+If publication of the target checkpoint reaches rename but its directory
+sync fails, the replacement checks both the private identity and the exact
+target checkpoint under the ownership locks. When both match, the target
+serves the window and reports that saving is unconfirmed. The next structural
+request must confirm the directory sync before registering a session,
+starting or closing a process, or changing the layout. Input, inspection,
+navigation and Reserved Stop remain available. The Commit caller can compare
+the last inspected operation and request ID with its own. A different last
+operation leaves the result of the original request unknown.
 
 Amend C15/C33 for checkpoint/reconciliation; C8 for explicit consistency with
 last-live exit, not a new empty-window exception; C10/C39 for shared projection
@@ -520,7 +543,7 @@ No new contract ID is allocated. Existing proofs keep their recorded scope.
 
 ## Acceptance matrix
 
-Draft PR #13 carries the production implementation and the validation record
+PR #13 carries the production implementation and the validation record
 for its candidate revision. The rows below define the acceptance observations.
 Checkpoint cases require the landed and validated `eon-t3fyd.14` private
 identity writer; its absence only permits the explicitly limited legacy flat
@@ -532,7 +555,7 @@ installed platform, commands, artifacts and observed identities/counters.
 | --- | --- |
 | R1 | Three registered sessions, tabs/columns, pin, tag, popup and selection survive exact supervisor SIGKILL and separately exit without Stop; identical run/PID/start identities and advancing counters |
 | R2 | Crashes before intent commit, before record creation, after empty record creation, after Ready and after confirmation; absence evidence vs whole-set unsafe-record refusal; no duplicate Start. For a temporary popup, pause after rename but before directory sync and observe zero management records and spawns. Successful sync permits one Start. |
-| R3 | Matching-build corrupt/unreadable/missing/wrong-owner/path checkpoint: all safely acquired runs usable; preserved original bytes/path, fresh registration and fresh writable checkpoint; failed rename/fsync stays write-refused |
+| R3 | A damaged private regular checkpoint is archived before replacement; a missing checkpoint is rebuilt. An unsafe entry stays untouched. Failed archive rename or directory sync leaves checkpoint writes refused. In all three cases independently verified runs remain usable. |
 | R4 | Valid topology plus extras exceeds capacity: same degraded path; too many live runs refuses whole set; no truncation, loss or extra Stop |
 | R5 | Restored ended/start-unconfirmed placeholders, inert tabs and catalog-missing live popups; the sole surviving Files picker keeps its PID/run in Recovered with no replacement pane; no picker/command replay; close placeholder sends no Stop |
 | R6 | Sibling exit preserves stopped slots; final live exit ends window; no-live acquisition opens no recovered window and preserves diagnostic |
@@ -554,5 +577,5 @@ ideas only, not imported implementation or transferable proof. Current edge
 C10/C11/C15/C33/C38/C39/C42 and the owning beads take precedence over that
 prototype and the previous draft. The [remote plan](REMOTE-WORKSPACES.md)
 sequences 2b before SSH attach and later takeover. The implementation exercises
-private test lifetimes and an isolated installed desktop. [Draft PR #13](https://github.com/Yazelix/eon/pull/13)
+private test lifetimes and an isolated installed desktop. [PR #13](https://github.com/Yazelix/eon/pull/13)
 records the candidate revision, review and platform results.

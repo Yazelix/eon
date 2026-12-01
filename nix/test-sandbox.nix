@@ -19,6 +19,15 @@ let
   testTools = import ./test-tools.nix { inherit pkgs; };
   tests = runner: installer: ''
     case "''${1:-}" in
+      r9-compat)
+        # This historical binary is an input to the compatibility run only.
+        local_cli=''${EON_R9_BASELINE_CLI:?set EON_R9_BASELINE_CLI to the upstream 8dde993e executable}
+        test -x "$local_cli"
+        local_cli=$(realpath -- "$local_cli")
+        sha256sum -- "$local_cli"
+        ${runner} env EON_R9_BASELINE_CLI="$local_cli" ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline \
+          -p eon-runtime --no-tests=fail --no-capture -E 'test(reservation_survives_owner_exit_and_releases_on_cli_death)'
+        ;;
       list)
         shift
         ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest list --locked --offline "$@"

@@ -93,6 +93,7 @@ impl Window {
             .into();
         let log = DiagnosticLog::open_in(Ok(root.join("orbit-logs")), &generation, "eon");
         let live = super::super::start_orbit(
+            &crate::supervisor::request_id(),
             &inputs,
             root,
             &runtime.join("orbit.sock"),

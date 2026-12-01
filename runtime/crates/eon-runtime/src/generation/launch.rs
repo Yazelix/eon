@@ -66,7 +66,9 @@ impl NamespaceLock {
                 try_lock_supervisor_lifecycle(&supervisor_lock_path(&self.root, id))
             {
                 // Existing cleanup retains every host, unknown object and unsafe record.
-                recovery_stop::cleanup(&runtime, false)?;
+                if let Err(error) = recovery_stop::cleanup(&runtime, false) {
+                    eprintln!("retaining {}: {error}", runtime.display());
+                }
             }
         }
         generation_candidates(&self.root)
@@ -92,15 +94,22 @@ impl NamespaceLock {
             if Some(id) == exclude || active != build {
                 continue;
             }
-            if recovery_stop::has_release_evidence(&runtime)?
-                && let Some(_lifecycle) =
-                    try_lock_supervisor_lifecycle(&supervisor_lock_path(&self.root, id))?
-                && matches!(
-                    recovery_stop::cleanup(&runtime, true)?,
-                    recovery_stop::Release::Released
-                )
-            {
-                continue;
+            let release = || -> Result<bool, String> {
+                if recovery_stop::has_release_evidence(&runtime)?
+                    && let Some(_lifecycle) =
+                        try_lock_supervisor_lifecycle(&supervisor_lock_path(&self.root, id))?
+                {
+                    return Ok(matches!(
+                        recovery_stop::cleanup(&runtime, true)?,
+                        recovery_stop::Release::Released
+                    ));
+                }
+                Ok(false)
+            };
+            match release() {
+                Ok(true) => continue,
+                Err(error) => eprintln!("retaining {}: {error}", runtime.display()),
+                Ok(false) => {}
             }
             matches.push(id.into());
         }

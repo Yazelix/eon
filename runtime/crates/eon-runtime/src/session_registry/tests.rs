@@ -990,6 +990,7 @@ fn c38_readers_share_the_lock_and_initial_registration_retries_busy() {
         || worker.poll(),
     )
     .unwrap()
+    .pop()
     .unwrap();
     assert!(registered.id.ends_with("0000000000000002"));
     assert_eq!(registry.list().unwrap().len(), 2);

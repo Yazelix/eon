@@ -610,8 +610,44 @@ fn recovery_preserves_owned_originals_and_refuses_foreign_active_builds() {
         &runtime.original.header.active_build,
     )
     .unwrap();
-    assert!(damaged.damage.as_deref().unwrap().contains("created_build"));
+    assert!(
+        damaged
+            .damage
+            .as_ref()
+            .unwrap()
+            .detail()
+            .contains("created_build")
+    );
     let moved = damaged.preserve(directory).unwrap().unwrap();
     assert!(!runtime.path.exists());
     assert_eq!(fs::read(moved).unwrap(), bytes);
+}
+
+#[test]
+fn unsafe_checkpoint_paths_are_left_in_place() {
+    for kind in ["symlink", "fifo", "directory", "mode"] {
+        let runtime = Runtime::new();
+        let header = &runtime.original.header;
+        match kind {
+            "symlink" => symlink(runtime.root.join("missing"), &runtime.path).unwrap(),
+            "fifo" => crate::fixtures::make_fifo(&runtime.path),
+            "directory" => fs::create_dir(&runtime.path).unwrap(),
+            _ => {
+                fs::write(&runtime.path, b"unsafe").unwrap();
+                fs::set_permissions(&runtime.path, fs::Permissions::from_mode(0o644)).unwrap();
+            }
+        }
+        let original = private_file::object(&runtime.path).unwrap();
+        let source = Source::inspect(header, &header.active_build).unwrap();
+        assert_eq!(source.damage.as_ref().unwrap().code(), "io-failure");
+        let directory = runtime.path.parent().unwrap();
+        assert!(
+            source
+                .preserve(directory)
+                .unwrap_err()
+                .contains("unsafe checkpoint")
+        );
+        assert_eq!(private_file::object(&runtime.path).unwrap(), original);
+        assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
+    }
 }

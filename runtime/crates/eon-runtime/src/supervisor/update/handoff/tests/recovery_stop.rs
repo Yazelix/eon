@@ -137,10 +137,7 @@ fn reservation_survives_owner_exit_and_releases_on_cli_death() {
                 .expect("stopping owner released lifecycle");
             let reason = cleanup_metadata(&runtime).unwrap_err();
             assert!(reason.contains("Stop CLI holds reservation"), "{reason}");
-            assert_eq!(
-                crate::generation::recovery_stop::prepare_reuse(&runtime).unwrap_err(),
-                "Stop CLI holds reservation"
-            );
+            assert!(!crate::generation::recovery_stop::prepare_reuse(&runtime).unwrap());
         }
         if unsynced {
             // The baseline CLI is a separately built acceptance artifact. Routine
@@ -161,6 +158,8 @@ fn reservation_survives_owner_exit_and_releases_on_cli_death() {
                 assert!(err.contains("residue recovery.stop-reservation"), "{err}");
                 assert!(runtime.join("identity").is_file());
                 eprintln!("baseline window attach: {err}");
+            } else {
+                eprintln!("historical window attach not run (eon-test r9-compat)");
             }
             peer.write_all(&[1]).unwrap();
             cli_exited(&mut cli, &fixture, false);

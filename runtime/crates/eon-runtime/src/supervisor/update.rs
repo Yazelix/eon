@@ -430,17 +430,22 @@ impl SupervisorState {
             super::durability::InitialRetry::None
         ) {
             return Some(
-                "the first pane is retrying a consumed terminal ID or still owns its exit status",
+                "wait for the initial pane retry or let the initial command finish before Update",
             );
         }
         let (Some(workspaces), Some(_)) = (&self.workspaces, &self.attention) else {
             return Some("only a full Eon window can be updated");
         };
+        if self.start_pump.durability.sync_pending() {
+            return Some(
+                "save unconfirmed; resolve storage and make an explicit workspace change before Update",
+            );
+        }
         if workspaces.has_recovery_report()
             || self.start_pump.durability.last_checkpoint_failure.is_some()
         {
             return Some(
-                "the Update schema cannot carry this window's recovery or checkpoint diagnostic",
+                "the Update schema cannot carry this window's recovery or checkpoint diagnostic; use a fresh window for Update",
             );
         }
         let runtime = workspaces.runtime_directory().to_owned();

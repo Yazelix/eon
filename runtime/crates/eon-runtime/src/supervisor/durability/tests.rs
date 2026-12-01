@@ -123,11 +123,12 @@ pub(crate) fn crash_start_at(point: &str) {
 }
 
 fn header(root: &std::path::Path) -> Header {
+    let build = crate::generation::current_generation(&crate::fixtures::inputs()).unwrap();
     Header {
         namespace: root.to_str().unwrap().into(),
         generation: LIFE.into(),
-        created_build: LIFE.into(),
-        active_build: LIFE.into(),
+        created_build: build.clone(),
+        active_build: build,
     }
 }
 
@@ -171,7 +172,7 @@ fn launch_initial_pane(
     let mut pump = StartPump::default();
     pump.durability.header = Some(header(root));
     pump.durability.worker = Some(worker);
-    let registry = Registry::in_test_directory(root.join("sessions"));
+    let registry = Registry::in_test_directory(root.join("state/eon/sessions"));
     let member = registry.create(None).unwrap();
     let log = DiagnosticLog::open_in(Ok(root.join("logs")), LIFE, "eon");
     let mut rows = Vec::new();
@@ -223,16 +224,65 @@ fn uncertain_initial_confirmation_keeps_the_ready_run_and_reports_registration()
     assert_eq!(effect.started, [rows[0].id.clone()]);
     assert_eq!(effect.registrations, [member.id]);
     assert!(report.contains("uncertain"));
+    assert!(pump.durability.sync_pending());
+    let core = pump.begin_sync_confirmation().unwrap();
+    loop {
+        if let Some(result) = pump.poll_checkpoint_completion(&core) {
+            result.unwrap();
+            break;
+        }
+        pump.wait(Instant::now() + Duration::from_millis(2));
+    }
+    assert!(!pump.durability.sync_pending());
+    assert!(pump.durability.last_checkpoint_failure.is_none());
+    let revision = pump.next_checkpoint_revision().unwrap();
+    assert_eq!(revision, core.revision + 1);
+    pump.commit_checkpoint(Core { revision, ..core }).unwrap();
     assert_eq!(fs::read_to_string(root.join("starts")).unwrap(), "start\n");
     sessions::stop_managed_sessions(&mut rows, Duration::from_secs(5)).unwrap();
 }
 
 #[test]
 fn crash_across_start_publication_never_replays_a_missing_or_live_run() {
-    use std::{env, os::unix::process::ExitStatusExt, path::PathBuf, process::Command};
-    if let Some(root) = env::var_os("EON_TEST_START_CUT_ROOT") {
-        launch_initial_pane(&PathBuf::from(root), false);
+    use crate::{
+        control, supervisor,
+        test_support::{ChildGuard, wait_for},
+    };
+    use eon_workspace_protocol::v52::{Action, Response, WorkspaceAction};
+    use std::{
+        env,
+        os::unix::{net::UnixStream, process::ExitStatusExt},
+        path::PathBuf,
+        process::Command,
+    };
+
+    const TEST: &str = "supervisor::durability::tests::crash_across_start_publication_never_replays_a_missing_or_live_run";
+    if let Some(root) = env::var_os("EON_TEST_START_CUT_ROOT").map(PathBuf::from) {
+        launch_initial_pane(&root, false);
         panic!("Start did not reach the requested crash point");
+    }
+    if let Some(root) = env::var_os("EON_TEST_START_REPLACEMENT").map(PathBuf::from) {
+        let mut inputs = crate::fixtures::inputs();
+        inputs.orbit = root.join("orbit-wrapper");
+        inputs.venus = root.join("venus");
+        let result = supervisor::launch_current(
+            &inputs,
+            supervisor::LaunchMode::Workspace,
+            &[],
+            true,
+            false,
+            "eon",
+            &supervisor::LaunchOptions::default(),
+        );
+        fs::write(
+            root.join("replacement-result"),
+            match result {
+                Ok(status) => format!("exit {status}"),
+                Err(error) => error,
+            },
+        )
+        .unwrap();
+        return;
     }
     for cut in [
         "before-intent",
@@ -242,77 +292,122 @@ fn crash_across_start_publication_never_replays_a_missing_or_live_run() {
         "after-confirmation",
     ] {
         let root = TempDir::private();
-        let image = env::current_exe().unwrap();
-        let status = Command::new(image)
-            .args(["--exact","supervisor::durability::tests::crash_across_start_publication_never_replays_a_missing_or_live_run"])
-            .env("EON_TEST_START_CUT_ROOT",root.as_os_str()).env(CUT,cut).status().unwrap();
-        assert_eq!(status.signal(), Some(9), "{cut}");
         let runtime = crate::generation::generation_directory(&root, LIFE);
-        let record = crate::workspace::terminal_endpoint(&runtime, 1).with_extension("sock.record");
-        let file = runtime.join("recovery.checkpoint");
-        let acquired = sessions::acquire_generation_sessions(
-            &runtime,
-            crate::supervisor::LaunchMode::Workspace,
-            LIFE,
-            &[],
-            None,
-            Instant::now() + Duration::from_secs(6),
+        prepare_runtime(&runtime).unwrap();
+        let header = header(&root);
+        crate::generation::Identity::initial(LIFE, &header.active_build, None)
+            .publish(&runtime)
+            .unwrap();
+        // The crashed supervisor had already allocated this lifetime.
+        drop(
+            supervisor::lock_supervisor_lifecycle(&supervisor::supervisor_lock_path(&root, LIFE))
+                .unwrap(),
         );
-        let spawned = fs::read_to_string(root.join("starts")).unwrap_or_default();
-        if cut == "before-intent" {
-            assert!(acquired.unwrap().is_empty());
-            assert!(!file.exists() && !record.exists() && spawned.is_empty());
-            continue;
-        }
-        let saved = Checkpoint::decode(&fs::read(file).unwrap(), &header(&root), &[]).unwrap();
-        let slot = &saved.core.sessions[0].tabs[0].columns[0].panes[0];
-        if cut == "empty-record" {
-            let error = acquired
-                .err()
-                .expect("the incomplete record must refuse the complete acquisition");
-            assert!(error.contains("record"), "{error}");
-            assert_eq!(fs::metadata(record).unwrap().len(), 0);
-            assert!(spawned.is_empty());
-        } else if cut == "before-record" {
-            assert!(acquired.unwrap().is_empty());
-            assert!(!record.exists() && spawned.is_empty());
-        } else {
-            let mut acquired = acquired.unwrap();
-            let registry = Registry::in_test_directory(root.join("sessions"));
-            let restored = WorkspaceSet::restore_crashed(
-                &saved.core,
-                &acquired,
-                IdAllocator::new(runtime.clone(), 1).unwrap(),
-                Some(registry),
-                None,
-                &root,
-                crate::workspace::tests::catalog(),
-            )
-            .unwrap()
-            .0;
-            let actual: Vec<_> = acquired
-                .iter()
-                .map(|s| (s.id.clone(), s.run_id().to_owned()))
-                .collect();
-            sessions::stop_managed_sessions(&mut acquired, Duration::from_secs(5)).unwrap();
+        let image = env::current_exe().unwrap();
+        let status = Command::new(&image)
+            .args(["--exact", TEST])
+            .env("EON_TEST_START_CUT_ROOT", &root)
+            .env(CUT, cut)
+            .status()
+            .unwrap();
+        assert_eq!(status.signal(), Some(9), "{cut}");
+
+        let file = runtime.join("recovery.checkpoint");
+        let record = crate::workspace::terminal_endpoint(&runtime, 1).with_extension("sock.record");
+        let slot = fs::read(file).ok().map(|bytes| {
+            let saved = Checkpoint::decode(&bytes, &header, &[]).unwrap();
+            saved.core.sessions[0].tabs[0].columns[0].panes[0].clone()
+        });
+        if let Some(slot) = &slot {
             assert_eq!(
-                actual,
-                [(slot.run.terminal_id.clone(), slot.run.run_id.clone())]
+                slot.run.kind,
+                if cut == "after-confirmation" {
+                    RunKind::Confirmed
+                } else {
+                    RunKind::StartIntent
+                }
             );
-            let pane = &restored.snapshots()[0].tabs[0].columns[0].panes[0];
-            assert_eq!(pane.id, slot.id);
-            assert_eq!(pane.session, slot.run.terminal_id);
-            assert!(!pane.endpoint.is_empty());
-            assert_eq!(spawned, "start\n");
-            assert_eq!(fs::read_to_string(root.join("starts")).unwrap(), spawned);
+        }
+        assert_eq!(slot.is_none(), cut == "before-intent");
+        if cut == "before-intent" {
+            assert!(runtime.join(".recovery.checkpoint.tmp").is_file());
         }
         assert_eq!(
-            slot.run.kind,
-            if cut == "after-confirmation" {
-                RunKind::Confirmed
-            } else {
-                RunKind::StartIntent
-            }
+            record.exists(),
+            matches!(cut, "empty-record" | "after-ready" | "after-confirmation")
         );
+        if cut == "empty-record" {
+            assert_eq!(fs::metadata(&record).unwrap().len(), 0);
+        }
+        let starts = || fs::read_to_string(root.join("starts")).unwrap_or_default();
+        let live = matches!(cut, "after-ready" | "after-confirmation");
+        assert_eq!(starts(), if live { "start\n" } else { "" });
+
+        sessions::tests::script(&root.join("venus"), "#!/bin/sh\ncat >/dev/null\n");
+        fs::write(
+            root.join("config.toml"),
+            "[terminal]\nfont_fallbacks = []\n[anima]\nenabled = false\n",
+        )
+        .unwrap();
+        let child = Command::new(&image)
+            .args(["--exact", TEST, "--nocapture"])
+            .env("EON_TEST_START_REPLACEMENT", &root)
+            .env("EON_RUNTIME_DIR", &root)
+            .env_remove("EON_WINDOW_RUNTIME_DIR")
+            .env("EON_CONFIG_HOME", &root)
+            .env("HOME", &root)
+            .env("XDG_STATE_HOME", root.join("state"))
+            .current_dir(&root)
+            .spawn()
+            .unwrap();
+        let mut child = ChildGuard::new(child);
+        let result = root.join("replacement-result");
+        let bound = Duration::from_secs(10);
+        if live {
+            let sock = runtime.join("eon.sock");
+            let slot = slot.unwrap();
+            let snapshot = wait_for("replacement snapshot", bound, || {
+                assert!(!result.exists(), "{cut}: {:?}", fs::read_to_string(&result));
+                match control::send_action(&sock, Action::Workspace(WorkspaceAction::Inspect)) {
+                    Ok(control::ControlResponse::Workspace(Response::Snapshot(s))) => Some(s),
+                    _ => None,
+                }
+            });
+            assert_eq!(snapshot.recovery.unwrap().code, "checkpoint-restored");
+            let pane = &snapshot.tabs[0].columns[0].panes[0];
+            assert_eq!(pane.id, slot.id);
+            assert!(pane.live);
+            let status = control::probe_generation_runtime(&sock).unwrap();
+            assert_eq!(status.terminal_inventory.len(), 1);
+            assert_eq!(status.terminal_inventory[0].terminal, slot.run.terminal_id);
+            assert_eq!(status.terminal_inventory[0].run, slot.run.run_id);
+            assert!(matches!(
+                control::send_stop_on(UnixStream::connect(sock).unwrap(), LIFE).unwrap(),
+                control::StopAnswer::Reply(eon_workspace_protocol::stop::Reply::Stopped { .. })
+            ));
+        }
+        let result = wait_for("replacement completed", bound, || {
+            fs::read_to_string(&result).ok()
+        });
+        assert!(child.wait().unwrap().success());
+        let expected = if live {
+            "exit 0"
+        } else if cut == "empty-record" {
+            "record"
+        } else {
+            "no live recovery"
+        };
+        assert!(result.contains(expected), "{cut}: {result}");
+        if matches!(cut, "before-intent" | "before-record") {
+            assert!(!result.contains("retained"), "{cut}: {result}");
+            assert_eq!(
+                crate::generation::NamespaceLock::acquire(&root)
+                    .unwrap()
+                    .select(&header.active_build)
+                    .unwrap(),
+                None
+            );
+        }
+        assert_eq!(starts(), if live { "start\n" } else { "" }, "{cut}");
     }
 }

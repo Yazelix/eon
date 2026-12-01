@@ -11,6 +11,44 @@ use std::{
     time::Instant,
 };
 
+pub(crate) struct Directory<'a> {
+    pub(crate) path: &'a Path,
+    pub(crate) file: File,
+    identity: SocketIdentity,
+}
+
+impl<'a> Directory<'a> {
+    pub(crate) fn open(path: &'a Path) -> Result<Self, String> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+        if !owned(&metadata, Kind::Directory) {
+            return Err(format!("unsafe private directory {}", path.display()));
+        }
+        let identity = socket_identity_from(&metadata);
+        revalidate_directory(path, Some(identity))?;
+        Ok(Self {
+            path,
+            file,
+            identity,
+        })
+    }
+
+    pub(crate) fn check(&self) -> Result<(), String> {
+        revalidate_directory(self.path, Some(self.identity))
+    }
+
+    pub(crate) fn sync(&self) -> Result<(), String> {
+        self.check()?;
+        self.file
+            .sync_all()
+            .map_err(|e| format!("cannot sync {}: {e}", self.path.display()))
+    }
+}
+
 pub(crate) enum Kind {
     File,
     Socket,
@@ -269,6 +307,20 @@ impl PublishError {
     }
 }
 
+/// Under the publisher's lifecycle lock, settle its private fixed temp after a crash.
+pub(crate) fn settle_temp(directory: &Directory<'_>, temporary: &Path) -> Result<(), String> {
+    if let Some((file, identity)) = open(temporary)? {
+        if file.metadata().map_err(|e| e.to_string())?.nlink() != 1 {
+            return Err(format!("unsafe publisher temp {}", temporary.display()));
+        }
+        directory.check()?;
+        revalidate(temporary, Some(identity))?;
+        fs::remove_file(temporary)
+            .map_err(|error| format!("cannot settle {}: {error}", temporary.display()))?;
+    }
+    Ok(())
+}
+
 pub(super) fn publish_with(
     path: &Path,
     bytes: &[u8],
@@ -278,13 +330,7 @@ pub(super) fn publish_with(
     let directory = path
         .parent()
         .ok_or_else(|| "private file has no parent".to_owned())?;
-    validate_private_directory(directory)?;
-    let parent = object(directory)?;
-    let directory_file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(directory)
-        .map_err(|error| format!("cannot open {}: {error}", directory.display()))?;
+    let handle = Directory::open(directory)?;
     let expected = if unique {
         None
     } else {
@@ -301,11 +347,8 @@ pub(super) fn publish_with(
         ".tmp".into()
     });
     let temporary = directory.join(temporary_name);
-    // The lifecycle lock settles this publisher's fixed temp after a crash.
-    if !unique && let Some((_, identity)) = open(&temporary)? {
-        revalidate(&temporary, Some(identity))?;
-        fs::remove_file(&temporary)
-            .map_err(|error| format!("cannot settle {}: {error}", temporary.display()))?;
+    if !unique {
+        settle_temp(&handle, &temporary)?;
     }
     let mut file = OpenOptions::new()
         .write(true)
@@ -323,7 +366,7 @@ pub(super) fn publish_with(
         before(Stage::FileSync)?;
         file.sync_all()
             .map_err(|error| format!("cannot write {}: {error}", temporary.display()))?;
-        revalidate_directory(directory, parent)?;
+        handle.check()?;
         if let Some(expected) = expected {
             revalidate(path, expected)?;
         }
@@ -334,7 +377,7 @@ pub(super) fn publish_with(
         published = true;
         before(Stage::DirectorySync)
             .map_err(PublishError::into_detail)
-            .and_then(|()| directory_file.sync_all().map_err(|error| error.to_string()))
+            .and_then(|()| handle.sync())
             .map_err(|detail| {
                 PublishError::Uncertain(format!(
                     "{} publication is uncertain after rename: {detail}",

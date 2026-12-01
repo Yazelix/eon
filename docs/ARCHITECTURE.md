@@ -144,7 +144,8 @@ Alt+Shift+S) and the Commands session entries run that CLI as the popup's
 caller.
 `RenamePane` targets an explicit pane in that addressed workspace.
 Runtime's independent read-only ORBS observers cover live panes, including
-those in background tabs and hidden sessions. They supply title/directory display data;
+those in background tabs and hidden sessions. A stopped placeholder has no
+process to observe. The live observers supply title/directory display data;
 Runtime combines it with its pane pin and launch-directory context into `label`.
 The pin is separate from terminal title and attention, follows the pane object,
 and returns with that object on exact checkpoint recovery. Venus consumes the label without a

@@ -398,8 +398,7 @@ fn export_refuses_unsettled_snapshots_and_editor_sockets() {
 
 #[test]
 fn export_refuses_supervisor_facts_the_checkpoint_cannot_carry() {
-    let diagnostic =
-        "the Update schema cannot carry this window's recovery or checkpoint diagnostic";
+    let diagnostic = "the Update schema cannot carry this window's recovery or checkpoint diagnostic; use a fresh window for Update";
     refuses(
         diagnostic,
         |window| {

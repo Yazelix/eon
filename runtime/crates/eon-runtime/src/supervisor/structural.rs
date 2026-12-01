@@ -177,7 +177,10 @@ fn stopped_slots(workspaces: Option<&WorkspaceSet>) -> Vec<String> {
 }
 
 fn retry_registration(state: &mut SupervisorState, target: Option<String>) {
-    if state.registry_pending.is_some() || state.stopping.is_some() {
+    if state.registry_pending.is_some()
+        || state.stopping.is_some()
+        || state.start_pump.durability.sync_pending()
+    {
         return;
     }
     let Some(target) = target else { return };
@@ -436,11 +439,39 @@ mod tests {
                 .count(),
             1
         );
+        let unsaved = member
+            .workspaces
+            .iter()
+            .find(|m| m.persistent_id.as_ref() == Some(&other.id))
+            .unwrap();
+        let notice = state
+            .workspace_snapshot_in(None)
+            .unwrap()
+            .checkpoint_failure
+            .unwrap();
+        assert!(
+            notice.detail.contains(&format!(
+                "not saved to the workspace checkpoint ({})",
+                unsaved.id
+            )),
+            "{notice:?}"
+        );
+        assert!(
+            unsaved.registration_error.is_none(),
+            "the registration itself succeeded"
+        );
         fs::remove_dir(&canonical).unwrap();
         fs::rename(&original_file, &canonical).unwrap();
         state
             .publish_topology(&inputs, Some(&root), true, None)
             .unwrap();
+        assert!(
+            state
+                .workspace_snapshot_in(None)
+                .unwrap()
+                .checkpoint_failure
+                .is_none()
+        );
         let baseline = disk().revision;
         let select = Request {
             id: "select".into(),

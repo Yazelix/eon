@@ -1421,6 +1421,22 @@ impl DialogKind {
             )
             .into(),
             Self::CloseStack {
+                terminals: 0,
+                end,
+                session,
+                changed,
+                ..
+            } => format!(
+                "{}{}",
+                if *changed { "This Stack changed. " } else { "" },
+                match end {
+                    CloseEnd::Column => "This removes the stopped Stack.".into(),
+                    CloseEnd::Session => format!("This closes session {session}."),
+                    CloseEnd::Window => "This quits the window.".into(),
+                }
+            )
+            .into(),
+            Self::CloseStack {
                 terminals,
                 running,
                 end,

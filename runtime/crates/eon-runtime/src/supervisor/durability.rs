@@ -6,6 +6,7 @@ use crate::{
         recovery::{Error, Worker},
     },
     control::failure,
+    generation::Identity,
     private_file::PublishError,
     workspace::StartProposal,
 };
@@ -32,11 +33,27 @@ pub(crate) struct Durability {
     header: Option<Header>,
     worker: Option<Worker>,
     committed: Option<Checkpoint>,
+    published: Published,
     refused: Option<String>,
     pub(super) selection: Option<Instant>,
     pub(crate) action_failure: Option<Failure>,
     waiting: bool,
     stopping: bool,
+}
+
+#[derive(Default)]
+enum Published {
+    #[default]
+    Durable,
+    NeedsSync {
+        update_owner: Option<Identity>,
+    },
+}
+
+impl Durability {
+    pub(super) fn sync_pending(&self) -> bool {
+        matches!(self.published, Published::NeedsSync { .. })
+    }
 }
 
 impl std::fmt::Display for Error {
@@ -108,6 +125,37 @@ impl StartPump {
         Ok(())
     }
 
+    pub(super) fn adoption_needs_sync(&mut self, owner: Identity, detail: &str) {
+        self.durability.published = Published::NeedsSync {
+            update_owner: Some(owner),
+        };
+        self.durability.last_checkpoint_failure = Some(super::structural::persistence_error(
+            Error::Publish(PublishError::Uncertain(detail.into())),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ));
+    }
+
+    pub(super) fn begin_sync_confirmation(&mut self) -> Result<Core, Error> {
+        let writer = &mut self.durability;
+        if writer.waiting || writer.stopping {
+            return Err(Error::Busy);
+        }
+        let Published::NeedsSync { update_owner } = &writer.published else {
+            return Err(Error::Closed);
+        };
+        let saved = writer.committed.as_ref().ok_or(Error::Closed)?;
+        writer
+            .worker
+            .as_mut()
+            .ok_or(Error::Closed)?
+            .confirm(saved.clone(), update_owner.clone())?;
+        writer.waiting = true;
+        Ok(saved.core.clone())
+    }
+
     pub(crate) fn refuse_checkpoint(&mut self, detail: String) {
         self.durability.refused = Some(detail);
     }
@@ -131,6 +179,11 @@ impl StartPump {
     pub(super) fn begin_checkpoint(&mut self, core: &mut Core) -> Result<(), Error> {
         if let Some(detail) = &self.durability.refused {
             return Err(Error::Io(detail.clone()));
+        }
+        if self.durability.sync_pending() {
+            return Err(Error::Publish(PublishError::Uncertain(
+                "save unconfirmed; the next explicit workspace change will recheck storage".into(),
+            )));
         }
         if self.durability.header.is_none() {
             return Ok(());
@@ -166,14 +219,52 @@ impl StartPump {
             _ => Err(Error::Closed),
         };
         self.durability.waiting = false;
-        if let Err(error) = result {
-            if matches!(
-                error,
-                Error::Publish(PublishError::Uncertain(_)) | Error::WorkerEnded
-            ) {
-                self.refuse_checkpoint(error.to_string());
+        if self.durability.sync_pending() {
+            // Only the explicit confirmation job can enter the worker in this state.
+            if let Err(error) = result {
+                return Some(Err(error));
             }
-            return Some(Err(error));
+            self.durability.published = Published::Durable;
+            self.durability.last_checkpoint_failure = None;
+            return Some(if self.durability.stopping {
+                Err(Error::Closed)
+            } else {
+                Ok(())
+            });
+        }
+        match &result {
+            Err(Error::Publish(PublishError::Uncertain(_))) => {
+                // Rename already published this revision. Keep its exact core for readback;
+                // another Start must neither reuse its number nor replay its effect.
+                self.durability.published = Published::NeedsSync { update_owner: None };
+                self.durability.selection = None;
+            }
+            Err(error) => {
+                if matches!(error, Error::WorkerEnded) {
+                    self.refuse_checkpoint(error.to_string());
+                }
+                return Some(result);
+            }
+            Ok(()) => {
+                // A later durable core settles a failed first save for these
+                // registered members. Other process-effect failures remain inspectable.
+                if let Some(effect) = self
+                    .durability
+                    .last_checkpoint_failure
+                    .as_ref()
+                    .and_then(|failure| failure.checkpoint.as_ref())
+                    && !effect.registrations.is_empty()
+                    && effect.started.is_empty()
+                    && effect.stopped.is_empty()
+                    && effect.registrations.iter().all(|id| {
+                        core.sessions
+                            .iter()
+                            .any(|member| member.persistent_id.as_ref() == Some(id))
+                    })
+                {
+                    self.durability.last_checkpoint_failure = None;
+                }
+            }
         }
         let sections = self
             .durability
@@ -188,7 +279,7 @@ impl StartPump {
         Some(if self.durability.stopping {
             Err(Error::Closed)
         } else {
-            Ok(())
+            result
         })
     }
 
@@ -391,6 +482,7 @@ impl SupervisorState {
             if !registration
                 && core == saved.core
                 && self.start_pump.durability.refused.is_none()
+                && !self.start_pump.durability.sync_pending()
                 && !self.start_pump.durability.stopping
             {
                 self.start_pump.durability.selection = None;
@@ -402,7 +494,10 @@ impl SupervisorState {
     }
 
     pub(super) fn defer_checkpoint_selection(&mut self, now: Instant) {
-        if self.start_pump.checkpoint_enabled() && !self.start_pump.durability.stopping {
+        if self.start_pump.checkpoint_enabled()
+            && !self.start_pump.durability.stopping
+            && !self.start_pump.durability.sync_pending()
+        {
             self.start_pump
                 .durability
                 .selection
@@ -412,6 +507,7 @@ impl SupervisorState {
 
     pub(super) fn poll_checkpoint_selection(&mut self, now: Instant, inputs: &crate::Inputs) {
         if !self.start_pump.durability.stopping
+            && !self.start_pump.durability.sync_pending()
             && self
                 .start_pump
                 .durability
@@ -458,7 +554,7 @@ impl SupervisorState {
         &self,
     ) -> Result<(u64, Vec<Section>), crate::checkpoint::Error> {
         let writer = &self.start_pump.durability;
-        if writer.refused.is_some() || writer.selection.is_some() {
+        if writer.refused.is_some() || writer.selection.is_some() || writer.sync_pending() {
             return Err(crate::checkpoint::Error::Unsettled(
                 "the recovery checkpoint is not settled",
             ));

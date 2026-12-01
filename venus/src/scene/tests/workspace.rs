@@ -1705,6 +1705,10 @@ fn close_stack_prompt_words_each_end_and_lists_every_terminal() {
     assert_eq!(dialog.kind.title(), "Close Stack?");
     assert_eq!(dialog.kind.subtitle(), "This stops 1 terminal.");
     assert_eq!(rows(&dialog), [row("Pane", "p1")]);
+    let stopped = scope(CloseEnd::Column, vec![], vec![]);
+    let dialog = prompt(&stopped, None, None, false);
+    assert_eq!(dialog.kind.subtitle(), "This removes the stopped Stack.");
+    assert_eq!(dialog.kind.footer(), ["Enter Close · Esc Cancel"]);
     // An answer that replaces a consented one says so first.
     assert_eq!(
         prompt(&one, None, None, true).kind.subtitle(),

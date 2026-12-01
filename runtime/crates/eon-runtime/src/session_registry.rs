@@ -191,6 +191,7 @@ struct Locked {
 
 #[derive(Debug, Clone)]
 pub(super) enum Operation {
+    List,
     Register,
     Lookup(String),
     Create { name: Option<String> },
@@ -202,7 +203,7 @@ pub(super) type Completion = Result<Option<Registration>, Failure>;
 /// One operation at a time; the supervisor only submits and polls.
 pub(super) struct Worker {
     sender: SyncSender<Operation>,
-    receiver: Receiver<Completion>,
+    receiver: Receiver<Result<Vec<Registration>, Failure>>,
     in_flight: bool,
 }
 
@@ -262,7 +263,7 @@ impl Worker {
         Ok(())
     }
 
-    pub(super) fn poll(&mut self) -> Option<Completion> {
+    pub(super) fn poll(&mut self) -> Option<Result<Vec<Registration>, Failure>> {
         if !self.in_flight {
             return None;
         }
@@ -355,12 +356,17 @@ pub(crate) fn worker_starts() -> usize {
 }
 
 impl Registry {
-    pub(super) fn perform(&self, operation: Operation) -> Completion {
+    pub(super) fn perform(&self, operation: Operation) -> Result<Vec<Registration>, Failure> {
         match operation {
-            Operation::Register => self.retry_busy(|| self.create(None)).map(Some),
-            Operation::Lookup(id) => self.retry_busy(|| self.lookup(&id)),
-            Operation::Create { name } => self.create(name.as_deref()).map(Some),
-            Operation::Rename { id, name } => self.rename(&id, name.as_deref()),
+            Operation::List => self.retry_busy(|| self.list()),
+            Operation::Register => self.retry_busy(|| self.create(None)).map(|r| vec![r]),
+            Operation::Lookup(id) => self
+                .retry_busy(|| self.lookup(&id))
+                .map(|r| r.into_iter().collect()),
+            Operation::Create { name } => self.create(name.as_deref()).map(|r| vec![r]),
+            Operation::Rename { id, name } => self
+                .rename(&id, name.as_deref())
+                .map(|r| r.into_iter().collect()),
         }
     }
     /// `operation`, retried while another holder makes the registry busy, for

@@ -724,6 +724,7 @@ impl WorkspaceSet {
         else {
             return;
         };
+        workspace.recovered.registration_due = false;
         match result {
             Ok(Some(record))
                 if workspace
@@ -744,6 +745,7 @@ impl WorkspaceSet {
             }
             Err(error) => {
                 if let Some(reserved) = &error.reserved_id {
+                    workspace.recovered.registration_due = true;
                     workspace
                         .recovered
                         .expected_registration
@@ -772,7 +774,7 @@ impl WorkspaceSet {
         ) {
             let operation = self.prepare_registration(request_id, caller, &action)?;
             match self.registry.as_ref().unwrap().perform(operation) {
-                Ok(record) => record,
+                Ok(mut records) => records.pop(),
                 Err(error) => {
                     if error.reserved_id.is_some()
                         || error.publication == super::session_registry::Publication::Uncertain
@@ -2551,6 +2553,9 @@ impl Workspace {
             .position(|popup| popup.entry == shown_entry)
         {
             let popup = self.tabs[tab_index].popups[index].clone();
+            if pair {
+                self.require_running_files(&popup)?;
+            }
             if self.retargets(tab_index, &popup, &definition) {
                 let candidate =
                     self.popup_candidate(ids, allowance, tab_index, &definition, true)?;
@@ -2607,6 +2612,16 @@ impl Workspace {
         self.open_popup(ids, allowance, tab_index, entry, prepare, operate, false)
     }
 
+    fn require_running_files(&self, popup: &Popup) -> Result<(), Failure> {
+        if let Some(reason) = self.recovered.reason(&popup.id) {
+            return Err(action_error(
+                "unavailable",
+                format!("Files {} is stopped: {}", popup.id, reason.as_str()),
+            ));
+        }
+        Ok(())
+    }
+
     fn reveal_files(
         &mut self,
         ids: &mut IdAllocator,
@@ -2626,6 +2641,7 @@ impl Workspace {
             .find(|popup| popup.entry == FILES_ENTRY);
         let fresh = live.is_none();
         let (id, session) = if let Some(popup) = live {
+            self.require_running_files(popup)?;
             (popup.id.clone(), popup.session.clone())
         } else {
             let mut candidate =
@@ -8442,6 +8458,37 @@ pub(crate) mod tests {
             before.tabs[0].selected_popup
         );
         assert_eq!(snapshot.tabs[0].popups[0].session, started.id);
+        let mut stopped = set.clone();
+        let member = &mut stopped.workspaces[0];
+        let popup = &mut member.tabs[0].popups[0];
+        popup.session.endpoint.clear();
+        member.recovered.stopped.insert(
+            popup.id.clone(),
+            crate::checkpoint::Run {
+                kind: crate::checkpoint::RunKind::StartIntent,
+                terminal_id: started.id.clone(),
+                run_id: "saved-run".into(),
+            },
+        );
+        let unchanged = stopped.snapshot();
+        let show = Action::InvokePopup {
+            tab: unchanged.active_tab.clone(),
+            entry: FILES_ENTRY.into(),
+            expected_instance: Some(unchanged.tabs[0].popups[0].id.clone()),
+            intent: InvokeIntent::Toggle,
+        };
+        for (id, action) in [
+            ("show-stopped", show),
+            ("reveal-stopped", reveal(None, &file)),
+        ] {
+            let error = stopped
+                .dispatch(id, None, action, prepared, |_| {
+                    panic!("sent a command to stopped Files")
+                })
+                .unwrap_err();
+            assert!(error.detail.contains("start-unconfirmed"), "{error:?}");
+            assert_eq!(stopped.snapshot(), unchanged);
+        }
         let mut ended = set.clone();
         ended
             .session_ended(&started.id, SessionEnd::Exited, |_| {

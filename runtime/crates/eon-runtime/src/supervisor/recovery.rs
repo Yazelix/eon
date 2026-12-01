@@ -82,14 +82,14 @@ pub(super) fn open(
             set.advance_recovered_allocator(checkpoint.core.terminal_id_high_water)?;
         }
         report.state = RecoveryState::Degraded;
-        report.code = match failure.as_deref() {
-            None => "absent",
-            Some(s) if s.starts_with("over-capacity") => "over-capacity",
-            Some(s) if s.starts_with("cannot ") => "io-failure",
-            Some(_) => "invalid",
-        }
-        .into();
-        report.detail = failure.unwrap_or_else(|| "recovery checkpoint missing".into());
+        report.code = failure
+            .as_ref()
+            .map_or("absent", |damage| damage.code())
+            .into();
+        report.detail = failure
+            .as_ref()
+            .map_or("recovery checkpoint missing", |damage| damage.detail())
+            .into();
         match source.preserve(runtime) {
             Ok(path) => report.preserved_path = path.map(|p| p.as_os_str().as_bytes().to_owned()),
             Err(e) => {
@@ -119,7 +119,9 @@ pub(super) fn open(
         };
         if let Err(e) = publish() {
             report.detail = format!("{}; {e}", report.detail);
-            pump.refuse_checkpoint(e);
+            if !pump.durability.sync_pending() {
+                pump.refuse_checkpoint(e);
+            }
         }
     }
     report.detail.truncate(
@@ -163,7 +165,7 @@ fn an_extra_live_run_beside_256_saved_slots_preserves_the_old_inode_and_opens_a_
     let pair = live[0].run_id().to_string();
     let mut pump = StartPump::default();
     let source = Source::inspect(&full.header, &full.header.active_build).unwrap();
-    let (mut set, fresh_registration) = open(
+    let (set, fresh_registration) = open(
         &mut pump,
         source,
         full.header.clone(),
@@ -188,21 +190,100 @@ fn an_extra_live_run_beside_256_saved_slots_preserves_the_old_inode_and_opens_a_
     assert_eq!(panes[0].run.run_id, pair);
     assert_eq!(fresh.core.terminal_id_high_water, 257);
     assert!(fresh.core.revision > full.core.revision);
+    // After another crash this member is now from a checkpoint, still with
+    // a null ID. The allocator reservation alone cannot become a saved ID.
+    let (mut set, _) = WorkspaceSet::restore_crashed(
+        &fresh.core,
+        &live,
+        workspace::IdAllocator::new(runtime.clone(), 2).unwrap(),
+        None,
+        None,
+        &root,
+        workspace::tests::catalog(),
+    )
+    .unwrap();
     let mut registry = Registry::in_test_directory(root.join("sessions"));
     registry.inject(Some(session_registry::Fault::RecordBeforePublish));
     let error = registry.create(None).unwrap_err();
     let reserved = error.reserved_id.clone().unwrap();
     set.registered_recovery(&snapshot.workspace, Err(error));
     assert!(matches!(
-        set.recovery_registration(&snapshot.workspace),
-        Some(session_registry::Operation::Lookup(id)) if id == reserved
+        set.next_registration(),
+        Some((target, session_registry::Operation::Lookup(id))) if target == snapshot.workspace && id == reserved
     ));
     let pending = set
         .recovery_core(3, &|id| super::durability::live_run(&live, id))
         .unwrap();
     assert!(pending.sessions[0].persistent_id.is_none());
+    set.registered_recovery(&snapshot.workspace, registry.lookup(&reserved));
+    assert!(set.next_registration().is_none());
+    assert!(set.snapshot().workspaces[0].registration_error.is_some());
     assert_eq!(
         sessions::stop_managed_sessions(&mut live, Duration::from_secs(5)).unwrap(),
         ["terminal-257"]
     );
+}
+
+#[test]
+fn failed_archive_rename_or_directory_sync_retains_the_original_and_refuses_writes() {
+    use crate::{
+        checkpoint as disk,
+        private_file::{self, Stage},
+        test_support::TempDir,
+    };
+    use std::{fs, os::unix::fs::MetadataExt};
+    let root = TempDir::private();
+    let mut expected = disk::tests::full_slots(2);
+    expected.header.namespace = root.to_str().unwrap().into();
+    let runtime = crate::generation::generation_directory(&root, &expected.header.generation);
+    prepare_runtime(&runtime).unwrap();
+    let canonical = runtime.join("recovery.checkpoint");
+    let log = DiagnosticLog::open_in(Ok(root.join("log")), &expected.header.generation, "eon");
+    let mut live = [sessions::tests::leased_orbit_at(
+        &runtime,
+        1,
+        "exec sleep 90",
+        Duration::from_secs(5),
+    )];
+    for fault in [Stage::Rename, Stage::DirectorySync] {
+        private_file::publish(&canonical, b"damaged").unwrap();
+        let inode = fs::metadata(&canonical).unwrap().ino();
+        let mut source = Source::inspect(&expected.header, &expected.header.active_build).unwrap();
+        source.fail_preserve = Some(fault);
+        let mut pump = StartPump::default();
+        let (set, _) = open(
+            &mut pump,
+            source,
+            expected.header.clone(),
+            &runtime,
+            &live,
+            workspace::IdAllocator::new(runtime.clone(), 1).unwrap(),
+            None,
+            workspace::tests::catalog(),
+            &root,
+        )
+        .unwrap();
+        let snapshot = set.snapshot();
+        assert!(snapshot.tabs[0].columns[0].panes[0].live);
+        let report = snapshot.recovery.unwrap();
+        assert_eq!(report.state, RecoveryState::Degraded);
+        assert!(report.preserved_path.is_none());
+        assert!(sessions::read_history(&mut live[0], &log).is_ok());
+        assert!(pump.commit_checkpoint(expected.core.clone()).is_err());
+        assert_eq!(canonical.exists(), fault == Stage::Rename);
+        let entries: Vec<_> = fs::read_dir(&runtime)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("recovery.checkpoint")
+            })
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(fs::metadata(&entries[0]).unwrap().ino(), inode);
+        assert_eq!(fs::read(&entries[0]).unwrap(), b"damaged");
+    }
+    sessions::stop_managed_sessions(&mut live, Duration::from_secs(5)).unwrap();
 }

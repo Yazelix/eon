@@ -2815,27 +2815,34 @@ fn validate_recovery(recovery: &Recovery) -> Result<()> {
 fn encode_recovery(encoder: &mut Encoder, recovery: Option<&Recovery>) {
     encoder.optional(recovery, |encoder, recovery| {
         encoder.byte(recovery.state.wire_tag());
-        encoder.string(&recovery.code);
-        encoder.string(&recovery.detail);
-        encoder.optional(recovery.preserved_path.as_deref(), |encoder, path| {
-            encoder.raw(path)
-        });
+        write_recovery_detail(encoder, recovery);
     });
+}
+
+fn write_recovery_detail(encoder: &mut Encoder, recovery: &Recovery) {
+    encoder.string(&recovery.code);
+    encoder.string(&recovery.detail);
+    encoder.optional(recovery.preserved_path.as_deref(), |e, path| e.raw(path));
 }
 
 fn decode_recovery(decoder: &mut Decoder<'_>) -> Result<Option<Recovery>> {
     decoder.optional("recovery", |decoder| {
-        let recovery = Recovery {
-            state: RecoveryState::from_wire_tag(decoder.byte()?, "recovery state")?,
-            code: decoder.string("recovery code", MAX_ID_BYTES)?,
-            detail: decoder.string("recovery detail", MAX_DETAIL_BYTES)?,
-            preserved_path: decoder.optional("preserved path", |decoder| {
-                Ok(decoder.raw("preserved path", MAX_DIRECTORY_BYTES)?.to_vec())
-            })?,
-        };
-        validate_recovery(&recovery)?;
-        Ok(recovery)
+        let state = RecoveryState::from_wire_tag(decoder.byte()?, "recovery state")?;
+        read_recovery_detail(decoder, state)
     })
+}
+
+fn read_recovery_detail(decoder: &mut Decoder<'_>, state: RecoveryState) -> Result<Recovery> {
+    let recovery = Recovery {
+        state,
+        code: decoder.string("recovery code", MAX_ID_BYTES)?,
+        detail: decoder.string("recovery detail", MAX_DETAIL_BYTES)?,
+        preserved_path: decoder.optional("preserved path", |decoder| {
+            Ok(decoder.raw("preserved path", MAX_DIRECTORY_BYTES)?.to_vec())
+        })?,
+    };
+    validate_recovery(&recovery)?;
+    Ok(recovery)
 }
 
 fn encode_window_keys(encoder: &mut Encoder, snapshot: &Snapshot) {

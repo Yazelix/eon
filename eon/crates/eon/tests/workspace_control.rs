@@ -5642,8 +5642,59 @@ fn checkpoint_restores_original_ids_and_keeps_a_pending_picker_as_a_live_extra()
             bytes[end - 8..end].copy_from_slice(&high.to_le_bytes());
             fs::write(&path, &bytes).unwrap();
         }
+        // On the second crash the extra member is already in EONR with a null
+        // registration. Hold the global registry lock across both recoveries.
+        let held = (saved_upper == Some(8)).then(|| {
+            let file =
+                fs::File::open(window.root.join("state/eon/sessions/registry.lock")).unwrap();
+            file.try_lock().unwrap();
+            file
+        });
         let mut replacement = window.spawn(&[]);
-        let after = window.inspect("recovered");
+        let _retired = if held.is_some() {
+            let first_restore = window.inspect("unregistered-extra");
+            assert_eq!(first_restore.workspaces.len(), 2);
+            assert!(
+                first_restore
+                    .workspaces
+                    .iter()
+                    .all(|w| w.persistent_id.is_none())
+            );
+            window.crash(&mut replacement);
+            poll_until("extra terminal lease released", WAIT, |_| {
+                log_lines(&window.lease_released)
+                    .iter()
+                    .any(|s| s == "terminal-2")
+                    .then_some(())
+                    .ok_or_else(|| "waiting for picker".to_owned())
+            })
+            .unwrap();
+            let dead = std::mem::replace(&mut replacement, window.spawn(&[]));
+            let second_restore = window.inspect("second-unregistered-extra");
+            assert_eq!(second_restore.workspaces.len(), 2);
+            assert!(
+                second_restore
+                    .workspaces
+                    .iter()
+                    .all(|w| w.persistent_id.is_none())
+            );
+            Some(dead)
+        } else {
+            None
+        };
+        drop(held);
+        // Registration admission is asynchronous. No Start should be necessary
+        // to confirm either the saved ID or the extra member.
+        let after = poll_until("restored registrations", WAIT, |remaining| {
+            let state = window.inspect(&format!("restored-reg-{}", remaining.as_nanos()));
+            state
+                .workspaces
+                .iter()
+                .all(|w| w.persistent_id.is_some())
+                .then_some(state)
+                .ok_or_else(|| "registration is pending".to_owned())
+        })
+        .unwrap();
         assert_eq!(before.workspace, after.workspace);
         assert_eq!(before.tabs[0].id, after.tabs[0].id);
         assert_eq!(
@@ -5694,10 +5745,10 @@ fn checkpoint_restores_original_ids_and_keeps_a_pending_picker_as_a_live_extra()
 
 #[test]
 fn damaged_checkpoint_keeps_real_runs_and_reopens_start_on_registration() {
-    for damage in ["corrupt", "missing", "generation", "exact"] {
+    for damage in ["corrupt", "missing", "generation", "foreign-run", "exact"] {
         let window = PairWindow::new();
         let mut first = window.spawn(&[]);
-        if damage == "exact" {
+        if matches!(damage, "exact" | "foreign-run") {
             assert!(
                 window
                     .eon(&[
@@ -5716,10 +5767,18 @@ fn damaged_checkpoint_keeps_real_runs_and_reopens_start_on_registration() {
             .clone()
             .unwrap();
         let picker = live_identity(&window.generation().join("terminal-2.sock"));
+        let previous_launches = fs::read(&window.panes_log).unwrap_or_default();
         window.crash(&mut first);
         let path = window.generation().join("recovery.checkpoint");
         match damage {
             "exact" => {}
+            "foreign-run" => {
+                let mut bytes = fs::read(&path).unwrap();
+                let id = picker.run_id.as_bytes();
+                let at = bytes.windows(id.len()).position(|w| w == id).unwrap() + id.len() - 1;
+                bytes[at] = if bytes[at] == b'0' { b'1' } else { b'0' };
+                fs::write(&path, bytes).unwrap();
+            }
             "corrupt" => fs::write(&path, b"not a checkpoint").unwrap(),
             "missing" => fs::remove_file(&path).unwrap(),
             _ => {
@@ -5756,6 +5815,12 @@ fn damaged_checkpoint_keeps_real_runs_and_reopens_start_on_registration() {
             if damage == "generation" {
                 assert!(reason.detail.contains("generation"), "{reason:?}");
             }
+            if damage == "foreign-run" {
+                assert!(
+                    reason.detail.contains("disagree on terminal identity"),
+                    "{reason:?}"
+                );
+            }
             assert_eq!(
                 reason
                     .preserved_path
@@ -5775,6 +5840,7 @@ fn damaged_checkpoint_keeps_real_runs_and_reopens_start_on_registration() {
             picker
         );
         let launches = fs::read(&window.panes_log).unwrap_or_default();
+        assert_eq!(launches, previous_launches);
         let blocked = window.eon(&["pane", "create", "--json"]);
         assert_eq!(blocked.status.code(), Some(1), "{blocked:?}");
         assert_eq!(fs::read(&window.panes_log).unwrap_or_default(), launches);
@@ -13200,7 +13266,6 @@ fn replacement_reconciles_exact_tombstone_endpoints_without_deleting_replacement
     let replacement = || {
         let mut command = eon_command(&binary);
         command
-            .arg("run")
             .env("EON_RUNTIME_DIR", &runtime)
             .env("EON_CONFIG_HOME", &config)
             .env("EON_ORBIT", &orbit)
@@ -13224,6 +13289,19 @@ fn replacement_reconciles_exact_tombstone_endpoints_without_deleting_replacement
     wait_for(&orbit_log);
     let identity = live_identity(&presentation);
 
+    let snapshots = generation.join("snapshots");
+    let old_writer = first.child.id();
+    let stale = snapshots.join(format!(
+        "{old_writer}-{}-1",
+        process::start_identity(old_writer)
+    ));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&stale)
+        .unwrap();
+    fs::write(stale.join("p1-scrollback.txt"), b"old history\n").unwrap();
+    fs::write(stale.join(".terminal"), b"terminal-1").unwrap();
     first.child.kill().unwrap();
     assert!(!first.child.wait().unwrap().success());
     // The test owns this exact managed-Orbit process identity.
@@ -13299,17 +13377,35 @@ fn replacement_reconciles_exact_tombstone_endpoints_without_deleting_replacement
     drop(management_listener);
 
     let saved = fs::read(generation.join("recovery.checkpoint")).unwrap();
+    let identity = fs::read(generation.join("identity")).unwrap();
+    let build = std::str::from_utf8(&identity[76..111]).unwrap();
     let refused = replacement().output().unwrap();
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     assert!(String::from_utf8_lossy(&refused.stderr).contains("no live recovery"));
     for entry in [&record, &presentation, &management, &control] {
         assert!(!entry.exists(), "{}", entry.display());
     }
-    assert_eq!(
-        fs::read(generation.join("recovery.checkpoint")).unwrap(),
-        saved
+    let archives: Vec<_> = fs::read_dir(&generation)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(archives.len(), 1, "{archives:?}");
+    assert!(
+        archives[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("recovery.checkpoint.preserved.")
     );
+    assert_eq!(fs::read(&archives[0]).unwrap(), saved);
     assert_eq!(fs::read_to_string(&orbit_log).unwrap().lines().count(), 1);
+    let mut fresh = TestProcess::spawn(&mut replacement(), stop.clone());
+    let next = generation_runtime_for_build(&runtime, build);
+    assert_ne!(next, generation);
+    wait_for_ready(&next.join("eon.sock"));
+    assert_eq!(fs::read_to_string(&orbit_log).unwrap().lines().count(), 2);
+    fs::write(&stop, "").unwrap();
+    wait_for_exit(&mut fresh.child);
     fs::remove_dir_all(root).unwrap();
 }
 

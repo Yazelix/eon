@@ -1109,10 +1109,19 @@ fn read_workspace_reply(stream: &mut impl Read) -> Result<WorkspaceResponse, Exc
         })?;
     let response = workspace::decode_response(&response).map_err(invalid_response)?;
     if let WorkspaceResponse::Snapshot(snapshot) = &response
-        && let Some(tab) = snapshot
-            .tabs
-            .iter()
-            .find(|tab| tab.columns.is_empty() && tab.selected_popup.is_none())
+        // Checkpoint restoration preserves the shown target, including a stopped
+        // slot or no selection after a transient popup was omitted (EON-C15).
+        && snapshot
+            .recovery
+            .as_ref()
+            .is_none_or(|recovery| recovery.state != workspace::RecoveryState::Restored)
+        && let Some(tab) = snapshot.tabs.iter().find(|tab| {
+            !tab.inert
+                && tab.columns.is_empty()
+                && !tab.popups.iter().any(|popup| {
+                    Some(&popup.id) == tab.selected_popup.as_ref() && popup.stopped_reason.is_none()
+                })
+        })
     {
         return Err(ExchangeError::Invalid(format!(
             "Eon sent tab {} without a pane or shown popup",
@@ -2252,6 +2261,47 @@ pub(crate) mod tests {
         shown.tabs[0].selected_pane = None;
         let mut blank = shown.clone();
         blank.tabs[0].selected_popup = None;
+        let mut inert = blank.clone();
+        inert.tabs[0].inert = true;
+        inert.tabs[0].popups.clear();
+        let inert = WorkspaceResponse::Snapshot(inert);
+        let encoded = workspace::encode_response(&inert).unwrap();
+        assert_eq!(
+            read_workspace_response(&mut encoded.as_slice()).unwrap(),
+            inert
+        );
+
+        let mut restored = blank.clone();
+        restored.recovery = Some(workspace::Recovery {
+            state: workspace::RecoveryState::Restored,
+            code: "checkpoint-restored".into(),
+            detail: "restored the original workspace".into(),
+            preserved_path: None,
+        });
+        restored.tabs[0].popups[0].session = "terminal-1".into();
+        restored.entries.push(PopupEntry {
+            id: "tools".into(),
+            label: "Tools".into(),
+            shortcut: PopupKey::Unbound,
+        });
+        let mut stopped = restored.tabs[0].popups[0].clone();
+        stopped.id = "u2".into();
+        stopped.entry = "tools".into();
+        stopped.session = "terminal-2".into();
+        stopped.endpoint.clear();
+        stopped.stopped_reason = Some(workspace::StoppedReason::Ended);
+        restored.tabs[0].popups.push(stopped);
+        for selected in [Some("u2"), None] {
+            restored.tabs[0].selected_popup = selected.map(str::to_owned);
+            let reply = WorkspaceResponse::Snapshot(restored.clone());
+            let bytes = workspace::encode_response(&reply).unwrap();
+            let received = read_workspace_response(&mut bytes.as_slice()).unwrap();
+            assert_eq!(received, reply);
+            let mut model = crate::model::WorkspaceModel::default();
+            model.apply(received);
+            assert!(model.active_attachment().is_none());
+        }
+
         let bytes = workspace::encode_response(&WorkspaceResponse::Snapshot(blank.clone()))
             .expect("EONW v52 admits a tab with hidden popups");
         assert!(

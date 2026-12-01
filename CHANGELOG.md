@@ -8,8 +8,9 @@ installation, and proven contract changes.
 - A replacement supervisor on the same boot restores the sessions, tabs, pane
   labels and persistent popups of a local window. It verifies surviving Orbit
   runs before attaching and shows stopped slots for missing runs. Inspect and
-  session listings report recovery damage. Window Stop reports whether it
-  durably cleared the checkpoint.
+  session listings report recovery damage. A crash with no surviving terminals
+  releases the old window for the next launch once its residue is safe to
+  clean. Window Stop reports checkpoint clearance in JSON.
 
 - On macOS, `eon update`'s `[y/N]` question waits for the answer instead of
   keeping a CPU core busy (`eon-n7gc3`).

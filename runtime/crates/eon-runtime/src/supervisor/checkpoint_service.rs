@@ -128,6 +128,40 @@ impl SupervisorState {
         result
     }
 
+    /// Registry and process effects may precede a normal structural publication.
+    /// Reconcile the prior uncertain rename before admitting any of those effects.
+    pub(super) fn confirm_before_change(
+        &mut self,
+        inputs: &Inputs,
+        config: &Path,
+        request: &Request,
+        effects: admission::Effects,
+    ) -> Result<(), Failure> {
+        if !self.start_pump.durability.sync_pending()
+            || !structural::tracks_checkpoint(&request.action)
+        {
+            return Ok(());
+        }
+        if is_navigation(&request.action)
+            && !effects.contains(admission::Effect::Run)
+            && !effects.contains(admission::Effect::Close)
+        {
+            let caller = request.caller.as_ref().and_then(|id| live_caller(self, id));
+            if self.workspaces.as_ref().is_some_and(|set| {
+                preview_selection(set, self.attention.as_ref(), request, caller.as_deref())
+                    .is_some()
+            }) {
+                return Ok(());
+            }
+        }
+        let result = self
+            .start_pump
+            .begin_sync_confirmation()
+            .and_then(|core| self.wait_publication(inputs, Some(config), &core, None, None));
+        result.map_err(|error| failure("checkpoint-unavailable",
+            format!("save unconfirmed: {error}; inspect this window and resolve storage before retrying the workspace change")))
+    }
+
     pub(super) fn publish_topology(
         &mut self,
         inputs: &Inputs,
