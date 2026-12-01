@@ -640,34 +640,23 @@ mod appkit {
         );
         let host = env::var("EON_APPKIT_HOST").unwrap_or_else(|_| "venus".into());
         thread::spawn(move || {
-            let (pid, mut paced, mut after_open) = (std::process::id().to_string(), None, false);
+            let (pid, mut paced) = (std::process::id().to_string(), None);
             let (bundle, startup_deadline) = (dir.join("Worker.app"), Instant::now() + sec(15));
-            let mut hides = 0u32;
             let ready = wait_until(sec(15), ms(25), || {
                 let want = paced.is_none_or(|t: Instant| t.elapsed() >= ms(400));
-                let (focused, step) = on_main(|m| {
+                let (focused, reopen) = on_main(|m| {
                     let ok = focus_window(m, true);
                     let app = NSApplication::sharedApplication(m);
-                    let step = (want && matches!(ok, Ok(false)) && !app.isActive() && {
+                    let reopen = want && matches!(ok, Ok(false)) && !app.isActive() && {
                         let running = NSRunningApplication::currentApplication();
                         running.isFinishedLaunching()
                             && running.bundleIdentifier().is_some()
                             && (app.activationPolicy() == NSApplicationActivationPolicy::Regular
                                 || app.setActivationPolicy(NSApplicationActivationPolicy::Regular))
-                    })
-                    .then(|| {
-                        let front = NSWorkspace::sharedWorkspace()
-                            .frontmostApplication()
-                            .is_some_and(|f| f.processIdentifier() == std::process::id() as i32);
-                        let left = startup_deadline.saturating_duration_since(Instant::now());
-                        activation_step(front, after_open, left >= ms(500))
-                    });
-                    if step == Some(Activation::Hide) {
-                        app.hide(None);
-                    }
-                    (matches!(ok, Ok(true)), step)
+                    };
+                    (matches!(ok, Ok(true)), reopen)
                 });
-                if step == Some(Activation::Open) && Instant::now() < startup_deadline {
+                if reopen && Instant::now() < startup_deadline {
                     // Launch Services supplies activation context for the registered worker.
                     // If it starts a new instance, --list makes that invocation exit immediately.
                     match Command::new("/usr/bin/open")
@@ -691,16 +680,10 @@ mod appkit {
                         Ok(status) if status.success() => {}
                         result => eprintln!("activate worker with open: {result:?}"),
                     }
-                }
-                hides += u32::from(step == Some(Activation::Hide));
-                if let Some(step) = step {
-                    (paced, after_open) = (Some(Instant::now()), step == Activation::Open);
+                    paced = Some(Instant::now());
                 }
                 focused
             });
-            if hides > 0 {
-                eprintln!("startup: hid {hides}x to resync activation");
-            }
             let metrics = if ready {
                 let res = match fixture.as_str() {
                     "static-echo" => drive_echo(&dir),
@@ -725,7 +708,7 @@ mod appkit {
                     (d, a, v, front_pid, front_bundle)
                 });
                 json!({"driver_error": format!(
-                    "startup timeout (15s): {d} (active={a}, visible={v}, reopen_requested={}, hides={hides}, worker_pid={pid}, frontmost_pid={front_pid:?}, frontmost_bundle={front_bundle:?})",
+                    "startup timeout (15s): {d} (active={a}, visible={v}, reopen_requested={}, worker_pid={pid}, frontmost_pid={front_pid:?}, frontmost_bundle={front_bundle:?})",
                     paced.is_some()
                 )})
             };
