@@ -4,7 +4,7 @@ use kinestra::{Error, Recorder, Result, Size};
 use serde_json::Value;
 use std::{
     env,
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     fs,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
@@ -63,15 +63,12 @@ fn action(r: &mut Recorder, eon: &Path, home: &Path, args: &[&str]) -> Result<()
 struct Demo {
     root: PathBuf,
     eon: PathBuf,
-    zoxide: OsString,
-    codex: PathBuf,
-    codex_home: PathBuf,
     work: PathBuf,
     home: PathBuf,
     demo: PathBuf,
 }
 
-/// Builds the isolated home, demo project and Zoxide history every recipe starts from.
+/// Builds the isolated home and demo project every recipe starts from.
 fn prepare(r: &mut Recorder) -> Result<Demo> {
     let root = env::current_dir()?;
     if !root.join("components/eon-v5.json").is_file() {
@@ -80,30 +77,6 @@ fn prepare(r: &mut Recorder) -> Result<Demo> {
         ));
     }
     let eon = PathBuf::from(env::var_os("EON_BIN").expect("Nix supplies EON_BIN"));
-    let zoxide = env::var_os("ZOXIDE_BIN").expect("Nix supplies ZOXIDE_BIN");
-    let codex = env::split_paths(
-        &env::var_os("PATH").ok_or_else(|| Error::Invalid("PATH is missing".into()))?,
-    )
-    .map(|directory| directory.join("codex"))
-    .find(|path| path.is_file())
-    .ok_or_else(|| Error::Invalid("install Codex CLI to record the Agent popup".into()))?;
-    if !Command::new(&codex)
-        .args(["login", "status"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?
-        .success()
-    {
-        return Err(Error::Invalid(
-            "sign in with `codex login` before recording the demo".into(),
-        ));
-    }
-    let codex_home = env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env::var_os("HOME").expect("the host has a home directory"))
-                .join(".codex")
-        });
     let work = r.work().to_path_buf();
     // Nested one level down so Yazi's parent column shows only this folder, not recorder files.
     let home = work.join("home/home");
@@ -117,40 +90,6 @@ fn prepare(r: &mut Recorder) -> Result<Demo> {
         "[username]\ndisabled = true\n",
     )?;
     fs::write(home.join(".config/nushell/env.nu"), "")?;
-    fs::write(
-        home.join(".config/nushell/config.nu"),
-        r#"let marker = ($env.HOME | path join '.eon-demo-pane-count')
-let count = if ($marker | path exists) { open $marker | into int } else { 0 }
-($count + 1) | save -f $marker
-if $count == 1 {
-  ^yazi
-} else {
-  ls
-}
-"#,
-    )?;
-    let agent = [
-        codex
-            .to_str()
-            .ok_or_else(|| Error::Invalid("Codex CLI path must be UTF-8".into()))?,
-        "--disable",
-        "hooks",
-        "--disable",
-        "plugins",
-        "--no-daemon",
-        "--sandbox",
-        "read-only",
-        "--ask-for-approval",
-        "never",
-        "The Rust file contains fn main() { println!(\"hello from Eon\"); }. What does it print? Answer in one sentence. Do not use tools.",
-    ];
-    fs::write(
-        home.join(".config/eon/config.toml"),
-        format!(
-            "[terminal]\nbackground_opacity = 0.72\nbackground_blur = true\n\n[anima]\nenabled = false\n\n[popups.agent]\ncommand = {}\nlabel = \"Codex\"\n",
-            serde_json::to_string(&agent).expect("Codex command is JSON-compatible TOML")
-        ),
-    )?;
     fs::write(
         demo.join("README.md"),
         "# Eon demo\n\nA durable terminal session for a small Rust project.\n",
@@ -190,169 +129,179 @@ if $count == 1 {
         demo.join("notes.md"),
         "Terminals keep running when the window detaches.\nTabs and panes organize the work.\n",
     )?;
-    let mut history = isolated(&zoxide, &home);
-    history.arg("add").arg(&demo);
-    r.exec(&mut history)?;
     Ok(Demo {
         root,
         eon,
-        zoxide,
-        codex,
-        codex_home,
         work,
         home,
         demo,
     })
 }
 
+/// A scripted stand-in agent, so the demo spends no quota: it reports to Eon through OSC 7501 as
+/// Claude Code or Codex, as real agents do, then prints one step every few seconds of its task
+/// once `~/.demo-go` exists.
+const DEMO_AGENT: &str = r#"case $1 in
+claude) set -- claude-code 2 'Add a --name flag' 'read src/main.rs' 'read Cargo.toml' 'plan: --name, with world as the default' 'edit src/main.rs' '    + let name = arg_or("--name", "world");' '    + println!("hello, {name}");' 'run cargo build' '    Compiling demo v0.1.0' '    Finished dev profile' 'run cargo run -- --name Ada' '    hello, Ada' 'summary: --name added, default unchanged' ;;
+codex) set -- codex 1.7 'Test greet() with a name' 'read src/main.rs' 'add tests/greet.rs' '    + #[test] fn greets_by_name()' '    + #[test] fn defaults_to_world()' 'run cargo test' '    running 2 tests' '    test greets_by_name ... ok' '    test defaults_to_world ... ok' 'tests pass: 2 passed' ;;
+docs) set -- codex 1.6 'Document --name in the guide' 'read docs/guide.md' 'edit docs/guide.md' '    + Run `demo --name Ada` to greet Ada.' 'check links' 'links ok' ;;
+review) set -- claude-code 1.7 'Review the change' 'read the diff: 3 files' 'check src/main.rs' 'check tests/greet.rs' 'check docs/guide.md' 'run cargo test' '    2 passed' 'no issues found' ;;
+esac
+app=$1 pause=$2 title=$3; shift 3
+t=$(printf %s "$title" | base64 -w0 | tr -d =)
+report() { printf '\033]7501;state=%s:app=%s:title=%s\007' "$1" "$app" "$t"; }
+printf '\033]0;%s\007\033[2J\033[H\033[?25l\033[1m%s\033[0m\n\n' "$title" "$title"
+report working
+until [ -e "$HOME/.demo-go" ]; do sleep 0.2; done
+for step; do sleep "$pause"; printf '  %s\n' "$step"; done
+report done
+printf '\n  \033[32mdone\033[0m\n'
+exec sleep infinity
+"#;
+
+/// Records the site demo: four scripted agents in two tabs, their attention marks, the Agent popup,
+/// and a detach and reattach while they keep running. One 2x take makes both sizes.
 fn record(r: &mut Recorder) -> Result<()> {
     let Demo {
         root,
         eon,
-        zoxide,
-        codex_home,
         work,
         home,
         demo,
-        ..
     } = prepare(r)?;
-    r.wayland_display(Size::new(1280, 720)?)?;
+    let agent = home.join(".local/bin/demo-agent");
+    fs::create_dir_all(home.join(".local/bin"))?;
+    fs::write(&agent, DEMO_AGENT)?;
+    fs::write(
+        home.join(".config/eon/config.toml"),
+        format!(
+            "[terminal]\nbackground_opacity = 0.72\nbackground_blur = true\n\n[anima]\nenabled = false\n\n[bar]\nwidgets = [\"clock\", \"version\"]\n\n[popups.agent]\ncommand = {}\nlabel = \"Claude Code\"\n",
+            serde_json::to_string(&("bash", &agent, "review")).expect("demo paths are UTF-8")
+        ),
+    )?;
+    // Each new terminal's shell runs the queued agent once.
+    fs::write(
+        home.join(".config/nushell/config.nu"),
+        "let next = ($env.HOME | path join '.demo-next')\nif ($next | path exists) { let role = (open $next); rm $next; exec bash ($env.HOME | path join '.local/bin/demo-agent') $role }\n",
+    )?;
+    let next = home.join(".demo-next");
+    let started = |r: &mut Recorder, role: &str, tab: usize, pane: usize| {
+        wait_for(r, &eon, &home, role, |s| {
+            !next.exists() && s["tabs"][tab]["panes"][pane]["attention"]["state"] == "working"
+        })
+    };
+    // A stand-in reports working first, so only a reported finish (seen or not) counts.
+    let done = |item: &Value| {
+        matches!(
+            item["attention"]["state"].as_str(),
+            Some("finished" | "idle")
+        )
+    };
+
+    r.wayland_display(Size::new(2560, 1600)?)?;
+    r.exec(r.command("swaymsg").args(["output", "*", "scale", "2"]))?;
     let mut wallpaper = r.command("swaymsg");
     wallpaper
         .args(["output", "*", "bg"])
         .arg(root.join("assets/demo/wallpaper-frosted.png"))
         .arg("fill");
     r.exec(&mut wallpaper)?;
+    r.exec(r.command("swaymsg").args(["seat", "*", "hide_cursor", "1"]))?;
     let mut stop = isolated(&eon, &home);
     stop.args(["window", "stop", "all", "--json"]);
-    r.on_exit(stop);
+    fs::write(&next, "claude")?;
     let mut launch = isolated(&eon, &home);
-    launch.current_dir(&demo).env("CODEX_HOME", &codex_home);
-    r.launch("eon", &mut launch)?;
+    launch.args(["run", "--no-anima", "--dir"]).arg(&demo);
+    present(r, launch, "eon", &work.join("eon.log"), Some(stop))?;
+    started(r, "claude", 0, 0)?;
+    // The Codex pane opens a second column, then the Claude Code pane takes focus back.
+    fs::write(&next, "codex")?;
+    action(r, &eon, &home, &["pane", "create"])?;
+    started(r, "codex", 0, 1)?;
+    action(r, &eon, &home, &["pane", "move", "right"])?;
+    wait_for(r, &eon, &home, "two columns", |s| {
+        s["tabs"][0]["panes"][1]["column"] == 2
+    })?;
+    action(r, &eon, &home, &["focus", "p1"])?;
+    let docs = demo.join("docs").display().to_string();
+    fs::write(&next, "docs")?;
+    action(
+        r,
+        &eon,
+        &home,
+        &["tab", "create", "--no-focus", "--dir", &docs],
+    )?;
+    started(r, "docs", 1, 0)?;
+    action(r, &eon, &home, &["sidebar", "hide"])?;
+    r.sleep(Duration::from_secs(1))?;
 
+    let take = work.join("take-2x.mp4");
+    r.record(&take, |r| {
+        fs::write(home.join(".demo-go"), "")?;
+        r.sleep(Duration::from_secs(3))?;
+        r.key("Alt+Shift+h", Duration::from_millis(300))?;
+        wait_for(r, &eon, &home, "docs done", |s| {
+            done(&s["tabs"][1]["panes"][0])
+        })?;
+        r.sleep(Duration::from_millis(1500))?;
+        // With the sidebar hidden, the tabs carry the attention marks.
+        r.key("Alt+Shift+h", Duration::from_secs(2))?;
+        r.key("Alt+2", Duration::from_millis(300))?;
+        wait_for(r, &eon, &home, "docs tab", |s| s["active_tab"] == "t2")?;
+        r.sleep(Duration::from_millis(2500))?;
+        r.key("Alt+1", Duration::from_millis(300))?;
+        wait_for(r, &eon, &home, "codex done", |s| {
+            s["active_tab"] == "t1" && done(&s["tabs"][0]["panes"][1])
+        })?;
+        r.sleep(Duration::from_millis(1500))?;
+        r.key("Alt+Shift+l", Duration::from_millis(300))?;
+        wait_for(r, &eon, &home, "Agent popup", popup_chosen("agent"))?;
+        r.sleep(Duration::from_secs(5))?;
+        r.key("Alt+Shift+l", Duration::from_millis(300))?;
+        wait_for(r, &eon, &home, "Agent popup hidden", popup_hidden)?;
+        r.sleep(Duration::from_secs(1))?;
+        detach_window(r)?;
+        wait_for(r, &eon, &home, "claude done", |s| {
+            done(&s["tabs"][0]["panes"][0])
+        })?;
+        r.sleep(Duration::from_secs(1))?;
+        let mut attach = isolated(&eon, &home);
+        attach.current_dir(&demo).args(["window", "attach"]);
+        present(r, attach, "eon", &work.join("attach.log"), None)?;
+        r.sleep(Duration::from_secs(1))?;
+        r.key("Alt+Shift+h", Duration::from_millis(300))?;
+        wait_for(r, &eon, &home, "review done", |s| {
+            s["tabs"][0]["popups"]
+                .as_array()
+                .is_some_and(|popups| popups.iter().any(done))
+        })?;
+        r.sleep(Duration::from_secs(4))
+    })?;
+
+    // Only the 1x files belong in the repository; the 2x file goes to the ignored target/demo.
     let video = work.join("eon-demo.mp4");
+    let wide = work.join("eon-demo-2x.mp4");
     let poster = work.join("eon-demo.png");
     let gif = work.join("eon-demo.gif");
-    r.record(&video, |r| {
-        r.sleep(Duration::from_secs(1))?;
-        r.key("Tab", Duration::from_secs(2))?;
-        r.key("Tab", Duration::from_secs(2))?;
-        r.type_text("demo", Duration::from_millis(70))?;
-        r.key("Return", Duration::from_millis(300))?;
-        wait_for(r, &eon, &home, "first terminal", |state| {
-            state["tabs"][0]["panes"]
-                .as_array()
-                .is_some_and(|panes| !panes.is_empty())
-        })?;
-        r.sleep(Duration::from_secs(1))?;
-        for directory in [demo.join("src"), demo.join("docs")] {
-            let mut history = isolated(&zoxide, &home);
-            history.arg("add").arg(directory);
-            r.exec(&mut history)?;
-        }
-        action(r, &eon, &home, &["pane", "create"])?;
-        wait_for(r, &eon, &home, "second pane", |state| {
-            state["tabs"][0]["panes"]
-                .as_array()
-                .is_some_and(|panes| panes.len() >= 2)
-        })?;
-        r.sleep(Duration::from_millis(1400))?;
-        action(r, &eon, &home, &["pane", "create"])?;
-        wait_for(r, &eon, &home, "third pane", |state| {
-            state["tabs"][0]["panes"]
-                .as_array()
-                .is_some_and(|panes| panes.len() == 3)
-        })?;
-        r.sleep(Duration::from_secs(1))?;
-        action(r, &eon, &home, &["pane", "move", "up"])?;
-        wait_for(r, &eon, &home, "pane moved up", |state| {
-            state["tabs"][0]["panes"][1]["id"] == "p3"
-        })?;
-        r.sleep(Duration::from_secs(1))?;
-        action(r, &eon, &home, &["pane", "move", "down"])?;
-        wait_for(r, &eon, &home, "pane moved down", |state| {
-            state["tabs"][0]["panes"][2]["id"] == "p3"
-        })?;
-        r.sleep(Duration::from_secs(1))?;
-        r.type_text("exit", Duration::from_millis(70))?;
-        r.key("Return", Duration::from_millis(300))?;
-        wait_for(r, &eon, &home, "third pane exited", |state| {
-            state["tabs"][0]["panes"]
-                .as_array()
-                .is_some_and(|panes| panes.len() == 2)
-        })?;
-        r.sleep(Duration::from_secs(1))?;
-
-        action(r, &eon, &home, &["tab", "create"])?;
-        r.sleep(Duration::from_millis(500))?;
-        r.type_text("src", Duration::from_millis(90))?;
-        r.key("Return", Duration::from_millis(300))?;
-        wait_for(r, &eon, &home, "source tab", |state| {
-            state["active_tab"] == "t2"
-                && state["tabs"][1]["pending"] == false
-                && state["tabs"][1]["panes"][0]["id"] == "p4"
-        })?;
-        r.sleep(Duration::from_secs(1))?;
-        action(r, &eon, &home, &["tab", "create"])?;
-        r.sleep(Duration::from_millis(500))?;
-        r.type_text("docs", Duration::from_millis(90))?;
-        r.key("Return", Duration::from_millis(300))?;
-        wait_for(r, &eon, &home, "docs tab", |state| {
-            state["active_tab"] == "t3"
-                && state["tabs"][2]["pending"] == false
-                && state["tabs"][2]["panes"][0]["id"] == "p5"
-        })?;
-        r.sleep(Duration::from_secs(1))?;
-        action(r, &eon, &home, &["tab", "move", "left"])?;
-        wait_for(r, &eon, &home, "tab moved left", |state| {
-            state["tabs"][1]["id"] == "t3"
-        })?;
-        r.sleep(Duration::from_secs(1))?;
-        action(r, &eon, &home, &["tab", "move", "right"])?;
-        wait_for(r, &eon, &home, "tab moved right", |state| {
-            state["tabs"][2]["id"] == "t3"
-        })?;
-        r.sleep(Duration::from_secs(1))?;
-
-        action(r, &eon, &home, &["tab", "switch", "t1"])?;
-        wait_for(r, &eon, &home, "demo tab focused", |state| {
-            state["active_tab"] == "t1"
-        })?;
-        action(r, &eon, &home, &["focus", "p1"])?;
-        wait_for(r, &eon, &home, "first pane focused", |state| {
-            state["tabs"][0]["selected_pane"] == "p1"
-        })?;
-        r.sleep(Duration::from_secs(1))?;
-        r.key("Alt+Shift+j", Duration::from_millis(500))?;
-        wait_for(r, &eon, &home, "Git popup", |state| {
-            state["tabs"][0]["popups"].as_array().is_some_and(|popups| {
-                popups
-                    .iter()
-                    .any(|popup| popup["entry"] == "git" && popup["chosen"] == true)
-            })
-        })?;
-        r.sleep(Duration::from_millis(700))?;
-        r.key("Return", Duration::from_millis(400))?;
-        r.sleep(Duration::from_secs(1))?;
-        r.snapshot(&poster)?;
-        r.key("Alt+Shift+j", Duration::from_millis(500))?;
-        wait_for(r, &eon, &home, "Git popup hidden", |state| {
-            state["tabs"][0]["selected_popup"].is_null()
-        })?;
-        r.key("Alt+Shift+l", Duration::from_millis(500))?;
-        wait_for(r, &eon, &home, "Agent popup", |state| {
-            state["tabs"][0]["popups"].as_array().is_some_and(|popups| {
-                popups
-                    .iter()
-                    .any(|popup| popup["entry"] == "agent" && popup["chosen"] == true)
-            })
-        })?;
-        r.sleep(Duration::from_secs(1))?;
-        r.key("Return", Duration::from_millis(500))?;
-        r.sleep(Duration::from_secs(12))
-    })?;
+    let quiet = ["-hide_banner", "-loglevel", "error", "-nostdin"];
+    for (output, scale, crf) in [
+        (&video, "scale=1280:800:flags=lanczos", "23"),
+        (&wide, "null", "26"),
+    ] {
+        let web = "-an -c:v libx264 -preset slow -pix_fmt yuv420p -movflags +faststart -y";
+        let mut encode = r.command("ffmpeg");
+        encode
+            .args(quiet)
+            .arg("-i")
+            .arg(&take)
+            .args(["-vf", scale, "-crf", crf]);
+        r.exec(encode.args(web.split(' ')).arg(output))?;
+    }
+    let mut still = r.command("ffmpeg");
+    still.args(quiet).args(["-sseof", "-2", "-i"]).arg(&video);
+    r.exec(still.args(["-frames:v", "1", "-y"]).arg(&poster))?;
     r.gif(&video, &gif, 800, 10)?;
-
+    publish(&root.join("target/demo"), [wide.as_path()])?;
     publish(
         &root.join("assets/demo"),
         [&video, &poster, &gif].map(PathBuf::as_path),
@@ -489,13 +438,72 @@ fn features(r: &mut Recorder) -> Result<()> {
     let Demo {
         root,
         eon,
-        zoxide,
-        codex,
-        codex_home,
         work,
         home,
         demo,
     } = prepare(r)?;
+    let zoxide = env::var_os("ZOXIDE_BIN").expect("Nix supplies ZOXIDE_BIN");
+    // Seeded before Eon starts: its first folder picker reads this history then.
+    let mut history = isolated(&zoxide, &home);
+    history.arg("add").arg(&demo);
+    r.exec(&mut history)?;
+    let codex = env::split_paths(
+        &env::var_os("PATH").ok_or_else(|| Error::Invalid("PATH is missing".into()))?,
+    )
+    .map(|directory| directory.join("codex"))
+    .find(|path| path.is_file())
+    .ok_or_else(|| Error::Invalid("install Codex CLI to record the Agent popup".into()))?;
+    if !Command::new(&codex)
+        .args(["login", "status"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?
+        .success()
+    {
+        return Err(Error::Invalid(
+            "sign in with `codex login` before recording the demo".into(),
+        ));
+    }
+    let codex_home = env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env::var_os("HOME").expect("the host has a home directory"))
+                .join(".codex")
+        });
+    fs::write(
+        home.join(".config/nushell/config.nu"),
+        r#"let marker = ($env.HOME | path join '.eon-demo-pane-count')
+let count = if ($marker | path exists) { open $marker | into int } else { 0 }
+($count + 1) | save -f $marker
+if $count == 1 {
+  ^yazi
+} else {
+  ls
+}
+"#,
+    )?;
+    let agent = [
+        codex
+            .to_str()
+            .ok_or_else(|| Error::Invalid("Codex CLI path must be UTF-8".into()))?,
+        "--disable",
+        "hooks",
+        "--disable",
+        "plugins",
+        "--no-daemon",
+        "--sandbox",
+        "read-only",
+        "--ask-for-approval",
+        "never",
+        "The Rust file contains fn main() { println!(\"hello from Eon\"); }. What does it print? Answer in one sentence. Do not use tools.",
+    ];
+    fs::write(
+        home.join(".config/eon/config.toml"),
+        format!(
+            "[terminal]\nbackground_opacity = 0.72\nbackground_blur = true\n\n[anima]\nenabled = false\n\n[popups.agent]\ncommand = {}\nlabel = \"Codex\"\n",
+            serde_json::to_string(&agent).expect("Codex command is JSON-compatible TOML")
+        ),
+    )?;
     let eonbase = env::var_os("EONBASE_BIN").expect("Nix supplies EONBASE_BIN");
     let claude_config = env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)

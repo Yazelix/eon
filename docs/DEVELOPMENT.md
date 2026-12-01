@@ -1692,10 +1692,11 @@ br show <id>
 ## Demo media
 
 From the repository root, `nix run .#record-demo` records a scripted Eon
-session on an isolated Wayland display. Install Codex CLI and sign in with
-`codex login` first; the Agent popup uses that login for a fresh, read-only
-session. The capture uses a soft focus wallpaper behind translucent terminals
-and writes the GIF, MP4, and PNG poster to `assets/demo/`.
+session on an isolated Wayland display. Its four agents are scripted stand-ins
+that report to Eon as Claude Code or Codex, so it needs no login and spends no
+quota. The capture uses a soft focus wallpaper behind translucent terminals.
+It writes the 1280x800 MP4 and PNG poster and an 800-pixel-wide GIF to
+`assets/demo/`, and a 2560x1600 MP4 to `target/demo/eon-demo-2x.mp4`.
 
 `nix run .#record-demo -- features` records the clips and stills behind
 eonterm.com's Features page into `assets/demo/features/`, as web-encoded MP4

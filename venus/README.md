@@ -6,7 +6,7 @@ side-by-side pane columns, and popups from Eon's session state.
 
 ## Demo
 
-[![Animated Venus demo rendering Eon's two-pane native Wayland workspace](../assets/demo/eon-demo.gif)](../assets/demo/eon-demo.mp4)
+[![Animated Venus demo rendering Eon's two-tab native Wayland workspace with the agent sidebar](../assets/demo/eon-demo.gif)](../assets/demo/eon-demo.mp4)
 
 [Watch the MP4](../assets/demo/eon-demo.mp4) of Eon on Linux.
 

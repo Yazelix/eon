@@ -15,7 +15,7 @@ where you left it.
 
 ## Demo
 
-![Animated Eon demo: switch between Yazi and Quick Search, arrange tabs and panes, then open LazyGit and Codex](assets/demo/eon-demo.gif)
+![Animated Eon demo: four scripted Claude Code and Codex stand-ins work in two tabs, tabs mark finished agents, the Agent popup opens, and the window detaches and reattaches while they keep running](assets/demo/eon-demo.gif)
 
 ## Why Eon
 

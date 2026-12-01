@@ -12,7 +12,7 @@ every answer as a pure step whose laws [PROOF.bend](PROOF.bend) proves
 
 ## Demo
 
-[![Animated Eon demo showing two Orbit Sessions in a native Wayland window](../assets/demo/eon-demo.gif)](../assets/demo/eon-demo.mp4)
+[![Animated Eon demo whose Orbit terminals keep running while the window detaches and reattaches](../assets/demo/eon-demo.gif)](../assets/demo/eon-demo.mp4)
 
 [Watch the MP4](../assets/demo/eon-demo.mp4) of Eon on Linux.
 
