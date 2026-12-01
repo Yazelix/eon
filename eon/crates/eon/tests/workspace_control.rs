@@ -3927,13 +3927,12 @@ fn child_exit(child: &mut Child, timeout: Duration) -> std::io::Result<ExitStatu
 // Allow scheduling slack over RUNNING_PROBE_TIMEOUT while catching the 76 s CONTROL_TIMEOUT.
 const WINDOW_SELECTION_WAIT: Duration = Duration::from_secs(10);
 
-fn bounded_session(command: &mut Command, root: &Path, window: &str) -> std::io::Result<Output> {
+fn bounded_window_command(command: &mut Command, root: &Path) -> std::io::Result<Output> {
     let stdout = root.join("selection.stdout");
     let stderr = root.join("selection.stderr");
     let started = Instant::now();
     let mut child = ManagedChild(
         command
-            .args(["session", "--json", "--window", window])
             .env_remove("EON_WINDOW_RUNTIME_DIR")
             .env_remove("EON_TERMINAL")
             .env_remove("EON_TAB")
@@ -3944,7 +3943,7 @@ fn bounded_session(command: &mut Command, root: &Path, window: &str) -> std::io:
             .spawn()?,
     );
     let status = child_exit(&mut child.0, WINDOW_SELECTION_WAIT);
-    eprintln!("session --window {window:?} took {:?}", started.elapsed());
+    eprintln!("{:?} took {:?}", command.get_args(), started.elapsed());
     Ok(Output {
         status: status?,
         stdout: fs::read(stdout)?,
@@ -16579,7 +16578,23 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
                     .any(|entry| entry.window.is_none() && entry.state == WindowState::Unreachable)
         });
     }
-    let outage = bounded_session(&mut command(), &root, &second);
+    let outage = bounded_window_command(
+        command().args(["session", "--json", "--window", &second]),
+        &root,
+    );
+    let actions = [
+        ("attach", 0, &[][..]),
+        ("stop", 1, &["and 2 live terminals", "not-confirmed"]),
+        (
+            "reload",
+            4,
+            &["reload-refused", "canonical immutable executable"],
+        ),
+    ]
+    .map(|(action, status, markers)| {
+        let output = bounded_window_command(command().args(["window", action, &second]), &root);
+        (action, status, markers, output)
+    });
     let published = fs::metadata(&generation).and_then(|metadata| metadata.modified());
     assert_eq!(
         rustix::process::kill_process(Pid::from_child(&first.child), Signal::CONT),
@@ -16589,6 +16604,21 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
     assert!(outage.status.success(), "{outage:?}");
     let outage: serde_json::Value = serde_json::from_slice(&outage.stdout).unwrap();
     assert_eq!(outage["window"], second);
+    assert!(
+        actions.iter().all(|(_, _, _, output)| output.is_ok()),
+        "{actions:?}"
+    );
+    for (action, status, markers, output) in actions {
+        let output = output.unwrap();
+        assert_eq!(output.status.code(), Some(status), "{action}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for marker in markers {
+            assert!(
+                stderr.contains(marker),
+                "{action}: missing {marker}: {stderr}"
+            );
+        }
+    }
     let default_state = |running: &serde_json::Value, state| {
         assert!(
             running["others"].as_array().unwrap().iter().any(|entry| {
@@ -17079,6 +17109,15 @@ fn window_ls_lists_the_default_and_an_independent_window_and_one_stop_form_stops
         serde_json::from_slice::<serde_json::Value>(&stopped.stdout).unwrap(),
         serde_json::json!([{"window": "default", "results": []}])
     );
+    let silent = generation_listener(&runtime.join("w").join(&first), &first_generation);
+    let attached = bounded_window_command(command().args(["window", "attach"]), &root)
+        .expect("missing-default window inventory");
+    assert_eq!(attached.status.code(), Some(4), "{attached:?}");
+    assert!(
+        String::from_utf8_lossy(&attached.stderr).contains(&format!("window {first} remains")),
+        "{attached:?}"
+    );
+    drop(silent);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -17318,12 +17357,12 @@ fn window_id_prefixes_select_one_window_and_refuse_ambiguous_unknown_or_short_on
     let silent_window = "abcd1000";
     let silent_root = runtime.join("w").join(silent_window);
     let silent = generation_listener(&silent_root, &format!("g1-{:032x}", 6));
-    let collision = bounded_session(
+    let collision = bounded_window_command(
         eon_command(&binary)
             .env("EON_RUNTIME_DIR", &runtime)
-            .env("EON_CONFIG_HOME", &config),
+            .env("EON_CONFIG_HOME", &config)
+            .args(["session", "--json", "--window", silent_window]),
         &root,
-        silent_window,
     )
     .expect("ambiguous window selection");
     assert_eq!(collision.status.code(), Some(3), "{collision:?}");

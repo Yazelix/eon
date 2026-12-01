@@ -343,11 +343,7 @@ fn match_id(argument: &str, ids: &[&str], aliases: &[Option<&str>]) -> Match {
 /// not running, as typed).
 /// `default` also answers to its generation's hex digits, the form that
 /// durable text names it by.
-pub(super) fn select_window(inputs: &Inputs, argument: &str) -> Result<(Window, String), Failure> {
-    select_window_until(inputs, argument, Default::default())
-}
-
-fn select_window_until(
+fn select_window(
     inputs: &Inputs,
     argument: &str,
     inspection: InventoryInspection,
@@ -509,7 +505,7 @@ pub(super) fn select_routed_window(
     {
         return Ok((Window::Default(generation), DEFAULT_WINDOW.into()));
     }
-    select_window_until(inputs, argument, inspection)
+    select_window(inputs, argument, inspection)
 }
 
 /// The same current-or-sole-running choice as an independent namespace.
@@ -866,10 +862,12 @@ pub(super) fn new_window(inputs: &Inputs, options: &LaunchOptions) -> Result<i32
 pub(super) fn attach_window(inputs: &Inputs, argument: Option<&OsStr>) -> Result<i32, Error> {
     let argument = argument.map(window_id_argument).transpose()?;
     let delegated = delegated_generation(inputs)?;
-    let (window, shown) = match select_window(inputs, argument.unwrap_or(DEFAULT_WINDOW)) {
-        Ok(selected) => selected,
-        Err(failure) => return Ok(report_failure(&failure, false)?),
-    };
+    let inspection = InventoryInspection::workspace(None);
+    let (window, shown) =
+        match select_window(inputs, argument.unwrap_or(DEFAULT_WINDOW), inspection) {
+            Ok(selected) => selected,
+            Err(failure) => return Ok(report_failure(&failure, false)?),
+        };
     let base = base_runtime_directory("eon");
     match (window, delegated) {
         (Window::Default(selected) | Window::Other(selected), Some(generation))
@@ -883,10 +881,7 @@ pub(super) fn attach_window(inputs: &Inputs, argument: Option<&OsStr>) -> Result
         (_, Some(_)) => Err(delegated_elsewhere(&shown)),
         (Window::Default(generation), None) => {
             if !generation_running(inputs, &base, &generation)? {
-                return Ok(report_failure(
-                    &missing_default(inputs, Default::default()),
-                    false,
-                )?);
+                return Ok(report_failure(&missing_default(inputs, inspection), false)?);
             }
             attach_generation(inputs, &base, Some(&generation), Some(&shown))
         }
@@ -910,7 +905,8 @@ pub(super) fn reload_window(
     use super::control::{CONTROL_TIMEOUT, ControlResponse, EndpointFailureKind, send_action};
     use eon_workspace_protocol::v51::{Action, LifecycleResponse, WorkspaceAction};
     let argument = window_id_argument(argument)?;
-    let (window, shown) = match select_routed_window(inputs, argument, Default::default()) {
+    let inspection = InventoryInspection::workspace(None);
+    let (window, shown) = match select_routed_window(inputs, argument, inspection) {
         Ok(selected) => selected,
         Err(error) => return Ok(report_failure(&error, json)?),
     };
@@ -1037,7 +1033,8 @@ pub(super) fn reload_window(
 /// asking first in human mode (EON-C23).
 pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Result<i32, Error> {
     let argument = window_id_argument(argument)?;
-    let (window, shown) = match select_window(inputs, argument) {
+    let inspection = InventoryInspection::workspace(None);
+    let (window, shown) = match select_window(inputs, argument, inspection) {
         Ok(selected) => selected,
         Err(error) if argument == DEFAULT_WINDOW && error.code == "supervisor-unavailable" => {
             let error = failure("stop-failed", error.detail);
@@ -1407,7 +1404,7 @@ mod tests {
             let inputs = crate::fixtures::inputs();
             let select = |id| {
                 let inspection = super::InventoryInspection::workspace(Some(Instant::now()));
-                super::select_window_until(&inputs, id, inspection)
+                super::select_window(&inputs, id, inspection)
             };
             let (window, shown) = select(&G[3..]).unwrap();
             assert!(matches!(window, super::Window::Other(id) if id == G));
