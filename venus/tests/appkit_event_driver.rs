@@ -645,7 +645,8 @@ mod appkit {
         thread::spawn(move || {
             let (pid, mut paced) = (std::process::id().to_string(), None);
             let (bundle, startup_deadline) = (dir.join("Worker.app"), Instant::now() + sec(15));
-            let (t0, mut last_seen, mut seen_log) = (Instant::now(), (None, false), Vec::new());
+            let (t0, mut last_seen, mut seen_log) =
+                (Instant::now(), (None, false, false), Vec::new());
             let ready = wait_until(sec(15), ms(25), || {
                 let want = paced.is_none_or(|t: Instant| t.elapsed() >= ms(400));
                 let (focused, open) = on_main(|m| {
@@ -664,10 +665,12 @@ mod appkit {
                             .frontmostApplication()
                             .map(|f| f.processIdentifier()),
                         app.isActive(),
+                        app.mainMenu().is_some(),
                     );
                     if seen != last_seen {
                         let t = t0.elapsed().as_millis();
-                        seen_log.push(format!("{t}ms front={:?} active={}", seen.0, seen.1));
+                        let (f, a, menu) = seen;
+                        seen_log.push(format!("{t}ms front={f:?} active={a} menu={menu}"));
                         last_seen = seen;
                     }
                     if open {
@@ -744,7 +747,7 @@ mod appkit {
                 // first, and the cell still fails whatever the ladder finds.
                 let cell = out_metrics.parent().unwrap_or(Path::new("."));
                 let _ = fs::write(cell.join("startup-report.json"), metrics.to_string());
-                diag_stuck(cell, &pid);
+                diag_stuck(cell, &pid, &bundle);
             }
             let _ = fs::write(&out_metrics, serde_json::to_string(&metrics).unwrap());
             on_main(|m| match main_window(m) {
@@ -938,23 +941,35 @@ mod appkit {
 
     /// After a startup timeout: capture first (external stack, Launch Services), then whether
     /// AppKit's queue makes progress, then one bounded recovery ladder; 30 s in all.
-    fn diag_stuck(cell: &Path, pid: &str) {
-        let end = Instant::now() + sec(25);
+    fn diag_stuck(cell: &Path, pid: &str, bundle: &Path) {
+        let end = Instant::now() + sec(35);
         let over = |what: &str| {
             let past = Instant::now() >= end;
             if past {
-                eprintln!("diag: 25 s bound reached before {what}");
+                eprintln!("diag: 35 s bound reached before {what}");
             }
             past
         };
-        let capture_end = Instant::now() + sec(14);
+        let capture_end = Instant::now() + sec(20);
         let left = |end: Instant| end.saturating_duration_since(Instant::now());
+        // First, while it is recent: whether the window server and Launch Services sent this
+        // process an activation, and what AppKit logged about it.
+        let pred = format!(
+            "processID == {pid} OR process == \"WindowServer\" OR process == \"launchservicesd\""
+        );
+        let log_args = [
+            "show", "--last", "45s", "--info", "--debug", "--style", "compact",
+        ];
+        let mut log_args = log_args.to_vec();
+        log_args.extend(["--predicate", &pred]);
+        let limit = left(capture_end).min(sec(8));
+        diag_run(cell, "diag-log.txt", limit, "/usr/bin/log", &log_args);
         let sample = cell.join("diag-sample.txt");
         let sample = sample.to_string_lossy();
         let args = [pid, "1", "-mayDie", "-file", &sample];
-        let limit = left(capture_end).min(sec(9));
+        let limit = left(capture_end).min(sec(7));
         diag_run(cell, "diag-sample.log", limit, "/usr/bin/sample", &args);
-        let limit = left(capture_end).min(sec(5));
+        let limit = left(capture_end).min(sec(4));
         diag_run(
             cell,
             "diag-lsappinfo.txt",
@@ -979,6 +994,43 @@ mod appkit {
         let active = || on_main(|m| NSApplication::sharedApplication(m).isActive());
         if active() {
             return eprintln!("diag rung none: active before the ladder");
+        }
+        // Rung away: a real deactivate/activate transition. Finder comes to the front, then
+        // `open -a` asks for this worker again.
+        if over("away") {
+            return;
+        }
+        let before = on_main(diag_state);
+        on_main(|_| {
+            let finder = NSString::from_str("com.apple.finder");
+            let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&finder);
+            #[allow(deprecated)]
+            let o = NSApplicationActivationOptions::ActivateIgnoringOtherApps;
+            apps.iter().next().map(|f| f.activateWithOptions(o))
+        });
+        let me = std::process::id() as i32;
+        let away = wait_until(ms(1500), ms(50), || {
+            on_main(|_| {
+                NSWorkspace::sharedWorkspace()
+                    .frontmostApplication()
+                    .is_some_and(|f| f.processIdentifier() != me)
+            })
+        });
+        let mid = on_main(diag_state);
+        let opened = Command::new("/usr/bin/open")
+            .arg("-a")
+            .arg(bundle)
+            .args(["--args", "--list"])
+            .stdin(Stdio::null())
+            .status();
+        let ok = wait_until(ms(1500), ms(50), active);
+        let after = on_main(diag_state);
+        eprintln!(
+            "diag rung away: away={away} open={opened:?} active={ok} before=({before}) mid=({mid}) after=({after})"
+        );
+        if ok {
+            let key = on_main(|m| matches!(focus_window(m, true), Ok(true)));
+            return eprintln!("diag rung away: key after makeKeyAndOrderFront={key}");
         }
         type Rung = (&'static str, fn(MainThreadMarker));
         #[allow(deprecated)]

@@ -473,6 +473,16 @@ fn run_appkit_step(
     if let Some(dirs) = font_dirs {
         cmd.env("EON_VENUS_FONT_DIRS", dirs);
     }
+    // DIAG eon-octk1 R5: arm p launches Rune plain, arm m makes winit's menu before the window.
+    match group.as_bytes().first() {
+        Some(b'p') => {
+            cmd.env("RUNE_LAUNCH_PLAIN", "1");
+        }
+        Some(b'm') => {
+            cmd.env("RUNE_MENU_BEFORE_WINDOW", "1");
+        }
+        _ => {}
+    }
     let run_res = succeed(log, &mut cmd, deadline, false);
     let clean_res = cleanup_appkit_root(&run_root, life, log);
     match (run_res, clean_res) {
@@ -500,18 +510,21 @@ fn appkit_events(
     gui_avail: &Result<(), String>,
     keys_avail: &Result<(), String>,
 ) -> std::io::Result<()> {
-    // DIAG eon-octk1 R4: after every scenario step, the real ime then cgevent order, 12 rounds,
-    // all baseline (no Rune launch variable), on the candidate Rune pin.
-    let names: Vec<(String, &str, bool)> = (0..12)
+    // DIAG eon-octk1 R5: after every scenario step, the real ime then cgevent order, 6 rounds,
+    // each round baseline (b), RUNE_LAUNCH_PLAIN (p) and RUNE_MENU_BEFORE_WINDOW (m) on the
+    // candidate Rune pin, interleaved; Venus runs before Rune in every arm, as in R4.
+    let names: Vec<(String, &str, bool)> = (0..6)
         .flat_map(|r| {
-            [
-                (
-                    format!("b{r}ime"),
-                    "static-echo,moving-caret-30,moving-caret-60,configure-storm",
-                    false,
-                ),
-                (format!("b{r}cg"), "held-repeat,modifier-storm", true),
-            ]
+            ["b", "p", "m"].into_iter().flat_map(move |arm| {
+                [
+                    (
+                        format!("{arm}{r}ime"),
+                        "static-echo,moving-caret-30,moving-caret-60,configure-storm",
+                        false,
+                    ),
+                    (format!("{arm}{r}cg"), "held-repeat,modifier-storm", true),
+                ]
+            })
         })
         .collect();
     let groups: Vec<(&str, &str, bool)> =
