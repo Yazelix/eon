@@ -6,13 +6,13 @@ use std::{
     process::ExitCode,
 };
 
-/// The worker in the host's package, `libexec/yazelix-orbit` beside the
+/// The worker in the host's package, `libexec/eon-orbit` beside the
 /// host's `bin`, or else the one this build made, since a cargo build has no
 /// package.
 fn worker(host: &Path) -> PathBuf {
     host.parent()
         .and_then(Path::parent)
-        .map(|prefix| prefix.join("libexec/yazelix-orbit/yazelix-orbit-worker"))
+        .map(|prefix| prefix.join("libexec/eon-orbit/eon-orbit-worker"))
         .filter(|packaged| packaged.exists())
         .unwrap_or_else(|| PathBuf::from(env!("ORBIT_BUILT_WORKER")))
 }
@@ -26,7 +26,7 @@ fn main() -> ExitCode {
         }
     };
     let args: Vec<_> = env::args_os().skip(1).collect();
-    match yazelix_orbit::host::run(&worker, &args) {
+    match eon_orbit::host::run(&worker, &args) {
         Ok(status) => ExitCode::from(status as u8),
         Err(error) => {
             eprintln!("orbit: {error}");

@@ -31,10 +31,10 @@ const EON_PROCESSES: &[&str] = &[
     "eonbase",
     ".eon-wrapped",
     ".eonbase-wrapped",
-    "yazelix-orbit",
-    "yazelix-orbit-worker",
-    "yazelix-venus",
-    ".yazelix-venus-wrapped",
+    "eon-orbit",
+    "eon-orbit-worker",
+    "eon-venus",
+    ".eon-venus-wrapped",
     "venus-rune-candidate",
     ".venus-rune-candidate-wrapped",
 ];
@@ -329,14 +329,14 @@ fn resolve_appkit_env(
             let closure = text(succeed(log, &mut cmd, deadline, true)?);
             let bins: Vec<PathBuf> = closure
                 .lines()
-                .map(|p| Path::new(p).join("bin/yazelix-orbit"))
+                .map(|p| Path::new(p).join("bin/eon-orbit"))
                 .filter(|p| p.is_file())
                 .collect();
             match bins.as_slice() {
                 [bin] => bin.clone(),
                 _ => {
                     return Err(Failure::Check(format!(
-                        "want one bin/yazelix-orbit in Eon's closure, found {bins:?}"
+                        "want one bin/eon-orbit in Eon's closure, found {bins:?}"
                     )));
                 }
             }
@@ -451,7 +451,7 @@ fn run_appkit_step(
     let out = ctx.evidence.join(format!("appkit-events/{group}-{host}"));
     let exe = std::env::current_exe().map_err(fail("exe"))?;
     let (exe, orbit) = (exe.to_string_lossy(), orbit_bin.to_string_lossy());
-    let mut args: Vec<&str> = "develop --command cargo test --locked -p yazelix-venus"
+    let mut args: Vec<&str> = "develop --command cargo test --locked -p eon-venus"
         .split(' ')
         .collect();
     let recovery = group == "recovery";
@@ -1672,7 +1672,7 @@ esac
         let _ = fs::remove_dir_all(&root);
         let pkg = root.join("pkg");
         fs::create_dir_all(pkg.join("bin")).unwrap();
-        let (orbit, venus) = (pkg.join("bin/yazelix-orbit"), pkg.join("bin/yazelix-venus"));
+        let (orbit, venus) = (pkg.join("bin/eon-orbit"), pkg.join("bin/eon-venus"));
         fs::write(&orbit, "#!/bin/sh\n").unwrap();
         let font = "export EON_VENUS_FONT_DIRS='/nix/store/a-fonts:/nix/store/b-fonts'\n";
         fs::write(&venus, font).unwrap();
@@ -1708,7 +1708,7 @@ esac
             assert_eq!(st("appkit-events-cgevent:rune")["for_yu"], idx == 1);
         }
         let calls = fs::read_to_string(root.join("calls")).unwrap();
-        let needle = "develop --command cargo test --locked -p yazelix-venus --features candidate-rune --test appkit_event_driver";
+        let needle = "develop --command cargo test --locked -p eon-venus --features candidate-rune --test appkit_event_driver";
         assert!(calls.contains(needle));
         let dirs = fs::read_to_string(root.join("font-dirs")).unwrap();
         assert_eq!(dirs.trim(), "/nix/store/a-fonts:/nix/store/b-fonts");

@@ -25,8 +25,8 @@ fn fixture(suite: &str) -> Value {
             .iter()
             .flat_map(|c| {
                 [
-                    cell(c.id, "orbit-detached", "yazelix-orbit"),
-                    cell(c.id, "orbit-attached", "yazelix-orbit"),
+                    cell(c.id, "orbit-detached", "eon-orbit"),
+                    cell(c.id, "orbit-attached", "eon-orbit"),
                 ]
             })
             .collect()

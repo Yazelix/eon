@@ -80,7 +80,7 @@ backtraces keep file and line but drop module prefixes from function names.
 
 Run `nix develop -c eon-darwin-clippy` from the repository root before review.
 It first checks the root Cargo workspace with default features, then checks
-`yazelix-venus` with `candidate-rune` enabled. Both passes lint all targets
+`eon-venus` with `candidate-rune` enabled. Both passes lint all targets
 for `aarch64-apple-darwin` and treat warnings as errors. The Linux dev shell
 supplies the Darwin Rust standard library. The Apple Silicon dev shell uses
 its native standard library. Pass Cargo options for a single focused check,
@@ -175,7 +175,7 @@ stress run iterations: P passed[, F failed]` on stderr. They exit non-zero
 iteration fails—even if the final iteration passes—via
 `nix/cargo-nextest-stress-exit.patch` (eval assert forces removal at `0.9.148`).
 
-Arguments pass to nextest, for example `eon-test -p yazelix-venus`.
+Arguments pass to nextest, for example `eon-test -p eon-venus`.
 `eon-test list --workspace --message-format json` lists tests and ignored status;
 `eon-test --doc -p eon-runtime` selects doctests separately. Focused executable
 runs do not include doctests. `list` and `--doc` must be the first argument to
@@ -597,7 +597,7 @@ sample rounds, each running every corpus once (`--quick`: one and three).
 Throughput is MB (10^6 bytes) of corpus per second.
 
 `orbit` is Orbit's throughput to completion. Each sample starts a fresh
-release `yazelix-orbit serve` (`--orbit PATH`; `nix run .#bench` supplies the
+release `eon-orbit serve` (`--orbit PATH`; `nix run .#bench` supplies the
 flake's) at the grid (`--grid ROWSxCOLS`, 24x80 by default), whose child is
 `eon-bench child`: it waits until its terminal reports the grid and the
 harness says go, runs the workload, and holds the session open afterwards
@@ -736,12 +736,12 @@ baseline_dir="${XDG_STATE_HOME:-$HOME/.local/state}/eon-bench"
 mkdir -p "$baseline_dir"
 # Parent revision: record once on this machine, never overwrite an accepted file.
 PARENT_BENCH/bin/eon-bench gate --baseline "$baseline_dir/baseline-MACHINE.json" \
-  --record-baseline --eon PARENT_EON/bin/eon --orbit PARENT_ORBIT/bin/yazelix-orbit \
+  --record-baseline --eon PARENT_EON/bin/eon --orbit PARENT_ORBIT/bin/eon-orbit \
   --source-tree PARENT_TREE \
   --cpus 6-11 --out /absolute/fresh/baseline-evidence
 # Candidate revision: uses the baseline's affinity and load ceiling.
 CANDIDATE_BENCH/bin/eon-bench gate --baseline "$baseline_dir/baseline-MACHINE.json" \
-  --eon CANDIDATE_EON/bin/eon --orbit CANDIDATE_ORBIT/bin/yazelix-orbit \
+  --eon CANDIDATE_EON/bin/eon --orbit CANDIDATE_ORBIT/bin/eon-orbit \
   --source-tree CANDIDATE_TREE \
   --out /absolute/fresh/gate-evidence
 ```

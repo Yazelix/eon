@@ -699,7 +699,7 @@ fn set_management_timeouts(stream: &UnixStream, path: &Path, read: Duration) -> 
 }
 
 fn server_command() -> Command {
-    let binary = env!("CARGO_BIN_EXE_yazelix-orbit");
+    let binary = env!("CARGO_BIN_EXE_eon-orbit");
     let mut command = if let Some(valgrind) = std::env::var_os("ORBIT_MEMCHECK") {
         let mut command = Command::new(valgrind);
         command.args([
@@ -2206,7 +2206,7 @@ fn conformance_c2_parser_state_and_terminal_replies_survive_client_failure() -> 
 #[test]
 fn stale_socket_and_safe_signal_shutdown() -> TestResult {
     let dir = TestDir::new("cleanup")?;
-    let runtime = dir.0.join("yazelix-orbit");
+    let runtime = dir.0.join("eon-orbit");
     fs::create_dir(&runtime)?;
     fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700))?;
     let socket = runtime.join("orbit.sock");

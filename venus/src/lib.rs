@@ -5,7 +5,7 @@ pub const MAX_LINK_BYTES: usize = 4096;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// The `yazelix-venus` binary: parses Venus's launch arguments and the private presentation
+/// The `eon-venus` binary: parses Venus's launch arguments and the private presentation
 /// control variable, then runs the native client on winit. The binary is only this call, so the
 /// Rune candidate entry can run the same `Application` (eon-yp6vg.7.9).
 #[doc(hidden)]

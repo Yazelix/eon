@@ -5,15 +5,15 @@
 Run these from the repository root:
 
 ```sh
-cargo fmt --check -p yazelix-orbit -p orbit-protocol -p orbit-governance
-cargo clippy --locked -p yazelix-orbit -p orbit-protocol -p orbit-governance \
+cargo fmt --check -p eon-orbit -p orbit-protocol -p orbit-governance
+cargo clippy --locked -p eon-orbit -p orbit-protocol -p orbit-governance \
   --all-targets -- -D warnings
 cargo run --locked --quiet -p orbit-governance
 git diff --check
 br ready
 ```
 
-Cargo builds of `yazelix-orbit` run [build.rs](../build.rs), which compiles
+Cargo builds of `eon-orbit` run [build.rs](../build.rs), which compiles
 the Bend worker with the pinned Bend compiler (`BEND_SOURCE_DIR`), bun and
 the clang at `BEND_CLANG`; `nix develop` supplies all three.
 

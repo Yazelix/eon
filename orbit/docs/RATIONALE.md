@@ -39,7 +39,7 @@ We arrived at the Orbit hypothesis after examining three projects:
   terminal-emulation state, and that state can come from the same reusable core
   as a graphical terminal.
 
-We combine those observations for Yazelix. Superlogical has disclosed a
+We combine those observations for Eon. Superlogical has disclosed a
 checkpoint-plus-tail design: its server keeps authoritative libghostty state,
 sends connecting clients a binary reconstruction snapshot, then streams raw PTY
 bytes to a terminal emulator in each client. It can declare a client ready
@@ -320,7 +320,7 @@ transferring parser state, but rich cell, metadata, graphics, ordering, and
 backpressure semantics remain hard.
 
 Libghostty gives us a plausible way to test this arrangement. Orbit determines
-whether its APIs make the design small enough for the narrower Yazelix use
+whether its APIs make the design small enough for the narrower Eon use
 case.
 
 ## Why multiplayer is excluded
@@ -330,7 +330,7 @@ authority, slow-client backpressure, clipboard and terminal-side effects,
 authorization, and observable concurrency semantics. Those concerns would
 shape the protocol before Orbit proves its basic value.
 
-Yazelix serves one local user, and normal Git and agent workflows cover the
+Eon serves one local user, and normal Git and agent workflows cover the
 collaboration this project needs. We exclude multiplayer from the protocol and
 from postponed scaffolding.
 

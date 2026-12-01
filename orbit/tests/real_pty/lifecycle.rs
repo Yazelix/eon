@@ -50,7 +50,7 @@ pub fn run() {
     assert!(
         String::from_utf8_lossy(&usage.stderr)
             .lines()
-            .any(|line| line.starts_with("orbit: usage: yazelix-orbit serve")),
+            .any(|line| line.starts_with("orbit: usage: eon-orbit serve")),
         "{:?}",
         String::from_utf8_lossy(&usage.stderr)
     );

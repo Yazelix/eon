@@ -280,8 +280,8 @@ fn snapshot(results: &[Value], machine_id: &str) -> Result<Value> {
                 .iter()
                 .flat_map(|c| {
                     [
-                        format!("{}/orbit-detached/yazelix-orbit", c.id),
-                        format!("{}/orbit-attached/yazelix-orbit", c.id),
+                        format!("{}/orbit-detached/eon-orbit", c.id),
+                        format!("{}/orbit-attached/eon-orbit", c.id),
                     ]
                 })
                 .collect::<Vec<_>>()

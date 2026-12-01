@@ -5,7 +5,7 @@ holds the protocol import and the repository-wide rules. Do not edit this
 generated file directly. Edit `.agent-protocols.local.md` in this directory,
 then render from the pinned source.
 
-Venus is Eon's native graphical client, `yazelix-venus`. It materializes
+Venus is Eon's native graphical client, `eon-venus`. It materializes
 Orbit-authored presentation and Eon-authored workspace topology, collects
 native input, and sends semantic actions and resize requests.
 
