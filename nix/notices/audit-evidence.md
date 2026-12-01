@@ -54,6 +54,26 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Rune exec'd-launch window order and launch connection pin bump (eon-octk1)
+
+For `eon-octk1` over `545e6689`, `Cargo.toml`, `venus/Cargo.toml`,
+`Cargo.lock` (13 `Yazelix/eon-rune` `source =` lines only), `flake.nix`, and
+`nix/notices/inputs.nix` advance the pinned `Yazelix/eon-rune` revision linearly
+from `a865358c` (`eon-pin-yp6vg-68-v2`) through `3f795ac2` to `887d7322`
+(`eon-pin-octk1-f2`, tree `2572f2bf`,
+`outputHashes."rune-0.0.1" = sha256-4+KcYQ4dodaXqaJqiNzt4r/yawWGiaiP+Mpo5sJlJ8U=`).
+Zero external packages, versions, checksums, dependency lists, features, or
+target runtime/native selections change; neither Rune commit touches
+`LICENSE`, so the root `LICENSE` hash is unchanged
+(`sha256-sf5pr+L2/giE78iTbatpu986MZs4KKll7hME+9amACE=`).
+`archive-notices propose-audit-renewal` against realized notice input
+`/nix/store/9z4pgqml12knv6l8q5im4k5dkfhcx40f-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities, renewing only the four workspace
+`graph_sha256` context digests: `72fc9989` → `62639ccc` for Eon, `acb6c8da` →
+`67d17ace` for Orbit, `7ab64b55` → `548c5300` for Venus, and `56632092` →
+`2aaa6655` for `venus-rune-preview`. The other producers' graphs in
+`audit-exceptions.json` are unchanged. This records no new license decision.
 ### `fs2` replaced by std file locks (eon-57t2p.11)
 
 For `eon-57t2p.11` over `788a4421`, `eon-agent` (`rota-cli`) and `eon-boat` drop

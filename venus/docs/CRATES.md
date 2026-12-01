@@ -397,14 +397,32 @@ dependency decision does not establish public-distribution proof.
   (eon-yp6vg.54) removes the feature.
   `gpu-recovery-proof` enables the isolated native fault-injection harness.
 - **Source:** `https://github.com/Yazelix/eon-rune` at
-  `a865358c1cbab00e54bbc1ef585c5dcf55c4a7a5` (tree
-  `9f2a0ab2226a74541d128710ab77325de73bc77e`, protected branch
-  `eon-pin-yp6vg-68-v2`), a direct child of `ffe13280`
+  `887d73225d9f78a546d062c410451d2f87f331c8` (tree
+  `2572f2bf6d65d7d7c5c4e2c0de6d987b7ad8847a`, protected branch `eon-pin-octk1-f2`,
+  which the lead fast-forwards from `3f795ac2` before this pin lands), a
+  direct child of `3f795ac2` (tree `d26d5dfb`), itself a direct child of
+  `a865358c` (tree `9f2a0ab2`, protected branch
+  `eon-pin-yp6vg-68-v2`), itself a direct child of `ffe13280`
   (`eon-pin-yp6vg-78-v2`), itself a direct child of `3bff6449`
   (`eon-pin-yp6vg-83`) and based on the upstream `5986ab76` rebase from eon-yp6vg.67.
   `a865358c` bounds every Wayland pipe one clipboard worker call reads by a
   fixed 5 s deadline, so a stalled provider ends that read with
   `HostFailure` instead of holding later reads and writes (eon-yp6vg.68).
+  On macOS, `3f795ac2` makes the first window inside
+  `applicationWillFinishLaunching:` only when the task starts with the default
+  role Launch Services gives the apps it starts, a launch heuristic: the timing
+  follows the task's initial role, not how the process was started. A process
+  its parent execs (`venus-rune-candidate` from `eon window new --rune-preview`,
+  and test workers) starts with no role, so it makes the window after AppKit
+  finishes launching (eon-octk1); one that `execve`s in place keeps whatever
+  role it had. The early window let the window server name such a process front
+  before AppKit took the activation. `RUNE_WINDOW_AFTER_LAUNCH` still keeps
+  every launch late.
+  `887d7322` drops the `rune-launch-display` thread, whose `CGMainDisplayID`
+  call could race AppKit's own window server connection and leave the app
+  unable to become active (eon-octk1).
+  Both patches are Eon's own. Each drops at the weekly rebase only if upstream
+  makes the same change.
   The AccessKit projection supports opt-in clip viewports, read-only scroll
   metadata, and explicit selection and expansion state (eon-yp6vg.79).
   Ancestor `a521039c57e61715f0d4eecdee45b94383c003c1` (protected branch

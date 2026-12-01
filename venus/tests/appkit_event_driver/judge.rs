@@ -1,4 +1,4 @@
-//! Shared pure startup steps, trace parsing, verdicts, and receipt formatting for AppKit proofs.
+//! Shared pure trace parsing, verdict evaluation, and receipt formatting for AppKit event proofs.
 #![allow(dead_code)]
 
 use serde_json::{Map, Value, json};
@@ -51,23 +51,6 @@ pub fn driver_flag(args: &[String], name: &str) -> Option<String> {
         }
     }
     None
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Activation {
-    Open,
-    Hide,
-}
-
-/// The paced step of a launched, inactive macOS worker (eon-bdf7a). An `open` while Launch
-/// Services counts it `front` changes nothing, so `Hide` moves the front away for the next
-/// `Open`; a `Hide` needs `room` before the startup deadline for that `Open`.
-pub fn activation_step(front: bool, after_open: bool, room: bool) -> Activation {
-    if front && after_open && room {
-        Activation::Hide
-    } else {
-        Activation::Open
-    }
 }
 
 fn parse_dims(s: &str) -> Option<(u32, u32)> {

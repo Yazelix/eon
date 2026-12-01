@@ -28,6 +28,12 @@ installation, and proven contract changes.
   guards. Output past a fixed limit is an error instead of growing without
   bound or being cut off silently (`eon update`: 17 MiB; Boat: 1 MiB)
   (`eon-57t2p.4`).
+- On macOS, the Rune preview window that `eon window new --rune-preview` opens
+  takes keyboard focus when it appears. Before, it was often in front but
+  inactive at first, and in rare launches it never became active, so typing
+  never reached it. When the preview's process does not start with the role
+  Launch Services gives the apps it starts (the timing follows that initial
+  role), its first frame now arrives about 0.1 s later (`eon-octk1`).
 - The Rune preview shows the Window menu and close and quit confirmations.
   Quitting another window requires a fresh Enter after the prompt appears.
 - Copied selections keep a combining mark, such as a decomposed accent, that
