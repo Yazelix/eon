@@ -43,7 +43,7 @@ fn is_venus(exe: &Path, eon: bool, included: bool) -> bool {
     eon && included
         && exe
             .file_name()
-            .is_some_and(|n| n == ".yazelix-venus-wrapped" || n == "yazelix-venus")
+            .is_some_and(|n| n == crate::bundle::VENUS || n == "eon-venus")
 }
 
 fn validate_venus_count(eon: bool, count: usize) -> Result {
@@ -204,7 +204,7 @@ mod tests {
     }
     #[test]
     fn venus_attribution_requires_one_included_exact_executable() {
-        for name in [".yazelix-venus-wrapped", "yazelix-venus"] {
+        for name in [".eon-venus-wrapped", "eon-venus"] {
             let exe = Path::new("/nix/store/candidate/bin").join(name);
             assert!(is_venus(&exe, true, true));
             assert!(
@@ -213,7 +213,7 @@ mod tests {
             );
             assert!(!is_venus(&exe, false, true));
         }
-        for name in ["venus", ".yazelix-venus-wrapped-extra", "not-yazelix-venus"] {
+        for name in ["venus", ".eon-venus-wrapped-extra", "not-eon-venus"] {
             assert!(!is_venus(Path::new(name), true, true));
         }
         assert!(validate_venus_count(true, 1).is_ok());
@@ -226,7 +226,7 @@ mod tests {
         assert!(validate_venus_count(false, 0).is_ok());
         let count = [true, false]
             .into_iter()
-            .filter(|&included| is_venus(Path::new("yazelix-venus"), true, included))
+            .filter(|&included| is_venus(Path::new("eon-venus"), true, included))
             .count();
         assert_eq!(count, 1);
         assert!(validate_venus_count(true, count).is_ok());

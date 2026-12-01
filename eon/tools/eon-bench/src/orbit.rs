@@ -2,7 +2,7 @@
 //! attached client that decodes and discards every message, with counters
 //! that say where the time goes.
 //!
-//! Each sample starts a fresh `yazelix-orbit serve` whose child is
+//! Each sample starts a fresh `eon-orbit serve` whose child is
 //! `eon-bench child` (see `child.rs`). The harness attaches with the
 //! `orbit-protocol` codec, sets the grid, and, detached, closes its client
 //! and waits until Orbit has dropped it; then it starts the workload. The
@@ -64,7 +64,7 @@ eon-bench orbit: Orbit's throughput to completion, detached and attached
 
   --out DIR        writes DIR/corpus/, DIR/vtebench-<ROWS>x<COLS>/ and
                    DIR/result.json; created if missing
-  --orbit PATH     the yazelix-orbit to run (default: $EON_BENCH_ORBIT, which
+  --orbit PATH     the eon-orbit to run (default: $EON_BENCH_ORBIT, which
                    `nix run .#bench` sets to the flake's release Orbit)
   --mode MODE      detached or attached; repeat for both (default: both)
   --grid RxC       the terminal's rows and columns (default 24x80; the
@@ -330,7 +330,7 @@ fn run_suite(options: &Options) -> Result<(), String> {
     let mut tools = vec![
         ("eon-bench".to_owned(), env!("CARGO_PKG_VERSION").to_owned()),
         (
-            "yazelix-orbit".to_owned(),
+            "eon-orbit".to_owned(),
             format!("{} sha256:{orbit_sha256}", options.orbit.display()),
         ),
     ];
@@ -340,7 +340,7 @@ fn run_suite(options: &Options) -> Result<(), String> {
         corpus_sha256: sha256,
         input_bytes,
         layer: String::new(),
-        subject: "yazelix-orbit".into(),
+        subject: "eon-orbit".into(),
         subject_version: orbit_sha256.clone(),
         samples: Vec::new(),
     };

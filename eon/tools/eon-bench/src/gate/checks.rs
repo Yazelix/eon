@@ -25,8 +25,8 @@ fn fixture(suite: &str) -> Value {
             .iter()
             .flat_map(|c| {
                 [
-                    cell(c.id, "orbit-detached", "yazelix-orbit"),
-                    cell(c.id, "orbit-attached", "yazelix-orbit"),
+                    cell(c.id, "orbit-detached", "eon-orbit"),
+                    cell(c.id, "orbit-attached", "eon-orbit"),
                 ]
             })
             .collect()
@@ -195,6 +195,33 @@ fn conditions_refuse_changed_vulkan_icd_compositor_or_machine_before_timing() {
                 .contains("conditions differ")
         );
     }
+}
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn gate_refuses_a_stale_cell_key_before_timing() {
+    let dir = std::env::temp_dir().join(format!("gate-stale-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let baseline = dir.join("baseline.json");
+    let machine_id = machine().unwrap();
+    let mut stale = snapshot(&[fixture("orbit"), fixture("terminals")], &machine_id).unwrap();
+    *at(&mut stale, &["cells", "0", "key"]) = "orbit/stale-key".into();
+    fs::write(&baseline, stale.to_pretty()).unwrap();
+    // The fixture has no power record, so losing early validation fails before any launch.
+    let result = run(&Options {
+        baseline,
+        record: false,
+        out: dir.join("unused"),
+        eon: "unused".into(),
+        tree: "0".repeat(40),
+        orbit: None,
+        cpus: None,
+        max_load: None,
+    });
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        result.unwrap_err(),
+        "invalid baseline: unexpected gate cell orbit/stale-key; record a fresh baseline from the parent revision"
+    );
 }
 #[test]
 fn recording_refuses_existing_baselines_and_unwritable_directory_routes_early() {

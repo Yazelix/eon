@@ -1,6 +1,6 @@
 //! Same-machine completion timing gate. Raw data stays with the existing suites.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -39,7 +39,7 @@ pub fn options(args: &[String]) -> Result<Options> {
         match flag.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "{USAGE}\n\nRuns all six corpora through Orbit detached/attached, then Eon's six\nrender-enabled completion workloads on private Sway (lavapipe, 80x24).\n10 samples after 2 warmups per cell, 10 kitten repetitions. Requires release bench and candidate\nfrom the declared tree. No desktop/profile access or build during timing.\n\nComparison always makes two complete runs. Fails if the SAME cell's p50\nAND nearest-rank p95 both exceed baseline by MORE than 25% in BOTH runs.\nIncomplete or mismatched evidence fails. This is not pixel/frame latency.\n\n--record-baseline records one complete run; FILE must not exist. Recording\nrequires --cpus; comparisons inherit its CPU set and load ceiling unless\nexplicitly supplied (they must match). Other conditions must also match.\nAC state is recorded before/after every run; missing, changed or baseline-\nmismatched Mains power invalidates timing.\nWithout --out, creates a fresh directory under ~/.cache/eon-bench/.\nExit 0: pass/recorded; 1: regression or invalid run; 2: usage.\nLinux only until a display suite and baseline exist on another platform."
+                    "{USAGE}\n\nRuns all six corpora through Orbit detached/attached, then Eon's six\nrender-enabled completion workloads on private Sway (lavapipe, 80x24).\n10 samples after 2 warmups per cell, 10 kitten repetitions.\nUse a release bench and pass the Eon and Orbit from the declared tree. No desktop/profile access or build during timing.\n\nA valid comparison measures two complete runs. Fails if the SAME cell's p50\nAND nearest-rank p95 both exceed baseline by MORE than 25% in BOTH runs.\nIncomplete or mismatched evidence fails. This is not pixel/frame latency.\n\n--record-baseline records one complete run; FILE must not exist. Recording\nrequires --cpus; comparisons inherit its CPU set and load ceiling unless\nexplicitly supplied (they must match). Other conditions must also match.\nAC state is recorded before/after every run; missing, changed or baseline-\nmismatched Mains power invalidates timing.\nWithout --out, creates a fresh directory under ~/.cache/eon-bench/.\nExit 0: pass/recorded; 1: regression or invalid run; 2: usage.\nLinux only until a display suite and baseline exist on another platform."
                 );
                 return Err(String::new());
             }
@@ -149,8 +149,22 @@ fn cells(snapshot: &Value) -> Result<BTreeMap<String, Timing>> {
             return Err(format!("duplicate cell {key}"));
         }
     }
-    if result.len() != 18 {
-        return Err("expected 18 complete gate cells".into());
+    let orbit = crate::corpus::CORPORA.iter().flat_map(|corpus| {
+        ["detached", "attached"].map(|mode| format!("orbit/{}/orbit-{mode}/eon-orbit", corpus.id))
+    });
+    let terminals = std::iter::once("cat64".to_owned())
+        .chain(
+            crate::kitten::BENCHMARKS
+                .iter()
+                .map(|n| format!("kitten-{n}")),
+        )
+        .map(|workload| format!("terminals/{workload}/render-enabled-completion/eon"));
+    let expected: BTreeSet<_> = orbit.chain(terminals).collect();
+    if let Some(key) = result.keys().find(|key| !expected.contains(*key)) {
+        return Err(format!("unexpected gate cell {key}"));
+    }
+    if let Some(key) = expected.iter().find(|key| !result.contains_key(*key)) {
+        return Err(format!("missing gate cell {key}"));
     }
     Ok(result)
 }
@@ -275,33 +289,8 @@ fn snapshot(results: &[Value], machine_id: &str) -> Result<Value> {
         if suite == "terminals" && text(raw, "result")? != "pass" {
             return Err("terminals did not pass".into());
         }
-        let mut expected = if suite == "orbit" {
-            crate::corpus::CORPORA
-                .iter()
-                .flat_map(|c| {
-                    [
-                        format!("{}/orbit-detached/yazelix-orbit", c.id),
-                        format!("{}/orbit-attached/yazelix-orbit", c.id),
-                    ]
-                })
-                .collect::<Vec<_>>()
-        } else {
-            std::iter::once("cat64".to_owned())
-                .chain(
-                    crate::kitten::BENCHMARKS
-                        .iter()
-                        .map(|n| format!("kitten-{n}")),
-                )
-                .map(|w| format!("{w}/render-enabled-completion/eon"))
-                .collect()
-        };
         for cell in &run.cells {
             let key = format!("{}/{}/{}", cell.workload, cell.layer, cell.subject);
-            let at = expected
-                .iter()
-                .position(|k| k == &key)
-                .ok_or(format!("unexpected/duplicate {suite}/{key}"))?;
-            expected.remove(at);
             if cell.samples.len() != SAMPLES as usize
                 || cell.samples.iter().any(|s| {
                     !s.seconds.is_finite()
@@ -325,9 +314,6 @@ fn snapshot(results: &[Value], machine_id: &str) -> Result<Value> {
                 ("p50", stats.median.into()),
                 ("p95", stats.p95.into()),
             ]));
-        }
-        if !expected.is_empty() {
-            return Err(format!("{suite}: missing {expected:?}"));
         }
         conditions.push((suite.to_owned(), fixed_conditions(suite, raw)?));
     }
@@ -372,7 +358,9 @@ pub fn run(options: &Options) -> Result {
                     .into(),
             );
         }
-        cells(&b)?;
+        cells(&b).map_err(|error| {
+            format!("invalid baseline: {error}; record a fresh baseline from the parent revision")
+        })?;
         power::recorded(&b)?;
         Some(b)
     };

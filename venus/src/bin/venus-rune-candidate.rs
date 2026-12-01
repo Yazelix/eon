@@ -5,13 +5,13 @@
 //!   advances one step. Presentations print `drawn CYCLE STEP NAME`. The header pilot
 //!   appends `WIDTH HEIGHT SCALE FOLLOW_UPS`. Exit 0 on window close, 1 on render, GPU,
 //!   geometry or admission failure, and 2 on refusal or invalid arguments.
-//! - Any other invocation (eon-yp6vg.7.9) takes `yazelix-venus`'s own launch arguments and
+//! - Any other invocation (eon-yp6vg.7.9) takes `eon-venus`'s own launch arguments and
 //!   presentation control, and runs Venus's `Application` with Rune as the native host. Exit 1
-//!   on a startup, render or admission failure, as `yazelix-venus`.
+//!   on a startup, render or admission failure, as `eon-venus`.
 #![forbid(unsafe_code)]
 
+use eon_venus::rune_candidate::{Host, run, run_header_pilot};
 use std::process::ExitCode;
-use yazelix_venus::rune_candidate::{Host, run, run_header_pilot};
 
 fn main() -> ExitCode {
     // Both candidate hosts need a native Wayland display. Refuse before creating an event loop.
@@ -45,7 +45,7 @@ fn main() -> ExitCode {
         _ => None,
     };
     let Some(host) = fixture else {
-        return match yazelix_venus::run_rune_candidate() {
+        return match eon_venus::run_rune_candidate() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("venus-rune-candidate: {error}");

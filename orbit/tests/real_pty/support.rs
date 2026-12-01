@@ -835,7 +835,7 @@ pub fn command(pid: i32) -> String {
 fn pty_child(server: i32) -> Option<i32> {
     children(server).into_iter().find(|&child| {
         let line = command(child);
-        !line.is_empty() && !line.contains("yazelix-orbit-worker")
+        !line.is_empty() && !line.contains("eon-orbit-worker")
     })
 }
 
@@ -980,19 +980,19 @@ pub fn run_command(line: &[OsString], env: &[(&str, &Path)], timeout: f64) -> Fi
 }
 
 /// Runs a copy of the host under test in `directory/bin`, with the
-/// `yazelix-orbit-worker` the caller put in `directory` linked where the host
+/// `eon-orbit-worker` the caller put in `directory` linked where the host
 /// finds its package's worker. Returns how the host finished, once it neither
 /// bound the socket nor started the child.
 pub fn run_unopened(directory: &Path) -> Finished {
-    let libexec = directory.join("libexec/yazelix-orbit");
+    let libexec = directory.join("libexec/eon-orbit");
     fs::create_dir_all(&libexec).expect("create libexec");
     symlink(
-        directory.join("yazelix-orbit-worker"),
-        libexec.join("yazelix-orbit-worker"),
+        directory.join("eon-orbit-worker"),
+        libexec.join("eon-orbit-worker"),
     )
     .expect("link worker");
     fs::create_dir(directory.join("bin")).expect("create bin");
-    let host = directory.join("bin/yazelix-orbit");
+    let host = directory.join("bin/eon-orbit");
     fs::copy(env::var_os("ORBIT_BIN").expect("ORBIT_BIN"), &host).expect("copy host");
     let socket = directory.join("orbit.sock");
     let started = directory.join("started");

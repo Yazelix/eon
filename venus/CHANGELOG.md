@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Venus ships as `eon-venus`. Standalone launch uses Orbit's renamed
+  default socket directory (`eon-e3zjn`).
+
 - Rune renders the Window menu and close and quit prompts. Both hosts require
   a fresh Enter after a peer-window Quit prompt presents (VEN-C8, `eon-yp6vg.15`).
 - VEN-C4 and VEN-C31: The Rune candidate rebuilds the hosted renderer and

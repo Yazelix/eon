@@ -48,7 +48,7 @@ let
   # A worker generated from the schema plus one flag, compiled as
   # orbit/build.rs compiles the package's, for the schema-mismatch check.
   mismatchedWorker =
-    pkgs.runCommandCC "yazelix-orbit-mismatched-worker"
+    pkgs.runCommandCC "eon-orbit-mismatched-worker"
       {
         nativeBuildInputs = [
           pkgs.bun
@@ -102,7 +102,7 @@ let
                 childPgrep
               ]
               ++ inputs;
-            ORBIT_BIN = "${orbitPackage}/bin/yazelix-orbit";
+            ORBIT_BIN = "${orbitPackage}/bin/eon-orbit";
           }
           // lib.optionalAttrs (variable != null) {
             ${variable} = shellScript script;
