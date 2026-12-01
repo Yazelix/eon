@@ -9,7 +9,10 @@
 // `RENAME_EXCL` on Apple) beats moving files one by one: no partial state,
 // directory-level damage included, and nothing re-moded or created.
 
-use crate::supervisor::{effective_uid, request_id};
+use crate::{
+    private_file::PrivateLock,
+    supervisor::{effective_uid, request_id},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsStr,
@@ -178,28 +181,11 @@ pub(super) enum SetAside {
     },
 }
 
-/// An flock on a registry lock or directory, released on drop.
-struct RegistryLock(File);
-
 /// `registry.lock`'s flock, when it is present, and the registry
 /// directory's, released in that order.
 struct Locked {
-    file: Option<RegistryLock>,
-    directory: RegistryLock,
-}
-
-impl std::ops::Deref for RegistryLock {
-    type Target = File;
-    fn deref(&self) -> &File {
-        &self.0
-    }
-}
-
-impl Drop for RegistryLock {
-    fn drop(&mut self) {
-        // A concurrent fork can retain the open description until exec.
-        let _ = self.0.unlock();
-    }
+    file: Option<PrivateLock>,
+    directory: PrivateLock,
 }
 
 #[derive(Debug, Clone)]
@@ -1177,16 +1163,11 @@ fn random_hex<const N: usize>() -> std::io::Result<String> {
     Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn locked(file: File, path: &Path, shared: bool) -> Result<RegistryLock, Failure> {
-    match if shared {
-        file.try_lock_shared()
-    } else {
-        file.try_lock()
-    } {
-        Ok(()) => Ok(RegistryLock(file)),
-        Err(fs::TryLockError::WouldBlock) => Err(Failure::busy()),
-        Err(error) => Err(Failure::at(path, error)),
-    }
+fn locked(file: File, path: &Path, shared: bool) -> Result<PrivateLock, Failure> {
+    PrivateLock::hold(file, shared, Instant::now()).map_err(|error| match error.kind() {
+        std::io::ErrorKind::WouldBlock => Failure::busy(),
+        _ => Failure::at(path, error),
+    })
 }
 
 fn changed() -> Failure {

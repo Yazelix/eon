@@ -99,7 +99,7 @@ pub(crate) const GENERATION: &str = "g1-00000000000000000000000000000001";
 fn empty_root() -> (PathBuf, PathBuf, Registry) {
     let root = temporary_directory();
     let runtime = crate::generation::generation_directory(&root, GENERATION);
-    fs::create_dir_all(&runtime).unwrap();
+    crate::supervisor::prepare_runtime(&runtime).unwrap();
     let registry = Registry::in_test_directory(root.join("sessions"));
     (root, runtime, registry)
 }

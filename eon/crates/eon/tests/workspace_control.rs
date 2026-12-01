@@ -4944,7 +4944,10 @@ fn initial_command_survives_only_a_retryable_start_on_its_own_tab() {
                 fs::remove_file(&record).unwrap();
                 let error = String::from_utf8_lossy(&failed.stderr);
                 assert!(
-                    error.contains("cannot create terminal Ready claim"),
+                    error.contains(&format!(
+                        "terminal Ready claim: cannot create {}",
+                        record.display()
+                    )),
                     "{row}: {error}"
                 );
             }
@@ -27338,19 +27341,9 @@ fn agent_native_quota_matches_session_json_for_stored_facts_without_spawning_eon
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        let store = window.root.join("state/eon/quota");
-        fs::create_dir_all(&store).unwrap();
         if let Some(age) = age {
             for provider in ["codex", "claude"] {
-                fs::write(
-                    store.join(format!("{provider}.json")),
-                    serde_json::json!({
-                        "version":1,"observed_at":now - age,
-                        "windows":[{"duration_minutes":300,"remaining_percent":80,"resets_at":null}]
-                    })
-                    .to_string(),
-                )
-                .unwrap();
+                stored_quota_reading(&window.root.join("state"), provider, now - age, 80);
             }
         }
         let collector = window.root.join("collector");
@@ -27592,30 +27585,31 @@ fn unix_seconds() -> u64 {
 /// `provider` under the Eon state directory in `state`.
 #[cfg(target_os = "linux")]
 fn stored_quota_reading(state: &Path, provider: &str, observed_at: u64, remaining: u8) {
+    let reading = serde_json::json!({"version":1,"observed_at":observed_at,
+        "windows":[{"duration_minutes":300,"remaining_percent":remaining,"resets_at":null}]});
+    store_quota(state, &format!("{provider}.json"), reading);
+}
+
+/// Writes `name` to the quota store as a window does: an owned 0600 file in a 0700 directory.
+#[cfg(target_os = "linux")]
+fn store_quota(state: &Path, name: &str, contents: serde_json::Value) {
     let store = state.join("eon/quota");
-    fs::create_dir_all(&store).unwrap();
-    fs::write(
-        store.join(format!("{provider}.json")),
-        serde_json::json!({"version":1,"observed_at":observed_at,
-            "windows":[{"duration_minutes":300,"remaining_percent":remaining,"resets_at":null}]})
-        .to_string(),
-    )
-    .unwrap();
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&store)
+        .unwrap();
+    fs::write(store.join(name), contents.to_string()).unwrap();
+    fs::set_permissions(store.join(name), fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 /// Claude's shared schedule as a window leaves it, with `failure` as the last read's reason.
 #[cfg(target_os = "linux")]
 fn stored_claude_schedule(state: &Path, failure: Option<&str>) {
-    let store = state.join("eon/quota");
-    fs::create_dir_all(&store).unwrap();
     let now = unix_seconds();
-    fs::write(
-        store.join("claude.schedule"),
-        serde_json::json!({"version":1,"next_at":now * 1000,"failures":u32::from(failure.is_some()),
-            "failure":failure.map(|reason| serde_json::json!({"at":now,"reason":reason}))})
-        .to_string(),
-    )
-    .unwrap();
+    let schedule = serde_json::json!({"version":1,"next_at":now * 1000,"failures":u32::from(failure.is_some()),
+        "failure":failure.map(|reason| serde_json::json!({"at":now,"reason":reason}))});
+    store_quota(state, "claude.schedule", schedule);
 }
 
 /// Every path under `roots`, with each regular file's length and modification time.

@@ -6,7 +6,6 @@
 //! reader's own call script, and every bound below is a watchdog. How many attempts fit in a wait
 //! is proved on a fake clock in `wait::tests`.
 
-use fs2::FileExt;
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -180,7 +179,7 @@ impl Root {
     fn hold_lock(&self) -> fs::File {
         fs::create_dir_all(self.path.join("state")).unwrap();
         let lock = fs::File::create(self.path.join("state/anchor.lock")).unwrap();
-        lock.lock_exclusive().unwrap();
+        lock.lock().unwrap();
         lock
     }
 }

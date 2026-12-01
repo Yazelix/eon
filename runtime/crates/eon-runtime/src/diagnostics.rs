@@ -238,13 +238,7 @@ pub(super) fn open_orbit_log(
 ) -> Result<(File, PathBuf), String> {
     prepare_directory(directory)?;
     let path = orbit_log_path(directory, component_generation, session_id, run_id);
-    let file = fs::OpenOptions::new()
-        .append(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&path)
-        .map_err(|error| format!("cannot create {}: {error}", path.display()))?;
+    let file = crate::private_file::create(&path)?;
     // Orbit inherits this open file description, so its lock outlives the spawn.
     file.try_lock()
         .map_err(|error| format!("cannot lock {}: {error}", path.display()))?;
@@ -259,13 +253,7 @@ fn create(directory: &Path, generation: &str) -> Result<Sink, String> {
         .unwrap_or_default()
         .as_secs();
     let path = directory.join(format!("{generation}-{seconds}-{}.log", process::id()));
-    let file = fs::OpenOptions::new()
-        .append(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&path)
-        .map_err(|error| format!("cannot create {}: {error}", path.display()))?;
+    let file = crate::private_file::create(&path)?;
     // The lock marks the log live, so no supervisor's pruning removes it.
     let _ = file.try_lock();
     prune(directory, RETAINED_LOGS);

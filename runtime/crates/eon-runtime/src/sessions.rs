@@ -3,6 +3,7 @@ use super::{
     control::failure,
     diagnostics::{self, DiagnosticLog},
     managed_environment, platform,
+    private_file::{self, Kind, owned},
     supervisor::{
         LaunchMode, SESSION_CLEANUP_TIMEOUT, effective_uid, request_id, status_code, stop,
         validate_private_directory,
@@ -27,7 +28,7 @@ use std::{
     os::fd::OwnedFd,
     os::unix::{
         ffi::OsStrExt,
-        fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        fs::{MetadataExt, OpenOptionsExt},
         net::UnixStream,
         process::ExitStatusExt,
     },
@@ -67,19 +68,8 @@ impl ReadyClaim {
             .parent()
             .ok_or_else(|| format!("terminal record {} has no parent", path.display()))?;
         validate_private_directory(parent)?;
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .map_err(|error| {
-                format!(
-                    "cannot create terminal Ready claim {}: {error}",
-                    path.display()
-                )
-            })?;
+        let file =
+            private_file::create(path).map_err(|error| format!("terminal Ready claim: {error}"))?;
         let metadata = file.metadata().map_err(|error| {
             format!(
                 "cannot inspect terminal Ready claim {}: {error}",
@@ -91,15 +81,6 @@ impl ReadyClaim {
             file,
             path: path.to_path_buf(),
         };
-        claim
-            .file
-            .set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|error| {
-                format!(
-                    "cannot protect terminal Ready claim {}: {error}",
-                    path.display()
-                )
-            })?;
         if !claim.exact_path_is_empty()? {
             return Err(format!(
                 "terminal Ready claim {} changed while it was created",
@@ -120,10 +101,7 @@ impl ReadyClaim {
                 ));
             }
         };
-        Ok(current.file_type().is_file()
-            && current.uid() == effective_uid()
-            && current.mode() & 0o7777 == 0o600
-            && object_identity(&current) == self.object)
+        Ok(owned(&current, Kind::File) && object_identity(&current) == self.object)
     }
 
     fn exact_path_is_empty(&self) -> Result<bool, String> {
@@ -133,11 +111,7 @@ impl ReadyClaim {
                 self.path.display()
             )
         })?;
-        if !metadata.file_type().is_file()
-            || metadata.uid() != effective_uid()
-            || metadata.mode() & 0o7777 != 0o600
-            || object_identity(&metadata) != self.object
-        {
+        if !owned(&metadata, Kind::File) || object_identity(&metadata) != self.object {
             return Err(format!(
                 "terminal Ready claim {} changed while retained",
                 self.path.display()
@@ -151,26 +125,19 @@ impl ReadyClaim {
         deadline: Instant,
         wait: &mut dyn FnMut(Instant),
     ) -> Result<bool, String> {
-        loop {
-            match self.file.try_lock() {
-                Ok(()) => return self.exact_path_is_empty(),
-                Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    wait(poll_step(deadline));
+        let busy = |error: &_| matches!(error, fs::TryLockError::WouldBlock);
+        let pause = |_| wait(poll_step(deadline));
+        platform::retry_pausing(deadline, busy, || self.file.try_lock(), Instant::now, pause)
+            .map_err(|error| match error {
+                fs::TryLockError::WouldBlock => {
+                    format!("terminal Ready claim {} remained busy", self.path.display())
                 }
-                Err(fs::TryLockError::WouldBlock) => {
-                    return Err(format!(
-                        "terminal Ready claim {} remained busy",
-                        self.path.display()
-                    ));
-                }
-                Err(fs::TryLockError::Error(error)) => {
-                    return Err(format!(
-                        "cannot lock terminal Ready claim {}: {error}",
-                        self.path.display()
-                    ));
-                }
-            }
-        }
+                fs::TryLockError::Error(error) => format!(
+                    "cannot lock terminal Ready claim {}: {error}",
+                    self.path.display()
+                ),
+            })?;
+        self.exact_path_is_empty()
     }
 
     fn remove_empty(&self) -> Result<(), String> {
@@ -225,65 +192,14 @@ fn object_identity(metadata: &fs::Metadata) -> ObjectIdentity {
 }
 
 fn read_management_record(path: &Path) -> Result<Option<RecordSnapshot>, String> {
-    let mut file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(format!(
-                "cannot open terminal record {}: {error}",
-                path.display()
-            ));
-        }
+    let Some((bytes, (device, inode, ..))) =
+        private_file::read(path, management::MAX_RECORD_BYTES)?
+    else {
+        return Ok(None);
     };
-    let metadata = file
-        .metadata()
-        .map_err(|error| format!("cannot inspect terminal record {}: {error}", path.display()))?;
-    if !metadata.file_type().is_file()
-        || metadata.uid() != effective_uid()
-        || metadata.mode() & 0o7777 != 0o600
-        || metadata.len() > management::MAX_RECORD_BYTES as u64
-    {
-        return Err(format!(
-            "terminal record {} must be an owned mode-0600 regular file no larger than {} bytes",
-            path.display(),
-            management::MAX_RECORD_BYTES
-        ));
-    }
-    let object = object_identity(&metadata);
-    let mut bytes = Vec::with_capacity(management::MAX_RECORD_BYTES.saturating_add(1));
-    Read::by_ref(&mut file)
-        .take(management::MAX_RECORD_BYTES.saturating_add(1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("cannot read terminal record {}: {error}", path.display()))?;
-    if bytes.len() > management::MAX_RECORD_BYTES {
-        return Err(format!(
-            "terminal record {} exceeds {} bytes",
-            path.display(),
-            management::MAX_RECORD_BYTES
-        ));
-    }
-    let current = fs::symlink_metadata(path).map_err(|error| {
-        format!(
-            "cannot revalidate terminal record {}: {error}",
-            path.display()
-        )
-    })?;
-    if !current.file_type().is_file()
-        || current.uid() != effective_uid()
-        || current.mode() & 0o7777 != 0o600
-        || object_identity(&current) != object
-    {
-        return Err(format!(
-            "terminal record {} changed while it was being read",
-            path.display()
-        ));
-    }
     let record = management::decode_record(&bytes)
         .map_err(|error| format!("invalid terminal record {}: {error}", path.display()))?;
+    let object = ObjectIdentity { device, inode };
     Ok(Some(RecordSnapshot { object, record }))
 }
 
@@ -301,11 +217,7 @@ fn endpoint_matches(path: &Path, expected: &EndpointIdentity) -> Result<(), Stri
             path.display()
         )
     })?;
-    if !metadata.file_type().is_socket()
-        || metadata.uid() != effective_uid()
-        || metadata.mode() & 0o7777 != 0o600
-        || object_identity(&metadata) != expected.object
-    {
+    if !owned(&metadata, Kind::Socket) || object_identity(&metadata) != expected.object {
         return Err(format!(
             "terminal endpoint {} does not match its owned mode-0600 socket identity",
             path.display()
@@ -670,11 +582,7 @@ fn cleanup_record(path: &Path, expected: ObjectIdentity) -> Result<(), String> {
             path.display()
         )
     })?;
-    if !metadata.file_type().is_file()
-        || metadata.uid() != effective_uid()
-        || metadata.mode() & 0o7777 != 0o600
-        || object_identity(&metadata) != expected
-    {
+    if !owned(&metadata, Kind::File) || object_identity(&metadata) != expected {
         return Err(format!(
             "ended terminal record {} changed before cleanup",
             path.display()
@@ -716,11 +624,7 @@ fn remove_dead_endpoint(path: &Path, expected: &EndpointIdentity) -> Result<(), 
             ));
         }
     };
-    if !metadata.file_type().is_socket()
-        || metadata.uid() != effective_uid()
-        || metadata.mode() & 0o7777 != 0o600
-        || object_identity(&metadata) != expected.object
-    {
+    if !owned(&metadata, Kind::Socket) || object_identity(&metadata) != expected.object {
         return Err(format!(
             "dead terminal endpoint {} changed before cleanup",
             path.display()
@@ -4156,7 +4060,7 @@ pub(crate) mod tests {
                 .expect("discovery accepted an unavailable record");
             let expected = if unreadable {
                 assert_eq!(fs::read_link(&host.record).unwrap(), host.management);
-                format!("cannot open terminal record {}:", host.record.display())
+                format!("cannot open {}:", host.record.display())
             } else {
                 assert!(!host.record.exists());
                 format!(

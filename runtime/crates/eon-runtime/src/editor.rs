@@ -13,7 +13,7 @@ use std::{
     ffi::OsString,
     fs,
     io::{self, Read, Write},
-    os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -55,37 +55,16 @@ fn failure(code: &str, detail: impl Into<String>) -> Failure {
 /// The marker preserves transport identity across recovery and Ready-before-bind.
 pub(super) fn listener_kind(endpoint: &Path) -> Result<Option<ListenerKind>, Failure> {
     let path = socket_path(endpoint).with_extension("owner");
-    let unsafe_marker = || {
+    // Fixed bound for this tiny version/kind record, never an untrusted allocation.
+    let Some((bytes, _)) = crate::private_file::read(&path, 4096).map_err(|_| {
         failure(
             "editor-unavailable",
             "Editor listener marker is not an owned private file",
         )
+    })?
+    else {
+        return Ok(None);
     };
-    let mut file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(unsafe_marker()),
-    };
-    let metadata = file.metadata().map_err(|_| unsafe_marker())?;
-    if !metadata.is_file() || metadata.uid() != effective_uid() || metadata.mode() & 0o7777 != 0o600
-    {
-        return Err(unsafe_marker());
-    }
-    validate_private_directory(path.parent().unwrap())
-        .map_err(|detail| failure("editor-unavailable", detail))?;
-    // Fixed bound for this tiny version/kind record, never an untrusted allocation.
-    let mut bytes = Vec::new();
-    Read::by_ref(&mut file)
-        .take(257)
-        .read_to_end(&mut bytes)
-        .map_err(|_| unsafe_marker())?;
-    if !fs::symlink_metadata(&path).is_ok_and(|current| same_file(&metadata, &current)) {
-        return Err(unsafe_marker());
-    }
     let marker: Marker = serde_json::from_slice(&bytes).map_err(|_| unsupported_marker())?;
     if bytes.len() > 256 || marker.version != 1 {
         return Err(unsupported_marker());
@@ -905,14 +884,8 @@ impl Sockets {
             let marker = canonical.with_extension("owner");
             remove_marker(&marker)?;
             // Orbit can report Ready, and the supervisor can restart, before the editor binds.
-            let mut record = fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&marker)
-                .map_err(|error| {
-                    format!("cannot mark Editor listener {}: {error}", marker.display())
-                })?;
+            let mut record = crate::private_file::create(&marker)
+                .map_err(|error| format!("cannot mark Editor listener: {error}"))?;
             let bytes = serde_json::to_vec(&Marker { version: 1, kind })
                 .expect("listener marker serializes");
             if let Err(error) = record.write_all(&bytes) {

@@ -25,9 +25,9 @@ use std::{
     collections::hash_map::RandomState,
     env,
     ffi::{OsStr, OsString},
-    fs::{self, DirBuilder, OpenOptions},
+    fs::{self, DirBuilder},
     hash::BuildHasher,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -801,20 +801,9 @@ pub(super) fn new_window(inputs: &Inputs, options: &LaunchOptions) -> Result<i32
         }
     };
     let log = root.join("launch.log");
-    let stderr = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&log)
-        .map_err(|error| format!("cannot create {}: {error}", log.display()))?;
+    let stderr = crate::private_file::create(&log)?;
     if options.rune_preview {
-        let marker = root.join(RUNE_PREVIEW);
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&marker)
-            .map_err(|error| format!("cannot create {}: {error}", marker.display()))?;
+        crate::private_file::create(&root.join(RUNE_PREVIEW))?;
     }
     let mut command = window_command(inputs, &root)?;
     command.arg("run");

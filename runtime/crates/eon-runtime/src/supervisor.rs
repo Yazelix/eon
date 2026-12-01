@@ -50,7 +50,7 @@ use std::{
     os::fd::{AsFd, AsRawFd, OwnedFd},
     os::unix::{
         ffi::OsStrExt,
-        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        fs::{DirBuilderExt, PermissionsExt},
         net::UnixStream,
     },
     path::{Path, PathBuf},
@@ -108,7 +108,7 @@ pub(super) fn temporary_directory() -> PathBuf {
         std::process::id(),
         NEXT_TEST.fetch_add(1, Ordering::Relaxed)
     ));
-    fs::create_dir(&path).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
     path
 }
 
@@ -167,10 +167,7 @@ pub(super) fn probe_supervisor(
 fn validate_owned_private_directory(path: &Path, kind: &str) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| format!("cannot inspect {kind} {}: {error}", path.display()))?;
-    if !metadata.file_type().is_dir()
-        || metadata.uid() != effective_uid()
-        || metadata.mode() & 0o7777 != 0o700
-    {
+    if !crate::private_file::owned(&metadata, crate::private_file::Kind::Directory) {
         return Err(format!(
             "{kind} {} must be an owned private directory",
             path.display()
@@ -3928,75 +3925,24 @@ pub(super) fn supervisor_lock_path(root: &Path, generation: &str) -> PathBuf {
     root.join(format!("supervisor-{generation}.lock"))
 }
 
-pub(super) struct LifecycleLock {
-    file: fs::File,
-    created: bool,
-}
+pub(super) type LifecycleLock = crate::private_file::PrivateLock;
 
-impl LifecycleLock {
-    fn inherited(file: fs::File) -> Self {
-        Self {
-            file,
-            created: false,
-        }
-    }
-}
-
-impl std::ops::Deref for LifecycleLock {
-    type Target = fs::File;
-    fn deref(&self) -> &fs::File {
-        &self.file
-    }
-}
-
-fn open_supervisor_lifecycle_lock(path: &Path) -> Result<LifecycleLock, String> {
+/// The lifecycle lock by `deadline`; `None` while a live owner holds it.
+fn open_lifecycle(path: &Path, deadline: Instant) -> Result<Option<LifecycleLock>, String> {
     #[cfg(test)]
     crate::fixtures::assert_not_update_validator("the lifecycle lock");
     #[cfg(test)]
     if let Some(marker) = env::var_os("EON_TEST_LIFECYCLE_MARKER") {
         fs::write(marker, b"locking").map_err(|error| error.to_string())?;
     }
-    let mut options = fs::OpenOptions::new();
-    options
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW);
-    let (file, created) = match options.create_new(true).open(path) {
-        Ok(file) => (file, true),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (
-            options.create_new(false).open(path).map_err(|error| {
-                format!("cannot open Eon lifecycle lock {}: {error}", path.display())
-            })?,
-            false,
-        ),
-        Err(error) => {
-            return Err(format!(
-                "cannot open Eon lifecycle lock {}: {error}",
-                path.display()
-            ));
-        }
-    };
-    let metadata = file.metadata().map_err(|error| {
-        format!(
-            "cannot inspect Eon lifecycle lock {}: {error}",
+    match LifecycleLock::acquire(path, crate::private_file::Access::Create, false, deadline) {
+        Ok(lock) => Ok(Some(lock)),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        Err(error) => Err(format!(
+            "cannot lock Eon supervisor lifecycle {}: {error}",
             path.display()
-        )
-    })?;
-    if !metadata.file_type().is_file() || metadata.uid() != effective_uid() {
-        return Err(format!(
-            "Eon lifecycle lock {} must be an owned regular file",
-            path.display()
-        ));
+        )),
     }
-    file.set_permissions(fs::Permissions::from_mode(0o600))
-        .map_err(|error| {
-            format!(
-                "cannot protect Eon lifecycle lock {}: {error}",
-                path.display()
-            )
-        })?;
-    Ok(LifecycleLock { file, created })
 }
 
 /// Called while holding the lifecycle lock; no IDs are published before this barrier.
@@ -4016,48 +3962,17 @@ fn replacement_id_range(mut now: impl FnMut() -> io::Result<Duration>) -> Result
 }
 
 pub(super) fn lock_supervisor_lifecycle(path: &Path) -> Result<LifecycleLock, String> {
-    let file = open_supervisor_lifecycle_lock(path)?;
     let deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT.saturating_add(Duration::from_secs(1));
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(25));
-            }
-            Err(fs::TryLockError::WouldBlock) => {
-                return Err(format!(
-                    "timed out waiting for Eon supervisor lifecycle {}",
-                    path.display()
-                ));
-            }
-            Err(fs::TryLockError::Error(error))
-                if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(fs::TryLockError::Error(error)) => {
-                return Err(format!(
-                    "cannot lock Eon supervisor lifecycle {}: {error}",
-                    path.display()
-                ));
-            }
-        }
-    }
+    open_lifecycle(path, deadline)?.ok_or_else(|| {
+        format!(
+            "timed out waiting for Eon supervisor lifecycle {}",
+            path.display()
+        )
+    })
 }
 
 pub(super) fn try_lock_supervisor_lifecycle(path: &Path) -> Result<Option<LifecycleLock>, String> {
-    let file = open_supervisor_lifecycle_lock(path)?;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(Some(file)),
-            Err(fs::TryLockError::WouldBlock) => return Ok(None),
-            Err(fs::TryLockError::Error(error))
-                if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(fs::TryLockError::Error(error)) => {
-                return Err(format!(
-                    "cannot lock Eon supervisor lifecycle {}: {error}",
-                    path.display()
-                ));
-            }
-        }
-    }
+    open_lifecycle(path, Instant::now())
 }
 
 /// Who asks over the workspace socket: the supervised presentation process

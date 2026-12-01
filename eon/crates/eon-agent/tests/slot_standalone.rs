@@ -4,7 +4,6 @@
 //! `slots.local_runner`) warn that they need `eon agent`, and every command runs on a local
 //! slot. The suites with a route live in Eon's `eon-boat` crate.
 
-use fs2::FileExt;
 use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -208,7 +207,7 @@ fn a_remote_ticket_from_a_shared_queue_lists_as_remote() {
     .unwrap();
     // A live ticket is one its owner holds locked.
     let owner = fs::File::open(&path).unwrap();
-    owner.lock_exclusive().unwrap();
+    owner.lock().unwrap();
     let (listing, _) = list(dir.path());
     let waiters = listing["waiters"].as_array().unwrap();
     assert_eq!(waiters.len(), 1, "{listing}");

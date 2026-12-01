@@ -278,7 +278,9 @@ pub(super) fn cleanup_metadata(runtime: &Path) -> Result<(), String> {
         let safe = object.uid() == effective_uid()
             && match name.to_str() {
                 Some("eon") => object.file_type().is_symlink(),
-                Some("identity") => object.is_file() && object.mode() & 0o7777 == 0o600,
+                Some("identity") => {
+                    crate::private_file::owned(&object, crate::private_file::Kind::File)
+                }
                 // A remaining endpoint was not safely removed as dead above.
                 Some("eon.sock" | "update.sock") => false,
                 _ => unreachable!(),
@@ -291,14 +293,7 @@ pub(super) fn cleanup_metadata(runtime: &Path) -> Result<(), String> {
         }
         metadata.push((path, socket_identity_from(&object)));
     }
-    validate_private_directory(runtime)?;
-    if crate::private_file::object(runtime)?.map(|id| (id.0, id.1)) != parent.map(|id| (id.0, id.1))
-    {
-        return Err(format!(
-            "generation directory {} changed before cleanup",
-            runtime.display()
-        ));
-    }
+    crate::private_file::revalidate_directory(runtime, parent)?;
     for (path, identity) in &metadata {
         crate::private_file::revalidate(path, Some(*identity))?;
     }

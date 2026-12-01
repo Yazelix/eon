@@ -190,10 +190,7 @@ fn connect_control_with_timeout(
             ));
         }
     };
-    if !metadata.file_type().is_socket()
-        || metadata.uid() != effective_uid()
-        || metadata.mode() & 0o777 != 0o600
-    {
+    if !crate::private_file::owned(&metadata, crate::private_file::Kind::Socket) {
         return Err(EndpointFailure::new(
             EndpointFailureKind::Corrupt,
             format!(
@@ -1136,16 +1133,7 @@ pub(super) fn socket_identity_from(metadata: &fs::Metadata) -> SocketIdentity {
     )
 }
 
-pub(super) fn socket_identity(socket: &Path) -> Result<Option<SocketIdentity>, String> {
-    match fs::symlink_metadata(socket) {
-        Ok(metadata) => Ok(Some(socket_identity_from(&metadata))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!(
-            "cannot inspect socket {}: {error}",
-            socket.display()
-        )),
-    }
-}
+pub(super) use crate::private_file::object as socket_identity;
 
 fn remove_socket_if_identity(path: &Path, identity: SocketIdentity) -> Result<(), String> {
     crate::private_file::revalidate(path, Some(identity))?;

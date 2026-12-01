@@ -1,11 +1,10 @@
 use super::{NOUN, Record};
 use crate::config::MAX_PARALLEL_LEASES;
-use fs2::FileExt;
 use rota::launch::atomic_write;
-use rota::slots::{Listing, private};
-use std::fs::{self, File, OpenOptions};
+use rota::slots::{Listing, private, private::Access};
+use std::fs::{self, File};
 use std::io;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 pub(super) const SLOTS: std::ops::RangeInclusive<u8> = 1..=MAX_PARALLEL_LEASES;
@@ -27,39 +26,26 @@ fn journal_path(root: &Path, slot: u8) -> PathBuf {
 }
 
 fn private_lock(meta: &fs::Metadata) -> bool {
-    meta.is_file() && meta.uid() == rustix::process::geteuid().as_raw() && meta.mode() & 0o077 == 0
+    meta.is_file() && private::owner_only(meta)
 }
 
-fn open_lock(path: &Path, create: bool) -> Result<Option<File>, String> {
-    let file = match OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(create)
-        .truncate(false)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .mode(0o600)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(e) if !create && e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err("boat-lease-open".into()),
-    };
-    if !private_lock(&file.metadata().map_err(|_| "boat-lease-metadata")?) {
-        return Err("unsafe-boat-lease".into());
-    }
-    Ok(Some(file))
+fn open_lock(path: &Path, access: Access) -> Result<Option<File>, String> {
+    private::lockfile(path, access, false).map_err(|e| match e.kind() {
+        io::ErrorKind::Other => "unsafe-boat-lease".into(),
+        _ => "boat-lease-open".into(),
+    })
 }
 
 fn lock(file: File) -> Result<Option<File>, String> {
-    match file.try_lock_exclusive() {
+    match file.try_lock() {
         Ok(()) => Ok(Some(file)),
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
         Err(_) => Err("boat-lease-lock".into()),
     }
 }
 
 fn create_lock(path: &Path) -> Result<Option<File>, String> {
-    lock(open_lock(path, true)?.ok_or("boat-lease-open")?)
+    lock(open_lock(path, Access::Create)?.ok_or("boat-lease-open")?)
 }
 
 pub(super) struct Lease {
@@ -112,7 +98,7 @@ impl Admission {
         let mut occupied = 0;
         let mut vacant = None;
         for slot in SLOTS {
-            match open_lock(&lock_path(root, slot), false)? {
+            match open_lock(&lock_path(root, slot), Access::Write)? {
                 Some(file) => match lock(file)? {
                     Some(file) if slot <= max && vacant.is_none() => {
                         vacant = Some((slot, Some(file)));

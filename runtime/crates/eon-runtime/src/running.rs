@@ -4,7 +4,7 @@ use super::{
         RUNNING_PROBE_TIMEOUT, SupervisorInventory, generation_directory, live_supervisors,
         private_directory_exists,
     },
-    supervisor::{effective_uid, supervisor_lock_path},
+    supervisor::supervisor_lock_path,
     windows::valid_window_id,
 };
 use eon_workspace_protocol::v51::{
@@ -12,7 +12,6 @@ use eon_workspace_protocol::v51::{
 };
 use std::{
     fs,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -69,31 +68,12 @@ pub(super) fn window_roots(
 
 /// An inspection never creates, protects or removes a lifecycle lock.
 pub(super) fn supervisor_held(path: &Path) -> Result<bool, String> {
-    let file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(format!("cannot inspect {}: {error}", path.display())),
-    };
-    let metadata = file.metadata().map_err(|error| error.to_string())?;
-    if !metadata.is_file() || metadata.uid() != effective_uid() {
-        return Err(format!(
-            "{} must be an owned regular lifecycle lock",
-            path.display()
-        ));
-    }
-    match file.try_lock() {
-        Ok(()) => {
-            file.unlock().map_err(|error| error.to_string())?;
-            Ok(false)
-        }
-        Err(fs::TryLockError::WouldBlock) => Ok(true),
-        Err(fs::TryLockError::Error(error)) => {
-            Err(format!("cannot inspect {}: {error}", path.display()))
-        }
+    use crate::private_file::{Access, PrivateLock};
+    match PrivateLock::acquire(path, Access::Read, false, Instant::now()) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(true),
+        Err(error) => Err(format!("cannot inspect {}: {error}", path.display())),
     }
 }
 
@@ -367,27 +347,9 @@ pub(super) mod tests {
     }
 
     use super::*;
-    use crate::supervisor::{lock_supervisor_lifecycle, temporary_directory};
+    use crate::supervisor::lock_supervisor_lifecycle;
     use crate::test_support::TempDir;
     use std::os::unix::fs::DirBuilderExt;
-
-    #[test]
-    fn fifo_lifecycle_lock_does_not_block_inspection() {
-        let base = temporary_directory();
-        let fifo = base.join("lock");
-        crate::fixtures::make_fifo(&fifo);
-        let (sender, receiver) = mpsc::channel();
-        let probe_path = fifo.clone();
-        let probe = thread::spawn(move || sender.send(supervisor_held(&probe_path)).unwrap());
-        let answer = receiver.recv_timeout(Duration::from_secs(1));
-        if answer.is_err() {
-            // Release an old blocking reader before asserting, so the test always joins it.
-            let _writer = fs::OpenOptions::new().write(true).open(&fifo).unwrap();
-        }
-        probe.join().unwrap();
-        fs::remove_dir_all(base).unwrap();
-        assert!(answer.expect("FIFO blocked lifecycle inspection").is_err());
-    }
 
     #[test]
     fn window_directory_scan_is_bounded_and_reports_truncation() {

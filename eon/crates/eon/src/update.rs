@@ -2028,41 +2028,8 @@ fn install_inner(request: &Request, invoked: Build, places: &Places, system: &Sy
     }
     let mut lock_path = before.location.as_os_str().to_os_string();
     lock_path.push(".eon-update.lock");
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(PathBuf::from(lock_path));
-    let _lock = match lock {
-        Ok(lock) => {
-            if let Err(error) = lock.try_lock() {
-                match error {
-                    fs::TryLockError::WouldBlock => report.refuse(
-                        "operation-busy",
-                        "resolve",
-                        "another Eon update owns this profile".into(),
-                    ),
-                    fs::TryLockError::Error(error) => report.fail(
-                        "selection-failed",
-                        "resolve",
-                        format!("cannot lock profile: {error}"),
-                    ),
-                }
-                return report;
-            }
-            lock
-        }
-        Err(error) => {
-            report.fail(
-                "selection-failed",
-                "resolve",
-                format!("cannot open profile update lock: {error}"),
-            );
-            return report;
-        }
+    let Some(_lock) = direct::update_lock(&mut report, Path::new(&lock_path), "profile") else {
+        return report;
     };
     report = check_remote(report, system);
     if report.error.is_some() {

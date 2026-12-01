@@ -1068,7 +1068,7 @@ fn release<T>(fixture: &Fixture, point: Pause, handle: thread::JoinHandle<T>) ->
 
 /// Lock creation of the builds before set-aside (0.1.22 to 484d86ed): no
 /// directory flock, so it creates by path whatever the directory's mode.
-fn legacy_lock_create(registry: &Registry) -> Result<RegistryLock, Failure> {
+fn legacy_lock_create(registry: &Registry) -> Result<PrivateLock, Failure> {
     if registry
         .load(&File::open(&registry.root).unwrap())?
         .0

@@ -7,6 +7,15 @@ installation, and proven contract changes.
 
 - On macOS, `eon update`'s `[y/N]` question waits for the answer instead of
   keeping a CPU core busy (`eon-n7gc3`).
+- Eon's private state files and locks are opened without following links or
+  waiting on a FIFO and must be the user's own regular files in mode 0600: a
+  stored quota reading that is a link, another user's or in any other mode is
+  ignored until the next reading replaces it, while such a shared schedule is
+  left in place and the window keeps its in-memory schedule; a supervisor
+  lifecycle lock in any other mode is refused instead of re-moded. `eon agent`
+  refuses a lockfile, including `slot ls`'s queue lock, that is a link, a FIFO
+  or another user's. `eon update`'s prefix and profile locks share one code
+  path (`eon-57t2p.11`).
 - An empty or relative `XDG_RUNTIME_DIR` no longer puts Orbit's default socket
   in the current directory: `yazelix-orbit serve` and standalone Venus both use
   `/tmp/yazelix-orbit-UID`, as when it is unset. Likewise `eon agent` ignores

@@ -209,12 +209,7 @@ impl Listener {
     }
 
     fn claim(path: &Path) -> io::Result<(File, u32)> {
-        let parent = path.parent().ok_or_else(|| errno(libc::EINVAL))?;
-        let metadata = fs::symlink_metadata(parent)?;
-        let uid = platform::effective_uid();
-        if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o7777 != 0o700 {
-            return Err(errno(libc::EACCES));
-        }
+        let parent = crate::management::private_parent(path)?;
         // A lock on the private parent serializes
         // concurrent starts, so one claim of a stale pathname wins (ORB-C1).
         let claim = File::open(parent)?;
@@ -225,6 +220,7 @@ impl Listener {
             ),
             fs::TryLockError::Error(error) => error,
         })?;
+        let uid = platform::effective_uid();
         Self::remove_stale(path, uid)?;
         Ok((claim, uid))
     }

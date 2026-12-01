@@ -395,7 +395,6 @@ fn grace_applies_to_every_worker() {
 #[test]
 #[ignore = "needs a systemd user manager; see DEVELOPMENT.md"]
 fn cleanup_finishes_before_rota_reports() {
-    use fs2::FileExt;
     // A double-forked worker that ignores SIGTERM outlives the leader; only SIGKILL ends it.
     let command = r#"["sh", "-c", "(setsid sh -c 'trap \"\" TERM; echo $$ > \"$1\"; exec sleep 300' x \"$0.setsid\" &); while [ ! -s \"$0.setsid\" ]; do sleep 0.05; done", "{report}"]"#;
     let f = fixture("", "", &run_table("brief", command));
@@ -405,7 +404,7 @@ fn cleanup_finishes_before_rota_reports() {
     // Holding the registry lock keeps rota from writing its final record, so rota is still
     // running while the test checks that cleanup already finished.
     let held = fs::File::open(f.dir.join("state/sessions/.lock")).unwrap();
-    held.lock_exclusive().unwrap();
+    held.lock().unwrap();
     let unit = record(&f, "t-1")["unit"].as_str().unwrap().to_string();
     let pid = wait_for(&f.dir.join("state/runs/t-1/report.md.setsid"));
     assert!(
@@ -572,12 +571,11 @@ fn refuses_without_a_systemd_user_manager() {
 #[test]
 #[ignore = "needs a systemd user manager; see DEVELOPMENT.md"]
 fn registry_lock_delays_the_start_not_the_timeout() {
-    use fs2::FileExt;
     let command = r#"['sh', '-c', 'sleep 1; echo done > "$0"', '{report}']"#;
     let f = fixture("", "", &run_table("brief", command));
     fs::create_dir_all(f.dir.join("state/sessions")).unwrap();
     let held = fs::File::create(f.dir.join("state/sessions/.lock")).unwrap();
-    held.lock_exclusive().unwrap();
+    held.lock().unwrap();
     let start = Instant::now();
     let mut child = spawn_rota(&f, &["--name", "t", "--timeout", "2s"]);
     thread::sleep(Duration::from_secs(3));

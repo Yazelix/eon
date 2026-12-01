@@ -1,6 +1,5 @@
 #![cfg(target_os = "linux")]
 
-use fs2::FileExt;
 use rustix::process::{Pid, Signal};
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
@@ -349,7 +348,7 @@ fn delegated_pid_signal_releases_target_and_stops_command() {
     let _ = rustix::process::kill_process(Pid::from_raw(run.pid() as i32).unwrap(), Signal::TERM);
     assert_eq!(run.wait().code(), Some(143));
     let lock = File::open(f.dir.path().join("provider/guard-lock")).unwrap();
-    assert!(FileExt::try_lock_exclusive(&lock).is_ok());
+    assert!(lock.try_lock().is_ok());
     let pid = fs::read_to_string(f.dir.path().join("provider/command-pid")).unwrap();
     until(
         || match fs::read_to_string(format!("/proc/{}/stat", pid.trim())) {
@@ -582,7 +581,7 @@ fn delegated_terminal_signals_stop_foreground_group_and_keep_input() {
             "terminal foreground command survived signal {signal}"
         );
         let lock = File::open(f.dir.path().join("provider/guard-lock")).unwrap();
-        assert!(FileExt::try_lock_exclusive(&lock).is_ok());
+        assert!(lock.try_lock().is_ok());
     }
 }
 
@@ -853,7 +852,7 @@ high = ['never-start-this', '{{prompt}}']
             path
         };
         let lock = File::open(lock).unwrap();
-        lock.try_lock_exclusive().unwrap();
+        lock.try_lock().unwrap();
         lock
     }
 
@@ -1113,16 +1112,13 @@ fn unpublished_vm_identity_keeps_admission_closed_during_retirement() {
     until(|| provider.join("retiring-unpublished").exists().then_some(()));
     let boat = f.root().join("boat");
     let gate = File::open(boat.join("admission.lock")).unwrap();
-    let lock_result = gate.try_lock_exclusive();
+    let lock_result = gate.try_lock();
     drop(gate);
     fs::set_permissions(boat, fs::Permissions::from_mode(0o700)).unwrap();
     let mut waiting = f.pool_start("hold");
     f.queued(waiting.pid());
     fs::write(provider.join("continue-retirement"), "").unwrap();
-    assert_eq!(
-        lock_result.unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
+    assert!(matches!(lock_result, Err(fs::TryLockError::WouldBlock)));
     assert_eq!(unpublished.wait().code(), Some(125));
     let vm = f.pool_attached(&waiting);
     fs::remove_file(vm.join("hold")).unwrap();
@@ -1526,11 +1522,11 @@ fn listing_observes_pre_record_lease_without_changing_its_inode() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     use std::os::unix::fs::MetadataExt;
     let inode = lock.metadata().unwrap().ino();
-    FileExt::lock_exclusive(&lock).unwrap();
+    lock.lock().unwrap();
     assert_eq!(f.list()["boat_lease_held"], true);
     assert!(!f.root().join("boat/current.json").exists());
     assert_eq!(path.metadata().unwrap().ino(), inode);
-    FileExt::unlock(&lock).unwrap();
+    lock.unlock().unwrap();
     assert_eq!(f.list()["boat_lease_held"], false);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o664)).unwrap();
     let listing = f.list();
@@ -2106,7 +2102,7 @@ fn boat_unavailable_large_type_never_waits_for_a_busy_lease() {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let lease = File::create(directory.join("lease.lock")).unwrap();
-    lease.try_lock_exclusive().unwrap();
+    lease.try_lock().unwrap();
     fs::write(f.dir.path().join("provider/mode"), "large-unavailable").unwrap();
     let result = f
         .boat_command(&["slot", "run", "--", "nix", "build", ".#default"])
@@ -2568,7 +2564,7 @@ fn listing_shows_holders_and_ordered_waiters() {
     let mut second = f.spawn(&["slot", "run", "--", "true"]);
     f.queued(second.pid());
     let queue = File::open(f.root().join("queue/.lock")).unwrap();
-    FileExt::lock_exclusive(&queue).unwrap();
+    queue.lock().unwrap();
     for path in [
         f.root().join("holders/1.json"),
         f.root()
@@ -2613,10 +2609,10 @@ fn malformed_live_ticket_warns_once_and_keeps_its_place() {
     let timestamp = own["queued_ns"].as_u64().unwrap() - 1;
     let malformed = |stamp, pid| {
         let queue = File::open(f.root().join("queue/.lock")).unwrap();
-        FileExt::lock_exclusive(&queue).unwrap();
+        queue.lock().unwrap();
         let path = f.root().join("queue").join(format!("{stamp}-{pid}.json"));
         let file = File::create(&path).unwrap();
-        file.try_lock_exclusive().unwrap();
+        file.try_lock().unwrap();
         (path, file)
     };
     let (bad, file) = malformed(timestamp, 999999);
@@ -3006,19 +3002,19 @@ fn own_corrupt_ticket_cannot_bypass_quiet_or_class() {
         );
     };
     let queue = File::open(f.root().join("queue/.lock")).unwrap();
-    FileExt::lock_exclusive(&queue).unwrap();
+    queue.lock().unwrap();
     fs::write(&own_path, b"{").unwrap();
     drop(queue);
     wait_for_scan(&own_path);
 
     let queue = File::open(f.root().join("queue/.lock")).unwrap();
-    FileExt::lock_exclusive(&queue).unwrap();
+    queue.lock().unwrap();
     let later = f.root().join("queue").join(format!(
         "{}-999999.json",
         own["queued_ns"].as_u64().unwrap() + 1
     ));
     let later_file = File::create(&later).unwrap();
-    later_file.try_lock_exclusive().unwrap();
+    later_file.try_lock().unwrap();
     f.policy("quiet-until", "0");
     drop(queue);
     wait_for_scan(&later);
@@ -3096,9 +3092,9 @@ fn scans_skip_io_errors_in_other_tickets() {
             own["queued_ns"].as_u64().unwrap() - 1
         ));
         let queue = File::open(f.root().join("queue/.lock")).unwrap();
-        FileExt::lock_exclusive(&queue).unwrap();
+        queue.lock().unwrap();
         let file = File::create(&unreadable).unwrap();
-        file.try_lock_exclusive().unwrap();
+        file.try_lock().unwrap();
         fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
         Some(file)
     } else {
@@ -3191,7 +3187,7 @@ fn killed_holder_leaves_a_stale_record_and_slot_is_reused() {
     holder.wait();
     drop(holder.0.stdin.take());
     let probe = File::open(&record).unwrap();
-    FileExt::try_lock_shared(&probe).unwrap();
+    probe.try_lock_shared().unwrap();
     let foreign = f.hold(1);
     assert_eq!(f.list()["holders"], serde_json::json!([{"slot": 1}]));
     let mut next = Running(

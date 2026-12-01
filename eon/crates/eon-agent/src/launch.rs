@@ -2,8 +2,8 @@ use crate::command::{self, Part};
 use crate::config::{Backend, Config, Level, Role};
 use crate::projects::{self, Selected};
 use crate::readings::QuotaMode;
+use crate::slots::private::Access;
 use crate::{admissions, decision, readings, wait};
-use fs2::FileExt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -268,31 +268,14 @@ pub fn io_failure(error: impl std::fmt::Display) -> Failure {
 pub fn lock(config: &Config, block: bool, program: &str) -> Result<File, Failure> {
     let mut lock_path = config.state_file.as_os_str().to_os_string();
     lock_path.push(".lock");
-    let lock_path = PathBuf::from(lock_path);
-    ensure_parent(&lock_path).map_err(io_failure)?;
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(lock_path)
-        .map_err(io_failure)?;
-    let locked = if block {
-        lock.lock_exclusive()
-    } else {
-        lock.try_lock_exclusive()
-    };
-    locked.map_err(|e| {
-        if e.kind() == std::io::ErrorKind::WouldBlock {
-            (
-                wait::HOLD,
-                format!("another {program} command is selecting a backend"),
-            )
-        } else {
-            io_failure(e)
-        }
-    })?;
+    let lock = crate::slots::private::lockfile(Path::new(&lock_path), Access::Create, true)
+        .map_err(io_failure)?
+        .ok_or_else(|| io_failure("backend lock disappeared"))?;
+    let wait = (!block).then_some(std::time::Duration::ZERO);
+    if !crate::slots::private::lock(&lock, wait).map_err(io_failure)? {
+        let busy = format!("another {program} command is selecting a backend");
+        return Err((wait::HOLD, busy));
+    }
     Ok(lock)
 }
 

@@ -5,6 +5,7 @@ use eon_workspace_protocol::v51::{
 };
 
 mod google;
+use crate::private_file::{Access, PrivateLock};
 pub use google::{AgyCheck, AgyVersion, agy_version_check};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,10 +14,7 @@ use std::{
     io::{self, PipeReader, Read, Seek, SeekFrom, Write},
     os::{
         fd::{AsFd, BorrowedFd},
-        unix::{
-            fs::{DirBuilderExt, OpenOptionsExt},
-            process::CommandExt,
-        },
+        unix::process::CommandExt,
     },
     path::{Path, PathBuf},
     process::{self, Command, Stdio},
@@ -272,19 +270,7 @@ struct StoredWindow {
 
 /// The stored reading, unless it is unreadable, malformed, of another version or from the future.
 fn load(path: &Path, provider: &str, now: u64) -> Option<CodexQuota> {
-    let mut bytes = Vec::new();
-    // A nonblocking open keeps a FIFO in its place from stalling the worker.
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .ok()?
-        .take(MAX_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() > MAX_BYTES {
-        return None;
-    }
+    let (bytes, _) = crate::private_file::read(path, MAX_BYTES).ok()??;
     let stored: Stored = serde_json::from_slice(&bytes).ok()?;
     let windows = stored
         .windows
@@ -316,7 +302,7 @@ fn save(path: &Path, quota: Option<&CodexQuota>) {
         let _ = fs::remove_file(path);
         return;
     };
-    let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
+    let Some(directory) = path.parent() else {
         return;
     };
     let stored = Stored {
@@ -335,27 +321,10 @@ fn save(path: &Path, quota: Option<&CodexQuota>) {
     };
     // Each supervisor writes its own file and renames it over the reading, so a reader never
     // sees a partial one.
-    let temporary = directory.join(format!(
-        ".{}.{}",
-        name.display(),
-        super::supervisor::request_id()
-    ));
-    let saved = fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)
-        .and_then(|()| {
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&temporary)
-        })
-        .and_then(|mut file| file.write_all(&serde_json::to_vec(&stored)?))
-        .and_then(|()| fs::rename(&temporary, path));
-    if saved.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
+    let _ = super::supervisor::prepare_runtime(directory).and_then(|()| {
+        let bytes = serde_json::to_vec(&stored).map_err(|error| error.to_string())?;
+        crate::private_file::publish_unique(path, &bytes)
+    });
 }
 
 fn epoch_seconds() -> Option<u64> {
@@ -505,28 +474,19 @@ fn longest_wait(interval: Duration) -> Duration {
     provider_error_wait(interval, u32::MAX, 0.0)
 }
 
-fn open_schedule(path: &Path, create: bool) -> io::Result<fs::File> {
-    if create {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(
-            path.parent()
-                .ok_or_else(|| io::Error::other("no quota directory"))?,
-        )?;
-    }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(create)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("not a quota schedule file"));
-    }
+fn open_schedule(path: &Path, create: bool) -> io::Result<PrivateLock> {
+    let access = if create {
+        let directory = path
+            .parent()
+            .ok_or_else(|| io::Error::other("no quota directory"))?;
+        super::supervisor::prepare_runtime(directory).map_err(io::Error::other)?;
+        Access::Create
+    } else {
+        Access::Write
+    };
     // Peers hold the lock only to rewrite this file; one that stays stopped holding it for a
     // second leaves this worker on its in-memory schedule rather than blocked (EON-C27).
-    crate::platform::lock_until(&file, false, Instant::now() + Duration::from_secs(1))?;
-    Ok(file)
+    PrivateLock::acquire(path, access, false, Instant::now() + Duration::from_secs(1))
 }
 
 fn load_schedule(file: &mut fs::File, now: u64, maximum: Duration) -> Option<Schedule> {
@@ -1254,24 +1214,15 @@ pub(crate) fn stored_facts(
 /// rewriting the file; a file that cannot be locked, read or validated leaves it unknown.
 fn schedule_failure(path: &Path, deadline: Instant) -> Result<Option<QuotaFailure>, String> {
     let unknown = |why: String| format!("failure state unknown: {why} ({})", path.display());
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|error| unknown(error.to_string()))?;
-    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
-        return Err(unknown("not a schedule file".into()));
-    }
     // A peer holds the lock only to rewrite the file (EON-C27): wait briefly, never past the
     // reader's deadline.
     let brief = deadline.min(Instant::now() + Duration::from_millis(60));
-    match crate::platform::lock_until(&file, true, brief) {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => {
-            return Err(unknown("a window is rewriting it".into()));
-        }
-        Err(fs::TryLockError::Error(error)) => return Err(unknown(error.to_string())),
-    }
+    let mut file = PrivateLock::acquire(path, Access::Read, true, brief).map_err(|error| {
+        unknown(match error.kind() {
+            io::ErrorKind::WouldBlock => "a window is rewriting it".into(),
+            _ => error.to_string(),
+        })
+    })?;
     load_schedule(
         &mut file,
         Clock::System.now_ms(),
@@ -1796,7 +1747,7 @@ mod tests {
 
     #[test]
     fn workers_isolate_failure_and_bound_output_timeout_and_shutdown() {
-        let root = TempDir::new();
+        let root = TempDir::private();
         let program = root.join("blocked");
         let (fixture, observed_at) = fresh("codex");
         let quota = normalize(&serde_json::to_vec(&fixture).unwrap(), "codex", observed_at)
@@ -2190,12 +2141,13 @@ mod tests {
 
     #[test]
     fn update_resume_floor_uses_local_time_and_leaves_unusable_schedules_untouched() {
-        let root = TempDir::new();
+        let root = TempDir::private();
         let store = root.join("quota");
-        fs::create_dir(&store).unwrap();
+        crate::supervisor::prepare_runtime(&store).unwrap();
         let claude = store.join("claude.schedule");
         let google = store.join("google.schedule");
         fs::write(&claude, b"partial").unwrap();
+        fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         logging_backend(&root, "echo '{}'");
         script(
             &root.join("agy"),
@@ -2274,7 +2226,7 @@ mod tests {
 
     #[test]
     fn claude_retries_once_soon_then_backs_off_without_a_usable_schedule() {
-        let root = TempDir::new();
+        let root = TempDir::private();
         let blocked = root.join("not-a-directory");
         fs::write(&blocked, "").unwrap();
         let widgets = ["codex_quota_5h", "claude_quota_5h"].map(String::from);
@@ -2324,7 +2276,7 @@ mod tests {
 
     #[test]
     fn claude_failures_other_than_provider_errors_keep_the_300_unit_interval() {
-        let root = TempDir::new();
+        let root = TempDir::private();
         let (codex, _) = fresh("codex");
         // Claude's read fails without a provider error; Codex's succeeds.
         logging_backend(
@@ -2352,7 +2304,7 @@ mod tests {
 
     #[test]
     fn claude_is_read_once_across_supervisors_and_backs_off_after_provider_errors() {
-        let root = TempDir::new();
+        let root = TempDir::private();
         let program = root.join("backend");
         let mode = root.join("mode");
         let calls = root.join("calls");
@@ -2472,7 +2424,7 @@ mod tests {
 
     #[test]
     fn invalid_claude_schedules_allow_an_immediate_read() {
-        let root = TempDir::new();
+        let root = TempDir::private();
         let program = root.join("backend");
         let store = root.join("quota");
         fs::create_dir(&store).unwrap();
@@ -2565,7 +2517,7 @@ mod tests {
             |_, _, _| Some(false),
         );
         assert!(bounded.next_at < u64::MAX);
-        let root = TempDir::new();
+        let root = TempDir::private();
         let path = root.join("schedule");
         let mut file = open_schedule(&path, true).unwrap();
         for reason in [
@@ -2613,9 +2565,10 @@ mod tests {
 
     #[test]
     fn failed_schedule_rewrites_keep_the_in_memory_backoff() {
-        let root = TempDir::new();
+        let root = TempDir::private();
         let path = root.join("claude.schedule");
         fs::write(&path, "partial").unwrap();
+        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         let mut read_only = fs::File::open(&path).unwrap();
         let failure = QuotaFailure {
             at: NOW,
@@ -2715,7 +2668,7 @@ mod tests {
 
     #[test]
     fn claude_peers_adopt_newer_readings_and_clear_only_successful_missing_quota() {
-        let root = TempDir::new();
+        let root = TempDir::private();
         let store = root.join("quota");
         let path = store.join("claude.json");
         let schedule_path = store.join("claude.schedule");
@@ -2803,7 +2756,7 @@ mod tests {
 
     #[test]
     fn stored_readings_outlive_the_supervisor_and_bad_ones_are_ignored() {
-        let root = TempDir::new();
+        let root = TempDir::private();
         let store = root.join("quota");
         let widgets = ["codex_quota_5h", "claude_quota_5h"].map(String::from);
         let shown = |quotas: &Quotas| {
@@ -2911,6 +2864,16 @@ mod tests {
         long.push(b'x');
         fs::write(&path, long).unwrap();
         assert!(load(&path, "codex", now).is_none());
+        // Only its owner's private regular file is a reading: not a loose file or a link to one.
+        save(&path, Some(&stored));
+        assert!(load(&path, "codex", now).is_some());
+        let (link, loose) = (store.join("link.json"), store.join("loose.json"));
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        fs::write(&loose, fs::read(&path).unwrap()).unwrap();
+        fs::set_permissions(&loose, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+        for unsafe_reading in [&link, &loose] {
+            assert!(load(unsafe_reading, "codex", now).is_none());
+        }
         // A successful read that finds no quota clears the stored reading too.
         save(&path, Some(&stored));
         let mut empty = fixture;
@@ -2967,7 +2930,7 @@ mod tests {
 
     #[test]
     fn stored_facts_stand_in_for_a_window_only_when_certain() {
-        let root = TempDir::new();
+        let root = TempDir::private();
         let store = root.join("quota");
         let soon = || Instant::now() + Duration::from_secs(2);
         // Without a store nothing is read and nothing is created.

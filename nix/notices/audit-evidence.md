@@ -54,6 +54,27 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### `fs2` replaced by std file locks (eon-57t2p.11)
+
+For `eon-57t2p.11` over `788a4421`, `eon-agent` (`rota-cli`) and `eon-boat` drop
+their `fs2 = "=0.4.3"` dependency for the standard library's `File::lock`,
+`try_lock`, `try_lock_shared` and `unlock`, which take the same `flock` locks
+on Linux and Darwin. `Cargo.lock` loses exactly four packages: `fs2 0.4.3` and
+its Windows-only `winapi 0.3.9`, `winapi-i686-pc-windows-gnu 0.4.0` and
+`winapi-x86_64-pc-windows-gnu 0.4.0`. No package is added and no other
+version, checksum, dependency list or feature changes.
+`archive-notices propose-audit-renewal` against realized notice input
+`/nix/store/s2b6z7l5gng79yi5bkkiyd6jw3is1z4r-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 9), renewing only the four workspace
+`graph_sha256` context digests: `3701b310` → `72fc9989` for Eon, `03ed1b0f` →
+`acb6c8da` for Orbit, `39777783` → `7ab64b55` for Venus, and `6512b42d` →
+`56632092` for `venus-rune-preview`. The other producers' graphs are
+unchanged. Earlier omission falsifiers below used Eon's runtime `fs2 0.4.3`;
+a later one on Eon needs another audited runtime package. This records no new
+license decision.
+
 ### Rune bounded clipboard read deadline pin bump (eon-yp6vg.68)
 
 For `eon-yp6vg.68` Step 2 over `38bd0515`, `Cargo.toml`, `venus/Cargo.toml`,

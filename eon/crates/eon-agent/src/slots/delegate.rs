@@ -1,7 +1,6 @@
 //! Host-only admission handoff; the configured runner owns local capacity.
 use super::{Local, Route, Slots, Ticket, private};
 use crate::launch::{Failure, atomic_write};
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
@@ -120,7 +119,7 @@ pub(crate) fn execute(
         command.env_remove(key);
     }
     let ownership = fs::File::open(directory.join("consumed.json")).map_err(failure)?;
-    ownership.lock_exclusive().map_err(failure)?;
+    ownership.lock().map_err(failure)?;
     let status = command.status().map_err(failure)?;
     Ok(status
         .code()
@@ -142,7 +141,6 @@ pub(super) fn nested() -> bool {
     };
     std::env::var(super::NESTING_TOKEN).is_ok_and(|token| {
         record.nesting_token_hash == super::token_hash(&token)
-            && FileExt::try_lock_shared(&file)
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+            && matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
     })
 }

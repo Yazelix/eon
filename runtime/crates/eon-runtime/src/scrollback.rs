@@ -51,7 +51,7 @@ impl Snapshot {
     /// recovery that adopts its editor keeps the snapshot.
     pub(crate) fn mark(&self, terminal: &str) -> Result<(), String> {
         let path = self.directory.join(OWNER);
-        create_private(&path)?
+        crate::private_file::create(&path)?
             .write_all(terminal.as_bytes())
             .map_err(|error| format!("cannot write {}: {error}", path.display()))
     }
@@ -212,7 +212,7 @@ impl Snapshots {
             directory,
         };
         let written = validate_private_directory(&snapshot.directory).and_then(|()| {
-            let mut file = create_private(&snapshot.file)?;
+            let mut file = crate::private_file::create(&snapshot.file)?;
             file.write_all(contents(history).as_bytes())
                 .map_err(|error| format!("cannot write {}: {error}", snapshot.file.display()))
         });
@@ -318,16 +318,6 @@ fn contents(history: &HistoryText) -> String {
     contents.push_str(&history.text);
     contents.push('\n');
     contents
-}
-
-fn create_private(path: &Path) -> Result<fs::File, String> {
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|error| format!("cannot create {}: {error}", path.display()))
 }
 
 /// Whether the supervisor a snapshot directory's `<pid>-<start>-<n>` name

@@ -5,6 +5,12 @@ see.
 
 ## Unreleased
 
+- Lockfiles, including the queue lock `slot ls` reads, that are links, FIFOs
+  or another user's are refused instead of used. Slot records keep their
+  checks and are now also checked on the descriptor they are read from. The
+  library's `slots::private` adds `owner_only`, `Access` and `lockfile`
+  (`eon-57t2p.11`).
+
 - Probes, guards and the run probe end when their command exits, even when a
   background process it started still holds the output, which no longer turns
   a probe into "check timed out". Their whole process group is then killed,

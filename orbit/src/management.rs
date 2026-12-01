@@ -773,14 +773,15 @@ fn record_identity(path: &Path) -> io::Result<ObjectIdentity> {
     Ok(object_identity(&metadata))
 }
 
-fn private_parent(path: &Path) -> io::Result<()> {
+/// The owned mode-0700 directory that holds `path`.
+pub(crate) fn private_parent(path: &Path) -> io::Result<&Path> {
     let parent = path.parent().ok_or_else(|| errno(libc::EINVAL))?;
     let metadata = fs::symlink_metadata(parent)?;
     let uid = platform::effective_uid();
     if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o7777 != 0o700 {
         return Err(errno(libc::EACCES));
     }
-    Ok(())
+    Ok(parent)
 }
 
 /// The live record this run published. It is removed when the run fails
