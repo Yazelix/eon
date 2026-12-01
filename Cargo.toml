@@ -20,8 +20,8 @@ resolver = "3"
 [patch.crates-io]
 # Required by Venus's optional Rune (candidate-rune graph only): registry parley_engine lacks
 # Rune's `line-dictionaries`, and a dependency's own [patch] does not apply here. Moves with the pin.
-parley_engine = { git = "https://github.com/Yazelix/eon-rune", rev = "a865358c1cbab00e54bbc1ef585c5dcf55c4a7a5" }
-winit = { git = "https://github.com/Yazelix/winit-0.30.git", rev = "c7b36f8a72c1bcb43d21343b02d6b625889a871f" }
+parley_engine = { git = "https://github.com/Yazelix/eon-rune", rev = "96d5310f95efcc4c2a27aac2b8385ea5509f82ba" }
+winit = { git = "https://github.com/Yazelix/winit-0.30.git", rev = "f49b5985ed344b4c548c1270274dc560cefb31fa" }
 
 [profile.release]
 lto = "thin"

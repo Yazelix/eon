@@ -253,6 +253,7 @@ mod tests {
             mark: EFFECT_BASE + SELECTED,
             data: encode(stamp),
             scale: 1.25,
+            opacity: 1.0,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             origin: [0.0; 2],
             size: [1001, 603],

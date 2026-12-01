@@ -2003,6 +2003,7 @@ fn compose_test_workspace(mut host: Host, setup: impl FnOnce(&mut Host)) -> Host
         rune::Env::new(true, 1.0),
     );
     rt.track_marks = true;
+    rt.set_srgb_blend(false);
     rt.frame(0.0);
     let target = rune::render::Offscreen::with_format(&device, size.0, size.1, format);
     let mut ui = rune::render::Renderer::new(&device, format);
@@ -2696,6 +2697,7 @@ fn canonical_workspace_slots_follow_snapshot_zoom_and_popup_without_motion() {
                             mark: EFFECT_BASE + mark,
                             data: instance.uv,
                             scale: instance.params[3],
+                            opacity: 1.0,
                             format: wgpu::TextureFormat::Rgba8Unorm,
                             origin: [0.0; 2],
                             size: [width, height],

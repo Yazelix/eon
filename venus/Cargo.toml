@@ -50,7 +50,7 @@ pollster = { version = "=1.0.1", default-features = false }
 # Only `accessibility`, which the chrome needs. Off: embedded-fonts (Venus registers its own),
 # dbus, hunspell and svg (unused), x11 (Linux uses Wayland), metal-backend and ogg-audio (refused),
 # tooling and frame-profile (debug builds keep tooling; frame proofs opt in).
-rune = { git = "https://github.com/Yazelix/eon-rune", rev = "a865358c1cbab00e54bbc1ef585c5dcf55c4a7a5", default-features = false, features = ["accessibility"], optional = true }
+rune = { git = "https://github.com/Yazelix/eon-rune", rev = "96d5310f95efcc4c2a27aac2b8385ea5509f82ba", default-features = false, features = ["accessibility"], optional = true }
 serde_json = "=1.0.151"
 unicode-script = "=0.5.8"
 # `noop` serves the headless renderer tests; wgpu never uses it unless enabled. Here

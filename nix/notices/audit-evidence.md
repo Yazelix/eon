@@ -54,6 +54,42 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Rune rebase onto upstream `59471bc8e` and winit `f49b5985` pin bump (eon-yp6vg.73)
+
+For `eon-yp6vg.73` Step 2 over `545e6689`, `Cargo.toml`, `venus/Cargo.toml`,
+`Cargo.lock`, `flake.nix`, and `nix/notices/inputs.nix` move the pinned
+`Yazelix/eon-rune` revision from `a865358c` (`eon-pin-yp6vg-68-v2`) to
+`96d5310f` (`eon-pin-yp6vg-73`, tree `9d72d7d2`, the fork stack rebased onto
+upstream `59471bc8e`, `outputHashes."rune-0.0.1" = sha256-WWKjpHYyAwQvd61BnFFzZWqM9ZEgPhFC7x2o0obdCeg=`)
+and the root winit patch from `c7b36f8a` to `f49b5985`
+(`eon-rune-winit-59471bc8`, four Wayland backports,
+`outputHashes."dpi-0.1.1" = sha256-0HpWGoMnBxIqYXfeMF3QT+d1W0Tc9mxBIfm39t5vp6I=`).
+The lock gains new package identities that only other targets select:
+Android (`accesskit_android`, `cesu8`, `glow`, `khronos-egl`, `jni 0.21.1`),
+Windows (`gl_generator`, `glutin_wgl_sys`, `khronos_api`, `xml-rs`,
+`windows-registry`, and the `windows-sys 0.45.0` and `windows-targets 0.42.2`
+chains), and Emscripten (`wgpu-core-deps-emscripten`). Among existing
+packages it adds one Linux edge, from `rune` to the already-locked
+`wayland-protocols-plasma`. No existing package changes version or checksum.
+It drops `spellbook`: `a865358c`'s `rune` forced `rune-spell/hunspell` for
+`wasm32`, and at `96d5310f` `spellbook` is reached only through Rune's
+`hunspell` feature, which Venus leaves off. The root `LICENSE` is unchanged:
+`git diff --quiet a865358c 96d5310f -- LICENSE` exits 0, and the SHA-256 of
+`96d5310f:LICENSE` is the `inputs.nix` hash
+`sha256-sf5pr+L2/giE78iTbatpu986MZs4KKll7hME+9amACE=`, so the reused store
+path is the new pin's file.
+`archive-notices propose-audit-renewal` against realized notice input
+`/nix/store/cki9vk4j41n91gv7yqq9pq7mdm2255dq-eon-archive-notice-input.json`
+first refused renewal for `venus-rune-preview`: its unselected identities
+changed (see that section). After that reviewed identity edit it exited 0, and
+its proposal parses JSON-equal to the updated `audit-exceptions.json`, with
+identical exception identities elsewhere (Eon 9 host / 2 unselected, Orbit 6 / 1,
+Venus 15 / 4) and `venus-rune-preview` 20 host / 10 unselected. It renews the
+four workspace `graph_sha256` context digests: `72fc9989` → `8b114dd0` for
+Eon, `acb6c8da` → `df320d2a` for Orbit, `7ab64b55` → `785b9ab1` for Venus, and
+`56632092` → `e50386dc` for `venus-rune-preview`. The other producers' graphs
+are unchanged. This records no new license decision.
+
 ### `fs2` replaced by std file locks (eon-57t2p.11)
 
 For `eon-57t2p.11` over `788a4421`, `eon-agent` (`rota-cli`) and `eon-boat` drop
@@ -2146,6 +2182,34 @@ Binary `/nix/store/7sz2z1rbi2sgyk5w21bq8v7difbgnwnk-yazelix-venus-0.1.0/bin/.yaz
 - Result: 15 exact host exceptions; 4 exact unselected exceptions; zero unselected identities compiled in the build phase.
 
 ## venus-rune-preview
+
+Renewed on 2026-12-01 for `eon-yp6vg.73` to context
+`e50386dc8771b6b7dc62447e5e00c5759ce5b98768fc43f80080c99936850b64`.
+The split is 20 host and 10 unselected identities. `spellbook 0.4.2` leaves
+the unselected set because it is gone from the audit's lock: Rune `96d5310f`
+reaches it only through its `hunspell` feature, which Venus leaves off. Two
+identities join it, `glow 0.17.0` and `khronos-egl 6.0.0`
+(`MIT OR Apache-2.0 OR Zlib` and `MIT/Apache-2.0`). They are wgpu-hal's GLES
+backend, which Rune `96d5310f` enables only for `target_os = "android"`.
+Neither is in the producer's selected graph or runtime crates. Neither is in
+either selected `x86_64-unknown-linux-gnu` Cargo tree (`-e normal`, 825
+lines, and `-e normal,build`, 851 lines), where `wgpu-hal v30.0.1` has only
+its `default`, `gpu-allocator`, `portable-atomic`, `renderdoc` and `vulkan`
+features. Neither is built: the inherited cache
+`/nix/store/1kywi734jpr7liw72qmbxr4kafpf3x8b-eon-workspace-deps-0` has no
+unit for either among its 207 target crates, and the producer's own build
+phase compiles neither. The ELF audit reports them, so the exception names
+those exact versions.
+
+- Source at `/nix/store/xk5fz799x3zrskn10mpa6s8p7m21ylk3-source` (candidate `6dc8bdc7` over `545e6689`, before this renewal's own edits).
+- Vendor at `/nix/store/hpx6h1ndsa0fqvx4l125n9kx8ysd3an5-cargo-vendor-dir`.
+- Observation at `/nix/store/aypd7p4869xq3f5jkscc78hs6k5hz44b-venus-rune-preview-cargo-notices-0.1.0/audit/observation.json`.
+- Binary at `/nix/store/mnambhkrz3lhv5k1r02c0v5x767jka0k-venus-rune-preview-0.1.0/bin/.venus-rune-candidate-wrapped`
+  with SHA-256 `ac3583527d8a35b1204c9b089b26f32ffdd524453c467b4040637d4a31990222`.
+- Observed build flags `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release --features=candidate-rune --package yazelix-venus --bin venus-rune-candidate`.
+- Proposal input at `/nix/store/cki9vk4j41n91gv7yqq9pq7mdm2255dq-eon-archive-notice-input.json` (before this record's own edits).
+
+Historical (`eon-33cww.4.2`):
 
 Renewed on 2026-11-27 for `eon-33cww.4.2` to context
 `277865958ad25eeac6b83d6df50b306b18c52ede98d11a641a2c9d232f7ee712`.

@@ -2,7 +2,7 @@
   "eon": [
     {
       "root": "eon",
-      "graph_sha256": "72fc99892123b445e491647ee544a7fe909bc5941c5d9024041964a87baf9693",
+      "graph_sha256": "8b114dd025299af08ce42bea6e26b4b8ce3d276afca9db220b70566e800894b6",
       "reason": "Only host proc-macro/build dependency paths in the exact producer graph; no target runtime dependency path.",
       "evidence": "nix/notices/audit-evidence.md#eon",
       "packages": [
@@ -19,7 +19,7 @@
     },
     {
       "root": "eon",
-      "graph_sha256": "72fc99892123b445e491647ee544a7fe909bc5941c5d9024041964a87baf9693",
+      "graph_sha256": "8b114dd025299af08ce42bea6e26b4b8ce3d276afca9db220b70566e800894b6",
       "reason": "Conservative audit over-report: not selected in the exact producer normal/build graph and not compiled during its build.",
       "evidence": "nix/notices/audit-evidence.md#eon",
       "packages": [
@@ -31,7 +31,7 @@
   "orbit": [
     {
       "root": "yazelix-orbit",
-      "graph_sha256": "acb6c8da05f9cfa3657c460794635b7a0f247835a74a7822c457475219e66863",
+      "graph_sha256": "df320d2a19e81f7dfc51e146c7a5bd1541dbaa5319738a0a1332f3360071a3fe",
       "reason": "Only host proc-macro/build dependency paths in the exact producer graph; no target runtime dependency path.",
       "evidence": "nix/notices/audit-evidence.md#orbit",
       "packages": [
@@ -45,7 +45,7 @@
     },
     {
       "root": "yazelix-orbit",
-      "graph_sha256": "acb6c8da05f9cfa3657c460794635b7a0f247835a74a7822c457475219e66863",
+      "graph_sha256": "df320d2a19e81f7dfc51e146c7a5bd1541dbaa5319738a0a1332f3360071a3fe",
       "reason": "Conservative audit over-report: not selected in the exact producer normal/build graph and not compiled during its build.",
       "evidence": "nix/notices/audit-evidence.md#orbit",
       "packages": [
@@ -56,7 +56,7 @@
   "venus": [
     {
       "root": "yazelix-venus",
-      "graph_sha256": "7ab64b55de16c0c36d2a5b86d63a5b8ceca7629aef32955ac18b8b51e6979211",
+      "graph_sha256": "785b9ab177c69c21f5308b4c2ed4b4f064e72590c7f195e153c172c832fcd7bb",
       "reason": "Only host proc-macro/build dependency paths in the exact producer graph; no target runtime dependency path.",
       "evidence": "nix/notices/audit-evidence.md#venus",
       "packages": [
@@ -79,7 +79,7 @@
     },
     {
       "root": "yazelix-venus",
-      "graph_sha256": "7ab64b55de16c0c36d2a5b86d63a5b8ceca7629aef32955ac18b8b51e6979211",
+      "graph_sha256": "785b9ab177c69c21f5308b4c2ed4b4f064e72590c7f195e153c172c832fcd7bb",
       "reason": "Conservative audit over-report: not selected in the exact producer normal/build graph and not compiled during its build.",
       "evidence": "nix/notices/audit-evidence.md#venus",
       "packages": [
@@ -93,7 +93,7 @@
   "venus-rune-preview": [
     {
       "root": "yazelix-venus",
-      "graph_sha256": "566320928cab850039cdbe92b99a85574737c88d19f49979869db462ad82ddc3",
+      "graph_sha256": "e50386dc8771b6b7dc62447e5e00c5759ce5b98768fc43f80080c99936850b64",
       "reason": "Only host proc-macro/build dependency paths in the exact producer graph; no target runtime dependency path.",
       "evidence": "nix/notices/audit-evidence.md#venus-rune-preview",
       "packages": [
@@ -121,7 +121,7 @@
     },
     {
       "root": "yazelix-venus",
-      "graph_sha256": "566320928cab850039cdbe92b99a85574737c88d19f49979869db462ad82ddc3",
+      "graph_sha256": "e50386dc8771b6b7dc62447e5e00c5759ce5b98768fc43f80080c99936850b64",
       "reason": "Conservative audit over-report: not selected in the exact producer normal/build graph and not compiled during its build.",
       "evidence": "nix/notices/audit-evidence.md#venus-rune-preview",
       "packages": [
@@ -130,7 +130,8 @@
         ["defmt-macros", "1.2.0"],
         ["defmt-parser", "1.1.0"],
         ["fax", "0.2.7"],
-        ["spellbook", "0.4.2"],
+        ["glow", "0.17.0"],
+        ["khronos-egl", "6.0.0"],
         ["termcolor", "1.4.1"],
         ["tiff", "0.11.3"],
         ["zlib-rs", "0.6.8"]
