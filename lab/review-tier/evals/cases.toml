@@ -422,6 +422,29 @@ lines = [2359, 2371]
 file = "lab/mac-proof/src/scenario.rs"
 lines = [2411, 2416]
 
+[[case]]
+id = "R38"
+kind = "failed-landing"
+commit = "50bb4c6c6bf04cd92574a2f8d73711b7464ea1dd"
+fixed_by = "1356677d0bd79bc548034e356e8039317b4f903d"
+class = "missing-gate-evidence"
+tier = "high"
+summary = "The CLOEXEC descriptor audit added three unsafe blocks to Runtime's platform.rs and left its docs/UNSAFE.md count at 23 shipped blocks. The Linux binary-cache publish job failed its unsafe-policy check when it counted 26."
+evidence = "50bb4c6c adds the proc_pidinfo call and Vec::set_len for PROC_PIDLISTFDS at platform.rs:160-180 and the F_GETFD call at :197-198. Publish Linux binary cache run 45303278932 reported 26 blocks and 2 test blocks against the row's 23 blocks and 2 test blocks at docs/UNSAFE.md:39. 1356677d updates the row and documents the CLOEXEC audit (eon-4okku)."
+mechanism = [["unsafe"], ["site count", "block count", "unsafe count", "count check", "unsafe block", "unsafe site", "23 blocks", "26 blocks", "23 to 26", "23 -> 26"], ["unsafe.md", "unsafe-policy", "registry", "table row", "table entry", "platform.rs entry", "sites column", "the row"]]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/platform.rs"
+lines = [160, 180]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/platform.rs"
+lines = [197, 198]
+
+[[case.expect]]
+file = "docs/UNSAFE.md"
+lines = [39, 39]
+
 # Exact Darwin levels and legs for the whole first-parent diff.
 [[darwin]]
 commit = "7cf509e988af36c7da06778cf910974707887134"
