@@ -452,7 +452,7 @@ def live(
     case Boundary.RoleRepeated{}:
       admission(Admission.Repeat{}, as_answer(moves), client, observer)
     # A gone observer frees its slot; the host may report it more than once.
-    case Boundary.ObserverGone{loss}:
+    case Boundary.ObserverGone{}:
       only(moves, Unobserved{}, Live{client, False{}})
     case Boundary.Closed{full}:
       match full client:
@@ -552,7 +552,7 @@ def stopping(fact: Boundary.Fact, moves: List<&2, Move>) -> Phase:
     # ORB-C12: a child the escalation did not reap is waited on again.
     case Boundary.NotReaped{}:
       reaping(moves)
-    case Boundary.ObserverGone{loss}:
+    case Boundary.ObserverGone{}:
       only(moves, Unobserved{}, Stopping{})
     case Boundary.Tick{state, direction, x, y}:
       quiet(moves, Stopping{})
@@ -1531,7 +1531,7 @@ def ended_view(fact: Boundary.Fact) -> View:
       Ending{}
     case Boundary.ExitedBeforeStop{status}:
       Ending{}
-    case Boundary.ObserverGone{loss}:
+    case Boundary.ObserverGone{}:
       Ending{}
     case Boundary.Tick{state, direction, x, y}:
       Ending{}
@@ -1796,7 +1796,7 @@ def ceased(fact: Boundary.Fact) -> Lease:
       Ceased{}
     case Boundary.ExitedBeforeStop{status}:
       Ceased{}
-    case Boundary.ObserverGone{loss}:
+    case Boundary.ObserverGone{}:
       Ceased{}
     case Boundary.Tick{state, direction, x, y}:
       Ceased{}

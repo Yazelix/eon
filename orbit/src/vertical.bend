@@ -8,13 +8,11 @@ type Slot is Data:
 type Signal is Data:
   Request{future: Bool, routed: Bool, held: Bool}
   Publish{routed: Bool, held: Bool}
-  Detach{}
 
 type Answer is Data:
   Reply{}
   Defer{}
   Resolve{}
-  Discard{}
   RejectBusy{}
   RejectAhead{}
   Quiet{}
@@ -70,29 +68,18 @@ def publish(slot: Slot, routed: Bool, held: Bool) -> Answer:
             case False{}:
               Resolve{}
 
-def detach(slot: Slot) -> Answer:
-  match slot:
-    case Empty{}:
-      Quiet{}
-    case Waiting{}:
-      Discard{}
-
 def answer(slot: Slot, signal: Signal) -> Answer:
   match signal:
     case Request{future, routed, held}:
       request(future, routed, slot, held)
     case Publish{routed, held}:
       publish(slot, routed, held)
-    case Detach{}:
-      detach(slot)
 
 def after(slot: Slot, answer: Answer) -> Slot:
   match answer:
     case Defer{}:
       Waiting{}
     case Resolve{}:
-      Empty{}
-    case Discard{}:
       Empty{}
     case _:
       slot
@@ -108,7 +95,7 @@ def replay(events: List<&2, Signal>, slot: Slot) -> Slot:
       replay(rest, next(slot, event))
 
 # The specification the answers must satisfy: one waiting request at most, a
-# resolve or discard only for a waiting request, and Busy only while one waits.
+# resolve only for a waiting request, and Busy only while one waits.
 type Audit is Data:
   Clean{occupied: Bool}
   Broken{}
@@ -122,10 +109,6 @@ def audit_clean(occupied: Bool, answer: Answer) -> Audit:
     case False{} Resolve{}:
       Broken{}
     case True{} Resolve{}:
-      Clean{False{}}
-    case False{} Discard{}:
-      Broken{}
-    case True{} Discard{}:
       Clean{False{}}
     case False{} RejectBusy{}:
       Broken{}

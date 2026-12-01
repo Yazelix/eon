@@ -128,7 +128,7 @@ replaces queued metadata that has not started, so a slow observer converges
 on the current title and directory. No answer queues metadata twice, and no
 decision feeds the terminal, so the flags of a fact still hold when its
 metadata is queued. The host never drops the observer on its own: metadata
-the queue cannot take becomes `ObserverGone Pressured`, and Bend's `DropObserver` carries
+the queue cannot take becomes `ObserverGone`, and Bend's `DropObserver` carries
 out ORB-C7.
 
 ## Decisions

@@ -769,12 +769,12 @@ pub(crate) enum ClientEvent {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ObserverInput {
     Quiet,
-    Closed,
+    /// It closed, or sent a header of another ORBS version, which is dropped
+    /// without an answer.
+    Gone,
     /// A message header, or a malformed one, which Bend refuses with
     /// Failure(Protocol).
     Message,
-    /// Another ORBS version, dropped without an answer.
-    Unsupported,
 }
 
 /// Whether the observer's queue took its metadata or had no room for it.
@@ -798,7 +798,6 @@ enum Session {
     Negotiated(Role),
     SendingRole(Role),
     Attached(Role),
-    AbortedHello,
     Disconnected,
     /// An attached interactive client's reply failed; its queued input still drains.
     DrainingInput,
@@ -926,18 +925,7 @@ impl Peer {
         Ok(Some(message))
     }
 
-    /// A detached peer that closed before its role is answered as a Hello;
-    /// its attachment then ends at the next wait.
-    pub(crate) fn abort_hello(&mut self) -> FirstMessage {
-        self.session = Session::AbortedHello;
-        FirstMessage::Hello
-    }
-
     pub(crate) fn send_role(&mut self, role: Role) -> io::Result<Step> {
-        if role == Role::Interactive && matches!(self.session, Session::AbortedHello) {
-            self.session = Session::Disconnected;
-            return Ok(Step::Done);
-        }
         if matches!(self.session, Session::Negotiated(current) if current == role) {
             let response = session::encode_server_message(&match role {
                 Role::Interactive => ServerMessage::Attached,
@@ -1246,7 +1234,7 @@ impl Peer {
             let mut bytes = [0; session::HEADER_BYTES];
             let remaining = session::HEADER_BYTES - self.incoming.len();
             match self.stream.read(&mut bytes[..remaining]) {
-                Ok(0) => return Ok(ObserverInput::Closed),
+                Ok(0) => return Ok(ObserverInput::Gone),
                 Ok(len) => self.incoming.extend_from_slice(&bytes[..len]),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -1257,7 +1245,7 @@ impl Peer {
         }
         let detail = match session::client_message_len(&self.incoming) {
             Err(session::Error::UnsupportedVersion { .. }) => {
-                return Ok(ObserverInput::Unsupported);
+                return Ok(ObserverInput::Gone);
             }
             Err(error) => error.to_string(),
             Ok(_) => "metadata observers cannot send messages".to_owned(),
@@ -1362,11 +1350,6 @@ impl Peer {
 impl Peer {
     /// Answers a negotiated peer whose role is taken with Busy, then closes it.
     pub(crate) fn reject_busy(mut self) -> io::Result<()> {
-        // A peer that closed before its Hello was answered just goes; in a
-        // run with management it is a stranger (ORB-C3).
-        if matches!(self.session, Session::AbortedHello) {
-            return Ok(());
-        }
         if !matches!(self.session, Session::Negotiated(_)) {
             return Err(errno(libc::EPROTO));
         }
@@ -1530,28 +1513,22 @@ mod tests {
     #[test]
     fn disconnect_before_attached_never_reads_pipelined_input() {
         let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
-        for aborted in [false, true] {
-            let (stream, mut peer) = UnixStream::pair().unwrap();
-            stream.set_nonblocking(true).unwrap();
-            peer.write_all(&session::encode_client_message(&ClientMessage::Hello).unwrap())
-                .unwrap();
-            peer.write_all(
-                &session::encode_client_message(&ClientMessage::Focus(session::FocusEvent::Lost))
-                    .unwrap(),
-            )
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        peer.write_all(&session::encode_client_message(&ClientMessage::Hello).unwrap())
             .unwrap();
-            peer.shutdown(Shutdown::Both).unwrap();
-            drop(peer);
-            let mut socket = Peer::new(stream);
-            if aborted {
-                assert_eq!(socket.abort_hello(), FirstMessage::Hello);
-            } else {
-                assert_eq!(socket.recv_role().unwrap(), Some(FirstMessage::Hello));
-            }
-            assert_eq!(socket.send_role(Role::Interactive).unwrap(), Step::Done);
-            assert_eq!(socket.prepare_wait().unwrap(), ClientState::Closed);
-            assert!(socket.request.is_none());
-        }
+        peer.write_all(
+            &session::encode_client_message(&ClientMessage::Focus(session::FocusEvent::Lost))
+                .unwrap(),
+        )
+        .unwrap();
+        peer.shutdown(Shutdown::Both).unwrap();
+        drop(peer);
+        let mut socket = Peer::new(stream);
+        assert_eq!(socket.recv_role().unwrap(), Some(FirstMessage::Hello));
+        assert_eq!(socket.send_role(Role::Interactive).unwrap(), Step::Done);
+        assert_eq!(socket.prepare_wait().unwrap(), ClientState::Closed);
+        assert!(socket.request.is_none());
     }
 
     #[test]
@@ -2138,10 +2115,7 @@ mod tests {
         let mut other = session::encode_client_message(&ClientMessage::Hello).unwrap();
         other[4..6].copy_from_slice(&(session::VERSION + 1).to_le_bytes());
         peer.write_all(&other).unwrap();
-        assert_eq!(
-            observer.observer_input().unwrap(),
-            ObserverInput::Unsupported
-        );
+        assert_eq!(observer.observer_input().unwrap(), ObserverInput::Gone);
     }
 
     #[test]

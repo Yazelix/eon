@@ -18,8 +18,6 @@ type Signal is Data:
   Cancel{}
   # A request for the frozen copy, and whether one exists.
   Copy{copied: Bool}
-  # The attachment ended, the surface resized, or the PTY closed.
-  Reset{}
 
 type Answer is Data:
   # Failure(InvalidInput): a future revision, a press during a sequence, or
@@ -85,8 +83,6 @@ def answer(route: Route, signal: Signal) -> Answer:
           Copied{}
         case False{}:
           RejectNoCopy{}
-    case Reset{}:
-      Quiet{}
 
 # The route after Rust carries out the answer.
 def after(answer: Answer, signal: Signal, route: Route) -> Route:
@@ -185,12 +181,6 @@ def audit_route(signal: Signal, route: Route, answer: Answer) -> Audit:
         case False{} RejectNoCopy{}:
           Clean{route}
         case _ _:
-          Broken{}
-    case Reset{}:
-      match answer:
-        case Quiet{}:
-          Clean{Idle{}}
-        case _:
           Broken{}
 
 def audit(check: Audit, signal: Signal, answer: Answer) -> Audit:

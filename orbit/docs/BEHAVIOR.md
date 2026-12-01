@@ -1451,10 +1451,10 @@ the wheel as an arrow key.
 [LAWS.bend](../LAWS.bend) states five laws over that policy, and
 [PROOF.bend](../PROOF.bend) proves them:
 
-- Over any list of requests, published frames and detaches, from either slot
-  state, the answers satisfy an audit automaton: at most one request waits, only
-  a waiting request is resolved or discarded, Busy is answered only while one
-  waits, and the final occupancy matches the replayed slot.
+- Over any list of requests and published frames, from either slot state, the
+  answers satisfy an audit automaton: at most one request waits, only a
+  waiting request is resolved, Busy is answered only while one waits, and the
+  final occupancy matches the replayed slot.
 - A future revision is always rejected.
 - A terminal-routed request is always answered at once.
 - No published frame resolves a request while the update is held.
@@ -1469,15 +1469,16 @@ constructor, so no answer sends input; only a committed scroll or a return to
 live, which Rust carries out, moves the viewport, and Bend advances the
 revision once for it. The proofs cover
 Bend's decisions, not the truth of Rust's facts or delivery. Losing the client
-clears the waiting request in Bend's session, as the policy's `Discard` answer
-models; the running loop does not call the policy for detach, and the
+clears the waiting request in Bend's session without asking the policy; the
 scrolling and selection law covers that `step` clears it.
 
 ## Role admission
 
 Rust reads each peer's first message and reports it as `Hello`,
 `ObserveMetadata`, a refused message, or an unsupported version; it no longer
-compares a role against an expected one. Every admission decision goes to the
+compares a role against an expected one. A peer that goes before its first
+message, outlives the peer bound, or fails while a client is attached is
+reported as an unsupported version, so Bend drops it too. Every admission decision goes to the
 pure policy in [src/admission.bend](../src/admission.bend), for ORB-C3's one
 interactive client and one metadata observer: a role is admitted while its slot
 is free and gets Busy otherwise, a role repeated by the attached client ends
@@ -1497,7 +1498,7 @@ the answer. Rust still records the role Bend admitted, because frames and
 metadata use different output mechanisms.
 
 [LAWS.bend](../LAWS.bend) states, and [PROOF.bend](../PROOF.bend) proves, that over
-any list of first messages, repeated roles and departures, from any slots, the
+any list of first messages and repeated roles, from any slots, the
 answers satisfy an audit kept apart from the policy: a role is admitted only
 into a free slot, Busy is answered only when the asked slot is taken, a valid
 request on a free slot is never turned away, a reject only ends an attached
@@ -1507,9 +1508,8 @@ slot, and only an observer is expelled for a message, which frees its slot.
 Three sensitivity checks, one that admitted a second interactive client, one
 that answered a crowded connection as the negotiating peer's Busy, and one
 that kept an observer that sent a message, made the proof fail. As with the vertical
-laws, the proof covers Bend's decisions, not Rust's decoding or delivery, and
-the running loop does not call the policy for departures; its position already
-reflects them.
+laws, the proof covers Bend's decisions, not Rust's decoding or delivery;
+departures never reach the policy, as Bend's position already reflects them.
 
 ### Interactive admission
 
@@ -1636,7 +1636,7 @@ client's queue lacks room for the whole outcome. A tick held through
 synchronized output is checked again before it runs, preserving its direction.
 
 [LAWS.bend](../LAWS.bend) states, and [PROOF.bend](../PROOF.bend) proves, that over
-any list of pointer requests and resets, from any route, the answers satisfy
+any list of pointer requests, from any route, the answers satisfy
 an audit kept apart from the policy: a phase runs only on the route its
 sequence began with, a sequence begins only from idle and from a presented
 revision, on the host whenever Shift is held or the terminal does not track the
