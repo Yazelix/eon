@@ -1,6 +1,6 @@
 # Slice 2b: recover original local sessions and layout
 
-**Draft for review, revised 2026-11-30.** This proposes amendments, not changes
+**Draft for review, revised 2026-12-01.** This proposes amendments, not changes
 to accepted [CONTRACTS.md](CONTRACTS.md). Yu approved visible safe degraded
 recovery, original structure and safe selected state, and local same-boot
 recovery without cross-version takeover. This revision incorporates Lucca's
@@ -10,7 +10,8 @@ This revision also incorporates the [inline review](https://github.com/Yazelix/e
 The startup, Stop and archive clauses below incorporate
 [Lucca's decisions on the private store](https://github.com/Yazelix/eon/pull/13#issuecomment-7191553933).
 The CLI's rule for reporting a durable clear follows
-[Lucca's decision on concurrent cleanup](https://github.com/Yazelix/eon/pull/14#issuecomment-7210230809).
+[Lucca's decision on concurrent cleanup](https://github.com/Yazelix/eon/pull/14#issuecomment-7210230809)
+and [follow-up on CLI death](https://github.com/Yazelix/eon/pull/14#issuecomment-7283230536).
 Production wiring waits for the reviewed amendment on `edge`.
 The full slice 2b acceptance rows below are **NOT RUN**.
 
@@ -363,10 +364,23 @@ those stopped processes again. No one else's registration is removed.
 
 ### Stop completion and archive-only lifetimes (C15/C10)
 
-Before sending Stop, the CLI reserves the target generation for inspection
-after that request. Cooperating exit cleanup, attach/discovery cleanup and
-inventory sweeps leave the directory and any metadata retained by Stop in
-place. Lifetime reuse also waits until the CLI releases its reservation.
+Before sending Stop, the CLI establishes its reservation under the generation
+lifecycle lock and takes an exclusive `flock` on that reservation record without waiting. Do not replace
+another live reservation; an unlocked record can be reclaimed as below.
+The CLI releases the lifecycle lock before sending Stop, but keeps the same
+close-on-exec reservation descriptor through the post-reply inspection. The
+CLI is the only owner: do not duplicate the descriptor into a helper or give
+it to the supervisor. The kernel releases the lock if the CLI dies.
+
+Under the lifecycle lock, cooperating exit cleanup, attach/discovery cleanup,
+inventory sweeps and lifetime reuse check the reservation with a nonblocking
+exclusive `flock`. If the record is locked, keep the generation and its
+inspection evidence. If the lock is acquired, the record is released, even if
+the file survived a crash. Revalidate that the name still denotes the locked
+record, then remove it under the lifecycle lock as part of ordinary cleanup.
+A released record does not block an otherwise eligible lifetime. An
+unexpected lock or validation error is not proof of release. No cleaner waits
+on the reservation lock while holding the lifecycle lock.
 
 Under the lifecycle lock, finish stopping the processes, close the writer to
 new work and drain its completions. Unlink `recovery.checkpoint` (already
@@ -399,12 +413,14 @@ entry still blocks it.
 
 After receiving `Stopped`, the CLI acquires the lifecycle lock for that
 generation without holding `launch.lock`. It reports `checkpoint_cleared: true`
-only if its reservation for this Stop is intact, both `recovery.checkpoint`
-and `identity` are absent, and inspection finds the directory empty or
-containing only validated archives.
+only if the record still names its locked reservation for this Stop, both
+`recovery.checkpoint` and `identity` are absent, and, apart from that
+reservation, the directory is empty or contains only validated archives.
 A bare `ENOENT` for the directory, a missing or foreign reservation, either
 file still present, other residue, or any inspection error yields `false`.
-After inspection the CLI releases any reservation it owns for this Stop.
+After inspection, remove only the CLI's own verified record under the
+lifecycle lock, then close its descriptor. If removal fails, closing still
+releases the reservation for the next cleaner.
 
 For example, unlink can succeed and directory sync fail in a generation
 with no archives. Stop leaves `identity` behind. An older `window attach`
@@ -510,7 +526,7 @@ installed platform, commands, artifacts and observed identities/counters.
 | R6 | Sibling exit preserves stopped slots; final live exit ends window; no-live acquisition opens no recovered window and preserves diagnostic |
 | R7 | Inject failures at file write/fsync/rename/parent-sync and registry-then-checkpoint; report real effects/durability; stale worker/picker completion cannot republish after Stop |
 | R8 | Every enumerated structural action commits before success; selection coalescing bounded under continuous changes; control-loop I/O, Inspect and Stop stay serviceable |
-| R9 | Full/partial Stop reports the exact stopped targets. Only unfinished process cleanup retains a retry owner. Pause publication after rename and verify Stop waits for drain before unlink or reply. Fail directory sync after unlink and let an older attach remove the directory before inspection (`false`). With a durable clear and the CLI's own reservation intact, an empty or validated archive-only directory yields `true`. A missing or foreign reservation yields `false` even after a durable clear. Each case uses one request and the existing Reserved Stop reply bytes. |
+| R9 | Full/partial Stop reports the exact stopped targets. Only unfinished process cleanup retains a retry owner. Pause publication after rename and verify Stop waits for drain before unlink or reply. Fail directory sync after unlink and let an older attach remove the directory before inspection (`false`). With a durable clear and the CLI's own reservation intact, an empty or validated archive-only directory yields `true`. A missing or foreign reservation yields `false` even after a durable clear. For an archive-free generation with a durable clear, pause the CLI after it receives `Stopped` and before inspection. Verify a cooperating cleaner defers while the CLI holds `flock`. Kill and reap the CLI without normal release; the next cleaner removes the generation and leaves no reservation, and the build slot is reusable. No CLI result is expected from the killed process. Each case uses one request and the existing Reserved Stop reply bytes. |
 | R10 | Invalid/missing/mixed run kinds and fields, confirmation crash before/after commit, duplicate/cross-session refs, wrong generation, exhausted revision/IDs/size, replacement local-ID ranges and terminal intent high-water. Exercise a real next Start with the saved high-water above and below the highest acquired number. Neither case reuses an ID. |
 | R11 | Registry pending/failure/retry preserves exact IDs and old registrations; extras follow originals; failed/pending registration with a successfully written fresh checkpoint still refuses Start while existing terminals remain usable; only exact registration confirmation opens Start; lost launch-directory evidence cannot certify C42 worktree non-use |
 | R12 | Inspect/list, initial/gap/live C39 projection and exit codes agree; null stopped endpoints, distinct diagnostics, fresh STREAM and no event/input replay |
