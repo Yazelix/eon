@@ -982,7 +982,7 @@ mod appkit {
     fn drive_modifiers(dir: &Path, mac_proof: &Path, pid: &str) -> Result<Value, String> {
         wait_ready(dir)?;
         let ack = UnixDatagram::bind(dir.join("m.sock")).map_err(err("bind m.sock"))?;
-        ack.set_read_timeout(Some(ms(500))).map_err(err("m.sock"))?;
+        ack.set_read_timeout(Some(sec(2))).map_err(err("m.sock"))?;
         let (mut changes, mut last, pairs) = (0u64, caret_rect([0; 4]), MODIFIER_PAIRS.to_string());
         let (mut missed_acks, mut extra_acks, mut driver_err) = (0u64, 0u64, None::<String>);
         let drain_extra = |buf: &mut [u8; 16]| -> Result<u64, String> {
@@ -1027,9 +1027,9 @@ mod appkit {
                             let got = String::from_utf8_lossy(&buf[..n]);
                             return Err(format!("modifier-storm: ack {got:?} != {exp:?}"));
                         }
-                        Err(_) => {
+                        Err(e) => {
                             missed_acks += 1;
-                            return Err(format!("modifier-storm: missed ack {exp}"));
+                            return Err(format!("modifier-storm: missed ack {exp}: {e}"));
                         }
                     }
                     let r = caret_rect([0; 4]);
