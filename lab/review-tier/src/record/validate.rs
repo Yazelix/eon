@@ -309,7 +309,13 @@ mod tests {
 
     #[test]
     fn the_shipped_policy_loads_and_the_fixture_is_valid() {
-        assert_eq!(problems_of(&input(), &facts()), Vec::<String>::new());
+        let facts = facts();
+        let mut record = input();
+        assert_eq!(problems_of(&record, &facts), Vec::<String>::new());
+        record.review[0].harness = "claude-code".into();
+        record.review[0].harness_version = "2.1.326".into();
+        record.review[0].model = "claude-fable-5-2".into();
+        assert_eq!(problems_of(&record, &facts), Vec::<String>::new());
     }
 
     #[test]

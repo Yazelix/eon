@@ -102,7 +102,7 @@ size-report = "none"
 
 # Public harness names and the public model IDs each one runs.
 [harness.claude-code]
-models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]
 
 [harness.codex-cli]
 models = ["gpt-6.1-sol", "gpt-6.2-sol"]
