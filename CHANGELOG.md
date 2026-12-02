@@ -5,6 +5,10 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- Eon ships Orbit and Venus as `eon-orbit` and `eon-venus`. Standalone
+  Orbit and Venus use `$XDG_RUNTIME_DIR/eon-orbit/orbit.sock` with an absolute
+  runtime directory, or `/tmp/eon-orbit-UID/orbit.sock` otherwise
+  (`eon-e3zjn`).
 - The Linux installer rejects `eon versions` output that ends or reaches 1,024
   bytes without a newline, keeping the prior selection (`eon-update-button-f10d1.8`).
 - Document when `eon report` shows XDG base directories as `~` paths and

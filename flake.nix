@@ -106,8 +106,8 @@
           # eon-manifest validates the graph. Each in-tree component's path must
           # hold the Cargo package Nix builds for it, at the declared version.
           workspacePackages = {
-            orbit = "yazelix-orbit";
-            venus = "yazelix-venus";
+            orbit = "eon-orbit";
+            venus = "eon-venus";
             eon-runtime = "eon-runtime";
             eon-workspace-protocol = "eon-workspace-protocol";
           };
@@ -486,15 +486,15 @@
             cargoBuildType = "release";
             cargoCheckType = "release";
             buildPhaseCargoCommand = ''
-              for package in yazelix-orbit yazelix-venus eon eon-bench; do
+              for package in ${workspacePackages.orbit} ${workspacePackages.venus} eon eon-bench; do
                 cargoBuildFlags=(--package "$package")
                 cargoBuildHook
               done
               checkFlags=()
-              cargoTestFlags=(--package yazelix-orbit --lib --no-run)
+              cargoTestFlags=(--package ${workspacePackages.orbit} --lib --no-run)
               cargoCheckHook
               checkFlags=()
-              cargoTestFlags=(--package yazelix-venus --no-run)
+              cargoTestFlags=(--package ${workspacePackages.venus} --no-run)
               cargoCheckHook
             '';
             doCheck = false;
@@ -579,17 +579,17 @@
               dontUseZigCheck = true;
               dontUseZigInstall = true;
               postInstall = ''
-                mapfile -t workers < <(find target -type f -path '*/release/build/yazelix-orbit/*/out/yazelix-orbit-worker')
-                mapfile -t realPty < <(find target -type f -path '*/release/build/yazelix-orbit/*/out/real_pty-*' -perm -u+x)
+                mapfile -t workers < <(find target -type f -path '*/release/build/${workspacePackages.orbit}/*/out/${workspacePackages.orbit}-worker')
+                mapfile -t realPty < <(find target -type f -path '*/release/build/${workspacePackages.orbit}/*/out/real_pty-*' -perm -u+x)
                 test ''${#workers[@]} = 1
                 test ''${#realPty[@]} = 1
-                install -Dm755 "''${workers[0]}" "$out/libexec/yazelix-orbit/yazelix-orbit-worker"
+                install -Dm755 "''${workers[0]}" "$out/libexec/${workspacePackages.orbit}/${workspacePackages.orbit}-worker"
                 install -Dm755 "''${realPty[0]}" "$tests/libexec/real-pty"
                 ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
                   # Zig numbers libghostty's anonymous data symbols by compiler thread, so
                   # their names differed between hosts; dropping them keeps the release
                   # archive reproducible and every other symbol name for backtraces.
-                  objcopy --wildcard --strip-symbol='__anon_*' "$out/bin/yazelix-orbit"
+                  objcopy --wildcard --strip-symbol='__anon_*' "$out/bin/${workspacePackages.orbit}"
                 ''}
                 mkdir -p "$out/share/terminfo"
                 ${
@@ -705,7 +705,7 @@
                 install -Dm444 ${./venus/THIRD_PARTY_NOTICES.md} "$out/share/licenses/venus/THIRD_PARTY_NOTICES.md"
               '';
               postFixup = ''
-                wrapProgram "$out/bin/yazelix-venus" ${wrapperArgs venusEnvironment}
+                wrapProgram "$out/bin/eon-venus" ${wrapperArgs venusEnvironment}
               '';
             }
             // venusFontEnvironment
@@ -826,7 +826,7 @@
           };
           desktopItem = pkgs.makeDesktopItem (desktopEntry // {
             name = "eon";
-            startupWMClass = "yazelix-venus";
+            startupWMClass = "eon-venus";
             desktopName = "Open Eon";
             comment = "Open an Eon window with persistent terminals";
             exec = "eon";
@@ -1214,7 +1214,7 @@
               ];
               # Eon Runtime's lease tests run this Orbit, including the ignored one
               # that measures it under PTY load.
-              ORBIT_BIN = "${orbitPackage}/bin/yazelix-orbit";
+              ORBIT_BIN = "${orbitPackage}/bin/${workspacePackages.orbit}";
               preCheck = ''
                 # macOS socket paths hold 103 bytes, so the tests' runtime
                 # roots need a TMPDIR of at most 7 bytes. Each build takes
@@ -1287,8 +1287,8 @@
             };
           eonComponents = {
             environment = {
-              EON_ORBIT = "${orbitPackage}/bin/yazelix-orbit";
-              EON_VENUS = "${venusPackage}/bin/yazelix-venus";
+              EON_ORBIT = "${orbitPackage}/bin/${workspacePackages.orbit}";
+              EON_VENUS = "${venusPackage}/bin/eon-venus";
               EON_CODEXBAR = "${codexbarPackage}/bin/CodexBarCLI";
               EON_ANIMA = "${animaPackage}/bin/anima";
               # `eon update --check` asks GitHub through this curl, never PATH's.
@@ -1455,7 +1455,7 @@
             cargoArtifacts = eonTestCargoArtifacts;
             doInstallCargoArtifacts = false;
             allowedReferences = [ ];
-            ORBIT_BIN = "${orbitPackage}/bin/yazelix-orbit";
+            ORBIT_BIN = "${orbitPackage}/bin/${workspacePackages.orbit}";
           } // quickSearchTestEnvironment // {
             # Build sandboxes without unprivileged user namespaces (GitHub's Ubuntu runners) skip
             # the bwrap PID-namespace test with a diagnostic; hosts that have them still run it, and
@@ -1500,18 +1500,18 @@
             program = "${package}/libexec/eon/bin/anima";
             fontsConf = venusFontsConf;
             wiring = ''
-              grep -qF ${venusPackage}/bin/yazelix-venus ${package}/bin/eon \
+              grep -qF ${venusPackage}/bin/eon-venus ${package}/bin/eon \
                 || fail "eon does not launch the checked Venus"
               grep -qF ${lib.escapeShellArg (if pkgs.stdenv.isLinux then "${venusFontsConf}"
                 else venusFontEnvironment.EON_VENUS_FONT_DIRS)} \
-                ${venusPackage}/bin/yazelix-venus || fail "Venus does not use the checked fonts"
+                ${venusPackage}/bin/eon-venus || fail "Venus does not use the checked fonts"
               ${package}/libexec/eon/bin/anima --help | grep -qxE '[[:space:]]*accelerando' \
                 || fail "anima --help lists no accelerando style"
               preview=$(sed -n "s/^export EON_VENUS_RUNE_PREVIEW='\(.*\)'$/\1/p" ${package}/bin/eon)
               test "$preview" = ${venusRunePreviewPackage}/bin/venus-rune-candidate && test -x "$preview" \
                 || fail "eon does not launch the checked Rune preview"
               # The preview's wrapper sets exactly shipping Venus's environment.
-              cmp <(grep -v '^exec ' ${venusPackage}/bin/yazelix-venus) <(grep -v '^exec ' "$preview") \
+              cmp <(grep -v '^exec ' ${venusPackage}/bin/eon-venus) <(grep -v '^exec ' "$preview") \
                 || fail "the Rune preview does not use Venus's libraries and fonts"
             '' + lib.optionalString pkgs.stdenv.isLinux ''
               # Each entry is its desktop item with only Exec pointed at this eon.
@@ -1611,8 +1611,8 @@
               install -Dm444 ${./runtime/LICENSE} "$out/share/licenses/eonbase/eon-runtime/LICENSE"
               install -Dm444 ${./runtime/NOTICE} "$out/share/licenses/eonbase/eon-runtime/NOTICE"
               wrapProgram "$out/bin/eonbase" \
-                --set EON_ORBIT "${orbitPackage}/bin/yazelix-orbit" \
-                --set EON_VENUS "${venusPackage}/bin/yazelix-venus" \
+                --set EON_ORBIT "${orbitPackage}/bin/${workspacePackages.orbit}" \
+                --set EON_VENUS "${venusPackage}/bin/eon-venus" \
                 --unset EON_SESSION_BIN \
                 --prefix TERMINFO_DIRS : "${orbitPackage}/share/terminfo"
             '';
@@ -1723,7 +1723,7 @@
             nativeBuildInputs = [ pkgs.makeWrapper ];
             postFixup = ''
               wrapProgram "$out/bin/eon-bench" \
-                --set-default EON_BENCH_ORBIT ${orbitPackage}/bin/yazelix-orbit \
+                --set-default EON_BENCH_ORBIT ${orbitPackage}/bin/${workspacePackages.orbit} \
                 --set-default EON_BENCH_EONBASE ${eonbasePackage}/bin/.eonbase-wrapped \
                 --set-default EON_BENCH_TMUX ${pkgs.tmux}/bin/tmux \
                 --set-default EON_BENCH_ZELLIJ ${pkgs.zellij}/bin/zellij \
@@ -1787,7 +1787,7 @@
               # The host's GPU driver shares Venus's gcc runtime, so both come from the host.
               hostRuntime = true;
             }) [
-              "${venusPackage}/bin/yazelix-venus"
+              "${venusPackage}/bin/eon-venus"
               "${venusRunePreviewPackage}/bin/venus-rune-candidate"
             ] ++ [
               {
@@ -1922,7 +1922,7 @@
             invocation unset unset --workspace > ./--workspace
             for variant in "${darwinClippy tools}/bin/eon-darwin-clippy ${tools.cc} ${tools.ar}" "${darwinClippy null}/bin/eon-darwin-clippy unset unset"; do
               read -r gate cc ar <<< "$variant"
-              invocation "$cc" "$ar" -p yazelix-venus --features candidate-rune | cat ./--workspace - > candidate-rune
+              invocation "$cc" "$ar" -p eon-venus --features candidate-rune | cat ./--workspace - > candidate-rune
               check 0 "$gate" < candidate-rune
               for phase in --workspace candidate-rune; do check 17 env FAIL="$phase" "$gate" < "$phase"; done
               check 2 "$gate" -- </dev/null

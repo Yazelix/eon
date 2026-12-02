@@ -577,10 +577,10 @@ mod appkit {
     }
 
     fn trace_window<R>(phase: &str, f: impl FnOnce() -> R) -> R {
-        on_main(|_| yazelix_venus::bench_trace("driver_open", phase));
+        on_main(|_| eon_venus::bench_trace("driver_open", phase));
         let out = f();
         drain(80);
-        on_main(|_| yazelix_venus::bench_trace("driver_close", phase));
+        on_main(|_| eon_venus::bench_trace("driver_close", phase));
         out
     }
 
@@ -720,8 +720,8 @@ mod appkit {
         });
         let res = match host.as_str() {
             #[cfg(feature = "candidate-rune")]
-            "rune" => yazelix_venus::run_rune_candidate(),
-            "venus" => yazelix_venus::run_venus(),
+            "rune" => eon_venus::run_rune_candidate(),
+            "venus" => eon_venus::run_venus(),
             other => Err(format!("unsupported host {other}").into()),
         };
         if let Err(e) = res {
@@ -774,7 +774,7 @@ mod appkit {
             set_marked(&c, m, "a", 1);
             let r = first_rect(&c, m);
             unmark(&c, m);
-            yazelix_venus::bench_trace("driver_prime", "pre-draw");
+            eon_venus::bench_trace("driver_prime", "pre-draw");
             Ok::<_, String>(r)
         })?;
         fs::write(dir.join("primed"), "").map_err(err("write primed"))?;
@@ -912,7 +912,7 @@ mod appkit {
                     let (w, c) = focused_client(m)?;
                     let scale = w.backingScaleFactor();
                     let (pw, ph) = ((960.0 * scale).round() as u32, (h * scale).round() as u32);
-                    yazelix_venus::bench_trace("driver_probe", format_args!("{i} {pw}x{ph}"));
+                    eon_venus::bench_trace("driver_probe", format_args!("{i} {pw}x{ph}"));
                     resize_content_no_display(&w, NSSize::new(960.0, h));
                     let view = w.contentView().ok_or("no contentView")?;
                     let win_pt = view.convertPoint_toView(NSPoint::new(100.0, 100.0), None);

@@ -34,15 +34,15 @@ license = "Apache-2.0"
 path = "../../LICENSE"
 checksum = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
 
-[yazelix-orbit.clarify]
+[eon-orbit.clarify]
 license = "Apache-2.0"
-[[yazelix-orbit.clarify.files]]
+[[eon-orbit.clarify.files]]
 path = "LICENSE"
 checksum = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
 
-[yazelix-venus.clarify]
+[eon-venus.clarify]
 license = "Apache-2.0"
-[[yazelix-venus.clarify.files]]
+[[eon-venus.clarify.files]]
 path = "LICENSE"
 checksum = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
 

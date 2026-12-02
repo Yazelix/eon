@@ -74,6 +74,27 @@ identical exception identities, renewing only the four workspace
 `67d17ace` for Orbit, `7ab64b55` → `548c5300` for Venus, and `56632092` →
 `2aaa6655` for `venus-rune-preview`. The other producers' graphs in
 `audit-exceptions.json` are unchanged. This records no new license decision.
+
+### Orbit and Venus package names (eon-e3zjn)
+
+Against `595c4eaf`, the rename changes the two local lock stanzas and their
+order, and the renamed roots, package selectors, and names in the selected and
+audited sets. Applying that rename and sorting the sets reproduces the four
+observed graphs byte for byte. The other producer graphs match byte for byte.
+The replay matches `595c4eaf` on external dependency and feature selections,
+the toolchain, and exception membership and classes.
+Eon retains 9 host and 2 unselected exceptions, Orbit 6 and 1, Venus 15 and 4,
+and the Rune preview 20 and 9.
+
+Four `inspect-audit` replays reproduce the graphs and observations from the
+actual binaries. `propose-audit-renewal` with the renamed root identities
+matches the committed exception data, renewing eight fingerprint fields. The
+realized input `/nix/store/l5pi6argxnbqzywlkllv9qlb47c6c80y-eon-archive-notice-input.json`
+comes from `b6eb8e2a` (tree `757b68b662bcde390f62700c4ed21e4c3a8e78a0`)
+before renewal. All four use the `x86_64-unknown-linux-gnu` release target,
+vendor directory `/nix/store/8x7ag1jv9i8g0ps1mx7hh3znmd9ky327-cargo-vendor-dir`,
+and the flags in the producer sections.
+
 ### `fs2` replaced by std file locks (eon-57t2p.11)
 
 For `eon-57t2p.11` over `788a4421`, `eon-agent` (`rota-cli`) and `eon-boat` drop
@@ -988,6 +1009,18 @@ tree; evidence does not depend on a report file claiming its own acceptance.
 
 ## eon
 
+Renewed for `eon-e3zjn` to context
+`13a466a38425ce1eef569dfa1e3382f1fe9bc4ec1cc2520eda6085cc45ace63f`
+from `62639ccc…`.
+
+- Source at `/nix/store/jlnkdz2rr9fw4ydfffq2mfkxl3y9j0ch-source`.
+- Observation at `/nix/store/xpsm0v3m63nfpsvs1m5dbkq57gh5z09n-eon-cargo-notices-0.1.29/audit/observation.json`.
+- Binary at `/nix/store/f5lkqvz5ylpf1h54fdqiw74k01h0b1cf-eon-rust-0.1.29/bin/eon`
+  with SHA-256 `006e42db47785f9b39a1507e4c50b226e88276f5ed97a25fc0a9e086ddf53f07`.
+- Package selection `--package eon`.
+
+Historical (`eon-33cww.4.2`):
+
 Renewed on 2026-11-27 for `eon-33cww.4.2` to context
 `3bb67edb2bb2c2f43b6fce2bb96648baca93bface82d7ea94fe4a4b036c1c00b`.
 Deleting `yazelix-venus`'s macOS dev-dep `dispatch2` lock edge reproduces
@@ -1380,6 +1413,18 @@ binaries, inventory and independent artwork obligations.
 
 ## orbit
 
+Renewed for `eon-e3zjn` to context
+`fe937fa4638e444d4f46dc9e5de84fa424e619c8e933c34d5a820ae454098fdf`
+from `67d17ace…`.
+
+- Source at `/nix/store/2lf4h79713z72ls8rhzvbzr9xw985krz-source`.
+- Observation at `/nix/store/8d323q6gbh6mdy6x1nahg0qhd6jgbz2d-orbit-cargo-notices-0.1.0/audit/observation.json`.
+- Binary at `/nix/store/f3xfibsgd4ldkrgbh095mnf5ilzld2fr-eon-orbit-0.1.0/bin/eon-orbit`
+  with SHA-256 `90643060fe2b854f01f7d1d906a82306903d94db341260dfba445f1c8cedfa3c`.
+- Package selection `--package eon-orbit`.
+
+Historical (`eon-33cww.4.2`):
+
 Renewed on 2026-11-27 for `eon-33cww.4.2` to context
 `e3718a2d73d6641037056c3fb74b38f06d08a3290f80acd04c1b9975234c9c76`.
 Deleting `yazelix-venus`'s macOS dev-dep `dispatch2` lock edge reproduces
@@ -1764,6 +1809,18 @@ Binary `/nix/store/pl9b7z1vyzcvb7yfydii994m9fh10ikj-yazelix-orbit-0.1.0/bin/yaze
 - Result: 6 exact host exceptions; 1 exact unselected exceptions; zero unselected identities compiled in the build phase.
 
 ## venus
+
+Renewed for `eon-e3zjn` to context
+`180d3c229ae322ff5a2e1a456ff93deb341b70df92f21cd2c6fe0b346c5a371f`
+from `548c5300…`.
+
+- Source at `/nix/store/bqyfarn1xv37f43bq8k026abkc3ppzi5-source`.
+- Observation at `/nix/store/zqrdwyqm2cnjnymi5dbxi19l3lkwrdc1-venus-cargo-notices-0.1.0/audit/observation.json`.
+- Binary at `/nix/store/66b53wcs1njhsxy6rs7cik29avsbp5xz-eon-venus-0.1.0/bin/.eon-venus-wrapped`
+  with SHA-256 `5430a479f0c3ad16166d804d7057b0666f9346b85b54f6e728f6eca73dad4e74`.
+- Package selection `--package eon-venus`.
+
+Historical (`eon-33cww.4.2`):
 
 Renewed on 2026-11-27 for `eon-33cww.4.2` to context
 `b6b92d4efb95d3e86a99ae4b71f7cdf19076dc874b5655a13dfa05ad4129901f`.
@@ -2166,6 +2223,18 @@ Binary `/nix/store/7sz2z1rbi2sgyk5w21bq8v7difbgnwnk-yazelix-venus-0.1.0/bin/.yaz
 - Result: 15 exact host exceptions; 4 exact unselected exceptions; zero unselected identities compiled in the build phase.
 
 ## venus-rune-preview
+
+Renewed for `eon-e3zjn` to context
+`225e1ffa479438e26cb4b28c78be9f95570676e85508a35cb399e67fde44530a`
+from `2aaa6655…`.
+
+- Source at `/nix/store/bqyfarn1xv37f43bq8k026abkc3ppzi5-source`.
+- Observation at `/nix/store/f4my7rw9d59ri83zza3k2vkmlfw7fg9r-venus-rune-preview-cargo-notices-0.1.0/audit/observation.json`.
+- Binary at `/nix/store/aadb5d0c34pn3crm8ml5pvwlyw4avhvg-venus-rune-preview-0.1.0/bin/.venus-rune-candidate-wrapped`
+  with SHA-256 `e03d9f0e731446a0851b916ef4d5d4f96f4a50b83fc9bfab07aff9de63e70c2c`.
+- Package selection `--package eon-venus --bin venus-rune-candidate --features candidate-rune`.
+
+Historical (`eon-33cww.4.2`):
 
 Renewed on 2026-11-27 for `eon-33cww.4.2` to context
 `277865958ad25eeac6b83d6df50b306b18c52ede98d11a641a2c9d232f7ee712`.

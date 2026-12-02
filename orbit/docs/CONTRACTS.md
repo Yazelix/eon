@@ -1841,7 +1841,7 @@ The current corpus groups three accepted tests in
 command without copying their stimuli or expectations:
 
 ```sh
-nix develop -c eon-test -p yazelix-orbit --test lifecycle conformance_
+nix develop -c eon-test -p eon-orbit --test lifecycle conformance_
 ```
 
 The command runs the `libghostty-vt` and Ghostty pins recorded in

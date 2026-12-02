@@ -32,8 +32,8 @@ fn main() {
             .expect("BEND_SOURCE_DIR must name the pinned Bend source, as the dev shell sets it"),
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let c = out.join("yazelix-orbit-worker.c");
-    let worker = out.join("yazelix-orbit-worker");
+    let c = out.join("eon-orbit-worker.c");
+    let worker = out.join("eon-orbit-worker");
     run(Command::new("bun")
         .env("BEND_NO_TELEMETRY", "1")
         .arg(bend.join("bend2/main.ts"))

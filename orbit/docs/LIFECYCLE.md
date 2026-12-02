@@ -2,7 +2,7 @@
 
 ## Run the server
 
-`yazelix-orbit serve` runs one Session in the foreground. Inside `nix develop`,
+`eon-orbit serve` runs one Session in the foreground. Inside `nix develop`,
 from `orbit/`:
 
 ```sh
@@ -32,8 +32,8 @@ session exit.
 
 ### Local socket and management
 
-The default socket is `$XDG_RUNTIME_DIR/yazelix-orbit/orbit.sock`, falling back
-to `/tmp/yazelix-orbit-$UID/orbit.sock` when `$XDG_RUNTIME_DIR` is unset, empty
+The default socket is `$XDG_RUNTIME_DIR/eon-orbit/orbit.sock`, falling back
+to `/tmp/eon-orbit-$UID/orbit.sock` when `$XDG_RUNTIME_DIR` is unset, empty
 or relative. Its directory is private and user-owned;
 the socket mode is `0600`. Orbit:
 

@@ -6,6 +6,15 @@ remain canonical in `docs/CONTRACTS.md`, dependency decisions in
 
 ## Unreleased
 
+- The Orbit host ships as `eon-orbit` with its worker at
+  `libexec/eon-orbit/eon-orbit-worker`. The default standalone endpoint is
+  `$XDG_RUNTIME_DIR/eon-orbit/orbit.sock` for an absolute runtime directory,
+  or `/tmp/eon-orbit-UID/orbit.sock` otherwise (`eon-e3zjn`).
+  The new default breaks implicit pairing across the rename. A compatible
+  mixed pair can use an explicit socket path. ORBS, ORBF and management stay
+  unchanged. Venus follows the new default. Eon Runtime and Eon already pass
+  explicit managed sockets.
+
 - Desk approved current protocol versions in ORB-C3 and ORB-C11, the PTY and
   identity call notes in ORB-C14, and removal of the macOS deferral in ORB-C15
   on 2026-12-01 (`eon-grp8v`).

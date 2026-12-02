@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Venus ships as `eon-venus`. Standalone launch uses Orbit's renamed
+  default socket directory (`eon-e3zjn`).
+
 - Desk approved the platform Open modifiers in VEN-C5 and the beta re-proof
   reference and host-label condition in VEN-C21 on 2026-12-01 (`eon-grp8v`).
 
