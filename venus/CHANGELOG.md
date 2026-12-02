@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Desk approved the platform Open modifiers in VEN-C5 and the beta re-proof
+  reference and host-label condition in VEN-C21 on 2026-12-01 (`eon-grp8v`).
+
 - Desk approved contract wording for recoverable input errors, Present,
   popup presentation, dialog focus and shortcut routing, and Eon Bar data
   ownership on 2026-12-01 (VEN-C4, VEN-C14, VEN-C18, VEN-C20, VEN-C21,

@@ -6,6 +6,10 @@ remain canonical in `docs/CONTRACTS.md`, dependency decisions in
 
 ## Unreleased
 
+- Desk approved current protocol versions in ORB-C3 and ORB-C11, the PTY and
+  identity call notes in ORB-C14, and removal of the macOS deferral in ORB-C15
+  on 2026-12-01 (`eon-grp8v`).
+
 - Desk approved the lease input validation order (ORB-C5),
   interactive resource writes on exit (ORB-C16), and malformed requests and
   raw directory bytes in lease reads (ORB-C17) on 2026-12-01 (`eon-28737`).

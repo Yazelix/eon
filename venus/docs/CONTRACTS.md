@@ -132,6 +132,7 @@ re-proved when that platform or feature is next touched.
   delegation) by `eon-onvk0`: plain-text loopback hosts with a port
   (`localhost`, `127.0.0.1`, `[::1]`) are detected and targeted as `http://`,
   controlled by `[terminal] detect_local_hosts`.
+  Amended on 2026-12-01 (approved by eon-desk, item 3) by `eon-grp8v`: Open modifier on Linux and macOS.
 - **Consumer/trigger:** A Venus user hovers an Orbit-authored OSC 8 link or a
   plain-text HTTP/HTTPS URL or loopback host and port in visible terminal text,
   or explicitly activates one.
@@ -168,9 +169,10 @@ re-proved when that platform or feature is next touched.
 - **Failures:** Attachment, geometry, presentation, focus, occlusion, or scroll
   changes retire link actions. An output revision keeps a target that stays
   over the same cells with the same URI and retires any other; the hovered
-  target is re-derived in the new frame. A captured release without Ctrl is
-  consumed without activation. Opening accepts at most 4096 bytes of ASCII
-  HTTP/HTTPS URI syntax with a host and without credentials. Copy accepts bounded
+  target is re-derived in the new frame. A captured release without the Open
+  modifier (Ctrl on Linux, Command on macOS) is consumed without activation.
+  Opening accepts at most 4096 bytes of ASCII HTTP/HTTPS URI syntax with a
+  host and without credentials. Copy accepts bounded
   target text without control characters. Unsupported or malformed targets,
   missing native handlers, and launch failures/timeouts have bounded visual and
   accessible notices. No URI is opened on hover or keyboard focus. A success
@@ -2040,6 +2042,7 @@ re-proved when that platform or feature is next touched.
   `492127bd08e2ad47e9565443d9ee23c218b8b6c1`, and the Venus tests for its
   static AccessKit node and keyboard traversal.
   Amended on 2026-12-01 (approved by eon-desk, item 13) by `eon-28737`: quota and system reading ownership.
+  Amended on 2026-12-01 (approved by eon-desk, item 4) by `eon-grp8v`: beta re-proof bead and host-label condition.
 - **Consumer:** One person using a Venus surface controlled by a full Eon
   workspace.
 - **Trigger:** The person points at, focuses, or activates the session header;
@@ -2375,8 +2378,8 @@ re-proved when that platform or feature is next touched.
     and session label, badge pulse geometry, and the software-adapter motion guard.
 - **Open proof:** Pending re-proof in this repository: compositor window drag
   from the empty header region, narrow-width captures, and AT-SPI header order.
-  Re-proof of VEN-C21 on the beta candidate is pending under eon-igae.7.4,
-  after the host-label amendment in eon-remote-workspaces-52i4.3.
+  Re-proof of VEN-C21 on the beta candidate is pending under `eon-igae.7.4.1`.
+  It includes the host label only if `eon-remote-workspaces-52i4.3` lands first.
 
 ## VEN-C22 — Codex quota fact chip
 

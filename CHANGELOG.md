@@ -5,6 +5,10 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- Document when `eon report` shows XDG base directories as `~` paths and
+  when it redacts them. The CLI contract covers the missing `created` field
+  for Editor-popup `edit`, the confirmed session-close recheck, and the 8 MiB
+  text limit for `History` replies (EON-C1, EON-C10, `eon-grp8v`).
 - Document NVIDIA cooldowns per `XDG_RUNTIME_DIR` and exit-4 `missing-supervisor`
   when an outside caller's supervisor is absent (EON-C32, EON-C35, `eon-28737`).
 - On macOS, `eon update`'s `[y/N]` question waits for the answer instead of

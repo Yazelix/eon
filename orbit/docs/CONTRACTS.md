@@ -180,8 +180,8 @@ rule keeps its wire representation.
     the slot free for the named process. A recycled process ID cannot match,
     because its start identity differs.
 - **Owner:** Orbit's Bend admission policy and Rust socket transport with
-  canonical `orbit-protocol` ORBS v7; the named process comes from management
-  v5 (ORB-C13), and the peer process ID and start identity come from Orbit's
+  canonical `orbit-protocol` ORBS v15; the named process comes from management
+  v10 (ORB-C13), and the peer process ID and start identity come from Orbit's
   isolated Linux and Darwin peer-credential and process-start mechanics.
 - **Consumes:** Canonical ORBS v7 behavior, preserved through ORBS v15; Venus
   and Eon consume it in this repository.
@@ -251,6 +251,7 @@ rule keeps its wire representation.
       the popup's shell and the tab's shell again after `eon attach`, each
       read back with `eon pane read`, and `eon pane send --enter` ran a
       command in the hidden shell.
+  - Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: ORBS v15 and management v10 in Owner.
 
 ## ORB-C4 — Coherent ordered presentation
 
@@ -858,7 +859,7 @@ rule keeps its wire representation.
   client.
 - **Owner:** Orbit's Rust host, which captures and transports the writes, and
   its Bend session policy, which orders and bounds them, with libghostty
-  normalized effects and canonical ORBS v7.
+  normalized effects and canonical ORBS v15.
 - **Consumes:** Canonical ORBS v15.
 - **Boundary:** Ordinary clipboard delivery, Wayland without data-control,
   broader compositors, and non-Linux policy remain unproved.
@@ -879,6 +880,7 @@ rule keeps its wire representation.
       fills a non-reading client's queue with writes, which ends the
       attachment; a new client receives none of them.
     - Workspace suite
+  - Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: ORBS v15 in Owner.
 
 ## ORB-C12 — Bounded Session shutdown
 
@@ -1103,9 +1105,10 @@ rule keeps its wire representation.
   input, canonical protocols, and presentation frames used on Linux preserve the
   native platform-sensitive parts of ORB-C1 through ORB-C13. Shared Unix logic
   owns PTY, process-group, signal, polling, descriptor, resize, EOF, socket,
-  permission, and cleanup behavior; libc supplies the OS ioctl values and
-  isolated Darwin peer and process-start identity calls. ORB-C13 management
-  preserves the same platform-neutral authority and failure contract.
+  permission, and cleanup behavior. For PTY and identity work, rustix supplies
+  the PTY ioctls, and libc supplies isolated Darwin peer, process-start and
+  foreground-group calls. ORB-C13 management preserves the same
+  platform-neutral authority and failure contract.
 - **Important failures:** Unsupported Darwin mechanics, unsafe endpoint or peer
   identity, incompatible libghostty behavior, lifecycle mismatch, or incomplete
   native evidence fails explicitly. Target evaluation or compilation alone is
@@ -1171,6 +1174,7 @@ rule keeps its wire representation.
       [`orbit-management-lease`](../tests/real_pty/management_lease.rs)
       exercises the Darwin `getpeereid` peer identity; on macOS the real-PTY
       checks use `lsof` where Linux reads `/proc`.
+  - Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: PTY ioctls and Darwin identity calls.
 - **Open proof:** [`orbit-unreaped-stop`](../tests/real_pty/unreaped_stop.rs)
   holds the child unreaped with Linux's `PTRACE_SEIZE`, which macOS lacks, so
   a Stop whose child cannot be reaped is checked on Linux only. Tests and
@@ -1376,8 +1380,7 @@ rule keeps its wire representation.
   the program in Orbit, and no notifications; no OSC 9, 99 or 777 handling; no
   records across Orbit restarts. Portability: the background count uses an
   isolated Linux (`/proc`) and Darwin (libproc) mechanism in Orbit's platform
-  seam; everything else is POSIX (`tcgetpgrp`, the PTY), and macOS stays
-  deferred.
+  seam. Everything else is POSIX (`tcgetpgrp`, the PTY).
 - **Proof:** Approved on 2026-10-21 (draft 15 on
   `eon-agent-sidebar-yx8.1`). `eon-agent-sidebar-yx8.4` stores the records
   and decides their lifetime; `eon-agent-sidebar-yx8.5` serves the
@@ -1461,6 +1464,11 @@ rule keeps its wire representation.
       command returned, and a Nushell builtin left it idle.
     - Management v8 census evidence is recorded in `eon-v0gvq` #7347.
       Installed Linux candidate `063b64d5`, landing `6bae3c65`.
+  - Amended on 2026-12-01 (approved by eon-desk, item 3) by `eon-grp8v`: remove the macOS deferral.
+    Darwin candidate run `45695256680` covered Orbit's real-PTY suite on the
+    reviewed tree `c1ff6be0` for `eon-pane-send-key-vlgu0` (landed in
+    `c6e9762b`). The `orbit-program-status` check covered status records,
+    foreground sampling and the management census.
 - **Open proof:** Beta re-proof remains open in `eon-igae.7.4.2`.
 
 ## ORB-C16 — Static graphics resource plane
