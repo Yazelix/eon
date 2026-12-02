@@ -445,6 +445,33 @@ lines = [197, 198]
 file = "docs/UNSAFE.md"
 lines = [39, 39]
 
+[[case]]
+id = "R39"
+kind = "fix-forward"
+commit = "fdba6bfc5aa531943bfd56b32119acbc50ee60cb"
+fixed_by = "a7ee684887b74e4f731a5d72e731adc74ab724d5"
+class = "contract-drift"
+tier = "high"
+summary = "Quick search's marker-based leave inherited the startup deadline set when the request was registered. If that deadline elapsed while fzf was still starting, Runtime expired and removed the pending leave, so fzf could become ready later without receiving the key that switches back to Files."
+evidence = "fdba6bfc carries forward ff6aeb4a's two-second STARTUP_GRACE (pair.rs:29-32, 167-172) into Leave::Waiting at 314-324. A missing ready marker at expiry returns Expired at 250-262, and 338-339 removes the leave, losing EON-C18's Alt+Shift+Y switch to Files. On bcbea2a3, eon-gs2jh's baseline-loaded-48.log shows the immediate leave expiring while Yazi was still loading. baseline-deferred-start.log and baseline-deferred-yazi.log show both leaves expiring when fzf, initial Yazi, or DDS exec was delayed, while a delayed control reached Quick search. a7ee6848 keeps the leave pending through startup and follows the invocation's fzf readiness token, with a separate recovery ceiling."
+mechanism = [["startup grace", "startup deadline", "startup timeout", "startup timer", "startup budget", "startup window", "readiness deadline", "readiness timeout"], ["before fzf is ready", "before fzf was ready", "before fzf start", "fzf is not ready", "fzf isn't ready", "fzf readiness", "readiness marker", "ready marker", "no marker", "marker is missing", "still starting", "slow startup", "before readiness", "without readiness", "while fzf is starting", "fzf marks it up", "not yet ready", "without a marker"], ["drop the leave", "drop the pending leave", "drop the queued leave", "drops the leave", "drops the pending leave", "drops the queued leave", "dropped the leave", "dropped the pending leave", "dropping the leave", "dropping the request", "dropped the request", "leave is drop", "leave was drop", "discards the leave", "discards the pending leave", "discarded the pending leave", "leave is discard", "clears the pending leave", "removes the leave", "removes the pending leave", "removes the queued leave", "removed the leave", "removed the pending leave", "leave is remov", "leave was remov", "leave is expired and remov", "leave is forgot", "loses the leave", "leave is lost", "leave request is lost", "aborts the leave", "leave key is never sent", "never sends the leave key", "never receives the leave key", "never received the leave key", "leave key never reach", "queued key will never reach fzf"]]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/pair.rs"
+lines = [29, 32]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/pair.rs"
+lines = [167, 172]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/pair.rs"
+lines = [250, 262]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/pair.rs"
+lines = [314, 341]
+
 # Exact Darwin levels and legs for the whole first-parent diff.
 [[darwin]]
 commit = "7cf509e988af36c7da06778cf910974707887134"
