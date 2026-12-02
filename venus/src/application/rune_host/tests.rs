@@ -98,6 +98,14 @@ fn venus_follows_presents_with_its_own_exit_on_the_same_lane() {
     assert!(control.control(UserEvent::Present));
     control.exit();
     assert_eq!(recorder.calls(), ["attention", "close"]);
+    control.quit();
+    assert_eq!(recorder.calls(), ["attention", "close", "quit"]);
+
+    let live = new_control(&recorder);
+    live.bind(recorder.clone());
+    live.quit();
+    live.exit();
+    assert_eq!(recorder.calls(), ["attention", "close", "quit", "quit"]);
 }
 
 pub(super) fn host_before_window(
@@ -230,6 +238,33 @@ fn window_loss_exits_without_quit_or_a_second_close() {
     assert!(!quit_prompt_open(&host.app), "window loss is not Quit");
     assert_eq!(host.app.quit, QuitProgress::Idle);
     assert!(ended.calls().is_empty(), "Rune is already closing it");
+}
+
+#[test]
+fn raw_window_loss_retires_the_lane_and_quits_once() {
+    let spec = || AppSpec::new("test", (960.0, 600.0), || (), |_, _| grid_view());
+    let (_, lane) = App::new(spec()).window(rune::WindowSpec::new("session", spec()));
+    for (has_window, error) in [(true, None), (false, None), (true, Some("pending error"))] {
+        let ended = Recorder::default();
+        let quit = {
+            let ended = ended.clone();
+            move || ended.push("quit")
+        };
+        let mut host = if has_window {
+            busy_host(quit)
+        } else {
+            host_before_window(&["orbit.sock"], "stdin-ready-focus-v2", quit)
+        };
+        host.control.bind(lane.clone());
+        host.app.fatal_error = error.map(str::to_owned);
+        assert!(host.native_event(&WindowEvent::Destroyed, &mut Tx::default()));
+        assert!(host.closing && host.control.lane().is_none());
+        assert_eq!(host.failure.get().as_deref(), error);
+        host.native_event(&WindowEvent::Destroyed, &mut Tx::default());
+        assert_eq!(ended.calls(), ["quit"]);
+        assert_eq!(host.app.quit, QuitProgress::Idle);
+        assert!(!quit_prompt_open(&host.app));
+    }
 }
 
 #[test]
@@ -665,6 +700,7 @@ fn fatal_failure_withdraws_admission_and_releases_the_renderer() {
         .publish(host.app.presentation.candidate(Some(1)));
     host.fail("first renderer error".into());
     host.fail("later error".into());
+    host.native_event(&WindowEvent::Destroyed, &mut Tx::default());
     assert_eq!(host.failure.get().as_deref(), Some("first renderer error"));
     assert!(!host.control.admitted.load(Ordering::Acquire));
     assert!(!host.app.presentation.has_presented_geometry());

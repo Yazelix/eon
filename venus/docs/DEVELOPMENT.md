@@ -112,6 +112,8 @@ The candidate uses Rune's upstream `App::on_close_request` from anomalyco/rune#2
 Venus defers native close requests to its workspace lifecycle policy. The
 separate AppKit `App::on_quit_request` hook still routes application Quit to
 that policy. Programmatic close and control EOF use the teardown path.
+If AppKit delivers `Destroyed` without a close request, Venus retires the
+Rune window lane and exits through `AppHandle::quit`.
 
 On Linux it requires `WAYLAND_DISPLAY` before creating the event loop. Rune
 uses winit's Wayland backend with X11 disabled. On macOS both hosts use the

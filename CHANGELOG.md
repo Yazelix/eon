@@ -5,6 +5,8 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- If macOS destroys a Rune window without a close request, Venus exits and its
+  terminals stay available to reattach (`eon-di43z`).
 - Callerless `eon quit` leaves eonbase terminals running on a shared runtime
   root. If it cannot establish a peer's product, it refuses and shows the
   command that stops that window or explains why it cannot stop it

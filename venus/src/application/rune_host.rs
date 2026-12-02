@@ -12,7 +12,7 @@
 //! - `on_focus`, `on_visibility` are `Focused` and `Occluded`;
 //! - a native close request (and macOS Quit) is `CloseRequested`: Venus decides (detach, or quit
 //!   with consent) and Rune always defers, so no native callback stops Orbit or exits by itself;
-//! - `on_close` (the window going) is `Destroyed`: exit, never Quit;
+//! - `on_close` records orderly teardown; raw `Destroyed` retires the lane and exits the app;
 //! - `AppSpec::poll`, which runs at every frame and wake, ends the turn as `about_to_wait` does,
 //!   and asks a wake only for the next deadline, so Venus sleeps at rest;
 //! - presentation control runs on its own thread and calls the session window's handle
@@ -188,9 +188,10 @@ pub(super) struct Control<L> {
     lane: Mutex<Option<L>>,
     /// `present_admitted` for the window now, kept by the UI thread after every callback.
     admitted: AtomicBool,
-    /// A committed exit takes precedence over late renderer failures.
+    /// A committed exit takes precedence over late renderer failures. Under the lane lock,
+    /// an exiting control with a lane has queued a close; without a lane it has queued app quit.
     exiting: AtomicBool,
-    /// Ends the app before any window exists.
+    /// Ends the app when it has no usable window lane.
     quit: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -211,16 +212,23 @@ impl<L: Lane> Control<L> {
     /// The session window's lane, from Rune's `on_window`. Requests sent on a Rune handle before
     /// its window exists are queued and run in order when it does.
     pub(super) fn bind(&self, lane: L) {
-        *self.lane() = Some(lane);
+        let mut slot = self.lane();
+        if !self.exiting.load(Ordering::Acquire) {
+            *slot = Some(lane);
+        }
     }
 
     pub(super) fn admit(&self, admitted: bool) {
         self.admitted.store(admitted, Ordering::Release);
     }
 
-    fn retire(&self) {
+    fn quit(&self) {
+        let mut lane = self.lane();
+        let was_bound = lane.take().is_some();
         self.admit(false);
-        self.lane().take();
+        if !self.exiting.swap(true, Ordering::AcqRel) || was_bound {
+            (self.quit)();
+        }
     }
 
     /// A presentation control event, on the control thread; false ends the reader.
@@ -254,11 +262,12 @@ impl<L: Lane> Control<L> {
     /// Closes the session window on its lane, after every Present sent before it. Before the
     /// window exists, no Present can have been sent, and the app ends at once.
     pub(super) fn exit(&self) {
+        let lane = self.lane();
         if self.exiting.swap(true, Ordering::AcqRel) {
             return;
         }
         self.admit(false);
-        match &*self.lane() {
+        match &*lane {
             Some(lane) => lane.close(),
             None => (self.quit)(),
         }
@@ -420,6 +429,11 @@ impl FrameHandoff {
             rows.borrow_mut().clear();
         }
     }
+
+    fn end_diagnostics(&self) {
+        drop(self.timings.take());
+        self.trace.take();
+    }
 }
 
 /// Native facts that arrive before the first frame makes Venus's window, kept latest-only and
@@ -491,7 +505,7 @@ pub(crate) struct Host {
     proof: Option<recovery_probe::Probe>,
     mismatches: [Option<(String, bool)>; PARTS],
     popup_header: Option<PopupHeader>,
-    /// Rune is closing the window: an exit needs no second close.
+    /// The window is closing or gone: an exit needs no second close.
     closing: bool,
     storms: Storms,
 }
@@ -559,7 +573,6 @@ impl Host {
     /// window its title. True when the view must redraw.
     fn finish_with_deadline(&mut self, tx: &mut Tx, deadline: Option<Instant>) -> bool {
         if self.check_failure() {
-            tx.quit();
             return false;
         }
         if self.frames.animating.get()
@@ -664,6 +677,16 @@ impl Host {
 
     fn native_event(&mut self, event: &WindowEvent, tx: &mut Tx) -> bool {
         match event {
+            WindowEvent::Destroyed if !self.closing => {
+                self.closing = true;
+                if !self.check_failure() {
+                    self.control.quit();
+                }
+                self.frames.discard();
+                self.frames.end_diagnostics();
+                tx.live_only();
+                return true;
+            }
             WindowEvent::KeyboardInput { .. }
             | WindowEvent::Ime(_)
             | WindowEvent::CursorEntered { .. }
@@ -1108,7 +1131,7 @@ impl Host {
     fn latch_failure(&mut self, message: String) {
         self.failed = true;
         self.failure.set(message);
-        self.control.retire();
+        self.control.quit();
         self.frames.discard();
         self.app.presentation.invalidate();
         self.app.terminal.deferred_selection.clear();
@@ -1121,12 +1144,9 @@ impl Host {
         self.app.native_requests = NativeRequests::default();
     }
 
-    /// There is no Tx in a compositor callback. App quit also works if Rune
-    /// has already removed the window and discarded its lane.
     fn fail(&mut self, message: String) {
         if !self.failed && !self.control.exiting.load(Ordering::Acquire) {
             self.latch_failure(message);
-            (self.control.quit)();
         }
     }
 
@@ -1571,9 +1591,6 @@ impl HostCompositor {
             self.frames.discard();
         }
         if !f.rt.state.begin() {
-            if f.rt.state.failed {
-                (f.rt.state.control.quit)();
-            }
             return Ok(());
         }
         if !cfg!(test) && loss.is_none() {
@@ -1876,15 +1893,14 @@ fn on_quit_request(host: &mut Host, tx: &mut Tx) -> QuitResponse {
     QuitResponse::Defer
 }
 
-/// The window is going: exit, as winit's `Destroyed`; never a Quit, and no second close.
+/// Rune is already closing the window. Record teardown without requesting another close.
 fn on_close(host: &mut Host, tx: &mut Tx) {
     host.closing = true;
     host.frames.discard();
     if host.begin() {
         host.window_event(WindowEvent::Destroyed);
     }
-    drop(host.frames.timings.take());
-    host.frames.trace.take();
+    host.frames.end_diagnostics();
     host.finish_live(tx);
 }
 
