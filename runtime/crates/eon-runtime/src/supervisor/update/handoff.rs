@@ -4,12 +4,16 @@
 use super::{Target, import, preflight, validate_handoff_target};
 use crate::{
     Inputs, LaunchFacts,
-    checkpoint::{Header, update::Scope},
+    checkpoint::{
+        Header,
+        recovery::{AdoptionRepair, checkpoint_conflict, confirm_target},
+        update::Scope,
+    },
     control::{ControlListener, PrivateListener},
     diagnostics::DiagnosticLog,
     generation::{Identity, NamespaceLock, current_generation, generation_directory},
     platform,
-    private_file::{Kind as Object, owned},
+    private_file::{self, Kind as Object, PublishError, Stage, owned},
     sessions::{AttachName, RunningSession, validate_carried_lease},
     supervisor::{
         GenerationCleanup, LaunchMode, LaunchOptions, LifecycleLock, SESSION_CLEANUP_TIMEOUT,
@@ -21,8 +25,8 @@ use crate::{
     windows::{WINDOW_RUNTIME, runtime_window},
 };
 use eon_workspace_protocol::update::{
-    Carry, Code, HEADER_BYTES, Kind, Operation, Outcome, Preflight, Refused, TargetCheck, Updated,
-    UpdatedPresentation, valid_id35,
+    Adoption, Carry, Code, HEADER_BYTES, Kind, MAX_DETAIL_BYTES, Operation, Outcome, Preflight,
+    Refused, TargetCheck, Updated, UpdatedPresentation, UpdatedSave, valid_id35,
 };
 use orbit_protocol::management::{self, LiveIdentity, ObjectIdentity, Record};
 use rustix::{
@@ -53,10 +57,11 @@ use std::{
 pub(crate) const RESUME_UPDATE: &str = "--update-resume";
 const PREFIX: &[u8; 6] = b"EONH\x01\0";
 const HOSTS: usize = 256;
-const CAP: usize = 17_975_533;
+const CAP: usize = 17_975_557;
 const _: () = assert!(
     CAP == 18
         + (4 + 12 + 8192)
+        + 24
         + (4 + 12 + 16 * 1024 * 1024 + 128 * 1024)
         + 132
         + 53
@@ -346,19 +351,22 @@ struct Lease {
 }
 
 struct Envelope {
-    carry: Carry,
     check: TargetCheck,
     lifecycle: Descriptor,
     namespace: Descriptor,
     control: Listener,
     update: Listener,
-    reply: Descriptor,
     venus: Option<Venus>,
     leases: Vec<Lease>,
 }
 
-impl Envelope {
-    fn read(bytes: &[u8], handoff: RawFd) -> io::Result<Self> {
+struct ReplyDescriptor {
+    socket: Descriptor,
+    peer: (libc::pid_t, libc::uid_t),
+}
+
+impl<'a> Reader<'a> {
+    fn prefix(bytes: &'a [u8], handoff: RawFd) -> io::Result<(Self, Carry, ReplyDescriptor)> {
         let mut reader = Reader {
             bytes,
             numbers: HashSet::from([handoff]),
@@ -373,14 +381,29 @@ impl Envelope {
         }
         let carry = Carry::decode(reader.frame(HEADER_BYTES + Kind::Carry.bound())?)
             .map_err(io::Error::other)?;
+        let socket = reader.descriptor()?;
+        let peer = (
+            i32::from_le_bytes(reader.array()?),
+            u32::from_le_bytes(reader.array()?),
+        );
+        if reader.array::<16>()? != carry.request || peer.1 != effective_uid() {
+            return Err(invalid(
+                "inherited Update reply does not match its request or user",
+            ));
+        }
+        Ok((reader, carry, ReplyDescriptor { socket, peer }))
+    }
+}
+
+impl Envelope {
+    fn read(reader: &mut Reader<'_>) -> io::Result<Self> {
         let check = TargetCheck::decode(reader.frame(HEADER_BYTES + Kind::TargetCheck.bound())?)
             .map_err(io::Error::other)?;
         let lifecycle = reader.descriptor()?;
         let namespace = reader.descriptor()?;
-        let control = Listener::read(&mut reader)?;
-        let update = Listener::read(&mut reader)?;
-        let reply = reader.descriptor()?;
-        let venus = Venus::read(&mut reader)?;
+        let control = Listener::read(reader)?;
+        let update = Listener::read(reader)?;
+        let venus = Venus::read(reader)?;
         let count = usize::from(u16::from_le_bytes(reader.array()?));
         if count == 0 || count > HOSTS || count != check.hosts.len() {
             return Err(invalid(
@@ -408,13 +431,11 @@ impl Envelope {
             return Err(invalid("trailing bytes in update handoff"));
         }
         Ok(Self {
-            carry,
             check,
             lifecycle,
             namespace,
             control,
             update,
-            reply,
             venus,
             leases,
         })
@@ -556,16 +577,19 @@ pub(super) fn begin(
         bytes.extend(std::process::id().to_le_bytes());
         bytes.extend(process_start()?.to_le_bytes());
         write_frame(&mut bytes, &carry.encode().map_err(io::Error::other)?);
+        let respond = reply.stream().as_fd();
+        Descriptor::write(&mut bytes, respond)?;
+        bytes.extend(reply.peer.0.to_le_bytes());
+        bytes.extend(reply.peer.1.to_le_bytes());
+        bytes.extend(carry.request);
         write_frame(&mut bytes, &check.encode().map_err(io::Error::other)?);
 
         let lifecycle = owner.lifecycle.as_fd();
         let namespace = namespace.lock().as_fd();
-        let respond = reply.stream().as_fd();
         Descriptor::write(&mut bytes, lifecycle)?;
         Descriptor::write(&mut bytes, namespace)?;
         Listener::write(&mut bytes, &owner.control.0)?;
         Listener::write(&mut bytes, &listener.0)?;
-        Descriptor::write(&mut bytes, respond)?;
         let mut descriptors = vec![
             lifecycle,
             namespace,
@@ -676,15 +700,68 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
     for directory in [&root, &root.join("generations"), &runtime] {
         validate_private_directory(directory).map_err(invalid)?;
     }
-    let envelope = Envelope::read(&read_file(handoff, &runtime)?, handoff)?;
+    let bytes = read_file(handoff, &runtime)?;
+    let (mut reader, carry, descriptor) = Reader::prefix(&bytes, handoff)?;
+    let update_path = runtime.join(update::SOCKET);
+    let reply_live = descriptor.socket.socket(false, |fd| {
+        let address = UnixStream::from(fd.try_clone_to_owned()?).local_addr()?;
+        if carry.lifetime != generation
+            || address.as_pathname().map(Path::as_os_str) != Some(update_path.as_os_str())
+        {
+            return Err(invalid(
+                "inherited reply does not belong to this lifetime's update.sock",
+            ));
+        }
+        match platform::peer_identity(fd) {
+            Ok(peer) if peer == descriptor.peer => Ok(!carry.reply_sent),
+            Err(error)
+                if error.kind() == io::ErrorKind::NotConnected && platform::stream_closed(fd)? =>
+            {
+                Ok(false)
+            }
+            _ => Err(invalid(
+                "inherited Update reply peer cannot be authenticated",
+            )),
+        }
+    })?;
+    let mut reply = reply_live.then_some(Reply::inherited(
+        descriptor.socket.take()?.into(),
+        descriptor.peer,
+    ));
+    let request = carry.request;
+    let result = Envelope::read(&mut reader).and_then(|envelope| {
+        adopt(
+            inputs, carry, envelope, handoff, &root, &runtime, &mut reply,
+        )
+    });
+    if let Err(error) = &result
+        && let Some(reply) = reply
+    {
+        reply.commit(Err(refusal(
+            request,
+            Code::Internal,
+            format!("cannot restore the supervisor: {error}"),
+        )));
+    }
+    result
+}
+
+fn adopt(
+    inputs: &Inputs,
+    carry: Carry,
+    envelope: Envelope,
+    handoff: RawFd,
+    root: &Path,
+    runtime: &Path,
+    reply: &mut Option<Reply>,
+) -> io::Result<i32> {
+    let generation = carry.lifetime.as_str();
     let Envelope {
-        carry,
         check,
         lifecycle,
         namespace,
         control,
         update,
-        reply,
         venus,
         leases,
     } = envelope;
@@ -700,7 +777,7 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
         }),
         _ => false,
     };
-    let previous = Identity::read(&runtime)
+    let previous = Identity::read(runtime)
         .map_err(invalid)?
         .ok_or_else(|| invalid("resume lifetime has no identity record"))?;
     let build = current_generation(inputs).map_err(invalid)?;
@@ -748,7 +825,7 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
     let mut target = Target {
         inputs,
         settings: &settings,
-        root: &root,
+        root,
         generation,
         base: &base,
         registry: Some(registry),
@@ -760,23 +837,6 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
     let update_path = runtime.join(update::SOCKET);
     control.validate(&control_path)?;
     update.validate(&update_path)?;
-    let reply_live = reply.socket(false, |fd| {
-        let address = UnixStream::from(fd.try_clone_to_owned()?).local_addr()?;
-        if address.as_pathname().map(Path::as_os_str) != Some(update_path.as_os_str()) {
-            return Err(invalid("inherited reply does not belong to update.sock"));
-        }
-        match platform::peer_identity(fd) {
-            Ok((_, uid)) if uid == effective_uid() => Ok(!carry.reply_sent),
-            Err(error)
-                if error.kind() == io::ErrorKind::NotConnected && platform::stream_closed(fd)? =>
-            {
-                Ok(false)
-            }
-            _ => Err(invalid(
-                "inherited Update reply peer cannot be authenticated",
-            )),
-        }
-    })?;
     if let Some(venus) = &venus {
         venus.validate()?;
     }
@@ -788,14 +848,14 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
                 if !fcntl_getfl(fd)?.contains(OFlags::NONBLOCK) {
                     return Err(invalid("inherited lease is not nonblocking"));
                 }
-                validate_carried_lease(fd, &runtime, generation, host, lease.record, lease.identity)
+                validate_carried_lease(fd, runtime, generation, host, lease.record, lease.identity)
                     .map_err(invalid)
             })?;
             Ok((lease.fd, candidate))
         })
         .collect::<io::Result<Vec<_>>>()?;
     platform::require_waitable_children()?;
-    let lifecycle_path = supervisor_lock_path(&root, generation);
+    let lifecycle_path = supervisor_lock_path(root, generation);
     let namespace_path = root.join("launch.lock");
     for (fd, path) in [(&lifecycle, &lifecycle_path), (&namespace, &namespace_path)] {
         verify_lock(fd, path)?;
@@ -803,11 +863,9 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
 
     let lifecycle = LifecycleLock::from(File::from(lifecycle.take()?));
     let namespace =
-        NamespaceLock::inherited(&root, LifecycleLock::from(File::from(namespace.take()?)));
+        NamespaceLock::inherited(root, LifecycleLock::from(File::from(namespace.take()?)));
     let mut control = ControlListener(control.take(&control_path)?);
     let mut update = UpdateListener(update.take(&update_path)?);
-    let reply = Reply::inherited(reply.take()?.into());
-    let reply = reply_live.then_some(reply);
     let venus = venus
         .map(|venus| -> io::Result<_> {
             Ok((
@@ -832,7 +890,6 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
             RunningSession::resume_lease(candidate, stream, host, log.orbit_directory().ok())
         })
         .collect();
-    let mut ownership_uncertain = false;
     let restore = (|| {
         if update::fault("restore") {
             return Err(invalid("injected restore failure"));
@@ -857,7 +914,7 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
             })
             .transpose()?;
         #[cfg(test)]
-        tests::verify_child_inheritance(&root, venus.as_ref())?;
+        tests::verify_child_inheritance(root, venus.as_ref())?;
         let next = Identity {
             active_build: build.clone(),
             active_launcher: crate::generation::installed_launcher(inputs),
@@ -866,11 +923,14 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
         // Both namespace and lifecycle locks are still ours. Match the canonical
         // source checkpoint against the sealed exchange before changing ownership.
         let checkpoint_path = runtime.join("recovery.checkpoint");
-        let (bytes, object) =
-            crate::private_file::read(&checkpoint_path, crate::checkpoint::MAX_BYTES)
-                .map_err(invalid)?
-                .ok_or_else(|| invalid("the source recovery checkpoint is absent"))?;
-        let mut source = crate::checkpoint::Checkpoint::decode(&bytes, &scope.header, &[])
+        let readback = || private_file::read_pinned(&checkpoint_path, crate::checkpoint::MAX_BYTES);
+        let original = readback()
+            .map_err(invalid)?
+            .ok_or_else(|| invalid("the source recovery checkpoint is absent"))?;
+        let is_original = |disk: Option<&private_file::ReadFile>| {
+            disk.is_some_and(|disk| disk.object == original.object && disk.bytes == original.bytes)
+        };
+        let mut source = crate::checkpoint::Checkpoint::decode(&original.bytes, &scope.header, &[])
             .map_err(io::Error::other)?;
         let (exchange, _) = crate::checkpoint::update::decode(&check.checkpoint, &scope)
             .map_err(io::Error::other)?;
@@ -899,134 +959,180 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
             .map_err(invalid)?;
         // Stage and sync B's bytes while both canonical files still name A.
         // Only the two renames straddle the ownership change.
-        use crate::private_file::{self, PublishError, Stage};
-        let mut changing_identity = false;
+        let directory = private_file::Directory::open(runtime).map_err(invalid)?;
         let published = private_file::publish_with(&checkpoint_path, &next_bytes, false, |stage| {
             #[cfg(test)]
             if stage == Stage::DirectorySync {
                 tests::adoption_directory_sync(&checkpoint_path)?;
             }
             if stage == Stage::Rename {
-                private_file::revalidate(&checkpoint_path, Some(object))?;
-                changing_identity = true;
-                namespace.publish_active(&previous, &next, &lifecycle)?;
+                private_file::revalidate(&checkpoint_path, Some(original.object))?;
+                namespace.publish_active(&previous, &next, &lifecycle, |_stage| {
+                    #[cfg(test)]
+                    if _stage == Stage::DirectorySync {
+                        tests::identity_adoption_directory_sync(&checkpoint_path)?;
+                    }
+                    Ok(())
+                })?;
                 #[cfg(test)]
-                if crate::update::fault("checkpoint-rename") {
+                if update::fault("checkpoint-rename") {
                     return Err(PublishError::Failed(
                         "injected checkpoint rename failure".into(),
+                    ));
+                }
+                directory.check()?;
+                if !is_original(readback()?.as_ref()) {
+                    return Err(PublishError::Failed(
+                        "the original checkpoint changed during identity publication".into(),
                     ));
                 }
             }
             Ok(())
         });
-        let mut pending_save = None;
-        if let Err(error) = published {
-            let detail = format!("cannot publish target recovery checkpoint: {error:?}");
-            if !changing_identity {
-                return Err(invalid(detail));
+        let mut owner = Identity::read(runtime);
+        let mut disk = readback();
+        let mut rollback_error = None;
+        if owner
+            .as_ref()
+            .is_ok_and(|owner| owner.as_ref() == Some(&next))
+            && disk.as_ref().is_ok_and(|disk| is_original(disk.as_ref()))
+        {
+            rollback_error = namespace
+                .publish_active(&next, &previous, &lifecycle, |_| Ok(()))
+                .err();
+            owner = Identity::read(runtime);
+            disk = readback();
+        }
+        let exact_target = disk
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .filter(|disk| disk.bytes == next_bytes);
+        let mut detail = match (published, exact_target) {
+            (Err(error), _) => Some(error.into_detail()),
+            (Ok(file), Some(target)) if matches!(&owner, Ok(Some(owner)) if owner == &next) => {
+                confirm_target(
+                    &checkpoint_path,
+                    &directory,
+                    target,
+                    Some(&file),
+                    || {
+                        owner = Identity::read(runtime);
+                        if matches!(&owner, Ok(Some(owner)) if owner == &next) {
+                            Ok(())
+                        } else {
+                            Err("private identity changed during checkpoint confirmation".into())
+                        }
+                    },
+                    |_| Ok(()),
+                )
+                .err()
+                .map(|error| error.to_string())
             }
-            ownership_uncertain = true;
-            if matches!(error, PublishError::Uncertain(_))
-                && crate::checkpoint::recovery::verify_published(&runtime, &next_bytes, Some(&next))
-                    .is_ok()
+            (Ok(_), _) => None,
+        };
+        match owner {
+            Ok(Some(owner)) if owner == next && directory.check().is_ok() => {}
+            Ok(Some(owner))
+                if owner == previous
+                    && disk.as_ref().is_ok_and(|disk| is_original(disk.as_ref()))
+                    && directory.sync().is_ok() =>
             {
-                log.note(&detail);
-                let notice = "target adopted; save unconfirmed. Resolve storage and make an explicit workspace change to confirm the save.";
-                state.start_pump.adoption_needs_sync(next.clone(), notice);
-                pending_save = Some(notice);
-            } else {
-                // Restore A only while its original checkpoint object and bytes still match.
-                // A failed rollback or conflicting readback cannot certify a pre-effect refusal.
-                if matches!(error, PublishError::Failed(_))
-                    && private_file::revalidate(&checkpoint_path, Some(object)).is_ok()
-                    && private_file::read(&checkpoint_path, crate::checkpoint::MAX_BYTES)
-                        .is_ok_and(|found| found.is_some_and(|(disk, _)| disk == bytes))
-                {
-                    let owner = Identity::read(&runtime).map_err(invalid)?;
-                    if owner.as_ref() == Some(&next) {
-                        namespace
-                            .publish_active(&next, &previous, &lifecycle)
-                            .map_err(invalid)?;
-                    }
-                    if crate::checkpoint::recovery::verify_published(
-                        &runtime,
-                        &bytes,
-                        Some(&previous),
-                    )
-                    .is_ok()
-                    {
-                        ownership_uncertain = false;
-                    }
+                return Err(invalid(
+                    detail.unwrap_or_else(|| "target adoption rolled back".into()),
+                ));
+            }
+            _ => {
+                let detail = format!(
+                    "cannot establish write ownership of lifetime {generation}; inspect {} before relaunching. {}",
+                    runtime.display(),
+                    detail
+                        .as_deref()
+                        .unwrap_or("identity or checkpoint could not be verified")
+                );
+                if let Some(reply) = reply.take() {
+                    reply.indeterminate(carry.request, detail.clone());
                 }
                 return Err(invalid(detail));
             }
         }
-        if let Err(error) = next.project_launcher(&runtime) {
+        if exact_target.is_none() {
+            let repair = if disk.as_ref().is_ok_and(|disk| is_original(disk.as_ref())) {
+                format!(
+                    "make an explicit workspace change to repair {}",
+                    checkpoint_path.display()
+                )
+            } else {
+                checkpoint_conflict(&checkpoint_path)
+            };
+            detail = Some(format!(
+                "{repair}. {}",
+                detail
+                    .as_deref()
+                    .unwrap_or("checkpoint readback differs from the target")
+            ));
+        }
+        if let Some(error) = rollback_error {
+            log.note(&format!(
+                "cannot roll back identity: {}",
+                error.into_detail()
+            ));
+        }
+        let pending_save = detail.map(|detail| {
+            let mut notice = format!("target adopted; save unconfirmed. {detail}");
+            notice.truncate(notice.floor_char_boundary(MAX_DETAIL_BYTES));
+            log.note(&notice);
+            state.start_pump.adoption_needs_sync(
+                AdoptionRepair {
+                    owner: next.clone(),
+                    source: (original.bytes, original.file),
+                    target: next_bytes,
+                },
+                &notice,
+            );
+            notice
+        });
+        if let Err(error) = next.project_launcher(runtime) {
             log.note(&error);
         }
         Ok((state, venus, pending_save))
     })();
     drop(namespace);
-    let (state, venus, pending_save) = match restore {
-        Ok(restored) => restored,
-        Err(error) => {
-            if ownership_uncertain {
-                return Err(invalid(format!(
-                    "{error}; cannot establish write ownership of lifetime {generation}; inspect {} before relaunching",
-                    runtime.display()
-                )));
-            }
-            if let Some(reply) = reply {
-                reply.commit(Err(refusal(
-                    carry.request,
-                    Code::Internal,
-                    format!("cannot restore the supervisor: {error}"),
-                )));
-            }
-            return Err(error);
-        }
-    };
-    let cleanup = GenerationCleanup::new(&runtime, &log);
+    let (state, venus, pending_save) = restore?;
+    let cleanup = GenerationCleanup::new(runtime, &log);
     control.0.enable_cleanup();
     update.0.enable_cleanup();
-    let last = if venus.is_some() || pending_save.is_some() {
-        // S5a (eon-t3fyd.11) must send UPDATED(ready) after target admission, before enabling Commit.
-        drop(reply);
-        Outcome {
-            request: carry.request,
-            operation: Operation::Commit,
-            refusal: None,
-            detail: match (pending_save, venus.is_some()) {
-                (Some(detail), true) => {
-                    format!("{detail} Target presentation admission is pending.")
-                }
-                (Some(detail), false) => detail.to_owned(),
-                (None, _) => {
-                    "supervisor adopted the target; target presentation admission is pending".into()
-                }
+    // Public Commit still waits for S5a. The private path can acknowledge with pending presentation.
+    let result = Ok(Updated {
+        request: carry.request,
+        lifetime: carry.lifetime.clone(),
+        changed: carry.from_build != build,
+        from_build: carry.from_build,
+        to_build: build,
+        adoption: Adoption {
+            save: if pending_save.is_some() {
+                UpdatedSave::Unconfirmed
+            } else {
+                UpdatedSave::Confirmed
             },
-        }
-    } else {
-        let result = Ok(Updated {
-            request: carry.request,
-            lifetime: carry.lifetime,
-            changed: carry.from_build != build,
-            from_build: carry.from_build,
-            to_build: build,
-            presentation: UpdatedPresentation::Detached,
-        });
-        let last = commit_outcome(carry.request, &result);
-        if let Some(reply) = reply {
-            reply.commit(result);
-        }
-        last
-    };
+            presentation: if venus.is_some() {
+                UpdatedPresentation::Pending
+            } else {
+                UpdatedPresentation::Detached
+            },
+        },
+        detail: pending_save,
+    });
+    let last = commit_outcome(carry.request, &result);
+    if let Some(reply) = reply.take() {
+        reply.commit(result);
+    }
     service(
         inputs,
         &settings.config,
         &lifecycle,
         &cleanup,
-        &runtime,
+        runtime,
         generation,
         LaunchMode::Workspace,
         &log,
@@ -1044,13 +1150,23 @@ pub(super) fn commit_outcome(
     result: &Result<Updated, Refused>,
 ) -> Outcome {
     let (code, detail) = match result {
-        Ok(_) => (None, "supervisor adopted the target".into()),
+        Ok(updated) => (
+            None,
+            updated.detail.clone().unwrap_or_else(|| {
+                if updated.adoption.presentation == UpdatedPresentation::Pending {
+                    "supervisor adopted the target; target presentation admission is pending".into()
+                } else {
+                    "supervisor adopted the target".into()
+                }
+            }),
+        ),
         Err(refused) => (Some(refused.code), refused.detail.clone()),
     };
     Outcome {
         request,
         operation: Operation::Commit,
         refusal: code,
+        adoption: result.as_ref().ok().map(|updated| updated.adoption),
         detail,
     }
 }

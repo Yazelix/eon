@@ -176,7 +176,7 @@ fn active_publication_and_launch_serialize_in_both_orders_without_merging_lifeti
                 identity.active_build = build.clone();
                 identity.active_launcher = Some("/target-build/eon".into());
                 let published = lock
-                    .publish_active(&expected, &identity, &lifecycle)
+                    .publish_active(&expected, &identity, &lifecycle, |_| Ok(()))
                     .is_ok();
                 (G.to_owned(), published)
             } else {
@@ -253,13 +253,13 @@ fn active_publication_refuses_lifetime_creation_and_stale_record_changes() {
         }
         assert!(
             namespace
-                .publish_active(&original, &changed, &lifecycle)
+                .publish_active(&original, &changed, &lifecycle, |_| Ok(()))
                 .is_err()
         );
         assert_eq!(Identity::read(&runtime).unwrap().unwrap(), expected);
     }
     namespace
-        .publish_active(&expected, &next, &lifecycle)
+        .publish_active(&expected, &next, &lifecycle, |_| Ok(()))
         .unwrap();
     assert_eq!(Identity::read(&runtime).unwrap().unwrap(), next);
     drop((lifecycle, namespace));

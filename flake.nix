@@ -9,6 +9,8 @@
   };
 
   inputs = {
+    # R9 exercises the unmodified pre-reservation cleaner. Keep its own dependency lock.
+    r9-baseline.url = "github:Yazelix/eon/8dde993e5953468ee19fc57fb907ed228acc5959";
     nixpkgs.url = "github:NixOS/nixpkgs/567a49d1913ce81ac6e9582e3553dd90a955875f";
     crane.url = "github:ipetkov/crane/79fd63528501446749c09f08cad486a58c7d173e";
     rust-overlay = {
@@ -53,6 +55,7 @@
   outputs =
     {
       self,
+      r9-baseline,
       nixpkgs,
       nixpkgs-zig,
       rust-overlay,
@@ -77,6 +80,7 @@
             inherit system;
             overlays = [ rust-overlay.overlays.default ];
           };
+          r9BaselineCli = "${r9-baseline.packages.${system}.default.eonRust}/bin/eon";
           rustToolchain = pkgs.rust-bin.stable."1.100.0".default;
           darwinRustTarget = "aarch64-apple-darwin";
           devRustToolchain =
@@ -1215,6 +1219,7 @@
               # Eon Runtime's lease tests run this Orbit, including the ignored one
               # that measures it under PTY load.
               ORBIT_BIN = "${orbitPackage}/bin/yazelix-orbit";
+              EON_R9_BASELINE_CLI = r9BaselineCli;
               preCheck = ''
                 # macOS socket paths hold 103 bytes, so the tests' runtime
                 # roots need a TMPDIR of at most 7 bytes. Each build takes
@@ -1456,6 +1461,7 @@
             doInstallCargoArtifacts = false;
             allowedReferences = [ ];
             ORBIT_BIN = "${orbitPackage}/bin/yazelix-orbit";
+            EON_R9_BASELINE_CLI = r9BaselineCli;
           } // quickSearchTestEnvironment // {
             # Build sandboxes without unprivileged user namespaces (GitHub's Ubuntu runners) skip
             # the bwrap PID-namespace test with a diagnostic; hosts that have them still run it, and
@@ -1934,7 +1940,7 @@
             for operand in "" -c; do check 2 ${tools.cc} -arch "$operand" </dev/null; done
             check 2 ${tools.cc} -arch </dev/null
           '';
-          eonTest = import ./nix/test-sandbox.nix { inherit pkgs rustToolchain; };
+          eonTest = import ./nix/test-sandbox.nix { inherit pkgs rustToolchain r9BaselineCli; };
           archivePackages = (perSystem system { archive = true; }).packages.${system};
         in
         {

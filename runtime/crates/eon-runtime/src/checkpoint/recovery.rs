@@ -2,11 +2,14 @@
 
 use super::{Checkpoint, Core, Header, MAX_BYTES};
 use crate::{
+    control::{SocketIdentity, socket_identity_from},
     generation::{Identity, generation_directory},
     private_file::{self, PublishError, Stage},
     supervisor::validate_private_directory,
 };
 use std::{
+    fs::{self, File},
+    os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -31,21 +34,28 @@ pub(crate) enum Error {
     WorkerEnded,
 }
 
-pub(crate) type Completion = (u64, Result<(), Error>);
+type Completion = (u64, Result<(), Error>, Option<Checkpoint>);
+
+#[derive(Clone, Copy)]
+pub(crate) struct ObservedCheckpoint(Option<SocketIdentity>);
 
 fn path(header: &Header) -> PathBuf {
     generation_directory(Path::new(&header.namespace), &header.generation)
         .join("recovery.checkpoint")
 }
 
-fn read(path: &Path, header: &Header) -> Result<Option<Checkpoint>, Error> {
+fn read(path: &Path, header: &Header) -> Result<Option<(Checkpoint, SocketIdentity)>, Error> {
     // Inspect the namespace entry itself even when the spelling ends in `/` or `/.`.
     let root = Path::new(&header.namespace).components().as_path();
     validate_private_directory(root).map_err(Error::Io)?;
     validate_private_directory(&root.join("generations")).map_err(Error::Io)?;
     private_file::read(path, MAX_BYTES)
         .map_err(Error::Io)?
-        .map(|(bytes, _)| Checkpoint::decode(&bytes, header, &[]).map_err(Error::Codec))
+        .map(|(bytes, object)| {
+            Checkpoint::decode(&bytes, header, &[])
+                .map(|checkpoint| (checkpoint, object))
+                .map_err(Error::Codec)
+        })
         .transpose()
 }
 
@@ -59,14 +69,19 @@ fn slots(core: &Core) -> impl Iterator<Item = (&str, &super::Run)> {
     })
 }
 
-fn commit(
+fn prepare_commit(
     path: &Path,
     header: &Header,
     core: Core,
-    before: impl FnMut(Stage) -> Result<(), PublishError>,
-) -> Result<(), Error> {
-    let sections = match read(path, header)? {
-        Some(previous) => {
+    source: Option<ObservedCheckpoint>,
+) -> Result<(Checkpoint, Option<SocketIdentity>), Error> {
+    let previous = read(path, header)?;
+    let object = previous.as_ref().map(|(_, object)| *object);
+    if source.is_some_and(|source| source.0 != object) {
+        return Err(Error::Io(checkpoint_conflict(path)));
+    }
+    let sections = match previous {
+        Some((previous, _)) => {
             if core.revision <= previous.core.revision {
                 return Err(Error::StaleRevision);
             }
@@ -88,41 +103,156 @@ fn commit(
         }
         None => Vec::new(),
     };
-    let checkpoint = Checkpoint {
-        header: header.clone(),
-        core,
-        sections,
-    };
-    let bytes = checkpoint.encode().map_err(Error::Codec)?;
-    private_file::publish_with(path, &bytes, false, before).map_err(Error::Publish)
+    Ok((
+        Checkpoint {
+            header: header.clone(),
+            core,
+            sections,
+        },
+        object,
+    ))
 }
 
-/// Check both canonical files before accepting a delayed directory sync.
-pub(crate) fn verify_published<'a>(
-    runtime: &'a Path,
-    expected: &[u8],
-    owner: Option<&Identity>,
-) -> Result<private_file::Directory<'a>, String> {
-    let directory = private_file::Directory::open(runtime)?;
-    if let Some(owner) = owner
-        && Identity::read(runtime)?.as_ref() != Some(owner)
-    {
-        return Err("private identity no longer matches the adopted build and launcher".into());
+pub(crate) struct AdoptionRepair {
+    pub(crate) owner: Identity,
+    pub(crate) source: (Vec<u8>, File),
+    pub(crate) target: Vec<u8>,
+}
+
+impl AdoptionRepair {
+    fn matches_source(&self, disk: &private_file::ReadFile) -> bool {
+        // The handle rules out inode reuse even after an in-place repair changes ctime.
+        disk.bytes == self.source.0
+            && self.source.1.metadata().is_ok_and(|metadata| {
+                (metadata.dev(), metadata.ino()) == (disk.object.0, disk.object.1)
+            })
     }
-    if !private_file::read(&runtime.join("recovery.checkpoint"), MAX_BYTES)?
-        .is_some_and(|(bytes, _)| bytes == expected)
-    {
-        return Err("canonical checkpoint no longer matches the published revision".into());
+}
+
+pub(crate) fn checkpoint_conflict(path: &Path) -> String {
+    format!(
+        "checkpoint conflict at {}; back up the file and restore the verified checkpoint before retrying",
+        path.display()
+    )
+}
+
+fn read_for_confirmation(path: &Path) -> Result<Option<private_file::ReadFile>, String> {
+    private_file::read_pinned(path, MAX_BYTES)
+        .map_err(|error| format!("{}: {error}", checkpoint_conflict(path)))
+}
+
+/// Confirm a canonical snapshot whose bytes the caller matched to the intended save.
+pub(crate) fn confirm_target(
+    path: &Path,
+    directory: &private_file::Directory<'_>,
+    target: &private_file::ReadFile,
+    published: Option<&File>,
+    require_owner: impl FnOnce() -> Result<(), String>,
+    mut before: impl FnMut(Stage) -> Result<(), PublishError>,
+) -> Result<(), Error> {
+    if let Some(file) = published {
+        let metadata = file
+            .metadata()
+            .map_err(|e| Error::Io(format!("cannot inspect {}: {e}", path.display())))?;
+        if socket_identity_from(&metadata) != target.object {
+            return Err(Error::Io(checkpoint_conflict(path)));
+        }
     }
-    directory.check()?;
-    Ok(directory)
+    // The exact bytes may have been restored since the original publication.
+    before(Stage::FileSync).map_err(Error::Publish)?;
+    target
+        .file
+        .sync_all()
+        .map_err(|e| Error::Io(format!("cannot sync {}: {e}", path.display())))?;
+    before(Stage::DirectorySync).map_err(Error::Publish)?;
+    directory.sync().map_err(Error::Io)?;
+    require_owner().map_err(Error::Io)?;
+    if !read_for_confirmation(path)
+        .map_err(Error::Io)?
+        .is_some_and(|disk| disk.bytes == target.bytes && disk.object == target.object)
+    {
+        return Err(Error::Io(checkpoint_conflict(path)));
+    }
+    directory.check().map_err(Error::Io)
+}
+
+fn confirm(
+    path: &Path,
+    checkpoint: &Checkpoint,
+    repair: Option<&AdoptionRepair>,
+    mut before: impl FnMut(Stage) -> Result<(), PublishError>,
+) -> Result<(), Error> {
+    let runtime = path.parent().expect("checkpoint has a lifetime directory");
+    let directory = private_file::Directory::open(runtime).map_err(Error::Io)?;
+    let require_owner = || {
+        let header = &checkpoint.header;
+        if Identity::read(runtime)?.as_ref().is_some_and(|identity| {
+            identity.matches(
+                &header.generation,
+                &header.created_build,
+                &header.active_build,
+            ) && repair.is_none_or(|repair| *identity == repair.owner)
+        }) {
+            Ok(())
+        } else {
+            Err(format!(
+                "private identity at {} no longer matches the checkpoint owner",
+                runtime.join("identity").display()
+            ))
+        }
+    };
+    require_owner().map_err(Error::Io)?;
+    let encoded;
+    let expected = if let Some(repair) = repair {
+        &repair.target
+    } else {
+        encoded = checkpoint.encode().map_err(Error::Codec)?;
+        &encoded
+    };
+    let disk = read_for_confirmation(path).map_err(Error::Io)?;
+    if let Some(disk) = &disk
+        && &disk.bytes == expected
+    {
+        return confirm_target(path, &directory, disk, None, require_owner, before);
+    }
+    if let Some(repair) = repair
+        && disk
+            .as_ref()
+            .is_some_and(|disk| repair.matches_source(disk))
+    {
+        let published = private_file::publish_with(path, expected, false, |stage| {
+            before(stage)?;
+            if stage == Stage::Rename {
+                directory.check()?;
+                require_owner()?;
+                if !read_for_confirmation(path)?.is_some_and(|disk| repair.matches_source(&disk)) {
+                    return Err(checkpoint_conflict(path).into());
+                }
+            }
+            Ok(())
+        })
+        .map_err(Error::Publish)?;
+        let target = read_for_confirmation(path)
+            .map_err(Error::Io)?
+            .filter(|disk| &disk.bytes == expected)
+            .ok_or_else(|| Error::Io(checkpoint_conflict(path)))?;
+        return confirm_target(
+            path,
+            &directory,
+            &target,
+            Some(&published),
+            require_owner,
+            before,
+        );
+    }
+    Err(Error::Io(checkpoint_conflict(path)))
 }
 
 enum Work {
-    Publish(Core),
+    Publish(Core, Option<ObservedCheckpoint>),
     Confirm {
         checkpoint: Box<Checkpoint>,
-        owner: Option<Identity>,
+        repair: Option<Arc<AdoptionRepair>>,
     },
 }
 
@@ -184,45 +314,63 @@ impl Worker {
             .name("eon-recovery-checkpoint".into())
             .spawn(move || {
                 while let Ok(work) = operations.recv() {
-                    let (revision, result) = match work {
-                        Work::Publish(core) => {
+                    let completion = match work {
+                        Work::Publish(core, source) => {
                             let revision = core.revision;
+                            let mut written = None;
                             let result = if worker_cancelled.load(Ordering::Acquire) {
                                 Err(Error::Publish(PublishError::Cancelled))
                             } else {
-                                commit(&path, &header, core, |stage| {
-                                    before(stage)?;
-                                    if stage == Stage::Rename
-                                        && worker_cancelled.load(Ordering::Acquire)
-                                    {
-                                        return Err(PublishError::Cancelled);
-                                    }
-                                    Ok(())
-                                })
+                                prepare_commit(&path, &header, core, source).and_then(
+                                    |(checkpoint, object)| {
+                                        let bytes = checkpoint.encode().map_err(Error::Codec)?;
+                                        let result = private_file::publish_with(
+                                            &path,
+                                            &bytes,
+                                            false,
+                                            |stage| {
+                                                before(stage)?;
+                                                if stage == Stage::Rename {
+                                                    if worker_cancelled.load(Ordering::Acquire) {
+                                                        return Err(PublishError::Cancelled);
+                                                    }
+                                                    private_file::revalidate(&path, object)?;
+                                                }
+                                                Ok(())
+                                            },
+                                        );
+                                        if matches!(result, Ok(_) | Err(PublishError::Uncertain(_)))
+                                        {
+                                            written = Some(checkpoint);
+                                        }
+                                        result.map(drop).map_err(Error::Publish)
+                                    },
+                                )
                             };
-                            (revision, result)
+                            (revision, result, written)
                         }
-                        Work::Confirm { checkpoint, owner } => {
-                            let runtime =
-                                path.parent().expect("checkpoint has a lifetime directory");
-                            let result = (|| {
-                                let bytes = checkpoint.encode().map_err(Error::Codec)?;
-                                let directory = verify_published(runtime, &bytes, owner.as_ref())
-                                    .map_err(Error::Io)?;
-                                #[cfg(test)]
-                                if crate::update::fault("checkpoint-adoption-sync")
-                                    && runtime.join("hold-sync").exists()
+                        Work::Confirm { checkpoint, repair } => {
+                            let result = confirm(&path, &checkpoint, repair.as_deref(), |stage| {
+                                if stage == Stage::Rename
+                                    && worker_cancelled.load(Ordering::Acquire)
                                 {
-                                    return Err(Error::Io(
+                                    return Err(PublishError::Cancelled);
+                                }
+                                #[cfg(test)]
+                                if repair.is_some()
+                                    && stage == Stage::DirectorySync
+                                    && path.with_file_name("hold-sync").exists()
+                                {
+                                    return Err(PublishError::Failed(
                                         "injected pending directory sync".into(),
                                     ));
                                 }
-                                directory.sync().map_err(Error::Io)
-                            })();
-                            (checkpoint.core.revision, result)
+                                before(stage)
+                            });
+                            (checkpoint.core.revision, result, None)
                         }
                     };
-                    if results.send((revision, result)).is_err() {
+                    if results.send(completion).is_err() {
                         break;
                     }
                 }
@@ -238,7 +386,11 @@ impl Worker {
         })
     }
 
-    pub(crate) fn submit(&mut self, core: Core) -> Result<(), Error> {
+    pub(crate) fn submit(
+        &mut self,
+        core: Core,
+        source: Option<ObservedCheckpoint>,
+    ) -> Result<(), Error> {
         if self.sender.is_none() {
             return Err(Error::Closed);
         }
@@ -248,7 +400,7 @@ impl Worker {
         }) {
             return Err(Error::StaleRevision);
         }
-        self.enqueue(Work::Publish(core))?;
+        self.enqueue(Work::Publish(core, source))?;
         self.admitted = Some(revision);
         self.retry_latest = false;
         Ok(())
@@ -257,11 +409,11 @@ impl Worker {
     pub(crate) fn confirm(
         &mut self,
         checkpoint: Checkpoint,
-        owner: Option<Identity>,
+        repair: Option<Arc<AdoptionRepair>>,
     ) -> Result<(), Error> {
         self.enqueue(Work::Confirm {
             checkpoint: Box::new(checkpoint),
-            owner,
+            repair,
         })
     }
 
@@ -283,7 +435,7 @@ impl Worker {
             return Ok(None);
         }
         match self.receiver.try_recv() {
-            Ok((revision, result)) => {
+            Ok((revision, result, written)) => {
                 self.pending -= 1;
                 // Keep the admission watermark even when its write failed.
                 self.retry_latest = self.admitted == Some(revision)
@@ -295,7 +447,7 @@ impl Worker {
                             | Error::TerminalHighWaterDecreased
                             | Error::Publish(PublishError::Failed(_)))
                     );
-                Ok(Some((revision, result)))
+                Ok(Some((revision, result, written)))
             }
             Err(TryRecvError::Empty) => Ok(None),
             Err(TryRecvError::Disconnected) => {
@@ -355,10 +507,71 @@ impl Damage {
 pub(crate) struct Source {
     pub(crate) checkpoint: Option<Checkpoint>,
     pub(crate) damage: Option<Damage>,
-    #[cfg(test)]
-    pub(crate) fail_preserve: Option<Stage>,
-    object: Option<crate::control::SocketIdentity>,
-    parent: Option<crate::control::SocketIdentity>,
+    object: Option<SocketIdentity>,
+    parent: Option<SocketIdentity>,
+}
+
+pub(crate) struct Archive {
+    pub(crate) path: PathBuf,
+    object: Option<SocketIdentity>,
+    parent: Option<SocketIdentity>,
+    bytes: Vec<u8>,
+    keeps_canonical: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ARCHIVE_FAULT: std::cell::Cell<Option<Stage>> = const { std::cell::Cell::new(None) };
+}
+
+fn unsafe_entry(path: &Path, metadata: &fs::Metadata) -> String {
+    let kind = metadata.file_type();
+    let problem = if kind.is_symlink() {
+        "symbolic link".into()
+    } else if kind.is_dir() {
+        "directory".into()
+    } else if kind.is_fifo() {
+        "FIFO".into()
+    } else if kind.is_socket() {
+        "socket".into()
+    } else if !kind.is_file() {
+        "non-regular file".into()
+    } else if metadata.uid() != crate::supervisor::effective_uid() {
+        format!(
+            "owned by UID {}, expected UID {}",
+            metadata.uid(),
+            crate::supervisor::effective_uid()
+        )
+    } else {
+        format!("mode {:04o}, expected 0600", metadata.mode() & 0o7777)
+    };
+    format!(
+        "unsafe checkpoint {} ({problem}); correct its ownership or mode if it is your regular file, or move the entry aside before retrying Start",
+        path.display()
+    )
+}
+
+impl Archive {
+    pub(crate) fn observed(&self) -> ObservedCheckpoint {
+        ObservedCheckpoint(self.object.filter(|_| self.keeps_canonical))
+    }
+
+    pub(crate) fn sync(&self, runtime: &Path) -> Result<(), String> {
+        let directory = private_file::Directory::open(runtime)?;
+        private_file::revalidate_directory(runtime, self.parent)?;
+        let canonical = runtime.join("recovery.checkpoint");
+        if !private_file::read_prefix(&self.path, MAX_BYTES + 1)?
+            .is_some_and(|(bytes, object)| Some(object) == self.object && bytes == self.bytes)
+        {
+            return Err(checkpoint_conflict(&self.path));
+        }
+        private_file::revalidate(&canonical, self.observed().0)?;
+        #[cfg(test)]
+        if ARCHIVE_FAULT.get() == Some(Stage::DirectorySync) {
+            return Err("injected failure syncing preserved checkpoint".into());
+        }
+        directory.sync()
+    }
 }
 
 impl Source {
@@ -379,7 +592,7 @@ impl Source {
             .and_then(Option::as_ref)
             .map(|(bytes, _)| super::Header::decode(&mut super::Decoder::new(bytes)));
         if let Some(Err(e @ super::Error::UnsupportedVersion(_))) = &observed {
-            return Err(format!("checkpoint-unavailable: {e}"));
+            return Err(format!("checkpoint-unavailable: {}: {e}", file.display()));
         }
         let recorded = observed.and_then(Result::ok);
         if header.active_build != reader
@@ -388,7 +601,8 @@ impl Source {
                 .is_some_and(|disk| disk.active_build != reader)
         {
             return Err(format!(
-                "checkpoint-build-mismatch: checkpoint={} reader={reader} identity={}",
+                "checkpoint-build-mismatch: {} checkpoint={} reader={reader} identity={}; verify the builds and move the checkpoint aside before starting again",
+                file.display(),
                 recorded.map_or_else(|| "unknown".into(), |disk| disk.active_build),
                 header.active_build
             ));
@@ -396,8 +610,6 @@ impl Source {
         let mut source = Self {
             checkpoint: None,
             damage: None,
-            #[cfg(test)]
-            fail_preserve: None,
             object,
             parent,
         };
@@ -411,11 +623,17 @@ impl Source {
                     Err(
                         e @ (super::Error::UnknownRequiredSection(_)
                         | super::Error::UnsupportedVersion(_)),
-                    ) => return Err(format!("checkpoint-unavailable: {e}")),
+                    ) => return Err(format!("checkpoint-unavailable: {}: {e}", file.display())),
                     Err(e) => source.damage = Some(Damage::Invalid(e.to_string())),
                 }
             }
-            Err(e) => source.damage = Some(Damage::Io(e)),
+            Err(e) => {
+                let unsafe_detail = fs::symlink_metadata(&file).ok().and_then(|metadata| {
+                    (!private_file::owned(&metadata, private_file::Kind::File))
+                        .then(|| unsafe_entry(&file, &metadata))
+                });
+                source.damage = Some(Damage::Io(unsafe_detail.unwrap_or(e)));
+            }
             Ok(None) => {
                 if object.is_some() {
                     return Err("checkpoint-unavailable: checkpoint entry disappeared".into());
@@ -425,46 +643,56 @@ impl Source {
         Ok(source)
     }
 
+    pub(crate) fn observed(&self) -> ObservedCheckpoint {
+        ObservedCheckpoint(self.object)
+    }
+
     /// No terminal survived: move the original into the archive so the lifetime can be released.
     pub(crate) fn retire(&self, runtime: &Path) -> Result<(), String> {
         let directory = private_file::Directory::open(runtime)?;
         private_file::revalidate_directory(runtime, self.parent)?;
         private_file::settle_temp(&directory, &runtime.join(".recovery.checkpoint.tmp"))?;
-        self.archive(runtime, false).map(|_| ())
+        self.archive(runtime, false, &mut None).map(|_| ())
     }
 
     /// A valid layout stays at its canonical name until its replacement is ready.
-    pub(crate) fn preserve(&self, runtime: &Path) -> Result<Option<PathBuf>, String> {
-        self.archive(runtime, self.checkpoint.is_some())
+    pub(crate) fn preserve(
+        &self,
+        runtime: &Path,
+        receipt: &mut Option<Archive>,
+    ) -> Result<Option<PathBuf>, String> {
+        self.archive(runtime, self.checkpoint.is_some(), receipt)
     }
 
-    fn archive(&self, runtime: &Path, keep_canonical: bool) -> Result<Option<PathBuf>, String> {
+    fn archive(
+        &self,
+        runtime: &Path,
+        keep_canonical: bool,
+        receipt: &mut Option<Archive>,
+    ) -> Result<Option<PathBuf>, String> {
         use std::hash::{BuildHasher, RandomState};
+        if let Some(Damage::Io(detail)) = &self.damage {
+            return Err(detail.clone());
+        }
         let Some(object) = self.object else {
-            if let Some(error) = &self.damage {
-                return Err(error.detail().to_owned());
-            }
             return Ok(None);
         };
         private_file::revalidate_directory(runtime, self.parent)?;
         let directory = private_file::Directory::open(runtime)?;
         let name = "recovery.checkpoint";
         let canonical = runtime.join(name);
+        let bytes = private_file::read_prefix(&canonical, MAX_BYTES + 1)?
+            .filter(|(_, actual)| *actual == object)
+            .ok_or_else(|| checkpoint_conflict(&canonical))?
+            .0;
         let random = RandomState::new();
         loop {
             let nonce = random.hash_one(crate::supervisor::request_id()).max(1);
             let target = crate::generation::recovery_stop::archive_name(nonce);
             private_file::revalidate_directory(runtime, self.parent)?;
             private_file::revalidate(&canonical, Some(object))?;
-            let metadata = std::fs::symlink_metadata(&canonical).map_err(|e| e.to_string())?;
-            if !private_file::owned(&metadata, private_file::Kind::File) {
-                return Err(format!(
-                    "unsafe checkpoint {}; leave it in place",
-                    canonical.display()
-                ));
-            }
             #[cfg(test)]
-            if self.fail_preserve == Some(Stage::Rename) {
+            if ARCHIVE_FAULT.get() == Some(Stage::Rename) {
                 return Err("injected failure before preserving checkpoint".into());
             }
             let result = if keep_canonical {
@@ -490,18 +718,17 @@ impl Source {
             result.map_err(|e| format!("cannot preserve {}: {e}", canonical.display()))?;
             // Linking or renaming changes ctime. Check inode identity on the
             // resulting name before treating this archived source as protected.
-            let archived = runtime.join(&target);
-            if private_file::object(&archived)?.map(|id| (id.0, id.1)) != Some((object.0, object.1))
-            {
-                return Err("preserved checkpoint object changed".into());
-            }
-            #[cfg(test)]
-            if self.fail_preserve == Some(Stage::DirectorySync) {
-                return Err("injected failure syncing preserved checkpoint".into());
-            }
-            directory.sync()?;
-            private_file::revalidate_directory(runtime, self.parent)?;
-            return Ok(Some(runtime.join(target)));
+            let archive = receipt.insert(Archive {
+                path: runtime.join(target),
+                object: None,
+                parent: self.parent,
+                bytes,
+                keeps_canonical: keep_canonical,
+            });
+            archive.object = private_file::object(&archive.path)?
+                .filter(|id| (id.0, id.1) == (object.0, object.1));
+            archive.sync(runtime)?;
+            return Ok(Some(archive.path.clone()));
         }
     }
 }

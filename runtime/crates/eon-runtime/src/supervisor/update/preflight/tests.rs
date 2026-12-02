@@ -462,8 +462,8 @@ fn admission_and_lost_reply_leave_a_live_window_untouched() {
 
     let future = make_wrapper(
         &window.inputs.update_store,
-        "future-update",
-        "#!/bin/sh\nprintf 'EONU\\002\\000'\n",
+        "older-update",
+        "#!/bin/sh\nprintf 'EONU\\001\\000'\n",
     );
     let mut request = window.request(14);
     request.target_wrapper = future.as_os_str().as_bytes().to_vec();

@@ -140,27 +140,23 @@ fn reservation_survives_owner_exit_and_releases_on_cli_death() {
             assert!(!crate::generation::recovery_stop::prepare_reuse(&runtime).unwrap());
         }
         if unsynced {
-            // The baseline CLI is a separately built acceptance artifact. Routine
-            // workspace runs still prove the failed sync through the real owner.
-            if let Some(old) = env::var_os("EON_R9_BASELINE_CLI") {
-                // The retired image is unavailable: the old attach still runs its own
-                // inventory cleaner and cannot delegate into a test process afterward.
-                fs::remove_file(bin(&fixture.root, "a").join("eon")).unwrap();
-                let old = Command::new(old)
-                    .args(["window", "attach", &LIFE[3..]])
-                    .env("EON_RUNTIME_DIR", &fixture.root)
-                    .env("XDG_STATE_HOME", fixture.root.join("state"))
-                    .env_remove(WINDOW_RUNTIME)
-                    .stdin(Stdio::null())
-                    .output()
-                    .unwrap();
-                let err = String::from_utf8_lossy(&old.stderr);
-                assert!(err.contains("residue recovery.stop-reservation"), "{err}");
-                assert!(runtime.join("identity").is_file());
-                eprintln!("baseline window attach: {err}");
-            } else {
-                eprintln!("historical window attach not run (eon-test r9-compat)");
-            }
+            let old = env::var_os("EON_R9_BASELINE_CLI")
+                .expect("eon-test and package checks supply the pinned historical CLI");
+            // The retired image is unavailable: the old attach still runs its own
+            // inventory cleaner and cannot delegate into a test process afterward.
+            fs::remove_file(bin(&fixture.root, "a").join("eon")).unwrap();
+            let old = Command::new(old)
+                .args(["window", "attach", &LIFE[3..]])
+                .env("EON_RUNTIME_DIR", &fixture.root)
+                .env("XDG_STATE_HOME", fixture.root.join("state"))
+                .env_remove(WINDOW_RUNTIME)
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&old.stderr);
+            assert!(err.contains("residue recovery.stop-reservation"), "{err}");
+            assert!(runtime.join("identity").is_file());
+            eprintln!("baseline window attach: {err}");
             peer.write_all(&[1]).unwrap();
             cli_exited(&mut cli, &fixture, false);
         } else {

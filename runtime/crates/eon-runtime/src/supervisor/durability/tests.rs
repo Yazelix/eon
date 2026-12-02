@@ -134,14 +134,19 @@ fn header(root: &std::path::Path) -> Header {
 
 fn launch_initial_pane(
     root: &std::path::Path,
-    fail_confirmation_sync: bool,
+    mut fail_confirmation_sync: bool,
 ) -> (
+    WorkspaceSet,
     StartPump,
     Vec<RunningSession>,
     crate::session_registry::Registration,
 ) {
     let runtime = crate::generation::generation_directory(root, LIFE);
     prepare_runtime(&runtime).unwrap();
+    let build = header(root).active_build;
+    crate::generation::Identity::initial(LIFE, &build, None)
+        .publish(&runtime)
+        .unwrap();
     let mut inputs = crate::fixtures::inputs();
     inputs.orbit = root.join("orbit-wrapper");
     sessions::tests::script(
@@ -152,7 +157,14 @@ fn launch_initial_pane(
         ),
     );
     let mut revision = 0;
+    let mut fail_retry_file_sync = false;
     let worker = Worker::start_with(header(root), move |stage| {
+        if stage == Stage::Write {
+            fail_retry_file_sync = false;
+        }
+        if stage == Stage::FileSync && std::mem::take(&mut fail_retry_file_sync) {
+            return Err(PublishError::Failed("confirmation file sync".into()));
+        }
         if stage == Stage::Rename {
             revision += 1;
             crash_start_at(if revision == 1 {
@@ -162,6 +174,8 @@ fn launch_initial_pane(
             });
         }
         if stage == Stage::DirectorySync && revision == 2 && fail_confirmation_sync {
+            fail_confirmation_sync = false;
+            fail_retry_file_sync = true;
             return Err(PublishError::Uncertain(
                 "confirmation directory sync".into(),
             ));
@@ -177,7 +191,7 @@ fn launch_initial_pane(
     let log = DiagnosticLog::open_in(Ok(root.join("logs")), LIFE, "eon");
     let mut rows = Vec::new();
     let mut initial = vec!["sleep".into(), "60".into()];
-    WorkspaceSet::registered_pending(
+    let (set, _) = WorkspaceSet::registered_pending(
         Some(registry),
         member.clone(),
         IdAllocator::new(runtime, 0).unwrap(),
@@ -206,13 +220,18 @@ fn launch_initial_pane(
     )
     .unwrap();
     crash_start_at("after-confirmation");
-    (pump, rows, member)
+    (set, pump, rows, member)
 }
 
 #[test]
 fn uncertain_initial_confirmation_keeps_the_ready_run_and_reports_registration() {
+    use super::super::{
+        Action, ControlResponse, Dispatched, Incoming, Principal, Request, Response,
+    };
+    use super::super::{dispatch_as, request_id, tests::admission_state};
+
     let root = TempDir::private();
-    let (mut pump, mut rows, member) = launch_initial_pane(&root, true);
+    let (set, mut pump, rows, member) = launch_initial_pane(&root, true);
     let report = pump.bootstrap_checkpoint_failure(Some(&member)).unwrap();
     let failure = pump.durability.last_checkpoint_failure.as_ref().unwrap();
     let effect = failure.checkpoint.as_ref().unwrap();
@@ -225,21 +244,76 @@ fn uncertain_initial_confirmation_keeps_the_ready_run_and_reports_registration()
     assert_eq!(effect.registrations, [member.id]);
     assert!(report.contains("uncertain"));
     assert!(pump.durability.sync_pending());
-    let core = pump.begin_sync_confirmation().unwrap();
-    loop {
-        if let Some(result) = pump.poll_checkpoint_completion(&core) {
-            result.unwrap();
-            break;
-        }
-        pump.wait(Instant::now() + Duration::from_millis(2));
+    let runtime = crate::generation::generation_directory(&root, LIFE);
+    let canonical = runtime.join("recovery.checkpoint");
+    let intended = fs::read(&canonical).unwrap();
+    let mut conflict = Checkpoint::decode(&intended, &header(&root), &[]).unwrap();
+    conflict.sections.push(crate::checkpoint::Section {
+        name: "other".into(),
+        required: false,
+        payload: vec![],
+    });
+    let competing = conflict.encode().unwrap();
+    let mut state = admission_state(&root, Some(set), rows);
+    state.start_pump = pump;
+    let mut inputs = crate::fixtures::inputs();
+    inputs.orbit = root.join("orbit-wrapper");
+    let request = Request {
+        id: request_id(),
+        caller: Some(sessions::terminal_identity(
+            &state.sessions[0].id,
+            state.sessions[0].run_id(),
+        )),
+        action: Action::CreatePane {
+            tab: None,
+            argv: vec!["sleep".into(), "60".into()],
+            focus: false,
+        },
+    };
+    let start = |state: &mut SupervisorState| {
+        dispatch_as(
+            Incoming::Request(request.clone()),
+            Principal::Owner,
+            state,
+            &inputs,
+            &root,
+            &runtime,
+            LIFE,
+        )
+    };
+    let starts = || fs::read_to_string(root.join("starts")).unwrap();
+    for (bytes, detail) in [
+        (&competing, "checkpoint conflict"),
+        (&intended, "confirmation file sync"),
+    ] {
+        fs::write(&canonical, bytes).unwrap();
+        let Dispatched::Reply(ControlResponse::Workspace(Response::Failure(failure)), _) =
+            start(&mut state)
+        else {
+            panic!("Start must be refused while {detail}");
+        };
+        assert_eq!(failure.code, "checkpoint-unavailable", "{failure:?}");
+        assert!(failure.detail.contains(detail), "{failure:?}");
+        assert!(state.start_pump.durability.sync_pending());
+        assert_eq!(&fs::read(&canonical).unwrap(), bytes);
+        assert_eq!(state.sessions.len(), 1);
+        assert_eq!(starts(), "start\n");
     }
-    assert!(!pump.durability.sync_pending());
-    assert!(pump.durability.last_checkpoint_failure.is_none());
-    let revision = pump.next_checkpoint_revision().unwrap();
-    assert_eq!(revision, core.revision + 1);
-    pump.commit_checkpoint(Core { revision, ..core }).unwrap();
-    assert_eq!(fs::read_to_string(root.join("starts")).unwrap(), "start\n");
-    sessions::stop_managed_sessions(&mut rows, Duration::from_secs(5)).unwrap();
+    assert!(matches!(
+        start(&mut state),
+        Dispatched::Reply(ControlResponse::Workspace(Response::Snapshot(_)), _)
+    ));
+    assert!(!state.start_pump.durability.sync_pending());
+    assert!(
+        state
+            .start_pump
+            .durability
+            .last_checkpoint_failure
+            .is_none()
+    );
+    assert_eq!(state.sessions.len(), 2);
+    assert_eq!(starts(), "start\nstart\n");
+    sessions::stop_managed_sessions(&mut state.sessions, Duration::from_secs(5)).unwrap();
 }
 
 #[test]

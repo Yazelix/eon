@@ -229,11 +229,18 @@ pub(super) fn read(
     path: &Path,
     maximum: usize,
 ) -> Result<Option<(Vec<u8>, SocketIdentity)>, String> {
-    let file = read_prefix(path, maximum.saturating_add(1))?;
-    if file
-        .as_ref()
-        .is_some_and(|(bytes, _)| bytes.len() > maximum)
-    {
+    Ok(read_pinned(path, maximum)?.map(|read| (read.bytes, read.object)))
+}
+
+pub(super) struct ReadFile {
+    pub(super) bytes: Vec<u8>,
+    pub(super) object: SocketIdentity,
+    pub(super) file: File,
+}
+
+pub(super) fn read_pinned(path: &Path, maximum: usize) -> Result<Option<ReadFile>, String> {
+    let file = read_prefix_pinned(path, maximum.saturating_add(1))?;
+    if file.as_ref().is_some_and(|read| read.bytes.len() > maximum) {
         return Err(format!("{} exceeds {maximum} bytes", path.display()));
     }
     Ok(file)
@@ -245,6 +252,10 @@ pub(super) fn read_prefix(
     path: &Path,
     limit: usize,
 ) -> Result<Option<(Vec<u8>, SocketIdentity)>, String> {
+    Ok(read_prefix_pinned(path, limit)?.map(|read| (read.bytes, read.object)))
+}
+
+fn read_prefix_pinned(path: &Path, limit: usize) -> Result<Option<ReadFile>, String> {
     let directory = path.parent().ok_or("private file has no parent")?;
     // A missing directory holds no file.
     let Some(parent) = object(directory)? else {
@@ -263,18 +274,27 @@ pub(super) fn read_prefix(
         return Err(format!("{} changed while it was read", path.display()));
     }
     revalidate_directory(directory, Some(parent))?;
-    Ok(Some((bytes, expected)))
+    Ok(Some(ReadFile {
+        bytes,
+        object: expected,
+        file,
+    }))
 }
 
 /// Publishes through this publisher's fixed temp, which the caller's lock serializes.
+#[cfg(test)]
 pub(super) fn publish(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    publish_with(path, bytes, false, |_| Ok(())).map_err(PublishError::into_detail)
+    publish_with(path, bytes, false, |_| Ok(()))
+        .map(drop)
+        .map_err(PublishError::into_detail)
 }
 
 /// Publishes through a temp of its own, for writers no lock serializes: the
 /// last rename wins and replaces whatever entry `path` held.
 pub(super) fn publish_unique(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    publish_with(path, bytes, true, |_| Ok(())).map_err(PublishError::into_detail)
+    publish_with(path, bytes, true, |_| Ok(()))
+        .map(drop)
+        .map_err(PublishError::into_detail)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,7 +319,7 @@ impl From<String> for PublishError {
 }
 
 impl PublishError {
-    fn into_detail(self) -> String {
+    pub(super) fn into_detail(self) -> String {
         match self {
             Self::Failed(detail) | Self::Uncertain(detail) => detail,
             Self::Cancelled => "publication cancelled before rename".into(),
@@ -321,12 +341,13 @@ pub(crate) fn settle_temp(directory: &Directory<'_>, temporary: &Path) -> Result
     Ok(())
 }
 
+/// Returns the open staged object after publishing and syncing it.
 pub(super) fn publish_with(
     path: &Path,
     bytes: &[u8],
     unique: bool,
     mut before: impl FnMut(Stage) -> Result<(), PublishError>,
-) -> Result<(), PublishError> {
+) -> Result<File, PublishError> {
     let directory = path
         .parent()
         .ok_or_else(|| "private file has no parent".to_owned())?;
@@ -388,7 +409,7 @@ pub(super) fn publish_with(
     if !published && validate(&file, &temporary, effective_uid()).is_ok() {
         let _ = fs::remove_file(&temporary);
     }
-    result
+    result.map(|()| file)
 }
 
 #[cfg(test)]

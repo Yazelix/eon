@@ -283,6 +283,7 @@ impl PreflightState {
             request,
             operation: Operation::Preflight,
             refusal: code,
+            adoption: None,
             detail,
         });
     }

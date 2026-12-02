@@ -177,10 +177,7 @@ fn stopped_slots(workspaces: Option<&WorkspaceSet>) -> Vec<String> {
 }
 
 fn retry_registration(state: &mut SupervisorState, target: Option<String>) {
-    if state.registry_pending.is_some()
-        || state.stopping.is_some()
-        || state.start_pump.durability.sync_pending()
-    {
+    if state.stopping.is_some() || state.start_pump.durability.sync_pending() {
         return;
     }
     let Some(target) = target else { return };
@@ -190,6 +187,10 @@ fn retry_registration(state: &mut SupervisorState, target: Option<String>) {
     let Some(op) = workspaces.recovery_registration(&target) else {
         return;
     };
+    if state.registry_pending.is_some() {
+        workspaces.queue_registration(&target);
+        return;
+    }
     if state.registry_worker.is_none() {
         let Ok(registry) = session_registry::Registry::new() else {
             return;

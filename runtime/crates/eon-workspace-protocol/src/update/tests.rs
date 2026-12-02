@@ -43,7 +43,7 @@ fn inspected() -> Inspected {
     }
 }
 
-/// The largest INSPECTED v1 allows.
+/// The largest INSPECTED allows.
 fn largest_inspected() -> Inspected {
     Inspected {
         namespace: [b"/".as_slice(), &[b'n'; MAX_PATH_BYTES - 1]].concat(),
@@ -55,6 +55,7 @@ fn largest_inspected() -> Inspected {
             request: REQUEST,
             operation: Operation::Commit,
             refusal: Some(Code::Internal),
+            adoption: None,
             detail: "d".repeat(MAX_DETAIL_BYTES),
         }),
         ..inspected()
@@ -65,14 +66,13 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-// Golden frames: any byte change here is an EONU v1 change, which goes back
-// to Lucca, and once a production window binds update.sock, a v2.
+// Golden frames pin the EONU v2 byte layout.
 #[test]
 fn golden_inspect_frame() {
     let bytes = Inspect { request: REQUEST }.encode().unwrap();
     assert_eq!(
         hex(&bytes),
-        "454f4e5501000100100000009f3c0203040506070809".to_owned() + "0a0b0c0d0e01"
+        "454f4e5502000100100000009f3c0203040506070809".to_owned() + "0a0b0c0d0e01"
     );
     assert_eq!(bytes.len(), 28);
     assert_eq!(Inspect::decode(&bytes).unwrap().request, REQUEST);
@@ -88,14 +88,14 @@ fn golden_refused_frame() {
     let bytes = refused.encode().unwrap();
     assert_eq!(
         hex(&bytes),
-        "454f4e5501008200".to_owned()
+        "454f4e5502008200".to_owned()
             + "2f000000"
             + "00000000000000000000000000000000"
             + "02"
             + "1c00"
             + &hex(b"this window speaks Update v1")
     );
-    assert_eq!(&bytes[..8], b"EONU\x01\x00\x82\x00");
+    assert_eq!(&bytes[..8], b"EONU\x02\x00\x82\x00");
     assert_eq!(Refused::decode(&bytes, Direction::Reply).unwrap(), refused);
 }
 
@@ -103,7 +103,7 @@ fn golden_refused_frame() {
 fn golden_inspected_frame() {
     let bytes = inspected().encode().unwrap();
     let expected = [
-        hex(b"EONU\x01\x00\x81\x00"),
+        hex(b"EONU\x02\x00\x81\x00"),
         // 221 = 16 + 4 + (2 + 18) + 3 * 35 + 1 + 3 * 2 + 1 + 2 + (2 + 10)
         //     + (2 + 5) + (1 + 35) + 2 * 2 + 3 + 3 + 1
         "dd000000".into(),
@@ -141,16 +141,17 @@ fn golden_inspected_frame_with_a_launcher_and_an_outcome() {
             request: [0xaa; 16],
             operation: Operation::Preflight,
             refusal: Some(Code::Busy),
+            adoption: None,
             detail: "busy".into(),
         }),
         ..inspected()
     };
     let bytes = value.encode().unwrap();
-    // 190 = 16 + 4 + (2 + 18) + 3 * 35 + (1 + 2 + 8) + 3 * 2 + 1 + 2
-    //     + (1 + 16 + 1 + 1 + 2 + 4)
+    // 191 = 16 + 4 + (2 + 18) + 3 * 35 + (1 + 2 + 8) + 3 * 2 + 1 + 2
+    //     + (1 + 16 + 1 + 1 + 1 + 2 + 4)
     let expected = [
-        "454f4e5501008100".to_owned(),
-        "be000000".into(),
+        "454f4e5502008100".to_owned(),
+        "bf000000".into(),
         hex(&REQUEST),
         "d2040000".into(),
         "1200".to_owned() + &hex(b"/run/user/1000/eon"),
@@ -162,7 +163,7 @@ fn golden_inspected_frame_with_a_launcher_and_an_outcome() {
         "01000100".into(),
         "00".into(),
         "0000".into(),
-        "01".to_owned() + &"aa".repeat(16) + "02" + "06" + "0400" + &hex(b"busy"),
+        "01".to_owned() + &"aa".repeat(16) + "02" + "0600" + "0400" + &hex(b"busy"),
     ]
     .concat();
     assert_eq!(hex(&bytes), expected);
@@ -248,7 +249,7 @@ fn the_prefix_alone_decides_the_version() {
     assert_eq!(version(b"EONU\x01\x00"), Ok(1));
     assert_eq!(version(b"EONU\x02\x00"), Ok(2));
     assert_eq!(version(b"EONW\x2f\x00"), Err(Error::Magic));
-    for other in [0, 2, 0xffff] {
+    for other in [0, 1, 0xffff] {
         assert_eq!(
             header(&head(other, 1, 0, 16), Direction::Request),
             Err(Error::Version(other))
@@ -259,12 +260,12 @@ fn the_prefix_alone_decides_the_version() {
 #[test]
 fn headers_refuse_flags_unknown_kinds_directions_and_oversize_first() {
     assert_eq!(
-        header(&head(1, 1, 1, 16), Direction::Request),
+        header(&head(VERSION, 1, 1, 16), Direction::Request),
         Err(Error::Malformed("flags"))
     );
-    let known = [1, 2, 3, 64, 65, 129, 130, 131, 132, 192];
+    let known = [1, 2, 3, 64, 65, 129, 130, 131, 132, 133, 192];
     for kind in 0..=u8::MAX {
-        let result = header(&head(1, kind, 0, 0), Direction::Request);
+        let result = header(&head(VERSION, kind, 0, 0), Direction::Request);
         if !known.contains(&kind) {
             assert_eq!(result, Err(Error::Malformed("kind")), "{kind}");
         } else if kind > 3 {
@@ -276,7 +277,7 @@ fn headers_refuse_flags_unknown_kinds_directions_and_oversize_first() {
     for kind in [64, 65] {
         let declared = (16 * 1024 * 1024) as u32;
         assert_eq!(
-            header(&head(1, kind, 0, declared), Direction::Request),
+            header(&head(VERSION, kind, 0, declared), Direction::Request),
             Err(Error::Malformed("direction"))
         );
     }
@@ -285,7 +286,7 @@ fn headers_refuse_flags_unknown_kinds_directions_and_oversize_first() {
         (Kind::Preflight, 8192),
         (Kind::Commit, 8192),
     ] {
-        let ok = header(&head(1, kind as u8, 0, bound), Direction::Request).unwrap();
+        let ok = header(&head(VERSION, kind as u8, 0, bound), Direction::Request).unwrap();
         assert_eq!(
             ok,
             Header {
@@ -294,20 +295,25 @@ fn headers_refuse_flags_unknown_kinds_directions_and_oversize_first() {
             }
         );
         assert_eq!(
-            header(&head(1, kind as u8, 0, bound + 1), Direction::Request),
+            header(&head(VERSION, kind as u8, 0, bound + 1), Direction::Request),
             Err(Error::Oversized)
         );
     }
-    for (kind, bound) in [(Kind::Inspected, 128 * 1024), (Kind::Refused, 2048)] {
-        assert!(header(&head(1, kind as u8, 0, bound), Direction::Reply).is_ok());
+    for (kind, bound) in [
+        (Kind::Inspected, 128 * 1024),
+        (Kind::Refused, 2048),
+        (Kind::Updated, 2048),
+        (Kind::Indeterminate, 2048),
+    ] {
+        assert!(header(&head(VERSION, kind as u8, 0, bound), Direction::Reply).is_ok());
         assert_eq!(
-            header(&head(1, kind as u8, 0, bound + 1), Direction::Reply),
+            header(&head(VERSION, kind as u8, 0, bound + 1), Direction::Reply),
             Err(Error::Oversized)
         );
     }
     assert_eq!(Kind::TargetCheck.bound(), 16 * 1024 * 1024 + 128 * 1024);
     assert_eq!(Kind::Carry.bound(), 8192);
-    for kind in [Kind::Preflighted, Kind::Updated, Kind::TargetVerdict] {
+    for kind in [Kind::Preflighted, Kind::TargetVerdict] {
         assert_eq!(kind.bound(), 1024);
     }
 }
@@ -321,7 +327,7 @@ fn with(frame: &[u8], at: usize, value: u8) -> Vec<u8> {
 
 /// `payload` framed as INSPECTED.
 fn inspected_frame(payload: &[u8]) -> Vec<u8> {
-    let mut bytes = head(1, 129, 0, payload.len() as u32).to_vec();
+    let mut bytes = head(VERSION, 129, 0, payload.len() as u32).to_vec();
     bytes.extend_from_slice(payload);
     bytes
 }
@@ -406,12 +412,13 @@ fn outcome_values_outside_the_approved_sets_are_malformed() {
         request: REQUEST,
         operation: Operation::Preflight,
         refusal: None,
+        adoption: None,
         detail: String::new(),
     });
     let good = value.encode().unwrap();
     assert_eq!(Inspected::decode(&good).unwrap(), value);
     let payload = &good[HEADER_BYTES..];
-    let operation = payload.len() - 2 - 1 - 1;
+    let operation = payload.len() - 2 - 1 - 1 - 1;
     for bad in [0, 1, 4, 129, 255] {
         assert_eq!(
             Inspected::decode(&inspected_frame(&with(payload, operation, bad))),
@@ -515,7 +522,7 @@ fn golden_preflight_and_target_frames() {
         update_schema: 1,
     };
     let preflight = [
-        b"EONU\x01\0\x02\0\x85\0\0\0".as_slice(),
+        b"EONU\x02\0\x02\0\x85\0\0\0".as_slice(),
         &REQUEST,
         LIFETIME.as_bytes(),
         BUILD.as_bytes(),
@@ -525,7 +532,7 @@ fn golden_preflight_and_target_frames() {
     ]
     .concat();
     let preflighted = [
-        b"EONU\x01\0\x83\0\x59\0\0\0".as_slice(),
+        b"EONU\x02\0\x83\0\x59\0\0\0".as_slice(),
         &REQUEST,
         b"\x01",
         BUILD.as_bytes(),
@@ -534,7 +541,7 @@ fn golden_preflight_and_target_frames() {
     ]
     .concat();
     let target_check = [
-        b"EONU\x01\0\x40\0\xa0\0\0\0".as_slice(),
+        b"EONU\x02\0\x40\0\xa0\0\0\0".as_slice(),
         LIFETIME.as_bytes(),
         b"\x02\0/w",
         BUILD.as_bytes(),
@@ -545,7 +552,7 @@ fn golden_preflight_and_target_frames() {
     ]
     .concat();
     let target_verdict = [
-        b"EONU\x01\0\xc0\0\x27\0\0\0".as_slice(),
+        b"EONU\x02\0\xc0\0\x27\0\0\0".as_slice(),
         LIFETIME.as_bytes(),
         b"\x30\0\x01\0",
     ]
@@ -633,10 +640,14 @@ fn golden_commit_carry_and_updated() {
         from_build: BUILD.into(),
         to_build: LIFETIME.into(),
         changed: true,
-        presentation: UpdatedPresentation::Detached,
+        adoption: Adoption {
+            save: UpdatedSave::Unconfirmed,
+            presentation: UpdatedPresentation::Pending,
+        },
+        detail: Some("sync".into()),
     };
     let commit_bytes = [
-        b"EONU\x01\0\x03\0\x85\0\0\0".as_slice(),
+        b"EONU\x02\0\x03\0\x85\0\0\0".as_slice(),
         &REQUEST,
         LIFETIME.as_bytes(),
         BUILD.as_bytes(),
@@ -646,7 +657,7 @@ fn golden_commit_carry_and_updated() {
     ]
     .concat();
     let carry_bytes = [
-        b"EONU\x01\0\x41\0\xab\0\0\0".as_slice(),
+        b"EONU\x02\0\x41\0\xab\0\0\0".as_slice(),
         &REQUEST,
         b"\x03",
         LIFETIME.as_bytes(),
@@ -658,12 +669,12 @@ fn golden_commit_carry_and_updated() {
     ]
     .concat();
     let updated_bytes = [
-        b"EONU\x01\0\x84\0\x7b\0\0\0".as_slice(),
+        b"EONU\x02\0\x84\0\x83\0\0\0".as_slice(),
         &REQUEST,
         LIFETIME.as_bytes(),
         BUILD.as_bytes(),
         LIFETIME.as_bytes(),
-        b"\x01\0",
+        b"\x01\x01\x02\x01\x04\0sync",
     ]
     .concat();
     assert_eq!(request.encode_commit().unwrap(), commit_bytes);
@@ -688,7 +699,15 @@ fn golden_commit_carry_and_updated() {
     for size in 0..carry_bytes.len() {
         assert!(Carry::decode(&carry_bytes[..size]).is_err());
     }
-    for offset in [updated_bytes.len() - 2, updated_bytes.len() - 1] {
-        assert!(Updated::decode(&with(&updated_bytes, offset, 2)).is_err());
+    for offset in HEADER_BYTES + 121..=HEADER_BYTES + 124 {
+        assert!(Updated::decode(&with(&updated_bytes, offset, 3)).is_err());
     }
+    let unknown = Indeterminate {
+        request: REQUEST,
+        detail: "unknown".into(),
+    };
+    let bytes = unknown.encode().unwrap();
+    assert_eq!(&bytes[..8], b"EONU\x02\0\x85\0");
+    assert_eq!(Indeterminate::decode(&bytes), Ok(unknown));
+    assert!(Refused::decode(&bytes, Direction::Reply).is_err());
 }

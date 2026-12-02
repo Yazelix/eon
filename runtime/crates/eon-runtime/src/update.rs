@@ -217,6 +217,7 @@ fn peer(stream: &UnixStream) -> io::Result<(libc::pid_t, libc::uid_t)> {
 pub(crate) struct Reply {
     stream: UnixStream,
     read_deadline: Instant,
+    pub(crate) peer: (libc::pid_t, libc::uid_t),
 }
 
 impl Reply {
@@ -224,11 +225,20 @@ impl Reply {
         &self.stream
     }
 
-    pub(crate) fn inherited(stream: UnixStream) -> Self {
+    pub(crate) fn inherited(stream: UnixStream, peer: (libc::pid_t, libc::uid_t)) -> Self {
         Self {
             stream,
             read_deadline: Instant::now(),
+            peer,
         }
+    }
+
+    pub(crate) fn indeterminate(self, request: RequestId, mut detail: String) {
+        detail.truncate(detail.floor_char_boundary(eonu::MAX_DETAIL_BYTES));
+        let bytes = eonu::Indeterminate { request, detail }
+            .encode()
+            .expect("bounded Commit diagnostic");
+        self.send(Ok((Kind::Indeterminate, bytes)), true);
     }
 
     pub(crate) fn commit(self, result: Result<eonu::Updated, Refused>) {
@@ -333,10 +343,10 @@ fn receive_connection(
     stream: UnixStream,
     deadline: Instant,
 ) -> Result<(Kind, Vec<u8>, Reply), Served> {
-    match peer(&stream) {
-        Ok((_, uid)) if uid == effective_uid() => {}
+    let peer = match peer(&stream) {
+        Ok(peer) if peer.1 == effective_uid() => peer,
         _ => return Err(Served::Peer),
-    }
+    };
     // Accepted sockets inherit the listener's nonblocking mode on macOS.
     if stream.set_nonblocking(false).is_err() {
         return Err(Served::Partial);
@@ -344,6 +354,7 @@ fn receive_connection(
     let mut reply = Reply {
         stream,
         read_deadline: deadline,
+        peer,
     };
     let mut head = [0; HEADER_BYTES];
     let read = |stream: &mut UnixStream, bytes: &mut [u8]| {
@@ -472,7 +483,7 @@ pub(crate) enum Refusal {
     Version { window: u16, ours: u16 },
     /// The window refused the request.
     Refused { code: Code, detail: String },
-    /// The window's reply is not a valid EONU v1 reply to this request.
+    /// The window's reply is not valid for this EONU request.
     Malformed(String),
     /// The answering supervisor is not this lifetime's.
     NotThisWindow(&'static str),

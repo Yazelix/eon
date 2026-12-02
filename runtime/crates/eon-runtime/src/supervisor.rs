@@ -1376,7 +1376,7 @@ fn supervise(
     let popup_catalog = settings.popup_catalog(inputs);
     let mut failed_starts = sessions::FailedStarts::default();
     let cleanup_deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT;
-    let candidates = sessions::untracked_runs(runtime, mode, generation, &[], cleanup_deadline)?;
+    let candidates = sessions::startup_candidates(runtime, mode, generation, cleanup_deadline)?;
     recovery::check_live_bound(candidates.len())?;
     let acquired =
         sessions::acquire_runs(candidates, log.orbit_directory().ok(), cleanup_deadline)?;
@@ -1408,7 +1408,11 @@ fn supervise(
         )?),
         _ => None,
     };
-    if recovered_identity && acquired.is_empty() {
+    let no_live_recovery = recovered_identity && acquired.is_empty();
+    let (mut sessions, recovered_pair) =
+        sessions::settle_recovered_sessions(runtime, acquired, cleanup_deadline, persisted)?;
+    let mut editor_sockets = Sockets::recover(runtime, &sessions, log);
+    if no_live_recovery {
         let pristine = first_launch
             && loaded
                 .as_ref()
@@ -1423,14 +1427,12 @@ fn supervise(
                 cleanup_metadata(runtime)
             };
             return Err(match release() {
-                Ok(()) => detail.into(),
+                Ok(()) => format!("{detail}; the next launch will open a new window"),
                 Err(error) => format!("{detail}; {} retained: {error}", runtime.display()),
             });
         }
         loaded = None;
     }
-    let (mut sessions, recovered_pair) =
-        sessions::settle_recovered_sessions(runtime, acquired, cleanup_deadline, persisted)?;
     if persisted && let Err(error) = identity.project_launcher(runtime) {
         log.note(&error);
     }
@@ -1446,7 +1448,6 @@ fn supervise(
         sessions.iter().map(|session| session.id.as_str()),
         log,
     );
-    let mut editor_sockets = Sockets::recover(runtime, &sessions, log);
     let control_listener = ControlListener::bind(&runtime.join("eon.sock"))?;
     // After the control listener, so it never outlives eon.sock; a failure
     // leaves only this window unable to update in place (EON-C11).
@@ -2401,6 +2402,7 @@ impl SupervisorState {
         if self.registry_pending.is_none()
             && self.stopping.is_none()
             && !self.start_pump.durability.sync_pending()
+            && self.start_pump.durability.recovery_retry.is_none()
             && let Some(worker) = &mut self.registry_worker
             && let Some(members) = &mut self.workspaces
             && let Some((target, operation)) = members.next_registration()
@@ -2419,6 +2421,11 @@ impl SupervisorState {
         };
         match self.registry_pending.take() {
             Some(RegistryPending::List) if self.stopping.is_none() => {
+                if let Err(error) = &result {
+                    self.log.note(&format!(
+                        "cannot list recovered session registrations: {error}"
+                    ));
+                }
                 if let Some(members) = &mut self.workspaces {
                     members.restore_registrations(
                         result.map_err(session_registry::Failure::into_control),
@@ -3903,10 +3910,8 @@ fn apply_session_operation(
             && let Some(core) =
                 start_pump.start_intent_core(&proposal, sessions, &session.id, run_id)?
         {
-            start_pump
-                .commit_checkpoint(core)
-                .map_err(|e| start_pump.start_intent_failed(e))?;
-            proposal.mark_committed();
+            let result = start_pump.commit_checkpoint(core, None);
+            start_pump.finish_start_intent(&proposal, result)?;
         }
     } else if start_pump.checkpoint_enabled() {
         return Err("terminal start lacks its checkpoint proposal".into());
@@ -4006,7 +4011,7 @@ fn apply_session_operation(
     if prepared_run.is_none() {
         let result = start_pump
             .confirmation_core(&session.id, run_id)
-            .and_then(|core| core.map_or(Ok(()), |core| start_pump.commit_checkpoint(core)));
+            .and_then(|core| core.map_or(Ok(()), |core| start_pump.commit_checkpoint(core, None)));
         if let Err(error) = result {
             start_pump.confirmation_failed(&session.id, error);
         }
@@ -4503,6 +4508,11 @@ fn dispatch_as(
         }
     };
     if let Err(error) = state.confirm_before_change(inputs, config, &request, required.effects) {
+        return Dispatched::Reply(refused(&request.action, error), false);
+    }
+    if required.effects.contains(admission::Effect::Run)
+        && let Err(error) = state.repair_before_start(inputs, config)
+    {
         return Dispatched::Reply(refused(&request.action, error), false);
     }
     if matches!(request.action, Action::Subscribe { .. }) && state.stopping.is_none() {

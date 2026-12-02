@@ -3374,9 +3374,9 @@ popup or automatic tutorial launch.
     Venus child and its process start before taking ownership of its handles.
   - Planned Update control is independent of EONW. Runtime's canonical
     `eon-workspace-protocol` crate owns one Update-only format, EONU, which is
-    versioned apart from EONW; EONW-only changes never change it. Its 6-byte
-    prefix (`EONU` and the little-endian version) is fixed, as EONW's is, and
-    a reader decides on the version from that prefix alone.
+    versioned apart from EONW. Its 6-byte prefix (`EONU` and the little-endian
+    version) is fixed, as EONW's is, and a reader decides on the version from
+    that prefix alone. Update uses EONU v2.
 
     A full-Eon window's supervisor serves EONU on `update.sock`, a mode-0600
     socket beside `eon.sock` in the private lifetime directory, whenever it
@@ -3399,11 +3399,22 @@ popup or automatic tutorial launch.
 
     Planned Update carries the initiating connection, request identity,
     validated caller and origin, selected target and reply progress through
-    re-exec for one bounded final outcome. Inspection reports the lifetime,
-    creation and active builds, active executable, and actual presentation
-    status. It reports the last admitted Preflight or Commit outcome by
-    request ID, including the target EONW on successful Preflight, so a lost
-    reply can be disambiguated without a workspace decoder.
+    re-exec. Once the original request, reply socket, peer and reply progress
+    are authenticated, Commit replies once on that connection. `UPDATED`
+    acknowledges adoption and reports `save` (`confirmed` or `unconfirmed`)
+    separately from `presentation` (`detached`, `pending` or `ready`). An
+    unconfirmed save can carry a bounded diagnostic. `REFUSED` certifies that
+    the target did not adopt. `INDETERMINATE` reports that ownership could not
+    be proved and carries a bounded diagnostic. A disconnected peer, or a
+    damaged handoff prefix that prevents authentication, leaves the caller
+    without a result. Inspection reports the lifetime, creation and active
+    builds, active executable, actual presentation, and the last admitted
+    Preflight or Commit result by request ID, including the target EONW on
+    successful Preflight. Public cross-build Commit still requires S5a,
+    admission of the target's graphical presentation before handoff.
+    [Local session recovery](LOCAL-SESSION-RECOVERY.md#shared-checkpoint-boundary-and-contract-routing)
+    defines when the adopting build continues serving and how a later
+    workspace change can confirm the save.
   - Update discovery reads a selected lifetime directory without decoding its
     EONW. It verifies the directory's privacy, the socket object and the
     peer's user. It also verifies that the answering supervisor reports that

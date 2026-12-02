@@ -126,9 +126,18 @@ impl Identity {
 
     /// The caller holds the lifecycle lock and decides whether replacement is allowed.
     pub(crate) fn publish(&self, runtime: &Path) -> Result<(), String> {
+        self.publish_with(runtime, |_| Ok(()))
+            .map_err(private_file::PublishError::into_detail)
+    }
+
+    pub(super) fn publish_with(
+        &self,
+        runtime: &Path,
+        before: impl FnMut(private_file::Stage) -> Result<(), private_file::PublishError>,
+    ) -> Result<(), private_file::PublishError> {
         let bytes = self.encode(runtime)?;
         Self::read(runtime)?;
-        private_file::publish(&runtime.join("identity"), &bytes)
+        private_file::publish_with(&runtime.join("identity"), &bytes, false, before).map(drop)
     }
 
     /// Only the committed record supplies the projection's path.

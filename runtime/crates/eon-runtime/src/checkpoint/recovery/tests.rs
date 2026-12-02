@@ -42,6 +42,33 @@ impl Runtime {
         Worker::start(self.original.header.clone()).unwrap()
     }
 
+    fn adoption(&self) -> (Checkpoint, AdoptionRepair, Identity) {
+        let header = &self.original.header;
+        let old_owner = Identity {
+            generation: header.generation.clone(),
+            created_build: header.created_build.clone(),
+            active_build: header.active_build.clone(),
+            active_launcher: None,
+        };
+        let mut checkpoint = self.original.clone();
+        checkpoint.header.active_build = "g1-44444444444444444444444444444444".into();
+        checkpoint.core.revision += 1;
+        self.seed();
+        let source = private_file::read_pinned(&self.path, MAX_BYTES)
+            .unwrap()
+            .unwrap();
+        let repair = AdoptionRepair {
+            owner: Identity {
+                active_build: checkpoint.header.active_build.clone(),
+                ..old_owner.clone()
+            },
+            source: (source.bytes, source.file),
+            target: checkpoint.encode().unwrap(),
+        };
+        repair.owner.publish(self.path.parent().unwrap()).unwrap();
+        (checkpoint, repair, old_owner)
+    }
+
     fn next_core(&self) -> Core {
         let mut core = self.original.core.clone();
         core.revision += 1;
@@ -55,11 +82,15 @@ impl Drop for Runtime {
     }
 }
 
-fn completion(worker: &mut Worker) -> Completion {
+fn read(path: &Path, header: &Header) -> Result<Option<Checkpoint>, Error> {
+    super::read(path, header).map(|saved| saved.map(|(checkpoint, _)| checkpoint))
+}
+
+fn completion(worker: &mut Worker) -> (u64, Result<(), Error>) {
     let deadline = Instant::now() + WAIT;
     loop {
-        if let Some(completion) = worker.poll().unwrap() {
-            return completion;
+        if let Some((revision, result, _)) = worker.poll().unwrap() {
+            return (revision, result);
         }
         assert!(
             Instant::now() < deadline,
@@ -71,7 +102,7 @@ fn completion(worker: &mut Worker) -> Completion {
 
 fn submit_and_wait(worker: &mut Worker, core: Core) -> Result<(), Error> {
     let revision = core.revision;
-    worker.submit(core).unwrap();
+    worker.submit(core, None).unwrap();
     let (completed, result) = completion(worker);
     assert_eq!(completed, revision);
     result
@@ -92,6 +123,93 @@ fn hold(runtime: &Runtime, at: Stage) -> (Worker, Receiver<()>, mpsc::Sender<()>
     })
     .unwrap();
     (worker, waiting, release)
+}
+
+#[test]
+fn adoption_repair_requires_original_inode_and_accepts_restored_bytes() {
+    let runtime = Runtime::new();
+    let (checkpoint, repair, _) = runtime.adoption();
+    let path = &runtime.path;
+    let original_inode = fs::metadata(path).unwrap().ino();
+    let edited = b"edited fixture";
+    fs::write(path, edited).unwrap();
+    let reject = || {
+        confirm(path, &checkpoint, Some(&repair), |_| {
+            panic!("unverified source must not reach publication")
+        })
+        .unwrap_err()
+    };
+    assert!(matches!(reject(), Error::Io(_)));
+    fs::write(path, &repair.source.0).unwrap();
+    assert_eq!(fs::metadata(path).unwrap().ino(), original_inode);
+    assert!(matches!(
+        confirm(path, &checkpoint, Some(&repair), |stage| {
+            if stage == Stage::Rename {
+                fs::write(path, edited).unwrap();
+            }
+            Ok(())
+        }),
+        Err(Error::Publish(PublishError::Failed(_)))
+    ));
+    assert_eq!(fs::read(path).unwrap(), edited);
+    fs::write(path, &repair.source.0).unwrap();
+    let mut restored_target = false;
+    let result = confirm(path, &checkpoint, Some(&repair), |stage| {
+        if stage == Stage::DirectorySync && !restored_target {
+            fs::write(path, &repair.target).unwrap();
+            restored_target = true;
+        }
+        if stage == Stage::FileSync && restored_target {
+            return Err("injected final file sync failure".to_owned().into());
+        }
+        Ok(())
+    });
+    assert_eq!(
+        result,
+        Err(Error::Publish(PublishError::Failed(
+            "injected final file sync failure".into()
+        )))
+    );
+    assert_eq!(fs::read(path).unwrap(), repair.target);
+    confirm(path, &checkpoint, Some(&repair), |_| Ok(())).unwrap();
+    assert_eq!(fs::read(path).unwrap(), repair.target);
+
+    private_file::publish(path, &repair.source.0).unwrap();
+    assert!(matches!(reject(), Error::Io(_)));
+    assert_eq!(fs::read(path).unwrap(), repair.source.0);
+}
+
+#[test]
+fn adoption_repair_rechecks_target_and_owner_after_sync() {
+    for already_target in [false, true] {
+        for change in ["bytes", "object", "owner"] {
+            let runtime = Runtime::new();
+            let lifetime = runtime.path.parent().unwrap();
+            let (checkpoint, repair, old_owner) = runtime.adoption();
+            if already_target {
+                private_file::publish(&runtime.path, &repair.target).unwrap();
+            }
+            let result = confirm(&runtime.path, &checkpoint, Some(&repair), |stage| {
+                if stage == Stage::DirectorySync {
+                    match change {
+                        "bytes" => fs::write(&runtime.path, &repair.source.0).unwrap(),
+                        "object" => private_file::publish(&runtime.path, &repair.target).unwrap(),
+                        _ => old_owner.publish(lifetime).unwrap(),
+                    }
+                }
+                Ok(())
+            });
+            let diagnostic = if change == "owner" {
+                "no longer matches the checkpoint owner"
+            } else {
+                "checkpoint conflict"
+            };
+            assert!(
+                matches!(result, Err(Error::Io(ref detail)) if detail.contains(diagnostic)),
+                "already_target={already_target}, change={change}: {result:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -198,7 +316,7 @@ fn real_file_failures_distinguish_failed_and_uncertain_publication() {
                 Err(Error::Publish(PublishError::Uncertain(_)))
             ));
             assert_eq!(
-                worker.submit(expected.core.clone()),
+                worker.submit(expected.core.clone(), None),
                 Err(Error::StaleRevision)
             );
             &updated
@@ -237,8 +355,8 @@ fn retries_only_the_latest_collected_definite_failure() {
     let first = runtime.next_core();
     let mut latest = first.clone();
     latest.revision += 1;
-    worker.submit(first.clone()).unwrap();
-    worker.submit(latest.clone()).unwrap();
+    worker.submit(first.clone(), None).unwrap();
+    worker.submit(latest.clone(), None).unwrap();
 
     let failed = |revision| {
         (
@@ -249,13 +367,22 @@ fn retries_only_the_latest_collected_definite_failure() {
         )
     };
     assert_eq!(completion(&mut worker), failed(first.revision));
-    assert_eq!(worker.submit(first.clone()), Err(Error::StaleRevision));
-    assert_eq!(worker.submit(latest.clone()), Err(Error::StaleRevision));
+    assert_eq!(
+        worker.submit(first.clone(), None),
+        Err(Error::StaleRevision)
+    );
+    assert_eq!(
+        worker.submit(latest.clone(), None),
+        Err(Error::StaleRevision)
+    );
     assert_eq!(completion(&mut worker), failed(latest.revision));
-    assert_eq!(worker.submit(first), Err(Error::StaleRevision));
+    assert_eq!(worker.submit(first, None), Err(Error::StaleRevision));
     assert_eq!(fs::read(&runtime.path).unwrap(), old);
     submit_and_wait(&mut worker, latest.clone()).unwrap();
-    assert_eq!(worker.submit(latest.clone()), Err(Error::StaleRevision));
+    assert_eq!(
+        worker.submit(latest.clone(), None),
+        Err(Error::StaleRevision)
+    );
     let expected = Checkpoint {
         core: latest,
         ..runtime.original.clone()
@@ -273,18 +400,24 @@ fn held_write_queues_a_new_revision_and_preserves_opaque_sections() {
     next.revision += 1;
     next.sessions.reverse();
     next.terminal_id_high_water += 1;
-    worker.submit(first.clone()).unwrap();
+    worker.submit(first.clone(), None).unwrap();
     waiting.recv_timeout(WAIT).unwrap();
     assert_eq!(worker.poll(), Ok(None));
     assert_eq!(fs::read(&runtime.path).unwrap(), old);
 
-    worker.submit(next.clone()).unwrap();
-    assert_eq!(worker.submit(first.clone()), Err(Error::StaleRevision));
+    worker.submit(next.clone(), None).unwrap();
     assert_eq!(
-        worker.submit(Core {
-            revision: next.revision + 1,
-            ..next.clone()
-        }),
+        worker.submit(first.clone(), None),
+        Err(Error::StaleRevision)
+    );
+    assert_eq!(
+        worker.submit(
+            Core {
+                revision: next.revision + 1,
+                ..next.clone()
+            },
+            None
+        ),
         Err(Error::Busy)
     );
     release.send(()).unwrap();
@@ -313,10 +446,10 @@ fn cancellation_fences_held_and_queued_revisions() {
     let old = runtime.seed();
     let (mut worker, waiting, release) = hold(&runtime, Stage::Rename);
     let mut core = runtime.next_core();
-    worker.submit(core.clone()).unwrap();
+    worker.submit(core.clone(), None).unwrap();
     waiting.recv_timeout(WAIT).unwrap();
     core.revision += 1;
-    worker.submit(core.clone()).unwrap();
+    worker.submit(core.clone(), None).unwrap();
 
     worker.cancel();
     assert!(!worker.is_fenced());
@@ -338,7 +471,7 @@ fn cancellation_fences_held_and_queued_revisions() {
     );
     fs::remove_file(&runtime.path).unwrap();
     core.revision += 1;
-    assert_eq!(worker.submit(core), Err(Error::Closed));
+    assert_eq!(worker.submit(core, None), Err(Error::Closed));
     assert_eq!(worker.poll(), Ok(None));
     assert!(!runtime.path.exists());
 }
@@ -348,7 +481,7 @@ fn cancellation_drains_a_rename_already_published_before_acknowledging() {
     let runtime = Runtime::new();
     let (mut worker, waiting, release) = hold(&runtime, Stage::DirectorySync);
     let core = runtime.next_core();
-    worker.submit(core.clone()).unwrap();
+    worker.submit(core.clone(), None).unwrap();
     waiting.recv_timeout(WAIT).unwrap();
     let saved = read(&runtime.path, &runtime.original.header)
         .unwrap()
@@ -566,7 +699,7 @@ fn recovery_preserves_owned_originals_and_refuses_foreign_active_builds() {
     let header = &runtime.original.header;
     let directory = runtime.path.parent().unwrap();
     let valid = Source::inspect(header, &header.active_build).unwrap();
-    let linked = valid.preserve(directory).unwrap().unwrap();
+    let linked = valid.preserve(directory, &mut None).unwrap().unwrap();
     assert_eq!(
         fs::metadata(&linked).unwrap().ino(),
         fs::metadata(&runtime.path).unwrap().ino()
@@ -618,7 +751,7 @@ fn recovery_preserves_owned_originals_and_refuses_foreign_active_builds() {
             .detail()
             .contains("created_build")
     );
-    let moved = damaged.preserve(directory).unwrap().unwrap();
+    let moved = damaged.preserve(directory, &mut None).unwrap().unwrap();
     assert!(!runtime.path.exists());
     assert_eq!(fs::read(moved).unwrap(), bytes);
 }
@@ -643,7 +776,7 @@ fn unsafe_checkpoint_paths_are_left_in_place() {
         let directory = runtime.path.parent().unwrap();
         assert!(
             source
-                .preserve(directory)
+                .preserve(directory, &mut None)
                 .unwrap_err()
                 .contains("unsafe checkpoint")
         );

@@ -345,7 +345,7 @@ fn a_real_window_answers_inspect_and_keeps_serving_eonw() {
     assert!(before.0.google_quota.is_none() && before.0.google_quota_failure.is_none());
     // A request this slice does not serve, and EONW bytes on the wrong socket.
     for (kind, code) in [(2, Code::Malformed), (3, Code::Unsupported)] {
-        let mut request = b"EONU\x01\x00\x00\x00\x10\x00\x00\x00".to_vec();
+        let mut request = b"EONU\x02\x00\x00\x00\x10\x00\x00\x00".to_vec();
         request[6] = kind;
         request.extend_from_slice(&[4; 16]);
         let reply = Refused::decode(&window.send_raw(&request), Direction::Reply).unwrap();
@@ -356,8 +356,8 @@ fn a_real_window_answers_inspect_and_keeps_serving_eonw() {
         Refused::decode(&reply, Direction::Reply).unwrap().code,
         Code::Malformed
     );
-    assert_eq!(&reply[..eonu::PREFIX_BYTES], b"EONU\x01\x00");
-    let reply = window.send_raw(b"EONU\x01\x00\x01\x07\x10\x00\x00\x00");
+    assert_eq!(&reply[..eonu::PREFIX_BYTES], b"EONU\x02\x00");
+    let reply = window.send_raw(b"EONU\x02\x00\x01\x07\x10\x00\x00\x00");
     assert_eq!(
         Refused::decode(&reply, Direction::Reply).unwrap().code,
         Code::Malformed

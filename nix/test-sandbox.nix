@@ -14,18 +14,14 @@
 # supervisor and gives the suites a fresh private HOME, TMPDIR and runtime
 # root. Without arguments it runs the workspace suites and the mac-proof guard;
 # the installer is Linux-only.
-{ pkgs, rustToolchain }:
+{ pkgs, rustToolchain, r9BaselineCli }:
 let
   testTools = import ./test-tools.nix { inherit pkgs; };
   tests = runner: installer: ''
     case "''${1:-}" in
       r9-compat)
-        # This historical binary is an input to the compatibility run only.
-        local_cli=''${EON_R9_BASELINE_CLI:?set EON_R9_BASELINE_CLI to the upstream 8dde993e executable}
-        test -x "$local_cli"
-        local_cli=$(realpath -- "$local_cli")
-        sha256sum -- "$local_cli"
-        ${runner} env EON_R9_BASELINE_CLI="$local_cli" ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline \
+        sha256sum -- "$EON_R9_BASELINE_CLI"
+        ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline \
           -p eon-runtime --no-tests=fail --no-capture -E 'test(reservation_survives_owner_exit_and_releases_on_cli_death)'
         ;;
       list)
@@ -150,7 +146,9 @@ let
   eonTestBin = pkgs.writeShellApplication {
     name = "eon-test";
     runtimeInputs = testTools.eonTestOnly ++ testTools.common;
-    text = if pkgs.stdenv.isLinux then ''
+    text = ''
+      export EON_R9_BASELINE_CLI=${r9BaselineCli}
+    '' + (if pkgs.stdenv.isLinux then ''
     if [ -z "''${GHOSTTY_SOURCE_DIR:-}" ] || [ -z "''${FONTCONFIG_FILE:-}" ] || ! command -v cargo >/dev/null; then
       echo "eon-test: the dev shell toolchain is missing; run it as nix develop -c eon-test" >&2
       exit 1
@@ -352,7 +350,7 @@ let
     fi
 
     ${tests "sandbox" true}
-  '' else macos;
+  '' else macos);
   };
   stressCheck = pkgs.runCommand "eon-test-stress" {
     nativeBuildInputs = [ testTools.cargoNextest rustToolchain ];

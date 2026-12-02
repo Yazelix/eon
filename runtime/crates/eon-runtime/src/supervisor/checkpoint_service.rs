@@ -1,6 +1,9 @@
 //! Service independent control operations while a top-level topology write is in flight.
 use super::*;
-use crate::checkpoint::recovery::Error;
+use crate::checkpoint::{
+    Core,
+    recovery::{Error, ObservedCheckpoint},
+};
 use crate::control::{Client, finish_client};
 
 struct StartClients<'a> {
@@ -68,9 +71,8 @@ impl SupervisorState {
                 self.start_pump
                     .start_intent_core(proposal, &self.sessions, &session.id, &id)?
             {
-                self.publish_start(inputs, config, core, proposal, clients)
-                    .map_err(|e| self.start_pump.start_intent_failed(e))?;
-                proposal.mark_committed();
+                let result = self.publish_start(inputs, config, core, proposal, clients);
+                self.start_pump.finish_start_intent(proposal, result)?;
             }
             prepared = Some((session.id.clone(), id, proposal.clone()));
         }
@@ -114,7 +116,7 @@ impl SupervisorState {
         proposal: &crate::workspace::StartProposal,
         clients: &mut StartClients<'_>,
     ) -> Result<(), Error> {
-        self.start_pump.begin_checkpoint(&mut core)?;
+        self.start_pump.begin_checkpoint(&mut core, None)?;
         let mut visible = self.workspaces.take().unwrap();
         self.workspaces = Some(visible.with_proposal(proposal));
         let result = self.wait_publication(
@@ -169,10 +171,21 @@ impl SupervisorState {
         registration: bool,
         rollback: Option<&mut WorkspaceSet>,
     ) -> Result<(), Error> {
-        let Some(mut core) = self.next_topology_checkpoint(registration)? else {
+        let Some(core) = self.next_topology_checkpoint(registration)? else {
             return Ok(());
         };
-        self.start_pump.begin_checkpoint(&mut core)?;
+        self.publish_core(inputs, config, core, None, rollback)
+    }
+
+    pub(super) fn publish_core(
+        &mut self,
+        inputs: &Inputs,
+        config: Option<&Path>,
+        mut core: Core,
+        source: Option<ObservedCheckpoint>,
+        rollback: Option<&mut WorkspaceSet>,
+    ) -> Result<(), Error> {
+        self.start_pump.begin_checkpoint(&mut core, source)?;
         // This full topology captures the previous selection. A later
         // navigation starts its own deadline while the worker publishes it.
         self.start_pump.durability.selection = None;

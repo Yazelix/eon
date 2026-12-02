@@ -6,6 +6,7 @@ use super::{
 use crate::{
     cli::Inputs,
     control::{EndpointFailureKind, probe_generation_runtime},
+    private_file::{PublishError, Stage},
     supervisor::{
         LifecycleLock, lock_supervisor_lifecycle, prepare_runtime, request_id,
         supervisor_lock_path, try_lock_supervisor_lifecycle, validate_private_directory,
@@ -133,16 +134,21 @@ impl NamespaceLock {
         expected: &Identity,
         next: &Identity,
         _lifecycle: &LifecycleLock,
-    ) -> Result<(), String> {
+        before: impl FnMut(Stage) -> Result<(), PublishError>,
+    ) -> Result<(), PublishError> {
         if next.generation != expected.generation || next.created_build != expected.created_build {
-            return Err("active publication cannot change lifetime or creation build".into());
+            return Err(PublishError::Failed(
+                "active publication cannot change lifetime or creation build".into(),
+            ));
         }
         let runtime = generation_directory(&self.root, &expected.generation);
         if Identity::read(&runtime)?.as_ref() != Some(expected) {
-            return Err("active publication does not match the committed identity".into());
+            return Err(PublishError::Failed(
+                "active publication does not match the committed identity".into(),
+            ));
         }
         self.require_available(&next.active_build, &expected.generation)?;
-        next.publish(&runtime)
+        next.publish_with(&runtime, before)
     }
 
     pub(crate) fn select(&self, build: &str) -> Result<Option<String>, String> {

@@ -331,26 +331,26 @@ fn inspect_is_answered_with_the_echoed_request() {
 #[test]
 fn another_version_is_refused_from_the_prefix_alone() {
     // Exactly the 6-byte prefix, socket held open; then a short 8-byte frame.
-    for sent in [b"EONU\x02\x00".to_vec(), b"EONU\x02\x00\x01\x00".to_vec()] {
+    for sent in [b"EONU\x01\x00".to_vec(), b"EONU\x01\x00\x01\x00".to_vec()] {
         let (served, reply) = exchange(&sent, true, LONG);
         assert_eq!(served, Served::Replied(Kind::Refused, Some(Code::Version)));
-        assert_eq!(&reply[..6], b"EONU\x01\x00", "answered in v1");
+        assert_eq!(&reply[..6], b"EONU\x02\x00", "answered in v2");
         let refused = Refused::decode(&reply, Direction::Reply).unwrap();
         assert_eq!(refused.code, Code::Version);
         // The approved page's text, with X the window's and Y the client's.
         assert_eq!(
             refused.detail,
-            "this window speaks Update v1; this build speaks v2; move the window by hand once"
+            "this window speaks Update v2; this build speaks v1; move the window by hand once"
         );
     }
 }
 
 #[test]
 fn a_refusal_before_the_end_of_a_request_still_arrives() {
-    // A v2 header and payload: refused after 6 bytes, the rest unread. The
+    // A v1 header and payload: refused after 6 bytes, the rest unread. The
     // drain keeps the reply readable, ending in EOF and not a reset, every
     // time.
-    let sent = raw(2, 1, &[9; 4000]);
+    let sent = raw(1, 1, &[9; 4000]);
     for _ in 0..50 {
         let (window, mut client) = UnixStream::pair().unwrap();
         client.write_all(&sent).unwrap();
@@ -367,7 +367,7 @@ fn a_refusal_before_the_end_of_a_request_still_arrives() {
 
 #[test]
 fn bad_magic_flags_kind_and_direction_are_malformed() {
-    let mut flags = raw(1, 1, &[0; 16]);
+    let mut flags = raw(eonu::VERSION, 1, &[0; 16]);
     flags[7] = 1;
     // A Reserved Stop and an EONW request reach update.sock.
     let stop = b"EONW\x00\x00\x01\x00\x25\x00\x00\x00".to_vec();
@@ -375,10 +375,10 @@ fn bad_magic_flags_kind_and_direction_are_malformed() {
         b"EONX\x01\x00".to_vec(),
         stop,
         flags,
-        raw(1, 4, &[]),
-        raw(1, 129, &[]),
-        raw(1, 64, &[]),
-        raw(1, 65, &[]),
+        raw(eonu::VERSION, 4, &[]),
+        raw(eonu::VERSION, 129, &[]),
+        raw(eonu::VERSION, 64, &[]),
+        raw(eonu::VERSION, 65, &[]),
     ] {
         let (served, reply) = exchange(&sent, true, LONG);
         assert_eq!(
@@ -394,7 +394,7 @@ fn bad_magic_flags_kind_and_direction_are_malformed() {
 fn an_oversized_declaration_is_refused_without_waiting_for_its_payload() {
     // The client sends only the header and keeps the socket open; without
     // the header check the window would wait the 30 s and close silently.
-    let mut header = raw(1, 2, &[]);
+    let mut header = raw(eonu::VERSION, 2, &[]);
     header[8..12].copy_from_slice(&(8 * 1024 + 1u32).to_le_bytes());
     let (served, reply) = exchange(&header, true, LONG);
     assert_eq!(
@@ -418,7 +418,7 @@ fn a_partial_request_closes_without_a_reply() {
 fn a_dripping_client_is_closed_at_the_request_deadline() {
     // One byte every 100 ms of an 8 KiB PREFLIGHT would take 13 minutes.
     let (window, mut client) = UnixStream::pair().unwrap();
-    let frame = raw(1, 2, &[0; 8192]);
+    let frame = raw(eonu::VERSION, 2, &[0; 8192]);
     let dripper = thread::spawn(move || {
         for byte in frame {
             if client.write_all(&[byte]).is_err() {
@@ -441,7 +441,7 @@ fn a_dripping_client_is_closed_at_the_request_deadline() {
 #[test]
 fn requests_this_slice_does_not_serve_are_unsupported() {
     for kind in [2, 3] {
-        let (served, reply) = exchange(&raw(1, kind, &[5; 100]), true, LONG);
+        let (served, reply) = exchange(&raw(eonu::VERSION, kind, &[5; 100]), true, LONG);
         assert_eq!(
             served,
             Served::Replied(Kind::Refused, Some(Code::Unsupported))
@@ -677,13 +677,13 @@ fn the_client_reports_another_version_with_the_manual_move() {
     let result = Fixture::new(|mut stream, _: &Path| {
         let mut request = [0; 28];
         let _ = stream.read_exact(&mut request);
-        let _ = stream.write_all(&raw(2, 130, &[0; 19]));
+        let _ = stream.write_all(&raw(1, 130, &[0; 19]));
     })
     .inspect();
-    assert_eq!(result, Err(Refusal::Version { window: 2, ours: 1 }));
+    assert_eq!(result, Err(Refusal::Version { window: 1, ours: 2 }));
     assert_eq!(
-        Refusal::Version { window: 2, ours: 1 }.to_string(),
-        "this window speaks Update v2; this build speaks v1; move the window by hand once"
+        Refusal::Version { window: 1, ours: 2 }.to_string(),
+        "this window speaks Update v1; this build speaks v2; move the window by hand once"
     );
 }
 
@@ -812,11 +812,11 @@ fn a_reply_buffered_before_the_window_closed_is_read() {
     let other_version = Fixture::new(|mut stream, _: &Path| {
         let mut request = [0; 28];
         stream.read_exact(&mut request).unwrap();
-        stream.write_all(&raw(2, 130, &[0; 19])).unwrap();
+        stream.write_all(&raw(1, 130, &[0; 19])).unwrap();
     });
     assert_eq!(
         inspect_with(other_version, points),
-        Err(Refusal::Version { window: 2, ours: 1 })
+        Err(Refusal::Version { window: 1, ours: 2 })
     );
 }
 
@@ -843,8 +843,8 @@ fn a_reply_from_a_window_that_closed_before_the_request_is_read() {
         fixture.inspect_under(points, Some(release_tx))
     };
     assert_eq!(
-        inspect_early_reply(raw(2, 130, &[0; 19])),
-        Err(Refusal::Version { window: 2, ours: 1 })
+        inspect_early_reply(raw(1, 130, &[0; 19])),
+        Err(Refusal::Version { window: 1, ours: 2 })
     );
     // The approved all-zero ID: the window could not read the request.
     let result = inspect_early_reply(refused([0; 16]));
@@ -912,7 +912,7 @@ fn a_window_still_open_fails_the_wait_before_any_option_call() {
             if read_first {
                 let mut request = [0; 28];
                 if stream.read_exact(&mut request).is_ok() {
-                    let _ = stream.write_all(&raw(2, 130, &[0; 19]));
+                    let _ = stream.write_all(&raw(1, 130, &[0; 19]));
                 }
             }
             hold_until_eof(stream);

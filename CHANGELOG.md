@@ -10,7 +10,13 @@ installation, and proven contract changes.
   runs before attaching and shows stopped slots for missing runs. Inspect and
   session listings report recovery damage. A crash with no surviving terminals
   releases the old window for the next launch once its residue is safe to
-  clean. Window Stop reports checkpoint clearance in JSON.
+  clean. An unsafe checkpoint reports its path and how to recover. After
+  repair, Start can continue in the same window. Window Stop reports
+  checkpoint clearance in JSON.
+- In-place Update reports adoption, checkpoint confirmation and window
+  readiness separately. When the new build adopts with saving unconfirmed,
+  existing terminals keep working while the next structural change checks
+  storage and finishes the save.
 
 - On macOS, `eon update`'s `[y/N]` question waits for the answer instead of
   keeping a CPU core busy (`eon-n7gc3`).

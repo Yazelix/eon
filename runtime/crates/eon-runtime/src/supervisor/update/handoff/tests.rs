@@ -261,13 +261,14 @@ fn replacement(root: &Path, inputs: &Inputs) {
     let fd = env::var_os("EON_TEST_HANDOFF_FD").unwrap();
     let number = fd.to_str().unwrap().parse().unwrap();
     let bytes = read_file(number, &generation_directory(root, LIFE)).unwrap();
-    let envelope = Envelope::read(&bytes, number).unwrap();
+    let (mut reader, _, reply) = Reader::prefix(&bytes, number).unwrap();
+    let envelope = Envelope::read(&mut reader).unwrap();
     let mut descriptors = vec![
         envelope.lifecycle,
         envelope.namespace,
         envelope.control.fd,
         envelope.update.fd,
-        envelope.reply,
+        reply.socket,
     ];
     if let Some(venus) = envelope.venus {
         descriptors.extend([venus.control, venus.stderr]);
@@ -291,6 +292,7 @@ fn replacement(root: &Path, inputs: &Inputs) {
         until("resume release", || root.join("release").exists());
     }
     if update::fault("malformed-import")
+        || update::fault("reply-id")
         || update::fault("venus-identity")
         || update::fault("reply-sent")
     {
@@ -301,6 +303,8 @@ fn replacement(root: &Path, inputs: &Inputs) {
         reader.bytes(18).unwrap();
         reader.frame(HEADER_BYTES + Kind::Carry.bound()).unwrap();
         let reply_progress = bytes.len() - reader.bytes.len() - 1;
+        let reply_id = reply_progress + 1 + 20 + 8;
+        reader.bytes(20 + 24).unwrap();
         reader
             .frame(HEADER_BYTES + Kind::TargetCheck.bound())
             .unwrap();
@@ -308,8 +312,10 @@ fn replacement(root: &Path, inputs: &Inputs) {
             0
         } else if update::fault("reply-sent") {
             reply_progress
+        } else if update::fault("reply-id") {
+            reply_id
         } else {
-            bytes.len() - reader.bytes.len() + 132 + 1 + 4
+            bytes.len() - reader.bytes.len() + 112 + 1 + 4
         };
         platform::inspect_inherited(number, |fd| {
             rustix::io::pwrite(fd, &[bytes[position] ^ 1][..], position as u64)?;
@@ -616,7 +622,11 @@ impl Fixture {
         wrapper(&root, "a", &original);
         wrapper(&root, "b", &image);
         crate::fixtures::make_fifo(&root.join("exit-gate"));
-        fs::write(root.join("config.toml"), "[bar]\nwidgets = []\n").unwrap();
+        fs::write(
+            root.join("config.toml"),
+            "[bar]\nwidgets = []\n[shell]\ncommand = [\"/bin/sh\"]\n",
+        )
+        .unwrap();
         if pause {
             fs::write(root.join("pause"), b"").unwrap();
         }
@@ -895,6 +905,38 @@ echo '{{}}'
         result.unwrap()
     }
 
+    fn start_target(&mut self) {
+        sessions::tests::script(
+            &self.root.join("recovery-venus"),
+            "#!/bin/sh\nif [ \"$EON_VENUS_PRESENTATION_CONTROL\" = stdin-ready-focus-v2 ]; then printf ready-v1; fi\nexec cat >/dev/null\n",
+        );
+        let log = File::options()
+            .append(true)
+            .open(self.root.join("transcript"))
+            .unwrap();
+        self.child = Command::new(bin(&self.root, "b").join("eon"))
+            .env("EON_TEST_HANDOFF_ROOT", &self.root)
+            .env("EON_TEST_RECOVER_ADOPTED", "1")
+            .env("EON_RUNTIME_DIR", &self.root)
+            .env("XDG_STATE_HOME", self.root.join("state"))
+            .env("EON_CONFIG_HOME", &self.root)
+            .env("HOME", &self.root)
+            .env_remove(WINDOW_RUNTIME)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+    }
+
+    fn restart_target(&mut self) -> std::process::ExitStatus {
+        self.start_target();
+        until("cold recovery refusal", || {
+            self.child.try_wait().unwrap().is_some()
+        });
+        self.child.wait().unwrap()
+    }
+
     fn stop(&mut self) {
         let answer = send_stop_on(connect_control(&self.path("eon.sock")).unwrap(), LIFE).unwrap();
         assert!(
@@ -961,12 +1003,9 @@ fn update_isolates_descriptors_at_fresh_launch() {
     let request = fixture.request(11);
     fixture.preflight(&request);
     let reply = fixture.read(fixture.commit(&request));
-    assert!(
-        reply.is_empty(),
-        "{:?}\n{}",
-        Refused::decode(&reply, eonu::Direction::Reply),
-        fixture.transcript()
-    );
+    let updated = Updated::decode(&reply).unwrap();
+    assert_eq!(updated.request, request.request);
+    assert_eq!(updated.adoption.presentation, UpdatedPresentation::Pending);
     let after = fixture.inspect();
     assert_eq!(after.pid, before.pid);
     assert_eq!(after.active_build, request.target_build);
@@ -1100,7 +1139,8 @@ fn update_keeps_exact_resources_and_reaps_the_exiting_host() {
     assert_eq!(updated.request, request.request);
     assert!(updated.changed);
     assert_eq!(updated.to_build, request.target_build);
-    assert_eq!(updated.presentation, UpdatedPresentation::Detached);
+    assert_eq!(updated.adoption.presentation, UpdatedPresentation::Detached);
+    assert_eq!(updated.adoption.save, UpdatedSave::Confirmed);
     let b = fixture.inspect();
     assert_eq!(b.pid, a.pid);
     assert_eq!(b.created_build, a.created_build);
@@ -1176,7 +1216,14 @@ fn update_does_not_send_a_second_reply_or_report_attached_admission_early() {
         let a = fixture.inspect();
         let request = fixture.request(5);
         fixture.preflight(&request);
-        assert!(fixture.read(fixture.commit(&request)).is_empty());
+        let bytes = fixture.read(fixture.commit(&request));
+        if attached {
+            let updated = Updated::decode(&bytes).unwrap();
+            assert_eq!(updated.request, request.request);
+            assert_eq!(updated.adoption.presentation, UpdatedPresentation::Pending);
+        } else {
+            assert!(bytes.is_empty());
+        }
         let b = fixture.inspect();
         assert_eq!(b.pid, a.pid);
         assert_eq!(b.active_build, request.target_build);
@@ -1193,11 +1240,72 @@ fn update_does_not_send_a_second_reply_or_report_attached_admission_early() {
     }
 }
 
+const CONFLICTING_CHECKPOINT: &[u8] = b"conflicting checkpoint";
+
+#[test]
+fn update_initial_save_requires_the_synced_checkpoint_object() {
+    let root = crate::test_support::TempDir::private();
+    let path = root.join("recovery.checkpoint");
+    let target = b"new checkpoint fixture";
+    let directory = private_file::Directory::open(&root).unwrap();
+    for (replace, fail_sync, expected_stages) in [
+        (false, false, &[Stage::FileSync, Stage::DirectorySync][..]),
+        (true, false, &[]),
+        (false, true, &[Stage::FileSync]),
+    ] {
+        let published = private_file::publish_with(&path, target, false, |stage| {
+            if stage == Stage::DirectorySync {
+                fs::write(&path, target).unwrap();
+            }
+            Ok(())
+        })
+        .unwrap();
+        if replace {
+            private_file::publish(&path, target).unwrap();
+        }
+        let disk = private_file::read_pinned(&path, target.len())
+            .unwrap()
+            .unwrap();
+        assert_eq!(disk.bytes, target);
+        let mut stages = Vec::new();
+        let result = confirm_target(
+            &path,
+            &directory,
+            &disk,
+            Some(&published),
+            || Ok(()),
+            |stage| {
+                stages.push(stage);
+                if fail_sync && stage == Stage::FileSync {
+                    return Err("injected final file sync failure".to_owned().into());
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(result.is_err(), replace || fail_sync, "{result:?}");
+        assert_eq!(stages, expected_stages);
+    }
+}
+
+pub(super) fn identity_adoption_directory_sync(
+    checkpoint: &Path,
+) -> Result<(), crate::private_file::PublishError> {
+    if update::fault("checkpoint-conflict-during-identity-sync") {
+        fs::write(checkpoint, CONFLICTING_CHECKPOINT).unwrap();
+    }
+    if update::fault("identity-adoption-sync") {
+        return Err(crate::private_file::PublishError::Failed(
+            "injected identity directory sync failure".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn adoption_directory_sync(
     checkpoint: &Path,
 ) -> Result<(), crate::private_file::PublishError> {
     if update::fault("checkpoint-adoption-conflict") {
-        fs::write(checkpoint, b"conflicting checkpoint").unwrap();
+        fs::write(checkpoint, CONFLICTING_CHECKPOINT).unwrap();
     } else if !update::fault("checkpoint-adoption-sync") {
         return Ok(());
     }
@@ -1208,47 +1316,125 @@ pub(super) fn adoption_directory_sync(
 
 #[test]
 fn update_cannot_report_refusal_for_conflicting_readback_or_failed_rollback() {
-    for fault in ["checkpoint-adoption-conflict", "checkpoint-rename"] {
+    use crate::control::{ControlResponse::Workspace, send_action};
+    use eon_workspace_protocol::v52::{Action, Response, TerminalInput, WorkspaceAction};
+
+    for fault in [
+        "checkpoint-adoption-conflict",
+        "checkpoint-conflict-during-identity-sync",
+        "checkpoint-rename",
+        "identity-adoption-sync",
+    ] {
         let mut fixture = Fixture::start(Some(fault), true, false);
         let request = fixture.request(16);
-        let original = fs::read(fixture.path("recovery.checkpoint")).unwrap();
+        let path = fixture.path("recovery.checkpoint");
+        let original = fs::read(&path).unwrap();
         let host = fixture.live_host(1);
         fixture.preflight(&request);
         let reply = fixture.commit(&request);
         until("target exec", || fixture.root.join("entered-b").exists());
-        // A competing owner of A prevents rollback after B's identity has been published.
-        let _competing = if fault == "checkpoint-rename" {
+        let conflict = matches!(
+            fault,
+            "checkpoint-adoption-conflict" | "checkpoint-conflict-during-identity-sync"
+        );
+        let _competing = (!conflict).then(|| {
             let id = &request.expected_active_build;
             let lock = lock_supervisor_lifecycle(&supervisor_lock_path(&fixture.root, id)).unwrap();
             prepare_runtime(&generation_directory(&fixture.root, id)).unwrap();
-            Some(lock)
-        } else {
-            None
-        };
+            lock
+        });
         fs::write(fixture.root.join("release"), "").unwrap();
-        assert!(fixture.read(reply).is_empty(), "{fault}");
-        fixture.wait();
-        let detail = fs::read_to_string(fixture.root.join("result")).unwrap();
+        let updated = Updated::decode(&fixture.read(reply)).unwrap();
+        assert_eq!(updated.request, request.request);
+        assert_eq!(updated.adoption.save, UpdatedSave::Unconfirmed, "{fault}");
+        let detail = updated.detail.unwrap();
         assert!(
-            detail.contains("cannot establish write ownership") && detail.contains(LIFE),
+            detail.contains(path.to_str().unwrap()) && detail.contains("save unconfirmed"),
             "{detail}"
         );
-        assert_eq!(
-            Identity::read(fixture.path("identity").parent().unwrap())
-                .unwrap()
-                .unwrap()
-                .active_build,
-            request.target_build
-        );
-        assert_eq!(
-            fs::read(fixture.path("recovery.checkpoint")).unwrap(),
-            if fault == "checkpoint-rename" {
-                original
-            } else {
-                b"conflicting checkpoint".to_vec()
-            }
-        );
+        assert_eq!(fixture.inspect().active_build, request.target_build);
         assert_eq!(fixture.live_host(1), host);
+        let socket = fixture.path("eon.sock");
+        let action = |action| send_action(&socket, action).unwrap();
+        assert!(matches!(
+            action(Action::SendTerminal {
+                target: "p1".into(),
+                input: TerminalInput::Paste("q".into()),
+                force: true
+            }),
+            Workspace(Response::Sent(_))
+        ));
+        let registry = Registry::in_test_directory(fixture.root.join("state/eon/sessions"));
+        let registrations = registry.list().unwrap();
+        let create = || {
+            action(Action::Workspace(WorkspaceAction::NewWorkspace {
+                name: Some("after-repair".into()),
+                focus: false,
+            }))
+        };
+        let hold = fixture.path("hold-sync");
+        fs::write(&hold, "").unwrap();
+        if fault == "identity-adoption-sync" {
+            // A different inode with identical A bytes does not authorize forward repair.
+            crate::private_file::publish(&path, &original).unwrap();
+        }
+        let response = create();
+        assert!(
+            matches!(response, Workspace(Response::Failure(ref error))
+            if error.detail.contains("save unconfirmed")),
+            "{response:?}"
+        );
+        assert_eq!(registry.list().unwrap(), registrations);
+        if fault == "checkpoint-rename" {
+            // Rename already published B, but no side effect is admitted before directory sync.
+            let changed = fixture.inspect();
+            let header = crate::checkpoint::Header {
+                namespace: fixture.root.to_str().unwrap().into(),
+                generation: LIFE.into(),
+                created_build: request.expected_active_build.clone(),
+                active_build: request.target_build.clone(),
+            };
+            let saved =
+                crate::checkpoint::Checkpoint::decode(&fs::read(&path).unwrap(), &header, &[])
+                    .unwrap();
+            assert_eq!(saved.core.revision, 8);
+            assert_eq!(changed.hosts.len(), 2);
+            fs::remove_file(hold).unwrap();
+            let response = create();
+            assert!(
+                matches!(response, Workspace(Response::Snapshot(_))),
+                "{response:?}"
+            );
+            assert_eq!(registry.list().unwrap().len(), registrations.len() + 1);
+            assert_eq!(fixture.inspect().hosts.len(), changed.hosts.len() + 1);
+            assert_eq!(fixture.live_host(1), host);
+        } else if conflict {
+            assert!(detail.contains("back up"));
+            assert_eq!(fs::read(path).unwrap(), CONFLICTING_CHECKPOINT);
+        } else {
+            assert_eq!(fs::read(&path).unwrap(), original);
+            fixture.child.kill().unwrap();
+            fixture.child.wait().unwrap();
+            let before = fs::metadata(&path).unwrap().ino();
+            let recovered = fixture.restart_target();
+            assert!(!recovered.success());
+            let transcript = fixture.transcript();
+            for expected in [
+                "checkpoint-build-mismatch",
+                path.to_str().unwrap(),
+                &format!("checkpoint={}", request.expected_active_build),
+                &format!("reader={}", request.target_build),
+                &format!("identity={}", request.target_build),
+                "move the checkpoint aside",
+            ] {
+                assert!(transcript.contains(expected), "{transcript}");
+            }
+            assert_eq!(fs::metadata(&path).unwrap().ino(), before);
+            assert_eq!(fs::read(path).unwrap(), original);
+            assert_eq!(fixture.live_host(1), host);
+            continue;
+        }
+        fixture.stop();
     }
 }
 
@@ -1264,7 +1450,9 @@ fn update_uncertain_target_save_keeps_one_owner_and_gates_external_effects() {
         let socket = fixture.path("eon.sock");
         fs::write(fixture.path("hold-sync"), "").unwrap();
         fixture.preflight(&request);
-        assert!(fixture.read(fixture.commit(&request)).is_empty());
+        let result = Updated::decode(&fixture.read(fixture.commit(&request))).unwrap();
+        assert_eq!(result.request, request.request);
+        assert_eq!(result.adoption.save, UpdatedSave::Unconfirmed);
         let observed = fixture.inspect();
         let last = observed.last.unwrap();
         assert_eq!(last.request, request.request);
@@ -1336,27 +1524,7 @@ fn update_uncertain_target_save_keeps_one_owner_and_gates_external_effects() {
                 Some(LIFE)
             );
             drop(lock);
-            sessions::tests::script(
-                &fixture.root.join("recovery-venus"),
-                "#!/bin/sh\nif [ \"$EON_VENUS_PRESENTATION_CONTROL\" = stdin-ready-focus-v2 ]; then printf ready-v1; fi\nexec cat >/dev/null\n",
-            );
-            let log = File::options()
-                .append(true)
-                .open(fixture.root.join("transcript"))
-                .unwrap();
-            fixture.child = Command::new(bin(&fixture.root, "b").join("eon"))
-                .env("EON_TEST_HANDOFF_ROOT", &fixture.root)
-                .env("EON_TEST_RECOVER_ADOPTED", "1")
-                .env("EON_RUNTIME_DIR", &fixture.root)
-                .env("XDG_STATE_HOME", fixture.root.join("state"))
-                .env("EON_CONFIG_HOME", &fixture.root)
-                .env("HOME", &fixture.root)
-                .env_remove(WINDOW_RUNTIME)
-                .stdin(Stdio::null())
-                .stdout(log.try_clone().unwrap())
-                .stderr(log)
-                .spawn()
-                .unwrap();
+            fixture.start_target();
             until("fresh B recovery", || {
                 fixture.assert_running();
                 crate::update::inspect(
@@ -1430,8 +1598,10 @@ fn update_refuses_before_or_after_exec_without_destroying_work() {
         ("exec-return", false, false),
         ("host-version", false, false),
         ("malformed-import", true, false),
+        ("reply-id", true, false),
         ("restore", true, false),
         ("checkpoint-rename", true, false),
+        ("identity-adoption-sync", true, false),
         ("venus-identity", true, true),
     ] {
         let mut fixture = Fixture::start(Some(fault), false, attached);
@@ -1449,10 +1619,16 @@ fn update_refuses_before_or_after_exec_without_destroying_work() {
         let response = fixture.read(fixture.commit(&request));
         if matches!(
             fault,
-            "host-version" | "exec-return" | "restore" | "checkpoint-rename"
+            "host-version"
+                | "exec-return"
+                | "restore"
+                | "checkpoint-rename"
+                | "identity-adoption-sync"
+                | "venus-identity"
         ) {
             let refusal = Refused::decode(&response, eonu::Direction::Reply)
                 .unwrap_or_else(|error| panic!("{fault}: {error} {}", fixture.transcript()));
+            assert_eq!(refusal.request, request.request);
             let expected = if fault == "host-version" {
                 Code::HostProtocol
             } else {
@@ -1637,19 +1813,38 @@ fn update_cannot_audit_while_an_observer_is_between_socket_and_cloexec() {
     let bytes = fixture.read(fixture.commit(&request));
     let refusal = Refused::decode(&bytes, eonu::Direction::Reply)
         .unwrap_or_else(|error| panic!("{error}: {}", fixture.transcript()));
+    assert_eq!(refusal.request, request.request);
     assert_eq!(refusal.code, Code::Unsettled, "{refusal:?}");
     assert!(refusal.detail.contains("pane observer"), "{refusal:?}");
     assert_eq!(fixture.inspect().active_build, a.active_build);
     fs::write(fixture.root.join("observer-release"), b"").unwrap();
     let request = fixture.request(12);
-    assert!(fixture.read(fixture.commit(&request)).is_empty());
+    let bytes = fixture.read(fixture.commit(&request));
+    let updated = Updated::decode(&bytes).unwrap();
+    assert_eq!(
+        updated,
+        Updated {
+            request: request.request,
+            lifetime: request.lifetime.clone(),
+            from_build: a.active_build,
+            to_build: request.target_build.clone(),
+            changed: true,
+            adoption: eonu::Adoption {
+                save: UpdatedSave::Confirmed,
+                presentation: UpdatedPresentation::Pending,
+            },
+            detail: None,
+        }
+    );
     let b = fixture.inspect();
     assert_eq!(b.pid, a.pid);
     assert_eq!(b.active_build, request.target_build);
     assert_eq!(b.presentation, eonu::Presentation::Attached);
     let last = b.last.unwrap();
     assert_eq!(last.request, request.request);
+    assert_eq!(last.operation, Operation::Commit);
     assert_eq!(last.refusal, None);
+    assert_eq!(last.adoption, Some(updated.adoption));
     assert!(fixture.root.join("verified-child").exists());
     fixture.stop();
 }

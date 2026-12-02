@@ -3,15 +3,17 @@ use super::{RunningSession, StartPump, SupervisorState};
 use crate::{
     checkpoint::{
         Checkpoint, Core, Header, Run, RunKind, Section,
-        recovery::{Error, Worker},
+        recovery::{Error, ObservedCheckpoint, Worker},
     },
     control::failure,
-    generation::Identity,
     private_file::PublishError,
     workspace::StartProposal,
 };
 use eon_workspace_protocol::v52::Failure;
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 const SELECTION_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -35,6 +37,7 @@ pub(crate) struct Durability {
     committed: Option<Checkpoint>,
     published: Published,
     refused: Option<String>,
+    pub(super) recovery_retry: Option<super::recovery::Retry>,
     pub(super) selection: Option<Instant>,
     pub(crate) action_failure: Option<Failure>,
     waiting: bool,
@@ -46,7 +49,7 @@ enum Published {
     #[default]
     Durable,
     NeedsSync {
-        update_owner: Option<Identity>,
+        repair: Option<Arc<crate::checkpoint::recovery::AdoptionRepair>>,
     },
 }
 
@@ -125,9 +128,13 @@ impl StartPump {
         Ok(())
     }
 
-    pub(super) fn adoption_needs_sync(&mut self, owner: Identity, detail: &str) {
+    pub(super) fn adoption_needs_sync(
+        &mut self,
+        repair: crate::checkpoint::recovery::AdoptionRepair,
+        detail: &str,
+    ) {
         self.durability.published = Published::NeedsSync {
-            update_owner: Some(owner),
+            repair: Some(Arc::new(repair)),
         };
         self.durability.last_checkpoint_failure = Some(super::structural::persistence_error(
             Error::Publish(PublishError::Uncertain(detail.into())),
@@ -143,7 +150,7 @@ impl StartPump {
         if writer.waiting || writer.stopping {
             return Err(Error::Busy);
         }
-        let Published::NeedsSync { update_owner } = &writer.published else {
+        let Published::NeedsSync { repair } = &writer.published else {
             return Err(Error::Closed);
         };
         let saved = writer.committed.as_ref().ok_or(Error::Closed)?;
@@ -151,7 +158,7 @@ impl StartPump {
             .worker
             .as_mut()
             .ok_or(Error::Closed)?
-            .confirm(saved.clone(), update_owner.clone())?;
+            .confirm(saved.clone(), repair.clone())?;
         writer.waiting = true;
         Ok(saved.core.clone())
     }
@@ -176,7 +183,11 @@ impl StartPump {
             )))
     }
 
-    pub(super) fn begin_checkpoint(&mut self, core: &mut Core) -> Result<(), Error> {
+    pub(super) fn begin_checkpoint(
+        &mut self,
+        core: &mut Core,
+        source: Option<ObservedCheckpoint>,
+    ) -> Result<(), Error> {
         if let Some(detail) = &self.durability.refused {
             return Err(Error::Io(detail.clone()));
         }
@@ -200,23 +211,23 @@ impl StartPump {
                 .max(saved.core.terminal_id_high_water);
         }
         let worker = self.durability.worker.as_mut().ok_or(Error::Closed)?;
-        worker.submit(core.clone())?;
+        worker.submit(core.clone(), source)?;
         self.durability.waiting = true;
         Ok(())
     }
 
     pub(super) fn poll_checkpoint_completion(&mut self, core: &Core) -> Option<Result<(), Error>> {
-        let Some(header) = self.durability.header.as_ref() else {
+        if self.durability.header.is_none() {
             return Some(Ok(()));
-        };
-        let result = match self.durability.worker.as_mut().map(Worker::poll) {
-            Some(Ok(Some((revision, result)))) => {
+        }
+        let (result, written) = match self.durability.worker.as_mut().map(Worker::poll) {
+            Some(Ok(Some((revision, result, written)))) => {
                 debug_assert_eq!(revision, core.revision);
-                result
+                (result, written)
             }
             Some(Ok(None)) if !self.durability.stopping => return None,
-            Some(Err(error)) => Err(error),
-            _ => Err(Error::Closed),
+            Some(Err(error)) => (Err(error), None),
+            _ => (Err(Error::Closed), None),
         };
         self.durability.waiting = false;
         if self.durability.sync_pending() {
@@ -236,7 +247,7 @@ impl StartPump {
             Err(Error::Publish(PublishError::Uncertain(_))) => {
                 // Rename already published this revision. Keep its exact core for readback;
                 // another Start must neither reuse its number nor replay its effect.
-                self.durability.published = Published::NeedsSync { update_owner: None };
+                self.durability.published = Published::NeedsSync { repair: None };
                 self.durability.selection = None;
             }
             Err(error) => {
@@ -266,16 +277,7 @@ impl StartPump {
                 }
             }
         }
-        let sections = self
-            .durability
-            .committed
-            .take()
-            .map_or_else(Vec::new, |previous| previous.sections);
-        self.durability.committed = Some(Checkpoint {
-            header: header.clone(),
-            core: core.clone(),
-            sections,
-        });
+        self.durability.committed = written;
         Some(if self.durability.stopping {
             Err(Error::Closed)
         } else {
@@ -283,8 +285,12 @@ impl StartPump {
         })
     }
 
-    pub(crate) fn commit_checkpoint(&mut self, mut core: Core) -> Result<(), Error> {
-        self.begin_checkpoint(&mut core)?;
+    pub(crate) fn commit_checkpoint(
+        &mut self,
+        mut core: Core,
+        source: Option<ObservedCheckpoint>,
+    ) -> Result<(), Error> {
+        self.begin_checkpoint(&mut core, source)?;
         loop {
             if let Some(result) = self.poll_checkpoint_completion(&core) {
                 return result;
@@ -396,7 +402,21 @@ impl StartPump {
         result.map_err(|error| self.start_intent_failed(error))
     }
 
-    pub(super) fn start_intent_failed(&mut self, error: Error) -> String {
+    pub(super) fn finish_start_intent(
+        &mut self,
+        proposal: &StartProposal,
+        result: Result<(), Error>,
+    ) -> Result<(), String> {
+        if matches!(
+            &result,
+            Ok(()) | Err(Error::Publish(PublishError::Uncertain(_)))
+        ) {
+            proposal.mark_committed();
+        }
+        result.map_err(|error| self.start_intent_failed(error))
+    }
+
+    fn start_intent_failed(&mut self, error: Error) -> String {
         let failed = super::structural::persistence_error(error, vec![], vec![], vec![], vec![]);
         let detail = failed.detail.clone();
         self.durability.action_failure = Some(failed);

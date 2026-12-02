@@ -1,5 +1,5 @@
 //! EONU, the Update-only control format (EON-C11 planned Update control),
-//! version 1 exactly as approved by Lucca on 2026-11-21 (eon-t3fyd.7).
+//! version 2, with separate adoption, save and presentation results.
 //!
 //! It is independent of the workspace protocol: this module uses only `std`,
 //! and an EONW-only change never changes it. Every frame is a 12-byte header
@@ -13,7 +13,7 @@
 /// The frozen magic.
 pub const MAGIC: [u8; 4] = *b"EONU";
 /// The one version this build reads and writes.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 /// Magic and version: the part of every frame no version changes.
 pub const PREFIX_BYTES: usize = 6;
 pub const HEADER_BYTES: usize = 12;
@@ -29,7 +29,7 @@ pub type RequestId = [u8; 16];
 const KIB: usize = 1024;
 pub const MAX_CHECKPOINT_BYTES: usize = 16 * KIB * KIB;
 
-/// Every v1 kind.
+/// Every v2 kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Inspect = 1,
@@ -41,6 +41,7 @@ pub enum Kind {
     Refused = 130,
     Preflighted = 131,
     Updated = 132,
+    Indeterminate = 133,
     TargetVerdict = 192,
 }
 
@@ -71,6 +72,7 @@ impl Kind {
             130 => Self::Refused,
             131 => Self::Preflighted,
             132 => Self::Updated,
+            133 => Self::Indeterminate,
             192 => Self::TargetVerdict,
             _ => return None,
         })
@@ -83,8 +85,8 @@ impl Kind {
             Self::Preflight | Self::Commit | Self::Carry => 8 * KIB,
             Self::TargetCheck => MAX_CHECKPOINT_BYTES + 128 * KIB,
             Self::Inspected => 128 * KIB,
-            Self::Refused => 2 * KIB,
-            Self::Preflighted | Self::Updated | Self::TargetVerdict => KIB,
+            Self::Refused | Self::Updated | Self::Indeterminate => 2 * KIB,
+            Self::Preflighted | Self::TargetVerdict => KIB,
         }
     }
 
@@ -93,7 +95,9 @@ impl Kind {
     pub fn travels(self, direction: Direction) -> bool {
         match self {
             Self::Inspect | Self::Preflight | Self::Commit => direction == Direction::Request,
-            Self::Inspected | Self::Preflighted | Self::Updated => direction == Direction::Reply,
+            Self::Inspected | Self::Preflighted | Self::Updated | Self::Indeterminate => {
+                direction == Direction::Reply
+            }
             Self::Refused => matches!(direction, Direction::Reply | Direction::TargetReply),
             Self::TargetCheck => direction == Direction::TargetCheck,
             Self::TargetVerdict => direction == Direction::TargetReply,
@@ -140,7 +144,7 @@ pub fn version(prefix: &[u8; PREFIX_BYTES]) -> Result<u16> {
     Ok(u16::from_le_bytes([prefix[4], prefix[5]]))
 }
 
-/// A checked v1 header: its kind and payload length.
+/// A checked header: its kind and payload length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
     pub kind: Kind,
@@ -323,9 +327,22 @@ pub struct Carry {
 pub enum UpdatedPresentation {
     Detached = 0,
     Ready = 1,
+    Pending = 2,
 }
 
-/// UPDATED: a completed COMMIT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdatedSave {
+    Confirmed = 0,
+    Unconfirmed = 1,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Adoption {
+    pub save: UpdatedSave,
+    pub presentation: UpdatedPresentation,
+}
+
+/// UPDATED: the target adopted the window.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Updated {
     pub request: RequestId,
@@ -333,7 +350,15 @@ pub struct Updated {
     pub from_build: String,
     pub to_build: String,
     pub changed: bool,
-    pub presentation: UpdatedPresentation,
+    pub adoption: Adoption,
+    pub detail: Option<String>,
+}
+
+/// INDETERMINATE: the window could not prove which build owns the lifetime.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Indeterminate {
+    pub request: RequestId,
+    pub detail: String,
 }
 
 /// TARGET_CHECK: the owner identifies and supplies a settled checkpoint over a private pipe.
@@ -399,6 +424,7 @@ pub struct Outcome {
     pub operation: Operation,
     /// None for success.
     pub refusal: Option<Code>,
+    pub adoption: Option<Adoption>,
     pub detail: String,
 }
 
@@ -525,7 +551,10 @@ impl Updated {
             out.id35(id)?;
         }
         out.u8(self.changed.into());
-        out.u8(self.presentation as u8);
+        self.adoption.write(&mut out);
+        out.optional(self.detail.as_deref(), |out, detail| {
+            out.text(detail, MAX_DETAIL_BYTES)
+        })?;
         frame(Kind::Updated, out.0)
     }
 
@@ -537,11 +566,50 @@ impl Updated {
             from_build: input.id35()?,
             to_build: input.id35()?,
             changed: input.boolean("updated changed")?,
+            adoption: Adoption::read(&mut input)?,
+            detail: input.optional(|input| input.text(MAX_DETAIL_BYTES))?,
+        };
+        input.finish()?;
+        Ok(result)
+    }
+}
+
+impl Adoption {
+    fn write(&self, out: &mut Writer) {
+        out.u8(self.save as u8);
+        out.u8(self.presentation as u8);
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            save: match input.u8()? {
+                0 => UpdatedSave::Confirmed,
+                1 => UpdatedSave::Unconfirmed,
+                _ => return Err(Error::Malformed("updated save")),
+            },
             presentation: match input.u8()? {
                 0 => UpdatedPresentation::Detached,
                 1 => UpdatedPresentation::Ready,
+                2 => UpdatedPresentation::Pending,
                 _ => return Err(Error::Malformed("updated presentation")),
             },
+        })
+    }
+}
+
+impl Indeterminate {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let mut out = Writer::default();
+        out.bytes(&self.request);
+        out.text(&self.detail, MAX_DETAIL_BYTES)?;
+        frame(Kind::Indeterminate, out.0)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let mut input = Reader(payload(bytes, Kind::Indeterminate, Direction::Reply)?);
+        let result = Self {
+            request: input.request()?,
+            detail: input.text(MAX_DETAIL_BYTES)?,
         };
         input.finish()?;
         Ok(result)
@@ -679,6 +747,10 @@ impl Inspected {
             out.bytes(&last.request);
             out.u8(last.operation as u8);
             out.u8(last.refusal.map_or(0, |code| code as u8));
+            out.optional(last.adoption.as_ref(), |out, adoption| {
+                adoption.write(out);
+                Ok(())
+            })?;
             out.text(&last.detail, MAX_DETAIL_BYTES)
         })?;
         frame(Kind::Inspected, out.0)
@@ -719,6 +791,7 @@ impl Inspected {
                 request,
                 operation,
                 refusal,
+                adoption: input.optional(Adoption::read)?,
                 detail: input.text(MAX_DETAIL_BYTES)?,
             })
         })?;

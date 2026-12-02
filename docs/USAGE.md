@@ -578,13 +578,17 @@ supervisor restores saved sessions by exact ID. Surviving terminals outside
 the saved layout share a new Recovered session. If the checkpoint is damaged,
 `eon session --json` reports the reason and the path of any preserved copy.
 Existing terminals stay usable while registration is pending. New panes wait
-for exact registration confirmation. A stopped slot shows its reason and has
-no process endpoint. Showing stopped Files or revealing a path there reports
+for exact registration confirmation. If the registry listing fails, the next
+Start looks up that session's saved registration ID. A stopped slot shows its
+reason and has no process endpoint. Showing stopped Files or revealing a path there reports
 that reason. Close the stopped entry to open a fresh Files instance.
 A replacement that finds no surviving terminals reports this once and
 archives the private checkpoint. When cleanup succeeds, run `eon` again
-to start a new window. An unsafe checkpoint stays at its original path;
-inspect its diagnostic before attempting to save more work.
+to start a new window. For an unsafe checkpoint, Inspect names the path and
+the reason Start is blocked. Set your regular checkpoint file to mode `0600`
+if the mode is wrong, or move an unsafe entry aside. Retry Start in the same
+window. Eon preserves a valid original checkpoint before replacing its layout
+and reports the archive path after the archive is synced.
 
 A **session** is the whole collection of tabs and panes. A **tab** groups
 panes around its launch directory and shows them in one to four side-by-side
@@ -1932,11 +1936,15 @@ the original tab's exit status.
 The private Update schema cannot carry a recovered window's diagnostic or a
 previous checkpoint failure. Update refuses before handoff while either is
 visible, preserving the report and any archive path for the current window.
-If the target has taken over but the checkpoint directory sync failed, it
-reports that saving is unconfirmed. Existing terminals remain usable.
-The next structural change retries the sync before taking effect. After a
-lost Commit reply, match both the last inspected request ID and its operation;
-a later preflight can replace that result.
+Update reports whether the target took over, whether the save is confirmed,
+and whether the window is ready. Existing terminals remain usable if adoption
+succeeded with saving unconfirmed. The next structural change verifies the
+checkpoint and finishes the save before taking effect. If the file conflicts,
+follow the diagnostic to back it up and restore verifiable contents. An
+indeterminate result means Update could not verify which build owns the
+window. After a lost Commit reply, match the last inspected request ID and
+operation. A later preflight can replace that result. If the window speaks an
+older Update protocol, follow the prompt to move it to a new window by hand.
 
 ### Agents in Eon
 

@@ -15,12 +15,9 @@ and [follow-up on CLI death](https://github.com/Yazelix/eon/pull/14#issuecomment
 The implementation on [PR #13](https://github.com/Yazelix/eon/pull/13)
 uses the corrected Stop lock order below.
 The acceptance matrix defines the observations required for this slice.
-On Linux, build the historical CLI in a clean checkout of upstream
-`8dde993e5953468ee19fc57fb907ed228acc5959` with
-`nix develop -c cargo build --locked -p eon`. Point `EON_R9_BASELINE_CLI`
-at that checkout's `target/debug/eon`, then run
-`nix develop -c eon-test r9-compat` in the candidate checkout. Record the
-printed executable digest and result separately from the workspace suite.
+The routine suite and packaged tests run R9 with the historical CLI built
+from upstream `8dde993e5953468ee19fc57fb907ed228acc5959`. For its executable
+digest and old attach diagnostic, run `nix develop -c eon-test r9-compat`.
 
 ## Verified baseline and ownership
 
@@ -277,12 +274,14 @@ Recovery promises the last committed selection, not the last visible click.
    to kill or an implicitly replayable command.
 6. Missing targets remain stopped placeholders only alongside at least one
    acquired live run. If **no live run is acquired, do not open a recovered
-   window**. Report no live recovery on this launch. Sweep expired scrollback
-   snapshots, settle the validated private publisher temporary file under the
-   lifecycle lock, and archive any safe checkpoint. Release the lifetime once the
-   directory contains only eligible metadata and verified archives. The next
-   bare launch of that build can start fresh. Report any residue that still
-   prevents release.
+   window**. Check the private identity and build agreement first. Under the
+   lifecycle lock, sweep expired terminal markers, confirmed stale Editor
+   sockets and expired scrollback snapshots. Settle the validated private
+   publisher temporary file and archive any safe checkpoint. Release the
+   lifetime once the directory contains only eligible metadata and verified
+   archives. Exit 1 and tell the user the next bare launch will open a new
+   window once release succeeds. If release is blocked, report the path of
+   the retained generation and any blocking residue.
 7. A sibling natural exit prunes its own live target but preserves recovered
    stopped siblings. The **last live exit still ends the local window under
    C8**; no placeholder-only window or persistence-retry owner remains.
@@ -307,9 +306,11 @@ provenance. That preserves existing flat recovery, not checkpoint interpretation
 or replacement. For checkpoint recovery, require the checkpoint's `active_build`
 to equal **both** the reader's build and the independently validated private
 `identity.active_build`. Any disagreement refuses with exit 1,
-`checkpoint-build-mismatch`, reporting all three build identities, and leaves
-the checkpoint untouched: no rename, preserve-aside, replacement or fresh
-checkpoint. Header namespace must match the targeted namespace root;
+`checkpoint-build-mismatch`, reporting all three build identities and the
+canonical path. The diagnostic tells the user to verify the build mismatch
+and move the checkpoint aside before a fresh launch if recovery is needed.
+The checkpoint stays untouched, even when no run survives. Header namespace
+must match the targeted namespace root;
 generation and `created_build` must match the private record. Once
 `active_build` matches both the reader and the private record, this build owns
 the file, so a namespace, generation or creation-build conflict is damage: it
@@ -330,20 +331,23 @@ topology, create a same-directory hard link named
 `recovery.checkpoint.preserved.<nonce>` to its original inode, without
 overwriting an existing name. Sync the directory before publishing the fresh
 checkpoint by temp-file write, file sync, rename and directory sync.
-If preservation or its sync fails, leave the canonical
-file in place. Whenever recovery has a valid checkpoint, carry forward at
-least the greater of its saved high-water mark and the largest acquired
+If preservation or its sync fails, leave the canonical file in place.
+Keep the archive name and the verified source while a sync is pending. On
+the next Start, verify the archive, source and private directory again and
+retry the sync without creating another archive. If the source or archive
+has changed, keep write refusal. Whenever recovery has a valid checkpoint,
+carry forward the greater of its saved high-water mark and the largest acquired
 terminal number. Initialize the live allocator from that same bound.
 If terminal 8 was reserved and only 7 survives, the next
 Start must allocate above 8. An acquired number above the saved bound also wins.
 
 An unknown version means valid `EONR` magic and a readable version other than 1;
 it or an unknown required section refuses with exit 1, `checkpoint-unavailable`,
-leaving the file untouched. Any other bad header is corrupt, including bad
-magic or a truncated header. Unreadable/corrupt checkpoint state of a matching
-build, including a namespace, generation or creation-build conflict, takes the
-preserve-and-fresh path; if its header is unreadable, the private record must
-independently establish that its active build equals the reader's.
+leaving the file untouched. A corrupt checkpoint of a matching build takes
+the preserve-and-fresh path. This includes bad magic, a truncated header and
+a namespace, generation or creation-build conflict. If the reader cannot
+decode the header, the private record must establish that its active build
+equals the reader's. If the file cannot be read safely, refuse writes.
 Missing-file and topology-plus-extra capacity cases retain the rules below.
 
 After matching-build admission and safe full-set C15 acquisition, checkpoint
@@ -362,12 +366,22 @@ allowing new durable structure/Start. A missing file needs no rename. If
 preservation or fresh commit fails, keep the diagnostic and write refusal;
 never overwrite an unpreserved damaged file. Leave a symlink, FIFO, directory,
 wrong-owner or non-0600 checkpoint at its original path. Keep its verified
-live terminals accessible but refuse checkpoint writes and new Starts.
-Safe existing input, reading,
-Inspect, navigation, close and canonical Stop continue. Successful preservation
-and fresh commit reopen checkpoint-gated mutations, not the old topology;
-new Starts additionally wait for confirmed C38 registration; the recovery diagnostic
-and preserved path remain visible for this recovered window's lifetime.
+live terminals accessible. Report the path, the specific problem and how to
+fix the entry or move it aside. Each explicit Start rechecks storage before
+registration, process launch or layout changes. If the entry is gone, rebuild
+from the current live topology. If an archive rename already succeeded but
+its sync failed, verify and sync that archive before treating the canonical
+path as missing. Report the archive path after its sync succeeds.
+Existing terminal input and reads, Inspect, navigation, close and Reserved
+Stop remain available. Successful preservation and a fresh commit reopen
+checkpoint-gated mutations in the current layout. New Starts also wait for
+confirmed C38 registration. The recovery diagnostic and preserved path remain
+visible for this window's lifetime.
+
+If an ordinary checkpoint rename succeeds but directory sync fails, automatic
+writers leave the published file alone. The next explicit structural change
+verifies the private identity and the exact bytes from that write, then syncs
+the directory before taking effect. Selection and terminal input remain usable.
 
 A close/Stop can have a real process effect despite failed persistence. Report
 exact stopped targets and durability. After a completed canonical Stop, the
@@ -495,12 +509,9 @@ C39 initial/gap snapshots and live events; adapters do not invent states:
   a new stream even if PID/generation is unchanged. Planned `updating` is not
   terminal-ended success.
 
-New public fields/events require the **next available EONW version after the
-implementation baseline**, not reuse of v39 or an assumption v45 stays free.
-The 16 MiB disk bound does not enlarge C10's 2 MiB wire-frame ceiling;
-C39 retains its existing bounded/chunked snapshot framing. The checkpoint
-format has its own version; equal format versions do not grant wire or process
-compatibility.
+EONW v52 carries the recovery fields and events. C39 retains its bounded,
+chunked snapshot framing and C10 retains the 2 MiB wire-frame ceiling.
+The checkpoint has its own format version and a separate 16 MiB disk bound.
 
 ## Shared checkpoint boundary and contract routing
 
@@ -511,15 +522,25 @@ mutation-deduplication results. The on-disk recovery writer preserves unknown
 optional sections. A reader refuses an unknown required section or an active
 build mismatch. Crash recovery never replays input, commands or historical
 events. Update admission and transfer of live leases remain subject to C11.
-If publication of the target checkpoint reaches rename but its directory
-sync fails, the replacement checks both the private identity and the exact
-target checkpoint under the ownership locks. When both match, the target
-serves the window and reports that saving is unconfirmed. The next structural
-request must confirm the directory sync before registering a session,
-starting or closing a process, or changing the layout. Input, inspection,
-navigation and Reserved Stop remain available. The Commit caller can compare
-the last inspected operation and request ID with its own. A different last
-operation leaves the result of the original request unknown.
+Update checks the private identity, the canonical checkpoint object and its
+complete bytes under the ownership locks. If the old identity and checkpoint
+are verified and the directory is synced, Commit can refuse and the old
+build can restart. If the new build owns the identity and the inherited
+terminal leases, it serves the window. Its EONU v2 reply reports adoption,
+save confirmation and presentation readiness separately. If the checkpoint
+still matches the old build or the first read finds conflicting contents,
+the new build acknowledges adoption with `save=unconfirmed` and names the
+file and the remedy. When ownership cannot be proved, the original connection
+receives `INDETERMINATE` if it can still be authenticated.
+
+After an unconfirmed adoption, the next explicit structural request checks
+the private identity and checkpoint again. It syncs an exact target
+checkpoint, or publishes the target bytes if the source still has the same
+object and bytes. A conflict requires the user to back up the file and restore
+verifiable contents. The request can run once the directory sync succeeds.
+Input, Inspect, navigation and Reserved Stop are available while saving is
+unconfirmed. If the supervisor crashes again before repair, the in-memory
+handoff evidence is lost. Cold recovery uses the R13 build check above.
 
 Amend C15/C33 for checkpoint/reconciliation; C8 for explicit consistency with
 last-live exit, not a new empty-window exception; C10/C39 for shared projection
@@ -555,7 +576,7 @@ installed platform, commands, artifacts and observed identities/counters.
 | --- | --- |
 | R1 | Three registered sessions, tabs/columns, pin, tag, popup and selection survive exact supervisor SIGKILL and separately exit without Stop; identical run/PID/start identities and advancing counters |
 | R2 | Crashes before intent commit, before record creation, after empty record creation, after Ready and after confirmation; absence evidence vs whole-set unsafe-record refusal; no duplicate Start. For a temporary popup, pause after rename but before directory sync and observe zero management records and spawns. Successful sync permits one Start. |
-| R3 | A damaged private regular checkpoint is archived before replacement; a missing checkpoint is rebuilt. An unsafe entry stays untouched. Failed archive rename or directory sync leaves checkpoint writes refused. In all three cases independently verified runs remain usable. |
+| R3 | A damaged private regular checkpoint is archived before replacement; a missing checkpoint is rebuilt. An unsafe entry stays untouched and the diagnostic gives its path and remedy. After repair, the same window rechecks the file, preserves a valid original before replacing its layout, and can Start once the checkpoint and registration are confirmed. Retrying archive sync retains the original inode and bytes in one archive. Independently verified runs remain usable throughout. |
 | R4 | Valid topology plus extras exceeds capacity: same degraded path; too many live runs refuses whole set; no truncation, loss or extra Stop |
 | R5 | Restored ended/start-unconfirmed placeholders, inert tabs and catalog-missing live popups; the sole surviving Files picker keeps its PID/run in Recovered with no replacement pane; no picker/command replay; close placeholder sends no Stop |
 | R6 | Sibling exit preserves stopped slots; final live exit ends window; no-live acquisition opens no recovered window and preserves diagnostic |
@@ -563,7 +584,7 @@ installed platform, commands, artifacts and observed identities/counters.
 | R8 | Every enumerated structural action commits before success; selection coalescing bounded under continuous changes; control-loop I/O, Inspect and Stop stay serviceable |
 | R9 | Full/partial Stop reports the exact stopped targets; only unfinished process cleanup retains a retry owner. Pause publication after rename and verify Stop drains it before unlink or reply. With a live supervisor holding the lifecycle lock, verify the CLI can establish its reservation and send one Stop without waiting for that lock; assert the existing Reserved Stop reply bytes. Contend the reservation guard and verify one Stop still succeeds, with `checkpoint_cleared: false`. Inject failure of the first directory sync after checkpoint unlink, run the older attach cleaner, and verify it retains the directory and `identity` because of the unknown reservation; the CLI reports `false`. Separately verify `false` if the directory disappears, the reservation is missing or foreign, or the CLI's proof sync fails. The durable clear with an intact reservation and empty or validated archive-only residue yields `true`. In an archive-free durable clear, pause the CLI after `Stopped` and before inspection. Confirm the supervisor has torn down its sockets and released the lifecycle lock. Run a cooperating cleaner and verify it gets that lock but defers because of the CLI's `flock`. Kill and reap the CLI without normal release, then verify the next cleaner removes the generation and reservation and the build slot is reusable. No CLI result is expected from the killed process. Each case sends at most one Stop; no new wire fields or persistence retry owner. |
 | R10 | Invalid/missing/mixed run kinds and fields, confirmation crash before/after commit, duplicate/cross-session refs, wrong generation, exhausted revision/IDs/size, replacement local-ID ranges and terminal intent high-water. Exercise a real next Start with the saved high-water above and below the highest acquired number. Neither case reuses an ID. |
-| R11 | Registry pending/failure/retry preserves exact IDs and old registrations; extras follow originals; failed/pending registration with a successfully written fresh checkpoint still refuses Start while existing terminals remain usable; only exact registration confirmation opens Start; lost launch-directory evidence cannot certify C42 worktree non-use |
+| R11 | Registry pending/failure/retry preserves exact IDs and old registrations; extras follow originals. If the bounded registry List fails, record the error and wait for the next explicit Start to look up that member's known ID. Register only when there is no known ID. Existing terminals remain usable while registration is pending, and Start waits for exact confirmation. Lost launch-directory evidence cannot certify C42 worktree non-use. |
 | R12 | Inspect/list, initial/gap/live C39 projection and exit codes agree; null stopped endpoints, distinct diagnostics, fresh STREAM and no event/input replay |
 | R13 | Shared v1 envelope review with Update owners; unknown optional section survives a rewrite unchanged; unknown required section/version refuses without touching the file; checkpoint/reader/private-record active-build disagreement refuses without preserve-and-replace; creation A / active B once lifetimes allocate independently of build (in-place update S2b, `eon-t3fyd.3`) admits reader B and refuses reader A; independent Update transition/dedup proofs remain pending and cannot be claimed by 2b proof |
 | R14 | Missing private identity retains only eligible legacy flat recovery without checkpoint read/replacement; corrupt/ambiguous private identity refuses; with a matching active build, a namespace/generation/creation-build conflict is damage (R10) and takes preserve-and-fresh with the conflicting field named, never refuse-untouched |

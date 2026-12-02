@@ -346,7 +346,9 @@ private modes, and stdin and stdout share one private bounded presentation
 stream. The `stdin-ready-focus-v2` mode consumes one current canonical EONW
 startup snapshot for workspace launches, then reports `ready-v1` on stdout
 after admitting fonts and the actual window's initial native geometry, before
-terminal attachment. Eon bounds that exchange and starts new commands only
+terminal attachment. Restored workspaces can contain inert tabs and stopped
+slots, so Venus skips the usual pane-or-popup check and forwards no input to
+stopped slots. Eon bounds that exchange and starts new commands only
 after readiness. The `stdin-focus-v2` mode has no startup exchange. Any other
 value leaves Venus unsupervised. In both modes stdout is reserved for this
 stream: anything else Venus writes there would corrupt it.

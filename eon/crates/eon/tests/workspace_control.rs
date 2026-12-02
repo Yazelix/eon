@@ -237,7 +237,7 @@ fn configure_mock_desktop(config: &Path) {
 
 #[test]
 fn private_update_validation_reads_eonu_before_starting_runtime() {
-    use eon_workspace_protocol::update::{Code, Direction, Refused, TargetCheck};
+    use eon_workspace_protocol::update::{Code, Direction, PREFIX_BYTES, Refused, TargetCheck};
     use std::os::unix::net::UnixDatagram;
 
     const LIFETIME: &str = "g1-00000000000000000000000000000001";
@@ -272,17 +272,24 @@ fn private_update_validation_reads_eonu_before_starting_runtime() {
         hosts: Vec::new(),
         checkpoint: Vec::new(),
     };
-    let refused = validate(&check.encode().unwrap());
+    let check = check.encode().unwrap();
+    let refused = validate(&check);
     assert_eq!(
         (refused.request, refused.code),
         ([0; 16], Code::TargetRefused)
     );
     assert!(refused.detail.contains("another window"), "{refused:?}");
-    let other_version = validate(b"EONU\x02\x00");
+    let other_version = validate(b"EONU\x01\x00");
     assert_eq!(
         (other_version.request, other_version.code),
         ([0; 16], Code::Version)
     );
+    assert!(
+        other_version
+            .detail
+            .contains("move the window by hand once")
+    );
+    assert_eq!(validate(&check[..PREFIX_BYTES]).code, Code::Malformed);
     assert_eq!(validate(b"EONW\x2f\x00").code, Code::Malformed);
     assert_eq!(
         trace.recv(&mut [0; 1024]).unwrap_err().kind(),
@@ -5682,9 +5689,34 @@ fn checkpoint_restores_original_ids_and_keeps_a_pending_picker_as_a_live_extra()
         } else {
             None
         };
+        if held.is_some() {
+            let failed = poll_until("bounded registry List failed", WAIT, |remaining| {
+                let state = window.inspect(&format!("list-failed-{}", remaining.as_nanos()));
+                state.workspaces[0]
+                    .registration_error
+                    .as_ref()
+                    .is_some_and(|error| error.detail.contains("no change was published"))
+                    .then_some(state)
+                    .ok_or_else(|| "saved member still waiting for List".to_owned())
+            })
+            .unwrap();
+            assert_eq!(failed.workspace, before.workspace);
+            assert!(failed.workspaces[0].persistent_id.is_none());
+            assert!(
+                window
+                    .logs()
+                    .contains("cannot list recovered session registrations")
+            );
+            let blocked = window.eon(&["pane", "create", "--json"]);
+            assert_eq!(blocked.status.code(), Some(1), "{blocked:?}");
+            assert_eq!(
+                snapshot_sessions(&window.inspect("after-refused-start")),
+                snapshot_sessions(&failed)
+            );
+        }
         drop(held);
-        // Registration admission is asynchronous. No Start should be necessary
-        // to confirm either the saved ID or the extra member.
+        // A failed List needs the explicit Start above to request a targeted
+        // lookup. The extra member can still register on its own.
         let after = poll_until("restored registrations", WAIT, |remaining| {
             let state = window.inspect(&format!("restored-reg-{}", remaining.as_nanos()));
             state
@@ -13250,16 +13282,26 @@ fn launch_overlapping_last_session_exit_does_not_replay_into_a_retained_lifetime
 }
 
 #[test]
-fn replacement_reconciles_exact_tombstone_endpoints_without_deleting_replacements() {
+fn replacement_reconciles_tombstone_and_recovery_markers_before_fresh_launch() {
     let root = temporary_directory();
     let runtime = root.join("runtime");
     let config = root.join("config");
     configure_mock_desktop(&config);
     let stop = root.join("stop");
     let orbit_log = root.join("orbit.log");
+    let argv_log = root.join("orbit-argv");
     let orbit = root.join("orbit");
+    let helper = root.join("orbit-helper");
     let venus = root.join("venus");
-    managed_orbit_executable(&orbit);
+    managed_orbit_executable(&helper);
+    executable(
+        &orbit,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nexec '{}' \"$@\"\n",
+            argv_log.display(),
+            helper.display(),
+        ),
+    );
     executable(&venus, "#!/bin/sh\ncat >/dev/null\n");
 
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
@@ -13277,7 +13319,10 @@ fn replacement_reconciles_exact_tombstone_endpoints_without_deleting_replacement
         command
     };
     let mut first = TestProcess {
-        child: replacement().spawn().unwrap(),
+        child: replacement()
+            .args(["run", "--", "echo", "original launch"])
+            .spawn()
+            .unwrap(),
         stop: stop.clone(),
     };
     let generation = generation_runtime(&runtime);
@@ -13379,9 +13424,29 @@ fn replacement_reconciles_exact_tombstone_endpoints_without_deleting_replacement
     let saved = fs::read(generation.join("recovery.checkpoint")).unwrap();
     let identity = fs::read(generation.join("identity")).unwrap();
     let build = std::str::from_utf8(&identity[76..111]).unwrap();
+    let editor = generation.join(EDITOR_SOCKET_DIRECTORY);
+    fs::DirBuilder::new().mode(0o700).create(&editor).unwrap();
+    drop(UnixListener::bind(editor.join("terminal-2.sock")).unwrap());
+    for (name, mode) in [
+        ("terminal-2.sock.pending", 0o600),
+        ("terminal-2.quick", 0o644),
+        ("terminal-2.quick.1-2-3.pending", 0o644),
+    ] {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(generation.join(name))
+            .unwrap();
+    }
     let refused = replacement().output().unwrap();
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("no live recovery"));
+    let detail = String::from_utf8_lossy(&refused.stderr);
+    assert!(detail.contains("no live recovery"), "{detail}");
+    assert!(
+        detail.contains("the next launch will open a new window"),
+        "{detail}"
+    );
     for entry in [&record, &presentation, &management, &control] {
         assert!(!entry.exists(), "{}", entry.display());
     }
@@ -13404,9 +13469,204 @@ fn replacement_reconciles_exact_tombstone_endpoints_without_deleting_replacement
     assert_ne!(next, generation);
     wait_for_ready(&next.join("eon.sock"));
     assert_eq!(fs::read_to_string(&orbit_log).unwrap().lines().count(), 2);
+    assert_eq!(
+        fs::read_to_string(argv_log)
+            .unwrap()
+            .lines()
+            .filter(|arg| *arg == "original launch")
+            .count(),
+        1
+    );
     fs::write(&stop, "").unwrap();
     wait_for_exit(&mut fresh.child);
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn three_registered_sessions_keep_their_layout_and_running_terminals_after_owner_loss() {
+    let window = PairWindow::new();
+    let orbit = std::env::var_os("ORBIT_BIN").expect("eon-test supplies real Orbit");
+    executable(
+        &window.root.join("session-bin/eon-nu"),
+        r#"#!/bin/sh
+id=${EON_TERMINAL%%.*}
+echo "$id" >> "$EON_TEST_PANES_LOG"
+while [ ! -e "$EON_TEST_STOP" ]; do
+    printf . >> "$EON_TEST_PANES_LOG.$id"
+    sleep 0.1
+done
+"#,
+    );
+    let directory = window.launch.to_str().unwrap();
+    let launch = |args: &[&str]| {
+        let mut command = window.command_with_arguments(args);
+        command.env("EON_ORBIT", &orbit);
+        command
+    };
+    let mut supervisor = window.start_ready(launch(&["--dir", directory]));
+    let cli = |args: &[&str]| {
+        let mut cmd = window.command_with_arguments(args);
+        let result = cmd
+            .arg("--json")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{args:?}: {result:?}");
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+    };
+
+    cli(&["session", "rename", "one"]);
+    cli(&["pane", "create"]);
+    cli(&["pane", "move", "right"]);
+    cli(&["tab", "create", "--dir", directory]);
+    cli(&["popup", "show", "files"]);
+    for name in ["two", "three"] {
+        let state = cli(&["session", "new", "--name", name]);
+        let tab = state["active_tab"].as_str().unwrap();
+        let result = window.eon(&["tab", "directory", tab, "--json", "--", directory]);
+        assert!(result.status.success(), "{result:?}");
+    }
+    cli(&["session", "switch", "s1"]);
+    // A structural save checkpoints the final selection before either signal.
+    cli(&["pane", "rename", "p1", "kept-name", "--tag", "kept-tag"]);
+
+    let layout = || {
+        use eon_workspace_protocol::v52::WorkspaceTarget;
+        let shown = window.inspect("shown");
+        let sessions = shown
+            .workspaces
+            .into_iter()
+            .map(|w| {
+                let id = w.persistent_id.expect("registered workspace");
+                let action = Action::InspectWorkspace {
+                    workspace: WorkspaceTarget::PersistentId(id.clone()),
+                };
+                let response =
+                    workspace_action(&window.control(), &format!("inspect-{}", w.id), action);
+                let Response::Snapshot(mut s) = response else {
+                    panic!("could not inspect {id}: {response:?}")
+                };
+                // Fresh Files exposes its catalog label and logs its launch directory.
+                // Recovery carries both in the saved popup descriptor.
+                for tab in &mut s.tabs {
+                    for popup in &mut tab.popups {
+                        let label = popup.display_label(&s.entries).to_owned();
+                        popup.saved_label.get_or_insert(label);
+                        popup.launch_directory.get_or_insert_with(|| {
+                            window
+                                .pair_launch(&popup.session)
+                                .directory
+                                .into_os_string()
+                                .into_encoded_bytes()
+                        });
+                    }
+                }
+                (w.id, id, w.name, s.active_tab, s.tabs)
+            })
+            .collect::<Vec<_>>();
+        (shown.active_workspace, sessions)
+    };
+    let expected = layout();
+    assert_eq!(expected.1.len(), 3);
+    let first = window.inspect("first");
+    assert_eq!(first.tabs.len(), 2);
+    assert_eq!(first.tabs[0].columns.len(), 2);
+    assert!(first.tabs.iter().any(|t| t.selected_popup.is_some()));
+    let pinned = first.tabs[0].panes().find(|p| p.id == "p1").unwrap();
+    assert_eq!(pinned.pinned_name.as_deref(), Some("kept-name"));
+    assert_eq!(pinned.tag.as_deref(), Some("kept-tag"));
+
+    let generation = window.generation();
+    let hosts = || {
+        fs::read_dir(&generation)
+            .unwrap()
+            .map(Result::unwrap)
+            .map(|entry| entry.path())
+            .filter(|p| p.extension() == Some(OsStr::new("record")))
+            .map(|p| {
+                let id = live_identity(&p.with_extension(""));
+                assert_eq!(process::start_identity(id.process_id), id.process_start);
+                (id.session_id.clone(), id)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let original = hosts();
+    assert_eq!(original.len(), 8);
+    // Each pane's command logs its launch once and keeps a counter in its own PTY.
+    let (panes, files) = poll_until("five panes and three Files hosts started", WAIT, |_| {
+        let panes = log_lines(&window.panes_log);
+        let files = log_lines(&window.files_log);
+        if panes.len() == 5 && files.len() == 3 {
+            Ok((panes, files))
+        } else {
+            Err(format!("panes: {panes:?}, Files: {files:?}"))
+        }
+    })
+    .unwrap();
+    let pane_ids = expected
+        .1
+        .iter()
+        .flat_map(|(_, _, _, _, tabs)| tabs)
+        .flat_map(Tab::panes)
+        .map(|pane| &pane.session)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        panes.iter().collect::<std::collections::BTreeSet<_>>(),
+        pane_ids
+    );
+    let counters = || {
+        panes
+            .iter()
+            .map(|id| {
+                fs::metadata(artifact_path(&window.panes_log, &format!(".{id}")))
+                    .map_or(0, |m| m.len())
+            })
+            .collect::<Vec<_>>()
+    };
+    let progressed = |prior: &[u64]| {
+        poll_until("original PTY counters advance", WAIT, |_| {
+            let now = counters();
+            if now.iter().zip(prior).all(|(a, b)| a > b) {
+                Ok(now)
+            } else {
+                Err(format!("{prior:?} -> {now:?}"))
+            }
+        })
+        .unwrap()
+    };
+    for signal in [Signal::KILL, Signal::TERM] {
+        let before = progressed(&counters());
+        rustix::process::kill_process(Pid::from_child(&supervisor.child), signal).unwrap();
+        assert_eq!(
+            supervisor.child.wait().unwrap().signal(),
+            Some(signal.as_raw())
+        );
+        let absent = progressed(&before);
+        assert_eq!(hosts(), original);
+        supervisor.child = launch(&[]).spawn().unwrap();
+        wait_for_ready(&window.control());
+        poll_until(
+            "all recovered registration IDs confirmed",
+            WAIT,
+            |remaining| {
+                let s = window.inspect(&format!("registration-{}", remaining.as_nanos()));
+                s.workspaces
+                    .iter()
+                    .all(|m| m.persistent_id.is_some())
+                    .then_some(())
+                    .ok_or_else(|| "registration pending".to_owned())
+            },
+        )
+        .unwrap();
+        assert_eq!(layout(), expected);
+        assert_eq!(hosts(), original);
+        let after = progressed(&absent);
+        eprintln!("{signal:?}: original PTY counters {before:?} -> {absent:?} -> {after:?}");
+        assert_eq!(log_lines(&window.panes_log), panes);
+        assert_eq!(log_lines(&window.files_log), files);
+    }
+    window.stop_generation(&mut supervisor);
 }
 
 #[test]

@@ -173,6 +173,12 @@ impl WorkspaceSet {
         self.recovery = Some(recovery);
     }
 
+    pub(crate) fn record_recovery_archive(&mut self, path: &Path) {
+        if let Some(recovery) = &mut self.recovery {
+            recovery.preserved_path = Some(path.as_os_str().as_bytes().to_owned());
+        }
+    }
+
     pub(crate) fn advance_recovered_allocator(&mut self, high_water: u64) -> Result<(), String> {
         let high_water =
             usize::try_from(high_water).map_err(|_| "capacity: terminal number does not fit")?;
