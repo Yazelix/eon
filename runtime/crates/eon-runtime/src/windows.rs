@@ -1071,7 +1071,7 @@ pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Resu
     // Scripts keep full IDs; people read the IDs `eon window ls` shows.
     let label: &str = if json { &id } else { &shown };
     let ask = Ask::StopWindow(label);
-    let implicit = DEFAULT_WINDOW.starts_with(argument);
+    let implicit = id == DEFAULT_WINDOW && DEFAULT_WINDOW.starts_with(argument);
     let stop = || -> Result<i32, String> {
         let Some(generation) = &exact else {
             return stop_generations(inputs, &root, json, &ask, implicit);

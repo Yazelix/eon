@@ -19242,7 +19242,7 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
     let done = root.join("done");
     let newer = format!("g1-{:032x}", 31);
     let windowed = format!("g1-{:032x}", 32);
-    let older = format!("g1-{:032x}", 33);
+    let older = format!("g1-feed{:028x}", 33);
     let hex = &newer[3..];
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
     let eon = |arguments: &[&str], input: &[u8]| {
@@ -19262,7 +19262,9 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
         child.stdin.take().unwrap().write_all(input).unwrap();
         child.wait_with_output().unwrap()
     };
-    let unknown = format!("g1-{:032x}", 30);
+    let versions = eon(&["versions"], b"");
+    let current = stdout(&versions).split_whitespace().nth(2).unwrap();
+    let unknown = format!("g1-defa{:028x}", 30);
     let unknown_server = other_eonw_supervisor(&runtime, &unknown, &done, VERSION - 1);
     let stopped = eon(&["quit", "--json"], b"");
     assert_eq!(stopped.status.code(), Some(1), "{stopped:?}");
@@ -19293,11 +19295,6 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
         );
     }
     fs::remove_file(runtime.join("generations").join(&unknown).join("identity")).unwrap();
-    let prefix = eon(&["window", "stop", &unknown[3..7]], b"n\n");
-    assert!(
-        String::from_utf8_lossy(&prefix.stderr).contains("error not-confirmed:"),
-        "{prefix:?}"
-    );
 
     let mut servers = vec![
         other_eonw_supervisor(&runtime, &newer, &done, VERSION + 1),
@@ -19312,7 +19309,7 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
         VERSION - 1,
     ));
     let sockets = [
-        runtime.join("generations").join(&unknown).join("eon.sock"),
+        runtime.join("generations").join(current).join("eon.sock"),
         runtime.join("generations").join(&newer).join("eon.sock"),
         runtime.join("generations").join(&older).join("eon.sock"),
         window.join("generations").join(&windowed).join("eon.sock"),
@@ -19329,7 +19326,7 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
             log = log.display(),
         ),
     );
-    for (namespace, id) in [(&runtime, &newer), (&window, &windowed)] {
+    for (namespace, id) in [(&runtime, &newer), (&runtime, &older), (&window, &windowed)] {
         symlink(
             &newer_eon,
             namespace.join("generations").join(id).join("eon"),
@@ -19391,6 +19388,22 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
     assert_eq!(human.status.code(), Some(0), "{human:?}");
     assert_eq!(stdout(&human), "stopped window 0000b: terminal-1\n");
 
+    let quit = eon(&["quit", "--json"], b"");
+    assert_eq!(quit.status.code(), Some(1), "{quit:?}");
+    let mixed_refusal: serde_json::Value = serde_json::from_slice(&quit.stdout).unwrap();
+    assert_eq!(mixed_refusal["error"]["code"], "stop-unavailable");
+    assert_eq!(
+        mixed_refusal["error"]["detail"],
+        format!("Cannot establish the product of window defa. Run `{command}`.")
+    );
+
+    // This hex prefix names the unknown peer even though it also starts `default`.
+    let prefix = eon(&["window", "stop", "defa"], b"n\n");
+    assert!(
+        String::from_utf8_lossy(&prefix.stderr).contains("error not-confirmed:"),
+        "{prefix:?}"
+    );
+
     // Quit stops the newer window with the Reserved Stop, and names how to
     // quit the one that predates it.
     let quit = eon(&["quit", "--all", "--json"], b"");
@@ -19423,6 +19436,16 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
     assert!(stopped.status.success(), "{stopped:?}");
     assert!(stdout(&stopped).contains("terminal-1"), "{stopped:?}");
     unknown_server.join().unwrap();
+
+    servers.push(other_eonw_supervisor(&runtime, current, &done, VERSION - 1));
+    let previous = eon(&["window", "stop", "previous", "--json"], b"");
+    let previous: serde_json::Value = serde_json::from_slice(&previous.stdout).unwrap();
+    assert!(
+        previous.as_array().unwrap().iter().any(|row| {
+            row["window"] == "default" && row["results"][0]["error"]["code"] == "stop-unavailable"
+        }),
+        "{previous}"
+    );
     // No Stop ran another build's `eon`.
     assert_eq!(take_log(), "");
 

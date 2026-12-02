@@ -1908,7 +1908,7 @@ pub(super) fn stop_generation(
             json,
         );
     };
-    if implicit && record.mode.is_none() {
+    if implicit && record.state != "dead" && record.mode.is_none() {
         return report_failure(&record.unclassified_stop(root, &subject), json);
     }
     if !record.stop.available {
@@ -2351,7 +2351,7 @@ mod tests {
     #[test]
     fn read_only_inventory_preserves_build_roles_and_excludes_eonbase() {
         use eon_workspace_protocol::v51::{
-            Availability, HEADER_BYTES, LifecycleResponse, Runtime, declared_message_len,
+            Availability, HEADER_BYTES, LifecycleResponse, Runtime, VERSION, declared_message_len,
             encode_lifecycle_response,
         };
         use std::io::{Read, Write};
@@ -2410,7 +2410,7 @@ mod tests {
                     name: named.then(|| "peer".into()),
                     started_at: 123,
                     eon_version: "fixture".into(),
-                    workspace_protocol: eon_workspace_protocol::v51::VERSION,
+                    workspace_protocol: VERSION,
                     component_report: "fixture".into(),
                     sessions: terminal.then(|| "terminal-1".into()).into_iter().collect(),
                     attach: Availability {
@@ -2421,23 +2421,42 @@ mod tests {
                     busy: None,
                 });
                 let reply = encode_lifecycle_response(&response).unwrap();
-                for _ in 0..2 {
+                let mut incompatible = reply.clone();
+                incompatible[4..6].copy_from_slice(&(VERSION - 1).to_le_bytes());
+                let replies = [&reply, &reply, &incompatible, &reply];
+                for reply in &replies[..if identity.is_none() { 4 } else { 2 }] {
                     let (mut stream, _) = listener.accept().unwrap();
                     let mut request = vec![0; HEADER_BYTES];
                     stream.read_exact(&mut request).unwrap();
                     request.resize(declared_message_len(&request).unwrap(), 0);
                     stream.read_exact(&mut request[HEADER_BYTES..]).unwrap();
-                    stream.write_all(&reply).unwrap();
+                    stream.write_all(reply).unwrap();
                 }
+                listener
             });
             let log =
                 crate::diagnostics::DiagnosticLog::open_in(Ok(base.join("logs")), "test", "test");
             let entries = super::live_supervisors(&base, &base.join("w/1234abcd"), id, &log)
                 .unwrap()
                 .0;
-            let records =
-                super::running_generations(&crate::fixtures::inputs(), &base, false).unwrap();
-            server.join().unwrap();
+            let inputs = crate::fixtures::inputs();
+            let records = super::running_generations(&inputs, &base, false).unwrap();
+            if identity.is_none() {
+                // A possibly live peer at listing can identify as eonbase at Stop.
+                let listed = super::running_generations(&inputs, &base, false).unwrap();
+                assert_eq!(listed[0].mode, None);
+                let ask = super::Ask::StopWindow(id);
+                assert_eq!(
+                    super::stop_generation(&inputs, &base, id, true, &ask, true).unwrap(),
+                    3
+                );
+            }
+            let listener = server.join().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
             held.unlock().unwrap();
             assert_eq!(
                 records.len(),
