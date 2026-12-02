@@ -95,6 +95,7 @@ names its socket. CLI JSON names a session `session` and a terminal
   Amended on 2026-11-25 (approved by eon-desk under Lucca's standing
   2026-11-13 delegation) by `eon-n588l`: Doctor's `quota` check names the agy
   version it finds instead of judging its eligibility.
+  Amended on 2026-12-01 (approved by eon-desk, item 4) by `eon-28737`: EON-C3's Anima playback fallback.
 - **Consumer:** A user launching Eon or eonbase from one accepted product
   generation.
 - **Trigger:** Eon starts a new composed runtime or adopts an exact live run.
@@ -224,6 +225,7 @@ names its socket. CLI JSON names a session `session` and a terminal
     including healthy pane/tab/layout continuity. No separate child configuration.
 - **Important failures:** Missing, malformed, incompatible, replaced, or
   non-ready components fail before publishing a usable session or terminal.
+  EON-C3 defines the fallback for optional Anima playback.
 - **Owner:** Eon graph validation, icon selection and desktop metadata; Eon
   Runtime implements launch orchestration. Nix derives/installs artifacts;
   child components own their internal readiness and state.
@@ -312,6 +314,7 @@ names its socket. CLI JSON names a session `session` and a terminal
 - **Status:** Candidate; the pre-Bend baseline is candidate evidence.
   Amended on 2026-11-03 (approved by Lucca, relayed by
   eon-overseer) by `eon-369s`: the Eon icon's image is an opaque input.
+  Amended on 2026-12-01 (approved by eon-desk, item 4) by `eon-28737`: optional Anima playback fallback.
 - **Consumer:** Eon launch and every distribution channel.
 - **Trigger:** A channel supplies exact component artifacts to Eon.
 - **Result:** Eon receives explicit component paths, treats Nix store paths as
@@ -323,7 +326,9 @@ names its socket. CLI JSON names a session `session` and a terminal
   entries and `target` directories; in Nix, that is the in-tree workspace
   source set.
 - **Important failures:** Missing, non-executable, incompatible, or substituted
-  artifacts fail before accepted launch.
+  required artifacts fail before accepted launch. If the pinned Anima cannot
+  start or complete playback within its bound, Eon reports the failure and
+  continues to Quick search. Eon still validates Anima settings before launch.
 - **Owner:** Eon supplies validated component facts and its source digest; the
   distribution supplies artifacts; Eon Runtime validates and consumes opaque
   launch inputs.
@@ -604,7 +609,8 @@ names its socket. CLI JSON names a session `session` and a terminal
   this behavior.
   The no-argument Finder/Dock launch and a click while Eon runs are unproved;
   `eon-mac-launch-kz4p.59` owns native reopen/Quit, and
-  `eon-mac-launch-kz4p.60` owns the dispatcher and bundled Venus presenter.
+  `eon-mac-launch-kz4p.65` owns the dispatcher and bundled Venus presenter.
+  `eon-mac-launch-kz4p.66` owns the isolated app-copy proof.
   Re-proof of EON-C7's Linux half on the beta candidate is pending under
   eon-igae.7.5; eon-prove-full-eon-apple-silicon-macos-t8o retains the
   full-Eon Apple Silicon proof.
@@ -638,6 +644,7 @@ names its socket. CLI JSON names a session `session` and a terminal
   Amended on 2026-11-11 by `eon-t5boa`, approved by eon-overseer under Lucca's
   standing rule (plan v5, overseer decisions of 2026-11-10): Venus's Stack
   Close button always asks under the column-close rule.
+  Amended on 2026-12-01 (approved by eon-desk, item 14) by `eon-28737`: continuous Stack fill.
 - **Consumer:** One local Eon session user.
 - **Trigger:** Launch, create or close a tab, create, close or rename a pane, create a column, traverse focus,
   reorder the active tab or selected pane, move the selected pane into a neighbouring column, zoom the
@@ -687,9 +694,12 @@ names its socket. CLI JSON names a session `session` and a terminal
     each other; below them the footer's band
     is the margin, or one gap when hints are hidden. The tab pills keep the
     same gap from the window's left edge, in both modes, and are centred
-    with the Eon Bar widgets as VEN-C21 describes. Card fills start at
-    each card's rounded top edge and use terminal background color/opacity as VEN-C8,
-    VEN-C18 and VEN-C30 describe, under the existing surface-wide blur request.
+    with the Eon Bar widgets as VEN-C21 describes. With pane frames on,
+    each column has one continuous fill from the Stack tab contour to its
+    rounded bottom. The expanded terminal's background color and opacity
+    extend across the title rows and spaces between cards. The existing
+    blur request and opaque gaps between columns remain. See VEN-C18 and
+    VEN-C30 for popup and sidebar fills.
     Everything below the tab bar outside those fills, the gaps and footer band
     included, is the top bar's opaque color, so the bar, gaps and hints read as one
     frame. On a window too small for them the gaps
@@ -1126,6 +1136,9 @@ names its socket. CLI JSON names a session `session` and a terminal
     Alt+Shift+Q and Enter ended the window. The session had no notification
     daemon, so whether quitting sends a desktop notification was not
     observed.
+  - **Current source checks:** Runtime covers independent pending Files pairs,
+    exact pane close, label precedence, and observer release. VEN-C8 lists
+    the Reserved Stop, column and zoom checks and the corner-opacity gap.
 - **Open proof:** Columns (`eon-splits-opwv`): runtime topology and EONW v10
   are covered by `columns_hold_accordions_traverse_into_tabs_and_collapse_on_exit`,
   `create_column_in_a_popup_only_tab_never_overfills_a_neighbor`,
@@ -2944,6 +2957,10 @@ names its socket. CLI JSON names a session `session` and a terminal
     `caller_output_finds_a_popup_and_omits_an_absent_terminal`); CLI JSON paths
     (`json_paths_are_strings_unless_their_bytes_are_not_utf8`,
     `launch_directory_can_disappear_after_the_initial_session_starts`).
+    Current source checks cover Files pick and commit, placement of a hidden
+    terminal after a pick, `command_requests_bound_their_argv`, and
+    `cli_json_pins_session_list_failure_and_busy_bytes` for raw endpoints
+    and null or populated `busy`.
     Installed checklist items 3 and 4 (`eon workspace` against the window;
     Project, Git, Agent and Anima popups). Installed `eon-8mnr.2` observation on
     isolated headless Sway: from a terminal in an inactive tab, `eon pane create`
@@ -3040,6 +3057,7 @@ names its socket. CLI JSON names a session `session` and a terminal
     sweep removes dead supervisors' snapshots, keeps a running one's and an
     adopted terminal's, and an owned snapshot goes when its terminal ends
     (`the_start_sweep_keeps_adopted_and_running_snapshots_and_ends_remove_them`).
+    `adoption_keeps_adopted_and_running_snapshots_and_ends_remove_them` checks the current sweep.
     The catalog rejects `command` and `keep_alive = true` and yields
     Alt+Shift+E to a configured popup
     (`scrollback_owns_its_command_and_yields_its_default_key`). Through a
@@ -3880,7 +3898,9 @@ popup or automatic tutorial launch.
   - **Evidence:**
     - Runtime: `busy_needs_the_default_shell_a_child_foreground_and_a_fresh_reply`,
       `quit_asks_only_while_busy_in_window_language` and
-      `cli_json_carries_busy_terminals`.
+      `cli_json_carries_busy_terminals`. The current
+      `cli_json_pins_session_list_failure_and_busy_bytes` covers raw
+      endpoints and null or populated `busy`.
     - EONW v29: `busy_terminals_round_trip_and_reject_forged_bounds` and
       `busy_terminals_keep_their_wire_bytes`.
     - Integration in `eon/crates/eon/tests/workspace_control.rs`:
@@ -4201,6 +4221,8 @@ popup or automatic tutorial launch.
     self-stop and lease anomalies, `eon-wt6l`
     (`an_orbit_stopped_by_a_signal_ends_only_its_terminal`,
     `an_undecodable_or_unsolicited_result_ends_only_its_request`).
+    Current Files-pair checks cover pending and committed recovery,
+    recovery after failed rollback, and Stop for a late-ready pair.
     Installed checklist items 2 and 12. Installed upgrade between two
     generations sharing EONW v9 and identical Orbit and Venus builds, then
     rollback: the older generation's terminals kept running and stayed listed
@@ -4305,7 +4327,8 @@ popup or automatic tutorial launch.
 - **Owner:** Eon Runtime owns tab identity, launch-directory state, validation,
   mutation, new-tab home resolution and recovery fallback. Orbit owns each
   terminal's CWD; Venus owns native projection of the authoritative session state.
-- **Consumes:** Current EONW v7, Orbit terminal startup, and Venus `VEN-C8`.
+- **Consumes:** The current EONW protocol (EON-C10), Orbit terminal startup,
+  and Venus `VEN-C8`.
 - **Boundary:** No manual names, path canonicalization, retained directory
   handles, filesystem watching, shell-`cd` tracking, pane-CWD inference,
   retargeting of existing processes, persistence, picker UI, or compatibility
@@ -4325,6 +4348,8 @@ popup or automatic tutorial launch.
     `round_trips_v2_bounds_and_rejects_invalid_inputs`; Venus
     `tab_directory_labels_use_current_position_and_bounded_path_context`.
     Installed checklist items 3 and 4.
+  - **Current codec check:** `snapshots_reject_broken_ownership_on_both_sides`
+    checks raw directory validity. Earlier results retain their revisions.
 - **Open proof:** AT-SPI launch-path context on the current build remains
   unproved; prior focused path-context checks are not a screen-reader workflow.
   Re-proof of EON-C17 on the beta candidate is pending under eon-igae.7.1,
@@ -4346,6 +4371,7 @@ popup or automatic tutorial launch.
   Amended on 2026-11-10 (approved by eon-overseer under Lucca's standing
   rule) by `eon-el45.1`: `tab create --worktree` skips the pending
   pair (EON-C42).
+  Amended on 2026-12-01 (approved by eon-desk, items 5 and 6) by `eon-28737`: first-tab fallback and pending-tab openers.
 - **Consumer:** One person starting or using full Eon.
 - **Trigger:** Eon needs the first pane for a new tab, or the person presses
   Alt+Z or Alt+Shift+Y.
@@ -4359,13 +4385,15 @@ popup or automatic tutorial launch.
     attachment, reconnection, same-boot recovery, or eonbase. `--no-anima` on
     `eon`, `eon run` or `eon window new` skips this playback for the window
     that launch starts; `[anima]` is still validated.
-  - A fresh session and every later new tab not created with a directory
-    (EON-C10's `tab create --dir`, or a launch's `--dir` below) begin as one
-    active pending tab with no durable pane. Eon starts the tab's pair: the exact packaged Files
-    Yazi in one Orbit popup terminal at that tab's starting directory (the
-    initial launch directory for t1, the user's home for later tabs), showing
-    quick search first. The same terminal stays the tab's Files popup after the
-    tab gets its first pane. Ambient fzf default options cannot alter its
+  - A fresh session and each later new tab without an explicit directory
+    (EON-C10's `tab create --dir`, or a launch's `--dir` below) start as an
+    active pending tab with no durable pane. Eon starts the exact packaged Files
+    Yazi in one Orbit popup terminal and shows Quick search first. Its
+    starting directory is the launch directory for `t1` and the user's home
+    for later tabs. If the initial `t1` Files pair cannot start, Eon starts
+    its first pane at the launch directory and logs why. A pair that starts
+    stays the tab's Files popup after the tab gets its first pane.
+    Ambient fzf default options cannot alter its
     command, layout, or bindings. Other contracts call a pending tab's pair its
     directory picker.
   - The pair has two screens. Quick search ranks Zoxide history through fzf.
@@ -4474,8 +4502,9 @@ popup or automatic tutorial launch.
 - **Consumes:** EON-C17, EON-C10’s EONW popup/pending-tab values, Orbit's
   accepted terminal startup/attachment/exit/stop contracts and the selected exact
   Venus consumer.
-- **Boundary:** No custom filesystem walker, file opening from a pending tab's
-  pair (its `eon edit` is refused until the tab has a pane), copied Nova plugin,
+- **Boundary:** A pending tab's Files pair can use Yazi's ordinary file
+  openers. `eon edit` refuses until that tab has a pane. No custom
+  filesystem walker, copied Nova plugin,
   normal-pane identity, client-supplied command, simultaneous terminal
   composition, native Venus picker, placeholder shell, pane replacement,
   current-process `cd`, persisted pending tab, eonbase action, or additional
@@ -4504,6 +4533,10 @@ popup or automatic tutorial launch.
     `independent_pending_picker_tabs_attach_only_the_active_endpoint` and
     `shared_popup_projection_keeps_hidden_work_and_one_input_surface`.
     Installed checklist items 1, 3 and 4.
+  - **Current source checks:** Anima handoff, Quick search, pick and recovery
+    in Eon. Venus checks pending accessibility and active-endpoint selection.
+    `snapshots_reject_broken_ownership_on_both_sides` covers pending Files
+    pairs in the current EONW codec. Earlier results retain their revisions.
 - **Open proof:** Pending re-proof in this repository: installed
   multi-pending tabs; Yazi's native find, sort, help and Esc handling; raw non-UTF-8 directory selection in the packaged
   picker; installed Accelerando playback. Fractional scale,
@@ -4777,14 +4810,14 @@ popup or automatic tutorial launch.
 - **Owner:** Eon owns the exact graph, product policy, profile delivery and
   installed acceptance; Eon Runtime owns session identity/actions. Venus
   owns header geometry, rendering, input, native drag, tooltips, and accessibility.
-- **Consumes:** Venus VEN-C21, EONW v7 (v37 for the EON-C31 tab attention
-  marker) and Orbit terminals.
+- **Consumes:** Venus VEN-C21, the current EONW protocol (EON-C10), and
+  Orbit terminals.
 - **Boundary:** EON-C27 separately owns the optional quota projection. The core
   header adds no Eon-rendered chrome, second row, widget framework, agent status,
   polling, configuration, protocol change, inactive-tab close, native window
   controls, macOS claim or distribution expansion. The one exception is the
-  EON-C31 tab attention marker, which Venus reads from the EONW v37 snapshot it
-  already polls.
+  EON-C31 tab attention marker. Venus reads it from the EONW snapshot,
+  refreshing on subscription events and polling as a fallback (EON-C39).
 - **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`, `eon-monorepo-2oko.6`.
   - **Qualification:** The evidence at
     `795d735a8f61ef439c56d68e1cc4d3929af0dfcf` predates the Bend Orbit import
@@ -4839,7 +4872,8 @@ popup or automatic tutorial launch.
 - **Amendment (2026-11-14):** `eon-pj2ed`, approved by eon-overseer under
   Lucca's delegation: `default` selects this build's running generation,
   otherwise the sole running generation in the default namespace; listing
-  agrees and multiple older candidates refuse. Proof pending in `eon-pj2ed`.
+  agrees and multiple older candidates refuse. `eon-pj2ed` #7623 records the
+  two-build proof. Beta re-proof remains pending.
 
 - **Status:** Partially proved; the pre-Bend baseline is candidate evidence.
   Amended on 2026-11-06 (approved by Lucca, relayed by
@@ -5002,7 +5036,8 @@ popup or automatic tutorial launch.
   enforcement; Eon supplies product composition. Venus invokes the exact Eon
   executable supplied by its supervisor and presents one window per process;
   Orbit owns each terminal and its single presentation attachment.
-- **Consumes:** EON-C1, EON-C8, EON-C11, EON-C15, EONW v7 (v28 for the running-windows summary), and VEN-C23.
+- **Consumes:** EON-C1, EON-C8, EON-C11, EON-C15, the current EONW protocol
+  (EON-C10), and VEN-C23.
 - **Boundary:** Bare `eon` retains its current presentation behavior. Windows
   have independent sessions; no terminal, tab, pane, or focus state is shared.
   The eight-hex-digit ID is unique by atomic directory reservation, not a
@@ -5026,7 +5061,9 @@ popup or automatic tutorial launch.
     `new_windows_keep_independent_supervisors_and_stop_by_window_id`. Installed:
     `eon window stop all --json` stopped two windows with one result object
     each, then reported each stopped window with empty `results`; with no
-    windows it printed `[]`. The `stop-failed` path has no automated check.
+    windows it printed `[]`. The current
+    `bulk_stops_report_each_uninspectable_namespace_and_never_reach_it`
+    checks per-window `stop-failed` and continued Stop.
 - **Reattach across builds proof:** `eon-reattach-after-upgrade-n5qv`; that
   bead's commit is its revision.
   - **Environment:** Automated tier; isolated installed tier (private headless
@@ -5242,6 +5279,10 @@ popup or automatic tutorial launch.
     `google_supervisors_share_schedule_and_backoff` and
     `google_schedule_fallback_preserves_local_spacing`; that bead's commit is
     its revision.
+  - **Current source checks:** `snapshots_reject_broken_ownership_on_both_sides`
+    covers optional quota reset bounds. Claude cadence and failure checks are
+    `claude_retries_once_soon_then_backs_off_without_a_usable_schedule` and
+    `claude_failures_other_than_provider_errors_keep_the_300_unit_interval`.
 - **Open proof:** Pending re-proof in this repository: real installed Codex and
   Claude windows with reset details on hover; on an installed surface, a
   controlled source failure leaving a recent reading unchanged and a retained
@@ -5945,7 +5986,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   - **Venus** owns presentation and hiding for width (VEN-C30).
 - **Consumes:** ORB-C15, ORB-C13 generation 8, EON-C8 topology and, on
   Linux, its notice worker and the freedesktop Notifications service.
-  EON-C10 carries requests and responses (EONW v44). EON-C39 exposes
+  EON-C10 carries requests and responses over current EONW. EON-C39 exposes
   a stream of attention state changes.
 - **Boundary:**
   - no hooks and no edits to agent configuration;
@@ -6148,6 +6189,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   The same source completed four balanced parent/candidate render-completion
   pairs. Variable ordinary-time load limits timing conclusions; the historical
   r1 absolute gate was waived by eon-overseer (`eon-4porr`), not passed here.
+  Amended on 2026-12-01 (approved by eon-desk, item 20) by `eon-28737`: NVIDIA cooldown scope.
 - **Consumer:** Full-Eon session users.
 - **Trigger:** A full-Eon window opens, reopens, or accepts an EON-C11 reload.
 - **Result:** `[bar] widgets` is an ordered list of unique names from
@@ -6211,8 +6253,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   `version`, `true` as the default list, and a `widgets` key set beside it
   wins.
   `[bar] gpu_interval_seconds` sets the minimum time between NVIDIA GPU
-  queries across all NVIDIA devices and Eon windows (5 through 3600 whole
-  seconds), rotating one device per interval. GPU is opt-in; it does not join
+  queries across all NVIDIA devices and Eon windows that share an
+  `XDG_RUNTIME_DIR` (5 through 3600 whole seconds). Each runtime directory
+  rotates one device per interval. GPU stays opt-in and does not join
   the default list until power validation (`eon-9wewk`). The default is documented in
   [Configuration](CONFIGURATION.md). A larger readable kernel autosuspend
   delay extends this interval, with a one-second margin. These settings apply
@@ -6314,6 +6357,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     `window_menu_projects_summary_and_clips_actions_to_its_scroll_area`, and
     the isolated installed pointer, keyboard, AT-SPI, Quit and Detach
     observation recorded in `eon-7cf0y.6`.
+  - **Current source checks:** `google_quota_selector_boundaries` exercises
+    the shared selector bounds. `readings_yield_gpu_first_and_have_no_actions`
+    covers GPU-first read-only readings.
   - **Common use grades (`eon-chip-grade-60-21mnn`):**
     `cpu_ram_and_disk_share_three_inclusive_use_levels` checks all three chips
     at 59/60/74/75/89/90; configuration and launch tests cover all tiers,
@@ -6575,6 +6621,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
 
       `workspace_picker_lists_by_recency_with_the_shown_last_and_maps_its_result`
       in `runtime/crates/eon-runtime/src/cli.rs` covers the picker's order.
+      Current checks cover atomic cross-session attention focus, a read-only
+      session label, and switching, creating, closing and cancelling in
+      the picker.
     - **Installed:** results come from captures, `eon workspaces --json`
       dumps, Sway trees and process lists, over four runs.
       - Three workspaces in one window. `eon workspace new --name notes`
@@ -6641,6 +6690,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   by `eon-30skm` (S2): the target names its `session`; `eon session --json`.
   Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
   by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-12-01 (approved by eon-desk, item 19) by `eon-28737`: exit-4 supervisor error codes.
 - **Consumer:** An agent or script running as the person's user, in an Eon
   terminal or outside one.
 - **Trigger:**
@@ -6702,8 +6752,10 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
       stop and next-start paths remove it.
   - Exit 3: a missing or stale target, generation or window; for `--edit`,
     `unknown-popup` when Scrollback is disabled.
-  - Exit 4: a missing or unreachable supervisor, including one that speaks
-    another EONW version (`supervisor-unavailable`).
+  - Exit 4: `missing-supervisor` when a caller outside Eon addresses an
+    absent supervisor. Other supervisor failures return
+    `supervisor-unavailable`, including an unreachable or incompatible
+    supervisor or an absent supervisor for a caller inside Eon.
   - Exit 2: invalid arguments.
   - No failure carries terminal content.
 - **Owner:**
@@ -7226,10 +7278,11 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   update; reattaching across presentation-incompatible releases, which needs the
   earlier release's executable (EON-C11); and every platform other than x86_64
   Linux on native Wayland, including the macOS preview.
-- **Proof:** None yet.
-- **Open proof:** The config and state corpus test (`eon-embg6`) in
-  `eon-test`, plus one installed skip-version observation (floor release to
-  new release) and one rollback observation per minor release.
+- **Proof:** `eon-embg6` #4974 records the seeded configuration corpus and
+  its check.
+- **Open proof:** The durable-state migration corpus, one installed
+  skip-version observation (floor release to new release), and one rollback
+  observation per minor release.
 
 ## EON-C38 — Persistent workspace identity and host registry
 
@@ -8401,6 +8454,7 @@ reference to existing pane creation, not by the unapproved targeting beads.
   PATH's `eon`, with a one-hop guard and independent build locators.
   Amended on 2026-11-19 (approved by the lead under Lucca's standing
   delegation) by `eon-6zoxr`: read-only local diagnostics.
+  Amended on 2026-12-01 (approved by eon-desk, item 3) by `eon-28737`: direct-install prefix checks.
 - **Consumer:** A person or local agent acting as that person, using full
   Eon's product CLI or its future Commands/menu action to inspect or update
   one installation. eonbase is outside this scope.
@@ -8480,8 +8534,9 @@ reference to existing pane creation, not by the unapproved targeting beads.
     the executable performing it resolves through the selected launcher or
     profile entry; otherwise refuse `install-ambiguous`. An explicit selector
     can address a different supported installation, but never overrides its
-    ownership or source restrictions. Display the exact profile and entry, or
-    prefix, before consent.
+    ownership or source restrictions. For a managed direct install, Check may
+    inspect a different supported prefix after validating ownership and
+    source. Display the exact profile and entry, or prefix, before consent.
   - **Check.** Inspect without selecting a package, creating an installation,
     changing configuration or changing live work. Report the owner and source,
     invoked and installed builds, contextual running build when readable,
@@ -8532,10 +8587,12 @@ reference to existing pane creation, not by the unapproved targeting beads.
     drafts and prereleases. The same latest eligible release/archive is
     `unchanged` (exit 0); only a lower candidate is `no-newer-release`.
     An equal-version different artifact refuses `source-unverified`. Install
-    resolves an exact `https://github.com/Yazelix/eon/releases/download/vX.Y.Z/`
-    archive URL, never a latest-download URL, and invokes `eon-install` only
-    from the already installed, ownership-validated payload at its exact path,
-    passing that URL and prefix by direct argv, never an installer from the
+    requires the invoking executable to belong to the selected payload.
+    Check reports Install as unavailable otherwise. Install resolves an exact
+    `https://github.com/Yazelix/eon/releases/download/vX.Y.Z/` archive URL,
+    never a latest-download URL. It invokes `eon-install` only from the
+    already installed, ownership-validated payload at its exact path, passing
+    that URL and prefix by direct argv. It never runs an installer from the
     fetched archive. If the installed payload lacks that helper, remain manual;
     no PATH fallback or bootstrap download. After verification the candidate
     payload's version must match `X.Y.Z` in the URL's `vX.Y.Z` before selection.
@@ -9292,8 +9349,10 @@ reference to existing pane creation, not by the unapproved targeting beads.
 - **Consumes:** EON-C4 and EON-C7; existing C10 error/path conventions only,
   without a supervisor or EONW request. EON-C9's override-selected window
   configuration does not select this host-wide queue's policy.
-- **Proof:** None. Planning only at Eon
-  `1390bc25d35ca7c9d49371c3c0520ae2dba85c56`; references are not runtime proof.
+- **Proof:** Queue planning only at Eon `1390bc25d35ca7c9d49371c3c0520ae2dba85c56`.
+  References are not runtime proof. For the Boat route, `eon-klt8h.1` #8404
+  records three attended pinned cold starts from the qualified large image on the
+  installed profile. `85932b35` pins the image.
 - **Open proof:** Class FIFO/bounded priority and capacity; host guard failures
   and recovery without slot occupation; spawn/publication/crash/cancel races,
   PID reuse and nested refusal; group cleanup and CLI unknown reconciliation,
@@ -9306,11 +9365,9 @@ reference to existing pane creation, not by the unapproved targeting beads.
   Boat route: policy-negative/local fallback, exact dirty-tree transfer,
   credential absence, prepaid-budget and trial-cap refusal, full result/log
   return, remote listing, cancellation/contact-loss cleanup, and one real remote
-  landing gate with laptop-load observations. Pinned cold start from the
-  qualified large image, including the three attended memory proofs on the
-  installed gate; confirmed post-run deletion (asynchronous deletion completion
-  is eon-f676x). Cold bootstrap within the configured lifetime; flake inputs
-  fetchable without credentials.
+  landing gate with laptop-load observations. Confirmed post-run deletion
+  (asynchronous deletion completion is `eon-f676x`). Cold bootstrap within
+  the configured lifetime and flake inputs fetchable without credentials.
 
 ## EON-C44 — Configuration schema and named-key editing
 

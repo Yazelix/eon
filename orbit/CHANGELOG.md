@@ -6,6 +6,10 @@ remain canonical in `docs/CONTRACTS.md`, dependency decisions in
 
 ## Unreleased
 
+- Desk approved the lease input validation order (ORB-C5),
+  interactive resource writes on exit (ORB-C16), and malformed requests and
+  raw directory bytes in lease reads (ORB-C17) on 2026-12-01 (`eon-28737`).
+
 - Orbit publishes a private presentation socket after it starts listening and
   reserves basenames beginning with `~` for that setup (ORB-C3, `eon-fsxwy`).
   ORBS v15, ORBF v3 and management v10 stay unchanged. `orbit-protocol` adds

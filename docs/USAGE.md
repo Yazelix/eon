@@ -1095,7 +1095,8 @@ quick search over recent folders, and Files itself. Alt+Z shows quick search
 and Alt+Shift+Y shows Files; each key hides the popup when its own screen is
 already shown. In quick search, Enter uses the highlighted folder for the tab,
 Tab moves Yazi there without using it and shows Files, and Esc or Ctrl+C
-closes the popup. In Files, Alt+Enter uses the hovered folder, or Yazi's
+closes the popup. Quick search excludes the directory currently open in Files.
+In Files, Alt+Enter uses the hovered folder, or Yazi's
 current one, for the tab without moving Yazi; Tab returns to quick search
 without moving Yazi; Enter on a folder moves into it; Shift+Tab shows the
 hovered file's details. Esc first leaves a visual mode, selection, filter,
@@ -1252,7 +1253,9 @@ needing input, in error or finished, in the same order as Alt+G. The All,
 Needs input, Error and Finished filters show counts over the whole queue.
 Left/Right cycle the filters; Up/Down highlight an agent. Enter, Space or a
 click jumps to that agent and closes the inbox. Escape or Alt+Q closes it
-without a jump. The wheel, PageUp/PageDown, Home and End scroll the list.
+without a jump. The wheel, PageUp/PageDown, Home and End scroll the list. If
+the highlighted row scrolls out of view, the highlight moves to the nearest
+visible row.
 
 Rows in the shown session name the tab and pane or popup. Rows in another
 session show its name, or its ID when unnamed; jumping to one shows that
@@ -1727,8 +1730,9 @@ standard input instead, once it has found the target window, so a failure to
 find it is reported before standard input is read. `--enter` then presses
 Enter, after
 [`[agents] send_enter_delay_ms`](CONFIGURATION.md#configuration-behavior)
-(300 ms by default) so the program takes the whole paste first; `--enter`
-without TEXT, or with empty TEXT, presses Enter alone. A line break in TEXT
+(300 ms by default) so the program takes the whole paste first. Empty TEXT
+or stdin counts as no text. With no text and no `--key`, `--enter` sends
+just Enter. Empty input without `--enter` or `--key` exits 2. A line break in TEXT
 never submits it. Sending changes no selection, shown session or popup,
 scroll position or focus; a hidden popup receives the text and stays hidden.
 

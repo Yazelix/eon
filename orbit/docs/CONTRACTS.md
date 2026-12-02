@@ -350,11 +350,12 @@ rule keeps its wire representation.
   fallback text or duplicate insertion. Invalid phase order, pressure, cancel,
   endpoint loss, or a terminal-mode change cannot switch an active sequence,
   emit partial input, or synthesize terminal input. Lease input after child
-  exit is impossible because the run has ended (ORB-C13). Orbit checks the
-  quiet window before validating the lease input payload: a lease request
-  within its quiet window after an attached client's typing is refused
-  (`typing`), writes nothing, and keeps the lease even if its payload would
-  otherwise be invalid. Once the quiet window is satisfied (or zero), a lease
+  exit is impossible because the run has ended (ORB-C13). Orbit first decodes
+  the lease request, including the requirement for nonempty UTF-8 paste
+  text. For a decoded request, it checks the typing quiet window before
+  semantic checks such as paste mode, the key allowlist, and modifiers. A
+  quiet-window refusal (`typing`) writes nothing and keeps the lease. Once
+  the quiet window is satisfied (or zero), a lease
   paste containing a line feed or carriage return while the program has not
   enabled bracketed paste is refused (`unbracketed-newline`) and writes
   nothing, and a lease key outside the 74-key set or carrying any modifier
@@ -387,7 +388,7 @@ rule keeps its wire representation.
   (`invalid-input`); that v9 slice was proved by the `eon-260mh.2.4` commit's
   `orbit-lease-input` check (`a_lease_key_is_a_client_key_without_text`), and
   the rest kept its proof. Management v10 widens the set to 74 keys with
-  canonical US-QWERTY printable metadata above (Open proof below).
+  canonical US-QWERTY printable metadata above (management v10 evidence below).
   - **Environment:** x86_64 Linux; `nix flake check -L` (`orbit-laws`,
     `orbit-boundary`, `orbit-terminfo`, every `orbit-<name>` real-PTY
     check); sandboxed `nix develop -c eon-test` (workspace and installer,
@@ -419,20 +420,23 @@ rule keeps its wire representation.
       bracketed, and `cat` unbracketed; a line break for `cat` was refused
       and wrote nothing; the lease Enter ran each shell line and submitted
       prompts to Claude Code 2.1.303 and Codex 0.166.0, which answered them.
-- **Open proof:** Management v10 expanded 74-key lease input
-  (`eon-pane-send-key-vlgu0`, `eon-0um2b`): exhaustive 74-key × 16-modifier
-  `orbit-protocol` and `libghostty-vt` unit checks with platform-aware
-  independent byte expectations (`Ctrl+C`, `Ctrl+Shift+-`, shifted
-  press/release `R` and `?`, `Shift+Left` Kitty mode 31 press/release,
-  zero associated text on the 26 functional keys in Kitty mode 31, `Alt`/
-  `Super` platform expectations matching `Options::fromTerminal`, and parity
-  with Venus for equivalent canonical `KeyEvent`s across legacy, DECCKM,
-  modifyOtherKeys mode 2 and Kitty modes 1, 3 and 31 — noting that pinned
-  macOS Winit supplies no text on release, so a native macOS `Shift+r`
-  release lacks the shifted `:82` alternate that the synthetic release
-  carries in Kitty mode 31) plus `orbit-lease-input` real-PTY checks
-  verifying quiet-window-satisfied `invalid-input` and `typing` precedence
-  on `LeaseInput::Key`.
+    - Management v10 expanded 74-key lease input
+      (`eon-pane-send-key-vlgu0`, `eon-0um2b`): exhaustive 74-key × 16-modifier
+      `orbit-protocol` and `libghostty-vt` unit checks with platform-aware
+      independent byte expectations (`Ctrl+C`, `Ctrl+Shift+-`, shifted
+      press/release `R` and `?`, `Shift+Left` Kitty mode 31 press/release,
+      zero associated text on the 26 functional keys in Kitty mode 31, `Alt`/
+      `Super` platform expectations matching `Options::fromTerminal`, and parity
+      with Venus for equivalent canonical `KeyEvent`s across legacy, DECCKM,
+      modifyOtherKeys mode 2 and Kitty modes 1, 3 and 31 — noting that pinned
+      macOS Winit supplies no text on release, so a native macOS `Shift+r`
+      release lacks the shifted `:82` alternate that the synthetic release
+      carries in Kitty mode 31) plus `orbit-lease-input` real-PTY checks
+      verifying quiet-window-satisfied `invalid-input` and `typing` precedence
+      on `LeaseInput::Key`.
+      Landed in `c6e9762b`. Darwin candidate run `45695256680` covers
+      the real-PTY suite on its candidate tree.
+  - Amended on 2026-12-01 (approved by eon-desk, item 18) by `eon-28737`: lease input validation order.
 
 ## ORB-C6 — Rich presentation without silent degradation
 
@@ -841,7 +845,7 @@ rule keeps its wire representation.
 ## ORB-C11 — Ordered terminal-authored clipboard writes
 
 - **Status:** Proved
-- **Consumer:** One healthy ORBS v7 attachment and its native clipboard owner.
+- **Consumer:** One healthy ORBS v15 attachment and its native clipboard owner.
 - **Trigger:** The terminal emits one clipboard write with exactly one nonempty
   UTF-8 `text/plain` representation.
 - **Result:** Orbit transports the normalized standard, selection, or primary
@@ -855,7 +859,7 @@ rule keeps its wire representation.
 - **Owner:** Orbit's Rust host, which captures and transports the writes, and
   its Bend session policy, which orders and bounds them, with libghostty
   normalized effects and canonical ORBS v7.
-- **Consumes:** Canonical ORBS v7.
+- **Consumes:** Canonical ORBS v15.
 - **Boundary:** Ordinary clipboard delivery, Wayland without data-control,
   broader compositors, and non-Linux policy remain unproved.
 - **Proof:** the `eon-awmq.3` import commit, with the `eon-awmq.7.4` commit
@@ -1083,11 +1087,11 @@ rule keeps its wire representation.
       terminal's Orbit stopped (`SIGSTOP`), a read failed after 2 s while
       other terminals answered; after `SIGCONT` the lease served the
       next read and send.
-- **Open proof:** Management v10 (`eon-pane-send-key-vlgu0`): `orbit-protocol`
-  rejection of v9-framed `ORBR` live records and tombstones
-  (`UnsupportedVersion`), mixed-version fail-closed recovery in Eon Runtime,
-  and live-update preflight refusal (`HostProtocol`) for v9 hosts before
-  handoff.
+    - Management v10 (`eon-pane-send-key-vlgu0`, `c6e9762b`): the codec
+      rejects v9-framed `ORBR` live records and tombstones
+      (`UnsupportedVersion`). Update preflight refuses v9 hosts
+      (`HostProtocol`) before handoff.
+- **Open proof:** Mixed-version fail-closed recovery in Eon Runtime.
 
 ## ORB-C14 — Apple Silicon macOS platform
 
@@ -1455,11 +1459,9 @@ rule keeps its wire representation.
       terminal busy within about 1 s, inside the 3 s stale bound, so the
       reply no longer read `child`; the terminal read idle again when the
       command returned, and a Nushell builtin left it idle.
-- **Open proof:** The `eon-v0gvq` management v8 census (the background
-  process identities, their completeness flag and the foreground group
-  leader identity) awaits installed proof, and the `eon-v0gvq` commit
-  (`6bae3c6`) is not yet recorded as a proof revision, with its automated
-  check evidence, under Proof and Evidence.
+    - Management v8 census evidence is recorded in `eon-v0gvq` #7347.
+      Installed Linux candidate `063b64d5`, landing `6bae3c65`.
+- **Open proof:** Beta re-proof remains open in `eon-igae.7.4.2`.
 
 ## ORB-C16 — Static graphics resource plane
 
@@ -1599,10 +1601,13 @@ rule keeps its wire representation.
     attachment starts with no resources sent: its first complete frame lists
     every visible placement as pending or unavailable, and the resources
     follow as above.
-  - On child exit, Orbit drops the resource messages it has not started
-    writing, finishes the one it is writing, and then sends `Exited`. Exit ends
-    the run and its images; nothing persists across an Orbit or machine
-    restart.
+  - On natural child exit, Orbit drops unstarted resource messages, finishes
+    any write in progress within the finish bound and then sends `Exited` to
+    the interactive client. Management Stop and termination
+    signals close that connection and abandon its resource writes. Observer
+    notification and managed cleanup follow their own lifecycle rules.
+    Exit ends the run and its images. Nothing persists across an Orbit or
+    machine restart.
 - **Owner:** Orbit.
   - Its Bend session policy decides when resources start, which keeps entries
     pending until then, and decides retirement and pressure, within budgets
@@ -1687,6 +1692,7 @@ rule keeps its wire representation.
     for each resource, with byte and chunk counts that follow from its format
     and size, and one retirement for each replaced image; the bead records the
     measurements.
+  - Amended on 2026-12-01 (approved by eon-desk, item 17) by `eon-28737`: interactive resource writes on exit.
 
 ## ORB-C17 — Bounded terminal text reads
 
@@ -1701,7 +1707,9 @@ rule keeps its wire representation.
     - N;
     - the active screen, `primary` or `alternate`;
     - the terminal's rows and columns;
-    - its title and raw working directory, as ORB-C3 reports them;
+    - its presentation-safe title and raw working-directory bytes, including
+      non-UTF-8 bytes (ORB-C3 sanitizes invalid UTF-8 in presentation-client
+      and observer metadata);
     - the active screen's live area as plain UTF-8 text.
 
     For `ReadHistory`, `omitted_lines` and `cut_bytes` replace
@@ -1742,8 +1750,10 @@ rule keeps its wire representation.
     waits for its release or the watchdog, as attachment does (ORB-C4), so it
     never sees a partial update.
 - **Important failures:**
-  - A malformed request, or one sent while another is in flight, fails with a
-    typed failure and no text; the lease stays.
+  - A framing failure, including an invalid header or oversized declared
+    frame, returns `InvalidRequest` and closes the management connection. A
+    well-framed invalid request, or a request sent while one is in flight,
+    returns a typed failure without text and keeps the lease.
   - Extraction failure is a typed failure, never empty or partial text.
   - A lease holder that does not read its reply loses the lease under
     ORB-C13's slow-peer rule. That never blocks PTY processing, presentation,
@@ -1814,6 +1824,7 @@ rule keeps its wire representation.
         [`crates/protocol/tests/management.rs`](../crates/protocol/tests/management.rs)
       - Law [`management_read_needs_a_live_settled_lease`](../LAWS.bend)
         (`orbit-laws`), which covers both reads
+  - Amended on 2026-12-01 (approved by eon-desk, items 15 and 16) by `eon-28737`: framing failures and raw directory bytes.
 
 ## Focused terminal conformance corpus
 

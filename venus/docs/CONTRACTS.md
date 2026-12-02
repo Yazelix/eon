@@ -478,6 +478,7 @@ re-proved when that platform or feature is next touched.
 
 - **Status:** Candidate; the pre-Bend baseline is candidate evidence, and
   native failure observations remain pending.
+  Amended on 2026-12-01 (approved by eon-desk, item 9) by `eon-28737`: recoverable input encoding errors.
 - **Consumer:** A Venus user observing connection, protocol, model, renderer, or
   Orbit failure.
 - **Trigger:** Attachment rejection, incompatibility, invalid frame, Orbit loss,
@@ -493,10 +494,11 @@ re-proved when that platform or feature is next touched.
   current presentation with the selected attachment. If Rune gives up or Venus
   cannot rebuild on a live replacement, Venus reports a fatal renderer failure
   and ends only the client. GPU recovery never stops Orbit terminals.
-- **Important failures:** Standalone Busy is terminal; only supervised
-  replacement retries it. Incompatible, Exited, model, invalid-input,
+- **Important failures:** Standalone Busy is terminal. Only supervised
+  replacement retries it. Incompatible, Exited, model, terminal transport,
   worker-start, and persistent-renderer failures remain terminal and withdraw
-  presented input.
+  presented input. If Venus cannot encode ordinary input, it shows a bounded
+  notice and leaves the current attachment usable.
 - **Owner:** Venus connection state, notice projection, and renderer lifecycle.
 - **Consumes:** Orbit `ORB-C3`, `ORB-C4`, and `ORB-C7` through canonical ORBS v13.
 - **Boundary:** Compositor title-bar visibility and broader Linux compositor
@@ -637,7 +639,7 @@ re-proved when that platform or feature is next touched.
 - **Consumes:** Orbit `ORB-C4`, `ORB-C5`, `ORB-C6`, `ORB-C8`, and `ORB-C9`
   through canonical ORBF v3 / ORBS v15, with selection ticks in both
   directions in ORBS v15. Venus also consumes the workspace's patched winit
-  0.30.13, wgpu 30.0.0, and glyphon 0.12.0.
+  0.30.13, wgpu 30.0.1, and glyphon 0.12.0.
 - **Boundary:** Client-owned history caches, bounce, device/source heuristics,
   public physics tuning, presentation feedback, unreleased winit, GPU-layer
   translation, and additional platform support are outside this contract.
@@ -1213,6 +1215,12 @@ re-proved when that platform or feature is next touched.
     applies a slow report to the model alone and returns before its quit,
     prompt and attention-jump handling; no test without a display covers that
     return.
+  - **Current source checks:** `workspace_worker_sends_the_reserved_stop`,
+    `columns_sit_side_by_side_and_zoom_only_the_selected_pane`,
+    `zoom_names_the_tab_panes_columns_and_selected_pane`, and
+    `zoomed_tab_names_the_zoom_and_lists_only_its_pane`. EON-C8 lists the
+    Runtime pending-pair, pane-close, and metadata checks. The corner-opacity
+    gap is under Open proof.
 - **Open proof:** Columns (`eon-splits-opwv`): layout, column attachments and
   the 40-column threshold are covered by
   `columns_sit_side_by_side_and_keep_the_selected_column_primary`,
@@ -1240,9 +1248,9 @@ re-proved when that platform or feature is next touched.
   `column_backgrounds_cover_the_gaps_between_cards` and the card geometry in
   the scene tests above, and by isolated captures of the built package on a
   private headless Sway at scale 1 in both frame modes. The header-colored
-  frame outside the cards (`eon-tubj`, whose commit is the revision) is covered
-  by `frame_fills_everything_outside_the_cards`,
-  `framed_card_corners_stay_opaque` and the same captures. The tab inset
+  frame remains covered by `frame_fills_everything_outside_the_cards`. At
+  `eon-tubj`, `framed_card_corners_stay_opaque` and the same captures also
+  covered it. Current direct corner-opacity coverage remains open. The tab inset
   (`eon-gv1r`, whose commit is the revision) is covered by
   `popup_outer_chrome_reuses_the_pane_stack_rectangle` at default and small
   typography, the original tiny-window cases in the scene tests above, and
@@ -1408,15 +1416,17 @@ re-proved when that platform or feature is next touched.
   Amended on 2026-11-06 (approved by eon-overseer, MINOR
   D2 under Lucca's 2026-11-06 decisions on `eon-2kvr`) by `eon-2kvr`: native
   window focus reports.
+  Amended on 2026-12-01 (approved by eon-desk, item 10) by `eon-28737`: Present for an already focused window.
 - **Consumer:** One Eon-supervised Venus process.
 - **Trigger:** A complete private Present command, control EOF, terminal read
   failure, Alt+Shift+D when admitted (VEN-C8), a compositor close request,
   an EONW `Ended` reply, or
   the `Stopped` reply to its own Quit (VEN-C8).
-- **Result:** Present preserves process and terminal attachment while requesting
-  presentation of the existing native window; control loss exits through the
-  native event loop, releases attachments, and leaves Orbit live; replacement
-  may retry transient Busy while the old client releases. The admitted
+- **Result:** Present preserves the process and terminal attachment. It
+  requests native presentation of an existing unfocused window. If that
+  window already has focus, Present has no effect. Control loss exits
+  through the native event loop, releases attachments, and leaves Orbit live.
+  Replacement may retry transient Busy while the old client releases. The admitted
   Alt+Shift+D shortcut detaches. A compositor close request quits under
   VEN-C8, including one
   a desktop sends to each window at logout; an EONW `Ended` reply, which
@@ -1526,7 +1536,7 @@ re-proved when that platform or feature is next touched.
   not native runtime proof.
 - **Owner:** Venus native host and dependency feature selection.
 - **Consumes:** User-approved `EON-C7`; the workspace's patched winit 0.30.13,
-  wgpu 30.0.0, and wl-clipboard-rs 0.9.3 with ORBF v2 / ORBS v13 and canonical
+  wgpu 30.0.1, and wl-clipboard-rs 0.9.3 with ORBF v2 / ORBS v13 and canonical
   EONW. The macOS path consumes Orbit's `ORB-C14` platform seam.
   Target-scoped AppKit/AccessKit and Metal features were selected by
   `ven-qualify-venus-stack-apple-silicon-macos-ili`; the interaction slice adds
@@ -1698,14 +1708,16 @@ re-proved when that platform or feature is next touched.
   x86_64 Linux run at `492127bd08e2ad47e9565443d9ee23c218b8b6c1` covered
   pointer activation. Venus tests cover AccessKit Click and Focus routing.
   Native assistive-technology activation remains Candidate. See `eon-u788h`.
+  Amended on 2026-12-01 (approved by eon-desk, item 11) by `eon-28737`: single-terminal presentation for a shown popup.
 - **Consumer:** One person using a Venus workspace supplied through EONW v5.
 - **Trigger:** The active tab selects a popup, its selection changes, or the
   person invokes an Eon-supplied catalog shortcut.
   The person also clicks or accessibly activates the shown tab to return
   to its panes.
 - **Result:** Workspace-only startup waits for a canonical snapshot before
-  attaching its sole terminal endpoint. A selected popup replaces the entire
-  pane stack while tabs remain visible and actionable. Each inactive tab's
+  attaching terminals. A shown popup replaces the pane stack and is the only
+  presented terminal. Tabs remain visible and actionable. When Venus shows
+  panes, VEN-C8 governs attachment of expanded columns. Each inactive tab's
   selection and hidden popup instances remain Eon-owned. Clicking or
   accessibly activating the shown tab while a popup covers its panes reveals
   the tab's selected pane. A transient popup stops. A keep-alive popup is
@@ -1813,8 +1825,8 @@ re-proved when that platform or feature is next touched.
 - **Consumes:** Canonical EONW through the in-tree `eon-workspace-protocol`
   0.1.0; ORBF v2 / ORBS v13 through the in-tree `orbit-protocol`.
 - **Boundary:** No local command launch, chooser-mode recognition, cwd or
-  dismissal policy, second schema, simultaneous terminals, compatibility
-  negotiation, Eon runtime activation, or additional platform.
+  dismissal policy, second schema, compatibility negotiation, Eon runtime
+  activation, or additional platform.
 - **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`
   - **Qualification:** The evidence at
     `795d735a8f61ef439c56d68e1cc4d3929af0dfcf` predates the Bend Orbit import
@@ -1833,6 +1845,9 @@ re-proved when that platform or feature is next touched.
     `agent_sidebar_pushes_columns_hides_for_width_and_shows_its_empty_state`
     and the installed dogfood recorded under VEN-C30, where the Git popup's
     card sat beside the visible sidebar.
+  - **Current source checks:**
+    `popup_and_pending_attachment_expose_only_visible_accessibility_targets`
+    and `independent_pending_pair_tabs_attach_only_the_active_endpoint`.
 - **Open proof:** Pending re-proof in this repository: installed v7
   multi-pending tabs, narrow and tiny popup geometry, and supervised empty-body
   startup and reopen. Native fractional
@@ -1852,6 +1867,7 @@ re-proved when that platform or feature is next touched.
   by `eon-30skm` (S3): the Shortcuts row says session.
   Amended on 2026-11-23 by `eon-ici95.1` (approved by Lucca, relayed by
   eon-lead): the live release set in the Shortcuts viewer and footer.
+  Amended on 2026-12-01 (approved by eon-desk, items 7 and 8) by `eon-28737`: focus reports and four Shortcuts bypasses.
 - **Consumer:** One person using a Venus surface attached to an Eon workspace.
 - **Trigger:** Physical Alt+Slash toggles the viewer while unlocked (VEN-C8).
   The Shortcuts control can open it in either mode. Escape or a pointer press
@@ -1875,10 +1891,12 @@ re-proved when that platform or feature is next touched.
   chord's viewer row reads "<action> (released to terminal)" and shows the
   chord with native modifier names. A popup on one of Alt+Shift+0 through
   Alt+Shift+9 takes only that key; the other positions stay bound, and the row
-  reads "Show session by position (<key> overridden by <popup label>)". Wheel and navigation keys scroll bounded content. Opening,
-  refreshing, scrolling, and closing send no terminal bytes or workspace
-  action; matching releases remain captured and prior terminal/chrome focus is
-  restored on dismissal. The title, subtitle, and first group heading occupy
+  reads "Show session by position (<key> overridden by <popup label>)".
+  Wheel and navigation keys scroll bounded content. Ordinary interaction
+  sends no workspace action or terminal input. Opening or dismissing
+  Shortcuts may report a focus transition if the program enabled focus
+  reporting. Venus captures matching releases and restores prior terminal
+  or chrome focus on dismissal. The title, subtitle, and first group heading occupy
   separate readable vertical space. The fixed bindings include Alt+Shift+D,
   listed as "Detach: hide the window, keep terminals running", and
   Alt+Shift+Q, listed as "Quit: close the window, stop its terminals" and
@@ -1893,8 +1911,12 @@ re-proved when that platform or feature is next touched.
 - **Important failures:** Repeated toggle events do not oscillate the viewer.
   Workspace loss, empty or maximum-size catalogs, long labels, resize, scale,
   focus loss, and tiny surfaces retain local dismissal and clipped, scrollable
-  presentation. While open, keyboard, pointer, IME, clipboard, link, and
-  workspace actions do not reach their normal targets.
+  presentation. While open, Shortcuts captures ordinary keyboard, pointer,
+  IME, clipboard, link, and workspace actions. Four shortcuts bypass it.
+  The configured InputLock toggle works in either lock state. Alt+Shift+D
+  (Detach), Command+Q on macOS, and Alt+Shift+N (New Window)
+  remain available in an unlocked window when their bindings are admitted.
+  Popup overrides still apply when Venus resolves those bindings.
 - **Owner:** Venus owns viewer state, fixed native binding descriptors, scene,
   rendering, input precedence, and AccessKit projection. Eon owns the
   accepted input-lock toggle, fixed-key release set, and enabled popup
@@ -2017,6 +2039,7 @@ re-proved when that platform or feature is next touched.
   the 1280×800 installed x86_64 Linux capture and pointer observation at
   `492127bd08e2ad47e9565443d9ee23c218b8b6c1`, and the Venus tests for its
   static AccessKit node and keyboard traversal.
+  Amended on 2026-12-01 (approved by eon-desk, item 13) by `eon-28737`: quota and system reading ownership.
 - **Consumer:** One person using a Venus surface controlled by a full Eon
   workspace.
 - **Trigger:** The person points at, focuses, or activates the session header;
@@ -2136,10 +2159,14 @@ re-proved when that platform or feature is next touched.
   compositor own native window movement.
 - **Consumes:** VEN-C8, VEN-C20, canonical EONW, ORBF v2 / ORBS v13, and the
   workspace's patched winit 0.30.13.
-- **Boundary:** No second row, widget framework, status/quota data, polling,
-  configuration, Nova compatibility, inactive-tab close, protocol change,
-  dependency, native-decoration policy, or platform-support expansion. The
-  exceptions are the EON-C31 tab attention marker and the EON-C33 session
+- **Boundary:** The bar reads EON-C27 quota facts and failure state from
+  Runtime snapshots and uses Runtime's resolved EON-C32 widget settings.
+  Runtime owns configuration and quota polling. Venus samples the native
+  system readings EON-C32 defines, including GPU readings, and presents them
+  with those settings. No second row, widget framework, Nova compatibility,
+  inactive-tab close, protocol change, dependency, native-decoration policy,
+  platform-support expansion, or other status data. The bar also uses the
+  EON-C31 tab attention marker and the EON-C33 session
   label and its badge from the snapshot Venus already polls, the
   `--animate-working-badge` launch argument, and the EON-C10 input-lock state
   and toggle chord for the status and shortcut labels.
@@ -2344,6 +2371,8 @@ re-proved when that platform or feature is next touched.
     - when the sleep ended, tab 1 showed the still ⠋ while Claude Code
       reported the task, then ✓ in the tab badge and the row.
     The accessible names were not read.
+  - **Current source checks:** Tests cover control hover, press, focus, read-only readings
+    and session label, badge pulse geometry, and the software-adapter motion guard.
 - **Open proof:** Pending re-proof in this repository: compositor window drag
   from the empty header region, narrow-width captures, and AT-SPI header order.
   Re-proof of VEN-C21 on the beta candidate is pending under eon-igae.7.4,
@@ -2389,8 +2418,9 @@ re-proved when that platform or feature is next touched.
     evidence, not proof of the current component set. Later evidence below
     applies only to its named revision, platform, artifact and surface.
   - **Environment:** Automated and installed.
-  - **Evidence:** `new_window_shortcut_invokes_the_supplied_eon_command` in the
-    workspace suite; dogfood checklist item 10.
+  - **Evidence:** `new_window_shortcut_invokes_the_supplied_eon_command`
+    checks the binding and launch helper. Dispatch with Shortcuts open
+    remains open automated proof. Installed evidence is in checklist item 10.
   - **Override evidence (`eon-igae.10`):**
     `configured_popups_take_fixed_bindings_except_reserved_keys`; isolated
     dogfood of the built package on a private headless Sway (1280x720), with a
@@ -3193,6 +3223,7 @@ re-proved when that platform or feature is next touched.
   adds `, in session NAME` to its accessible name.
   Amended on 2026-11-23 by `eon-ici95.1` (approved by Lucca, relayed by
   eon-lead): release of the attention inbox shortcut.
+  Amended on 2026-12-01 (approved by eon-desk, item 7) by `eon-28737`: Inbox terminal focus reports.
 - **Consumer:** One person using a Venus window attached to a full Eon workspace, under every
   `sidebar` value.
 - **Trigger:**
@@ -3205,7 +3236,9 @@ re-proved when that platform or feature is next touched.
     dialog with keyboard focus inside it, as with the shortcut viewer (VEN-C20).
     The admitted Alt+Q or Escape closes it and returns keyboard focus where it
     was. Opening, filtering, moving the highlight and closing send no
-    workspace action and no terminal bytes.
+    workspace action or terminal input. Opening or closing may report a
+    terminal focus transition if the program enabled focus reporting
+    (VEN-C20). Row activation sends the jump described below.
   - **Contents.**
     - It lists the snapshot's `attention_queue` (EON-C31) in the order received, across every
       session of the window. Venus never sorts or reclassifies it.
@@ -3239,7 +3272,9 @@ re-proved when that platform or feature is next touched.
     as its sidebar row would be, plus `, in session NAME` for a row of another session. Accessibility
     focus follows the highlight.
 - **Important failures:**
-  - The inbox never takes desktop focus, never changes Orbit state, and opening it sees no raise.
+  - The inbox leaves desktop focus alone. Opening it marks no raise as seen.
+    Ordinary inbox interaction leaves Orbit state alone apart from the
+    terminal focus reporting described above.
   - Record text renders only as plain text, never as markup or links.
   - eonbase has no Eon workspace, so the inbox does not open there.
   - Workspace loss, an empty or full (256-entry) queue, long labels, resize, scale and tiny

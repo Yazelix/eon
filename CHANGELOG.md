@@ -5,6 +5,8 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- Document NVIDIA cooldowns per `XDG_RUNTIME_DIR` and exit-4 `missing-supervisor`
+  when an outside caller's supervisor is absent (EON-C32, EON-C35, `eon-28737`).
 - On macOS, `eon update`'s `[y/N]` question waits for the answer instead of
   keeping a CPU core busy (`eon-n7gc3`).
 - Eon's private state files and locks are opened without following links or

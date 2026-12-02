@@ -937,8 +937,9 @@ percentage is absent. Missing tools, permissions or failed readings contribute
 no value. Intel and AMD utilization are unsupported in this reader.
 
 `gpu_interval_seconds` (default 30; whole seconds from 5 through 3600) sets the
-minimum time between NVIDIA queries across every NVIDIA device and Eon window,
-measured from completion, including failed queries. Devices are queried in turn,
+minimum time between NVIDIA queries across all NVIDIA devices and Eon windows
+sharing an `XDG_RUNTIME_DIR`. The interval starts when a query completes,
+including failed queries. Devices are queried in turn,
 one per interval; hover retains their most recent readings. The 30-second default is provisional: early power-state observations
 showed active-to-suspended windows of about 10.3 seconds, but the delay after
 other GPU work ends has not yet been isolated. Live sleep/default validation

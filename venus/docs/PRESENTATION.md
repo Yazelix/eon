@@ -218,8 +218,9 @@ those integrations.
   and AMD devices can appear in the hover but supply no utilization. The chip
   has no actions and a neutral outline. It yields before disk, RAM and CPU
   irrespective of configured display order. Eon's `gpu_interval_seconds`
-  controls a machine-wide vendor query cadence, rotating one NVIDIA device per
-  interval. Sysfs/cache refresh every two seconds keeps sleep status current
+  sets the vendor query interval for all Eon windows sharing an
+  `XDG_RUNTIME_DIR`, rotating one NVIDIA device per interval. Sysfs/cache
+  refresh every two seconds keeps sleep status current
   without a vendor query. Occluded windows stop scheduling these reads and
   refresh when visible again, subject to the shared query interval. Sampling does not use Venus's
   rendering adapter name. CLI/JSON parity for this sample belongs to

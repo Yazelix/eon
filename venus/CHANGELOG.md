@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Desk approved contract wording for recoverable input errors, Present,
+  popup presentation, dialog focus and shortcut routing, and Eon Bar data
+  ownership on 2026-12-01 (VEN-C4, VEN-C14, VEN-C18, VEN-C20, VEN-C21,
+  VEN-C32, `eon-28737`).
+
 - Rune renders the Window menu and close and quit prompts. Both hosts require
   a fresh Enter after a peer-window Quit prompt presents (VEN-C8, `eon-yp6vg.15`).
 - VEN-C4 and VEN-C31: The Rune candidate rebuilds the hosted renderer and
