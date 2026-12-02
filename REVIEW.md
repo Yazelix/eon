@@ -156,16 +156,16 @@ result blocks landing.
 | `Cargo.lock`, `nix/notices`, or new assets | `.#archive-notice-check` and `.#archive-source-check` (R08, R09) | lead at landing |
 | anything in the package | `nix build` of `.#default` and the Linux checks, including the eon-tests check (R05, F14) | lead at landing |
 | a new sandbox need (flock, bwrap, user namespaces) | the Nix check sandbox at landing, and a note on hosted runners (R07, F14) | lead at landing |
-| any Rust code or test, or an edge change marked `darwin: ci` | green `nix develop -c eon-darwin-clippy` on the exact candidate and merged landing trees, plus the applicable Linux checks | author and lead at landing |
-| an edge change marked `darwin: ci` | immediately dispatch the listed `darwin-build.yml` jobs, including `workspace-tests`, on the exact landed `edge` commit, with `mac-proof.yml` when the route requires it | lead after landing |
-| an edge change marked `darwin: proof` | green candidate runs for the listed `darwin-build.yml` jobs and `mac-proof.yml` on the reviewed tree | lead before landing |
+| any Rust code or test, or an edge change marked `darwin: ci` or `darwin: proof` | green `nix develop -c eon-darwin-clippy` on the exact candidate and merged landing trees, plus the applicable Linux checks | author and lead at landing |
+| an edge change marked `darwin: ci` or `darwin: proof` | no red native run on the reviewed candidate unless shown to be a runner failure, and no open Darwin P0 whose failing job or test covers the change (the fix-forward or revert itself may land); no landing waits for a native run to finish | lead before landing |
+| an edge change marked `darwin: ci` or `darwin: proof` | immediately dispatch the listed `darwin-build.yml` jobs, including `workspace-tests`, on the exact landed `edge` commit, with `mac-proof.yml` for `darwin: proof` | lead after landing |
 | promotion to `main` or creation of a release tag | green `darwin-build.yml` workspace tests and package build, and green `mac-proof.yml`, all on the exact release tree | lead before promotion or tagging |
 | a visible surface | a 1280×800 capture | author |
 | an output or render path | the eon-bench gate from the Verification table | author |
 
-What `darwin: proof` covers, native-evidence reuse and the post-landing P0
-rule are in [Proof and Review](docs/AGENT-RULES.md#proof-and-review)
-(Darwin). Record each native run's tested tree, run ID and result.
+What `darwin: proof` covers and the post-landing P0 rule are in
+[Proof and Review](docs/AGENT-RULES.md#proof-and-review) (Darwin). Record
+each native run's tested tree, run ID and result.
 
 ## Skip or skim
 

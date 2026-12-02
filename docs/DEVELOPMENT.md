@@ -296,20 +296,24 @@ Filtered pushes to `edge` run only `build`. The lead's landing tooling uses
 the `darwin:` line from `review-tier classify`:
 
 - `none` skips native Darwin.
-- `ci` lands with green Linux checks and `eon-darwin-clippy`. After pushing
-  `edge`, the landing helper dispatches the listed jobs on a scratch ref
-  pinned to the landed commit so a later push cannot change the tested tree
-  or cancel its run. It records the run ID and monitors the result. A red
-  run opens a P0 bug naming the commit and blocks the next release until
-  the failure is fixed forward or reverted and release proof is green.
-  Set `LAND_POST_MAC_PROOF=1` when this landing also requires mac-proof.
-- `proof` runs the listed jobs and mac-proof on the reviewed candidate
-  before landing. This covers native macOS surfaces and sensitive socket,
-  path, temporary file, platform label, shared-memory and process changes.
+- `ci` and `proof` land with green Linux checks and `eon-darwin-clippy`;
+  no landing waits for a native macOS run to finish. After pushing `edge`,
+  the landing helper dispatches the listed jobs on a scratch ref pinned to
+  the landed commit so a later push cannot change the tested tree or cancel
+  its run.
+  It records the run ID and monitors the result. A red run opens a P0 bug
+  naming the commit; a fix-forward or revert restores green before the
+  next landing in that area (a change the failing job or test covers; the
+  fix-forward or revert itself may land) and before any release. Set
+  `LAND_POST_MAC_PROOF=1` for a `proof` landing so mac-proof runs too.
+  `proof` covers native macOS surfaces and sensitive socket, path,
+  temporary file, platform label, shared-memory and process changes.
 
-For manual pre-landing proof, push the reviewed commit to `ci/<bead>` and
-dispatch the listed jobs. Choose `workspace-tests` for the workspace suite,
-`build` for the package, or `both` for both jobs.
+For an early signal during review, push the reviewed commit to `ci/<bead>`
+and dispatch the listed jobs. Choose `workspace-tests` for the workspace suite,
+`build` for the package, or `both` for both jobs. These runs are early
+signal: a red one blocks the landing until it is fixed or shown to be a
+runner failure.
 
 ```sh
 candidate=FULL_COMMIT_SHA
@@ -330,9 +334,9 @@ gh workflow run mac-proof.yml --repo Yazelix/eon --ref "$branch" -f "rev=$candid
 
 GitHub allows five concurrent macOS jobs on Yazelix's Free plan. Reserve three
 for the Darwin package build on `edge`, its proof, and the Darwin cache build.
-Check current macOS jobs across Yazelix before dispatching. If the candidate
-needs both Darwin jobs and the proof, wait for a Darwin job to finish before
-starting the proof. [GitHub Actions limits](https://docs.github.com/en/actions/reference/limits)
+Check current macOS jobs across Yazelix before dispatching. When dispatching
+both Darwin jobs and the proof for one candidate, wait for a Darwin job to
+finish before starting the proof. [GitHub Actions limits](https://docs.github.com/en/actions/reference/limits)
 
 Record the run IDs with the reviewed commit. After landing, delete the scratch
 branch with `git push origin --delete "$branch"`.
