@@ -77,6 +77,22 @@ fn child_writes(command: &mut Command) {
     assert!(status.success(), "{status}");
 }
 
+fn fixture_script(path: &Path, body: &str) {
+    let shell = Command::new("sh")
+        .args(["-c", "command -v sh"])
+        .output()
+        .unwrap();
+    assert!(shell.status.success());
+    let shell = String::from_utf8(shell.stdout).unwrap();
+    child_writes(
+        Command::new("sh")
+            .args(["-c", "printf '%s' \"$1\" > \"$0\""])
+            .arg(path)
+            .arg(format!("#!{}\n{body}", shell.trim())),
+    );
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
 fn fixture_version(prefix: &Path, hash: &str) -> PathBuf {
     let root = prefix.join("versions").join(hash);
     fs::create_dir(&root).unwrap();
@@ -273,26 +289,11 @@ fn extraction_preserves_relative_links_and_hardlinks() {
 
 #[test]
 fn smoke_timeout_stops_wrapper_and_child() {
-    use std::time::{Duration, Instant};
-
     let root = tempfile::tempdir().unwrap();
-    let shell = Command::new("sh")
-        .args(["-c", "command -v sh"])
-        .output()
-        .unwrap();
-    assert!(shell.status.success());
-    let shell = String::from_utf8(shell.stdout).unwrap();
-    let program = root.path().join("eon");
-    child_writes(
-        Command::new("sh")
-            .args(["-c", "printf '%s' \"$1\" > \"$0\""])
-            .arg(&program)
-            .arg(format!(
-                "#!{}\nsleep 300 &\necho $! > \"$0.pid\"\nwait\n",
-                shell.trim()
-            )),
+    fixture_script(
+        &root.path().join("eon"),
+        "sleep 300 &\necho $! > \"$0.pid\"\nwait\n",
     );
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
     std::thread::scope(|scope| {
         let check = scope.spawn(|| smoke(root.path(), None));
         let receipt = root.path().join("eon.pid");
@@ -338,24 +339,11 @@ fn smoke_timeout_stops_wrapper_and_child() {
 
 #[test]
 fn smoke_reads_the_version_without_waiting_for_inherited_stdout_to_close() {
-    use std::time::{Duration, Instant};
-
     let root = tempfile::tempdir().unwrap();
-    let shell = Command::new("sh")
-        .args(["-c", "command -v sh"])
-        .output()
-        .unwrap();
-    let program = root.path().join("eon");
-    child_writes(
-        Command::new("sh")
-            .args(["-c", "printf '%s' \"$1\" > \"$0\""])
-            .arg(&program)
-            .arg(format!(
-                "#!{}\nsleep 60 &\necho $! > \"$0.pid\"\nprintf 'eon 0.1.21 g1-test\\n'\n",
-                String::from_utf8(shell.stdout).unwrap().trim()
-            )),
+    fixture_script(
+        &root.path().join("eon"),
+        "sleep 60 &\necho $! > \"$0.pid\"\nprintf 'eon 0.1.21 g1-test\\n'\n",
     );
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
     std::thread::scope(|scope| {
         let (sender, receiver) = std::sync::mpsc::channel();
         let root_path = root.path();
@@ -376,37 +364,58 @@ fn smoke_reads_the_version_without_waiting_for_inherited_stdout_to_close() {
 }
 
 #[test]
-fn url_version_mismatch_refuses_before_selection_including_retained_payloads() {
+fn preflight_refusals_preserve_current() {
     let temp = tempfile::tempdir().unwrap();
     let prefix = temp.path().join("prefix");
     let _lock = prefix_lock(&prefix, true).unwrap();
     let a = "a".repeat(64);
-    let root = fixture_version(&prefix, &a);
-    let shell = Command::new("sh")
-        .args(["-c", "command -v sh"])
-        .output()
-        .unwrap();
-    child_writes(
-        Command::new("sh")
-            .args(["-c", "printf '%s' \"$1\" > \"$0\""])
-            .arg(root.join("nix/eon"))
-            .arg(format!(
-                "#!{}\nprintf 'eon 0.1.21 g1-test\\n'\n",
-                String::from_utf8(shell.stdout).unwrap().trim()
-            )),
+    let b = "b".repeat(64);
+    fixture_script(
+        &fixture_version(&prefix, &a).join("nix/eon"),
+        "printf 'eon 0.1.21 g1-test\\n'\n",
     );
-    fs::set_permissions(root.join("nix/eon"), fs::Permissions::from_mode(0o700)).unwrap();
     select(&prefix, &a, Some("0.1.21")).unwrap();
-    let error = select(&prefix, &a, Some("0.1.22")).unwrap_err();
-    assert_eq!(
-        error
+    let candidate = fixture_version(&prefix, &b).join("nix/eon");
+    let cases = [
+        ("printf 'eon 0.1.21 g1-test'\n", Some("0.1.21"), 11, true),
+        ("printf 'eon'\n", Some("0.1.21"), 11, true),
+        ("printf 'eon 0.1.21 g1-test'\n", None, 11, true),
+        (
+            "printf '%-1024s' 'eon 0.1.21 g1-test'\n",
+            Some("0.1.21"),
+            11,
+            false,
+        ),
+        (
+            "printf 'eon 0.1.21 g1-test\\n'\n",
+            Some("0.1.22"),
+            10,
+            false,
+        ),
+    ];
+    for (body, expected, expected_status, prompt) in cases {
+        fixture_script(&candidate, body);
+        let started = Instant::now();
+        let result = select(&prefix, &b, expected);
+        let elapsed = started.elapsed();
+        if prompt {
+            assert!(
+                elapsed < Duration::from_secs(20),
+                "{body:?} took {elapsed:?}"
+            );
+        }
+        assert_eq!(
+            selected(&prefix).unwrap().as_deref(),
+            Some(a.as_str()),
+            "{body:?}"
+        );
+        let error = result.unwrap_err();
+        let status = error
             .get_ref()
             .unwrap()
             .downcast_ref::<Failure>()
             .unwrap()
-            .status,
-        10
-    );
-    assert_eq!(selected(&prefix).unwrap().as_deref(), Some(a.as_str()));
-    assert!(smoke(&root, Some("0.1.22")).is_err());
+            .status;
+        assert_eq!(status, expected_status, "{body:?}: {error}");
+    }
 }

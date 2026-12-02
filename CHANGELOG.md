@@ -5,6 +5,8 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- The Linux installer rejects `eon versions` output that ends or reaches 1,024
+  bytes without a newline, keeping the prior selection (`eon-update-button-f10d1.8`).
 - Document when `eon report` shows XDG base directories as `~` paths and
   when it redacts them. The CLI contract covers the missing `created` field
   for Editor-popup `edit`, the confirmed session-close recheck, and the 8 MiB

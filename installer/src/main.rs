@@ -248,6 +248,8 @@ fn smoke(root: &Path, expected: Option<&str>) -> io::Result<()> {
         .stderr(Stdio::inherit())
         .spawn()
         .map_err(|error| failure(11, error))?;
+    // Close the parent's copy of stdout so the reader can see EOF.
+    drop(command);
     // A descendant may retain stdout after the checked process exits.
     let line = (|| -> io::Result<Vec<u8>> {
         let mut line = Vec::new();
@@ -275,6 +277,12 @@ fn smoke(root: &Path, expected: Option<&str>) -> io::Result<()> {
         ));
     }
     let line = line.map_err(|error| failure(11, error))?;
+    if !line.contains(&b'\n') {
+        return Err(failure(
+            11,
+            invalid("missing newline in packaged eon versions output (current unchanged)"),
+        ));
+    }
     if let Some(expected) = expected {
         let text = String::from_utf8_lossy(&line);
         let mut words = text.lines().next().unwrap_or_default().split_whitespace();
