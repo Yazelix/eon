@@ -138,6 +138,30 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         _ => ExitCode::FAILURE,
     };
+    #[cfg(all(target_os = "macos", feature = "candidate-rune"))]
+    {
+        if let [flag, dir] = args.as_slice()
+            && flag == "--stage-direct-close"
+        {
+            return rc(
+                env::current_exe()
+                    .and_then(|exe| {
+                        app_bundle::worker(
+                            Path::new(dir),
+                            &exe,
+                            "appkit_event_driver-direct-close",
+                            "di43z-direct-close",
+                        )
+                    })
+                    .map(|_| true)
+                    .map_err(err("stage direct close")),
+                "appkit-event-driver",
+            );
+        }
+        if let Some(dir) = env::var_os("EON_APPKIT_DIRECT_CLOSE_DIR") {
+            return appkit::run_direct_close(PathBuf::from(dir));
+        }
+    }
     if args.first().map(String::as_str) == Some("--pty-payload") {
         return rc(pty_payload(&args[1..]).map(|()| true), "pty-payload");
     }
@@ -627,6 +651,63 @@ mod appkit {
             cur.origin.y + cur.size.height - next.size.height,
         );
         win.setFrame_display(next, false);
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    pub fn run_direct_close(dir: PathBuf) -> ExitCode {
+        thread::spawn(move || {
+            let pid = std::process::id();
+            let window = |m| {
+                focused_client(m)
+                    .ok()
+                    .map(|(window, _)| window)
+                    .filter(|window| window.isVisible() && window.delegate().is_some())
+            };
+            let activate_at = Instant::now() + sec(2);
+            let (mut number, mut activation_requested) = (None, false);
+            if !wait_until(sec(45), ms(50), || {
+                number = on_main(|m| window(m).map(|w| w.windowNumber()));
+                let ready = number.is_some_and(|number| number > 0);
+                if !ready && !activation_requested && Instant::now() >= activate_at {
+                    activation_requested = true;
+                    // The bundled worker has the existing Launch Services activation fallback.
+                    let _ = Command::new("/usr/bin/open")
+                        .arg("-a")
+                        .arg(dir.join("Worker.app"))
+                        .args(["--args", "--list"])
+                        .stdin(Stdio::null())
+                        .status();
+                }
+                ready
+            }) {
+                eprintln!("direct-close: Rune window did not become visible");
+                return;
+            }
+            atomic_write(
+                &dir.join(format!("ready.{pid}")),
+                number.expect("visible window").to_string().as_bytes(),
+            );
+            if wait_until(sec(120), ms(25), || {
+                dir.join(format!("close.{pid}")).is_file()
+            }) {
+                on_main(|m| {
+                    let Some(window) = window(m).filter(|w| Some(w.windowNumber()) == number)
+                    else {
+                        eprintln!("direct-close: the original window is unavailable");
+                        return;
+                    };
+                    atomic_write(&dir.join(format!("closed.{pid}")), b"NSWindow.close\n");
+                    window.close();
+                });
+            }
+        });
+        match yazelix_venus::run_rune_candidate() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("direct-close Rune: {error}");
+                ExitCode::FAILURE
+            }
+        }
     }
 
     pub fn run_worker() -> ExitCode {
