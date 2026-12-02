@@ -464,20 +464,23 @@ idle when a fresh Orbit report says its agent is idle, or when a fresh
 report has no attention record and confirms its default shell is at the
 prompt. A running agent without attention records counts as busy. Eon does
 not see a shell builtin or a background job of an idle shell. Outside Eon,
-`eon quit` quits the only running window, asking the same
+`eon quit` quits the only running full-Eon window, asking the same
 way with `Quit window NAME?`; when several run, it lists each by its ID
 and name with the `eon window stop ID` command that stops it, or
 `cannot stop: REASON` when this `eon` cannot stop it, and stops nothing. The
 listing includes each window's state and live terminal count; an
-uninspectable count is `unknown`. `eon quit --all` quits every window, asking
-for each as `eon quit` does.
+uninspectable count is `unknown`. If Quit cannot establish a peer's product, it
+refuses and shows the named Stop command or why Stop is unavailable. The
+`default` Stop alias also refuses an unidentified target. `eon quit --all`,
+`eon window stop previous` and `eon window stop all` report those refusals and
+continue with identified windows. `eon quit --all` asks for each as `eon quit` does.
 At a terminal, any answer but `y`, `Y`, `yes` or `YES` cancels
 and exits 0. Without a terminal, a piped yes still confirms; any other answer,
 including end of input, exits 1 with `not-confirmed` and sends no Stop.
 Previous generations that use the current EONW can be stopped
 through their own supervisor even when the current desktop cannot attach to them.
 A generation from a build with another EONW version is listed as incompatible;
-`eon window stop`, `eon quit` and `eon quit --all` stop it with the Reserved
+`eon window stop`, `eon quit` and `eon quit --all` send eligible peers the Reserved
 Stop, one message that every Eon build from 0.1.21 on answers, whether or not
 that build is still installed. In human mode they always ask first, as in
 `Quit window 3f9a? It runs another Eon build, so its terminals are
@@ -1301,8 +1304,8 @@ line points agents to `eon --skill`.
 | `eon window stop ID [--json]` | Stop only the selected window's terminals; `--json` prints `[{"window": ID, "results": [...]}]` |
 | `eon window stop previous [--json]` | Attempt Stop in every running window that another Eon build started, in either namespace, the caller's window last |
 | `eon window stop all [--json]` | Attempt Stop in every running window, the default one included, the caller's window last |
-| `eon quit [--json]` | Quit the window of the calling terminal, stopping its terminals; it asks first only while another terminal of the window runs something other than its idle shell, and names those terminals (Files and Git count as idle; an Agent popup follows the same busy rule as pane close); outside Eon, quit the only running window, or list the running windows and stop nothing when several run |
-| `eon quit --all [--json]` | Attempt Stop in every running window, as `eon window stop all` does, asking for each window as `eon quit` does |
+| `eon quit [--json]` | Quit the window of the calling terminal, stopping its terminals; it asks first only while another terminal of the window runs something other than its idle shell, and names those terminals (Files and Git count as idle; an Agent popup follows the same busy rule as pane close); outside Eon, quit the sole full-Eon window, list multiple windows, or refuse when a peer's product is unknown |
+| `eon quit --all [--json]` | Attempt Stop in every identified full-Eon window and report refusals for unidentified peers, as `eon window stop all` does, asking for each eligible window as `eon quit` does |
 | `eon session ls [--json]` | List the window's sessions in order, with each one's local ID, persistent ID (JSON), name, whether it is shown, its tab count, its most urgent agent attention state, and its recency (0 for the shown one, then 1 for the one shown before it, and so on, the Sessions picker's order) |
 | `eon session [--json]` | Inspect the live tab, pane, popup, and terminal mapping, with each terminal's agent attention state, app and name; JSON includes each terminal's full agent attention record and the Codex, Claude and Google quota readings, and the calling terminal in `caller` (null without `EON_TERMINAL`; a `caller` line in human output only when present); JSON `running` holds this window and the other running Eon windows, each with its ID, generation, name, start time, live terminal count and `client` (`shipping`, or `rune-preview` for a `--rune-preview` window; a preview field); JSON `busy` lists the window's busy terminals, each with its session, tab, pane or popup, terminal and name, and `omitted` counts those past 32, with one `busy` line per terminal in human output |
 | `eon session registry [ID] [--json]` | Read host registrations without a window; registration alone says nothing about running terminals |

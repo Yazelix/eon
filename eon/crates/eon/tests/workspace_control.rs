@@ -8980,6 +8980,7 @@ cat >/dev/null
     assert!(!runtime.join("generations").exists());
 
     let child = eonbase(&config)
+        .env("EON_RUNTIME_DIR", &runtime)
         .args(["--no-decorations", "--application-id", "eonova", "--"])
         .arg(&command)
         .stdout(Stdio::null())
@@ -9017,6 +9018,28 @@ cat >/dev/null
         .unwrap();
     assert!(listed.status.success());
     assert!(stdout(&listed).contains(generation_id));
+
+    let quit = || {
+        eon_command(&eon)
+            .args(["quit", "--json"])
+            .env("EON_RUNTIME_DIR", &runtime)
+            .env_remove("EON_WINDOW_RUNTIME_DIR")
+            .env_remove("EON_TERMINAL")
+            .env_remove("EON_ROUTED")
+            .output()
+            .unwrap()
+    };
+    let missing = quit();
+    assert_eq!(missing.status.code(), Some(4), "{missing:?}");
+    let result: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(result["error"]["code"], "missing-supervisor");
+    let full = "g1-00000000000000000000000000000015";
+    let full_supervisor = previous_supervisor(&runtime, full);
+    let stopped = quit();
+    assert!(stopped.status.success(), "{stopped:?}");
+    let result: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    assert_eq!(result["stopped"]["generation"], full);
+    full_supervisor.join().unwrap();
 
     fs::write(
         config.join("config.toml"),
@@ -15692,6 +15715,8 @@ fn quit_reports_unknown_counts_and_preserves_unavailable_discovery() {
     let current = generation_runtime(&runtime);
     let id = format!("g1-{:032x}", 11);
     let listener = generation_listener(&runtime, &id);
+    let build = "g1-22222222222222222222222222222222";
+    record_window_identity(&runtime, &id, build, build, None);
     // An older supervisor rejects inspections in its own framing, as in the lifecycle harness.
     let server = thread::spawn(move || {
         for _ in 0..4 {
@@ -15705,7 +15730,7 @@ fn quit_reports_unknown_counts_and_preserves_unavailable_discovery() {
                 detail: format!("unsupported EONW version {VERSION}"),
             }))
             .unwrap();
-            failure[4..6].copy_from_slice(&11u16.to_le_bytes());
+            failure[4..6].copy_from_slice(&(VERSION - 1).to_le_bytes());
             stream.write_all(&failure).unwrap();
         }
     });
@@ -18387,7 +18412,7 @@ fn previous_runtime(id: &str) -> Runtime {
         }],
         venus: None,
         generation: id.into(),
-        name: None,
+        name: Some("previous window".into()),
         started_at: 0,
         eon_version: "0.1.0".into(),
         workspace_protocol: VERSION,
@@ -19219,6 +19244,61 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
     let windowed = format!("g1-{:032x}", 32);
     let older = format!("g1-{:032x}", 33);
     let hex = &newer[3..];
+    let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
+    let eon = |arguments: &[&str], input: &[u8]| {
+        let mut child = eon_command(&binary)
+            .args(arguments)
+            .env("EON_RUNTIME_DIR", &runtime)
+            .env("EON_CONFIG_HOME", &config)
+            .env_remove("EON_WINDOW_RUNTIME_DIR")
+            .env_remove("EON_TERMINAL")
+            .env_remove("EON_ATTACH_DELEGATED")
+            .env_remove("EON_ROUTED")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let unknown = format!("g1-{:032x}", 30);
+    let unknown_server = other_eonw_supervisor(&runtime, &unknown, &done, VERSION - 1);
+    let stopped = eon(&["quit", "--json"], b"");
+    assert_eq!(stopped.status.code(), Some(1), "{stopped:?}");
+    let refusal: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    let refusal = &refusal["error"];
+    assert_eq!(refusal["code"], "stop-unavailable");
+    let command = refusal["detail"]
+        .as_str()
+        .unwrap()
+        .split('`')
+        .nth(1)
+        .unwrap();
+    assert_eq!(command, format!("eon window stop {}", &unknown[3..]));
+    record_window_identity(
+        &runtime,
+        &unknown,
+        &unknown,
+        &unknown,
+        Some(&root.join("stale-eon")),
+    );
+    for selector in ["default", "previous", "all"] {
+        let stopped = eon(&["window", "stop", selector, "--json"], b"");
+        assert_eq!(stopped.status.code(), Some(1), "{selector}: {stopped:?}");
+        let result: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+        assert_eq!(
+            &result[0]["results"][0]["error"], refusal,
+            "{selector}: {result}"
+        );
+    }
+    fs::remove_file(runtime.join("generations").join(&unknown).join("identity")).unwrap();
+    let prefix = eon(&["window", "stop", &unknown[3..7]], b"n\n");
+    assert!(
+        String::from_utf8_lossy(&prefix.stderr).contains("error not-confirmed:"),
+        "{prefix:?}"
+    );
+
     let mut servers = vec![
         other_eonw_supervisor(&runtime, &newer, &done, VERSION + 1),
         older_supervisor(&runtime, &older, &done),
@@ -19229,9 +19309,10 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
         &window,
         &windowed,
         &done,
-        VERSION + 1,
+        VERSION - 1,
     ));
     let sockets = [
+        runtime.join("generations").join(&unknown).join("eon.sock"),
         runtime.join("generations").join(&newer).join("eon.sock"),
         runtime.join("generations").join(&older).join("eon.sock"),
         window.join("generations").join(&windowed).join("eon.sock"),
@@ -19255,23 +19336,8 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
         )
         .unwrap();
     }
-    let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
-    let eon = |arguments: &[&str], input: &[u8]| {
-        let mut child = eon_command(&binary)
-            .args(arguments)
-            .env("EON_RUNTIME_DIR", &runtime)
-            .env("EON_CONFIG_HOME", &config)
-            .env_remove("EON_WINDOW_RUNTIME_DIR")
-            .env_remove("EON_TERMINAL")
-            .env_remove("EON_ATTACH_DELEGATED")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(input).unwrap();
-        child.wait_with_output().unwrap()
-    };
+    record_window_identity(&runtime, &newer, &older, &older, Some(&newer_eon));
+
     let take_log = || {
         let lines = fs::read_to_string(&log).unwrap_or_default();
         let _ = fs::remove_file(&log);
@@ -19284,10 +19350,14 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
     assert!(listed.status.success(), "{listed:?}");
     let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
     let windows = listed["windows"].as_array().unwrap();
-    assert_eq!(windows.len(), 3, "{listed}");
+    assert_eq!(windows.len(), 4, "{listed}");
     for window in windows {
         let version = if window["generation"] == older.as_str() {
             11
+        } else if [windowed.as_str(), unknown.as_str()]
+            .contains(&window["generation"].as_str().unwrap())
+        {
+            VERSION - 1
         } else {
             VERSION + 1
         };
@@ -19338,16 +19408,21 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
         result(hex),
         serde_json::json!({"stopped": {"generation": newer, "terminals": ["terminal-1"]}})
     );
-    assert_eq!(
-        result(&older[3..]),
-        serde_json::json!({"error": {
-            "code": "stop-unavailable",
-            "detail": format!(
-                "window {}: supervisor uses EONW 11, which predates the reserved Stop; quit it from inside its window: Alt+Shift+Q, or `eon quit` in one of its terminals",
-                &older[3..]
-            ),
-        }})
+    assert_eq!(&result(&unknown[3..])["error"]["code"], "stop-unavailable");
+    let older_result = result(&older[3..]);
+    assert_eq!(older_result["error"]["code"], "stop-unavailable");
+    let reason = older_result["error"]["detail"].as_str().unwrap();
+    assert!(
+        reason.contains("cannot stop: supervisor uses EONW 11"),
+        "{reason}"
     );
+    assert!(!reason.contains("eon window stop"), "{reason}");
+
+    let arguments = command.split_ascii_whitespace().skip(1).collect::<Vec<_>>();
+    let stopped = eon(&arguments, b"y\n");
+    assert!(stopped.status.success(), "{stopped:?}");
+    assert!(stdout(&stopped).contains("terminal-1"), "{stopped:?}");
+    unknown_server.join().unwrap();
     // No Stop ran another build's `eon`.
     assert_eq!(take_log(), "");
 
@@ -19367,9 +19442,10 @@ fn quit_listing_names_the_stop_of_every_window() {
     let recorded = format!("g1-{:032x}", 23);
     let unrecorded = format!("g1-{:032x}", 24);
     let servers = vec![
-        other_eonw_supervisor(&runtime, &recorded, &done, VERSION + 1),
+        other_eonw_supervisor(&runtime, &recorded, &done, VERSION - 1),
         other_eonw_supervisor(&runtime, &unrecorded, &done, VERSION + 1),
     ];
+    record_window_identity(&runtime, &unrecorded, &recorded, &recorded, None);
     let sockets =
         [&recorded, &unrecorded].map(|id| runtime.join("generations").join(id).join("eon.sock"));
     let newer_eon = root.join("newer-eon");
@@ -26369,7 +26445,7 @@ fn a_confirmed_close_inspects_first_and_a_failed_inspection_closes_nothing() {
                         }],
                         venus: None,
                         generation: server_id.clone(),
-                        name: None,
+                        name: Some("test window".into()),
                         started_at: 0,
                         eon_version: "0.1.0".into(),
                         workspace_protocol: VERSION,

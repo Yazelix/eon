@@ -624,6 +624,10 @@ Composition](DISTRIBUTION.md#reference-routing), their owning policy document.
   a stable rejection with no stable action, as in tmux, a versioned
   rendezvous path, as in zellij, and running the other build's `eon` to
   stop its window. Evidence: `eon-7cf0y.17`'s reference gate.
+- **Product evidence (`eon-1yjwc`):** Runtime workspace names and committed
+  lifetime identity distinguish full Eon before implicit Stop. Reuse the
+  validated launcher read for EONW 19–51. Workspace-only publication starts at
+  `e3682d56` and remains Workspace-only through `dbbb8904` and `fdf0414d`.
 
 ## Review record template
 
