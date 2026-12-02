@@ -399,6 +399,7 @@ names its socket. CLI JSON names a session `session` and a terminal
 - **Status:** Pending re-proof in this repository (proven before consolidation
   for the unpublished Linux slice)
   Amended on 2026-11-11 by `eon-igae.15.7`.
+  Preflight amendment approved in `eon-update-button-f10d1.8`.
 - **Consumer:** A user installing Eon without adopting an unrelated toolchain.
 - **Trigger:** Install, upgrade, inspect, roll back or remove a direct Eon bundle.
 - **Result:** The operation affects only the selected Eon bundle and its owned
@@ -409,9 +410,13 @@ names its socket. CLI JSON names a session `session` and a terminal
 - **Installer:** The static Rust `eon-install` consumes an exact HTTPS archive,
   verifies signed checksums against an independently trusted signer, and
   extracts into a private versioned user prefix. One atomic `current` selector
-  chooses the default. Rollback selects an installed digest; removal deletes
-  owned selectors. All payloads remain at their original paths to preserve
-  live work; no automatic pruning or runtime-liveness owner is introduced.
+  chooses the default. Before install or rollback selects a payload, the
+  installer requires `eon versions` to exit successfully and emit a
+  newline-terminated first stdout line. An incomplete line fails preflight
+  and leaves `current` unchanged. Rollback selects an installed digest.
+  Removal deletes owned selectors. All payloads remain at their original
+  paths to preserve live work. This introduces no automatic pruning or
+  runtime-liveness owner.
 - **Boundary:** `eon-p93` approves one Linux bundle and installer development
   sequence. Lucca approved publishing it on 2026-11-06 (`eon-igae.15`): from
   v0.2.0 each release carries the archive, the installer, `SHA256SUMS`, its

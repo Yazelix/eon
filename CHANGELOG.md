@@ -5,6 +5,8 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- The Linux installer rejects `eon versions` output that ends or reaches 1,024
+  bytes without a newline, keeping the prior selection (`eon-update-button-f10d1.8`).
 - On macOS, `eon update`'s `[y/N]` question waits for the answer instead of
   keeping a CPU core busy (`eon-n7gc3`).
 - Eon's private state files and locks are opened without following links or

@@ -268,6 +268,9 @@ directory, validates entry paths and actual link targets, and rejects absolute
 symlinks, duplicate entries and special files. The tar extractor prevents writes
 outside that staging directory.
 Selection requires the payload's `eon` to be a symlink to an executable file.
+The installer looks for the first newline in up to 1,024 bytes of `eon versions`
+stdout. If stdout closes or that limit is reached without a newline, preflight
+fails with exit 11 and keeps the prior `current` selector.
 The trusted publisher still controls executable contents; this is not a sandbox for
 running hostile code or protection against another hostile process under your UID.
 
