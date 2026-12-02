@@ -383,7 +383,7 @@ dependency decision does not establish public-distribution proof.
 - **Selected shape:** an optional `rune` Git dependency behind the
   non-default `candidate-rune` feature (`eon-yp6vg.7.6`), with
   `default-features = false` and `features = ["accessibility"]`. The
-  shipping `yazelix-venus` package, ordinary tests and the other archive
+  shipping `eon-venus` package, ordinary tests and the other archive
   producers use the feature-off graph. On Linux and Apple Silicon macOS,
   `venus-rune-preview` builds the candidate entry for `eon window new
   --rune-preview` (eon-yp6vg.7.4, eon-yp6vg.71), retiring eon-yp6vg.7.4's
@@ -560,7 +560,7 @@ dependency decision does not establish public-distribution proof.
     vendor and the notice tooling's paths.
   - Copying Rune's other patches to the root: they change shipping
     identities.
-  - A default feature, or the feature in shipping `yazelix-venus`: the host
+  - A default feature, or the feature in shipping `eon-venus`: the host
     is not qualified yet. The separate preview package leaves shipping Venus
     unchanged.
 - **Exit:** the single switch (eon-yp6vg.54) replaces the feature with the

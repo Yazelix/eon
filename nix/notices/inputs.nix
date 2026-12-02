@@ -94,7 +94,7 @@ let
   };
   # Shipping Venus and the Rune preview build the same crate with different features.
   venusProducer = {
-    roots = [ "yazelix-venus" ];
+    roots = [ "eon-venus" ];
     manifest = "venus/Cargo.toml";
     crateNotices = {
       accesskit = accesskitNotice "0.25.2";
@@ -184,7 +184,7 @@ import ./default.nix {
   tree = bundleRelink.tree;
   inherit (bundleRelink) launcherPrograms;
   binaryInputs = {
-    ${builtins.unsafeDiscardStringContext "${orbitPackage}/libexec/yazelix-orbit/yazelix-orbit-worker"} =
+    ${builtins.unsafeDiscardStringContext "${orbitPackage}/libexec/eon-orbit/eon-orbit-worker"} =
       [ "system-linker-runtime" "bend-worker" ];
   };
   grammarSources = helix.packages.${system}.grammar-sources;
@@ -205,7 +205,7 @@ import ./default.nix {
     }) exception.packages) (auditExceptions.${producer.id} or [ ]);
   }) [
     { id = "eon"; package = eonRust; roots = [ "eon" ]; manifest = "eon/crates/eon/Cargo.toml"; }
-    { id = "orbit"; package = orbitPackage; roots = [ "yazelix-orbit" ]; manifest = "orbit/Cargo.toml"; }
+    { id = "orbit"; package = orbitPackage; roots = [ "eon-orbit" ]; manifest = "orbit/Cargo.toml"; }
     (venusProducer // { id = "venus"; package = venusPackage; })
     (venusProducer // {
       id = "venus-rune-preview";

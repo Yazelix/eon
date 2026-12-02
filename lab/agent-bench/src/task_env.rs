@@ -447,8 +447,8 @@ mod tests {
             "pass": ["EON_*", "GHOSTTY_*"],
             "variables": {"CC": "/nix/store/x-cc/bin/cc"},
             "test": {
-                "command": ["eon-test", "-p", "yazelix-venus"],
-                "build": ["eon-test", "list", "-p", "yazelix-venus"],
+                "command": ["eon-test", "-p", "eon-venus"],
+                "build": ["eon-test", "list", "-p", "eon-venus"],
             },
         }))
         .unwrap();

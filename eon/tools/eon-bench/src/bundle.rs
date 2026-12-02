@@ -64,7 +64,7 @@ const CACHE: &str = "/etc/ld.so.cache";
 const PATH: &str = "/usr/bin:/bin";
 /// Venus alone may map the lavapipe driver's own libraries, and must.
 /// Bundle wrappers exec the real program, so this is Venus's executable name.
-pub(crate) const VENUS: &str = ".yazelix-venus-wrapped";
+pub(crate) const VENUS: &str = ".eon-venus-wrapped";
 
 /// The host files the jail exposes, each at its own path: regular files bound
 /// read-only and links recreated with their own target text.
@@ -1139,7 +1139,7 @@ mod tests {
         let tree = Path::new("/evidence/bundle/eon-1-x86_64-linux");
         let store = "/evidence/bundle/eon-1-x86_64-linux/nix/store";
         let fzf = PathBuf::from(format!("{store}/a-fzf/bin/fzf"));
-        let venus = PathBuf::from(format!("{store}/b-venus/bin/.yazelix-venus-wrapped"));
+        let venus = PathBuf::from(format!("{store}/b-venus/bin/.eon-venus-wrapped"));
         let libc = "7f00-7f10 r-xp 0 08:01 1 /usr/lib/x86_64-linux-gnu/libc.so.6\n";
         let maps = format!(
             "{libc}7f10-7f20 rw-s 0 00:01 2 /memfd:wayland-shm (deleted)\n55-56 rw-p 0 0:0 0 [heap]\n"

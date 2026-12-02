@@ -952,6 +952,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "eon-orbit"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "libghostty-vt",
+ "orbit-protocol",
+ "rustix 1.1.4",
+]
+
+[[package]]
 name = "eon-process"
 version = "0.1.0"
 dependencies = [
@@ -981,6 +991,35 @@ dependencies = [
 [[package]]
 name = "eon-test-support"
 version = "0.1.0"
+
+[[package]]
+name = "eon-venus"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "accesskit_consumer",
+ "accesskit_winit",
+ "arboard",
+ "dispatch2",
+ "eon-process",
+ "eon-workspace-protocol",
+ "glyphon",
+ "jiff",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "orbit-protocol",
+ "pollster",
+ "rune",
+ "rustix 1.1.4",
+ "serde_json",
+ "unicode-script",
+ "wgpu",
+ "winit",
+ "wl-clipboard-rs",
+]
 
 [[package]]
 name = "eon-workspace-protocol"
@@ -4638,45 +4677,6 @@ name = "xkeysym"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
-
-[[package]]
-name = "yazelix-orbit"
-version = "0.1.0"
-dependencies = [
- "libc",
- "libghostty-vt",
- "orbit-protocol",
- "rustix 1.1.4",
-]
-
-[[package]]
-name = "yazelix-venus"
-version = "0.1.0"
-dependencies = [
- "accesskit",
- "accesskit_consumer",
- "accesskit_winit",
- "arboard",
- "dispatch2",
- "eon-process",
- "eon-workspace-protocol",
- "glyphon",
- "jiff",
- "libc",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-graphics",
- "objc2-foundation 0.3.2",
- "orbit-protocol",
- "pollster",
- "rune",
- "rustix 1.1.4",
- "serde_json",
- "unicode-script",
- "wgpu",
- "winit",
- "wl-clipboard-rs",
-]
 
 [[package]]
 name = "yazi"

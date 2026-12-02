@@ -46,15 +46,15 @@ pub fn reserved_presentation_basename(basename: &[u8]) -> bool {
     basename.starts_with(b"~")
 }
 
-/// The default `orbit.sock` directory, which Orbit serves and Venus dials: `yazelix-orbit` under
-/// an absolute `$XDG_RUNTIME_DIR`, else `/tmp/yazelix-orbit-UID` (only this calls `uid`).
+/// The default `orbit.sock` directory, which Orbit serves and Venus dials: `eon-orbit` under
+/// an absolute `$XDG_RUNTIME_DIR`, else `/tmp/eon-orbit-UID` (only this calls `uid`).
 pub fn default_socket_directory<E>(
     runtime_dir: Option<OsString>,
     uid: impl FnOnce() -> std::result::Result<u32, E>,
 ) -> std::result::Result<PathBuf, E> {
     Ok(match runtime_dir.map(PathBuf::from) {
-        Some(root) if root.is_absolute() => root.join("yazelix-orbit"),
-        _ => PathBuf::from(format!("/tmp/yazelix-orbit-{}", uid()?)),
+        Some(root) if root.is_absolute() => root.join("eon-orbit"),
+        _ => PathBuf::from(format!("/tmp/eon-orbit-{}", uid()?)),
     })
 }
 

@@ -5,7 +5,7 @@ holds the protocol import and the repository-wide rules. Do not edit this
 generated file directly. Edit `.agent-protocols.local.md` in this directory,
 then render from the pinned source.
 
-Orbit is Eon's terminal-session engine: the `yazelix-orbit` server, a Rust
+Orbit is Eon's terminal-session engine: the `eon-orbit` server, a Rust
 host with a Bend policy worker, the standalone `orbit-protocol` crate (ORBS
 and ORBF), and the `orbit-governance` tool.
 

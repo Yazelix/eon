@@ -1022,7 +1022,7 @@ impl Scenario {
                 listing
                     .iter()
                     .filter(|process| {
-                        process.name().contains("yazelix-venus")
+                        process.name().contains("eon-venus")
                             && markers
                                 .iter()
                                 .any(|marker| process.command.contains(marker))
@@ -1058,7 +1058,7 @@ impl Scenario {
         };
         Ok(under
             .iter()
-            .find(|process| process.name().contains("yazelix-venus"))
+            .find(|process| process.name().contains("eon-venus"))
             .map(|process| process.pid))
     }
 
@@ -3236,7 +3236,7 @@ fn adoption(scenario: &mut Scenario, log: &mut Log, deadline: Instant) -> Outcom
     let hosts: Vec<Process> = scenario
         .processes(log, deadline)?
         .into_iter()
-        .filter(|process| process.name() == "yazelix-orbit")
+        .filter(|process| process.name() == "eon-orbit")
         .collect();
     check(!hosts.is_empty(), || {
         "no Orbit host to outlive the supervisor".to_owned()
@@ -3348,7 +3348,7 @@ fn quit_ended(scenario: &mut Scenario, venus: u32, log: &mut Log, deadline: Inst
     until(wait, || {
         Ok((!listing(log, wait)?
             .iter()
-            .any(|process| process.pid == venus && process.name().contains("yazelix-venus")))
+            .any(|process| process.pid == venus && process.name().contains("eon-venus")))
         .then_some(()))
     })
 }
@@ -3785,11 +3785,11 @@ mod tests {
     fn the_scenario_finds_its_own_processes_and_reads_eon_s_replies() {
         let listing = parse_processes(
             "  501    10     1 /nix/store/x-eon/bin/.eon-wrapped run -- /bin/sh /t/root/driver.sh\n\
-             501    11    10 /nix/store/x-venus/bin/.yazelix-venus-wrapped --admission 3\n\
-             501    12     1 /nix/store/x-orbit/bin/yazelix-orbit serve /tmp/es-9/generations/g1/terminal-1.sock\n\
+             501    11    10 /nix/store/x-venus/bin/.eon-venus-wrapped --admission 3\n\
+             501    12     1 /nix/store/x-orbit/bin/eon-orbit serve /tmp/es-9/generations/g1/terminal-1.sock\n\
              501    13    12 /bin/sleep 3600\n\
              501    14     1 /usr/bin/ssh other\n\
-             501    16     1 /nix/store/x-orbit/bin/yazelix-orbit serve /tmp/es-90/generations/g1/terminal-1.sock\n\
+             501    16     1 /nix/store/x-orbit/bin/eon-orbit serve /tmp/es-90/generations/g1/terminal-1.sock\n\
              0      15    12 /usr/sbin/root-owned /tmp/es-9\n\
              garbage\n",
             "501",
@@ -3802,7 +3802,7 @@ mod tests {
             pids(ours(&listing, &[10], &["/tmp/es-9/".to_owned()])),
             [10, 11, 12, 13]
         );
-        assert_eq!(listing[1].name(), ".yazelix-venus-wrapped");
+        assert_eq!(listing[1].name(), ".eon-venus-wrapped");
         assert_eq!(pids(ours(&listing, &[10], &[])), [10, 11]);
 
         let workspace = json!({
@@ -3912,7 +3912,7 @@ mod tests {
         for bad in [
             json!({"window": "deadbeef", "accepted": true, "venus": "/nix/store/x/bin/venus-rune-candidate"}),
             json!({"window": "0123abcd", "accepted": false, "venus": "/nix/store/x/bin/venus-rune-candidate"}),
-            json!({"window": "0123abcd", "accepted": true, "venus": "/nix/store/x/bin/yazelix-venus"}),
+            json!({"window": "0123abcd", "accepted": true, "venus": "/nix/store/x/bin/eon-venus"}),
         ] {
             assert!(check_preview_reload(&bad, "0123abcd").is_err(), "{bad}");
         }

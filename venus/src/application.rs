@@ -2307,7 +2307,7 @@ impl Application {
         )
         .with_inner_size(initial.to_logical::<f64>(1.0));
         #[cfg(target_os = "linux")]
-        let attributes = attributes.with_name(self.application_id.as_str(), "yazelix-venus");
+        let attributes = attributes.with_name(self.application_id.as_str(), "");
         let window = Arc::new(event_loop.create_window(attributes)?);
         if self.initial_scale_pending && window.scale_factor() != 1.0 {
             let initial = initial_window_size(

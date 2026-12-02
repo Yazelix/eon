@@ -8,8 +8,8 @@ loop. The Bend worker ([src/main.bend](../src/main.bend)) uses only Base's
 `File` effects and decides every answer with the pure `step` of
 [src/session.bend](../src/session.bend). [build.rs](../build.rs) compiles the
 worker with the pinned Bend compiler and clang, and the package ships the host
-as `bin/yazelix-orbit` and the worker as
-`libexec/yazelix-orbit/yazelix-orbit-worker`. The host runs the worker it finds
+as `bin/eon-orbit` and the worker as
+`libexec/eon-orbit/eon-orbit-worker`. The host runs the worker it finds
 there beside its own `bin`, or else the one its own build made, since a cargo
 build has no package ([src/main.rs](../src/main.rs)).
 

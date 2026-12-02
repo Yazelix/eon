@@ -761,10 +761,10 @@ mod dependency_direction {
         ("archive-notices", &[]),
         ("orbit-protocol", &[]),
         ("eon-workspace-protocol", &[]),
-        ("yazelix-orbit", &["orbit-protocol"]),
+        ("eon-orbit", &["orbit-protocol"]),
         ("orbit-governance", &[]),
         ("eon-bench", &["orbit-protocol", "eon-process"]),
-        ("yazelix-venus", WITH_PROCESS),
+        ("eon-venus", WITH_PROCESS),
         ("eon-runtime", WITH_PROCESS),
         ("rota-cli", &[]),
         ("eon-boat", &["rota-cli", "eon-process"]),
@@ -789,7 +789,7 @@ mod dependency_direction {
     ];
     const TERMINAL_ENGINE: &str = "libghostty-vt";
     const TERMINAL_ENGINE_FAMILY: &str = "libghostty";
-    const TERMINAL_ENGINE_OWNER: &str = "yazelix-orbit";
+    const TERMINAL_ENGINE_OWNER: &str = "eon-orbit";
 
     #[derive(Deserialize)]
     struct Metadata {

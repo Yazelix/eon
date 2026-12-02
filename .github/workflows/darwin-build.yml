@@ -92,8 +92,8 @@ jobs:
         if: matrix.check == 'workspace-tests'
         id: release_orbit
         run: |
-          nix develop -c cargo build --locked --release -p yazelix-orbit
-          printf 'ORBIT_BIN=%s/release/yazelix-orbit\n' "$CARGO_TARGET_DIR" >> "$GITHUB_ENV"
+          nix develop -c cargo build --locked --release -p eon-orbit
+          printf 'ORBIT_BIN=%s/release/eon-orbit\n' "$CARGO_TARGET_DIR" >> "$GITHUB_ENV"
 
       - name: Collect workspace executable test failures
         if: matrix.check == 'workspace-tests'
@@ -117,7 +117,7 @@ jobs:
 
       - name: Check Orbit unsafe owners on Darwin
         if: ${{ !cancelled() && matrix.check == 'workspace-tests' }}
-        run: nix develop -c cargo clippy --locked -p yazelix-orbit --all-targets -- -D warnings
+        run: nix develop -c cargo clippy --locked -p eon-orbit --all-targets -- -D warnings
 
       - name: Prepare Orbit real-PTY fixtures
         id: orbit_fixtures
@@ -149,7 +149,7 @@ jobs:
 
       - name: Collect ignored Orbit real-PTY test failures
         if: ${{ !cancelled() && matrix.check == 'workspace-tests' && steps.release_orbit.outcome == 'success' && steps.orbit_fixtures.outcome == 'success' }}
-        run: nix develop -c eon-test -p yazelix-orbit --test real_pty --cargo-profile release --run-ignored only --test-threads 1
+        run: nix develop -c eon-test -p eon-orbit --test real_pty --cargo-profile release --run-ignored only --test-threads 1
 
       - name: Report remaining disk
         if: always()

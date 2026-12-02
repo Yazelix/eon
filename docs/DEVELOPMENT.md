@@ -80,7 +80,7 @@ backtraces keep file and line but drop module prefixes from function names.
 
 Run `nix develop -c eon-darwin-clippy` from the repository root before review.
 It first checks the root Cargo workspace with default features, then checks
-`yazelix-venus` with `candidate-rune` enabled. Both passes lint all targets
+`eon-venus` with `candidate-rune` enabled. Both passes lint all targets
 for `aarch64-apple-darwin` and treat warnings as errors. The Linux dev shell
 supplies the Darwin Rust standard library. The Apple Silicon dev shell uses
 its native standard library. Pass Cargo options for a single focused check,
@@ -175,7 +175,7 @@ stress run iterations: P passed[, F failed]` on stderr. They exit non-zero
 iteration fails—even if the final iteration passes—via
 `nix/cargo-nextest-stress-exit.patch` (eval assert forces removal at `0.9.148`).
 
-Arguments pass to nextest, for example `eon-test -p yazelix-venus`.
+Arguments pass to nextest, for example `eon-test -p eon-venus`.
 `eon-test list --workspace --message-format json` lists tests and ignored status;
 `eon-test --doc -p eon-runtime` selects doctests separately. Focused executable
 runs do not include doctests. `list` and `--doc` must be the first argument to
@@ -597,7 +597,7 @@ sample rounds, each running every corpus once (`--quick`: one and three).
 Throughput is MB (10^6 bytes) of corpus per second.
 
 `orbit` is Orbit's throughput to completion. Each sample starts a fresh
-release `yazelix-orbit serve` (`--orbit PATH`; `nix run .#bench` supplies the
+release `eon-orbit serve` (`--orbit PATH`; `nix run .#bench` supplies the
 flake's) at the grid (`--grid ROWSxCOLS`, 24x80 by default), whose child is
 `eon-bench child`: it waits until its terminal reports the grid and the
 harness says go, runs the workload, and holds the session open afterwards
@@ -723,25 +723,24 @@ and reconnecting entirely between observations.
 Rendered completion is not pixel/frame latency; GPU hardware timing is outside
 this baseline. No hosted timing job runs on shared CI machines.
 
-Build parent and candidate Eon/Orbit release artifacts with separate out-links
-before the quiet window. The recording command measures the parent's Eon and
-Orbit; the comparison measures the candidate's. Pass `--orbit` explicitly to
-select each producer; otherwise Orbit comes from the bench package's pinned
-`EON_BENCH_ORBIT`, which must belong to that run's declared revision. A
-coordinator's quiet grant is required on a shared machine;
-run timing commands through its heavy wrapper, with its granted exemption.
+Build both revisions' Eon and Orbit release artifacts and the candidate's
+release bench before the quiet window. Use that bench for both runs so they
+share the same cell keys. Record the parent into a fresh baseline. Find the
+parent Orbit executable in its package's `bin/` directory. `--source-tree`
+identifies the measured build. The receipt records the bench build separately.
+On a shared machine, get a coordinator's quiet grant and run timing commands
+through its heavy wrapper with the granted exemption.
 
 ```sh
 baseline_dir="${XDG_STATE_HOME:-$HOME/.local/state}/eon-bench"
 mkdir -p "$baseline_dir"
-# Parent revision: record once on this machine, never overwrite an accepted file.
-PARENT_BENCH/bin/eon-bench gate --baseline "$baseline_dir/baseline-MACHINE.json" \
-  --record-baseline --eon PARENT_EON/bin/eon --orbit PARENT_ORBIT/bin/yazelix-orbit \
+CANDIDATE_BENCH/bin/eon-bench gate --baseline "$baseline_dir/baseline-MACHINE-eon-orbit.json" \
+  --record-baseline --eon PARENT_EON/bin/eon --orbit PARENT_ORBIT_EXECUTABLE \
   --source-tree PARENT_TREE \
   --cpus 6-11 --out /absolute/fresh/baseline-evidence
 # Candidate revision: uses the baseline's affinity and load ceiling.
-CANDIDATE_BENCH/bin/eon-bench gate --baseline "$baseline_dir/baseline-MACHINE.json" \
-  --eon CANDIDATE_EON/bin/eon --orbit CANDIDATE_ORBIT/bin/yazelix-orbit \
+CANDIDATE_BENCH/bin/eon-bench gate --baseline "$baseline_dir/baseline-MACHINE-eon-orbit.json" \
+  --eon CANDIDATE_EON/bin/eon --orbit CANDIDATE_ORBIT/bin/eon-orbit \
   --source-tree CANDIDATE_TREE \
   --out /absolute/fresh/gate-evidence
 ```
@@ -753,7 +752,7 @@ with sample count/p50/p95 seconds, required `ac_power.start`/`end` maps of
 Mains supply names to online booleans, source tree and artifact identities, and the
 raw evidence location. Raw samples remain in each suite's `result.json`;
 statistics are recomputed from them. Untimed preflight checks the baseline
-destination and current machine/tool/adapter conditions before timing. Conditions
+destination or its cell keys, and machine/tool/adapter conditions. These
 include the Vulkan ICD and Sway identity from the isolated adapter probe.
 Comparisons retain each run's candidate build/tool artifacts and write two snapshots and a
 `result.json` with confirmed cell keys. Recording uses create-new semantics;

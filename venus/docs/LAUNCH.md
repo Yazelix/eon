@@ -47,8 +47,8 @@ These are startup options; Eon owns persistent product configuration.
 ## Attachment and recovery
 
 Without an argument, Venus uses Orbit's default socket:
-`yazelix-orbit/orbit.sock` under an absolute `$XDG_RUNTIME_DIR`, or
-`/tmp/yazelix-orbit-{effective-uid}/orbit.sock` otherwise.
+`eon-orbit/orbit.sock` under an absolute `$XDG_RUNTIME_DIR`, or
+`/tmp/eon-orbit-{effective-uid}/orbit.sock` otherwise.
 Only one presentation client can attach to an Orbit session at a time.
 Venus may start before Orbit. A missing, refused, reset, or dropped local socket
 retries after 250 ms, 500 ms, 1 s, 2 s, 4 s, and then every 5 s. Venus retains

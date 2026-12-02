@@ -71,7 +71,7 @@ pub(super) const BUNDLE_AUDITS: &[(&str, &[&str])] = &[
     ("picker-ready", &["yazi", "fzf"]),
     (
         "first-shell",
-        &[".eon-wrapped", crate::bundle::VENUS, "yazelix-orbit", "nu"],
+        &[".eon-wrapped", crate::bundle::VENUS, "eon-orbit", "nu"],
     ),
 ];
 
@@ -154,11 +154,23 @@ fn picker(journey: &mut Journey, snapshot: &Value, deadline: Instant) -> Result<
     let found = [QUICK_PROMPT, TUTOR_HINT, PROJECT, DECOY]
         .into_iter()
         .all(|wanted| text.contains(wanted));
-    let observation = object([("session", snapshot.clone()), ("screen", screen)]);
+    let mut observation = object([("session", snapshot.clone()), ("screen", screen)]);
     if found {
-        journey.tab = Some(tab.into());
-        journey.popup = Some(popup.into());
-        return Ok(Probe::Ready(observation));
+        let tree = crate::terminals::sway(&journey.launch, deadline, &["-t", "get_tree", "-r"])?;
+        if let Some(id) = crate::terminals::find_window(&tree, &|node| {
+            node.get("app_id")?.as_str().map(str::to_owned)
+        }) {
+            let desktop = journey.product_root.join("share/applications/eon.desktop");
+            if desktop.file_stem() != Some(id.as_ref()) || !desktop.is_file() {
+                return Err(format!("Wayland app ID {id:?} does not match {desktop:?}"));
+            }
+            if let Value::Object(fields) = &mut observation {
+                fields.push(("wayland_app_id".into(), id.into()));
+            }
+            journey.tab = Some(tab.into());
+            journey.popup = Some(popup.into());
+            return Ok(Probe::Ready(observation));
+        }
     }
     Ok(Probe::Pending(observation))
 }
