@@ -1,0 +1,75 @@
+name: eon-di43z scratch Darwin proof
+
+on:
+  push:
+    branches: [ci/eon-di43z-scratch]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eon-di43z-scratch-darwin
+  cancel-in-progress: true
+
+jobs:
+  proof:
+    if: github.repository == 'Yazelix/eon' && github.event.repository.private == false
+    runs-on: macos-15
+    timeout-minutes: 100
+    env:
+      CARGO_BUILD_JOBS: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24
+        with:
+          extra_nix_config: sandbox = false
+      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866
+        with:
+          name: eon-yazelix
+          skipPush: true
+
+      - name: Verify scratch source and machine
+        id: source
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/eon-di43z-proof"
+          mkdir -p "$proof"
+          base=$(git rev-parse HEAD^)
+          test "$base" = c0435534de9a6abafdd0d82dabd167fa79034729
+          test "$(git rev-parse "$base^{tree}")" = c676a3479f7f463a0e62f14517bbeb50407bfdca
+          git diff --exit-code "$base" HEAD -- . ':(exclude)venus/tests/**' ':(exclude).github/workflows/**'
+          test "$(uname -m)" = arm64
+          {
+            git log -2 --format='%H %T'
+            git diff --stat "$base" HEAD
+            sw_vers
+            uname -m
+            printf 'runner_user=%s console_user=%s\n' "$(id -un)" "$(stat -f %Su /dev/console)"
+          } | tee "$proof/source.txt"
+          printf 'CARGO_TARGET_DIR=%s/eon-di43z-target\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Run the complete native Rune-enabled Venus suite
+        run: |
+          set -euo pipefail
+          nix develop -c eon-test -p yazelix-venus --features candidate-rune 2>&1 |
+            tee "$RUNNER_TEMP/eon-di43z-proof/venus-rune.log"
+
+      - name: Prove direct AppKit close and terminal reattach
+        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/eon-di43z-proof"
+          nix develop -c cargo build --locked -p eon -p yazelix-orbit 2>&1 | tee "$proof/build.log"
+          nix develop -c bash venus/tests/support/eon_di43z_direct_close.sh "$proof" 2>&1 |
+            tee "$proof/driver.log"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: eon-di43z-native-receipt
+          path: ${{ runner.temp }}/eon-di43z-proof
+          retention-days: 14
