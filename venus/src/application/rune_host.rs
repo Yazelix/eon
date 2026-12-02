@@ -71,39 +71,23 @@ fn ime_rect(area: PhysicalCaretArea, scale: f32) -> [f32; 4] {
     [pos.x, pos.y, size.width, size.height].map(|value| (value / scale) as f32)
 }
 
-#[derive(Debug)]
-pub(super) enum Clipboard {
-    Read(Outcome),
-    Written(u64, NativeClipboard, bool),
-}
-
-fn paste_target(app: &Application) -> Option<(u64, u64)> {
-    let attachment = app.terminal.model.image_attachment()?;
-    (app.terminal_text_allowed()
-        && terminal_focused(app.window_focused, app.workspace_focus)
-        && !app.dialog_open()
-        && !app.input_locked())
-    .then_some((app.attachments, attachment))
-}
-
-pub(super) fn read_clipboard(app: &mut Application) -> bool {
-    let Some(NativeWindow::Rune(window)) = app.window.as_ref().map(|state| &state.native) else {
-        return false;
-    };
-    let Some(target) = paste_target(app) else {
-        return true;
-    };
-    if window.reading_paste.replace(true) {
-        app.complete_paste(Err("A native paste is already pending".into()));
-        return true;
-    }
-    window.paste_target.set(Some(target));
-    let events = app.events.clone();
+pub(super) fn read_clipboard(events: EventSink) {
     let complete = move |outcome| {
-        events.send(UserEvent::RuneClipboard(Clipboard::Read(outcome)));
+        events.send(UserEvent::PasteRead(paste_result(outcome)));
     };
     plain::read_text(Selection::Regular, session::MAX_PASTE_BYTES, complete);
-    true
+}
+
+fn paste_result(outcome: Outcome) -> PasteResult {
+    match outcome {
+        Outcome::Text(text) => {
+            check_clipboard_paste_size(text.len()).map(|()| ClientMessage::Paste(text.into_bytes()))
+        }
+        Outcome::Empty | Outcome::NonText => Err(CLIPBOARD_EMPTY.into()),
+        Outcome::TooLarge => Err(clipboard_paste_limit()),
+        Outcome::InvalidUtf8 => Err(CLIPBOARD_INVALID_UTF8.into()),
+        _ => Err(CLIPBOARD_UNAVAILABLE.into()),
+    }
 }
 
 // Bound memory while a native read is holding the shared worker. Each effect already has
@@ -132,9 +116,7 @@ impl RuneWindow {
         self.clipboard_writes.set(pending + 1);
         let events = events.clone();
         let completed = move |success| {
-            events.send(UserEvent::RuneClipboard(Clipboard::Written(
-                attachment, target, success,
-            )));
+            events.send(UserEvent::RuneClipboardWritten(attachment, target, success));
         };
         // Both requests are submitted before another effect can enqueue. The FIFO worker
         // completes the first before it can successfully write the second.
@@ -159,40 +141,26 @@ impl RuneWindow {
     }
 }
 
-pub(super) fn complete_clipboard(app: &mut Application, result: Clipboard) {
+pub(super) fn clipboard_written(
+    app: &mut Application,
+    attachment: u64,
+    target: NativeClipboard,
+    success: bool,
+) {
     let Some(NativeWindow::Rune(window)) = app.window.as_ref().map(|state| &state.native) else {
         return;
     };
-    match result {
-        Clipboard::Read(outcome) => {
-            window.reading_paste.set(false);
-            let request = window.paste_target.take();
-            if request.is_none() || request != paste_target(app) {
-                return;
-            }
-            app.complete_paste(match outcome {
-                Outcome::Text(text) => check_clipboard_paste_size(text.len())
-                    .map(|()| ClientMessage::Paste(text.into_bytes())),
-                Outcome::Empty | Outcome::NonText => Err(CLIPBOARD_EMPTY.into()),
-                Outcome::TooLarge => Err(clipboard_paste_limit()),
-                Outcome::InvalidUtf8 => Err(CLIPBOARD_INVALID_UTF8.into()),
-                _ => Err("Native clipboard text is unavailable".into()),
-            });
-        }
-        Clipboard::Written(attachment, target, success) => {
-            let pending = &window.clipboard_writes;
-            pending.set(pending.get().saturating_sub(1));
-            if let Some(view) = std::iter::once(&mut app.terminal)
-                .chain(&mut app.column_views)
-                .find(|view| view.model.image_attachment() == Some(attachment))
-            {
-                let result = success.then_some(()).ok_or("Native clipboard write failed");
-                let notice = clipboard_notice(target, result);
-                view.model
-                    .set_venus_notice(LocalNoticeSource::Clipboard, notice);
-                app.refresh_client_view();
-            }
-        }
+    let pending = &window.clipboard_writes;
+    pending.set(pending.get().saturating_sub(1));
+    if let Some(view) = std::iter::once(&mut app.terminal)
+        .chain(&mut app.column_views)
+        .find(|view| view.model.image_attachment() == Some(attachment))
+    {
+        let result = success.then_some(()).ok_or("Native clipboard write failed");
+        let notice = clipboard_notice(target, result);
+        view.model
+            .set_venus_notice(LocalNoticeSource::Clipboard, notice);
+        app.refresh_client_view();
     }
 }
 
@@ -756,8 +724,8 @@ impl Host {
         if let Some(window) = self.rune_window() {
             window.recovery.set(RuneRecovery::WaitingForDraw);
             window.dialog_paint.take();
-            window.retire_paste();
         }
+        self.app.paste_target = None;
         self.withdraw_surface(true);
         if let Some(focus) = self.app.input.retire_orbit_generation() {
             self.app.send(focus);
@@ -1148,6 +1116,7 @@ impl Host {
         self.app.terminal.transport = None;
         self.app.column_views.clear();
         self.app.workspace_transport = None;
+        self.app.paste_target = None;
         self.app.window = None;
         self.app.native_requests = NativeRequests::default();
     }

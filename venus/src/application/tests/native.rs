@@ -2691,10 +2691,15 @@ fn gpu_loss_withdraws_terminal_text_from_a_live_attachment() {
     );
 
     app.route_window_event(WindowEvent::Ime(Ime::Preedit("x".into(), None)));
+    assert!(app.begin_paste());
     let state = app.window.as_ref().unwrap();
     let before_loss = state.effects.ime_sends;
     state.renderer.lose_device_for_test();
     app.render();
+    assert!(app.reading_paste && app.paste_target.is_none());
+    let notice = app.terminal.model.notice().map(str::to_owned);
+    assert!(!app.begin_paste());
+    assert_eq!(app.terminal.model.notice(), notice.as_deref());
     let composition_cleared = app.input.preedit().is_empty();
     app.route_window_event(WindowEvent::Focused(false));
     app.route_window_event(WindowEvent::Focused(true));
@@ -2705,7 +2710,7 @@ fn gpu_loss_withdraws_terminal_text_from_a_live_attachment() {
     assert!(app.terminal.model.is_attached());
     app.send(key(session::KeyAction::Release, None));
     app.route_window_event(ime("落"));
-    app.complete_paste(Ok(ClientMessage::Paste(b"late".to_vec())));
+    assert!(!app.send(ClientMessage::Paste(b"late".to_vec())));
     assert_eq!(
         text_through_marker(&mut app),
         [],

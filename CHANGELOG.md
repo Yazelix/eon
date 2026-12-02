@@ -9,6 +9,9 @@ installation, and proven contract changes.
   root. If it cannot establish a peer's product, it refuses and shows the
   command that stops that window or explains why it cannot stop it
   (`eon-1yjwc`, EON-C11).
+- On Wayland, Venus stays responsive while native paste waits for clipboard
+  text. It shows a refusal during reattach and drops pending text when the
+  target changes (`eon-k6p3g`).
 - Eon ships Orbit and Venus as `eon-orbit` and `eon-venus`. Standalone
   Orbit and Venus use `$XDG_RUNTIME_DIR/eon-orbit/orbit.sock` with an absolute
   runtime directory, or `/tmp/eon-orbit-UID/orbit.sock` otherwise

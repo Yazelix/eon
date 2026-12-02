@@ -1543,6 +1543,7 @@ fn paste_while_scrolled_sends_one_unchanged_paste_per_gesture() {
         ("Native Paste with Alt", KeyCode::Paste, M::ALT),
     ] {
         let mut app = shortcut_application();
+        super::install_noop_window(&mut app);
         let sent = Transport::capture_next();
         app.start_orbit("unused-orbit.sock".into());
         app.handle_transport(TransportEvent::Server(ServerMessage::Attached));
@@ -1569,9 +1570,10 @@ fn paste_while_scrolled_sends_one_unchanged_paste_per_gesture() {
                     state,
                     repeat,
                 };
-                app.handle_keyboard_shortcut(&event, false, || {
+                app.handle_keyboard_shortcut(&event, false, |app| {
+                    assert!(app.begin_paste(), "{gesture}");
                     reads += 1;
-                    Ok(bytes)
+                    app.finish_paste(clipboard_paste_message(bytes));
                 })
             });
         assert_eq!(
