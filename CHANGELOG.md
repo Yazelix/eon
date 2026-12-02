@@ -5,6 +5,8 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- If macOS destroys a Rune window without a close request, Venus exits and its
+  terminals stay available to reattach (`eon-di43z`).
 - On macOS, `eon update`'s `[y/N]` question waits for the answer instead of
   keeping a CPU core busy (`eon-n7gc3`).
 - Eon's private state files and locks are opened without following links or
