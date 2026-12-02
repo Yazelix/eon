@@ -2538,29 +2538,25 @@ Binary `/nix/store/z1ly1fb45yn3mgq6yihkl2ax3520mh3v-helix-term/bin/hx`:
 
 ## yazi
 
-Renewed on 2026-11-23 for `eon-tfrjz` to context
-`eda2a8090d45061da82295aacd41b0a72b344f70bf42bb19bb38de92c05ae4b4`
-in the single archive variant. Only `context.toolchain.rust` changes (`1.96.1` → `1.100.0`);
-restoring `/nix/store/n6l7lf1j0p7wxr3jxdp1lhag5jnv1i5n-rust-default-1.96.1` reproduces
-`cb7a1427…` byte for byte. Both binaries are unchanged.
+Updated on 2026-12-02 for `eon-wprfa` (pin move to Yazi `26.9.1` at
+`80a63dd5dda6cf69170129dc92aff8f5b2b6401a`, Rust `1.100.0`) to context
+`1f046883de8c56bec77438e03045d0bdbb6bb45314297b18606cb7a0476f9d7f`. Every
+excepted identity was verified against `runtime-crates.txt`,
+`native-packages.txt`, and the `yazi-26.9.1` Nix build log.
 
-- Observation at `/nix/store/k5yjdvac8yzxhyhln4inq544w8ici8p5-yazi-cargo-notices-26.5.6`.
-- Binaries at `/nix/store/pp4219z22rpc2ah111iv6pkpf4sgxgzf-yazi-26.5.6/bin/{ya,yazi}`.
-
-Historical observation:
-
-- Source: `/nix/store/59clvnpw37rj47yw5a40hlhsgmlh5bh1-source`.
-- Vendor: `/nix/store/y3x24npj865gmsbwmrv6ysr6h500gf9q-yazi-26.5.6-vendor`.
-- Manifest: `/nix/store/59clvnpw37rj47yw5a40hlhsgmlh5bh1-source/Cargo.toml`.
+- Observation at `/nix/store/5hfyv3vir34ixj2vmywh1bn2vp3v8vfm-yazi-cargo-notices-26.9.1`.
+- Source: `/nix/store/bfwa24wzp5hs18j5d9681lb3rahd0nr6-source`.
+- Vendor: `/nix/store/ln0yycyx5jg1l8yirz0r52g542767agm-cargo-vendor-dir`.
+- Manifest: `/nix/store/bfwa24wzp5hs18j5d9681lb3rahd0nr6-source/Cargo.toml`.
 - Target: `x86_64-unknown-linux-gnu`; roots: `yazi-fm`, `yazi-cli`.
-- Observed build flags: `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release`.
+- Observed build flags: `-j 8 --target x86_64-unknown-linux-gnu --offline --profile release -p yazi-fm -p yazi-cli`.
 
-Binary `/nix/store/pp4219z22rpc2ah111iv6pkpf4sgxgzf-yazi-26.5.6/bin/ya`:
+Binary `/nix/store/v27slslxa6nj0ncz96h7inv4nqhmcz43-yazi-26.9.1/bin/ya`:
 
-- SHA-256: `b5ec513022d785f8d84b2a9eb6a764d28e02a551a5ebb9cd33da461a9038da7f`.
-- Result: 23 exact host exceptions; 52 exact unselected exceptions; zero unselected identities compiled in the build phase.
+- SHA-256: `a803e154eca43231b79cb495a9aff6ef5800219426cf270cbd8e14b581172703`.
+- Result: 23 exact host exceptions; 16 exact unselected exceptions; zero unselected identities compiled in the build phase.
 
-Binary `/nix/store/pp4219z22rpc2ah111iv6pkpf4sgxgzf-yazi-26.5.6/bin/yazi`:
+Binary `/nix/store/v27slslxa6nj0ncz96h7inv4nqhmcz43-yazi-26.9.1/bin/yazi`:
 
-- SHA-256: `de61d5b03f7d0cad121852740f89488787c331487ac2eb3bbd3c57244983c94c`.
-- Result: 23 exact host exceptions; 52 exact unselected exceptions; zero unselected identities compiled in the build phase.
+- SHA-256: `ceeba954ca6e9f160f72efff72c54621f89e79070662c001959b431b2572b2a9`.
+- Result: 23 exact host exceptions; 16 exact unselected exceptions; zero unselected identities compiled in the build phase.

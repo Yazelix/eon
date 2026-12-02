@@ -5,6 +5,22 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- Update the packaged Yazi pin to upstream `main` commit `80a63dd5` (after
+  `v26.9.1`, Cargo version `26.9.1`) with no local Yazi patches, fixing Files
+  restoration after Quick search under load, refusing `Alt+Enter` in virtual
+  directories such as Trash (`Not a folder on disk`), and keeping Files
+  `Ctrl+S` (`escape --view`), `<S-Tab>` spot, and `<Esc>` exit working.
+  Standalone `eon-yazi` runs upstream unpatched, so user configs meet
+  upstream's breaking changes (see
+  [Yazi's changelog](https://github.com/sxyazi/yazi/releases/tag/v26.9.1))
+  (`eon-wprfa`).
+- **Restart required for open Files popups after updating:** an older 26.5.6
+  Yazi process left running holds the shared Yazi DDS socket, so `eon reveal`,
+  Files directory moves, and `Alt+Z` Quick search fail across mixed
+  26.5.6/26.9.1 windows until pre-upgrade windows exit; quit running
+  pre-upgrade windows (including detached ones with
+  `eon window stop previous`) and start fresh windows from the updated install
+  (`eon-wprfa`; per-supervisor DDS isolation is tracked in `eon-yody0`).
 - Eon ships Orbit and Venus as `eon-orbit` and `eon-venus`. Standalone
   Orbit and Venus use `$XDG_RUNTIME_DIR/eon-orbit/orbit.sock` with an absolute
   runtime directory, or `/tmp/eon-orbit-UID/orbit.sock` otherwise

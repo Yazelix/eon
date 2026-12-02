@@ -29,11 +29,11 @@ fn tool(variable: &str) -> PathBuf {
 }
 
 /// A shown Files pair: real Yazi in a real Orbit run, leased here.
-struct Pair {
-    root: PathBuf,
-    session: RunningSession,
-    log: Arc<DiagnosticLog>,
-    marker: PathBuf,
+pub(super) struct Pair {
+    pub(super) root: PathBuf,
+    pub(super) session: RunningSession,
+    pub(super) log: Arc<DiagnosticLog>,
+    pub(super) marker: PathBuf,
     id: u64,
     ya: PathBuf,
     dispatches: Dispatches,
@@ -41,7 +41,7 @@ struct Pair {
 
 /// How a test's pair starts.
 #[derive(Default)]
-struct Start {
+pub(super) struct Start {
     /// On quick search, as a pending tab's pair does.
     quick: bool,
     /// Supply the startup header to exercise fzf's tutor action.
@@ -55,7 +55,7 @@ struct Start {
 }
 
 impl Pair {
-    fn start(name: &str, start: Start) -> Self {
+    pub(super) fn start(name: &str, start: Start) -> Self {
         let root = crate::supervisor::temporary_directory();
         assert!(
             crate::platform::socket_path_fits(&root.join("orbit.sock.management")),
@@ -211,7 +211,7 @@ impl Pair {
         }
     }
 
-    fn screen(&mut self) -> String {
+    pub(super) fn screen(&mut self) -> String {
         sessions::read_visible(&mut self.session, &self.log)
             .unwrap()
             .text
@@ -219,7 +219,7 @@ impl Pair {
 
     /// Reads the screen until `wanted` holds of it, a supervisor turn
     /// between reads.
-    fn until(&mut self, what: &str, wanted: impl Fn(&str) -> bool) -> String {
+    pub(super) fn until(&mut self, what: &str, wanted: impl Fn(&str) -> bool) -> String {
         self.wait_for(wanted)
             .unwrap_or_else(|observed| self.fail(what, &observed, None))
     }
@@ -252,7 +252,7 @@ impl Pair {
 
     /// Polls something other than the screen until `done` holds of it, or
     /// fails naming `what` and the last thing seen.
-    fn turns_until<T: std::fmt::Debug>(
+    pub(super) fn turns_until<T: std::fmt::Debug>(
         &mut self,
         what: &str,
         observe: impl Fn(&mut Self) -> T,
@@ -313,11 +313,11 @@ impl Pair {
     /// the listing and the hovered folder's preview on turns of their own, so
     /// all three must be on the first entry row (alpha, previewing
     /// a-inside), and no plugin task may still count as running ("1 left").
-    fn files_shown(&mut self) -> String {
+    pub(super) fn files_shown(&mut self) -> String {
         self.until("settled Files with the alpha preview", Self::files_settled)
     }
 
-    fn files_settled(text: &str) -> bool {
+    pub(super) fn files_settled(text: &str) -> bool {
         text.lines()
             .find(|line| line.matches('│').count() == 2)
             .is_some_and(|row| {
@@ -337,7 +337,7 @@ impl Pair {
     /// marker, and its rows are exactly `folders`. The marker tells this
     /// search from the last one's kept frame (`--no-clear`); the rows, from
     /// a prompt fzf draws before it has read the history.
-    fn quick_search_shown(&mut self, folders: &[&str]) {
+    pub(super) fn quick_search_shown(&mut self, folders: &[&str]) {
         let shown = self.poll(
             |pair| {
                 let ready = pair.marker.is_file() && !pairs().starting.contains_key(&pair.marker);
@@ -449,7 +449,7 @@ impl Pair {
         sessions::send_input(&mut self.session, input, 0, &self.log).unwrap()
     }
 
-    fn key(&mut self, key: PhysicalKey, modifiers: Modifiers) {
+    pub(super) fn key(&mut self, key: PhysicalKey, modifiers: Modifiers) {
         assert!(!self.input(LeaseInput::key(key, modifiers)));
     }
 
@@ -499,7 +499,7 @@ impl Pair {
         }
     }
 
-    fn eon_calls(&self) -> Vec<String> {
+    pub(super) fn eon_calls(&self) -> Vec<String> {
         fs::read_to_string(self.root.join("eon.log"))
             .unwrap_or_default()
             .lines()

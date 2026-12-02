@@ -4394,6 +4394,8 @@ popup or automatic tutorial launch.
   pair (EON-C42).
   Amended on 2026-12-01 (approved by eon-desk, items 5 and 6) by `eon-28737`: first-tab fallback and pending-tab openers.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: current EONW for the Files popup and multiple pending tabs.
+  Amended on 2026-12-02 (approved by eon-desk, ruling 7a) by `eon-wprfa`: Files Ctrl+S search-view exception.
+  Amended on 2026-12-02 (approved by eon-desk, 02:49 BRT) by `eon-wprfa`: Files Alt+Enter refusal in virtual directories.
 - **Consumer:** One person starting or using full Eon.
 - **Trigger:** Eon needs the first pane for a new tab, or the person presses
   Alt+Z or Alt+Shift+Y.
@@ -4427,8 +4429,10 @@ popup or automatic tutorial launch.
       it. Alt+Enter picks the hovered folder, else Yazi's current folder. Tab
       returns to quick search without moving Files. Shift+Tab spots the hovered
       file. Esc and Ctrl+C first leave a visual mode, selection, filter, find
-      or search, and otherwise close the pair. Z, q and Q do nothing. Every
-      other key keeps Yazi's native behavior, including file operations.
+      or search, and otherwise close the pair. Z, q and Q do nothing. Ctrl+S
+      leaves search view and keeps any selection or find; this exception lasts
+      until Yazi's own preset binds Ctrl+S that way again. Every other key
+      keeps Yazi's native behavior, including file operations.
     - Quick search and Files each show one persistent footer: "Enter Use · Tab
       Browse from here · Esc Close" and "Enter Open · Alt+Enter Use folder ·
       Tab Search · Esc Close".
@@ -4437,8 +4441,10 @@ popup or automatic tutorial launch.
     EON-C10's popup-hide rule.
   - A pick sets the owning tab's directory, as `eon tab directory` with its
     `EON_TAB` would; Yazi does not move. It refuses when that tab no longer
-    lists the pair, as after a supervisor recovery. A notification reports a
-    refusal or failure, and a failure changes nothing.
+    lists the pair, as after a supervisor recovery; in a virtual directory
+    (such as Trash) or any non-disk URL, Alt+Enter notifies "Not a folder on
+    disk" and changes nothing. A notification reports a refusal or failure, and
+    a failure changes nothing.
   - Closing the pair runs `eon popup hide` with its popup ID. A pair Yazi that
     its tab no longer lists as a popup, as after a supervisor recovery, quits
     instead.
