@@ -291,23 +291,24 @@ crate.
   seat. A rolled-back tier returns only when each cause has an eval case
   that the reduced review catches, 50 slices under the stricter review are
   recorded, and Lucca approves.
-- **Close record.** The lead closes each landed bead with `br close
-  --reason "Landed; see the close record."` and a `--transition-comment`
-  holding `review-tier record render`'s output, passing the builder's
-  `--harness` and `--model` and a public `--actor`, never `--session` or
-  `--agent-name`. The record names the landing's base and source, not the
-  landing commit, which carries it; before that commit leaves the landing
-  worktree, `review-tier record check <bead> <commit>` must pass on it.
-  `lab/review-tier/record-policy.toml` lists every value a record may
-  hold; a failed check is recorded with its exit status. It holds the
-  `size-report` proof, one `skip` per step of the tier's workflow that did
-  not run, and, while Lucca's feature pause of 2026-11-28 lasts, the
-  `class` (`fix`, `beta-fix`, `rune` or `refactor`; the bead states the
-  reason). A check that failed and then passed on one tree records
-  `inconclusive` failures/runs with its open flake bead as `known_failure`,
-  and lands only with the lead's one-line decision on that bead. Landing
-  receipts and other bead comments follow the same rule as the record: no
-  local paths, accounts, quotas or session IDs.
+- **Close record.** The lead closes each landed bead with `br close --reason
+  "Landed; see the close record."` and a `--transition-comment` holding
+  `review-tier record render`'s output, passing the builder's `--harness` and
+  `--model` and a public `--actor`, never `--session` or `--agent-name`. The
+  record names the landing's base and source. For a bead closed at landing, the
+  landing commit carries the record. A bead landed open may carry its close record in a
+  later commit after its required proof arrives if the landing subject names its full bead
+  ID as a token in a parenthesized group. Before the commit carrying the close leaves the
+  landing worktree, `review-tier record check <bead> <commit>` must pass on that commit.
+  `lab/review-tier/record-policy.toml` lists every value a record may hold; a
+  failed check is recorded with its exit status. It holds the `size-report`
+  proof, one `skip` per step of the tier's workflow that did not run, and, while
+  Lucca's feature pause of 2026-11-28 lasts, the `class` (`fix`, `beta-fix`,
+  `rune` or `refactor`; the bead states the reason). A check that failed and
+  then passed on one tree records `inconclusive` failures/runs with its open
+  flake bead as `known_failure`, and lands only with the lead's one-line
+  decision on that bead. Landing receipts and other bead comments follow the
+  same rule as the record: no local paths, accounts, quotas or session IDs.
 
 ## Testing Discipline
 

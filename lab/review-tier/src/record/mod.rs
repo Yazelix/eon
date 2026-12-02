@@ -17,10 +17,10 @@
 //! "Verification"), `tier` (the landing's review tier), and:
 //!
 //! - `landing.base`: the edge commit the landing applies onto, which is the
-//!   landing commit's parent. A commit cannot contain its own hash, and the
-//!   landing commit carries this record, so the record names its parent and
-//!   `record check` finds the landing commit as that parent's first-parent
-//!   child.
+//!   landing commit's parent. `record check` finds that parent's first-parent
+//!   child. A bead left open at landing may close in a later commit. Its
+//!   landing subject must name the bead in a parenthesized group, and its
+//!   close must introduce this record.
 //! - `landing.source`: `src-1:` + SHA-256 of `git ls-tree -r -z --full-tree`
 //!   of the tree the lead's checks ran on, without the `.beads/issues.jsonl`
 //!   entry. The landing commit differs from that tree only in the tracker
@@ -188,26 +188,8 @@ pub fn check(
         Err(why) => return finding(why),
     };
     let mut findings = Vec::new();
-    let at_landing = if landed == tip {
-        at_tip.clone()
-    } else {
-        repo::issues(&repo::tracker_at(git, &landed)?, &ids)?
-    };
-    match at_landing.get(bead) {
-        Some(then) if !then.is_open() && then.comments.iter().any(|c| c.text == comment.text) => {
-            if then.closed_at != issue.closed_at {
-                findings.push(format!(
-                    "{bead} was closed again after its landing commit {landed} without a new record"
-                ));
-            }
-        }
-        _ => findings.push(format!(
-            "the landing commit {landed} does not close {bead} with this record"
-        )),
-    }
-    let at_base = repo::issues(&repo::tracker_at(git, base)?, &ids)?;
-    if let Some(before) = at_base.get(bead) {
-        if before.comments.iter().any(|c| c.text == comment.text) {
+    if let Some(before) = repo::issues(&repo::tracker_at(git, base)?, &ids)?.get(bead) {
+        if before.has_record(&comment.text) {
             findings.push(format!(
                 "the record is already at {base}, so {landed} did not introduce it"
             ));
@@ -240,6 +222,54 @@ pub fn check(
     }
     if !findings.is_empty() {
         return Ok(Err(findings));
+    }
+    let at_landing;
+    let then = if landed == tip {
+        Some(issue)
+    } else {
+        at_landing = repo::issues(&repo::tracker_at(git, &landed)?, &ids)?;
+        at_landing.get(bead)
+    };
+    let same_close = match then {
+        Some(then) if then.is_open() => {
+            if then.has_record(&comment.text) {
+                return finding(format!(
+                    "{bead} already has this record at its landing {landed}"
+                ));
+            }
+            if !repo::subject_names_bead(git, &landed, bead)? {
+                return finding(format!("{landed} does not name {bead} in its subject"));
+            }
+            let history = repo::tracker_history(git, &landed, &tip)?;
+            let mut was_open = true;
+            let mut commits = history.lines();
+            loop {
+                let Some(commit) = commits.next() else {
+                    return finding(format!("{bead} has no close commit after {landed}"));
+                };
+                let issues = repo::issues(&repo::tracker_at(git, commit)?, &ids)?;
+                let then = issues.get(bead);
+                let Some(closed) = then.filter(|then| then.has_record(&comment.text)) else {
+                    was_open = then.is_some_and(repo::Issue::is_open);
+                    continue;
+                };
+                if !was_open
+                    || closed.is_open()
+                    || closed.close_reason != issue.close_reason
+                    || closed.closed_at.as_deref().is_none_or(str::is_empty)
+                {
+                    return finding(format!("{commit} does not close {bead} with this record"));
+                }
+                break closed.closed_at == issue.closed_at;
+            }
+        }
+        Some(then) if then.has_record(&comment.text) => then.closed_at == issue.closed_at,
+        _ => return finding(format!("{bead} is not open at its landing {landed}")),
+    };
+    if !same_close {
+        return finding(format!(
+            "{bead} was closed again after its landing commit {landed} without a new record"
+        ));
     }
     Ok(Ok(format!(
         "{bead}: landed {landed} onto {base}; route {}, tier {}; source matches; \
@@ -922,14 +952,66 @@ round1_blockers = 0
     }
 
     #[test]
-    fn the_landing_commit_must_introduce_the_record() {
-        // A metadata-only child of the base with the same source, and the
-        // record in the commit after it.
-        let repo = Repo::new("late");
-        let (_, _, text) = prepared(&repo, DEFAULT_BUILD);
-        repo.commit("the proof tree's source, without the record");
-        land(&repo, &text);
-        assert_finding(&repo, "does not close t-1 with this record");
+    fn a_delayed_close_must_match_its_landing_and_close_transition() {
+        let group = "change (t-2, t-1)";
+        let missing_name = "does not name t-1";
+        let invalid_transition = "does not close t-1 with this record";
+        for (case, subject, expected) in [
+            ("commas", group, ""),
+            ("words", "change (t-1 and t-2 land together)", ""),
+            ("no-marker", "source without a bead marker", missing_name),
+            ("outside-group", "t-1 change (t-2)", missing_name),
+            ("child-id", "change (t-1.2)", missing_name),
+            ("wrong-source", group, "differs from the proof tree's"),
+            ("closed-at-landing", group, "is not open at its landing"),
+            ("record-at-landing", group, "has this record"),
+            ("prefiled", group, invalid_transition),
+            ("closed-before-record", group, invalid_transition),
+        ] {
+            let repo = Repo::new(case);
+            let (_, _, text) = prepared(&repo, DEFAULT_BUILD);
+            let closed_at = "2026-11-19T00:00:00Z";
+            if case == "wrong-source" {
+                repo.write("crate-a/src/lib.rs", "pub fn different_landing() {}\n");
+            }
+            let at_landing = match case {
+                "closed-at-landing" => bead("t-1", "closed", closed_at, &[]),
+                "record-at-landing" => bead("t-1", "open", "", &[&text]),
+                _ => bead("t-1", "open", "", &[]),
+            };
+            repo.write(repo::TRACKER, &tracker(&[at_landing]));
+            let landed = repo.commit(subject);
+            let between = match case {
+                "prefiled" => bead("t-1", "open", "", &[&text]),
+                "closed-before-record" => bead("t-1", "closed", closed_at, &[]),
+                _ => bead("t-1", "open", "", &[]),
+            };
+            repo.write(
+                repo::TRACKER,
+                &tracker(&[between, bead("t-2", "open", "", &[])]),
+            );
+            repo.commit("intervening tracker change");
+            repo.write("crate-a/src/lib.rs", "pub fn unrelated() {}\n");
+            let carrier = land(&repo, &text);
+            if !expected.is_empty() {
+                assert_finding(&repo, expected);
+                continue;
+            }
+            repo.commit("later descendant");
+            for revision in [carrier.as_str(), "HEAD"] {
+                let summary = check(&repo.git, "t-1", revision).unwrap().unwrap();
+                assert!(
+                    summary.starts_with(&format!("t-1: landed {landed}")),
+                    "{summary}"
+                );
+            }
+            repo.write(
+                repo::TRACKER,
+                &tracker(&[bead("t-1", "closed", "2026-11-20T00:00:00Z", &[&text])]),
+            );
+            repo.commit("closed again");
+            assert_finding(&repo, "was closed again after");
+        }
     }
 
     #[test]

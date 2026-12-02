@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const TRACKER: &str = ".beads/issues.jsonl";
 
 /// One issue as `.beads/issues.jsonl` holds it; other fields are ignored.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct Issue {
     pub id: String,
     pub status: String,
@@ -21,7 +21,7 @@ pub struct Issue {
     pub comments: Vec<Comment>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct Comment {
     pub text: String,
 }
@@ -30,20 +30,18 @@ impl Issue {
     pub fn is_open(&self) -> bool {
         !matches!(self.status.as_str(), "closed" | "tombstone")
     }
+
+    pub fn has_record(&self, text: &str) -> bool {
+        self.comments.iter().any(|comment| comment.text == text)
+    }
 }
 
 /// The issues with the given IDs, from a JSONL export.
 pub fn issues(jsonl: &str, ids: &BTreeSet<String>) -> Result<BTreeMap<String, Issue>> {
-    let needles: Vec<(String, &String)> = ids
-        .iter()
-        .map(|id| (format!("\"id\":\"{id}\""), id))
-        .collect();
+    let needles: Vec<_> = ids.iter().map(|id| format!("\"id\":\"{id}\"")).collect();
     let mut found = BTreeMap::new();
     for line in jsonl.lines() {
-        if !needles
-            .iter()
-            .any(|(needle, _)| line.contains(needle.as_str()))
-        {
+        if !needles.iter().any(|needle| line.contains(needle.as_str())) {
             continue;
         }
         let issue: Issue = serde_json::from_str(line)
@@ -226,6 +224,36 @@ fn changes(git: &Git, from: &str, to: &str) -> Result<BTreeMap<String, Change>> 
 
 pub fn is_ancestor(git: &Git, ancestor: &str, commit: &str) -> Result<bool> {
     Ok(git.merge_base(ancestor, commit).ok().as_deref() == Some(ancestor))
+}
+
+pub fn subject_names_bead(git: &Git, commit: &str, bead: &str) -> Result<bool> {
+    let subject = text(git.run(&["show", "-s", "--format=%s", commit])?)?;
+    let mut starts = Vec::new();
+    for (index, marker) in subject.match_indices(['(', ')']) {
+        if marker == "(" {
+            starts.push(index + 1);
+        } else if let Some(start) = starts.pop()
+            && subject[start..index]
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-')
+                .any(|id| id == bead)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub fn tracker_history(git: &Git, landed: &str, tip: &str) -> Result<String> {
+    let range = format!("{landed}..{tip}");
+    text(git.run(&[
+        "rev-list",
+        "--first-parent",
+        "--reverse",
+        "--full-history",
+        &range,
+        "--",
+        TRACKER,
+    ])?)
 }
 
 /// The commit on `tip`'s first-parent line whose parent is `base`, or why
