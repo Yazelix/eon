@@ -5,6 +5,11 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- Callerless `eon quit` leaves eonbase terminals running on a shared runtime
+  root. If it cannot establish a peer's product, it refuses and shows the
+  command that stops that window or explains why it cannot stop it
+  (`eon-1yjwc`, EON-C11).
+
 - On macOS, `eon update`'s `[y/N]` question waits for the answer instead of
   keeping a CPU core busy (`eon-n7gc3`).
 - Eon's private state files and locks are opened without following links or

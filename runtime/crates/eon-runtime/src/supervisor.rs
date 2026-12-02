@@ -180,7 +180,7 @@ pub(super) fn validate_private_directory(path: &Path) -> Result<(), String> {
     validate_owned_private_directory(path, "directory")
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LaunchMode {
     Workspace,
     Terminal,
@@ -7421,8 +7421,7 @@ mod tests {
         assert!(status.stop.available);
         assert!(status.sessions.is_empty());
         let awaiting = super::probe_supervisor(&inputs, &socket, generation)
-            .err()
-            .expect("starting supervisor is not attachable yet");
+            .expect_err("starting supervisor is not attachable yet");
         assert_eq!(
             awaiting.kind,
             control::EndpointFailureKind::Starting,

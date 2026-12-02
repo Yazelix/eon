@@ -1847,6 +1847,7 @@ fn lifecycle_command(inputs: &Inputs, arguments: &[OsString]) -> Result<Option<i
             generation_argument(generation)?,
             false,
             &Ask::Stop,
+            false,
         )?,
         [command, generation, flag] | [command, flag, generation]
             if command == "stop" && flag == "--json" =>
@@ -1857,6 +1858,7 @@ fn lifecycle_command(inputs: &Inputs, arguments: &[OsString]) -> Result<Option<i
                 generation_argument(generation)?,
                 true,
                 &Ask::Stop,
+                false,
             )?
         }
         _ => return Ok(None),

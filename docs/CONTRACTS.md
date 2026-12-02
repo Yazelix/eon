@@ -3227,6 +3227,10 @@ popup or automatic tutorial launch.
 
 ## EON-C11 — Runtime generations and presentation
 
+- **Amendment (2026-12-01):** `eon-1yjwc`, approved by eon-desk under the
+  contract-text decision right. Implicit Quit checks product ownership and
+  a named Stop can still reach an unclassified peer.
+
 - **Amendment (2026-11-15):** `eon-t3fyd.3`, approved by eon-overseer under
   Lucca's delegation (15:54 and 16:27): independent full-Eon lifetimes,
   active-build launch/selection, retained exact attach, namespace arbitration,
@@ -3652,22 +3656,29 @@ popup or automatic tutorial launch.
     no supervisor validates the caller, it fails with `unknown-caller` and
     stops nothing; when no owner can be found because discovery cannot inspect
     a supervisor, EON-C10's `supervisor-unavailable` failure is preserved and
-    nothing stops. Run without `EON_TERMINAL`, it considers every non-dead
-    generation of the default namespace and of every independent window
-    (EON-C23): it stops the only one; with none it
-    fails with `missing-supervisor`; with several it fails with
-    `ambiguous-window`, stops nothing, and names each one's window ID as `eon
-    window ls` shows it, its name, state, live terminal count when inspectable
-    (otherwise unknown) and the `eon window stop ID` command that stops it, or,
-    when this `eon` cannot stop it, `cannot stop: REASON`.
-    `eon quit --all [--json]` attempts Stop of every running window, in `eon
-    window stop all`'s order, the caller's own window last, asking for each
+    nothing stops. Run without `EON_TERMINAL`, it considers full-Eon windows
+    in the default namespace and every independent namespace (EON-C23).
+    If a possibly live peer's product cannot be established, it fails with
+    `stop-unavailable` and names the peer. It gives the `eon window stop ID`
+    command that stops it or, when this `eon` cannot stop it, `cannot stop:
+    REASON`. It sends no Stop.
+    Otherwise it stops the only full-Eon window. With none it fails with
+    `missing-supervisor`. With several it fails with `ambiguous-window`,
+    stops nothing, and names each one's window ID as `eon window ls` shows it,
+    its name, state, live terminal count when inspectable (otherwise unknown)
+    and the `eon window stop ID` command that stops it, or, when this `eon`
+    cannot stop it, `cannot stop: REASON`.
+    `eon quit --all [--json]` attempts Stop of every identified full-Eon
+    window, in `eon window stop all`'s order, the caller's own window last.
+    For a peer whose product cannot be established it reports
+    `stop-unavailable` with the same command or reason, sends it no Stop,
+    and continues with the other windows. It asks for each eligible
     window as `eon quit` does, except that every question, the caller's own
     window's included, says `Quit window WINDOW?`; outside Eon, `default`
     counts as the caller's. With `--json` it prints `eon window stop all
     --json`'s array (EON-C23) and exits with the largest status. Neither form
-    forcibly kills a process, and quitting the caller's own window can end the
-    CLI before it reports, as Stop can.
+    forcibly kills a process, and quitting the caller's own window can end
+    the CLI before it reports, as Stop can.
   - **Busy terminals.** A window's pane or popup terminal, directory pickers
     excepted, is idle only while all of these hold: Eon started it with the
     window's default shell (`[shell] command`), not an explicit command

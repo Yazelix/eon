@@ -705,9 +705,20 @@ pub(super) fn quit(inputs: &Inputs, json: bool, arguments: &[OsString]) -> Resul
                 this_window,
                 window: &window,
             },
+            false,
         )?);
     }
     let windows = running_windows(inputs)?;
+    if let Some(window) = windows
+        .iter()
+        .find(|window| window.record.mode.is_none() && valid_generation(&window.record.id))
+    {
+        let subject = format!("window {}", window.short_id);
+        return Ok(report_failure(
+            &window.record.unclassified_stop(&window.root, &subject),
+            json,
+        )?);
+    }
     match windows.as_slice() {
         [] => Ok(report_failure(
             &failure(
@@ -728,6 +739,7 @@ pub(super) fn quit(inputs: &Inputs, json: bool, arguments: &[OsString]) -> Resul
                     this_window: false,
                     window: &window.short_id,
                 },
+                true,
             )?,
         }),
         windows => {
@@ -1062,9 +1074,10 @@ pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Resu
     // Scripts keep full IDs; people read the IDs `eon window ls` shows.
     let label: &str = if json { &id } else { &shown };
     let ask = Ask::StopWindow(label);
+    let implicit = DEFAULT_WINDOW.starts_with(argument);
     let stop = || -> Result<i32, String> {
         let Some(generation) = &exact else {
-            return stop_generations(inputs, &root, json, &ask);
+            return stop_generations(inputs, &root, json, &ask, implicit);
         };
         // Inspected before the array opens, so a failure is reported in its
         // place. A window that has ended stops nothing.
@@ -1073,7 +1086,7 @@ pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Resu
             write_stdout("[")?;
         }
         let status = if running {
-            stop_generation(inputs, &root, generation, json, &ask).or_else(|error| {
+            stop_generation(inputs, &root, generation, json, &ask, implicit).or_else(|error| {
                 report_failure(
                     &failure("stop-failed", format!("window {label}: {error}")),
                     json,
@@ -1211,7 +1224,8 @@ pub(super) fn stop_windows(inputs: &Inputs, bulk: Bulk, json: bool) -> Result<i3
     for found in window_listing(inputs, true, Default::default())? {
         match found {
             Ok(window) => {
-                if bulk == Bulk::Previous && window.record.current() {
+                if bulk == Bulk::Previous && window.record.mode.is_some() && window.record.current()
+                {
                     continue;
                 }
                 if let Some(Target {
@@ -1297,7 +1311,7 @@ pub(super) fn stop_windows(inputs: &Inputs, bulk: Bulk, json: bool) -> Result<i3
                     }
                     codes.push(match damaged_entry(record) {
                         Some(damaged) => report_failure(&damaged, json)?,
-                        None => match stop_generation(inputs, root, &record.id, json, &ask) {
+                        None => match stop_generation(inputs, root, &record.id, json, &ask, true) {
                             Ok(code) => code,
                             Err(error) => report_failure(
                                 &failure("stop-failed", format!("window {shown}: {error}")),
