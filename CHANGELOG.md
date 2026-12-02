@@ -5,6 +5,10 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- Callerless `eon quit` leaves eonbase terminals running on a shared runtime
+  root. If it cannot establish a peer's product, it refuses and shows the
+  command that stops that window or explains why it cannot stop it
+  (`eon-1yjwc`, EON-C11).
 - Eon ships Orbit and Venus as `eon-orbit` and `eon-venus`. Standalone
   Orbit and Venus use `$XDG_RUNTIME_DIR/eon-orbit/orbit.sock` with an absolute
   runtime directory, or `/tmp/eon-orbit-UID/orbit.sock` otherwise

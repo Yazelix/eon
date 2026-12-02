@@ -7,8 +7,9 @@ use super::control::{
 };
 use super::sessions::terminal_session;
 use super::supervisor::{
-    base_runtime_directory, effective_uid, present_at, probe_supervisor, runtime_directory,
-    supervisor_lock_path, try_lock_supervisor_lifecycle, validate_private_directory,
+    LaunchMode, base_runtime_directory, effective_uid, present_at, probe_supervisor,
+    runtime_directory, supervisor_lock_path, try_lock_supervisor_lifecycle,
+    validate_private_directory,
 };
 use super::windows::{
     DEFAULT_WINDOW, WINDOW_RUNTIME, Window, default_namespace_id, missing_default, runtime_window,
@@ -823,6 +824,7 @@ pub(super) fn generation_inventory_until(
 #[derive(Debug)]
 pub(super) struct GenerationRecord {
     pub(super) id: String,
+    pub(super) mode: Option<LaunchMode>,
     created_build: Option<String>,
     active_build: Option<String>,
     terminal_inventory: Vec<eon_workspace_protocol::v51::TerminalInventory>,
@@ -846,6 +848,24 @@ pub(super) struct GenerationRecord {
 }
 
 impl GenerationRecord {
+    fn running_window(&self) -> bool {
+        self.state != "dead" && self.mode != Some(LaunchMode::Terminal)
+    }
+
+    pub(super) fn unclassified_stop(&self, root: &Path, subject: &str) -> Failure {
+        let message = format!("Cannot establish the product of {subject}");
+        let detail = if self.stop.available {
+            let id = runtime_window(root).unwrap_or_else(|| self.id[3..].to_owned());
+            format!("{message}. Run `eon window stop {id}`.")
+        } else {
+            format!(
+                "{message} (cannot stop: {}).",
+                terminal_text(&self.stop.reason)
+            )
+        };
+        failure("stop-unavailable", detail)
+    }
+
     pub(super) fn caller_build(&self, caller: &str) -> Option<&str> {
         let (terminal, run) = caller.split_once('.')?;
         if self.state == "live"
@@ -1073,7 +1093,7 @@ pub(super) fn live_supervisors(
                         .join()
                         .map_err(|_| "running Eon window inspection panicked".to_string())?;
                     match record.state {
-                        // Full Eon always supplies its derived workspace name; eonbase has none.
+                        // No initialized workspace name to summarize yet, or eonbase.
                         "live" if record.name.is_none() => return Ok(None),
                         "live" => {
                             entry.created_build = record.created_build;
@@ -1222,6 +1242,7 @@ fn inspect_generation(
             }
             GenerationRecord {
                 id: id.into(),
+                mode: info.name.is_some().then_some(LaunchMode::Workspace),
                 created_build: Some(info.created_build),
                 active_build: Some(info.active_build),
                 terminal_inventory: info.terminal_inventory,
@@ -1247,6 +1268,13 @@ fn inspect_generation(
             let mut record = failed_generation(id, kind, runtime.clone(), error);
             if cleanup && record.state == "incompatible" {
                 record.launcher = recorded_launcher(&runtime);
+                // Only full Eon published the launcher in the audited EONW range.
+                if matches!(&identity, Ok(None))
+                    && matches!(record.workspace_protocol, Some(19..=51))
+                    && record.launcher.is_some()
+                {
+                    record.mode = Some(LaunchMode::Workspace);
+                }
                 // From the first Reserved Stop on, every supervisor answers it,
                 // whatever its EONW, so no build is needed to stop it (EON-C11).
                 record.stop = match record.workspace_protocol {
@@ -1290,12 +1318,17 @@ fn inspect_generation(
                 )
             {
                 record.state = "corrupt";
+                record.mode = None;
                 record.attach = Availability {
                     available: false,
                     reason: "supervisor and committed identity disagree".into(),
                 };
                 record.detail = record.attach.reason.clone();
                 record.launcher = None;
+            } else if record.state != "corrupt"
+                && (identity.created_build != id || identity.active_build != id)
+            {
+                record.mode = Some(LaunchMode::Workspace);
             }
             record.created_build = Some(identity.created_build);
             record.active_build = Some(identity.active_build);
@@ -1303,12 +1336,16 @@ fn inspect_generation(
         Err(error) => {
             // Stop remains independent of metadata; execution never uses a bad record.
             record.state = "corrupt";
+            record.mode = None;
             record.attach = Availability {
                 available: false,
                 reason: error.clone(),
             };
             record.detail = error;
             record.launcher = None;
+        }
+        Ok(None) if record.state == "live" && record.name.is_none() => {
+            record.mode = Some(LaunchMode::Terminal);
         }
         Ok(None) => {}
     }
@@ -1352,6 +1389,7 @@ fn failed_generation(
     };
     GenerationRecord {
         id: id.into(),
+        mode: None,
         created_build: None,
         active_build: None,
         terminal_inventory: Vec::new(),
@@ -1657,23 +1695,10 @@ pub(super) fn generation_running(
     root: &Path,
     target: &str,
 ) -> Result<bool, String> {
-    generation_running_until(inputs, root, target, None)
-}
-
-pub(super) fn generation_running_until(
-    inputs: &Inputs,
-    root: &Path,
-    target: &str,
-    deadline: Option<Instant>,
-) -> Result<bool, String> {
-    Ok(inspect_selected_generation_until(
-        inputs,
-        root,
-        &current_generation(inputs)?,
-        target,
-        deadline,
-    )?
-    .is_some_and(|record| record.state != "dead"))
+    Ok(
+        inspect_selected_generation(inputs, root, &current_generation(inputs)?, target)?
+            .is_some_and(|record| record.running_window()),
+    )
 }
 
 /// The generations of the window at `root` whose supervisor has not ended,
@@ -1699,7 +1724,7 @@ pub(super) fn running_generations_until(
         remove_dead,
         inspection,
     )?;
-    records.retain(|record| record.state != "dead");
+    records.retain(GenerationRecord::running_window);
     Ok(records)
 }
 
@@ -1869,17 +1894,23 @@ pub(super) fn stop_generation(
     target: &str,
     json: bool,
     ask: &Ask,
+    implicit: bool,
 ) -> Result<i32, String> {
     let current = current_generation(inputs)?;
     let subject = ask.subject(target);
     let control = generation_directory(root, target).join("eon.sock");
     let observed_supervisor = socket_identity(&control);
-    let Some(record) = inspect_selected_generation(inputs, root, &current, target)? else {
+    let Some(record) = inspect_selected_generation(inputs, root, &current, target)?
+        .filter(|record| matches!(ask, Ask::Stop) || record.mode != Some(LaunchMode::Terminal))
+    else {
         return report_failure(
             &failure("unknown-generation", format!("{subject} was not found")),
             json,
         );
     };
+    if implicit && record.state != "dead" && record.mode.is_none() {
+        return report_failure(&record.unclassified_stop(root, &subject), json);
+    }
     if !record.stop.available {
         return report_failure(
             &failure(
@@ -2090,8 +2121,9 @@ pub(super) fn stop_generations(
     root: &Path,
     json: bool,
     ask: &Ask,
+    implicit: bool,
 ) -> Result<i32, String> {
-    let mut records = discover_generations(inputs, root, &current_generation(inputs)?, true)?;
+    let mut records = running_generations(inputs, root, true)?;
     // The CLI may itself be running inside current; stop that generation last.
     records.sort_by_key(|record| record.kind == "current");
     if json {
@@ -2100,14 +2132,11 @@ pub(super) fn stop_generations(
     let mut separator = "";
     let mut status = 0;
     for record in records {
-        if record.state == "dead" {
-            continue;
-        }
         if json {
             write_stdout(separator)?;
             separator = ",";
         }
-        let result = match stop_generation(inputs, root, &record.id, json, ask) {
+        let result = match stop_generation(inputs, root, &record.id, json, ask, implicit) {
             Ok(code) => code,
             Err(error) => report_failure(
                 &failure(
@@ -2322,13 +2351,21 @@ mod tests {
     #[test]
     fn read_only_inventory_preserves_build_roles_and_excludes_eonbase() {
         use eon_workspace_protocol::v51::{
-            Availability, HEADER_BYTES, LifecycleResponse, Runtime, declared_message_len,
+            Availability, HEADER_BYTES, LifecycleResponse, Runtime, VERSION, declared_message_len,
             encode_lifecycle_response,
         };
         use std::io::{Read, Write};
-        for full in [false, true] {
+        let id = "g1-11111111111111111111111111111111";
+        let created = "g1-22222222222222222222222222222222";
+        let active = "g1-33333333333333333333333333333333";
+        for (identity, named, terminal) in [
+            (None, false, true),
+            (Some((created, active)), true, true),
+            (Some((created, active)), false, false),
+            (Some((created, active)), false, true),
+            (Some((id, id)), false, true),
+        ] {
             let base = TempDir::private();
-            let id = "g1-11111111111111111111111111111111";
             let directory = generation_directory(&base, id);
             fs::create_dir_all(&directory).unwrap();
             for path in [base.join("generations"), directory.clone()] {
@@ -2338,72 +2375,100 @@ mod tests {
             let listener = UnixListener::bind(&socket).unwrap();
             fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
             let held = lock_supervisor_lifecycle(&supervisor_lock_path(&base, id)).unwrap();
-            if full {
+            if let Some((created, active)) = identity {
                 super::Identity {
                     generation: id.into(),
-                    created_build: "g1-22222222222222222222222222222222".into(),
-                    active_build: "g1-33333333333333333333333333333333".into(),
+                    created_build: created.into(),
+                    active_build: active.into(),
                     active_launcher: None,
                 }
                 .publish(&directory)
                 .unwrap();
             }
             let server = thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut request = vec![0; HEADER_BYTES];
-                stream.read_exact(&mut request).unwrap();
-                request.resize(declared_message_len(&request).unwrap(), 0);
-                stream.read_exact(&mut request[HEADER_BYTES..]).unwrap();
                 let available = Availability {
                     available: true,
                     reason: "terminal-only supervisor".into(),
                 };
                 let response = LifecycleResponse::Runtime(Runtime {
-                    created_build: if full {
-                        "g1-22222222222222222222222222222222"
-                    } else {
-                        id
-                    }
-                    .into(),
-                    active_build: if full {
-                        "g1-33333333333333333333333333333333"
-                    } else {
-                        id
-                    }
-                    .into(),
-                    terminal_inventory: vec![eon_workspace_protocol::v51::TerminalInventory {
-                        terminal: "terminal-1".into(),
-                        run: "fixture-run".into(),
-                        origin_build: None,
-                        management_version: 8,
-                        record_generation: 1,
-                        orbs: None,
-                        orbf: None,
-                    }],
+                    created_build: identity.unwrap_or((id, id)).0.into(),
+                    active_build: identity.unwrap_or((id, id)).1.into(),
+                    terminal_inventory: terminal
+                        .then(|| eon_workspace_protocol::v51::TerminalInventory {
+                            terminal: "terminal-1".into(),
+                            run: "fixture-run".into(),
+                            origin_build: None,
+                            management_version: 8,
+                            record_generation: 1,
+                            orbs: None,
+                            orbf: None,
+                        })
+                        .into_iter()
+                        .collect(),
                     venus: None,
                     generation: id.into(),
-                    name: full.then(|| "peer".into()),
+                    name: named.then(|| "peer".into()),
                     started_at: 123,
                     eon_version: "fixture".into(),
-                    workspace_protocol: eon_workspace_protocol::v51::VERSION,
+                    workspace_protocol: VERSION,
                     component_report: "fixture".into(),
-                    sessions: vec!["terminal-1".into()],
-                    attach: available.clone(),
+                    sessions: terminal.then(|| "terminal-1".into()).into_iter().collect(),
+                    attach: Availability {
+                        available: named || identity.is_none(),
+                        ..available.clone()
+                    },
                     stop: available,
                     busy: None,
                 });
-                stream
-                    .write_all(&encode_lifecycle_response(&response).unwrap())
-                    .unwrap();
+                let reply = encode_lifecycle_response(&response).unwrap();
+                let mut incompatible = reply.clone();
+                incompatible[4..6].copy_from_slice(&(VERSION - 1).to_le_bytes());
+                let replies = [&reply, &reply, &incompatible, &reply];
+                for reply in &replies[..if identity.is_none() { 4 } else { 2 }] {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut request = vec![0; HEADER_BYTES];
+                    stream.read_exact(&mut request).unwrap();
+                    request.resize(declared_message_len(&request).unwrap(), 0);
+                    stream.read_exact(&mut request[HEADER_BYTES..]).unwrap();
+                    stream.write_all(reply).unwrap();
+                }
+                listener
             });
             let log =
                 crate::diagnostics::DiagnosticLog::open_in(Ok(base.join("logs")), "test", "test");
             let entries = super::live_supervisors(&base, &base.join("w/1234abcd"), id, &log)
                 .unwrap()
                 .0;
-            server.join().unwrap();
+            let inputs = crate::fixtures::inputs();
+            let records = super::running_generations(&inputs, &base, false).unwrap();
+            if identity.is_none() {
+                // A possibly live peer at listing can identify as eonbase at Stop.
+                let listed = super::running_generations(&inputs, &base, false).unwrap();
+                assert_eq!(listed[0].mode, None);
+                let ask = super::Ask::StopWindow(id);
+                assert_eq!(
+                    super::stop_generation(&inputs, &base, id, true, &ask, true).unwrap(),
+                    3
+                );
+            }
+            let listener = server.join().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
             held.unlock().unwrap();
-            if full {
+            assert_eq!(
+                records.len(),
+                usize::from(identity.is_some()),
+                "{records:?}"
+            );
+            if let [record] = records.as_slice() {
+                let expected =
+                    (identity == Some((created, active))).then_some(super::LaunchMode::Workspace);
+                assert_eq!(record.mode, expected, "{record:?}");
+            }
+            if named {
                 let [entry] = entries.entries.as_slice() else {
                     panic!("{:?}", entries.entries);
                 };
@@ -2419,7 +2484,7 @@ mod tests {
             } else {
                 assert!(
                     entries.entries.is_empty(),
-                    "eonbase appeared as a window: {:?}",
+                    "unnamed peer appeared in the workspace summary: {:?}",
                     entries.entries
                 );
             }
