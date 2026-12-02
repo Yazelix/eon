@@ -5,6 +5,9 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- On Wayland, Venus stays responsive while native paste waits for clipboard
+  text. It shows a refusal during reattach and drops pending text when the
+  target changes (`eon-k6p3g`).
 - On macOS, `eon update`'s `[y/N]` question waits for the answer instead of
   keeping a CPU core busy (`eon-n7gc3`).
 - Eon's private state files and locks are opened without following links or

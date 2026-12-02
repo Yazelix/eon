@@ -59,6 +59,11 @@ Rune bounds every pipe one worker call reads by one deadline and reports
 `HostFailure`, which Venus shows as its existing unavailable-text notice.
 [Read deadline](https://github.com/Yazelix/eon-rune/blob/a865358c1cbab00e54bbc1ef585c5dcf55c4a7a5/crates/rune/src/clipboard/wayland.rs#L29-L65).
 
+Shipping Winit keeps `wl-clipboard-rs 0.9.3` for offer selection on a Venus
+worker. The worker waits on the provider pipe with `rustix::event::poll`
+under the same five-second deadline. Both hosts return the read result to
+Venus's event loop for target admission and semantic paste.
+
 ## Rune list dialogs
 
 At the `3bff6449` pin, Rune's

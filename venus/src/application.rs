@@ -560,8 +560,10 @@ impl SelectionGate {
 #[derive(Debug)]
 enum UserEvent {
     AccessKit(AccessKitEvent),
+    #[cfg(any(target_os = "linux", feature = "candidate-rune", test))]
+    PasteRead(PasteResult),
     #[cfg(feature = "candidate-rune")]
-    RuneClipboard(rune_host::Clipboard),
+    RuneClipboardWritten(u64, NativeClipboard, bool),
     Exit,
     Present,
     Transport,
@@ -865,10 +867,6 @@ struct RuneWindow {
     title: RefCell<Option<String>>,
     ime_area: Cell<Option<PhysicalCaretArea>>,
     #[cfg(feature = "candidate-rune")]
-    reading_paste: Cell<bool>,
-    #[cfg(feature = "candidate-rune")]
-    paste_target: Cell<Option<(u64, u64)>>,
-    #[cfg(feature = "candidate-rune")]
     clipboard_writes: Cell<usize>,
     #[cfg(feature = "candidate-rune")]
     dialog_font: RefCell<Option<crate::rune_candidate::dialog::Font>>,
@@ -909,11 +907,6 @@ impl RuneWindow {
         self.ime_area.set(allowed.then(|| {
             area.unwrap_or((PhysicalPosition::new(0.0, 0.0), PhysicalSize::new(1.0, 1.0)))
         }));
-    }
-
-    #[cfg(feature = "candidate-rune")]
-    fn retire_paste(&self) {
-        self.paste_target.set(None);
     }
 
     fn request_redraw(&self) {
@@ -2052,6 +2045,9 @@ struct Application {
     /// Counts replacements of the selected terminal's attachment, so events drained from one
     /// are never applied to the next, even on the same endpoint.
     attachments: u64,
+    reading_paste: bool,
+    /// A retired read keeps its slot until completion.
+    paste_target: Option<(u64, u64)>,
     /// The selected terminal's presented identity, which pairs its input; column output
     /// repaints without changing it.
     presentation: PresentationState,
@@ -2230,6 +2226,8 @@ impl Application {
             initial_scale_pending,
             window: None,
             attachments: 0,
+            reading_paste: false,
+            paste_target: None,
             workspace_transport: None,
             workspace_model: WorkspaceModel::default(),
             input: InputState::default(),
@@ -2406,6 +2404,7 @@ impl Application {
 
     /// Clears attachment-bound input and returns any focus loss for the outgoing transport.
     fn reset_terminal_interaction(&mut self) -> Option<ClientMessage> {
+        self.paste_target = None;
         self.terminal.terminal_scroll.reset();
         self.terminal.selection_scroll.reset();
         self.terminal.pending_viewport = None;
@@ -2865,11 +2864,7 @@ impl Application {
     /// The inbox and the close prompt draw over it, as in `dialog_scene`.
     fn pointer_outside_viewer(&self) -> bool {
         #[cfg(feature = "candidate-rune")]
-        if self
-            .window
-            .as_ref()
-            .is_some_and(|state| state.native.is_rune())
-        {
+        if let Some(NativeWindow::Rune(_)) = self.window.as_ref().map(|state| &state.native) {
             return self
                 .presented_rune_dialog(DialogKindTag::Shortcuts)
                 .is_some_and(|receipt| {
@@ -3289,6 +3284,9 @@ impl Application {
         }
         let is_terminal_focused =
             terminal_focused(self.window_focused, self.workspace_focus) && !self.dialog_open();
+        if !is_terminal_focused {
+            self.paste_target = None;
+        }
         let message = self.input.terminal_focus(is_terminal_focused);
         if was_terminal_focused != is_terminal_focused {
             self.send(message);
@@ -4072,6 +4070,7 @@ impl Application {
             terminal_focused(self.window_focused, self.workspace_focus) && !self.dialog_open();
         if was_focused != is_focused {
             if !is_focused {
+                self.paste_target = None;
                 self.cancel_pointer_sequence();
             }
             let message = self.input.terminal_focus(is_focused);
@@ -5175,6 +5174,9 @@ impl Application {
                 unreachable!("workspace notifications return above")
             }
         };
+        if self.input_locked() {
+            self.paste_target = None;
+        }
         if dialog_changed {
             self.dialog = None;
             self.presentation.invalidate();
@@ -6594,8 +6596,9 @@ impl Application {
         let scrollback_rect = self.scrollback_rect(workspace.as_deref());
         let workspace_focus = self.workspace_focus;
         let ime_allowed = self.terminal_ime_allowed();
-        #[cfg(feature = "candidate-rune")]
-        let retire_paste = !ime_allowed || self.input_locked();
+        if !ime_allowed || self.input_locked() || self.window.is_none() {
+            self.paste_target = None;
+        }
         let pointer_icon = self.pointer_icon(
             dialog.is_some() || hosted && self.dialog_open(),
             scrollback_rect,
@@ -6650,10 +6653,6 @@ impl Application {
             }
         };
         state.sync_ime(ime_allowed, caret);
-        #[cfg(feature = "candidate-rune")]
-        if retire_paste && let NativeWindow::Rune(window) = &state.native {
-            window.retire_paste();
-        }
         state.set_cursor(pointer_icon);
         if let Some((accessibility, adapter)) = state.native.accessibility() {
             accessibility.update(
@@ -6942,31 +6941,79 @@ impl Application {
     }
 
     fn paste_clipboard(&mut self) {
-        if !self.terminal_text_allowed() {
+        if !self.begin_paste() {
             return;
         }
         #[cfg(feature = "candidate-rune")]
-        if rune_host::read_clipboard(self) {
+        if self
+            .window
+            .as_ref()
+            .is_some_and(|state| state.native.is_rune())
+        {
+            rune_host::read_clipboard(self.events.clone());
             return;
         }
-        if !self.terminal.model.is_attached() {
-            return;
-        }
-        self.complete_paste(read_native_clipboard().and_then(clipboard_paste_message));
+        #[cfg(target_os = "linux")]
+        self.read_winit_paste(|| read_native_clipboard().and_then(clipboard_paste_message));
+        #[cfg(target_os = "macos")]
+        self.finish_paste(read_native_clipboard().and_then(clipboard_paste_message));
     }
 
-    fn complete_paste(&mut self, result: std::result::Result<ClientMessage, String>) {
+    fn paste_target(&self) -> Option<(u64, u64)> {
+        self.window.as_ref()?;
+        self.terminal.transport.as_ref()?;
+        let attachment = self.terminal.model.image_attachment()?;
+        (self.terminal_ime_allowed() && !self.input_locked())
+            .then_some((self.attachments, attachment))
+    }
+
+    fn begin_paste(&mut self) -> bool {
+        if !self.terminal_text_allowed() {
+            return false;
+        }
+        let reason = match self.paste_target() {
+            None => "no focused terminal is ready to receive paste.",
+            Some(_) if self.reading_paste => "A native paste is already pending",
+            Some(target) => {
+                self.paste_target = Some(target);
+                self.reading_paste = true;
+                return true;
+            }
+        };
+        self.refuse_paste(reason);
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_winit_paste(&mut self, read: impl FnOnce() -> PasteResult + Send + 'static) {
+        let events = self.events.clone();
+        let worker = thread::Builder::new().name("venus-paste".into());
+        if let Err(error) = worker.spawn(move || {
+            events.send(UserEvent::PasteRead(read()));
+        }) {
+            self.finish_paste(Err(error.to_string()));
+        }
+    }
+
+    fn finish_paste(&mut self, result: PasteResult) {
+        self.reading_paste = false;
+        let target = self.paste_target.take();
+        if target.is_none() || target != self.paste_target() {
+            return;
+        }
         match result {
             Ok(message) => {
                 self.send(message);
             }
-            Err(error) => {
-                self.terminal
-                    .model
-                    .set_venus_notice(LocalNoticeSource::Clipboard, clipboard_paste_notice(error));
-                self.refresh_client_view();
-            }
+            Err(error) => self.refuse_paste(error),
         }
+    }
+
+    fn refuse_paste(&mut self, reason: impl std::fmt::Display) {
+        self.terminal
+            .model
+            .set_venus_notice(LocalNoticeSource::Clipboard, clipboard_paste_notice(reason));
+        self.refresh_client_view();
     }
 
     fn send_resize(&mut self) {
@@ -6994,7 +7041,7 @@ impl Application {
         self.send(ClientMessage::Resize(size));
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     fn status(&self) -> String {
         let workspace = self.workspace_scene();
         self.status_for(
@@ -7360,6 +7407,7 @@ impl Application {
             }
             Err(error) => {
                 if state.renderer.device_lost() {
+                    self.paste_target = None;
                     state.sync_ime(false, None);
                     native_ime_message(&mut self.input, &mut self.terminal.model, Ime::Disabled);
                 }
@@ -7580,6 +7628,7 @@ impl Application {
         match event {
             WindowEvent::CloseRequested => self.request_close(),
             WindowEvent::Destroyed => {
+                self.paste_target = None;
                 self.native_requests.exit = true;
             }
             WindowEvent::Resized(size) => {
@@ -7731,6 +7780,7 @@ impl Application {
                     .cancel(&mut self.terminal.pending_viewport);
                 state.renderer.reset_cursor_animation();
                 if !focused {
+                    self.paste_target = None;
                     self.links.focus = None;
                     self.cancel_pointer_sequence();
                 }
@@ -8304,8 +8354,12 @@ impl Application {
         mut native: impl FnMut(&mut Self, NativeRequest),
     ) {
         match event {
+            #[cfg(any(target_os = "linux", feature = "candidate-rune", test))]
+            UserEvent::PasteRead(result) => self.finish_paste(result),
             #[cfg(feature = "candidate-rune")]
-            UserEvent::RuneClipboard(result) => rune_host::complete_clipboard(self, result),
+            UserEvent::RuneClipboardWritten(attachment, target, success) => {
+                rune_host::clipboard_written(self, attachment, target, success);
+            }
             UserEvent::WindowCommandFailed(detail) => {
                 self.terminal
                     .model
@@ -9611,12 +9665,17 @@ fn pointer_sequence_needs_cancel(
     selecting
 }
 
-fn clipboard_paste_message(input: impl Read) -> std::result::Result<ClientMessage, String> {
+type PasteResult = std::result::Result<ClientMessage, String>;
+
+fn clipboard_paste_message(input: impl Read) -> PasteResult {
     let mut text = Vec::new();
     input
         .take(session::MAX_PASTE_BYTES as u64 + 1)
         .read_to_end(&mut text)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::TimedOut => CLIPBOARD_UNAVAILABLE.into(),
+            _ => error.to_string(),
+        })?;
     check_clipboard_paste_size(text.len())?;
     std::str::from_utf8(&text).map_err(|_| CLIPBOARD_INVALID_UTF8.to_string())?;
     Ok(ClientMessage::Paste(text))
@@ -9634,6 +9693,7 @@ fn check_clipboard_paste_size(size: usize) -> std::result::Result<(), String> {
 
 const CLIPBOARD_EMPTY: &str = "The native clipboard contains no text";
 const CLIPBOARD_INVALID_UTF8: &str = "stream did not contain valid UTF-8";
+const CLIPBOARD_UNAVAILABLE: &str = "Native clipboard text is unavailable";
 
 fn clipboard_paste_limit() -> String {
     format!(
@@ -9695,12 +9755,43 @@ fn release_command_q() {
 }
 
 #[cfg(target_os = "linux")]
+struct ClipboardPipe<R> {
+    pipe: R,
+    deadline: Instant,
+}
+
+#[cfg(target_os = "linux")]
+impl<R: Read + AsFd> Read for ClipboardPipe<R> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+        let mut ready = [PollFd::new(&self.pipe, PollFlags::IN)];
+        loop {
+            let left = self.deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let timeout = Timespec::try_from(left).expect("paste deadline fits a timespec");
+            match poll(&mut ready, Some(&timeout)) {
+                Ok(0) | Err(rustix::io::Errno::INTR) => {}
+                Ok(_) if Instant::now() < self.deadline => return self.pipe.read(bytes),
+                Ok(_) => return Err(io::ErrorKind::TimedOut.into()),
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn read_native_clipboard() -> std::result::Result<impl Read, String> {
     use wl_clipboard_rs::paste::{self, ClipboardType, MimeType, Seat};
 
     let (pipe, _) = paste::get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Text)
         .map_err(|error| error.to_string())?;
-    Ok(pipe)
+    Ok(ClipboardPipe {
+        pipe,
+        deadline: Instant::now() + Duration::from_secs(5),
+    })
 }
 
 #[cfg(target_os = "macos")]

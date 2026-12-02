@@ -1205,37 +1205,26 @@ fn paste_requires_current_focus_attachment_and_device() {
     let stream = peer.orbit.accept();
     attach_fixture(&peer, &stream, &mut host, NATIVE);
     actions_until_marker(&mut host, &stream);
-    let arm = |host: &Host| {
-        let window = host.rune_window().unwrap();
-        window.reading_paste.set(true);
-        window.paste_target.set(paste_target(&host.app));
-    };
+    let arm = |host: &mut Host| assert!(host.app.begin_paste());
     let finish = |host: &mut Host, text: &str| {
         host.user_event(
-            UserEvent::RuneClipboard(Clipboard::Read(Outcome::Text(text.into()))),
+            UserEvent::PasteRead(paste_result(Outcome::Text(text.into()))),
             &mut Tx::default(),
         )
     };
-    arm(&host);
-    assert!(read_clipboard(&mut host.app));
-    assert!(
-        host.app
-            .terminal
-            .model
-            .notice()
-            .unwrap()
-            .contains("already pending")
-    );
+    arm(&mut host);
+    host.app.paste_clipboard();
+    assert!(host.app.status().contains("already pending"));
     on_focus(&mut host, false, &mut Tx::default());
     on_focus(&mut host, true, &mut Tx::default());
-    assert!(host.rune_window().unwrap().reading_paste.get());
+    assert!(host.app.reading_paste);
     finish(&mut host, "old focus");
-    arm(&host);
+    arm(&mut host);
     host.app.attachments += 2;
     finish(&mut host, "old selection");
     assert!(actions_until_marker(&mut host, &stream).is_empty());
 
-    arm(&host);
+    arm(&mut host);
     finish(&mut host, "current");
     assert_eq!(
         actions_until_marker(&mut host, &stream),
@@ -1243,14 +1232,14 @@ fn paste_requires_current_focus_attachment_and_device() {
     );
 
     for text in [String::new(), "x".repeat(session::MAX_PASTE_BYTES + 1)] {
-        arm(&host);
+        arm(&mut host);
         finish(&mut host, &text);
         assert!(host.app.terminal.model.notice().is_some());
     }
     assert!(actions_until_marker(&mut host, &stream).is_empty());
 
     // Reaching the native paste path would report the overlapping read.
-    arm(&host);
+    arm(&mut host);
     let prior = host.app.terminal.model.notice().map(str::to_owned);
     let window = host.app.window.as_ref().unwrap();
     window.renderer.lose_device_for_test();
@@ -1269,10 +1258,7 @@ fn a_clipboard_completion_follows_the_originating_column() {
     let attachment = host.app.terminal.model.image_attachment().unwrap();
     let column = std::mem::replace(&mut host.app.terminal, TerminalView::new(None));
     host.app.column_views.push(column);
-    complete_clipboard(
-        &mut host.app,
-        Clipboard::Written(attachment, NativeClipboard::Both, false),
-    );
+    clipboard_written(&mut host.app, attachment, NativeClipboard::Both, false);
     assert!(host.app.terminal.model.notice().is_none());
     assert!(
         host.app.column_views[0]
