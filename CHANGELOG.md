@@ -5,6 +5,9 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- On Wayland, Venus stays responsive while native paste waits for clipboard
+  text. It shows a refusal during reattach and drops pending text when the
+  target changes (`eon-k6p3g`).
 - Eon ships Orbit and Venus as `eon-orbit` and `eon-venus`. Standalone
   Orbit and Venus use `$XDG_RUNTIME_DIR/eon-orbit/orbit.sock` with an absolute
   runtime directory, or `/tmp/eon-orbit-UID/orbit.sock` otherwise

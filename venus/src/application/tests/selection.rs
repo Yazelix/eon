@@ -315,6 +315,167 @@ fn selection_gate_waits_for_finish_and_its_authoritative_presentation() {
     assert!(gate.admits(9));
 }
 
+fn paste_app(events: EventSink) -> Application {
+    let args = crate::launch::launch_arguments(["orbit.sock".into()], None).unwrap();
+    let mut app = Application::new(args, events);
+    super::install_noop_window(&mut app);
+    app.window_focused = true;
+    app
+}
+
+fn attach_paste_peer(app: &mut Application, name: &str) -> (super::OrbitPeer, UnixStream) {
+    let peer = super::OrbitPeer::new(name);
+    app.start_orbit(peer.socket.clone());
+    let stream = peer.accept();
+    app.handle_transport(TransportEvent::Server(ServerMessage::Attached));
+    (peer, stream)
+}
+
+fn finish_test_paste(app: &mut Application, text: &str) {
+    let event = UserEvent::PasteRead(Ok(ClientMessage::Paste(text.as_bytes().to_vec())));
+    app.handle_user_event(event, |_, _| {});
+}
+
+#[test]
+fn paste_during_quiet_reattach_shows_a_refusal() {
+    let mut app = paste_app(EventSink::Host(Arc::new(|_| true)));
+    let snapshot = super::chrome::quit_snapshot();
+    app.workspace_model
+        .apply(WorkspaceResponse::Snapshot(snapshot));
+    let (peer, mut old) = attach_paste_peer(&mut app, "paste");
+    assert!(app.begin_paste());
+    assert!(!app.begin_paste());
+    assert!(app.status().contains("already pending"));
+    assert!(super::terminal_input_through_marker(&mut app, &old).is_empty());
+
+    app.resync_terminal_images();
+    assert!(app.status().is_empty());
+    assert!(!app.begin_paste());
+    assert_eq!(
+        app.status(),
+        "Venus could not paste from the native clipboard: no focused terminal is ready to receive paste."
+    );
+    let current = peer.accept();
+    app.handle_transport(TransportEvent::Server(ServerMessage::Attached));
+    assert!(!app.begin_paste());
+    finish_test_paste(&mut app, "late");
+    assert_eq!(old.read(&mut [0]).unwrap(), 0);
+    assert!(super::terminal_input_through_marker(&mut app, &current).is_empty());
+
+    assert!(app.begin_paste());
+    finish_test_paste(&mut app, "界");
+    finish_test_paste(&mut app, "extra completion");
+    assert_eq!(
+        super::terminal_input_through_marker(&mut app, &current),
+        [ClientMessage::Paste("界".as_bytes().to_vec())]
+    );
+}
+
+#[test]
+fn a_paste_retires_when_terminal_eligibility_is_interrupted() {
+    let mut app = paste_app(EventSink::Host(Arc::new(|_| true)));
+    let (_peer, stream) = attach_paste_peer(&mut app, "paste-eligibility");
+    let unlocked = super::chrome::stack_snapshot(&[&["p1"]]);
+    app.workspace_model
+        .apply(WorkspaceResponse::Snapshot(unlocked.clone()));
+    let mut locked = unlocked.clone();
+    locked.input_locked = true;
+    type Transition = fn(&mut Application);
+    let cases: [(&str, Transition); 3] = [
+        ("native focus", |app| {
+            app.route_window_event(WindowEvent::Focused(false));
+            app.route_window_event(WindowEvent::Focused(true));
+        }),
+        ("chrome focus", |app| {
+            app.set_workspace_focus(WorkspaceFocus::Sidebar);
+            app.set_workspace_focus(WorkspaceFocus::Terminal);
+        }),
+        ("dialog", |app| {
+            app.change_dialog(|app| app.shortcut_viewer.open = true);
+            app.change_dialog(|app| app.shortcut_viewer.open = false);
+        }),
+    ];
+    for (cause, transition) in cases {
+        assert!(app.begin_paste(), "{cause}");
+        app.dispatch(transition);
+        finish_test_paste(&mut app, cause);
+        let input = super::terminal_input_through_marker(&mut app, &stream);
+        assert!(input.is_empty(), "{cause}");
+    }
+
+    assert!(app.begin_paste());
+    let batch = [locked, unlocked]
+        .map(|snapshot| WorkspaceEvent::Response(WorkspaceResponse::Snapshot(snapshot)));
+    app.dispatch(|app| app.apply_workspace_events(batch.into()));
+    finish_test_paste(&mut app, "retired by lock");
+    assert!(super::terminal_input_through_marker(&mut app, &stream).is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn wayland_paste_read_leaves_the_event_loop_free() {
+    use std::sync::mpsc;
+
+    let (events, inbox) = mpsc::channel();
+    let mut app = paste_app(EventSink::Host(Arc::new(move |event| {
+        events.send(event).is_ok()
+    })));
+    let (_peer, _stream) = attach_paste_peer(&mut app, "paste-worker");
+    assert!(app.begin_paste());
+    let (entered, started) = mpsc::channel();
+    let (release, wait) = mpsc::channel::<()>();
+    let owner = thread::current().id();
+    app.read_winit_paste(move || {
+        let off_loop = thread::current().id() != owner;
+        entered.send(off_loop).unwrap();
+        if off_loop {
+            wait.recv().unwrap();
+        }
+        Err("provider unavailable".into())
+    });
+    let watchdog = Duration::from_secs(5);
+    let off_loop = started.recv_timeout(watchdog).unwrap();
+    assert!(off_loop, "read ran on the event loop");
+    app.handle_user_event(
+        UserEvent::WindowCommandFailed("another event".into()),
+        |_, _| {},
+    );
+    assert_eq!(app.terminal.model.notice(), Some("another event"));
+    release.send(()).unwrap();
+    let result = std::iter::from_fn(|| inbox.recv_timeout(watchdog).ok())
+        .find(|event| matches!(event, UserEvent::PasteRead(_)))
+        .expect("one clipboard completion");
+    app.handle_user_event(result, |_, _| {});
+    assert!(app.status().ends_with("provider unavailable"));
+    assert!(app.begin_paste());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn wayland_paste_pipe_discards_partial_text_and_preserves_eof() {
+    let (pipe, mut writer) = UnixStream::pair().unwrap();
+    writer.write_all(b"prefix").unwrap();
+    let deadline = Instant::now() + Duration::from_millis(10);
+    let result = clipboard_paste_message(ClipboardPipe { pipe, deadline });
+    assert_eq!(result, Err(CLIPBOARD_UNAVAILABLE.into()));
+    drop(writer);
+
+    let (pipe, mut writer) = UnixStream::pair().unwrap();
+    writer.write_all(b"complete").unwrap();
+    drop(writer);
+    let mut ready = ClipboardPipe {
+        pipe,
+        deadline: Instant::now(),
+    };
+    let expired = ready.read(&mut [0]).unwrap_err();
+    assert_eq!(expired.kind(), io::ErrorKind::TimedOut);
+    ready.deadline = Instant::now() + Duration::from_secs(5);
+    assert_eq!(
+        clipboard_paste_message(ready),
+        Ok(ClientMessage::Paste(b"complete".to_vec()))
+    );
+}
+
 #[test]
 fn native_clipboard_text_becomes_one_bounded_semantic_paste() {
     let text = "first\n界\0second";
