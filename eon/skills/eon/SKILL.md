@@ -230,7 +230,8 @@ Across EONW versions, session commands, events and reload run with the target
 window's recorded build, preserving its output and supported commands. An
 unavailable recorded build exits 4 and suggests opening a new window; do not
 restart a live supervisor to work around it.
-Run `eon --help` for the command list, or `eon pane --help` for one family.
+Run `eon -h all` for the full command list, targeting and exit status guidance.
+Run `eon pane -h` for the family or `eon pane send -h` for send rules.
 
 ## Read a pane's screen
 

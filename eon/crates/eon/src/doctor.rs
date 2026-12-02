@@ -164,7 +164,7 @@ pub(crate) fn run(arguments: &[OsString], invoked: Build, inputs: &Inputs) -> u8
         [] => false,
         [flag] if flag == "--json" => true,
         _ => {
-            eprintln!("eon: invalid doctor arguments\nRun eon --help for commands and examples.");
+            eprintln!("eon: invalid doctor arguments\nRun eon --help for help.");
             return 2;
         }
     };

@@ -164,8 +164,8 @@ eon window ls            # list running windows
 eon window stop ID       # end one window's terminals
 ```
 
-`eon --help` lists every command. `eon versions` reports the pinned component
-graph.
+`eon --help` lists common commands. Run `eon -h all` for the full index.
+`eon versions` reports the pinned component graph.
 
 An optional, third-party [binary cache](docs/DISTRIBUTION.md#optional-binary-cache)
 can avoid local builds for the `edge` and release builds it holds. It pins the

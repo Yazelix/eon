@@ -285,10 +285,12 @@ Paths below are relative to the repository root.
 - **Agent parity:** The CLI is the agent's projection of every Runtime session action.
   Each EONW `Action` a client can send has a CLI command or a named exception;
   `runtime/crates/eon-runtime/src/cli/parity.rs` maps them, and its test checks
-  that each session command parses to its action and each lifecycle command is
-  in `eon --help`. Venus-local view state is listed as an exception and has no
-  EONW action. See [Humans and Agents](AGENT-RULES.md#humans-and-agents). Open
+  each action's CLI path against the full index and checks how action commands
+  parse. Venus-local view state is listed as an exception and has no EONW
+  action. See [Humans and Agents](AGENT-RULES.md#humans-and-agents). Open
   gaps: `eon-agent-parity-a9g0`.
+- **CLI discovery** draws on Git and GitHub CLI. One Runtime catalog feeds
+  the common command list, full index and command-specific usage.
 
 ### Runtime and supervisor lifecycle
 

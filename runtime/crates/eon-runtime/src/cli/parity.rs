@@ -32,8 +32,7 @@ enum CliPath {
     /// These arguments parse to exactly this action.
     Command(Vec<OsString>),
     /// This `lifecycle_command` sends the action or reads what it returns. It
-    /// has no parse step to check, so the test checks only its `eon --help`
-    /// entry; the mapping itself is reviewed.
+    /// has no parse step to check, so the test checks its full-index entry.
     Lifecycle(&'static str),
     /// No command: why, naming the open bead that adds one.
     Exception(&'static str),
@@ -469,7 +468,28 @@ fn every_eonw_action_has_a_cli_path_or_a_named_exception() {
             });
         }
     }
-    let help = help_text("0", false);
+    let help = help_text("0", false, true);
+    let indexed = |path: &str| {
+        assert!(
+            help.lines().any(|line| line
+                .strip_prefix("  ")
+                .and_then(|row| row.split_once("  "))
+                .is_some_and(|(entry, _)| entry == path)),
+            "{path} is not in eon -h all"
+        );
+    };
+    let indexed_argv = |arguments: &[OsString]| {
+        let family = arguments[0].to_str().unwrap();
+        match family {
+            "tab" | "pane" | "column" | "popup" | "sidebar" | "files" => {
+                indexed(&format!("{family} {}", arguments[1].to_str().unwrap()));
+            }
+            "session" if arguments.get(1).is_some_and(|word| word != "--id") => {
+                indexed(&format!("{family} {}", arguments[1].to_str().unwrap()));
+            }
+            _ => indexed(family),
+        }
+    };
     for action in samples {
         let path = cli_path(&action);
         if matches!(action, Action::InvokePopup { .. }) {
@@ -481,6 +501,7 @@ fn every_eonw_action_has_a_cli_path_or_a_named_exception() {
         match path {
             // The parse `execute` runs: its first-word gate, target flags, then the action.
             CliPath::Command(arguments) => {
+                indexed_argv(&arguments);
                 assert!(control_command(&arguments[0]), "{arguments:?}");
                 let parsed =
                     parse_workspace_target_arguments(&arguments).and_then(|(arguments, _)| {
@@ -495,12 +516,9 @@ fn every_eonw_action_has_a_cli_path_or_a_named_exception() {
                     "{arguments:?}"
                 );
             }
-            CliPath::Lifecycle(command) => assert!(
-                help.lines()
-                    .any(|line| line.trim_start().starts_with(&format!("{command} "))),
-                "{command} is not in eon --help"
-            ),
+            CliPath::Lifecycle(command) => indexed(command),
             CliPath::Send(arguments) => {
+                indexed_argv(&arguments);
                 assert!(control_command(&arguments[0]), "{arguments:?}");
                 let send = parse_workspace_target_arguments(&arguments)
                     .and_then(|(arguments, _)| parse_pane_send_arguments(&arguments))
@@ -535,6 +553,7 @@ fn every_eonw_action_has_a_cli_path_or_a_named_exception() {
                 );
             }
             CliPath::Hide(arguments) => {
+                indexed_argv(&arguments);
                 assert!(control_command(&arguments[0]), "{arguments:?}");
                 let (popup, json) = parse_workspace_target_arguments(&arguments)
                     .and_then(|(arguments, _)| parse_popup_hide_arguments(&arguments))
@@ -566,6 +585,7 @@ fn every_eonw_action_has_a_cli_path_or_a_named_exception() {
                     }
                 );
                 for (index, arguments) in commands.into_iter().enumerate() {
+                    indexed_argv(&arguments);
                     assert!(control_command(&arguments[0]), "{arguments:?}");
                     let (arguments, _) = parse_workspace_target_arguments(&arguments).unwrap();
                     if let Some(id) = expected_instance {
@@ -599,6 +619,7 @@ fn every_eonw_action_has_a_cli_path_or_a_named_exception() {
                 }
             }
             CliPath::Sidebar(arguments) => {
+                indexed_argv(&arguments);
                 assert!(control_command(&arguments[0]), "{arguments:?}");
                 let parsed = parse_workspace_target_arguments(&arguments)
                     .and_then(|(arguments, _)| parse_sidebar_arguments(&arguments))
@@ -618,10 +639,7 @@ fn every_eonw_action_has_a_cli_path_or_a_named_exception() {
                 {
                     let arguments = [OsString::from(command)];
                     assert!(control_command(&arguments[0]));
-                    assert!(
-                        help.lines()
-                            .any(|line| line.trim_start().starts_with(&format!("{command} ")))
-                    );
+                    indexed(command);
                     assert_eq!(
                         parse_control_arguments(&arguments).unwrap(),
                         (Action::InputLock(operation), false),

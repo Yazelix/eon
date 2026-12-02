@@ -97,6 +97,8 @@ names its socket. CLI JSON names a session `session` and a terminal
   version it finds instead of judging its eligibility.
   Amended on 2026-12-01 (approved by eon-desk, item 4) by `eon-28737`: EON-C3's Anima playback fallback.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: report redaction for XDG base directories.
+  Amended on 2026-12-01 (approved by eon-desk under Lucca's delegation,
+  relayed by eon-lead) by `eon-11iaw`: compact, full and command help.
 - **Consumer:** A user launching Eon or eonbase from one accepted product
   generation.
 - **Trigger:** Eon starts a new composed runtime or adopts an exact live run.
@@ -141,16 +143,18 @@ names its socket. CLI JSON names a session `session` and a terminal
     cursor authority remains.
     Native admission rejects an invalid choice before a new terminal starts;
     rejected reopen preserves the existing terminal and command.
-  - Standalone `eon -h` and `eon --help` print grouped command descriptions and
-    examples to stdout and exit successfully without starting children or
-    preparing configuration/runtime state. `eon FAMILY -h`, `eon FAMILY --help`,
-    `eon FAMILY COMMAND -h` and `eon FAMILY COMMAND --help` print that family's
-    or command's lines from the same descriptions and exit the same way; an
-    unknown family or command remains invalid syntax. Terminal output uses
-    color unless `NO_COLOR` is nonempty or `TERM=dumb`; redirected output has
-    no ANSI escapes.
-    Invalid syntax remains a concise stderr failure pointing to `eon --help`.
-    Child arguments, including Anima help, retain their existing forwarding.
+  - Standalone `eon -h` and `eon --help` print a grouped list of common
+    commands with pointers to the full command index, command help, and the
+    agent skill. `eon -h all` and `eon --help all` print the grouped command
+    index. `eon -h all` and `eon --help all` also print the shared targeting
+    and exit-status/JSON guidance. Appending `-h` or `--help` to a recognized
+    command or family prints its usage and applicable options and notes.
+    These Eon-owned help forms print to stdout and exit successfully without
+    starting children or preparing configuration or runtime state. Invalid
+    syntax remains a concise stderr failure pointing to `eon --help`.
+    Literal operands and child arguments, including Anima help, retain their
+    existing forwarding. Terminal output uses color unless `NO_COLOR` is
+    nonempty or `TERM=dumb`; redirected output has no ANSI escapes.
   - Standalone `eon --skill` prints the agent skill this build ships
     (Eon's `eon/skills/eon/SKILL.md`, embedded at build time) to stdout
     unchanged and exits successfully without starting children or preparing
@@ -1276,6 +1280,8 @@ names its socket. CLI JSON names a session `session` and a terminal
   Amended on 2026-11-26 (approved by eon-desk under Lucca's standing
   2026-11-13 delegation) by `eon-rxdur`: `eon import nova` creates an absent
   Eon `config.toml` from Nova's configuration and otherwise changes no file.
+  Amended on 2026-12-01 (approved by eon-desk under Lucca's delegation,
+  relayed by eon-lead) by `eon-11iaw`: `config.toml` discovery in config help.
 - **Consumer:** People and agents inspecting Eon configuration defaults and
   paths, checking configuration or importing Nova configuration, Eon terminals
   launched under Nushell or Bash,
@@ -1320,7 +1326,7 @@ names its socket. CLI JSON names a session `session` and a terminal
     line on stdout and no stderr output; other arguments exit 2. A root that
     cannot be resolved or created, or a stdout write that fails for any reason
     but a closed pipe, exits 1 with the reason on stderr; a closed stdout pipe
-    still exits 0 with no stderr output. `eon --help` names `config.toml`
+    still exits 0 with no stderr output. `eon config --help` names `config.toml`
     beside `config path` and `config defaults`.
   - `eon import nova [--from PATH] [--dry-run] [--json]` reads Nova's root
     `config.toml`: `PATH`, else the first of `$YAZELIX_CONFIG_HOME/config.toml`,

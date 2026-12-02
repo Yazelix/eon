@@ -48,7 +48,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const EON_USAGE: &str = "invalid command or arguments\nusage: eon [COMMAND]\nRun `eon --help` for commands and examples.";
+const EON_USAGE: &str =
+    "invalid command or arguments\nusage: eon [COMMAND]\nRun `eon --help` for help.";
 const EONBASE_USAGE: &str = "usage: eonbase [--no-decorations] [--application-id ID] -- COMMAND... | attach [GENERATION] | generations [--json] | stop GENERATION [--json]";
 
 /// Immutable product release metadata supplied by the composition.
@@ -1272,7 +1273,7 @@ fn renamed_command(arguments: &[OsString]) -> Option<Error> {
     };
     let old = arguments[0].to_string_lossy();
     Some(Error::usage(format!(
-        "invalid command or arguments\n`eon {old}` is now `eon {new}`\nRun `eon --help` for commands and examples."
+        "invalid command or arguments\n`eon {old}` is now `eon {new}`\nRun `eon --help` for help."
     )))
 }
 
@@ -1328,272 +1329,247 @@ fn print_config_defaults(inputs: &Inputs, json: bool) -> Result<i32, String> {
     Ok(0)
 }
 
-/// `eon --help`'s command rows by section, as (command, description). A row whose command is
-/// empty or starts with spaces continues the row above it.
-const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
-    (
-        "Start",
-        &[
-            ("eon [--dir DIR] [--no-anima]", "Open or present the window"),
-            ("run [--dir DIR] [--no-anima]", "Start a fresh window"),
-            ("  [-- COMMAND...]", "with an exact first command"),
-            ("  --dir DIR", "First tab in DIR: no quick search,"),
-            ("", "no startup animation"),
-            ("  --no-anima", "Skip the startup animation"),
-            (
-                "tutor [list|N|next|--reset]",
-                "Print lessons and save progress",
-            ),
-            ("  [--json]", "Or tutor --help for details"),
-        ],
-    ),
+// Path, index description, and command syntax. Continuations give alternate forms.
+type HelpRow = (&'static str, &'static str, &'static str);
+#[rustfmt::skip]
+const HELP_SECTIONS: &[(&str, &[HelpRow])] = &[
+    ("Start", &[
+        ("eon", "Open or present the window", ""),
+        ("run", "Start a fresh window", "[--dir DIR] [--no-anima] [-- COMMAND...]"),
+        ("tutor", "Print lessons and save progress", ""),
+    ]),
     #[cfg(target_os = "linux")]
-    (
-        "Agents",
-        &[("agent --help", "Choose and run coding agents")],
-    ),
-    (
-        "Windows",
-        &[
-            ("quit [--all] [--json]", "End this window (or every window)"),
-            ("window ls [--json]", "Every running window: ID, name,"),
-            ("", "version, started, terminals,"),
-            ("", "compatible or not"),
-            (
-                "window new [--dir DIR] [--no-anima]",
-                "Open an independent window",
-            ),
-            ("  [--rune-preview]", "Preview: on the Rune client"),
-            ("window attach [ID]", "Reopen a window (no ID: default)"),
-            (
-                "window reload ID [--json]",
-                "Reread config and replace Venus",
-            ),
-            ("", "in a focused window"),
-            (
-                "window stop ID|previous|all [--json]",
-                "End a window, the old-version",
-            ),
-            ("", "ones, or all"),
-            ("keys [--json]", "Show effective shortcuts for"),
-            ("", "this window"),
-            ("lock [--json]", "Pass shortcuts to the terminal"),
-            ("unlock [--json]", "Restore this window's shortcuts"),
-        ],
-    ),
-    (
-        "Sessions",
-        &[
-            ("session ls [--json]", "List this window's sessions"),
-            ("session [--json]", "Inspect the session"),
-            ("session --id ID [--json]", "Inspect an exact window member"),
-            (
-                "session registry [ID] [--json]",
-                "Read this user's registrations",
-            ),
-            (
-                "session registry set-aside [--json]",
-                "Move an invalid registry aside",
-            ),
-            ("events [--json]", "Subscribe to this window's events"),
-            (
-                "  --session SESSION --tab TAB --target ID",
-                "Repeatable filters (AND across,",
-            ),
-            ("  --kind KIND --state STATE", "OR within each flag)"),
-            ("  --after STREAM:SEQ", "Resume, or take a fresh snapshot"),
-            (
-                "session new [--json] [--no-focus]",
-                "Add a session and show it",
-            ),
-            ("session switch SESSION [--json]", "Show session SESSION"),
-            (
-                "session rename [SESSION] NAME [--json]",
-                "Name a session; empty clears",
-            ),
-            (
-                "session close SESSION [--json]",
-                "Stop its terminals and remove it",
-            ),
-        ],
-    ),
-    (
-        "Tabs & panes",
-        &[
-            ("tab create [--json]", "Choose a directory for a new tab"),
-            ("tab create --dir DIR", "Start a tab without quick search"),
-            (
-                "  [--json] [--no-focus] [-- COMMAND...]",
-                "COMMAND needs an Eon terminal",
-            ),
-            (
-                "tab close TAB [--yes] [--json]",
-                "Close any tab of this session",
-            ),
-            (
-                "tab directory TAB [--json] -- DIRECTORY",
-                "Set the tab's launch directory",
-            ),
-            ("tab switch TAB [--json]", "Make TAB the active tab"),
-            ("tab move left|right [--json]", "Move the active tab"),
-            (
-                "pane create [--json] [--no-focus]",
-                "Add a pane to the active tab",
-            ),
-            (
-                "pane create [--json] -- COMMAND...",
-                "Run COMMAND in a new pane",
-            ),
-            (
-                "pane create --tab TAB ...",
-                "Add the pane to tab TAB instead",
-            ),
-            ("edit [--json] -- FILE", "Open FILE in Editor or a pane"),
-            (
-                "files reveal PATH [--tab TAB] [--json]",
-                "Show PATH in the tab's Files",
-            ),
-            ("", "Uses the caller's tab, or the"),
-            ("", "active tab outside Eon."),
-            ("", "Use -- before an option-like path."),
-            (
-                "pane close PANE [--yes] [--json]",
-                "Close any pane of this session",
-            ),
-            (
-                "column close PANE --yes [--json]",
-                "Close the column (Stack) that",
-            ),
-            ("", "holds a pane; without --yes, list"),
-            ("", "what it would stop"),
-            (
-                "pane rename PANE NAME [--tag TAG] [--json]",
-                "Pin a name and optionally tag",
-            ),
-            (
-                "pane rename PANE --clear [--json]",
-                "Restore automatic pane naming",
-            ),
-            (
-                "pane move up|down|left|right [--json]",
-                "Move the selected pane",
-            ),
-            (
-                "pane read PANE|POPUP [--json]",
-                "Print a pane's or popup's text",
-            ),
-            (
-                "pane history PANE|POPUP [--json] [--edit]",
-                "Print a pane's or popup's history",
-            ),
-            (
-                "pane send PANE|POPUP|focused [--enter]",
-                "Paste TEXT, then Enter if asked",
-            ),
-            (
-                "  [--force] [--json] [--stdin | -- TEXT]",
-                "TEXT up to 64 KiB, or Enter alone",
-            ),
-            (
-                "pane send PANE|POPUP|focused --key KEY...",
-                "Press up to 64 named keys in order",
-            ),
-            (
-                "popup show ENTRY [--tab TAB] [--json]",
-                "Start a popup in a tab",
-            ),
-            (
-                "popup hide POPUP [--json]",
-                "Hide a popup as its window would",
-            ),
-            (
-                "sidebar show|hide|toggle [--json]",
-                "Show or hide the agent sidebar",
-            ),
-            (
-                "focus ID|left|right|up|down [--json]",
-                "Focus a pane, popup or navigate",
-            ),
-        ],
-    ),
-    (
-        "Tools & information",
-        &[
-            ("anima [STYLE] [CHILD OPTIONS...]", "Play an animation here"),
-            ("versions", "Show exact component versions"),
-            ("doctor [--json]", "Check the local Eon setup"),
-            ("report", "Print a bug report to paste"),
-            (
-                "update --check [--json]",
-                "Check this install for an update",
-            ),
-            (
-                "update --check --profile ABS --entry NAME",
-                "Check that profile entry",
-            ),
-            (
-                "update --check --prefix ABS",
-                "Check that managed Linux prefix",
-            ),
-            (
-                "update --install --prefix ABS [--yes]",
-                "Install a signed Linux release",
-            ),
-            (
-                "update --install [--yes] [--json]",
-                "Update one profile entry or prefix",
-            ),
-            ("config path", "Create the config root and print"),
-            ("", "its config.toml path"),
-            ("config dir", "Create and print the config root"),
-            ("config defaults [--json]", "Print config.toml defaults"),
-            ("config schema --json", "Describe configuration keys"),
-            ("config check [--json]", "Check config.toml offline"),
-            (
-                "import nova [--from PATH]",
-                "Map Nova settings into config.toml",
-            ),
-            ("  [--dry-run] [--json]", "without replacing any file"),
-            ("--skill", "Print this build's agent skill"),
-            ("-V, --version", "Print this build's Eon version"),
-            ("-h, --help", "Show this help; after a command,"),
-            ("", "only that command's lines"),
-        ],
-    ),
+    ("Agents", &[("agent", "Choose and run coding agents", "")]),
+    ("Windows", &[
+        ("window ls", "List running windows", "[--json]"),
+        ("window new", "Open an independent window", "[--dir DIR] [--no-anima] [--rune-preview]"),
+        ("window attach", "Reopen a window", "[ID]"),
+        ("window reload", "Reload config and Venus in a focused window", "ID [--json]"),
+        ("window stop", "Stop windows and their terminals", "ID|previous|all [--json]"),
+        ("quit", "Quit this window or all full-Eon windows", "[--all] [--json]"),
+    ]),
+    ("Sessions", &[
+        ("session", "Inspect the session", "[--id ID] [--json]"),
+        ("session ls", "List this window's sessions", "[--json]"),
+        ("session registry", "Read this user's registrations", "[ID] [--json]"),
+        ("session registry set-aside", "Move an invalid registry aside", "[--json]"),
+        ("session new", "Add a session and show it", "[--name NAME] [--no-focus] [--json]"),
+        ("session switch", "Show a session", "SESSION|--id ID [--json]"),
+        ("session rename", "Name a session (empty clears it)", "[SESSION|--id ID] NAME [--json]"),
+        ("session close", "Stop a session's terminals and remove it", "SESSION|--id ID [--json]"),
+        (
+            "events", "Subscribe to this window's events",
+            "[--json]
+  [--session SESSION] [--tab TAB] [--target ID] [--kind KIND]
+  [--state STATE] [--after STREAM:SEQ]",
+        ),
+    ]),
+    ("Tabs & panes", &[
+        (
+            "tab create", "Open a tab or choose its directory",
+            "[--json]
+tab create --dir DIR [--json] [--no-focus] [-- COMMAND...]",
+        ),
+        ("tab close", "Close a tab of this session", "TAB [--yes] [--json]"),
+        ("tab directory", "Set the tab's launch directory", "TAB [--json] -- DIRECTORY"),
+        ("tab switch", "Make TAB the active tab", "TAB [--json]"),
+        ("tab move", "Move the active or calling tab", "left|right [--json]"),
+        (
+            "pane create", "Open a pane or run a command in it",
+            "[--tab TAB] [--no-focus] [--json] [-- COMMAND...]",
+        ),
+        ("pane close", "Close a pane of this session", "PANE [--yes] [--json]"),
+        (
+            "pane rename", "Pin a name and optionally tag",
+            "PANE NAME [--tag TAG] [--json]
+pane rename PANE --clear [--json]",
+        ),
+        ("pane move", "Move the selected or calling pane", "up|down|left|right [--json]"),
+        ("pane read", "Print a pane's or popup's text", "PANE|POPUP [--json]"),
+        ("pane history", "Print or edit retained terminal text", "PANE|POPUP [--json] [--edit]"),
+        (
+            "pane send", "Paste text or press keys",
+            "PANE|POPUP|focused [--enter]
+  [--force] [--json] [--stdin | -- TEXT]
+pane send PANE|POPUP|focused --key KEY [--key KEY ...] [--force] [--json]",
+        ),
+        ("column close", "Close the column (Stack) holding a pane", "PANE [--yes] [--json]"),
+    ]),
+    ("Popups & focus", &[
+        ("popup show", "Start a popup in a tab", "ENTRY [--tab TAB] [--json]"),
+        ("popup hide", "Dismiss a popup", "POPUP [--json]"),
+        ("files reveal", "Show PATH in the tab's Files", "PATH [--tab TAB] [--json]"),
+        ("sidebar show", "Show the agent sidebar", "[--json]"),
+        ("sidebar hide", "Hide the agent sidebar", "[--json]"),
+        ("sidebar toggle", "Toggle the agent sidebar", "[--json]"),
+        ("focus", "Focus a pane, popup or direction", "ID|left|right|up|down [--json]"),
+        ("lock", "Pass shortcuts to the terminal", "[--json]"),
+        ("unlock", "Restore this window's shortcuts", "[--json]"),
+    ]),
+    ("Tools & information", &[
+        ("edit", "Open a file in the configured editor", "[--json] -- FILE"),
+        ("keys", "Show this window's effective shortcuts", "[--json]"),
+        ("anima", "Play an animation here", ""),
+        ("doctor", "Check the local Eon setup", "[--json]"),
+        ("report", "Print a redacted bug report to paste", ""),
+        (
+            "update", "Check or update this installation",
+            "--check [--json]
+update --install [--yes] [--json]",
+        ),
+        // The bare family is a navigation hint in compact help.
+        ("config", "Manage configuration", ""),
+        ("config path", "Create config root and print config.toml path", ""),
+        ("config dir", "Create and print the config root", ""),
+        ("config defaults", "Print config.toml defaults", "[--json]"),
+        ("config schema", "Describe configuration keys", "--json"),
+        ("config check", "Check config.toml offline", "[--json]"),
+        (
+            "import nova", "Map Nova settings into config.toml",
+            "[--from PATH] [--dry-run] [--json]",
+        ),
+        ("versions", "Show exact component versions", ""),
+    ]),
+    ("Options", &[
+        ("-V, --version", "Print this build's Eon version", ""),
+        ("--skill", "Print this build's agent skill", ""),
+        ("-h, --help", "Show help", ""),
+    ]),
 ];
 
-/// Answers `-h` or `--help` alone or after up to three command words: `eon FAMILY --help` and
-/// `eon FAMILY COMMAND --help` print the rows of `eon --help` whose command starts with those
-/// words, and one or two words no row starts with are invalid. Operands, as in `run -- --help`
-/// or a third word no row starts with, and Anima's own help are not help here.
+#[rustfmt::skip]
+const COMMON_HELP: &[&str] = &[
+    "eon", "run", "agent", "window ls", "window new", "window attach", "window stop", "quit",
+    "edit", "keys", "update", "config", "report", "versions", "-V, --version", "--skill", "-h, --help",
+];
+
+#[rustfmt::skip]
+const HELP_NOTES: &[(&[&str], &str)] = &[
+    (&["run"], "eon [--dir DIR] [--no-anima] opens or presents the current window.
+--dir DIR opens the first tab in DIR without quick search or startup animation.
+--no-anima skips startup animation. Give an exact first command after --.
+Example: eon run -- eon-nu -c 'print hello'"),
+    (&["window", "window attach", "window reload", "window stop"],
+        "Window IDs: default, a generation's hex ID, an independent window's ID,
+or any unique prefix of 4+ characters. Pass --window ID before any -- on
+session commands. An independent window uses the same selection as attach.
+default selects this build's running window or the only running window in
+the default namespace. Pick an ID if several older ones run. Attach defaults to
+default. Alt+Shift+D detaches. Closing the window or eon quit stops its runs."),
+    (&["window ls"], "window ls shows IDs, names, versions, start times, live terminal counts and
+whether the window is compatible or not. Example: eon window ls --json"),
+    (&["window new"], "--rune-preview opens the window in the Rune preview. See eon run -h for
+--dir and --no-anima."),
+    (&["window stop"], "Use previous for windows started by another build or all for every window.
+Bulk Stop reports peers whose product is unknown and continues."),
+    (&["quit"], "Quit targets the caller's window. Outside Eon it targets the only full-Eon
+window, lists choices when several run, or refuses if a peer's product is
+unknown. It asks about other busy terminals. --all attempts each identified
+full-Eon window and reports refusals for unidentified peers."),
+    (&["events"], "Repeat filters for OR within a flag and AND across flags. --after resumes
+after STREAM:SEQ or takes a fresh snapshot."),
+    (&["session", "session switch", "session rename", "session close"],
+        "SESSION is a session ID (s1, s2, ...) or exact name. With --id, use the full
+persistent_id of a member of the selected window."),
+    (&["session registry"], "The host registry is readable without a window and says nothing about liveness."),
+    (&["session registry set-aside"], "An invalid registry moves aside unchanged. A valid or absent one is left alone."),
+    (&["session new"], "--no-focus keeps the shown session. The reply gives the local ID in created
+and durable ID in created_persistent_id. Inspect after an uncertain result
+before retrying."),
+    (&["tab create"], "Without --dir, choose a directory. An exact COMMAND needs an Eon terminal."),
+    (&["pane create"], "Create a pane in the caller's tab, or in the active tab outside Eon.
+--no-focus keeps pane selection and any popup. With --tab, the pane goes in
+that tab and the active tab and shown session stay as they are."),
+    (&["tab close", "pane close"], "Busy tab/pane closes ask in human mode and require --yes with --json.
+At a prompt, an answer other than yes cancels, with exit 1 (not-confirmed)
+when stdin is not a terminal."),
+    (&["column close"], "Without --yes, list the terminals it would stop and exit 1 (not-confirmed).
+Column close never reads stdin."),
+    (&["pane rename"], "--clear restores automatic pane naming."),
+    (&["pane read", "pane history", "pane send"], "Read, history and send reach hidden sessions and obey [agents] terminal_access."),
+    (&["pane history"], "--edit opens history in a Scrollback popup in the shown session's active tab."),
+    (&["pane send"], "Paste up to 64 KiB, or use --enter alone. --enter waits for the configured
+[agents] send_enter_delay_ms before pressing Enter. --force bypasses the typing
+refusal only. focused targets the person's keyboard-focused terminal. Eon
+refuses an unknown or unfocused window or missing terminal focus. Enter after
+a focused send requires the same focused terminal after the delay.
+Use up to 64 --key options, in order, without TEXT, --stdin or --enter.
+KEY is escape, enter, tab, backspace, space, up, down, left, right, home, end,
+pageup, pagedown, insert, delete, f1-f12 or one character. It can begin with
+shift+, ctrl+, alt+ or super+."),
+    (&["popup show"], "Start an entry only when its tab has no instance of it. Use focus uN for an
+existing popup and popup hide uN to dismiss it. --tab keeps the active tab
+and shown session. Omit it to use the active tab. Popup focus selects its tab.
+Show and focus leave desktop focus alone and never replace a transient popup.
+Scrollback show and focus obey [agents] terminal_access, even without a caller."),
+    (&["popup hide"], "A keep-alive popup keeps running. A transient one stops. Hiding a pending
+tab's Files popup starts its first terminal."),
+    (&["focus"], "Use focus uN to select an existing popup. See eon popup -h for popup rules."),
+    (&["files reveal"], "Uses the caller's tab, or the active tab outside Eon. Use -- before an
+option-like path."),
+    (&["edit"], "The packaged Helix Editor popup is the default. Set [editor] open_in = \"pane\"
+for a new pane."),
+    (&["update"], "Either mode accepts --profile ABS --entry NAME or --prefix ABS.
+On Linux, --install --prefix installs a signed release into a managed prefix.
+Installing in JSON mode or without a terminal requires --yes and an explicit
+or configured target. The install reports the target on stderr."),
+    (&["import nova"], "--dry-run prints what would be imported without replacing any file."),
+];
+
+const SHARED_HELP: &str = "
+Targeting
+Inside Eon, session commands use the supervisor and session of EON_TERMINAL.
+Pane creation and moves, and tab moves, retain their calling-tab rules.
+Tab, pane and column close IDs resolve in the caller's session, otherwise the
+shown one. Explicit --window ID still validates EON_TERMINAL. See eon window -h
+for ID selection. To address another window, clear EON_TERMINAL and EON_TAB or
+run outside Eon. Session commands, events and reload use the window's build
+when EONW differs.
+
+Exit status and JSON
+0 success, 1 refused or failed, 2 invalid command or arguments,
+3 target not found or ambiguous window prefix, 4 Eon unreachable,
+5 person typing (nothing sent), 130 interrupted. Install updates and child
+commands can have separate exit codes. Bulk Stop uses the largest status.
+Declining a confirmation at a terminal exits 0. When a command reads consent
+from nonterminal stdin, an answer other than yes exits 1 (not-confirmed).
+Where shown, --json prints JSON without reading confirmations. Consent rules
+and result fields depend on the command. Session results name generation,
+created_build, active_build, window (null for default), and session.
+";
+
+/// Keep operand-shaped arguments and Anima help on their normal dispatch paths.
 fn command_help(version: &str, arguments: &[OsString]) -> Option<Result<i32, Error>> {
-    let (flag, words) = arguments.split_last()?;
-    // Command words are lowercase, as `window`; `--`, IDs and the `-h,` row are not.
-    let command_word = |word: &OsString| {
-        word.to_str().is_some_and(|word| {
-            word.starts_with(|first: char| first.is_ascii_lowercase())
-                && word
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
-        })
+    let is_help = |word: &OsString| word == "-h" || word == "--help";
+    let full = matches!(arguments, [flag, mode] if is_help(flag) && mode == "all");
+    let words = if full {
+        &[][..]
+    } else {
+        let (flag, words) = arguments.split_last()?;
+        if !is_help(flag)
+            || words.len() > 3
+            || words.first().is_some_and(|word| word == "anima")
+            || !words.iter().all(|word| {
+                word.to_str().is_some_and(|word| {
+                    word.starts_with(|first: char| first.is_ascii_lowercase())
+                        && word
+                            .bytes()
+                            .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+                })
+            })
+        {
+            return None;
+        }
+        words
     };
-    if !(flag == "-h" || flag == "--help")
-        || words.len() > 3
-        || words.first().is_some_and(|word| word == "anima")
-        || !words.iter().all(command_word)
-    {
-        return None;
-    }
     let color = std::io::stdout().is_terminal()
         && env::var_os("TERM").as_deref() != Some(OsStr::new("dumb"))
         && env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
     let help = match words {
-        [] => Some(help_text(version, color)),
-        // The bare `eon` row is not a family.
+        [] => Some(help_text(version, color, full)),
         [family, ..] if family == "eon" => None,
         _ => command_help_text(words, color),
     };
-    // A third word no row starts with is an operand, as in `tab rename notes`.
     if help.is_none() && words.len() == 3 {
         return None;
     }
@@ -1611,143 +1587,98 @@ fn help_colors(color: bool) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-fn help_rows<'a>(rows: impl IntoIterator<Item = &'a (&'a str, &'a str)>, color: bool) -> String {
+fn help_row(out: &mut String, usage: &str, description: &str, color: bool) {
     let (_, command, reset) = help_colors(color);
-    rows.into_iter()
-        .map(|(text, description)| {
-            let words = text.trim_start();
-            let indent = &text[..text.len() - words.len()];
-            // A row longer than the column keeps one space before its description.
-            let padding = 44usize.saturating_sub(text.len()).max(1);
-            if words.is_empty() {
-                format!("  {:padding$}{description}\n", "")
-            } else {
-                format!(
-                    "  {indent}{command}{words}{reset}{:padding$}{description}\n",
-                    ""
-                )
-            }
-        })
-        .collect()
+    let padding = 28usize.saturating_sub(usage.len()).max(2);
+    if 2 + usage.len() + padding + description.len() <= 80 {
+        let _ = writeln!(out, "  {command}{usage}{reset}{:padding$}{description}", "");
+    } else {
+        let _ = writeln!(out, "  {command}{usage}{reset}\n    {description}");
+    }
 }
 
-/// The rows whose command starts with `words`, with their continuations, under their
-/// sections' headings, or `None` when no row does.
 fn command_help_text(words: &[OsString], color: bool) -> Option<String> {
-    let (heading, _, reset) = help_colors(color);
+    let path = words
+        .iter()
+        .map(|word| word.to_str())
+        .collect::<Option<Vec<_>>>()?
+        .join(" ");
+    let matches = |entry: &str| {
+        entry == path
+            || entry
+                .strip_prefix(&path)
+                .is_some_and(|rest| rest.starts_with(' '))
+    };
+    let (heading, command, reset) = help_colors(color);
     let mut help = String::new();
     for (title, rows) in HELP_SECTIONS {
-        let mut selected = false;
-        let rows = help_rows(
-            rows.iter().filter(|(text, _)| {
-                if !text.is_empty() && !text.starts_with(' ') {
-                    let mut row = text.split(' ');
-                    selected = words
-                        .iter()
-                        .all(|word| row.next().is_some_and(|row| word == row));
-                }
-                selected
-            }),
-            color,
-        );
-        if !rows.is_empty() {
-            help += &format!("{heading}{title}{reset}\n{rows}\n");
+        let mut selected = rows
+            .iter()
+            .filter(|(entry, _, _)| *entry != "config" && matches(entry))
+            .peekable();
+        if selected.peek().is_none() {
+            continue;
+        }
+        let _ = writeln!(help, "{heading}{title}{reset}");
+        for (entry, description, syntax) in selected {
+            let mut lines = syntax.lines();
+            let usage = lines
+                .next()
+                .map_or_else(|| (*entry).to_owned(), |args| format!("{entry} {args}"));
+            help_row(&mut help, &usage, description, color);
+            for line in lines {
+                let _ = writeln!(help, "  {command}{line}{reset}");
+            }
         }
     }
-    (!help.is_empty()).then(|| {
-        if words
-            .first()
-            .is_some_and(|word| word == "popup" || word == "focus")
-        {
-            help += POPUP_HELP;
+    if help.is_empty() {
+        return None;
+    }
+    for (paths, notes) in HELP_NOTES {
+        if paths.iter().any(|entry| matches(entry)) {
+            let _ = writeln!(help, "\n{notes}");
         }
-        help + "Run `eon --help` for the window flag, notes and exit status.\n"
-    })
+    }
+    help.push_str("\nRun `eon -h all` for targeting, JSON and exit status.\n");
+    Some(help)
 }
 
-const POPUP_HELP: &str = "popup show starts an entry only when its tab has no instance of it.
-Use focus uN for an existing popup and popup hide uN to dismiss it.
---tab keeps the active tab and shown session; omission uses the active tab.
-Popup focus selects its tab; neither command moves desktop focus.
-Neither command replaces a transient popup; hide it explicitly when asked.
-Scrollback show/focus obeys [agents] terminal_access, even without a caller.
-";
-
-fn help_text(version: &str, color: bool) -> String {
+fn help_text(version: &str, color: bool, full: bool) -> String {
     let (heading, command, reset) = help_colors(color);
-    let sections: String = HELP_SECTIONS
-        .iter()
-        .map(|(title, rows)| format!("\n{heading}{title}{reset}\n{}", help_rows(*rows, color)))
-        .collect();
-    let examples = help_rows(
-        &[
-            ("eon run -- eon-nu -c 'print hello'", "Start with a command"),
-            ("eon window ls --json", "Inspect windows as JSON"),
-            ("eon anima --help", "Browse animation styles/options"),
-        ],
-        color,
+    let mut help = format!(
+        "{heading}Eon{reset} {version}  ·  Terminal sessions. Persistent terminals.\n\n{heading}Usage{reset}  {command}eon [COMMAND]{reset}\n"
     );
-    format!(
-        "{heading}Eon{reset} {version}  ·  Terminal sessions. Persistent terminals.
-
-{heading}Usage{reset}  {command}eon [COMMAND]{reset}
-{sections}
-{heading}Examples{reset}
-{examples}
-Alt+Shift+D detaches a window; closing it or eon quit ends it.
-Inside Eon, session commands use the calling terminal's supervisor/session.
-Pane creation and moves, and tab moves, retain their calling-tab rules.
-Window IDs, as eon window ls shows them: default, a generation's hex ID,
-an independent window's ID, or any unique prefix of 4+ characters.
-Window flag: --window ID, before any --.
-default uses this build's running window, otherwise the only running window
-in the default namespace; if several older windows run, choose an ID.
-Explicit targets still validate EON_TERMINAL; independent windows use
-attach's rule.
-To address another window, clear EON_TERMINAL and EON_TAB or run outside Eon.
-Session commands, events and reload use the window's build when EONW differs.
-Results name generation, created_build, active_build, window (null for default),
-and session.
-SESSION is a session ID (s1, s2, ...) or its exact name.
-Inspect/switch/rename/close accept --id ID instead of a SESSION target.
-ID is the full persistent_id, scoped to the selected window.
-session registry reads metadata without a window; it does not show liveness.
-session registry set-aside moves an invalid registry aside, unchanged.
-session new --name NAME names the new session; created gives its local ID,
-created_persistent_id its durable identity. Uncertain creation needs inspection,
-not an automatic retry.
-With --no-focus, session new keeps the shown session, and either
-pane create keeps the selected pane and any popup.
-pane create --tab TAB adds the pane to TAB; the active tab and shown
-session stay as they are.
-pane read, history and send reach hidden sessions; [agents]
-terminal_access governs all three. pane send --enter waits
-[agents] send_enter_delay_ms first.
-edit uses the packaged Helix Editor popup by default; set [editor]
-open_in = \"pane\" for a new pane.
-pane history --edit opens the history in a Scrollback editor popup,
-only in the shown session's active tab.
-{POPUP_HELP}\
-pane send focused explicitly targets the person's keyboard-focused terminal.
-It refuses unknown or unfocused windows and missing terminal focus.
---force cannot bypass these focus checks.
-With focused --enter, Enter requires the same focused terminal after the delay.
-pane send refuses while a person is typing; --force bypasses the typing check.
-pane send --key KEY repeats; KEY is escape, enter, tab, backspace, space,
-up, down, left, right, home, end, pageup, pagedown, insert, delete, f1-f12
-or one character, after optional shift+, ctrl+, alt+ or super+; it excludes
-TEXT, --stdin and --enter.
-Where shown, {command}--json{reset} prints JSON and never asks.
-Busy tab/pane closes require {command}--yes{reset} with {command}--json{reset};
-a column close always requires {command}--yes{reset} and reads no stdin.
-Tab/pane/column close IDs resolve in the caller's session,
-otherwise the shown one.
-Tab/pane confirmation without a terminal needs yes or exits 1 (not-confirmed).
-Exit status: 0 success, 1 failed, 2 invalid command, 3 target not found,
-4 Eon unreachable, 5 person typing (nothing sent), 130 interrupted.
-Agent? Run {command}eon --skill{reset} to learn how to work in Eon.
-"
-    )
+    for (title, rows) in HELP_SECTIONS {
+        let mut selected = rows
+            .iter()
+            .filter(|(path, _, _)| {
+                if full {
+                    *path != "config"
+                } else {
+                    COMMON_HELP.contains(path)
+                }
+            })
+            .peekable();
+        if selected.peek().is_some() {
+            let _ = writeln!(help, "\n{heading}{title}{reset}");
+        }
+        for (path, description, _) in selected {
+            help_row(&mut help, path, description, color);
+        }
+    }
+    if full {
+        help.push_str(SHARED_HELP);
+    } else {
+        let _ = writeln!(
+            help,
+            "\nRun {command}eon -h all{reset} for all commands and shared guidance."
+        );
+    }
+    let _ = writeln!(
+        help,
+        "Run {command}eon COMMAND -h{reset} for command help.\nAgent? Run {command}eon --skill{reset} to learn how to work in Eon."
+    );
+    help
 }
 
 fn execute_eonbase(inputs: &Inputs, arguments: Vec<OsString>) -> Result<i32, Error> {
@@ -2405,7 +2336,7 @@ fn send_terminal(inputs: &Inputs, send: PaneSend, target: WorkspaceTarget) -> Re
     };
     if text.is_empty() && !send.enter && keys.is_empty() {
         return Err(Error::usage(
-            "eon pane send needs TEXT, --enter or --key\nRun `eon --help` for commands and examples.",
+            "eon pane send needs TEXT, --enter or --key\nRun `eon --help` for help.",
         ));
     }
     let text = if text.is_empty() {
@@ -4678,16 +4609,41 @@ mod tests {
     }
 
     #[test]
-    fn a_help_row_longer_than_the_column_keeps_one_space() {
-        let long = "x".repeat(50);
-        assert_eq!(
-            help_rows(&[(long.as_str(), "d")], false),
-            format!("  {long} d\n")
-        );
-        assert_eq!(
-            help_rows(&[("eon", "d")], false),
-            format!("  eon{}d\n", " ".repeat(41))
-        );
+    fn every_indexed_command_has_help_that_fits_in_eighty_columns() {
+        let index = help_text("0", false, true);
+        for (path, _, _) in HELP_SECTIONS.iter().flat_map(|(_, rows)| rows.iter()) {
+            if path.starts_with('-')
+                || matches!(*path, "eon" | "anima" | "agent" | "tutor" | "config")
+            {
+                continue;
+            }
+            assert!(
+                index.lines().any(|line| line
+                    .trim_start()
+                    .split_once("  ")
+                    .is_some_and(|(entry, _)| entry == *path)),
+                "missing {path}"
+            );
+            let words = path
+                .split_whitespace()
+                .map(OsString::from)
+                .collect::<Vec<_>>();
+            for selector in [&words[..1], words.as_slice()] {
+                let help = command_help_text(selector, false).unwrap();
+                assert!(
+                    help.lines().any(|line| line
+                        .trim_start()
+                        .strip_prefix(path)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))),
+                    "{help}"
+                );
+                assert!(
+                    help.lines().all(|line| line.chars().count() <= 80),
+                    "{help}"
+                );
+                assert!(!help.to_ascii_lowercase().contains("workspace"), "{help}");
+            }
+        }
     }
 
     #[test]
@@ -5319,12 +5275,8 @@ mod tests {
         assert_eq!(parse_popup_show_arguments(&invalid).unwrap_err().status, 2);
         assert_eq!(parse(&["popup", "hide", "u2"]).unwrap(), None);
         assert_eq!(parse(&["session"]).unwrap(), None);
-        for words in [vec!["popup"], vec!["popup", "show"], vec!["focus"]] {
-            let args = words.iter().map(OsString::from).collect::<Vec<_>>();
-            let help = command_help_text(&args, false).unwrap();
-            assert!(help.contains(POPUP_HELP), "{help}");
-        }
-        assert!(help_text("0", false).contains(POPUP_HELP));
+        let focus = command_help_text(&["focus".into()], false).unwrap();
+        assert!(focus.contains("eon popup -h"), "{focus}");
     }
 
     #[test]

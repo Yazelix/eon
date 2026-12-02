@@ -1284,11 +1284,11 @@ output changes.
 
 ## CLI commands
 
-`eon -h` and `eon --help` show grouped commands,
-short descriptions, and examples without starting a session. After a command
-family or command, as in `eon pane --help` or `eon pane send -h`, they show
-only that family's or command's lines. Help uses color
-on terminals; redirected output is plain text. A nonempty `NO_COLOR` or
+`eon -h` and `eon --help` show common commands. Run `eon -h all` for the full
+command index and shared targeting, exit status and JSON guidance.
+Use `eon pane --help` or `eon pane send -h` for a family or command's options
+and rules. Eon-owned help runs without starting a session. Help uses color
+on terminals, and redirected output is plain text. A nonempty `NO_COLOR` or
 `TERM=dumb` disables color. Invalid syntax points to `eon --help`, whose last
 line points agents to `eon --skill`.
 

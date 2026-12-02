@@ -355,11 +355,7 @@ fn config_check_validates_offline_without_changing_state() {
         assert_eq!(fs::read_to_string(&path).unwrap(), source);
         assert_eq!(fs::read_dir(&config).unwrap().count(), 1);
     }
-    for arguments in [
-        &["--help"][..],
-        &["config", "--help"],
-        &["config", "check", "--help"],
-    ] {
+    for arguments in [&["config", "--help"][..], &["config", "check", "--help"]] {
         let help = run(&config, arguments);
         assert!(help.status.success(), "{help:?}");
         assert!(stdout(&help).contains("config check [--json]"));
@@ -567,11 +563,7 @@ fn config_schema_is_complete_offline_and_uses_config_cli_conventions() {
         output.stdout
     );
     assert!(!absent.exists() && !root.join("absent-runtime").exists());
-    for arguments in [
-        &["--help"][..],
-        &["config", "--help"],
-        &["config", "schema", "--help"],
-    ] {
+    for arguments in [&["config", "--help"][..], &["config", "schema", "--help"]] {
         let help = run(arguments, &config);
         assert_eq!(help.status.code(), Some(0));
         assert!(stdout(&help).contains("config schema --json"));
@@ -723,11 +715,14 @@ fn assert_names_no_workspace(text: &str, context: &str) {
 #[test]
 fn help_skill_and_usage_name_sessions_and_old_commands_are_invalid() {
     let binary = Path::new(env!("CARGO_BIN_EXE_eon"));
-    for arguments in [&["--help"][..], &["session", "--help"], &["keys", "--help"]] {
-        let output = eon_command(binary).args(arguments).output().unwrap();
-        assert!(output.status.success(), "{arguments:?}");
-        assert_names_no_workspace(stdout(&output), &format!("eon {arguments:?}"));
-    }
+    let output = eon_command(binary)
+        .args(["keys", "--help"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let help = stdout(&output);
+    assert!(help.contains("keys [--json]"), "{help}");
+    assert_names_no_workspace(help, "eon keys --help");
     assert_names_no_workspace(include_str!("../../../skills/eon/SKILL.md"), "the skill");
     assert_names_no_workspace(include_str!("../../../../docs/USAGE.md"), "USAGE.md");
     // A removed command names its replacement and still fails.
@@ -774,9 +769,9 @@ fn help_is_readable_and_does_not_start_or_prepare_a_workspace() {
     fs::create_dir(&config).unwrap();
     fs::write(config.join("config.toml"), "invalid configuration = [").unwrap();
     let binary = Path::new(env!("CARGO_BIN_EXE_eon"));
-    for (flag, config_home) in [("-h", &config), ("--help", &absent_config)] {
+    let run = |args: &[&str], config_home: &Path| {
         let output = eon_command(binary)
-            .arg(flag)
+            .args(args)
             .env("EON_CONFIG_HOME", config_home)
             .env("EON_RUNTIME_DIR", &runtime)
             .env_remove("EON_WINDOW_RUNTIME_DIR")
@@ -787,160 +782,178 @@ fn help_is_readable_and_does_not_start_or_prepare_a_workspace() {
             .env("TERM", "xterm-256color")
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{flag}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(output.stderr.is_empty());
-        let help = stdout(&output);
-        assert!(help.contains("terminals") && !help.to_lowercase().contains("workspace"));
-        assert!(!help.contains('\u{1b}'), "piped help must be plain text");
-        assert!(help.lines().count() > 20);
-        assert!(help.lines().all(|line| line.chars().count() <= 80));
-        let mut columns = help
-            .lines()
-            .filter(|line| line.starts_with("  "))
-            .map(|line| line.len() - line.rsplit_once("  ").unwrap().1.len());
-        let column = columns.next().expect("help includes command descriptions");
-        assert!(columns.all(|next| next == column));
-        for command in [
-            "quit [--all] [--json]",
-            "window ls [--json]",
-            "window stop ID|previous|all [--json]",
-            "window attach [ID]",
-            "tab directory TAB",
-            "config path",
-            "config dir",
-            "-V, --version",
-            "eon run --",
-        ] {
-            assert!(help.contains(command), "missing {command}");
-        }
-        assert!(!help.contains("--file"));
-        assert!(!help.contains("generations"));
-        // `attach`, `stop` and `--generation` are gone from eon (EON-C11).
-        for removed in [
-            "GENERATION",
-            "--generation",
-            "Attach & stop",
-            "\n  attach",
-            "\n  stop",
-        ] {
-            assert!(!help.contains(removed), "help still names {removed:?}");
-        }
-        for note in [
-            "Window IDs, as eon window ls shows them: default, a generation's hex ID,\n\
-             an independent window's ID, or any unique prefix of 4+ characters.\n",
-            "Window flag: --window ID, before any --.\n",
-        ] {
-            assert!(help.contains(note), "missing {note:?}");
-        }
-        // An entry's description may continue on the next line.
-        let lines: Vec<&str> = help.lines().collect();
-        for command in ["config path ", "config defaults "] {
-            let entry = lines
-                .iter()
-                .position(|line| line.trim_start().starts_with(command))
-                .unwrap_or_else(|| panic!("missing {command}"));
-            let description = lines[entry].to_owned()
-                + lines
-                    .get(entry + 1)
-                    .filter(|line| line.starts_with("    "))
-                    .unwrap_or(&"");
-            assert!(
-                description.contains("config.toml"),
-                "{command} must name config.toml"
-            );
-        }
-        assert!(!runtime.exists());
-        assert!(!absent_config.exists());
+        assert!(!runtime.exists() && !absent_config.exists(), "{args:?}");
         assert_eq!(fs::read_dir(&config).unwrap().count(), 1);
+        output
+    };
+    let help = |args: &[&str], config_home: &Path| {
+        let output = run(args, config_home);
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{args:?}: {output:?}"
+        );
+        let help = stdout(&output);
+        assert!(!help.contains('\u{1b}'), "piped help must be plain text");
+        assert!(
+            help.lines().all(|line| line.chars().count() <= 80),
+            "{args:?}: {help}"
+        );
+        assert_names_no_workspace(help, &format!("eon {args:?}"));
+        help.to_owned()
+    };
+    let short = help(&["-h"], &config);
+    assert!(short.lines().count() <= 40, "{short}");
+    assert_eq!(help(&["--help"], &absent_config), short);
+    let full = help(&["-h", "all"], &absent_config);
+    assert_eq!(help(&["--help", "all"], &config), full);
+    let config_help = help(&["config", "--help"], &absent_config);
+    assert_eq!(
+        [&short, &full, &config_help].map(|help| help.contains("\n  config  ")),
+        [true, false, false],
+        "bare config is a compact help entry only"
+    );
+    for entry in [
+        "window ls",
+        "window stop",
+        "window attach",
+        "quit",
+        "--version",
+        "eon -h all",
+    ] {
+        assert!(short.contains(entry), "missing {entry}");
     }
-    // A family's or command's help is its rows of `eon --help`, continuations included.
-    let full = stdout(&eon_command(binary).arg("--help").output().unwrap()).to_owned();
+    for entry in [
+        "tab directory",
+        "session registry",
+        "config schema",
+        "config check",
+        "EON_TERMINAL",
+        "EON_TAB",
+        "Exit status",
+    ] {
+        assert!(full.contains(entry), "missing {entry}");
+        assert!(!short.contains(entry), "short help contains {entry}");
+    }
+    for entry in [
+        "--prefix",
+        "--profile",
+        "GENERATION",
+        "--generation",
+        "--file",
+        "Attach & stop",
+        "\n  attach",
+        "\n  stop",
+    ] {
+        assert!(
+            !short.contains(entry) && !full.contains(entry),
+            "unexpected {entry}"
+        );
+    }
     for (args, present, absent) in [
         (
-            vec!["pane", "--help"],
-            &["pane create", "pane send PANE|POPUP", "[--stdin | -- TEXT]"][..],
+            &["pane", "--help"][..],
+            &["pane create", "pane send", "--stdin", "--yes"][..],
             &["tab create", "edit [--json]"][..],
         ),
         (
-            vec!["pane", "send", "--help"],
-            &["pane send PANE|POPUP", "[--stdin | -- TEXT]"],
+            &["tab", "-h"],
+            &["tab close TAB [--yes] [--json]  Close a tab of this session"],
+            &[],
+        ),
+        (
+            &["pane", "send", "-h"],
+            &[
+                "pane send PANE|POPUP|focused",
+                "[--stdin | -- TEXT]",
+                "64 KiB",
+                "--force",
+                "typing",
+                "send_enter_delay_ms",
+            ],
             &["pane create", "pane read"],
         ),
         (
-            vec!["pane", "send", "-h"],
-            &["pane send PANE|POPUP"],
-            &["pane read"],
-        ),
-        (
-            vec!["quit", "--help"],
-            &["quit [--all] [--json]"],
-            &["window new"],
-        ),
-        (
-            vec!["window", "ls", "--help"],
+            &["window", "ls", "--help"],
             &["window ls [--json]", "compatible or not"],
             &["window new"],
         ),
+        (
+            &["window", "--help"],
+            &[
+                "Window IDs",
+                "unique prefix",
+                "--window ID",
+                "the default namespace",
+                "window ls shows",
+            ],
+            &["pane send"],
+        ),
+        (
+            &["popup", "-h"],
+            &["popup show", "popup hide", "focus uN", "transient popup"],
+            &["pane create"],
+        ),
+        (
+            &["column", "-h"],
+            &["column close", "--yes", "not-confirmed"],
+            &["pane close"],
+        ),
+        (
+            &["session", "registry", "set-aside", "-h"],
+            &["session registry set-aside", "unchanged"],
+            &["session rename"],
+        ),
+        (
+            &["update", "-h"],
+            &[
+                "--check",
+                "--install",
+                "--profile ABS --entry NAME",
+                "--prefix ABS",
+            ],
+            &["config path"],
+        ),
+        (
+            &["quit", "--help"],
+            &[
+                "quit [--all] [--json]",
+                "full-Eon",
+                "refusals for unidentified peers",
+            ],
+            &["window new"],
+        ),
     ] {
-        let output = eon_command(binary)
-            .args(&args)
-            .env("EON_CONFIG_HOME", &absent_config)
-            .env("EON_RUNTIME_DIR", &runtime)
-            .env_remove("EON_WINDOW_RUNTIME_DIR")
-            .env("EON_ORBIT", root.join("missing-orbit"))
-            .env("EON_VENUS", root.join("missing-venus"))
-            .output()
-            .unwrap();
+        let text = help(args, &absent_config);
+        for entry in present {
+            assert!(text.contains(entry), "{args:?} is missing {entry}");
+        }
+        for entry in absent {
+            assert!(!text.contains(entry), "{args:?} must not list {entry}");
+        }
+    }
+    assert!(!config_help.contains("window ls"), "{config_help}");
+    for path in ["config path", "config defaults"] {
         assert!(
-            output.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
+            config_help
+                .lines()
+                .any(|line| line.trim_start().starts_with(path) && line.contains("config.toml")),
+            "{config_help}"
         );
-        let help = stdout(&output);
-        assert!(
-            !help.contains('\u{1b}'),
-            "{args:?}: piped help must be plain text"
-        );
-        for row in present {
-            assert!(help.contains(row), "{args:?} is missing {row}");
-        }
-        for row in absent {
-            assert!(!help.contains(row), "{args:?} must not list {row}");
-        }
-        for line in help.lines().filter(|line| line.starts_with("  ")) {
-            assert!(
-                full.lines().any(|full| full == line),
-                "{line:?} is not in eon --help"
-            );
-        }
-        assert!(!runtime.exists());
-        assert!(!absent_config.exists());
     }
     for args in [
-        vec!["unknown"],
-        vec!["-h", "extra"],
-        vec!["tab", "close"],
-        vec!["unknown", "--help"],
-        vec!["pane", "unknown", "--help"],
+        &["unknown"][..],
+        &["-h", "extra"],
+        &["help"],
+        &["config"],
+        &["tab", "close"],
+        &["unknown", "--help"],
+        &["pane", "unknown", "--help"],
     ] {
-        let output = eon_command(binary)
-            .args(&args)
-            .env("EON_CONFIG_HOME", &absent_config)
-            .env("EON_RUNTIME_DIR", &runtime)
-            .env_remove("EON_WINDOW_RUNTIME_DIR")
-            .output()
-            .unwrap();
+        let output = run(args, &absent_config);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
-        assert!(output.stdout.is_empty());
+        assert!(output.stdout.is_empty(), "{args:?}");
         let error = String::from_utf8_lossy(&output.stderr);
-        assert!(error.contains("eon --help"));
-        assert!(error.len() < 200);
-        assert!(!runtime.exists());
-        assert!(!root.join("absent-config").exists());
+        assert!(error.contains("eon --help") && error.len() < 200, "{error}");
     }
     fs::remove_dir_all(root).unwrap();
 }

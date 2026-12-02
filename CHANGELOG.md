@@ -7,6 +7,9 @@ installation, and proven contract changes.
 
 - If macOS destroys a Rune window without a close request, Venus exits and its
   terminals stay available to reattach (`eon-di43z`).
+- `eon -h` lists common commands. `eon -h all` shows the full
+  index and shared targeting and exit guidance. Append `-h` to a command
+  for its options and rules (`eon-11iaw`).
 - Callerless `eon quit` leaves eonbase terminals running on a shared runtime
   root. If it cannot establish a peer's product, it refuses and shows the
   command that stops that window or explains why it cannot stop it

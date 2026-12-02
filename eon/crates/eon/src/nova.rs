@@ -442,7 +442,7 @@ pub(crate) fn run(arguments: &[OsString], inputs: &Inputs) -> u8 {
         };
     }
     if !valid {
-        eprintln!("eon: invalid import arguments\nRun eon --help for commands and examples.");
+        eprintln!("eon: invalid import arguments\nRun eon --help for help.");
         return 2;
     }
     let mut report = Report::default();
