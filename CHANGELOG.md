@@ -5,6 +5,10 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- Eon ships Orbit and Venus as `eon-orbit` and `eon-venus`. Standalone
+  Orbit and Venus use `$XDG_RUNTIME_DIR/eon-orbit/orbit.sock` with an absolute
+  runtime directory, or `/tmp/eon-orbit-UID/orbit.sock` otherwise
+  (`eon-e3zjn`).
 - On macOS, `eon update`'s `[y/N]` question waits for the answer instead of
   keeping a CPU core busy (`eon-n7gc3`).
 - Eon's private state files and locks are opened without following links or

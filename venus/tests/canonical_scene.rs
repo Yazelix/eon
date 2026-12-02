@@ -1,5 +1,10 @@
 #![forbid(unsafe_code)]
 
+use eon_venus::{
+    CellMetrics, ClipboardEffect, ConnectionState, EonBar, ImageKey, ImageResource,
+    LocalNoticeSource, ModelEffect, ModelError, ScenePlacement, ScenePreview, SceneRect,
+    SessionModel, WorkspaceHit, WorkspaceScene,
+};
 use eon_workspace_protocol::v51::{Pane, Snapshot, Tab};
 use orbit_protocol::{
     CellWidth, Frame, Graphics, PlacementState, Rgb, Row, Screen, SourceRect,
@@ -10,11 +15,6 @@ use orbit_protocol::{
     },
 };
 use winit::dpi::PhysicalSize;
-use yazelix_venus::{
-    CellMetrics, ClipboardEffect, ConnectionState, EonBar, ImageKey, ImageResource,
-    LocalNoticeSource, ModelEffect, ModelError, ScenePlacement, ScenePreview, SceneRect,
-    SessionModel, WorkspaceHit, WorkspaceScene,
-};
 
 #[path = "support/canonical.rs"]
 mod canonical;
@@ -25,8 +25,8 @@ use canonical::{
 
 #[test]
 fn shared_popup_projection_keeps_hidden_work_and_one_input_surface() {
+    use eon_venus::WorkspaceModel;
     use eon_workspace_protocol::v51 as wire;
-    use yazelix_venus::WorkspaceModel;
     let mut snapshot = popup_snapshot();
     let mut model = WorkspaceModel::default();
     let apply = |model: &mut WorkspaceModel, snapshot: &wire::Snapshot| {
@@ -421,14 +421,9 @@ fn canonical_orbit_frame_becomes_one_deterministic_scene() {
     assert!(!scene.cursor.unwrap().explicit_color);
     let mut explicit = frame(8, Screen::Alternate);
     explicit.colors.cursor = Some(Rgb { r: 1, g: 2, b: 3 });
-    let explicit_cursor = yazelix_venus::Scene::from_frame(&explicit, 0)
-        .cursor
-        .unwrap();
+    let explicit_cursor = eon_venus::Scene::from_frame(&explicit, 0).cursor.unwrap();
     assert!(explicit_cursor.explicit_color);
-    assert_eq!(
-        explicit_cursor.color,
-        yazelix_venus::Color { r: 1, g: 2, b: 3 }
-    );
+    assert_eq!(explicit_cursor.color, eon_venus::Color { r: 1, g: 2, b: 3 });
     assert_eq!(
         scene.snapshot(),
         concat!(
@@ -446,7 +441,7 @@ fn blinking_state_drives_native_wakeups_without_changing_frame_data() {
     blinking.rows[0].cells[0].style.blink = true;
     blinking.cursor.blinking = true;
 
-    let scene = yazelix_venus::Scene::from_frame(&blinking, 0);
+    let scene = eon_venus::Scene::from_frame(&blinking, 0);
     assert!(scene.has_blinking_content());
     assert!(scene.content[0].cells[0].style.blink);
     assert!(scene.cursor.unwrap().blinking);
@@ -458,7 +453,7 @@ fn concealed_cells_stay_out_of_drawing_and_accessibility() {
     concealed.rows[0].cells[0].text = "secret".into();
     concealed.rows[0].cells[0].style.invisible = true;
 
-    let scene = yazelix_venus::Scene::from_frame(&concealed, 0);
+    let scene = eon_venus::Scene::from_frame(&concealed, 0);
     assert!(
         scene
             .glyph_runs()
@@ -473,7 +468,7 @@ fn orbit_selected_style_is_the_only_visual_selection_source() {
     let mut selected = frame(10, Screen::Primary);
     selected.rows[0].cells[0].style.selected = true;
 
-    let scene = yazelix_venus::Scene::from_frame(&selected, 0);
+    let scene = eon_venus::Scene::from_frame(&selected, 0);
     assert!(scene.has_selected_content());
     assert!(scene.content[0].cells[0].style.selected);
     assert_eq!(scene.content[0].cells[0].style.foreground, scene.background);
@@ -1376,7 +1371,7 @@ fn columns_sit_side_by_side_and_zoom_only_the_selected_pane() {
             |_, text| (text.to_owned(), text.chars().count() as f32 * 10.0),
             None,
             true,
-            yazelix_venus::SidebarView::default(),
+            eon_venus::SidebarView::default(),
         )
     };
     let zoom = zoomed(&stacked);
@@ -1493,7 +1488,7 @@ fn columns_sit_side_by_side_and_zoom_only_the_selected_pane() {
             |_, text| (text.to_owned(), text.chars().count() as f32 * metrics.width),
             None,
             true,
-            yazelix_venus::SidebarView::default(),
+            eon_venus::SidebarView::default(),
         );
         assert_eq!(tiny.panes.len(), 1);
         assert!(tiny.other_columns.is_empty());

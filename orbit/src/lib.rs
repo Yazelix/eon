@@ -89,7 +89,7 @@ mod test_support {
     impl TestDir {
         pub(crate) fn new() -> Self {
             let path = std::env::temp_dir().join(format!(
-                "yazelix-orbit-{}-{}",
+                "eon-orbit-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));

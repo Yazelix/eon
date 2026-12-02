@@ -10588,7 +10588,7 @@ mod tests {
     fn kill_orbit_worker(orbit: i32) {
         let worker = children(orbit)
             .into_iter()
-            .find(|pid| program(*pid).ends_with(b"yazelix-orbit-worker"))
+            .find(|pid| program(*pid).ends_with(b"eon-orbit-worker"))
             .expect("Orbit runs its worker");
         kill_process(Pid::from_raw(worker).unwrap(), Signal::KILL).unwrap();
     }

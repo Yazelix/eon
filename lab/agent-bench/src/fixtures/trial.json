@@ -206,13 +206,13 @@
         "command": [
           "eon-test",
           "-p",
-          "yazelix-venus"
+          "eon-venus"
         ],
         "build": [
           "eon-test",
           "list",
           "-p",
-          "yazelix-venus"
+          "eon-venus"
         ],
         "junit_path": "target/nextest/default/junit.xml"
       },

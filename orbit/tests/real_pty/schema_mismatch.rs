@@ -17,7 +17,7 @@ pub fn run() {
     // it).
     let worker = env::var_os("MISMATCHED_WORKER")
         .expect("MISMATCHED_WORKER names a worker generated from another schema");
-    symlink(worker, directory.join("yazelix-orbit-worker")).expect("link worker");
+    symlink(worker, directory.join("eon-orbit-worker")).expect("link worker");
     let refused = run_unopened(&directory);
 
     // The host refuses the worker with a message naming both schemas, before
