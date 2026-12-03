@@ -1793,7 +1793,6 @@ fn service(
                 state.poll_registry(inputs, config, runtime, generation);
                 if state.stopping.is_none() {
                     reconcile(&mut state, inputs, config);
-                    reconciled(&mut state)?;
                 }
 
                 // An incomplete Stop keeps its owner for a retry, even with no
@@ -2018,9 +2017,6 @@ struct SupervisorState {
     initial_child: Vec<OsString>,
     initial_status: Option<i32>,
     stopping: Option<StopReason>,
-    /// An error the turn's reconciliation met that no request path or loop
-    /// has reported yet (`reconciled`).
-    reconciliation: Option<String>,
     quotas: Option<quota::Quotas>,
     /// Full Eon only; eonbase has no poller (EON-C31).
     attention: Option<Attention>,
@@ -2122,7 +2118,6 @@ impl SupervisorState {
             initial_child,
             initial_status,
             stopping,
-            reconciliation: None,
             quotas: (mode == LaunchMode::Workspace).then(|| {
                 let widgets = &settings.display.bar.widgets;
                 if resumed {
@@ -2557,17 +2552,10 @@ impl SupervisorState {
     }
 }
 
-fn report_session_end(result: Result<(), Failure>, log: &DiagnosticLog) -> Result<(), String> {
-    match result {
-        Err(error) if error.code == "terminal-start" => {
-            // A pending tab whose first pane fails must not tear down other tabs' terminals.
-            log.note(&format!(
-                "Cannot start the tab's first pane: {}",
-                error.detail
-            ));
-            Ok(())
-        }
-        result => result.map_err(|error| error.detail),
+fn report_session_end(result: Result<(), Failure>, context: &str, log: &DiagnosticLog) {
+    if let Err(error) = result {
+        // Reap-path workspace errors must not end the supervisor or other tabs (EON-C8).
+        log.note(&format!("{context} ({}): {}", error.code, error.detail));
     }
 }
 
@@ -2621,11 +2609,7 @@ fn report_kept_terminal(session: &mut RunningSession, log: &DiagnosticLog, error
     }
 }
 
-fn reap_finished_sessions(
-    state: &mut SupervisorState,
-    inputs: &Inputs,
-    config: &Path,
-) -> Result<(), String> {
+fn reap_finished_sessions(state: &mut SupervisorState, inputs: &Inputs, config: &Path) {
     let mut index = 0;
     let mut paneless = Vec::new();
     while index < state.sessions.len() {
@@ -2670,7 +2654,11 @@ fn reap_finished_sessions(
                             venus,
                         )
                     });
-                report_session_end(result, &state.log)?;
+                report_session_end(
+                    result,
+                    "Cannot update workspace after terminal exit",
+                    &state.log,
+                );
             }
             if session.id == "terminal-1" {
                 state.initial_status = Some(code);
@@ -2685,7 +2673,6 @@ fn reap_finished_sessions(
             error.detail
         ));
     }
-    Ok(())
 }
 
 fn close_workspace_tab(
@@ -2697,7 +2684,6 @@ fn close_workspace_tab(
 ) -> Result<Response, Failure> {
     let started = Instant::now();
     let result: Result<Option<String>, Failure> = (|| {
-        reconciled(state).map_err(|detail| failure("tab-close-failed", detail))?;
         let caller = caller_session(state, request)?;
         let workspace = state
             .workspaces
@@ -2738,7 +2724,6 @@ fn close_workspace_pane(
     runtime: &Path,
     generation: &str,
 ) -> Result<Response, Failure> {
-    reconciled(state).map_err(|detail| failure("pane-close-failed", detail))?;
     let caller = caller_session(state, request)?;
     let workspace = state
         .workspaces
@@ -2796,7 +2781,6 @@ fn column_close_scope(
     runtime: &Path,
     generation: &str,
 ) -> Result<(CloseScope, Vec<ManagedCandidate>), Failure> {
-    reconciled(state).map_err(|detail| failure("column-close-failed", detail))?;
     let caller = caller_session(state, request)?;
     let workspace = state
         .workspaces
@@ -3026,7 +3010,6 @@ fn close_workspace(
     runtime: &Path,
     generation: &str,
 ) -> Result<Response, Failure> {
-    reconciled(state).map_err(|detail| failure("session-close-failed", detail))?;
     let caller = caller_session(state, request)?;
     let workspace = state
         .workspaces
@@ -3239,14 +3222,10 @@ fn stop_generation_sessions_until(
 
 /// The live terminal session a request's `EON_TERMINAL` caller names; a
 /// terminal that has ended since the last reconciliation names none.
-fn caller_session(
-    state: &mut SupervisorState,
-    request: &Request,
-) -> Result<Option<String>, Failure> {
+fn caller_session(state: &SupervisorState, request: &Request) -> Result<Option<String>, Failure> {
     let Some(caller) = &request.caller else {
         return Ok(None);
     };
-    reconciled(state).map_err(|detail| failure("unavailable", detail))?;
     live_caller(state, caller).map(Some).ok_or_else(|| {
         failure(
             "unknown-caller",
@@ -3276,18 +3255,10 @@ fn live_caller_row<'a>(state: &'a SupervisorState, caller: &str) -> Option<&'a R
 /// Records the terminals that have exited, once per turn and before any
 /// request is admitted. This is the exits' work, which the supervisor's loop
 /// does before every accept whether or not a request arrives, so no request
-/// path reconciles after admission. An error waits for [`reconciled`].
+/// path reconciles after admission.
 fn reconcile(state: &mut SupervisorState, inputs: &Inputs, config: &Path) {
-    if let Err(error) = reap_finished_sessions(state, inputs, config) {
-        state.reconciliation.get_or_insert(error);
-    }
+    reap_finished_sessions(state, inputs, config);
     state.settle_initial_reservation();
-}
-
-/// Reports the turn's reconciliation error, once, where a request path or
-/// the loop met it when they reconciled themselves.
-fn reconciled(state: &mut SupervisorState) -> Result<(), String> {
-    state.reconciliation.take().map_or(Ok(()), Err)
 }
 
 /// Whether a pair starts the window: then its terminal plays the startup
@@ -3691,11 +3662,7 @@ fn stop_owned_sessions(
 /// Dismisses every pending tab's pair after presentation detachment
 /// (EON-C18): each stays on as its tab's Files, and its tab's first pane
 /// starts.
-fn dismiss_pending_pairs(
-    state: &mut SupervisorState,
-    inputs: &Inputs,
-    config: &Path,
-) -> Result<(), String> {
+fn dismiss_pending_pairs(state: &mut SupervisorState, inputs: &Inputs, config: &Path) {
     let venus = state.presentation_name();
     let generation = state.component_generation.clone();
     let capture = capture_reads(state, inputs, Some(&generation));
@@ -3712,7 +3679,7 @@ fn dismiss_pending_pairs(
         ..
     } = state;
     let Some(workspaces) = workspaces.as_mut() else {
-        return Ok(());
+        return;
     };
     let result = workspaces.dismiss_pending_pairs(|operation| {
         apply_session_operation(
@@ -3731,7 +3698,7 @@ fn dismiss_pending_pairs(
         )
     });
     start_pump.disarm();
-    report_session_end(result, log)
+    report_session_end(result, "Cannot dismiss pending tab", log);
 }
 
 fn reap_presentation(
@@ -3752,7 +3719,7 @@ fn reap_presentation(
     }
     if state.stopping.is_none() {
         // Dismissing a pending pair starts its tab's first terminal.
-        dismiss_pending_pairs(state, inputs, config)?;
+        dismiss_pending_pairs(state, inputs, config);
         // Full Eon's clean exit is a detach; a crash is not (EON-C8).
         if status.success()
             && let Some(window) = state.notice_window()
@@ -4181,11 +4148,9 @@ fn admit_request(
         let detail = stop_incomplete(launch_mode(state), state.window.as_deref(), generation);
         return Err(failure(code, detail));
     }
-    // The caller as routing will resolve it. A reconciliation error not yet
-    // reported refuses a caller-bearing request at routing, before any effect.
+    // The caller as routing will resolve it.
     let caller = match &request.caller {
         None => Some(None),
-        Some(_) if state.reconciliation.is_some() => None,
         Some(caller) => live_caller(state, caller).map(Some),
     };
     let routed = caller
@@ -4390,15 +4355,6 @@ fn dispatch_registered_request(
                     ControlResponse::Lifecycle(LifecycleResponse::Failure(failure(
                         "launch-mode-mismatch",
                         format!("supervisor owns {} mode", mode.name()),
-                    ))),
-                    false,
-                );
-            }
-            if let Err(detail) = reconciled(state) {
-                return (
-                    ControlResponse::Lifecycle(LifecycleResponse::Failure(failure(
-                        "presentation-unavailable",
-                        detail,
                     ))),
                     false,
                 );
@@ -5406,9 +5362,8 @@ fn capture_reads(
             (id, snapshot)
         })
         .collect();
-    // Admission refuses every caller while a reconciliation error waits.
-    let callers = match (&state.reconciliation, &state.workspaces) {
-        (None, Some(set)) => state
+    let callers = match &state.workspaces {
+        Some(set) => state
             .sessions
             .iter()
             .filter_map(|session| {
@@ -5417,7 +5372,7 @@ fn capture_reads(
                 Some((identity, set.caller_workspace_id(Some(&id)).ok()??))
             })
             .collect(),
-        _ => Vec::new(),
+        None => Vec::new(),
     };
     let runtime = generation
         .map(|generation| runtime_reply(inputs, generation, state, launch_mode(state), None));
@@ -5665,7 +5620,6 @@ mod tests {
             initial_child: Vec::new(),
             initial_status: None,
             stopping: None,
-            reconciliation: None,
             quotas: None,
             attention: None,
             pane_labels: super::super::pane_labels::Labels::default(),
@@ -6197,7 +6151,7 @@ mod tests {
             "a failed stop keeps its pane"
         );
         fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
-        reap_finished_sessions(&mut state, &crate::fixtures::inputs(), &root).unwrap();
+        reap_finished_sessions(&mut state, &crate::fixtures::inputs(), &root);
         stop_generation_sessions(&mut state, &root, LaunchMode::Workspace).unwrap();
         drop(state);
     }
@@ -7637,7 +7591,6 @@ mod tests {
             initial_child: Vec::new(),
             initial_status: None,
             stopping: None,
-            reconciliation: None,
             quotas: None,
             attention: None,
             pane_labels: super::super::pane_labels::Labels::default(),
@@ -7856,7 +7809,6 @@ mod tests {
             initial_child: Vec::new(),
             initial_status: None,
             stopping: None,
-            reconciliation: None,
             quotas: None,
             attention: None,
             pane_labels: super::super::pane_labels::Labels::default(),
@@ -8071,7 +8023,6 @@ mod tests {
             initial_child: Vec::new(),
             initial_status: None,
             stopping: None,
-            reconciliation: None,
             quotas: None,
             attention: Some(crate::attention::Attention::new(true)),
             pane_labels: super::super::pane_labels::Labels::default(),
@@ -8204,7 +8155,6 @@ mod tests {
             initial_child: Vec::new(),
             initial_status: None,
             stopping: None,
-            reconciliation: None,
             quotas: None,
             attention: Some(crate::attention::Attention::new(true)),
             pane_labels: super::super::pane_labels::Labels::default(),
@@ -9381,7 +9331,6 @@ mod tests {
             initial_child: Vec::new(),
             initial_status: None,
             stopping: None,
-            reconciliation: None,
             quotas: None,
             attention: None,
             pane_labels: super::super::pane_labels::Labels::default(),
@@ -9457,7 +9406,7 @@ mod tests {
         let (mut state, pane, _) = leased_window(&root);
         let peer = lease_test_popup(&mut state, &root, "anima");
         drop(pane);
-        super::reap_finished_sessions(&mut state, &inputs, &root).unwrap();
+        super::reap_finished_sessions(&mut state, &inputs, &root);
         let snapshot = state.workspace_snapshot().unwrap();
         let tab = &snapshot.tabs[0];
         assert!(tab.columns.is_empty());
@@ -9500,7 +9449,7 @@ mod tests {
             fs::set_permissions(record, fs::Permissions::from_mode(0o644)).unwrap();
             drop((pane_peer, popup_peer));
             if natural {
-                reap_finished_sessions(&mut state, &crate::fixtures::inputs(), &root).unwrap();
+                reap_finished_sessions(&mut state, &crate::fixtures::inputs(), &root);
                 assert!(
                     read_logs(&root.join("logs"))
                         .contains("Cannot close idle popups after an exit")
@@ -9630,29 +9579,6 @@ mod tests {
             panic!("an expired capture did not answer InspectRuntime");
         };
         assert_eq!(runtime.busy, Some(stale));
-
-        // While a reconciliation error waits, dispatch refuses every caller,
-        // so the pump holds them for it.
-        state.reconciliation = Some("the terminal record is unreadable".into());
-        let pending = super::capture_reads(&mut state, &inputs, None).unwrap();
-        assert!(
-            pending
-                .answer(
-                    &request("pending", Some(&caller), WorkspaceAction::Inspect),
-                    now
-                )
-                .is_none()
-        );
-        assert!(
-            refusal(&admitted_as(
-                Principal::Owner,
-                &mut state,
-                &root,
-                Some(&caller),
-                Action::Workspace(WorkspaceAction::Inspect),
-            ))
-            .is_some()
-        );
         drop((state, peer));
     }
 
@@ -9991,7 +9917,6 @@ mod tests {
         let (mut free, inputs) = exited_pair(&free_root);
         assert_eq!(shape(&free).0, [(true, 0, 1)], "a pending tab and its pair");
         super::reconcile(&mut free, &inputs, &free_root);
-        super::reconciled(&mut free).unwrap();
 
         let request_root = temporary_directory();
         let (mut request, inputs) = exited_pair(&request_root);
@@ -10023,7 +9948,7 @@ mod tests {
             fs::remove_dir_all(root).unwrap();
         }
 
-        // A request path reports reconciliation and records no exit itself.
+        // A request path records no exit itself.
         let root = TempDir::new();
         let (mut state, peer, _) = leased_window(&root);
         drop(peer);
@@ -10037,7 +9962,7 @@ mod tests {
         };
         let before = observable(&state);
         assert_eq!(
-            super::caller_session(&mut state, &request),
+            super::caller_session(&state, &request),
             Ok(Some("terminal-1".into()))
         );
         assert_eq!(observable(&state), before, "routing recorded the exit");
@@ -10131,28 +10056,6 @@ mod tests {
             Action::ReadTerminal { target: pane },
         );
         assert_eq!(refusal(&reply), Some("stop-incomplete"));
-        stopping.stopping = None;
-
-        let tab = stopping.workspaces.as_ref().unwrap().snapshot().tabs[0]
-            .id
-            .clone();
-        let scrollback = "scrollback".to_owned();
-        let caller =
-            sessions::terminal_identity(&stopping.sessions[0].id, stopping.sessions[0].run_id());
-        stopping.reconciliation = Some("the terminal record is unreadable".into());
-        let reply = admitted_as(
-            Principal::Owner,
-            &mut stopping,
-            &root,
-            Some(&caller),
-            Action::InvokePopup {
-                tab,
-                entry: scrollback,
-                expected_instance: None,
-                intent: eon_workspace_protocol::v51::InvokeIntent::Toggle,
-            },
-        );
-        assert_eq!(refusal(&reply), Some("unavailable"));
         assert!(lease_untouched(&peer));
         drop((stopping, peer));
     }
@@ -10380,7 +10283,6 @@ mod tests {
             initial_child: Vec::new(),
             initial_status: None,
             stopping: None,
-            reconciliation: None,
             quotas: None,
             attention: None,
             pane_labels: super::super::pane_labels::Labels::default(),
@@ -10421,6 +10323,26 @@ mod tests {
         assert_eq!(closes, [true, true]);
     }
 
+    /// An already-exited `PresentationProcess` whose child has completed cleanly.
+    fn exited_venus(log: &std::sync::Arc<DiagnosticLog>) -> super::PresentationProcess {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        let mut venus = super::PresentationProcess::start(
+            command,
+            false,
+            None,
+            super::PRESENTATION_ADMISSION_TIMEOUT,
+            &mut [],
+            log,
+        )
+        .unwrap();
+        venus.child.wait().unwrap();
+        if let Some(relay) = venus.relay.take() {
+            relay.join().unwrap();
+        }
+        venus
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn detach_notice_counts_the_terminal_started_by_pair_dismissal() {
@@ -10440,56 +10362,14 @@ mod tests {
         // The pending tab's pair, which detachment dismisses and keeps.
         let mut pair = leased_orbit(&pair_root, "exec sleep 30");
         pair.id = "terminal-2".into();
-        let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "exit 0"]);
-        let mut venus = super::PresentationProcess::start(
-            command,
-            false,
-            None,
-            super::PRESENTATION_ADMISSION_TIMEOUT,
-            &mut [],
-            &log,
-        )
-        .unwrap();
-        venus.child.wait().unwrap();
         let (notices, take_show) = crate::notification::Notices::record_shows();
-        let mut state = SupervisorState {
-            created_build: "g1-00000000000000000000000000000001".into(),
-            active_build: "g1-00000000000000000000000000000001".into(),
-            failed_starts: sessions::FailedStarts::default(),
-            start_pump: Default::default(),
-            registry_worker: None,
-            registry_pending: None,
-            started_at: 1,
-            window: None,
-            running: None,
-            component_generation: "g1-00000000000000000000000000000001".into(),
-            application_id: String::new(),
-            decorations: false,
-            workspaces: Some(workspace),
-            sessions: vec![pair],
-            venus: Some(venus),
-            venus_path: None,
-            initial_child: ["/bin/sh", "-c", "exec sleep 30"]
-                .into_iter()
-                .map(OsString::from)
-                .collect(),
-            initial_status: None,
-            stopping: None,
-            reconciliation: None,
-            quotas: None,
-            attention: None,
-            pane_labels: super::super::pane_labels::Labels::default(),
-            agents: window_agents(),
-            notices,
-            subscribers: crate::subscriptions::Subscribers::new("g1-test"),
-            scrollback: crate::scrollback::Snapshots::new(Path::new("/unused")),
-            editor_sockets: Sockets::default(),
-            pair_dispatches: crate::pair::Dispatches::default(),
-            visits: Vec::new(),
-            log,
-        };
+        let mut state = admission_state(&root, Some(workspace), vec![pair]);
+        state.venus = Some(exited_venus(&state.log));
+        state.initial_child = ["/bin/sh", "-c", "exec sleep 30"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        state.notices = notices;
         // The pending pair is a popup and not counted (EON-C18).
         assert_eq!(state.this_window().unwrap().live_terminals, Some(0));
         assert!(super::reap_presentation(&mut state, &inputs, &root).unwrap());
@@ -10504,6 +10384,153 @@ mod tests {
         assert_eq!(tab.selected_popup, None);
         assert_eq!(after.live_terminals, Some(2));
         assert_eq!(shown, Some(expected));
+    }
+
+    #[test]
+    fn detach_at_pane_capacity_keeps_pending_tab_and_reattaches() {
+        use orbit_protocol::management::{
+            self, ClientMessage, ServerMessage, TerminationReason::NaturalExit,
+        };
+        use std::io::Write;
+
+        let root = TempDir::private();
+        let mut inputs = crate::fixtures::inputs();
+        inputs.venus = root.join("fake-venus");
+        script(&inputs.venus, "#!/bin/sh\nexec cat >/dev/null\n");
+        let (first, mut peer1, _) = sessions::tests::tombstoned_session(&root, 1, NaturalExit);
+        let (second, mut peer2, _) = sessions::tests::tombstoned_session(&root, 2, NaturalExit);
+        let s1 = Session {
+            id: first.id.clone(),
+            endpoint: first.endpoint.clone(),
+        };
+        let mut workspace = WorkspaceSet::with_recovered_sessions(
+            root.clone(),
+            root.clone(),
+            Some(root.clone()),
+            vec![(1, s1)],
+            inputs.defaults.popups.clone(),
+        )
+        .unwrap();
+        let new_session = Action::Workspace(WorkspaceAction::NewWorkspace {
+            name: None,
+            focus: true,
+        });
+        workspace
+            .dispatch(
+                "new-session",
+                None,
+                new_session,
+                |_, _| Ok(Default::default()),
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(workspace.pairs().next().unwrap().0, second.id);
+        workspace.exhaust_pane_ids();
+        let (before, before_all) = (workspace.snapshot(), workspace.snapshots());
+        assert!(before.tabs[0].pending && before_all.len() == 2);
+
+        let mut state = admission_state(&root, Some(workspace), vec![first, second]);
+        #[cfg(target_os = "linux")]
+        let take_show = {
+            let (notices, take_show) = crate::notification::Notices::record_shows();
+            state.notices = notices;
+            take_show
+        };
+        state.venus = Some(exited_venus(&state.log));
+
+        // Exhausted pane IDs before dismissal preserve whole-window topology (and an individual
+        // `capacity` refusal keeps that refused pending tab intact, whereas `terminal-start`
+        // cleanup may stop the pair and remove the unstartable tab per EON-C18).
+        assert_eq!(
+            super::reap_presentation(&mut state, &inputs, &root),
+            Ok(true)
+        );
+        assert!(state.venus.is_none() && state.stopping.is_none() && !state.may_exit());
+        assert_eq!(state.sessions.len(), 2);
+        assert_eq!(state.workspaces.as_ref().unwrap().snapshot(), before);
+        assert_eq!(state.workspaces.as_ref().unwrap().snapshots(), before_all);
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            take_show(),
+            Some(crate::notification::NoticeWindow::new(
+                &state.this_window().unwrap()
+            ))
+        );
+
+        let allowed = management::encode_server_message(&ServerMessage::Allowed).unwrap();
+        let present = |state: &mut SupervisorState, peers: [&mut UnixStream; 2]| {
+            for peer in &peers {
+                (&**peer).write_all(&allowed).unwrap();
+            }
+            let req = super::Request {
+                id: super::request_id(),
+                caller: None,
+                action: Action::Workspace(WorkspaceAction::Present { workspace: true }),
+            };
+            let (reply, ended) = super::dispatch_control_request(
+                req,
+                state,
+                &inputs,
+                &root,
+                &root,
+                ADMISSION_GENERATION,
+            );
+            assert!(
+                !ended
+                    && matches!(
+                        reply,
+                        super::ControlResponse::Lifecycle(super::LifecycleResponse::Runtime(_))
+                    ),
+                "{reply:?}"
+            );
+            let pid = state.venus.as_ref().unwrap().child.id();
+            for peer in peers {
+                // Nonblocking read fails at once if Present skipped AttachAllow.
+                peer.set_nonblocking(true).unwrap();
+                let request = sessions::tests::read_request(peer);
+                peer.set_nonblocking(false).unwrap();
+                assert!(
+                    matches!(request, ClientMessage::AttachAllow { process_id, .. } if process_id == pid)
+                );
+            }
+        };
+        let stop_venus = |state: &mut SupervisorState| {
+            let mut venus = state.venus.take().unwrap();
+            let _ = venus.control.shutdown(std::net::Shutdown::Both);
+            venus.child.wait().unwrap();
+            if let Some(relay) = venus.relay.take() {
+                relay.join().unwrap();
+            }
+        };
+
+        // Reattach after detach, and across the Present-over-exited-Venus race.
+        present(&mut state, [&mut peer1, &mut peer2]);
+        assert_eq!(state.workspaces.as_ref().unwrap().snapshots(), before_all);
+        stop_venus(&mut state);
+        state.venus = Some(exited_venus(&state.log));
+        present(&mut state, [&mut peer1, &mut peer2]);
+        assert_eq!(state.workspaces.as_ref().unwrap().snapshot(), before);
+        stop_venus(&mut state);
+
+        // Any workspace Failure during session-end reaping also leaves the supervisor alive.
+        state
+            .sessions
+            .push(sessions::tests::tombstoned_session(&root, 99, NaturalExit).0);
+        super::reconcile(&mut state, &inputs, &root);
+        assert_eq!(state.sessions.len(), 2);
+        assert_eq!(state.workspaces.as_ref().unwrap().snapshot(), before);
+        let logs = read_logs(&root.join("logs"));
+        assert!(
+            logs.contains(
+                "Cannot dismiss pending tab (capacity): session exhausted pane identities"
+            ),
+            "{logs}"
+        );
+        assert!(
+            logs.contains("Cannot update workspace after terminal exit (unknown-terminal):"),
+            "{logs}"
+        );
+        assert!(!logs.contains("Orbit did not answer in time"), "{logs}");
     }
 
     #[test]
@@ -10662,10 +10689,7 @@ mod tests {
         assert_eq!(sessions.len(), 2);
         let inputs = crate::fixtures::inputs();
         for _ in 0..2 {
-            assert_eq!(
-                reap_finished_sessions(&mut state, &inputs, &roots[0]),
-                Ok(())
-            );
+            reap_finished_sessions(&mut state, &inputs, &roots[0]);
         }
         assert_eq!(state.sessions.len(), 2);
         let log = read_logs(&roots[0].join("logs"));
@@ -10830,16 +10854,10 @@ mod tests {
         let mut state = end_status_test_state(sessions, &roots[0].join("logs"));
         let inputs = crate::fixtures::inputs();
         for _ in 0..2 {
-            assert_eq!(
-                reap_finished_sessions(&mut state, &inputs, &roots[0]),
-                Ok(())
-            );
+            reap_finished_sessions(&mut state, &inputs, &roots[0]);
         }
         let retry = std::time::Instant::now();
-        assert_eq!(
-            reap_finished_sessions(&mut state, &inputs, &roots[0]),
-            Ok(())
-        );
+        reap_finished_sessions(&mut state, &inputs, &roots[0]);
         assert!(retry.elapsed() < std::time::Duration::from_secs(1));
         assert_eq!(state.sessions.len(), 3);
         let log = || read_logs(&roots[0].join("logs"));
@@ -10858,10 +10876,7 @@ mod tests {
 
         // Once the record validates again, a later reap ends the terminal.
         fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(
-            reap_finished_sessions(&mut state, &inputs, &roots[0]),
-            Ok(())
-        );
+        reap_finished_sessions(&mut state, &inputs, &roots[0]);
         assert_eq!(state.sessions.len(), 2);
         assert_eq!(state.initial_status, Some(7));
         kill_worker(&state.sessions[1]);
@@ -10871,10 +10886,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "the pending end never reconciled"
             );
-            assert_eq!(
-                reap_finished_sessions(&mut state, &inputs, &roots[0]),
-                Ok(())
-            );
+            reap_finished_sessions(&mut state, &inputs, &roots[0]);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(state.sessions[0].id, "terminal-2");
@@ -10912,44 +10924,12 @@ mod tests {
         .unwrap_or_else(|error| panic!("recover {}: {error}", orbit_log.display()));
         assert_eq!(sessions[0].orbit_log.as_ref(), Some(&orbit_log));
         kill_orbit_worker(orbit);
-        let mut state = SupervisorState {
-            created_build: "g1-00000000000000000000000000000001".into(),
-            active_build: "g1-00000000000000000000000000000001".into(),
-            failed_starts: sessions::FailedStarts::default(),
-            start_pump: Default::default(),
-            registry_worker: None,
-            registry_pending: None,
-            started_at: 1,
-            window: None,
-            running: None,
-            component_generation: "g1-00000000000000000000000000000001".into(),
-            application_id: String::new(),
-            decorations: false,
-            workspaces: None,
-            sessions,
-            venus: None,
-            venus_path: None,
-            initial_child: Vec::new(),
-            initial_status: None,
-            stopping: None,
-            reconciliation: None,
-            quotas: None,
-            attention: None,
-            pane_labels: super::super::pane_labels::Labels::default(),
-            agents: window_agents(),
-            notices: crate::notification::Notices::default(),
-            subscribers: crate::subscriptions::Subscribers::new("g1-test"),
-            scrollback: crate::scrollback::Snapshots::new(Path::new("/unused")),
-            editor_sockets: Sockets::default(),
-            pair_dispatches: crate::pair::Dispatches::default(),
-            visits: Vec::new(),
-            log: DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon"),
-        };
+        let mut state = admission_state(&root, None, sessions);
         let inputs = crate::fixtures::inputs();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !state.sessions.is_empty() {
             assert!(std::time::Instant::now() < deadline, "Orbit never exited");
-            assert_eq!(reap_finished_sessions(&mut state, &inputs, &root), Ok(()));
+            reap_finished_sessions(&mut state, &inputs, &root);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
 
@@ -10999,7 +10979,6 @@ mod tests {
             initial_child: Vec::new(),
             initial_status: None,
             stopping: None,
-            reconciliation: None,
             quotas: None,
             attention: None,
             pane_labels: super::super::pane_labels::Labels::default(),
@@ -12566,7 +12545,6 @@ rows = 30
             initial_child: Vec::new(),
             initial_status: None,
             stopping: None,
-            reconciliation: None,
             quotas: None,
             attention: None,
             pane_labels: super::super::pane_labels::Labels::default(),
@@ -12628,7 +12606,7 @@ rows = 30
         let log_root = root.join("logs");
         let mut state = end_status_test_state(vec![session], &log_root);
         let inputs = crate::fixtures::inputs();
-        assert_eq!(reap_finished_sessions(&mut state, &inputs, &root), Ok(()));
+        reap_finished_sessions(&mut state, &inputs, &root);
         assert!(state.sessions.is_empty());
         assert_eq!(state.initial_status, Some(128 + libc::SIGTERM));
         let log = read_logs(&log_root);
@@ -12658,7 +12636,7 @@ rows = 30
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !state.sessions.is_empty() {
             assert!(std::time::Instant::now() < deadline, "Orbit never exited");
-            assert_eq!(reap_finished_sessions(&mut state, &inputs, &root), Ok(()));
+            reap_finished_sessions(&mut state, &inputs, &root);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
 
@@ -12712,7 +12690,7 @@ rows = 30
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !state.sessions.is_empty() {
             assert!(std::time::Instant::now() < deadline, "Orbit never exited");
-            assert_eq!(reap_finished_sessions(&mut state, &inputs, &root), Ok(()));
+            reap_finished_sessions(&mut state, &inputs, &root);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
 

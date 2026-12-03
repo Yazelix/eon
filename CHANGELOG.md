@@ -5,6 +5,10 @@ installation, and proven contract changes.
 
 ## Unreleased
 
+- Detaching a window at pane-ID capacity while it has a pending Files tab keeps
+  the supervisor, live terminals, and refused pending tab alive so the window
+  remains attachable; workspace errors while reaping a terminal exit are logged
+  instead of ending the supervisor (`eon-u7ycv`).
 - Update the packaged Yazi pin to upstream `main` commit `80a63dd5` (after
   `v26.9.1`, Cargo version `26.9.1`) with no local Yazi patches, fixing Files
   restoration after Quick search under load, refusing `Alt+Enter` in virtual

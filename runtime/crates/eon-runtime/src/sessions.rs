@@ -1382,96 +1382,100 @@ fn name_lease(
         Some(Naming::Named(name)) => name != venus,
         Some(Naming::Failed { name, retry }) => name != venus || now >= retry,
     };
-    match &mut session.request {
-        Some(
-            request @ LeaseRequest {
-                kind: RequestKind::AttachAllow(_),
-                ..
-            },
-        ) => {
-            let RequestKind::AttachAllow(name) = request.kind else {
-                unreachable!("the request names a process");
-            };
-            match advance_request(&mut session.lease, request) {
-                ReplyProgress::Complete => {
-                    let reply = std::mem::take(&mut request.reply);
-                    session.request = None;
-                    match management::decode_server_message(&reply) {
-                        Ok(ManagementServerMessage::Allowed) => {
-                            session.naming = Some(Naming::Named(name));
+    loop {
+        match &mut session.request {
+            Some(
+                request @ LeaseRequest {
+                    kind: RequestKind::AttachAllow(_),
+                    ..
+                },
+            ) => {
+                let RequestKind::AttachAllow(name) = request.kind else {
+                    unreachable!("the request names a process");
+                };
+                match advance_request(&mut session.lease, request) {
+                    ReplyProgress::Complete => {
+                        let reply = std::mem::take(&mut request.reply);
+                        session.request = None;
+                        match management::decode_server_message(&reply) {
+                            Ok(ManagementServerMessage::Allowed) => {
+                                session.naming = Some(Naming::Named(name));
+                            }
+                            // A stopped Orbit's unsolicited result (ORB-C12)
+                            // came in the reply's place; the EOF probe finds the
+                            // lease closed after it.
+                            Ok(ManagementServerMessage::Stopped(_)) => return false,
+                            Ok(ManagementServerMessage::Busy) => {
+                                naming_failed(session, name, "Orbit answered Busy", now, log);
+                            }
+                            Ok(ManagementServerMessage::Refused(refusal)) => naming_failed(
+                                session,
+                                name,
+                                &format!("Orbit refused it: {refusal:?}"),
+                                now,
+                                log,
+                            ),
+                            Ok(_) => naming_failed(
+                                session,
+                                name,
+                                "Orbit returned the wrong result",
+                                now,
+                                log,
+                            ),
+                            Err(error) => naming_failed(
+                                session,
+                                name,
+                                &format!("invalid result: {error}"),
+                                now,
+                                log,
+                            ),
                         }
-                        // A stopped Orbit's unsolicited result (ORB-C12)
-                        // came in the reply's place; the EOF probe finds the
-                        // lease closed after it.
-                        Ok(ManagementServerMessage::Stopped(_)) => return false,
-                        Ok(ManagementServerMessage::Busy) => {
-                            naming_failed(session, name, "Orbit answered Busy", now, log);
-                        }
-                        Ok(ManagementServerMessage::Refused(refusal)) => naming_failed(
-                            session,
-                            name,
-                            &format!("Orbit refused it: {refusal:?}"),
-                            now,
-                            log,
-                        ),
-                        Ok(_) => naming_failed(
-                            session,
-                            name,
-                            "Orbit returned the wrong result",
-                            now,
-                            log,
-                        ),
-                        Err(error) => naming_failed(
-                            session,
-                            name,
-                            &format!("invalid result: {error}"),
-                            now,
-                            log,
-                        ),
                     }
+                    ReplyProgress::WouldBlock if now < request.deadline => return true,
+                    // The request stays in flight; its reply, if it comes, still
+                    // names the process.
+                    ReplyProgress::WouldBlock => {
+                        naming_failed(session, name, "Orbit did not answer in time", now, log);
+                        return false;
+                    }
+                    ReplyProgress::Closed | ReplyProgress::DrainerFailed => return false,
                 }
-                ReplyProgress::WouldBlock if now < request.deadline => return true,
-                // The request stays in flight; its reply, if it comes, still
-                // names the process.
-                ReplyProgress::WouldBlock => {
-                    naming_failed(session, name, "Orbit did not answer in time", now, log);
+            }
+            Some(LeaseRequest {
+                kind: RequestKind::ProgramStatus | RequestKind::Terminal,
+                ..
+            }) => {
+                if !wait || !venus.is_some_and(|venus| needs(session.naming, venus)) {
                     return false;
                 }
-                ReplyProgress::Closed | ReplyProgress::DrainerFailed => return false,
+                match drain_request(session) {
+                    Ok(true) => {}
+                    Ok(false) => return true,
+                    Err(_) => return false,
+                }
             }
+            None => {}
         }
-        Some(LeaseRequest {
-            kind: RequestKind::ProgramStatus | RequestKind::Terminal,
-            ..
-        }) => {
-            if !wait || !venus.is_some_and(|venus| needs(session.naming, venus)) {
-                return false;
-            }
-            match drain_request(session) {
-                Ok(true) => {}
-                Ok(false) => return true,
-                Err(_) => return false,
-            }
+        let Some(venus) = venus.filter(|venus| needs(session.naming, *venus)) else {
+            return false;
+        };
+        let message = ManagementClientMessage::AttachAllow {
+            process_id: venus.process_id,
+            process_start: venus.process_start,
+        };
+        if let Err(error) = send_request(
+            session,
+            RequestKind::AttachAllow(venus),
+            &message,
+            now + ATTACH_ALLOW_DEADLINE,
+        ) {
+            naming_failed(session, venus, &error, now, log);
+            return false;
         }
-        None => {}
+        if !wait {
+            return true;
+        }
     }
-    let Some(venus) = venus.filter(|venus| needs(session.naming, *venus)) else {
-        return false;
-    };
-    let message = ManagementClientMessage::AttachAllow {
-        process_id: venus.process_id,
-        process_start: venus.process_start,
-    };
-    if let Err(error) = send_request(
-        session,
-        RequestKind::AttachAllow(venus),
-        &message,
-        now + ATTACH_ALLOW_DEADLINE,
-    ) {
-        naming_failed(session, venus, &error, now, log);
-        return false;
-    }
-    true
 }
 
 /// Reads the target's visible text through ORB-C17 (EON-C35).

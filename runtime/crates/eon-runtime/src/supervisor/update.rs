@@ -418,12 +418,8 @@ impl SupervisorState {
             return Some("only a full Eon window can be updated");
         };
         let runtime = workspaces.runtime_directory().to_owned();
-        let checks: [(bool, &'static str); 10] = [
+        let checks: [(bool, &'static str); 9] = [
             (self.stopping.is_some(), "the window is stopping"),
-            (
-                self.reconciliation.is_some(),
-                "a terminal end has an unreported error",
-            ),
             (
                 self.registry_pending.is_some()
                     || self

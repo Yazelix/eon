@@ -211,7 +211,7 @@ fn refuses<T>(
 }
 
 #[test]
-fn export_refuses_a_window_that_is_not_full_eon_stopping_or_holding_an_error() {
+fn export_refuses_a_window_that_is_not_full_eon_stopping_or_empty() {
     refuses(
         "only a full Eon window can be updated",
         |window| window.state.attention.take(),
@@ -221,17 +221,6 @@ fn export_refuses_a_window_that_is_not_full_eon_stopping_or_holding_an_error() {
         "the window is stopping",
         |window| window.state.stopping = Some(StopReason::StopRequired),
         |window, ()| window.state.stopping = None,
-    );
-    refuses(
-        "a terminal end has an unreported error",
-        |window| window.state.reconciliation = Some("terminal-1 lost its owner".into()),
-        |window, ()| {
-            // Read, never taken: the loop's next turn still reports it.
-            assert_eq!(
-                window.state.reconciliation.take().as_deref(),
-                Some("terminal-1 lost its owner")
-            );
-        },
     );
     refuses(
         "the window has no terminal left",

@@ -606,6 +606,11 @@ impl WorkspaceSet {
     }
 
     #[cfg(test)]
+    pub(crate) fn exhaust_pane_ids(&mut self) {
+        self.ids.next_pane = self.ids.limit;
+    }
+
+    #[cfg(test)]
     pub(crate) fn dispatch(
         &mut self,
         request_id: &str,
