@@ -8503,12 +8503,6 @@ impl Application {
                 match event.window_event {
                     AccessKitWindowEvent::InitialTreeRequested => self.refresh_client_view(),
                     AccessKitWindowEvent::ActionRequested(request) => {
-                        // As `forget_pending`, plus the held chord, by field while `state`
-                        // borrows the window.
-                        self.pending_pane = None;
-                        self.pending_close = None;
-                        self.pending_picker = None;
-                        self.presentation.popup_close = None;
                         let target = state.native.accessibility().and_then(|(accessibility, _)| {
                             accessibility.action_target(request.target_node, request.action)
                         });
@@ -8558,10 +8552,6 @@ impl Application {
             HeadingTarget::ReturnToLive => AccessibilityTarget::ReturnToLive,
             HeadingTarget::Title(_) => return,
         };
-        self.pending_pane = None;
-        self.pending_close = None;
-        self.pending_picker = None;
-        self.presentation.popup_close = None;
         self.accessibility_action(Some(target), click);
     }
 
@@ -8587,9 +8577,10 @@ impl Application {
         }
     }
 
-    /// An accessibility action's effect, shared by the winit adapter and the Rune heading
-    /// controls (eon-yp6vg.12).
+    /// An accessibility action's effect, shared by the Winit adapter and the Rune host.
     fn accessibility_action(&mut self, target: Option<AccessibilityTarget>, click: bool) {
+        self.forget_pending();
+        self.presentation.popup_close = None;
         match target {
             Some(AccessibilityTarget::WindowMenu { action, activate }) => {
                 if activate {
@@ -9343,17 +9334,7 @@ fn accessibility_workspace_request(
         ),
         AccessibilityTarget::Tab(id) => (WorkspaceFocus::Tabs, Some(CommonAction::FocusId(id))),
         AccessibilityTarget::Pane(id) => (WorkspaceFocus::Panes, Some(CommonAction::FocusId(id))),
-        AccessibilityTarget::PaneAction { .. }
-        | AccessibilityTarget::HeadingAction { .. }
-        | AccessibilityTarget::HeaderControl { .. }
-        | AccessibilityTarget::WindowMenu { .. }
-        | AccessibilityTarget::InboxFilter(_)
-        | AccessibilityTarget::InboxRow { .. }
-        | AccessibilityTarget::SidebarRow { .. }
-        | AccessibilityTarget::Link { .. }
-        | AccessibilityTarget::ReturnToLive => {
-            return None;
-        }
+        _ => return None,
     })
 }
 

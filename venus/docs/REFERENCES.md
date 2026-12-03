@@ -15,7 +15,11 @@ Rune at `7d7bd5e4555a5a7aee4cadbd9f94b9de2bda21e2` queues native accessibility
 activation and exits its tree update before walking the tree while inactive.
 Venus keeps its workspace, dialog, and quota projection inputs in its own
 reducer. Winit owns the Venus accessibility snapshot and its AccessKit
-adapter. The Rune candidate uses the existing native chrome tree route.
+adapter. The Rune candidate uses `Cx::a11y_active()`, introduced in Rune
+`0ec5615261486ecd352c073c64e2011e11dd4ac4`, to project Venus's painted chrome
+and terminal link specs from the admitted draw. Linux follows AT-SPI
+`IsEnabled`. On macOS, the first AX query activates the bridge until the
+window closes. Native Rune widgets supply their own semantics.
 [Rune activation queue](https://github.com/Yazelix/eon-rune/blob/7d7bd5e4555a5a7aee4cadbd9f94b9de2bda21e2/crates/rune/src/a11y/mod.rs#L107-L128)
 and [Rune tree guard](https://github.com/Yazelix/eon-rune/blob/7d7bd5e4555a5a7aee4cadbd9f94b9de2bda21e2/crates/rune/src/a11y/tree.rs#L271-L286).
 

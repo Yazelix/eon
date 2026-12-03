@@ -12,10 +12,14 @@ use accesskit::{
 };
 use accesskit_winit::Adapter;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    hash::Hash,
     sync::{Arc, Mutex, MutexGuard},
 };
 use winit::dpi::PhysicalSize;
+
+#[cfg(feature = "candidate-rune")]
+use rune::El;
 
 const WINDOW: NodeId = NodeId(0);
 const CONTENT: NodeId = NodeId(1);
@@ -73,7 +77,7 @@ struct AccessibleLink {
 }
 
 #[derive(Clone, Debug)]
-struct Snapshot {
+pub(crate) struct Snapshot {
     title: String,
     content: AccessibleText,
     status: String,
@@ -98,6 +102,8 @@ struct Snapshot {
     next_link_id: u64,
     /// Whether bare loopback hosts and ports are links (VEN-C5).
     detect_local_hosts: bool,
+    rune: bool,
+    rune_terminal: Option<(SceneRect, SceneRect)>,
 }
 
 impl Snapshot {
@@ -125,111 +131,68 @@ impl Snapshot {
             link_identity: None,
             next_link_id: LINK_NODE_START,
             detect_local_hosts: true,
+            rune: false,
+            rune_terminal: None,
         }
     }
 
     fn set_dialog(&mut self, dialog: Option<&DialogScene>) {
-        self.inbox_ids.retain(|key, _| {
-            dialog.is_some_and(|dialog| {
-                dialog
-                    .attention_rows
-                    .iter()
-                    .any(|row| row.tab == key.0 && row.target == key.1)
-            })
-        });
-        if let Some(dialog) = dialog {
-            for row in &dialog.attention_rows {
-                let key = (row.tab.clone(), row.target.clone());
-                self.inbox_ids.entry(key).or_insert_with(|| {
-                    let id = NodeId(self.next_workspace_id);
-                    self.next_workspace_id = self
-                        .next_workspace_id
-                        .checked_add(1)
-                        .filter(|next| *next <= CODEX_QUOTA_NODE_START)
-                        .expect("AccessKit workspace node IDs exhausted");
-                    id
-                });
-            }
-        }
-        self.menu_ids.retain(|action, _| {
-            dialog.is_some_and(|dialog| {
-                dialog
-                    .menu_rows()
-                    .any(|row| row.menu_action.as_ref() == Some(action))
-            })
-        });
-        if let Some(dialog) = dialog {
-            for row in dialog.menu_rows() {
-                let action = row.menu_action.as_ref().expect("menu row has an action");
-                self.menu_ids.entry(action.clone()).or_insert_with(|| {
-                    let id = NodeId(self.next_workspace_id);
-                    self.next_workspace_id = self
-                        .next_workspace_id
-                        .checked_add(1)
-                        .filter(|next| *next <= CODEX_QUOTA_NODE_START)
-                        .expect("AccessKit workspace node IDs exhausted");
-                    id
-                });
-            }
-        }
+        let rows = dialog.into_iter().flat_map(|view| &view.attention_rows);
+        sync_ids(
+            &mut self.inbox_ids,
+            &mut self.next_workspace_id,
+            rows.map(|row| (row.tab.clone(), row.target.clone())),
+        );
+        let menu = dialog.into_iter().flat_map(DialogScene::menu_rows);
+        sync_ids(
+            &mut self.menu_ids,
+            &mut self.next_workspace_id,
+            menu.filter_map(|row| row.menu_action.clone()),
+        );
         self.dialog = dialog.cloned();
     }
 
     fn set_workspace(&mut self, workspace: Option<&WorkspaceScene>) {
-        let Some(workspace) = workspace else {
-            self.workspace = None;
-            self.tab_ids.clear();
-            self.pane_ids.clear();
-            self.pane_action_ids.iter_mut().for_each(HashMap::clear);
-            self.sidebar_ids.clear();
-            return;
-        };
-
-        self.tab_ids
-            .retain(|id, _| workspace.tabs.iter().any(|tab| tab.id == *id));
-        self.pane_ids.retain(|id, _| {
-            workspace
-                .column_panes()
-                .any(|(panes, _)| panes.iter().any(|pane| pane.id == *id))
+        let next = &mut self.next_workspace_id;
+        let sidebar = workspace.into_iter().flat_map(|scene| {
+            scene
+                .sidebar_rows()
+                .iter()
+                .map(|row| row.target.clone())
+                .chain(
+                    scene
+                        .sidebar_headings
+                        .iter()
+                        .map(|heading| heading.tab.clone()),
+                )
         });
-        for action in PaneHeaderAction::ALL {
-            self.pane_action_ids[action.index()]
-                .retain(|id, _| workspace.pane_action(id, action).is_some());
-        }
-        let sidebar_keys = workspace
-            .sidebar_rows()
-            .iter()
-            .map(|row| row.target.as_str())
-            .chain(
+        sync_ids(&mut self.sidebar_ids, next, sidebar);
+        let tabs = workspace.into_iter().flat_map(|scene| &scene.tabs);
+        sync_ids(&mut self.tab_ids, next, tabs.map(|tab| tab.id.clone()));
+        if !self.rune {
+            let panes = || {
                 workspace
-                    .sidebar_headings
-                    .iter()
-                    .map(|heading| heading.tab.as_str()),
-            )
-            .collect::<Vec<_>>();
-        self.sidebar_ids
-            .retain(|id, _| sidebar_keys.contains(&id.as_str()));
-        for key in sidebar_keys {
-            allocate_workspace_id(&mut self.sidebar_ids, &mut self.next_workspace_id, key);
-        }
-        for tab in &workspace.tabs {
-            allocate_workspace_id(&mut self.tab_ids, &mut self.next_workspace_id, &tab.id);
-        }
-        for (panes, _) in workspace.column_panes() {
-            for pane in panes {
-                allocate_workspace_id(&mut self.pane_ids, &mut self.next_workspace_id, &pane.id);
-                for action in PaneHeaderAction::ALL {
-                    if workspace.pane_action(&pane.id, action).is_some() {
-                        allocate_workspace_id(
-                            &mut self.pane_action_ids[action.index()],
-                            &mut self.next_workspace_id,
-                            &pane.id,
-                        );
-                    }
-                }
+                    .into_iter()
+                    .flat_map(WorkspaceScene::column_panes)
+                    .flat_map(|(panes, _)| panes)
+            };
+            sync_ids(
+                &mut self.pane_ids,
+                next,
+                panes().map(|pane| pane.id.clone()),
+            );
+            for action in PaneHeaderAction::ALL {
+                let actions = panes().filter(|pane| {
+                    workspace.is_some_and(|scene| scene.pane_action(&pane.id, action).is_some())
+                });
+                sync_ids(
+                    &mut self.pane_action_ids[action.index()],
+                    next,
+                    actions.map(|pane| pane.id.clone()),
+                );
             }
         }
-        self.workspace = Some(workspace.clone());
+        self.workspace = workspace.cloned();
     }
 
     fn set_links(&mut self, scene: Option<&Scene>, generation: Option<u64>) {
@@ -242,18 +205,14 @@ impl Snapshot {
         let Some((scene, _)) = scene.zip(generation) else {
             return;
         };
-        let terminal = self.workspace.as_ref().map_or(
-            SceneRect {
-                width: self.size.width as f32,
-                height: self.size.height as f32,
-                ..SceneRect::default()
-            },
-            |workspace| workspace.terminal,
-        );
-        let visible = self
-            .workspace
-            .as_ref()
-            .map_or(Some(terminal), WorkspaceScene::visible_terminal);
+        let (terminal, visible) = if let Some((viewport, clip)) = self.rune_terminal {
+            (viewport, Some(clip))
+        } else {
+            self.workspace.as_ref().map_or_else(
+                || (window_rect(self.size), Some(window_rect(self.size))),
+                |workspace| (workspace.terminal, workspace.visible_terminal()),
+            )
+        };
         self.links = visible.map_or_else(Vec::new, |visible| {
             scene
                 .hyperlinks(self.detect_local_hosts)
@@ -291,7 +250,12 @@ impl Snapshot {
             .filter(|_| terminal);
         let mut root = Node::new(Role::Window);
         root.set_label(self.title.as_str());
-        root.set_bounds(bounds(self.size));
+        root.set_bounds(Rect::new(
+            0.0,
+            0.0,
+            self.size.width.into(),
+            self.size.height.into(),
+        ));
         if let Some(viewer) = &self.dialog {
             root.set_children(vec![DIALOG]);
             let metadata = viewer.accessibility();
@@ -313,9 +277,7 @@ impl Snapshot {
                 let mut node = Node::new(Role::Button);
                 node.set_label(format!("{}, {}", chip.filter.label(), chip.count));
                 node.set_selected(chip.selected);
-                node.set_bounds(rect(chip.rect));
-                node.add_action(Action::Click);
-                node.add_action(Action::Focus);
+                self.control_bounds(&mut node, chip.rect, viewer.bounds);
                 if chip.selected {
                     focus = id;
                 }
@@ -326,11 +288,7 @@ impl Snapshot {
                 let id = self.inbox_ids[&(row.tab.clone(), row.target.clone())];
                 let mut node = Node::new(Role::Button);
                 node.set_label(row.accessible_label.as_str());
-                node.add_action(Action::Click);
-                node.add_action(Action::Focus);
-                if let Some(bounds) = row.rect.intersection(viewer.content) {
-                    node.set_bounds(rect(bounds));
-                }
+                self.row_bounds(&mut node, row.rect, viewer.content);
                 if row.focused {
                     focus = id;
                 }
@@ -339,9 +297,8 @@ impl Snapshot {
             }
             if let Some(empty) = viewer.empty {
                 let id = NodeId(DIALOG_NODE_START + 4);
-                let mut node = Node::new(Role::Label);
+                let mut node = bounded(Role::Label, viewer.content);
                 node.set_value(empty);
-                node.set_bounds(rect(viewer.content));
                 group_ids.push(id);
                 nodes.push((id, node));
             }
@@ -403,6 +360,10 @@ impl Snapshot {
             };
         }
         let status_alert = terminal && !self.status.is_empty();
+        let bar = self
+            .workspace
+            .as_ref()
+            .map_or_else(Vec::new, |scene| self.bar_nodes(scene));
         let mut root_children = if let Some(workspace) = &self.workspace {
             let mut children = workspace
                 .workspace_label
@@ -414,41 +375,14 @@ impl Snapshot {
             if workspace.window_menu.is_some() {
                 children.insert(0, WINDOW_MENU);
             }
-            // Quota chips, labels and Shortcuts follow their visual order, which Eon chooses.
-            let shortcuts = &workspace.controls[1];
-            let mut items = workspace
-                .quotas
-                .iter()
-                .map(|quota| (quota.rect.left, quota_id(quota)))
-                .chain(
-                    [
-                        (CPU, &workspace.cpu),
-                        (RAM, &workspace.ram),
-                        (DISK, &workspace.disk),
-                        (GPU, &workspace.gpu),
-                    ]
-                    .into_iter()
-                    .filter_map(|(id, label)| Some((label.as_ref()?.rect.left, id))),
-                )
-                .chain(
-                    workspace
-                        .input_lock
-                        .as_ref()
-                        .map(|(bounds, _)| (bounds.left, INPUT_LOCK)),
-                )
-                .chain(
-                    workspace
-                        .has_control(WorkspaceHeaderControl::Shortcuts)
-                        .then_some((shortcuts.rect.left, SHORTCUTS)),
-                )
-                .collect::<Vec<_>>();
-            items.sort_by(|a, b| a.0.total_cmp(&b.0));
-            children.extend(items.into_iter().map(|(_, id)| id));
+            children.extend(bar.iter().map(|(id, _)| *id));
             children.push(CLOSE_TAB);
             if workspace.sidebar().is_some() {
                 children.push(SIDEBAR);
             }
-            children.push(PANE_PANEL);
+            if !self.rune || terminal {
+                children.push(if self.rune { CONTENT } else { PANE_PANEL });
+            }
             // The clock sits at the hints' left end.
             if workspace.clock.is_some() {
                 children.push(CLOCK);
@@ -468,6 +402,8 @@ impl Snapshot {
                 children.push(STATUS);
             }
             children
+        } else if self.rune && !terminal {
+            Vec::new()
         } else if status_alert {
             vec![CONTENT, STATUS]
         } else {
@@ -511,19 +447,17 @@ impl Snapshot {
         } else {
             content.set_value(self.status.as_str());
         }
-        let terminal_layout = self.workspace.as_ref().map_or(
-            SceneRect {
-                left: 0.0,
-                top: 0.0,
-                width: self.size.width as f32,
-                height: self.size.height as f32,
-            },
-            |workspace| workspace.terminal,
-        );
-        let visible_terminal = self
+        let terminal_layout = self
             .workspace
             .as_ref()
-            .map_or(Some(terminal_layout), WorkspaceScene::visible_terminal);
+            .map_or_else(|| window_rect(self.size), |workspace| workspace.terminal);
+        let visible_terminal = if self.rune {
+            self.rune_terminal.map(|(_, clip)| clip)
+        } else {
+            self.workspace
+                .as_ref()
+                .map_or(Some(terminal_layout), WorkspaceScene::visible_terminal)
+        };
         if terminal {
             content.set_clips_children();
         }
@@ -531,29 +465,30 @@ impl Snapshot {
             content.set_bounds(rect(bounds));
         }
 
-        let mut nodes = vec![(WINDOW, root), (CONTENT, content)];
+        let mut nodes = vec![(WINDOW, root)];
+        if !self.rune || terminal {
+            nodes.push((CONTENT, content));
+        }
+        nodes.extend(bar);
         if let Some((label, pill)) = scrollback {
-            let mut button = Node::new(Role::Button);
+            let mut button = bounded(Role::Button, pill);
             button.set_label("Return to live output");
             button.set_description(format!("{label} above live output"));
-            button.set_bounds(rect(pill));
             button.add_action(Action::Click);
             nodes.push((SCROLLBACK, button));
         }
         if let Some(workspace) = &self.workspace {
             if let Some(label) = &workspace.workspace_label {
-                let mut node = Node::new(Role::Label);
+                let mut node = bounded(Role::Label, label.rect);
                 node.set_value(label.accessible_label.as_str());
                 if let Some(tooltip) = &label.tooltip {
                     node.set_description(tooltip.as_str());
                 }
-                node.set_bounds(rect(label.rect));
                 nodes.push((WORKSPACE_LABEL, node));
             }
-            let mut tab_list = Node::new(Role::TabList);
+            let mut tab_list = bounded(Role::TabList, workspace.tab_viewport);
             tab_list.set_label("Eon session tabs");
             tab_list.set_orientation(Orientation::Horizontal);
-            tab_list.set_bounds(rect(workspace.tab_viewport));
             tab_list.set_clips_children();
             tab_list.set_children(
                 workspace
@@ -567,48 +502,22 @@ impl Snapshot {
                 let mut node = Node::new(Role::Tab);
                 node.set_label(tab.accessible_label());
                 node.set_selected(tab.selected);
-                if let Some(bounds) = tab.rect.intersection(workspace.tab_viewport) {
-                    node.set_bounds(rect(bounds));
-                }
-                node.add_action(Action::Click);
-                node.add_action(Action::Focus);
+                self.row_bounds(&mut node, tab.rect, workspace.tab_viewport);
                 nodes.push((self.tab_ids[tab.id.as_str()], node));
             }
-            for quota in &workspace.quotas {
-                let mut node = Node::new(Role::Label);
-                node.set_value(quota.accessible_label.as_str());
-                node.set_description(quota.description.as_str());
-                node.set_bounds(rect(quota.rect));
-                nodes.push((quota_id(quota), node));
-            }
-            for (id, label) in [
-                (CPU, &workspace.cpu),
-                (RAM, &workspace.ram),
-                (DISK, &workspace.disk),
-                (GPU, &workspace.gpu),
-                (CLOCK, &workspace.clock),
-                (VERSION, &workspace.version),
-            ] {
+            for (id, label) in [(CLOCK, &workspace.clock), (VERSION, &workspace.version)] {
                 if let Some(label) = label {
-                    let mut node = Node::new(Role::Label);
+                    let mut node = bounded(Role::Label, label.rect);
                     if id == VERSION {
                         node.set_label(label.tooltip.as_str());
                     } else {
                         node.set_value(label.description.as_str());
                     }
-                    node.set_bounds(rect(label.rect));
                     nodes.push((id, node));
                 }
             }
-            if let Some((bounds, chord)) = &workspace.input_lock {
-                let mut node = Node::new(Role::Label);
-                node.set_label("Input locked");
-                node.set_description(format!("Press {chord} to unlock."));
-                node.set_bounds(rect(*bounds));
-                nodes.push((INPUT_LOCK, node));
-            }
             for control in workspace.header_controls() {
-                if control.rect.width <= 0.0 {
+                if control.rect.width <= 0.0 || control.kind == WorkspaceHeaderControl::Shortcuts {
                     continue;
                 }
                 let mut node = Node::new(Role::Button);
@@ -618,9 +527,7 @@ impl Snapshot {
                 {
                     node.set_description(format!("Active tab {}", tab.id));
                 }
-                node.set_bounds(rect(control.rect));
-                node.add_action(Action::Click);
-                node.add_action(Action::Focus);
+                self.control_bounds(&mut node, control.rect, window_rect(self.size));
                 nodes.push((control_node_id(control.kind), node));
             }
             if let Some(hints) = &workspace.hints
@@ -630,10 +537,9 @@ impl Snapshot {
                 let mut children = Vec::new();
                 for (index, group) in hints.groups.iter().enumerate() {
                     let id = NodeId(HINT_GROUP_START + index as u64);
-                    let mut node = Node::new(Role::Label);
+                    let mut node = bounded(Role::Label, group.rect);
                     node.set_label(format!("{} shortcuts", group.name));
                     node.set_value(group.accessible_label.as_str());
-                    node.set_bounds(rect(group.rect));
                     nodes.push((id, node));
                     children.push(id);
                 }
@@ -655,32 +561,31 @@ impl Snapshot {
                     nodes.push((HINT_PIECES, node));
                     children.push(HINT_PIECES);
                 }
-                let mut node = Node::new(Role::Group);
+                let mut node = bounded(Role::Group, hints.rect);
                 node.set_label("Eon shortcut hints");
                 node.set_children(children);
-                node.set_bounds(rect(hints.rect));
                 nodes.push((HINTS, node));
             }
 
             if let Some(bounds) = workspace.sidebar() {
-                let mut sidebar = Node::new(Role::Complementary);
+                let mut sidebar = bounded(Role::Complementary, bounds);
                 sidebar.set_label("Agent sidebar");
-                sidebar.set_bounds(rect(bounds));
                 sidebar.set_clips_children();
                 sidebar.set_scroll_y(f64::from(workspace.sidebar_scroll()));
                 sidebar.set_scroll_y_min(0.0);
                 sidebar.set_scroll_y_max(f64::from(workspace.sidebar_max_scroll()));
                 // The Hide button, then each tab's heading and its rows, in visual order.
                 let mut children = Vec::new();
-                if let Some(node) = heading_button(workspace, HeadingAction::HideSidebar) {
+                if !self.rune
+                    && let Some(node) = heading_button(workspace, HeadingAction::HideSidebar)
+                {
                     children.push(SIDEBAR_HIDE);
                     nodes.push((SIDEBAR_HIDE, node));
                 }
                 if workspace.sidebar_empty() {
                     children.push(SIDEBAR_EMPTY_STATE);
-                    let mut empty = Node::new(Role::Label);
+                    let mut empty = bounded(Role::Label, bounds);
                     empty.set_value(SIDEBAR_EMPTY);
-                    empty.set_bounds(rect(bounds));
                     nodes.push((SIDEBAR_EMPTY_STATE, empty));
                 }
                 for heading in &workspace.sidebar_headings {
@@ -703,13 +608,11 @@ impl Snapshot {
                         let id = self.sidebar_ids[row.target.as_str()];
                         let mut node = Node::new(Role::Button);
                         node.set_label(row.accessible_label.as_str());
-                        node.set_bounds(rect(
-                            row.rect
-                                .intersection(workspace.sidebar_list)
-                                .unwrap_or_default(),
-                        ));
-                        node.add_action(Action::Click);
-                        node.add_action(Action::Focus);
+                        let visible = row.rect.intersection(workspace.sidebar_list);
+                        if !self.rune && visible.is_none() {
+                            node.set_bounds(rect(SceneRect::default()));
+                        }
+                        self.row_actions(&mut node, visible, workspace.sidebar_list);
                         children.push(id);
                         nodes.push((id, node));
                     }
@@ -720,91 +623,92 @@ impl Snapshot {
                 nodes.push((SIDEBAR, sidebar));
             }
 
-            let mut panel = Node::new(Role::TabPanel);
-            let zoomed = workspace
-                .zoomed_pane()
-                .map(|pane| format!("Zoomed pane {}", pane.label()));
-            panel.set_label(
-                workspace
-                    .popup_label()
-                    .or(zoomed.as_deref())
-                    .unwrap_or("Active tab panes"),
-            );
-            panel.set_orientation(Orientation::Vertical);
-            panel.set_bounds(rect(workspace.pane_viewport));
-            panel.set_clips_children();
-            let mut children = Vec::with_capacity(
-                workspace
+            if !self.rune {
+                let mut panel = bounded(Role::TabPanel, workspace.pane_viewport);
+                let zoomed = workspace
+                    .zoomed_pane()
+                    .map(|pane| format!("Zoomed pane {}", pane.label()));
+                panel.set_label(
+                    workspace
+                        .popup_label()
+                        .or(zoomed.as_deref())
+                        .unwrap_or("Active tab panes"),
+                );
+                panel.set_orientation(Orientation::Vertical);
+                panel.set_clips_children();
+                let mut children = Vec::with_capacity(
+                    workspace
+                        .column_panes()
+                        .map(|(panes, _)| panes.len())
+                        .sum::<usize>()
+                        + 2,
+                );
+                if let Some(node) = heading_button(workspace, HeadingAction::HidePopup) {
+                    children.push(POPUP_HIDE);
+                    nodes.push((POPUP_HIDE, node));
+                }
+                if workspace.panes.is_empty()
+                    && (terminal || visible_terminal.is_some() || !self.status.is_empty())
+                {
+                    children.push(CONTENT);
+                }
+                // Columns come left to right here, so a position is the column's index whenever a
+                // Stack's button shows: it shows only while every column is laid out.
+                for (index, (panes, selected_column)) in workspace.column_panes().enumerate() {
+                    let close = HeadingAction::CloseStack(index);
+                    if let Some(node) = heading_button(workspace, close) {
+                        children.push(heading_node_id(close));
+                        nodes.push((heading_node_id(close), node));
+                    }
+                    for pane in panes {
+                        children.push(self.pane_ids[pane.id.as_str()]);
+                        for action in PaneHeaderAction::ALL {
+                            if let Some(id) = self.pane_action_ids[action.index()].get(&pane.id) {
+                                children.push(*id);
+                            }
+                        }
+                        if pane.selected && selected_column {
+                            children.push(CONTENT);
+                        }
+                    }
+                }
+                if !children.contains(&CONTENT) {
+                    // AccessKit needs a parent for CONTENT even during popup attachment.
+                    nodes.retain(|(id, _)| *id != CONTENT);
+                }
+                panel.set_children(children);
+                for (pane, selected_column) in workspace
                     .column_panes()
-                    .map(|(panes, _)| panes.len())
-                    .sum::<usize>()
-                    + 2,
-            );
-            if let Some(node) = heading_button(workspace, HeadingAction::HidePopup) {
-                children.push(POPUP_HIDE);
-                nodes.push((POPUP_HIDE, node));
-            }
-            if workspace.panes.is_empty()
-                && (terminal || visible_terminal.is_some() || !self.status.is_empty())
-            {
-                children.push(CONTENT);
-            }
-            // Columns come left to right here, so a position is the column's index whenever a
-            // Stack's button shows: it shows only while every column is laid out.
-            for (index, (panes, selected_column)) in workspace.column_panes().enumerate() {
-                let close = HeadingAction::CloseStack(index);
-                if let Some(node) = heading_button(workspace, close) {
-                    children.push(heading_node_id(close));
-                    nodes.push((heading_node_id(close), node));
-                }
-                for pane in panes {
-                    children.push(self.pane_ids[pane.id.as_str()]);
+                    .flat_map(|(panes, selected)| panes.iter().map(move |pane| (pane, selected)))
+                {
+                    let mut node = Node::new(Role::Button);
+                    node.set_label(pane.label());
+                    node.set_selected(pane.selected && selected_column);
+                    node.set_expanded(pane.selected);
+                    if let Some(bounds) = pane.rect.intersection(workspace.header_viewport) {
+                        node.set_bounds(rect(bounds));
+                    }
+                    node.add_action(Action::Click);
+                    node.add_action(Action::Focus);
+                    nodes.push((self.pane_ids[pane.id.as_str()], node));
                     for action in PaneHeaderAction::ALL {
-                        if let Some(id) = self.pane_action_ids[action.index()].get(&pane.id) {
-                            children.push(*id);
+                        if let Some((bounds, enabled)) = workspace.pane_action(&pane.id, action) {
+                            let mut button = Node::new(Role::Button);
+                            button.set_label(
+                                action.label(pane.label(), workspace.zoomed_pane().is_some()),
+                            );
+                            button.set_bounds(rect(bounds));
+                            if enabled {
+                                button.add_action(Action::Click);
+                                button.add_action(Action::Focus);
+                            } else {
+                                button.set_disabled();
+                            }
+                            nodes.push((self.pane_action_ids[action.index()][&pane.id], button));
                         }
                     }
-                    if pane.selected && selected_column {
-                        children.push(CONTENT);
-                    }
                 }
-            }
-            if !children.contains(&CONTENT) {
-                // AccessKit needs a parent for CONTENT even during popup attachment.
-                nodes.retain(|(id, _)| *id != CONTENT);
-            }
-            panel.set_children(children);
-            nodes.push((PANE_PANEL, panel));
-            for (pane, selected_column) in workspace
-                .column_panes()
-                .flat_map(|(panes, selected)| panes.iter().map(move |pane| (pane, selected)))
-            {
-                let mut node = Node::new(Role::Button);
-                node.set_label(pane.label());
-                node.set_selected(pane.selected && selected_column);
-                node.set_expanded(pane.selected);
-                if let Some(bounds) = pane.rect.intersection(workspace.header_viewport) {
-                    node.set_bounds(rect(bounds));
-                }
-                node.add_action(Action::Click);
-                node.add_action(Action::Focus);
-                nodes.push((self.pane_ids[pane.id.as_str()], node));
-                for action in PaneHeaderAction::ALL {
-                    if let Some((bounds, enabled)) = workspace.pane_action(&pane.id, action) {
-                        let mut button = Node::new(Role::Button);
-                        button.set_label(
-                            action.label(pane.label(), workspace.zoomed_pane().is_some()),
-                        );
-                        button.set_bounds(rect(bounds));
-                        if enabled {
-                            button.add_action(Action::Click);
-                            button.add_action(Action::Focus);
-                        } else {
-                            button.set_disabled();
-                        }
-                        nodes.push((self.pane_action_ids[action.index()][&pane.id], button));
-                    }
-                }
+                nodes.push((PANE_PANEL, panel));
             }
         }
         if let Some(columns) = self.columns {
@@ -824,9 +728,8 @@ impl Snapshot {
             }
         }
         for link in &self.links {
-            let mut open = Node::new(Role::Link);
+            let mut open = bounded(Role::Link, link.bounds);
             open.set_label(link.label.as_str());
-            open.set_bounds(rect(link.bounds));
             open.add_action(Action::Click);
             nodes.push((link.open, open));
 
@@ -843,51 +746,189 @@ impl Snapshot {
             nodes.push((STATUS, status));
         }
 
+        let focus = self.workspace.as_ref().map_or(CONTENT, |workspace| {
+            let selected_tab = workspace
+                .tabs
+                .iter()
+                .find(|tab| tab.selected)
+                .and_then(|tab| self.tab_ids.get(&tab.id).copied())
+                .unwrap_or(CONTENT);
+            let content = visible_terminal.map_or(selected_tab, |_| CONTENT);
+            let heading_fallback = if self.rune { WINDOW } else { content };
+            let selected_pane = || workspace.panes.iter().find(|pane| pane.selected);
+            match self.workspace_focus {
+                WorkspaceFocus::Terminal => content,
+                WorkspaceFocus::PaneAction(action) => selected_pane()
+                    .and_then(|pane| self.pane_action_ids[action.index()].get(&pane.id).copied())
+                    .unwrap_or(heading_fallback),
+                WorkspaceFocus::Panes => selected_pane()
+                    .and_then(|pane| self.pane_ids.get(&pane.id).copied())
+                    .unwrap_or(heading_fallback),
+                WorkspaceFocus::Tabs => selected_tab,
+                WorkspaceFocus::Header(control) => control_node_id(control),
+                WorkspaceFocus::HeadingAction(action) => workspace
+                    .heading_action(action)
+                    .map_or(heading_fallback, |_| heading_node_id(action)),
+                WorkspaceFocus::Sidebar => workspace
+                    .sidebar_rows()
+                    .iter()
+                    .find(|row| row.focused)
+                    .and_then(|row| self.sidebar_ids.get(&row.target).copied())
+                    .unwrap_or(content),
+            }
+        });
         TreeUpdate {
+            focus: if self.rune && nodes.iter().all(|(id, _)| *id != focus) {
+                WINDOW
+            } else {
+                focus
+            },
             nodes,
             tree: Some(TreeInfo::new(WINDOW)),
             tree_id: TreeId::ROOT,
-            focus: self.workspace.as_ref().map_or(CONTENT, |workspace| {
-                let selected_tab = workspace
-                    .tabs
-                    .iter()
-                    .find(|tab| tab.selected)
-                    .and_then(|tab| self.tab_ids.get(&tab.id).copied())
-                    .unwrap_or(CONTENT);
-                let content = visible_terminal.map_or(selected_tab, |_| CONTENT);
-                match self.workspace_focus {
-                    WorkspaceFocus::Terminal => content,
-                    WorkspaceFocus::PaneAction(action) => workspace
-                        .panes
-                        .iter()
-                        .find(|pane| pane.selected)
-                        .and_then(|pane| {
-                            self.pane_action_ids[action.index()].get(&pane.id).copied()
-                        })
-                        .unwrap_or(content),
-                    WorkspaceFocus::Panes => workspace
-                        .panes
-                        .iter()
-                        .find(|pane| pane.selected)
-                        .and_then(|pane| self.pane_ids.get(&pane.id).copied())
-                        .unwrap_or(content),
-                    WorkspaceFocus::Tabs => selected_tab,
-                    WorkspaceFocus::Header(control) => control_node_id(control),
-                    WorkspaceFocus::HeadingAction(action) => workspace
-                        .heading_action(action)
-                        .map_or(content, |_| heading_node_id(action)),
-                    WorkspaceFocus::Sidebar => workspace
-                        .sidebar_rows()
-                        .iter()
-                        .find(|row| row.focused)
-                        .and_then(|row| self.sidebar_ids.get(&row.target).copied())
-                        .unwrap_or(content),
-                }
-            }),
         }
     }
 
-    fn action_target(&self, target: NodeId, action: Action) -> Option<AccessibilityTarget> {
+    fn bar_nodes(&self, workspace: &WorkspaceScene) -> Vec<(NodeId, Node)> {
+        let mut nodes = Vec::new();
+        for quota in &workspace.quotas {
+            let mut node = bounded(Role::Label, quota.rect);
+            node.set_value(quota.accessible_label.as_str());
+            node.set_description(quota.description.as_str());
+            nodes.push((quota.rect.left, quota_id(quota), node));
+        }
+        for (id, label) in [
+            (CPU, &workspace.cpu),
+            (RAM, &workspace.ram),
+            (DISK, &workspace.disk),
+            (GPU, &workspace.gpu),
+        ] {
+            if let Some(label) = label {
+                let mut node = bounded(Role::Label, label.rect);
+                node.set_value(label.description.as_str());
+                nodes.push((label.rect.left, id, node));
+            }
+        }
+        if let Some((bounds, chord)) = &workspace.input_lock {
+            let mut node = bounded(Role::Label, *bounds);
+            node.set_label("Input locked");
+            node.set_description(format!("Press {chord} to unlock."));
+            nodes.push((bounds.left, INPUT_LOCK, node));
+        }
+        if workspace.has_control(WorkspaceHeaderControl::Shortcuts) {
+            let control = &workspace.controls[1];
+            let mut node = Node::new(Role::Button);
+            node.set_label(control.label.as_str());
+            self.control_bounds(&mut node, control.rect, window_rect(self.size));
+            nodes.push((control.rect.left, SHORTCUTS, node));
+        }
+        nodes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        nodes.into_iter().map(|(_, id, node)| (id, node)).collect()
+    }
+
+    fn set_scene_title(&mut self, scene: Option<&Scene>) {
+        self.columns = scene.map(|scene| scene.columns);
+        let title = scene.map_or("", |scene| &scene.title);
+        self.title = if title.is_empty() { "Venus" } else { title }.into();
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn rune(detect_local_hosts: bool) -> Self {
+        Self {
+            rune: true,
+            detect_local_hosts,
+            ..Self::new(PhysicalSize::new(0, 0))
+        }
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn rune_update(
+        &mut self,
+        workspace: Option<&WorkspaceScene>,
+        dialog: Option<&DialogScene>,
+        terminal: Option<(&Scene, SceneRect, SceneRect)>,
+        link_epoch: Option<u64>,
+        focus: WorkspaceFocus,
+        status: &str,
+        size: PhysicalSize<u32>,
+        metrics: CellMetrics,
+    ) -> TreeUpdate {
+        self.size = size;
+        self.metrics = metrics;
+        self.workspace_focus = focus;
+        self.status = status.into();
+        self.set_workspace(workspace.filter(|_| dialog.is_none()));
+        self.set_dialog(dialog);
+        self.rune_terminal = terminal.map(|(_, viewport, clip)| (viewport, clip));
+        let scene = terminal.map(|(scene, _, _)| scene);
+        self.set_scene_title(scene);
+        self.set_links(scene, link_epoch);
+        self.tree()
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn rune_view(&self, tree: &TreeUpdate, scale: f32) -> El {
+        let projection = Projection {
+            nodes: tree.nodes.iter().map(|(id, node)| (*id, node)).collect(),
+            snapshot: self,
+            focus: tree.focus,
+            scale,
+        };
+        rune::el()
+            .w_full()
+            .h_full()
+            .absolute(0.0, 0.0)
+            .children(projection.children(projection.nodes[&WINDOW], [0.0; 2]))
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn rune_key(&self, id: NodeId) -> String {
+        let selection = self
+            .workspace
+            .as_ref()
+            .filter(|_| id == CLOSE_TAB)
+            .and_then(|workspace| workspace.tabs.iter().find(|tab| tab.selected))
+            .and_then(|tab| self.tab_ids.get(&tab.id));
+        format!("{}:{}", id.0, selection.map_or(0, |id| id.0))
+    }
+
+    fn control_bounds(&self, node: &mut Node, bounds: SceneRect, clip: SceneRect) {
+        if let Some(visible) = if self.rune {
+            bounds.intersection(clip)
+        } else {
+            Some(bounds)
+        } {
+            self.row_actions(node, Some(visible), bounds);
+        }
+    }
+
+    fn row_bounds(&self, node: &mut Node, bounds: SceneRect, viewport: SceneRect) {
+        self.row_actions(node, bounds.intersection(viewport), viewport);
+    }
+
+    fn row_actions(&self, node: &mut Node, visible: Option<SceneRect>, viewport: SceneRect) {
+        if let Some(bounds) = visible {
+            node.set_bounds(rect(bounds));
+        }
+        if !self.rune || visible.is_some() {
+            node.add_action(Action::Click);
+        }
+        if !self.rune || viewport.width > 0.0 && viewport.height > 0.0 {
+            node.add_action(Action::Focus);
+            if self.rune && visible.is_none() {
+                // AT-SPI needs raw bounds for Component/GrabFocus.
+                let [x, y] = [viewport.left, viewport.top].map(f64::from);
+                node.set_bounds(Rect::new(x, y, x, y));
+            }
+        }
+    }
+
+    pub(crate) fn action_target(
+        &self,
+        target: NodeId,
+        action: Action,
+    ) -> Option<AccessibilityTarget> {
         if let Some(dialog) = &self.dialog {
             if matches!(action, Action::Click | Action::Focus)
                 && let Some((target, _)) = self.menu_ids.iter().find(|(_, id)| **id == target)
@@ -1068,19 +1109,9 @@ impl Accessibility {
             snapshot.set_workspace(workspace);
             snapshot.set_dialog(dialog);
             snapshot.workspace_focus = workspace_focus;
-            if let Some(scene) = scene {
-                snapshot.title = if scene.title.is_empty() {
-                    "Venus".into()
-                } else {
-                    scene.title.clone()
-                };
-                snapshot.content = scene.accessible_content();
-                snapshot.columns = Some(scene.columns);
-            } else {
-                snapshot.title = "Venus".into();
-                snapshot.content = AccessibleText::default();
-                snapshot.columns = None;
-            }
+            snapshot.set_scene_title(scene);
+            snapshot.content =
+                scene.map_or_else(AccessibleText::default, Scene::accessible_content);
             snapshot.set_links(scene, link_generation);
         }
         if let Some(adapter) = adapter {
@@ -1205,34 +1236,43 @@ fn header_control_for_node(node: NodeId) -> Option<WorkspaceHeaderControl> {
     }
 }
 
-fn bounds(size: PhysicalSize<u32>) -> Rect {
-    Rect {
-        x0: 0.0,
-        y0: 0.0,
-        x1: f64::from(size.width),
-        y1: f64::from(size.height),
+fn bounded(role: Role, bounds: SceneRect) -> Node {
+    let mut node = Node::new(role);
+    node.set_bounds(rect(bounds));
+    node
+}
+
+fn window_rect(size: PhysicalSize<u32>) -> SceneRect {
+    SceneRect {
+        width: size.width as f32,
+        height: size.height as f32,
+        ..SceneRect::default()
     }
 }
 
 fn rect(rect: SceneRect) -> Rect {
-    Rect {
-        x0: f64::from(rect.left),
-        y0: f64::from(rect.top),
-        x1: f64::from(rect.right()),
-        y1: f64::from(rect.bottom()),
+    let [left, top, right, bottom] =
+        [rect.left, rect.top, rect.right(), rect.bottom()].map(f64::from);
+    Rect::new(left, top, right, bottom)
+}
+
+fn sync_ids<K: Eq + Hash>(
+    ids: &mut HashMap<K, NodeId>,
+    next: &mut u64,
+    keys: impl Iterator<Item = K>,
+) {
+    let keys: Vec<_> = keys.collect();
+    let present: HashSet<_> = keys.iter().collect();
+    ids.retain(|key, _| present.contains(key));
+    for key in keys {
+        ids.entry(key).or_insert_with(|| next_workspace_id(next));
     }
 }
 
-fn allocate_workspace_id(ids: &mut HashMap<String, NodeId>, next_id: &mut u64, identity: &str) {
-    if ids.contains_key(identity) {
-        return;
-    }
-    let following_id = next_id
-        .checked_add(1)
-        .filter(|next| *next <= CODEX_QUOTA_NODE_START)
-        .expect("AccessKit workspace node IDs exhausted");
-    ids.insert(identity.to_owned(), NodeId(*next_id));
-    *next_id = following_id;
+fn next_workspace_id(next: &mut u64) -> NodeId {
+    assert!(*next < CODEX_QUOTA_NODE_START, "node IDs exhausted");
+    *next += 1;
+    NodeId(*next - 1)
 }
 
 fn quota_id(quota: &WorkspaceQuota) -> NodeId {
@@ -1304,6 +1344,102 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(feature = "candidate-rune")]
+struct Projection<'a> {
+    nodes: HashMap<NodeId, &'a Node>,
+    snapshot: &'a Snapshot,
+    focus: NodeId,
+    scale: f32,
+}
+
+#[cfg(feature = "candidate-rune")]
+fn property<T>(element: El, value: Option<T>, set: impl FnOnce(El, T) -> El) -> El {
+    match value {
+        Some(value) => set(element, value),
+        None => element,
+    }
+}
+
+#[cfg(feature = "candidate-rune")]
+impl Projection<'_> {
+    fn children<'a>(&'a self, parent: &'a Node, origin: [f64; 2]) -> impl Iterator<Item = El> + 'a {
+        parent
+            .children()
+            .iter()
+            .filter_map(move |&id| self.element(id, origin))
+    }
+
+    fn element(&self, id: NodeId, origin: [f64; 2]) -> Option<El> {
+        let node = self.nodes.get(&id)?;
+        let role = match node.role() {
+            Role::Alert => "alert",
+            Role::Button => "button",
+            Role::Complementary => "complementary",
+            Role::Dialog => "dialog",
+            Role::Heading => "heading",
+            Role::Label => "label",
+            Role::Link => "link",
+            Role::Tab => "tab",
+            Role::TabList => "tablist",
+            Role::Terminal => "terminal",
+            _ => "group",
+        };
+        let actions = [Action::Click, Action::Focus]
+            .into_iter()
+            .filter(|&action| node.supports_action(action))
+            .collect::<Vec<_>>();
+        let bounds = node
+            .bounds()
+            .filter(|r| !r.is_empty() || node.supports_action(Action::Focus));
+        let [x, y, width, height] = bounds.map_or([0.0; 4], |r| {
+            [r.x0 - origin[0], r.y0 - origin[1], r.width(), r.height()]
+                .map(|value| value as f32 / self.scale)
+        });
+        let positioned = || rune::el().absolute(x, y).size(width, height);
+        let mut el = positioned()
+            .key(self.snapshot.rune_key(id))
+            .role(role)
+            .a11y_actions(&actions)
+            .read_only(node.is_read_only());
+        if bounds.is_none() {
+            el = el.a11y_omit_bounds();
+        }
+        el = property(el, node.label(), El::label);
+        el = property(el, node.value(), El::a11y_value);
+        el = property(el, node.description(), El::description);
+        el = property(el, node.is_selected(), El::a11y_selected);
+        el = property(el, node.is_expanded(), El::a11y_expanded);
+        if let Some(orientation) = node.orientation() {
+            el = el.orientation(match orientation {
+                accesskit::Orientation::Horizontal => rune::Orientation::Horizontal,
+                accesskit::Orientation::Vertical => rune::Orientation::Vertical,
+            });
+        }
+        if let (Some(y), Some(min), Some(max)) =
+            (node.scroll_y(), node.scroll_y_min(), node.scroll_y_max())
+        {
+            el = el.a11y_scroll_y(y, min, max);
+        }
+        if node.is_modal() {
+            el = el.a11y_modal();
+        }
+        if id == self.focus {
+            el = el.a11y_focused();
+        }
+        let el = el.children(self.children(node, bounds.map_or(origin, |r| [r.x0, r.y0])));
+        Some(if node.clips_children() {
+            // AT-SPI can prune zero-area children of a clipping semantic parent.
+            positioned()
+                .key(format!("clip-{}", id.0))
+                .role("group")
+                .a11y_clip()
+                .child(el.absolute(0.0, 0.0))
+        } else {
+            el
+        })
+    }
 }
 
 #[cfg(test)]
@@ -2513,13 +2649,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "AccessKit workspace node IDs exhausted")]
+    #[should_panic(expected = "node IDs exhausted")]
     fn workspace_node_ids_cannot_enter_codex_quota_range() {
         let mut ids = HashMap::new();
         let mut next = CODEX_QUOTA_NODE_START - 1;
-        allocate_workspace_id(&mut ids, &mut next, "last");
+        sync_ids(&mut ids, &mut next, ["last"].into_iter());
         assert_eq!(ids["last"], NodeId(CODEX_QUOTA_NODE_START - 1));
-        allocate_workspace_id(&mut ids, &mut next, "overflow");
+        sync_ids(&mut ids, &mut next, ["overflow"].into_iter());
     }
 
     #[test]
@@ -3676,7 +3812,7 @@ mod tests {
         assert_eq!(snapshot.action_target(first_link, Action::Click), None);
         assert_eq!(snapshot.action_target(first_copy, Action::Click), None);
 
-        let second_scene = linked_scene(1, "https://example.com/two");
+        let second_scene = linked_scene(2, "https://example.com/two");
         snapshot.content = second_scene.accessible_content();
         snapshot.columns = Some(second_scene.columns);
         snapshot.set_links(Some(&second_scene), Some(8));
@@ -3684,6 +3820,39 @@ mod tests {
         let second_link = tree_node_id(&second, "https://example.com/two");
         assert_ne!(first_link, second_link);
         assert_eq!(snapshot.action_target(first_link, Action::Click), None);
+
+        #[cfg(feature = "candidate-rune")]
+        {
+            let mut scoped = Snapshot::rune(true);
+            let metrics = CellMetrics::for_scale(1.0);
+            let viewport = window_rect(snapshot.size);
+            let clip = SceneRect {
+                width: 80.0,
+                ..viewport
+            };
+            let mut previous = None;
+            for (scene, uri) in [(&first_scene, "one"), (&second_scene, "two")] {
+                let specs = scoped.rune_update(
+                    None,
+                    None,
+                    Some((scene, viewport, clip)),
+                    Some(7),
+                    WorkspaceFocus::Terminal,
+                    "",
+                    snapshot.size,
+                    metrics,
+                );
+                let id = tree_node_id(&specs, &format!("https://example.com/{uri}"));
+                let copy = tree_node_id(&specs, &format!("Copy https://example.com/{uri}"));
+                assert_eq!(node(&specs, copy).bounds(), None);
+                assert!(node(&specs, copy).supports_action(Action::Click));
+                if let Some(old) = previous {
+                    assert_eq!(scoped.action_target(old, Action::Click), None);
+                }
+                previous = Some(id);
+                assert_rune_projection(scoped.clone(), specs, 1.0);
+            }
+        }
 
         let oversized = "x".repeat(MAX_LINK_BYTES + 1);
         let oversized_scene = linked_scene(2, &oversized);
@@ -3956,6 +4125,102 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "candidate-rune")]
+    fn assert_rune_projection(snapshot: Snapshot, mut specs: TreeUpdate, scale: f32) {
+        use accesskit_consumer::{FilterResult, common_filter};
+        for (id, node) in &mut specs.nodes {
+            node.set_author_id(snapshot.rune_key(*id));
+        }
+        let size = (
+            snapshot.size.width as f32 / scale,
+            snapshot.size.height as f32 / scale,
+        );
+        let expected = accesskit_consumer::Tree::new(specs.clone(), true);
+        let mut rt = rune::Runtime::new(
+            (snapshot, specs, scale),
+            |(snapshot, specs, scale), _| {
+                snapshot
+                    .rune_view(specs, *scale)
+                    .on_a11y_action(|_: &mut (Snapshot, TreeUpdate, f32), _, _, _| true)
+            },
+            size,
+            rune::Env::new(true, scale),
+        );
+        rt.window_focus(true);
+        rt.frame(0.0);
+        let actual = accesskit_consumer::Tree::new(rt.accessibility_tree(), true);
+        let mut parents = vec![(expected.state().root(), actual.state().root())];
+        while let Some((expected, actual)) = parents.pop() {
+            let actual = actual
+                .children()
+                .filter(|node| node.data().author_id().is_some())
+                .collect::<Vec<_>>();
+            assert_eq!(expected.children().len(), actual.len());
+            for (want, got) in expected.children().zip(actual) {
+                let clipped = got.data().clips_children();
+                assert_eq!(want.data().clips_children(), clipped);
+                let got = if clipped {
+                    assert_eq!(got.children().len(), 1);
+                    got.children().next().unwrap()
+                } else {
+                    got
+                };
+                let (lhs, rhs) = (want.data(), got.data());
+                let id = lhs.author_id();
+                macro_rules! compare {
+                    ($($property:ident),+ $(,)?) => {
+                        $(assert_eq!(lhs.$property(), rhs.$property(), "{id:?} {}", stringify!($property));)+
+                    };
+                }
+                compare!(
+                    author_id,
+                    role,
+                    label,
+                    value,
+                    description,
+                    is_selected,
+                    is_expanded,
+                    is_modal,
+                    is_read_only,
+                    orientation,
+                    scroll_y,
+                    scroll_y_min,
+                    scroll_y_max,
+                );
+                for action in [
+                    Action::Click,
+                    Action::Focus,
+                    Action::ScrollIntoView,
+                    Action::ScrollDown,
+                    Action::SetScrollOffset,
+                    Action::Expand,
+                    Action::Collapse,
+                ] {
+                    assert_eq!(lhs.supports_action(action), rhs.supports_action(action));
+                }
+                let bounds = lhs
+                    .bounds()
+                    .filter(|b| !b.is_empty() || lhs.supports_action(Action::Focus));
+                match (bounds, rhs.bounds()) {
+                    (Some(want), Some(got)) => {
+                        assert_eq!(want.is_empty(), got.is_empty());
+                        for (want, got) in [want.x0, want.y0, want.x1, want.y1]
+                            .into_iter()
+                            .zip([got.x0, got.y0, got.x1, got.y1])
+                        {
+                            // Rune snaps the drawn box, then rounds AX origin and extent separately.
+                            assert!((want / f64::from(scale) - got).abs() <= 1.0 / 16.0);
+                        }
+                    }
+                    (want, got) => assert_eq!(want, got, "{id:?}"),
+                }
+                assert_eq!(common_filter(&got), FilterResult::Include);
+                assert_eq!(want.is_focused(), got.is_focused());
+                parents.push((want, got));
+            }
+        }
+    }
+
     #[test]
     fn workspace_accessibility_uses_visible_intersections() {
         let columns = 4;
@@ -4107,6 +4372,29 @@ mod tests {
             assert_eq!(node(&update, text_run_id(0)).value(), Some("one\n"));
             assert_eq!(node(&update, PANE_PANEL).children().first(), Some(&pane));
             assert_eq!(update.focus, pane);
+
+            #[cfg(feature = "candidate-rune")]
+            for (scene, clicked) in [(&workspace, true), (&fully_clipped, false)] {
+                let mut scoped = Snapshot::rune(true);
+                let specs = scoped.rune_update(
+                    Some(scene),
+                    None,
+                    None,
+                    None,
+                    WorkspaceFocus::Tabs,
+                    "",
+                    size,
+                    metrics,
+                );
+                let tab = node(&specs, scoped.tab_ids["t1"]);
+                assert_eq!(tab.supports_action(Action::Click), clicked);
+                assert!(tab.supports_action(Action::Focus));
+                assert_eq!(
+                    tab.bounds().filter(|b| b.is_empty()).map(|b| b.origin()),
+                    (!clicked).then_some(rect(scene.tab_viewport).origin())
+                );
+                assert_rune_projection(scoped, specs, scale as f32);
+            }
         }
     }
 
@@ -4240,15 +4528,6 @@ mod tests {
         use eon_workspace_protocol::v51::{AttentionState, Sidebar};
 
         let mut workspace = WorkspaceSnapshot {
-            focus: None,
-            released_shortcuts: Default::default(),
-            input_locked: false,
-            input_lock: crate::fixture_input_lock(),
-            generation: "g1-00000000000000000000000000000001".into(),
-            created_build: "g1-00000000000000000000000000000001".into(),
-            active_build: "g1-00000000000000000000000000000001".into(),
-            workspace: "s1".into(),
-            active_workspace: "s1".into(),
             workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
                 id: "s1".into(),
                 persistent_id: Some("s1".into()),
@@ -4258,26 +4537,11 @@ mod tests {
                 attention: None,
                 recency: 0,
             }],
-            active_tab: "t1".into(),
             tabs: vec![workspace_tab("t1", &["p1"], "p1")],
-            geometry: PopupGeometry {
-                side_margin: 8.0,
-                vertical_margin: 4.0,
-            },
-            entries: Vec::new(),
-            codex_quota: None,
-            claude_quota: None,
-            google_quota: None,
-            google_quota_failure: None,
-            codex_quota_failure: None,
-            claude_quota_failure: None,
-            running: None,
-            busy: None,
-            sidebar: Sidebar::Open,
-            attention_queue: Vec::new(),
+            ..crate::scene::tests::bar::one_pane_snapshot()
         };
         let size = PhysicalSize::new(1400, 600);
-        let tree = |workspace: &WorkspaceSnapshot| {
+        let tree = |workspace: &WorkspaceSnapshot, size| {
             let scene = WorkspaceScene::from_snapshot(
                 workspace,
                 size,
@@ -4291,7 +4555,7 @@ mod tests {
             (scene, snapshot.tree())
         };
 
-        let (scene, update) = tree(&workspace);
+        let (scene, update) = tree(&workspace, size);
         assert_eq!(
             node(&update, WINDOW).children(),
             [TAB_LIST, NEW_TAB, SHORTCUTS, CLOSE_TAB, SIDEBAR, PANE_PANEL]
@@ -4447,21 +4711,30 @@ mod tests {
             22,
             "hidden rows remain addressable"
         );
+        #[cfg(feature = "candidate-rune")]
+        {
+            snapshot.rune = true;
+            assert_rune_projection(snapshot.clone(), snapshot.tree(), 1.0);
+            let mut scoped = Snapshot::rune(true);
+            scoped.size = size;
+            scoped.set_workspace(Some(&scrolled));
+            assert!(scrolled.heading_action(HeadingAction::HidePopup).is_none());
+            for focus in [
+                WorkspaceFocus::Panes,
+                WorkspaceFocus::PaneAction(PaneHeaderAction::Zoom),
+                WorkspaceFocus::PaneAction(PaneHeaderAction::Close),
+                WorkspaceFocus::HeadingAction(HeadingAction::HideSidebar),
+                WorkspaceFocus::HeadingAction(HeadingAction::HidePopup),
+            ] {
+                scoped.workspace_focus = focus;
+                assert_eq!(scoped.tree().focus, WINDOW, "{focus:?}");
+            }
+        }
 
         // Closed or hidden for width, the region leaves the tree.
         for (sidebar, width) in [(Sidebar::Closed, 1400), (Sidebar::Open, 1000)] {
             workspace.sidebar = sidebar;
-            let scene = WorkspaceScene::from_snapshot(
-                &workspace,
-                PhysicalSize::new(width, 600),
-                CellMetrics::for_scale(1.0),
-                0.0,
-                0.0,
-                |_, text| (text.to_owned(), text.len() as f32 * 10.0),
-            );
-            let mut snapshot = Snapshot::new(PhysicalSize::new(width, 600));
-            snapshot.set_workspace(Some(&scene));
-            let update = snapshot.tree();
+            let (_, update) = tree(&workspace, PhysicalSize::new(width, 600));
             assert!(!node(&update, WINDOW).children().contains(&SIDEBAR));
             assert!(update.nodes.iter().all(|(id, _)| *id != SIDEBAR));
         }

@@ -83,6 +83,9 @@ installation, and proven contract changes.
   and recovers terminal images in the same window while Orbit keeps running
   (`eon-yp6vg.74`). The Rune preview also recovers when the GPU is lost during
   Wayland presentation (`eon-yp6vg.83`).
+- In Rune preview windows, screen readers can navigate the painted session tabs,
+  Agents sidebar, bar facts, shortcut hints, attention inbox and terminal links
+  (`eon-yp6vg.80`).
 - Snapshot-based workspace shortcuts work during redraw. `Ctrl+Alt+M`,
   `Ctrl+Alt+H/L` and a fresh Sessions invocation need presented geometry.
   Final-close and Quit require a fresh Enter after their first frame (`eon-mpnuk`).

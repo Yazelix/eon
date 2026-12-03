@@ -482,8 +482,70 @@ fn a_warm_workspace_is_reused_until_native_geometry_changes() {
     let resized = host.app.workspace_scene().unwrap();
     assert!(resized.pane_viewport.width < before.pane_viewport.width);
     host.apply_geometry(half);
-    prepare(&mut host);
+    let receipt = prepare(&mut host);
     assert!(Rc::ptr_eq(&resized, &host.app.workspace_scene().unwrap()));
+    let slot = root_slot(half.size, half.scale as f32);
+    present_at(&mut host, slot, receipt);
+    let mut rt = rune::Runtime::new(host, view, (480.0, 600.0), rune::Env::new(true, 1.0));
+    let mut link = rune::AccessibilityLink::new();
+    let has_tabs = |tree: &accesskit::TreeUpdate| {
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Eon session tabs"))
+    };
+    rt.frame(0.0);
+    assert!(rt.state.frames.a11y.borrow().is_none());
+    assert!(!has_tabs(&rt.accessibility_tree()));
+    link.activate();
+    assert!(link.service(&mut rt, "Venus").is_none());
+    rt.frame(0.0);
+    assert!(
+        has_tabs(&link.service(&mut rt, "Venus").unwrap()),
+        "warm activation publishes the painted tabs"
+    );
+    rt.invalidate();
+    rt.frame(0.0);
+    let unchanged = link.service(&mut rt, "Venus");
+    assert!(unchanged.is_none_or(|update| update.nodes.is_empty()));
+
+    let before = rt.accessibility_tree();
+    assert_ne!(before.focus, before.tree.unwrap().root);
+    let key = before
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            (node.role() == accesskit::Role::Button
+                && node.supports_action(accesskit::Action::Focus))
+            .then_some(node.author_id()?.to_owned())
+        })
+        .unwrap();
+    let repaint: fn(&mut Host) = |host| host.app.presentation.content_changed();
+    for (change, retains_tabs) in [
+        (repaint, true),
+        (|host| host.app.set_attention_inbox(true), false),
+        (|host| host.app.presentation.unpublish(), false),
+        (
+            |host| assert!(host.raw_geometry(Some((481, 600)), None)),
+            false,
+        ),
+    ] {
+        assert!(rt.accessibility_action(&key, accesskit::Action::Focus, None));
+        change(&mut rt.state);
+        rt.invalidate();
+        rt.frame(0.0);
+        assert_eq!(rt.state.app.workspace_focus, WorkspaceFocus::Terminal);
+        let after = rt.accessibility_tree();
+        assert_eq!(has_tabs(&after), retains_tabs, "pending repaint admission");
+        if retains_tabs {
+            assert_eq!(after.focus, before.focus);
+        }
+        rt.state.app.set_attention_inbox(false);
+        rt.state.apply_geometry(half);
+        let receipt = prepare(&mut rt.state);
+        present_at(&mut rt.state, slot, receipt);
+        rt.invalidate();
+        rt.frame(0.0);
+    }
 }
 
 #[test]
@@ -1771,8 +1833,14 @@ fn a_refused_dialog_splice_keeps_the_live_grid_and_captures_the_press() {
         .activate_workspace_header(WorkspaceHeaderControl::Shortcuts);
 
     let mut rt = dialog_test_runtime(host, NATIVE.size);
+    let mut link = rune::AccessibilityLink::new();
+    link.activate();
+    link.service(&mut rt, "Venus");
     encode_dialog(&mut rt, &device, &queue, true);
     let tree = rt.accessibility_tree();
+    use accesskit::Role;
+    let dialogs = tree.nodes.iter().filter(|(_, n)| n.role() == Role::Dialog);
+    assert_eq!(dialogs.count(), 1);
     assert!(
         tree.nodes
             .iter()
@@ -1844,6 +1912,38 @@ fn an_undrawn_inbox_captures_pointer_without_activating_a_filter() {
     assert!(host.app.attention_inbox.open);
     assert_eq!(host.app.attention_inbox.filter, AttentionFilter::All);
     assert!(!host.app.input.is_selecting());
+
+    let receipt = prepare(&mut host);
+    present(&mut host, receipt);
+    let mut rt = rune::Runtime::new(host, view, (960.0, 600.0), rune::Env::new(true, 1.0));
+    let mut link = rune::AccessibilityLink::new();
+    link.activate();
+    link.service(&mut rt, "Venus");
+    rt.frame(0.0);
+    let tree = rt.accessibility_tree();
+    assert!(tree.nodes.iter().any(|(_, node)| node.is_modal()));
+    assert!(
+        !tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == accesskit::Role::TabList)
+    );
+    let key = tree
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            node.label()?
+                .starts_with(AttentionFilter::NeedsInput.label())
+                .then(|| node.author_id())
+                .flatten()
+        })
+        .unwrap();
+    assert!(rt.accessibility_action(key, accesskit::Action::Focus, None));
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.app.attention_inbox.filter,
+        AttentionFilter::NeedsInput
+    );
 }
 
 fn preview_rows(cols: u16, rows: Vec<orbit_protocol::Row>) -> session::PreviewOutcome {
@@ -2854,12 +2954,7 @@ fn partitioned_workspace_pixels_match_the_full_venus_painter() {
             ..pane
         }],
     });
-    let mut runtime = rune::Runtime::new(
-        host,
-        |host, cx| host.view(cx.env().scale),
-        (1280.0, 800.0),
-        rune::Env::new(true, 1.0),
-    );
+    let mut runtime = rune::Runtime::new(host, view, (1280.0, 800.0), rune::Env::new(true, 1.0));
     let mut readback = Readback::new(&gpu, size, &runtime);
     let mut parent = renderer();
     for popup in [false, true] {
@@ -3343,7 +3438,7 @@ impl HeadingRig {
         host.apply_geometry(NATIVE);
         let mut rt = rune::Runtime::new(
             host,
-            |host, cx| host.view(cx.env().scale),
+            view,
             (size.0 as f32, size.1 as f32),
             rune::Env::new(true, 1.0),
         );
@@ -4791,12 +4886,7 @@ fn heading_parity(
     }
     let _orbit = row.scroll.then(|| scroll_back(&mut host, name));
     let logical = (size.0 as f32 / scale as f32, size.1 as f32 / scale as f32);
-    let mut runtime = rune::Runtime::new(
-        host,
-        |host, cx| host.view(cx.env().scale),
-        logical,
-        rune::Env::new(true, scale as f32),
-    );
+    let mut runtime = rune::Runtime::new(host, view, logical, rune::Env::new(true, scale as f32));
     runtime.track_marks = true;
     let mut readback = Readback::new(gpu, size, &runtime);
     // The first frame binds the capture; the next draws it.

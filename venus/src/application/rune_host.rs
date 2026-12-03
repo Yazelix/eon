@@ -52,6 +52,7 @@ use std::{
     },
 };
 
+mod a11y;
 pub(crate) mod headings;
 pub(crate) mod layout;
 #[cfg(feature = "gpu-recovery-proof")]
@@ -315,6 +316,10 @@ struct FrameWork {
 }
 
 struct PaintedView {
+    workspace: Option<Rc<WorkspaceScene>>,
+    dialog: Option<Rc<DialogScene>>,
+    focus: WorkspaceFocus,
+    status: String,
     unshifted: bool,
     shown: Option<LinkFocus>,
 }
@@ -347,6 +352,8 @@ struct FrameHandoff {
     work: RefCell<Option<FrameWork>>,
     slot_scenes: Option<RefCell<Vec<String>>>,
     view: RefCell<Option<PaintedView>>,
+    painted: RefCell<Option<PaintedView>>,
+    a11y: RefCell<Option<a11y::Bridge>>,
     adapter: RefCell<Option<String>>,
     timings: RefCell<FrameTimings>,
     trace: RefCell<Option<BenchTrace>>,
@@ -429,6 +436,7 @@ impl FrameHandoff {
         self.dialog_staged.take();
         self.dialog_completed.take();
         self.view.take();
+        self.painted.take();
         if let Some(rows) = &self.slot_scenes {
             rows.borrow_mut().clear();
         }
@@ -737,6 +745,7 @@ impl Host {
         // A receipt may attest the control Venus's focus is waiting on.
         self.sync_heading_focus(tx);
         self.finish(tx)
+            || matches!(&*self.frames.a11y.borrow(), Some(bridge) if bridge.changed(self))
     }
 
     fn complete_frame(&mut self) {
@@ -820,13 +829,14 @@ impl Host {
                 if reopen && let Some(focus) = self.app.input.latest_focus() {
                     self.app.send(focus);
                 }
-                if let Some(PaintedView { unshifted, shown }) = self.frames.view.take() {
-                    self.app.links.unshifted = unshifted && drawn & (1 << SELECTED) != 0;
-                    self.app.links.shown = if self.app.links.unshifted {
-                        shown
-                    } else {
-                        None
-                    };
+                if let Some(mut painted) = self.frames.view.take() {
+                    self.app.links.unshifted = painted.unshifted && drawn & (1 << SELECTED) != 0;
+                    self.app.links.shown =
+                        painted.shown.take().filter(|_| self.app.links.unshifted);
+                    if let Some(bridge) = self.frames.a11y.borrow_mut().as_mut() {
+                        bridge.painted(self.frames.painted.borrow().as_ref(), &painted);
+                    }
+                    self.frames.painted.replace(Some(painted));
                 }
                 if first_replacement
                     || reopen
@@ -1263,9 +1273,14 @@ impl Host {
             candidate.generation,
             clips,
         )?;
-        self.frames
-            .view
-            .replace(Some(PaintedView { unshifted, shown }));
+        self.frames.view.replace(Some(PaintedView {
+            workspace,
+            dialog,
+            focus: app.workspace_focus,
+            status,
+            unshifted,
+            shown,
+        }));
         if started.is_some() {
             let mut work = self.frames.work.take().unwrap_or_default();
             work.revision = candidate.revision;
@@ -1361,7 +1376,7 @@ impl Host {
         })
     }
 
-    fn view(&self, scale: f32) -> rune::El {
+    fn view(&self, scale: f32, active: bool) -> rune::El {
         let window = self.rune_window();
         let layout = window
             .map(|window| window.layout.borrow().clone())
@@ -1378,6 +1393,11 @@ impl Host {
                 ))
             })
             .unwrap_or_else(|| [rune::el(), rune::el()]);
+        let headings = if active && self.app.dialog_open() {
+            headings.map(rune::El::a11y_hidden)
+        } else {
+            headings
+        };
         let root = layout.view(|slot| attachments[slot.mark as usize], headings);
         let caret = window
             .filter(|window| window.drawn.get() & (1 << SELECTED) != 0)
@@ -1395,6 +1415,7 @@ impl Host {
                 .zip(paint.as_ref())
                 .map(|(scene, paint)| paint.view(scene))
         }))
+        .children(a11y::view(self, active, &layout, scale))
     }
 
     fn admit_drawn(
@@ -1830,7 +1851,7 @@ impl HostCompositor {
 }
 
 fn view(host: &Host, cx: &mut rune::Cx<Host>) -> rune::El {
-    host.view(cx.env().scale)
+    host.view(cx.env().scale, cx.a11y_active())
 }
 
 /// The native callback for Application's own drains: requests go to `requested`, never back
