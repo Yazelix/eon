@@ -21,6 +21,8 @@ installation, and proven contract changes.
   pre-upgrade windows (including detached ones with
   `eon window stop previous`) and start fresh windows from the updated install
   (`eon-wprfa`; per-supervisor DDS isolation is tracked in `eon-yody0`).
+- The Agents sidebar updates its row highlight as the pointer enters, moves
+  between rows, or leaves them (`eon-uydra`).
 - If macOS destroys a Rune window without a close request, Venus exits and its
   terminals stay available to reattach (`eon-di43z`).
 - `eon -h` lists common commands. `eon -h all` shows the full

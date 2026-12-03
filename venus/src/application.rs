@@ -7917,31 +7917,19 @@ impl Application {
                 let scrollback_rect = self.scrollback_rect(workspace.as_deref());
                 let state = self.window.as_ref().expect("native event has a window");
                 let screen = state.grid_screen(workspace.as_deref());
-                let header_at = |position: PhysicalPosition<f64>| {
+                let chrome_at = |position: PhysicalPosition<f64>| {
                     workspace.as_deref().and_then(|scene| {
-                        match state.native.workspace_hit(
-                            scene,
-                            position.x as f32,
-                            position.y as f32,
-                        ) {
-                            hit @ Some(
-                                WorkspaceHit::Tab(_)
-                                | WorkspaceHit::WorkspaceLabel
-                                | WorkspaceHit::Pane(_)
-                                | WorkspaceHit::PaneAction(..)
-                                | WorkspaceHit::HeadingAction(_)
-                                | WorkspaceHit::Quota(_)
-                                | WorkspaceHit::Version
-                                | WorkspaceHit::Cpu
-                                | WorkspaceHit::Ram
-                                | WorkspaceHit::Disk
-                                | WorkspaceHit::Gpu
-                                | WorkspaceHit::Clock
-                                | WorkspaceHit::Control(_)
-                                | WorkspaceHit::HintGroup(_),
-                            ) => hit,
-                            _ => None,
-                        }
+                        state
+                            .native
+                            .workspace_hit(scene, position.x as f32, position.y as f32)
+                            .filter(|hit| {
+                                !matches!(
+                                    hit,
+                                    WorkspaceHit::Terminal
+                                        | WorkspaceHit::ColumnTerminal(_)
+                                        | WorkspaceHit::Drag
+                                )
+                            })
                     })
                 };
                 let popup_at = |position: PhysicalPosition<f64>| {
@@ -7949,9 +7937,9 @@ impl Application {
                         .renderer
                         .hint_popup_at(position.x as f32, position.y as f32)
                 };
-                if header_at(self.cursor) != header_at(position)
+                if chrome_at(self.cursor) != chrome_at(position)
                     || popup_at(self.cursor) != popup_at(position)
-                    || (!self.links.pointer_inside && header_at(position).is_some())
+                    || (!self.links.pointer_inside && chrome_at(position).is_some())
                 {
                     state.native.request_redraw();
                 }
