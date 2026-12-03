@@ -470,42 +470,34 @@ fn zombies_neither_count_nor_hide() {
 /// A detached turn reads up to 64 times; when the foreground returns to the
 /// child mid-turn, the turn ends there. A job's report before the return is
 /// dropped and the shell's report after it, in the same stream of output,
-/// survives. The job leaves a writer in its group that keeps the PTY full
-/// across the return, so the return lands inside a turn. The writer's output,
-/// zero-scroll colored wide graphemes, costs the terminal far more than the
-/// writer, and `dd` writes 540 bytes at a time, so the shell's report queues
-/// behind little output and lands in the turn that the return ended early.
-/// A readiness marker ensures the stream is active before the job exits, and
-/// the writer loops until `reported` appears rather than running to a fixed
-/// EOF. Without that early end, the first round failed in each of three runs;
-/// three rounds keep a miss unlikely on a busier machine.
+/// survives, over three rounds. In each round, the foreground job writes
+/// enough zero-scroll colored wide graphemes to fill the PTY buffer and keep
+/// Orbit inside a detached `Other` turn across the job's exit, then returns
+/// foreground to the shell before the shell writes. With PTY output
+/// processing disabled (`-opost`), the shell immediately emits a CAN byte
+/// plus 9 KiB of `\r` (exceeding Orbit's 8 KiB read buffer) followed by
+/// `shell$round` and `end$round` in one builtin `printf`, so no concurrent
+/// writer can interleave and no stale `Other`-sampled read can reach
+/// `shell$round`. Without the mid-turn return break, the `Other` turn drains
+/// the remaining filler and reads `shell$round` in the same turn, where the
+/// next foreground sample drops it.
 fn detached_turns_end_at_a_return() {
     let directory = TempDir::new();
     let gate = Gate::new(&directory, "gate");
     let filler = directory.join("filler");
     let unit = format!("\r\x1b[38;5;196;48;5;21m{}\x1b[0m", "\u{1F600}".repeat(39));
-    fs::write(&filler, unit.repeat(2048)).expect("filler");
+    fs::write(&filler, unit.repeat(512)).expect("filler");
     let (server, mut lease) = managed(
         &directory,
-        "set -m\n\
-         stty -tostop\n\
+        "stty -opost\n\
+         pad=$(printf '%9216s' '')\n\
+         pad=${pad// /$'\\r'}\n\
+         set -m\n\
          for round in 1 2 3; do\n\
            \"$BASH\" -c 'printf \"\\033]7501;state=blocked:kind=question:id=job%s\\007\" \"$0\"\n\
              read -r _ < \"$ORBIT_GATE\"\n\
-             { ( cat \"$ORBIT_FILLER\"\n\
-                 : > \"$ORBIT_DIR/writing$0\"\n\
-                 while [ ! -e \"$ORBIT_DIR/reported$0\" ] && [ -d \"$ORBIT_DIR\" ]; do\n\
-                   cat \"$ORBIT_FILLER\"\n\
-                 done ) 2>/dev/null | dd bs=540 status=none &\n\
-               writer=$!\n\
-               while [ ! -e \"$ORBIT_DIR/reported$0\" ] && [ -d \"$ORBIT_DIR\" ]; do sleep 0.01; done\n\
-               kill \"$writer\" 2>/dev/null || true\n\
-               wait 2>/dev/null || true\n\
-               : > \"$ORBIT_DIR/streamed$0\"\n\
-               printf \"\\033]7501;state=done:id=end%s\\007\" \"$0\"; } &\n\
-             while [ ! -e \"$ORBIT_DIR/writing$0\" ] && [ -d \"$ORBIT_DIR\" ]; do sleep 0.01; done\n\
-             sleep 0.05' \"$round\"\n\
-           printf '\\033]7501;state=working:id=shell%s\\007' \"$round\"\n\
+             cat \"$ORBIT_FILLER\"' \"$round\"\n\
+           printf '\\030%s\\033]7501;state=working:id=shell%s\\007\\033]7501;state=done:id=end%s\\007' \"$pad\" \"$round\" \"$round\"\n\
            : > \"$ORBIT_DIR/reported$round\"\n\
            read -r _ < \"$ORBIT_GATE\"\n\
          done\n\
@@ -528,15 +520,13 @@ fn detached_turns_end_at_a_return() {
             "{before:?}"
         );
 
-        // No request samples the foreground until the whole stream is in the
-        // PTY, long after the return; the writer's last report ends it.
+        // No request samples the foreground until the job exits and the
+        // post-return separator, `shell$round`, and `end$round` are in the PTY.
         gate.release();
         wait_for(&directory.join(format!("reported{round}")));
-        wait_for(&directory.join(format!("streamed{round}")));
-        until_reported(&mut lease, &format!("end{round}"));
+        let after = until_reported(&mut lease, &format!("end{round}"));
         let shell = format!("shell{round}");
-        let after = until_reported(&mut lease, &shell);
-        // Every writer's `done` report stays, the most recent first.
+        // Every round's `done` report stays, the most recent first.
         let ends: Vec<_> = (1..=round).rev().map(|end| format!("end{end}")).collect();
         let mut expected: Vec<_> = ends
             .iter()
