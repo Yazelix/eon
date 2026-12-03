@@ -774,466 +774,225 @@ fn configuration_metadata() -> &'static [ConfigKey] {
     static KEYS: OnceLock<Vec<ConfigKey>> = OnceLock::new();
     KEYS.get_or_init(|| {
         use serde_json::json;
-        vec![
-            ConfigKey::new(
-                "bar.ram_notice_percent",
-                "integer",
-                "RAM use from which the RAM chip turns yellow.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":1,"maximum":100}))
-            .rules(&["ram thresholds must be ordered notice <= warning <= critical; omitted thresholds adjust to configured neighbours."]),
-            ConfigKey::new(
-                "bar.ram_warning_percent",
-                "integer",
-                "RAM use from which the RAM chip turns orange.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":1,"maximum":100}))
-            .rules(&["ram thresholds must be ordered notice <= warning <= critical; omitted thresholds adjust to configured neighbours."]),
-            ConfigKey::new(
-                "bar.ram_critical_percent",
-                "integer",
-                "RAM use from which the RAM chip turns red.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":1,"maximum":100}))
-            .rules(&["ram thresholds must be ordered notice <= warning <= critical; omitted thresholds adjust to configured neighbours."]),
-            ConfigKey::new(
-                "bar.cpu_notice_percent",
-                "integer",
-                "CPU use from which the CPU chip turns yellow.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":1,"maximum":100}))
-            .rules(&["cpu thresholds must be ordered notice <= warning <= critical; omitted thresholds adjust to configured neighbours."]),
-            ConfigKey::new(
-                "bar.cpu_warning_percent",
-                "integer",
-                "CPU use from which the CPU chip turns orange.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":1,"maximum":100}))
-            .rules(&["cpu thresholds must be ordered notice <= warning <= critical; omitted thresholds adjust to configured neighbours."]),
-            ConfigKey::new(
-                "bar.cpu_critical_percent",
-                "integer",
-                "CPU use from which the CPU chip turns red.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":1,"maximum":100}))
-            .rules(&["cpu thresholds must be ordered notice <= warning <= critical; omitted thresholds adjust to configured neighbours."]),
-            ConfigKey::new(
-                "bar.disk_notice_percent",
-                "integer",
-                "Disk use from which the disk chip turns yellow.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":1,"maximum":100}))
-            .rules(&["disk thresholds must be ordered notice <= warning <= critical; omitted thresholds adjust to configured neighbours."]),
-            ConfigKey::new(
-                "bar.disk_warning_percent",
-                "integer",
-                "Disk use from which the disk chip turns orange.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":1,"maximum":100}))
-            .rules(&["disk thresholds must be ordered notice <= warning <= critical; omitted thresholds adjust to configured neighbours."]),
-            ConfigKey::new(
-                "bar.disk_critical_percent",
-                "integer",
-                "Disk use from which the disk chip turns red.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":1,"maximum":100}))
-            .rules(&["disk thresholds must be ordered notice <= warning <= critical; omitted thresholds adjust to configured neighbours."]),
-            ConfigKey::new(
-                "bar.cpu_average_seconds",
-                "integer",
-                "Seconds of CPU use that the hover's average covers.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":2,"maximum":600})),
-            ConfigKey::new(
-                "bar.cpu_temperature_warning_celsius",
-                "integer",
-                "CPU temperature in Celsius from which the CPU chip turns orange (Linux CPU sensors only).",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":30,"maximum":120}))
-            .rules(&["Critical temperature must not be below warning temperature."]),
-            ConfigKey::new(
-                "bar.cpu_temperature_critical_celsius",
-                "integer",
-                "CPU temperature in Celsius from which the CPU chip turns red (Linux CPU sensors only).",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":30,"maximum":120}))
-            .rules(&["Critical temperature must not be below warning temperature."]),
-            ConfigKey::new(
-                "bar.disk_path",
-                "string",
-                "Path whose filesystem the disk chip measures.",
-                &["next-window-presentation"],
-            )
-            .rules(&["Absolute path, ~ or ~/...; an unset/relative HOME leaves ~ paths without a reading."]),
-            ConfigKey::new(
-                "bar.gpu_interval_seconds",
-                "integer",
-                "Minimum seconds between NVIDIA GPU queries; a larger readable kernel autosuspend delay extends it.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":5,"maximum":3600})),
-            ConfigKey::new(
-                "bar.widgets",
-                "string-array",
-                "Eon Bar widgets: header widgets in display order; the clock sits at the bottom bar's left end and the version at its right end, wherever they are listed. Each quota widget selects a window; claude_quota_scoped selects all model-scoped Claude windows. Exact google_quota:<scope>:5h or :7d selectors are opt-in; Google windows show chips when reported.",
-                &["next-window-presentation"],
-            )
-            .rules(&["Ordered unique recognized widgets; unknown or malformed names warn and are ignored. Google scopes are exact, nonempty, control-free and at most 32 UTF-8 bytes; split at the final colon. Google entries are not defaults. Clock/version positions remain fixed; Google windows show chips when reported."]),
-            ConfigKey::new(
-                "terminal.background_opacity",
-                "number",
-                "Opacity of the terminal's default background.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":0.0,"maximum":1.0})),
-            ConfigKey::new(
-                "terminal.background_blur",
-                "boolean",
-                "Request compositor background blur.",
-                &["next-window-presentation"],
-            ),
-            ConfigKey::new(
-                "terminal.pane_frames",
-                "boolean",
-                "Draw rounded pane frames.",
-                &["next-window-presentation"],
-            ),
-            ConfigKey::new(
-                "terminal.detect_local_hosts",
-                "boolean",
-                "Treat plain-text localhost, 127.0.0.1 and [::1] with a port as links.",
-                &["next-window-presentation"],
-            ),
-            ConfigKey::new(
-                "terminal.padding_color",
-                "string",
-                "How terminal padding takes its background colour.",
-                &["next-window-presentation"],
-            )
-            .choices(&["extend","extend-always","background"]),
-            ConfigKey::new(
-                "panels.heading",
-                "string",
-                "Panel heading position: notch or connected. Applies on open, reopen or reload.",
-                &["next-window-presentation"],
-            )
-            .choices(&["notch","connected"]),
-            ConfigKey::new(
-                "terminal.border_width",
-                "integer",
-                "Use Venus's neutral outline width when omitted.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":1,"maximum":3})),
-            ConfigKey::new(
-                "terminal.focus_border_width",
-                "integer",
-                "Use Venus's focus outline width when omitted.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":1,"maximum":3})),
-            ConfigKey::new(
-                "terminal.focus_color",
-                "string",
-                "Use Venus's focus colour when omitted.",
-                &["next-window-presentation"],
-            )
-            .rules(&["Venus admission accepts preset:NAME (magma, solar, lime, forest, ice, ocean, nebula, bubblegum) or custom:#RRGGBB. Focus does not accept random."]),
-            ConfigKey::new(
-                "terminal.cursor_trail_color",
-                "string",
-                "Omission retains the session's random cursor colour.",
-                &["next-window-presentation"],
-            )
-            .rules(&["Venus admission accepts preset:NAME (magma, solar, lime, forest, ice, ocean, nebula, bubblegum) or custom:#RRGGBB. Cursor also accepts random."]),
-            ConfigKey::new(
-                "terminal.cursor_trail_duration",
-                "number",
-                "Cursor tail duration multiplier; 0 turns the trail off.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":0.0,"maximum":4.0}))
-            .rules(&["Finite 0 (off), or 0.25 through 4.0."]),
-            ConfigKey::new(
-                "terminal.font_family",
-                "string",
-                "Let Venus choose the font family when omitted.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"min_length":1,"max_length":128}))
-            .rules(&["Trimmed, no control characters; Venus admission requires an installed monospace primary family."]),
-            ConfigKey::new(
-                "terminal.font_fallbacks",
-                "string-array",
-                "Ordered fallback font families.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"max_items":8,"item_min_length":1,"item_max_length":128}))
-            .rules(&["Trimmed names without controls; Venus admission requires installed fallback families."]),
-            ConfigKey::new(
-                "terminal.font_size",
-                "number",
-                "Let Venus choose the font size when omitted.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":6.0,"maximum":96.0})),
-            ConfigKey::new(
-                "terminal.line_height",
-                "number",
-                "Let Venus choose the line height when omitted.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":1.0,"maximum":3.0})),
-            ConfigKey::new(
-                "terminal.columns",
-                "integer",
-                "Let the window choose initial columns when omitted.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":1,"maximum":65535}))
-            .rules(&["Supplied dimensions together must not exceed Orbit's 100,000-cell limit."]),
-            ConfigKey::new(
-                "terminal.rows",
-                "integer",
-                "Let the window choose initial rows when omitted.",
-                &["next-window-presentation"],
-            )
-            .bounds(json!({"minimum":1,"maximum":65535}))
-            .rules(&["Supplied dimensions together must not exceed Orbit's 100,000-cell limit."]),
-            ConfigKey::new(
-                "shell.command",
-                "string-array",
-                "Direct argv for terminals without an explicit command.",
-                &["next-terminal"],
-            )
-            .bounds(json!({"min_items":1}))
-            .rules(&["First argument is nonempty; no argument contains NUL. Runs directly without a shell."]),
-            ConfigKey::new(
-                "shell.starship",
-                "boolean",
-                "Enable the managed Starship prompt integration.",
-                &["next-managed-shell"],
-            ),
-            ConfigKey::new(
-                "shell.zoxide",
-                "boolean",
+        const WINDOW: &[&str] = &["next-window-presentation"];
+        const SUPERVISOR: &[&str] = &["next-supervisor-start"];
+        const SHELL: &[&str] = &["next-managed-shell"];
+        const FRESH: &[&str] = &["next-fresh-window"];
+        const UPDATE: &[&str] = &["next-update"];
+        const EDIT_LAUNCH: &[&str] = &["next-edit", "next-editor-launch"];
+        const CPU_TEMP_RULE: &str = "Critical temperature must not be below warning temperature.";
+        const ORBIT_CELLS_RULE: &str =
+            "Supplied dimensions together must not exceed Orbit's 100,000-cell limit.";
+        const ABS_PATH_RULE: &str = "Absolute path without .. required.";
+        const UPDATE_TARGET_RULE: &str = "Use nix_profile with nix_entry, or bundle_prefix, never both targets; explicit targets take precedence.";
+
+        let mut keys = Vec::with_capacity(64);
+        for (chip, subject, noun) in [
+            ("ram", "RAM", "RAM"),
+            ("cpu", "CPU", "CPU"),
+            ("disk", "Disk", "disk"),
+        ] {
+            let rule = format!(
+                "{chip} thresholds must be ordered notice <= warning <= critical; omitted thresholds adjust to configured neighbours."
+            );
+            for (tier, colour) in [
+                ("notice", "yellow"),
+                ("warning", "orange"),
+                ("critical", "red"),
+            ] {
+                keys.push(
+                    ConfigKey::new(
+                        &format!("bar.{chip}_{tier}_percent"),
+                        "integer",
+                        &format!("{subject} use from which the {noun} chip turns {colour}."),
+                        WINDOW,
+                    )
+                    .bounds(json!({"minimum": 1, "maximum": 100}))
+                    .rules(&[&rule]),
+                );
+            }
+        }
+
+        macro_rules! push_keys {
+            ($($path:literal, $kind:literal, $desc:literal, $effect:expr
+                $(, bounds: $bounds:tt)?
+                $(, choices: $choices:expr)?
+                $(, rules: $rules:expr)?;)*) => {
+                $(
+                    #[allow(unused_mut)]
+                    let mut key = ConfigKey::new($path, $kind, $desc, $effect);
+                    $(key = key.bounds(json!($bounds));)?
+                    $(key = key.choices($choices);)?
+                    $(key = key.rules($rules);)?
+                    keys.push(key);
+                )*
+            };
+        }
+
+        push_keys! {
+            "bar.cpu_average_seconds", "integer",
+                "Seconds of CPU use that the hover's average covers.", WINDOW,
+                bounds: {"minimum": 2, "maximum": 600};
+            "bar.cpu_temperature_warning_celsius", "integer",
+                "CPU temperature in Celsius from which the CPU chip turns orange (Linux CPU sensors only).", WINDOW,
+                bounds: {"minimum": 30, "maximum": 120}, rules: &[CPU_TEMP_RULE];
+            "bar.cpu_temperature_critical_celsius", "integer",
+                "CPU temperature in Celsius from which the CPU chip turns red (Linux CPU sensors only).", WINDOW,
+                bounds: {"minimum": 30, "maximum": 120}, rules: &[CPU_TEMP_RULE];
+            "bar.disk_path", "string",
+                "Path whose filesystem the disk chip measures.", WINDOW,
+                rules: &["Absolute path, ~ or ~/...; an unset/relative HOME leaves ~ paths without a reading."];
+            "bar.gpu_interval_seconds", "integer",
+                "Minimum seconds between NVIDIA GPU queries; a larger readable kernel autosuspend delay extends it.", WINDOW,
+                bounds: {"minimum": 5, "maximum": 3600};
+            "bar.widgets", "string-array",
+                "Eon Bar widgets: header widgets in display order; the clock sits at the bottom bar's left end and the version at its right end, wherever they are listed. Each quota widget selects a window; claude_quota_scoped selects all model-scoped Claude windows. Exact google_quota:<scope>:5h or :7d selectors are opt-in; Google windows show chips when reported.", WINDOW,
+                rules: &["Ordered unique recognized widgets; unknown or malformed names warn and are ignored. Google scopes are exact, nonempty, control-free and at most 32 UTF-8 bytes; split at the final colon. Google entries are not defaults. Clock/version positions remain fixed; Google windows show chips when reported."];
+            "terminal.background_opacity", "number",
+                "Opacity of the terminal's default background.", WINDOW,
+                bounds: {"minimum": 0.0, "maximum": 1.0};
+            "terminal.background_blur", "boolean",
+                "Request compositor background blur.", WINDOW;
+            "terminal.pane_frames", "boolean",
+                "Draw rounded pane frames.", WINDOW;
+            "terminal.detect_local_hosts", "boolean",
+                "Treat plain-text localhost, 127.0.0.1 and [::1] with a port as links.", WINDOW;
+            "terminal.padding_color", "string",
+                "How terminal padding takes its background colour.", WINDOW,
+                choices: &["extend", "extend-always", "background"];
+            "panels.heading", "string",
+                "Panel heading position: notch or connected. Applies on open, reopen or reload.", WINDOW,
+                choices: &["notch", "connected"];
+            "terminal.border_width", "integer",
+                "Use Venus's neutral outline width when omitted.", WINDOW,
+                bounds: {"minimum": 1, "maximum": 3};
+            "terminal.focus_border_width", "integer",
+                "Use Venus's focus outline width when omitted.", WINDOW,
+                bounds: {"minimum": 1, "maximum": 3};
+            "terminal.focus_color", "string",
+                "Use Venus's focus colour when omitted.", WINDOW,
+                rules: &["Venus admission accepts preset:NAME (magma, solar, lime, forest, ice, ocean, nebula, bubblegum) or custom:#RRGGBB. Focus does not accept random."];
+            "terminal.cursor_trail_color", "string",
+                "Omission retains the session's random cursor colour.", WINDOW,
+                rules: &["Venus admission accepts preset:NAME (magma, solar, lime, forest, ice, ocean, nebula, bubblegum) or custom:#RRGGBB. Cursor also accepts random."];
+            "terminal.cursor_trail_duration", "number",
+                "Cursor tail duration multiplier; 0 turns the trail off.", WINDOW,
+                bounds: {"minimum": 0.0, "maximum": 4.0},
+                rules: &["Finite 0 (off), or 0.25 through 4.0."];
+            "terminal.font_family", "string",
+                "Let Venus choose the font family when omitted.", WINDOW,
+                bounds: {"min_length": 1, "max_length": 128},
+                rules: &["Trimmed, no control characters; Venus admission requires an installed monospace primary family."];
+            "terminal.font_fallbacks", "string-array",
+                "Ordered fallback font families.", WINDOW,
+                bounds: {"max_items": 8, "item_min_length": 1, "item_max_length": 128},
+                rules: &["Trimmed names without controls; Venus admission requires installed fallback families."];
+            "terminal.font_size", "number",
+                "Let Venus choose the font size when omitted.", WINDOW,
+                bounds: {"minimum": 6.0, "maximum": 96.0};
+            "terminal.line_height", "number",
+                "Let Venus choose the line height when omitted.", WINDOW,
+                bounds: {"minimum": 1.0, "maximum": 3.0};
+            "terminal.columns", "integer",
+                "Let the window choose initial columns when omitted.", WINDOW,
+                bounds: {"minimum": 1, "maximum": 65535}, rules: &[ORBIT_CELLS_RULE];
+            "terminal.rows", "integer",
+                "Let the window choose initial rows when omitted.", WINDOW,
+                bounds: {"minimum": 1, "maximum": 65535}, rules: &[ORBIT_CELLS_RULE];
+            "shell.command", "string-array",
+                "Direct argv for terminals without an explicit command.", &["next-terminal"],
+                bounds: {"min_items": 1},
+                rules: &["First argument is nonempty; no argument contains NUL. Runs directly without a shell."];
+            "shell.starship", "boolean",
+                "Enable the managed Starship prompt integration.", SHELL;
+            "shell.zoxide", "boolean",
                 "Enable the managed Zoxide integration and record tab-directory picks.",
-                &["next-managed-shell","next-directory-visit"],
-            ),
-            ConfigKey::new(
-                "shell.atuin",
-                "boolean",
-                "Enable the managed Atuin history integration.",
-                &["next-managed-shell"],
-            ),
-            ConfigKey::new(
-                "shell.carapace",
-                "boolean",
-                "Enable the managed Carapace completion integration.",
-                &["next-managed-shell"],
-            ),
-            ConfigKey::new(
-                "shell.mise",
-                "boolean",
-                "Activate host mise when available and not already active.",
-                &["next-managed-shell"],
-            ),
-            ConfigKey::new(
-                "anima.enabled",
-                "boolean",
-                "Enable this feature or popup.",
-                &["next-fresh-window"],
-            ),
-            ConfigKey::new(
-                "anima.style",
-                "string",
-                "Startup animation style.",
-                &["next-fresh-window"],
-            )
-            .bounds(json!({"min_length":1,"max_length":128}))
-            .rules(&["Trimmed style name without controls; availability is owned by Anima."]),
-            ConfigKey::new(
-                "anima.duration_seconds",
-                "integer",
-                "Startup animation duration in seconds.",
-                &["next-fresh-window"],
-            )
-            .bounds(json!({"minimum":1,"maximum":30})),
-            ConfigKey::new(
-                "session.warning_close_last_tab",
-                "boolean",
-                "Ask before stopping the final tab's terminals.",
-                &["next-window-presentation"],
-            ),
-            ConfigKey::new(
-                "session.animate_working_badge",
-                "boolean",
-                "Animate Working and Background badges; false keeps both still.",
-                &["next-window-presentation"],
-            ),
-            ConfigKey::new(
-                "session.number_keys",
-                "boolean",
-                "Alt+Shift+1..9 and Alt+Shift+0 show sessions 1..10; false leaves the keys to the terminal.",
-                &["next-window-presentation"],
-            ),
-            ConfigKey::new(
-                "sidebar.enabled",
-                "boolean",
-                "Enable this feature or popup.",
-                &["next-supervisor-start"],
-            ),
-            ConfigKey::new(
-                "keys.input_lock",
-                "string",
-                "Toggle terminal input pass-through for this window.",
-                &["next-supervisor-start"],
-            )
-            .rules(&["Use a modified physical chord free of fixed shortcuts and enabled popup bindings."]),
-            ConfigKey::new(
-                "keys.release",
-                "string-array",
-                "Pass these fixed physical shortcuts to the focused terminal.",
-                &["next-supervisor-start"],
-            )
-            .choices(&RELEASE_CHOICES.map(|(name, _)| name))
-            .rules(&["Use each chord at most once. An enabled popup cannot use a released chord."]),
-            ConfigKey::new(
-                "attention.notify",
-                "boolean",
-                "Send desktop agent attention notifications on Linux.",
-                &["next-supervisor-start"],
-            ),
-            ConfigKey::new(
-                "attention.notify_names",
-                "boolean",
-                "Use location names in agent attention notices. False uses IDs.",
-                &["next-supervisor-start"],
-            ),
-            ConfigKey::new(
-                "agents.terminal_access",
-                "string",
-                "\"none\" denies pane read/history/send and CLI Scrollback, even when you run them yourself; the window shortcut still works. This is not sandbox isolation.",
-                &["next-supervisor-start"],
-            )
-            .choices(&["window","none"]),
-            ConfigKey::new(
-                "agents.send_enter_delay_ms",
-                "integer",
-                "Wait between `eon pane send` text and its --enter.",
-                &["next-supervisor-start"],
-            )
-            .bounds(json!({"minimum":0,"maximum":MAX_ENTER_DELAY_MS})),
-            ConfigKey::new(
-                "agents.send_typing_quiet_ms",
-                "integer",
-                "Refuse unforced sends within this many ms of typing; 0 disables (0 to 60000).",
-                &["next-supervisor-start"],
-            )
-            .bounds(json!({"minimum":0,"maximum":MAX_TYPING_QUIET_MS})),
-            ConfigKey::new(
-                "editor.command",
-                "command",
-                "Direct argv that `eon edit` and Files run with the file appended.",
-                &["next-edit","next-editor-launch"],
-            )
-            .bounds(json!({"min_items":1,"max_items":128}))
-            .rules(&["Direct argv only; first argument nonempty; no NUL; at most 65536 total argument bytes. Existing editors retain their argv."]),
-            ConfigKey::new(
-                "editor.kind",
-                "string",
-                "Recognize packaged Helix or nvim; \"neovim\" opts a wrapper in.",
-                &["next-edit","next-editor-launch"],
-            )
-            .choices(&["auto","neovim"])
-            .rules(&["Reread for each edit and fresh Editor launch; a live owned listener retains its recorded kind."]),
-            ConfigKey::new(
-                "editor.open_in",
-                "string",
-                "Open in the Helix or Neovim Editor popup, or \"pane\" for a new pane.",
-                &["next-edit"],
-            )
-            .choices(&["popup","pane"]),
-            ConfigKey::new(
-                "updates.nix_profile",
-                "string",
-                "Absolute profile path; set with nix_entry.",
-                &["next-update"],
-            )
-            .bounds(json!({"min_length":1}))
-            .rules(&["Absolute path without .. required.","Use nix_profile with nix_entry, or bundle_prefix, never both targets; explicit targets take precedence."]),
-            ConfigKey::new(
-                "updates.nix_entry",
-                "string",
-                "Exact profile entry name; set with nix_profile.",
-                &["next-update"],
-            )
-            .bounds(json!({"min_length":1}))
-            .rules(&["Nonempty exact entry name.","Use nix_profile with nix_entry, or bundle_prefix, never both targets; explicit targets take precedence."]),
-            ConfigKey::new(
-                "updates.bundle_prefix",
-                "string",
-                "Absolute existing managed prefix; excludes the Nix pair.",
-                &["next-update"],
-            )
-            .bounds(json!({"min_length":1}))
-            .rules(&["Absolute path without .. required.","Use nix_profile with nix_entry, or bundle_prefix, never both targets; explicit targets take precedence."]),
-            ConfigKey::new(
-                "updates.allowed_signers",
-                "string",
-                "Absolute independently trusted OpenSSH signer file.",
-                &["next-update"],
-            )
-            .bounds(json!({"min_length":1}))
-            .rules(&["Absolute path without .. required.","Trust file is independent of the installation target."]),
-            ConfigKey::new(
-                "popups.<id>.command",
-                "command",
-                "Direct argv, or auto for Agent's command selection.",
-                &["next-supervisor-start"],
-            )
-            .bounds(json!({"min_items":1,"max_items":128}))
-            .rules(&["Direct argv; first argument nonempty, no NUL, at most 65536 total argument bytes. Only built-in Agent also accepts auto."]),
-            ConfigKey::new(
-                "popups.<id>.keybinding",
-                "string",
-                "Popup shortcut using physical keys.",
-                &["next-supervisor-start"],
-            )
-            .rules(&["Empty leaves it unbound; otherwise modifiers and one supported physical key joined by +. Reserved focus keys load unbound with a warning; other reserved keys and conflicts are rejected."]),
-            ConfigKey::new(
-                "popups.<id>.label",
-                "string",
-                "Popup display name.",
-                &["next-supervisor-start"],
-            )
-            .bounds(json!({"min_length":1,"max_length":MAX_LABEL_BYTES}))
-            .rules(&["No control characters."]),
-            ConfigKey::new(
-                "popups.<id>.enabled",
-                "boolean",
-                "Enable this feature or popup.",
-                &["next-supervisor-start"],
-            ),
-            ConfigKey::new(
-                "popups.<id>.keep_alive",
-                "boolean",
-                "Keep this popup running when hidden.",
-                &["next-supervisor-start"],
-            ),
-        ]
+                &["next-managed-shell", "next-directory-visit"];
+            "shell.atuin", "boolean",
+                "Enable the managed Atuin history integration.", SHELL;
+            "shell.carapace", "boolean",
+                "Enable the managed Carapace completion integration.", SHELL;
+            "shell.mise", "boolean",
+                "Activate host mise when available and not already active.", SHELL;
+            "anima.enabled", "boolean",
+                "Enable this feature or popup.", FRESH;
+            "anima.style", "string",
+                "Startup animation style.", FRESH,
+                bounds: {"min_length": 1, "max_length": 128},
+                rules: &["Trimmed style name without controls; availability is owned by Anima."];
+            "anima.duration_seconds", "integer",
+                "Startup animation duration in seconds.", FRESH,
+                bounds: {"minimum": 1, "maximum": 30};
+            "session.warning_close_last_tab", "boolean",
+                "Ask before stopping the final tab's terminals.", WINDOW;
+            "session.animate_working_badge", "boolean",
+                "Animate Working and Background badges; false keeps both still.", WINDOW;
+            "session.number_keys", "boolean",
+                "Alt+Shift+1..9 and Alt+Shift+0 show sessions 1..10; false leaves the keys to the terminal.", WINDOW;
+            "sidebar.enabled", "boolean",
+                "Enable this feature or popup.", SUPERVISOR;
+            "keys.input_lock", "string",
+                "Toggle terminal input pass-through for this window.", SUPERVISOR,
+                rules: &["Use a modified physical chord free of fixed shortcuts and enabled popup bindings."];
+            "keys.release", "string-array",
+                "Pass these fixed physical shortcuts to the focused terminal.", SUPERVISOR,
+                choices: &RELEASE_CHOICES.map(|(name, _)| name),
+                rules: &["Use each chord at most once. An enabled popup cannot use a released chord."];
+            "attention.notify", "boolean",
+                "Send desktop agent attention notifications on Linux.", SUPERVISOR;
+            "attention.notify_names", "boolean",
+                "Use location names in agent attention notices. False uses IDs.", SUPERVISOR;
+            "agents.terminal_access", "string",
+                "\"none\" denies pane read/history/send and CLI Scrollback, even when you run them yourself; the window shortcut still works. This is not sandbox isolation.", SUPERVISOR,
+                choices: &["window", "none"];
+            "agents.send_enter_delay_ms", "integer",
+                "Wait between `eon pane send` text and its --enter.", SUPERVISOR,
+                bounds: {"minimum": 0, "maximum": MAX_ENTER_DELAY_MS};
+            "agents.send_typing_quiet_ms", "integer",
+                "Refuse unforced sends within this many ms of typing; 0 disables (0 to 60000).", SUPERVISOR,
+                bounds: {"minimum": 0, "maximum": MAX_TYPING_QUIET_MS};
+            "editor.command", "command",
+                "Direct argv that `eon edit` and Files run with the file appended.", EDIT_LAUNCH,
+                bounds: {"min_items": 1, "max_items": 128},
+                rules: &["Direct argv only; first argument nonempty; no NUL; at most 65536 total argument bytes. Existing editors retain their argv."];
+            "editor.kind", "string",
+                "Recognize packaged Helix or nvim; \"neovim\" opts a wrapper in.", EDIT_LAUNCH,
+                choices: &["auto", "neovim"],
+                rules: &["Reread for each edit and fresh Editor launch; a live owned listener retains its recorded kind."];
+            "editor.open_in", "string",
+                "Open in the Helix or Neovim Editor popup, or \"pane\" for a new pane.", &["next-edit"],
+                choices: &["popup", "pane"];
+            "updates.nix_profile", "string",
+                "Absolute profile path; set with nix_entry.", UPDATE,
+                bounds: {"min_length": 1}, rules: &[ABS_PATH_RULE, UPDATE_TARGET_RULE];
+            "updates.nix_entry", "string",
+                "Exact profile entry name; set with nix_profile.", UPDATE,
+                bounds: {"min_length": 1},
+                rules: &["Nonempty exact entry name.", UPDATE_TARGET_RULE];
+            "updates.bundle_prefix", "string",
+                "Absolute existing managed prefix; excludes the Nix pair.", UPDATE,
+                bounds: {"min_length": 1}, rules: &[ABS_PATH_RULE, UPDATE_TARGET_RULE];
+            "updates.allowed_signers", "string",
+                "Absolute independently trusted OpenSSH signer file.", UPDATE,
+                bounds: {"min_length": 1},
+                rules: &[ABS_PATH_RULE, "Trust file is independent of the installation target."];
+            "popups.<id>.command", "command",
+                "Direct argv, or auto for Agent's command selection.", SUPERVISOR,
+                bounds: {"min_items": 1, "max_items": 128},
+                rules: &["Direct argv; first argument nonempty, no NUL, at most 65536 total argument bytes. Only built-in Agent also accepts auto."];
+            "popups.<id>.keybinding", "string",
+                "Popup shortcut using physical keys.", SUPERVISOR,
+                rules: &["Empty leaves it unbound; otherwise modifiers and one supported physical key joined by +. Reserved focus keys load unbound with a warning; other reserved keys and conflicts are rejected."];
+            "popups.<id>.label", "string",
+                "Popup display name.", SUPERVISOR,
+                bounds: {"min_length": 1, "max_length": MAX_LABEL_BYTES},
+                rules: &["No control characters."];
+            "popups.<id>.enabled", "boolean",
+                "Enable this feature or popup.", SUPERVISOR;
+            "popups.<id>.keep_alive", "boolean",
+                "Keep this popup running when hidden.", SUPERVISOR;
+        }
+        keys
     })
 }
 
@@ -1740,17 +1499,6 @@ fn resolve_editor(
     };
     validate_argv("editor.command", &argv)?;
     Ok(Some(argv))
-}
-
-/// The editor's argv before the file, reread for each edit: `editor_setting`, else
-/// `$VISUAL`, then `$EDITOR`, from this process's environment, which for an edit is the
-/// supervisor's (EON-C10).
-pub(crate) fn editor_command(
-    root: &Path,
-    defaults: &Defaults,
-    log: Option<&DiagnosticLog>,
-) -> Result<Vec<OsString>, String> {
-    editor_from_settings(read_config(root, defaults, log)?.editor, defaults)
 }
 
 fn editor_from_settings(
@@ -2453,7 +2201,8 @@ pub(crate) fn prepare_popup_command(
         PopupCommand::Editor => unreachable!("Editor was resolved above"),
         // An unavailable or unresolved editor fails the edit; nothing falls back to Helix.
         PopupCommand::Edit(file) => {
-            let mut argv = editor_command(config, defaults, log)?;
+            let mut argv =
+                editor_from_settings(read_config(config, defaults, log)?.editor, defaults)?;
             argv.push(file.clone());
             argv
         }
@@ -2805,7 +2554,7 @@ pub(crate) fn session_path(prefix: &Path) -> Result<OsString, String> {
 }
 
 /// `quick` when the Files pair starts on quick search (EON-C18).
-pub(crate) const FILES_START_VARIABLE: &str = "EON_FILES_START";
+const FILES_START_VARIABLE: &str = "EON_FILES_START";
 /// The marker the pair's quick search creates while its fzf runs, which tells
 /// the runtime's screen switches that quick search is up.
 pub(crate) const QUICK_MARKER_VARIABLE: &str = "EON_QUICK_MARKER";
@@ -3436,6 +3185,65 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    struct ConfigFixture {
+        root: TempDir,
+        defaults: super::Defaults,
+    }
+
+    impl ConfigFixture {
+        fn new() -> Self {
+            Self {
+                root: TempDir::new(),
+                defaults: crate::fixtures::inputs().defaults,
+            }
+        }
+        fn write(&self, source: &str) -> &Self {
+            fs::write(self.root.join("config.toml"), source).unwrap();
+            self
+        }
+        fn warnings(&self) -> Vec<String> {
+            super::config_warnings(
+                &super::parse_config(&self.root, &self.defaults).unwrap(),
+                Path::new("config.toml"),
+                &self.defaults,
+            )
+        }
+        fn bar(&self) -> Result<super::Bar, String> {
+            super::bar(&self.root, &self.defaults, None)
+        }
+        fn terminal(&self) -> Result<super::TerminalConfig, String> {
+            terminal_presentation(&self.root, &self.defaults, None)
+        }
+        fn popups(&self) -> Result<super::PopupCatalog, String> {
+            popup_catalog(&self.root, &self.defaults, None)
+        }
+        fn shell(&self) -> Result<super::ShellConfig, String> {
+            read_shell_config(&self.root, &self.defaults, None)
+        }
+        fn anima(&self) -> Result<Option<super::StartupAnimation>, String> {
+            startup_animation(&self.root, &self.defaults, None)
+        }
+    }
+
+    fn shortcut(modifiers: u8, key: &str) -> Shortcut {
+        Shortcut {
+            modifiers,
+            key: key.into(),
+        }
+    }
+
+    fn assert_bool_setting(
+        key: &str,
+        read: fn(&Path, &super::Defaults, Option<&super::DiagnosticLog>) -> Result<bool, String>,
+    ) {
+        let f = ConfigFixture::new();
+        assert!(read(&f.root, &f.defaults, None).unwrap());
+        f.write(&format!("[session]\n{key} = false\n"));
+        assert!(!read(&f.root, &f.defaults, None).unwrap());
+        f.write(&format!("[session]\n{key} = 'no'\n"));
+        assert!(read(&f.root, &f.defaults, None).unwrap_err().contains(key));
+    }
+
     fn schema_set(document: &mut serde_json::Value, path: &str, value: serde_json::Value) {
         let path = path.replace("<id>", "schema_fixture");
         let mut parts = path.split('.').peekable();
@@ -3604,24 +3412,23 @@ mod tests {
 
     #[test]
     fn read_number_keys_validates_semantic_configuration_errors() {
-        let root = TempDir::new();
-        let config_path = root.join("config.toml");
-        let defaults = crate::fixtures::inputs().defaults;
+        let f = ConfigFixture::new();
+        let config_path = f.root.join("config.toml");
 
         assert_eq!(
-            super::read_number_keys(&config_path, &defaults).unwrap(),
-            defaults.number_keys
+            super::read_number_keys(&config_path, &f.defaults).unwrap(),
+            f.defaults.number_keys
         );
 
-        fs::write(&config_path, "[session]\nnumber_keys = false\n").unwrap();
-        assert!(!super::read_number_keys(&config_path, &defaults).unwrap());
+        f.write("[session]\nnumber_keys = false\n");
+        assert!(!super::read_number_keys(&config_path, &f.defaults).unwrap());
 
         for invalid in [
             "[terminal]\nfont_size = 0\n",
             "[popups.project]\nenabled = false\n",
         ] {
-            fs::write(&config_path, invalid).unwrap();
-            let (code, detail) = super::read_number_keys(&config_path, &defaults).unwrap_err();
+            f.write(invalid);
+            let (code, detail) = super::read_number_keys(&config_path, &f.defaults).unwrap_err();
             assert_eq!(code, "invalid-configuration", "{invalid}: {detail}");
         }
     }
@@ -3640,13 +3447,7 @@ mod tests {
              [popups.extra]\nenabled = false\nkeybinding = 'Alt+Shift+P'\n",
         )
         .unwrap();
-        assert_eq!(
-            configured.input_lock,
-            Shortcut {
-                modifiers: ALT | SHIFT,
-                key: "KeyP".into(),
-            }
-        );
+        assert_eq!(configured.input_lock, shortcut(ALT | SHIFT, "KeyP"));
         for key in [
             "",
             "P",
@@ -4025,12 +3826,8 @@ mod tests {
 
     #[test]
     fn chip_use_levels_validate_all_three_tiers() {
-        let root = TempDir::new();
-        let defaults = crate::fixtures::inputs().defaults;
-        let read = |settings: &str| {
-            fs::write(root.join("config.toml"), format!("[bar]\n{settings}")).unwrap();
-            super::bar(&root, &defaults, None)
-        };
+        let f = ConfigFixture::new();
+        let read = |settings: &str| f.write(&format!("[bar]\n{settings}")).bar();
         for (index, chip) in super::CHIPS.into_iter().enumerate() {
             let load = read(&format!("{chip}_notice_percent = 20\n{chip}_warning_percent = 40\n{chip}_critical_percent = 80")).unwrap().load;
             assert_eq!([load.ram, load.cpu, load.disk][index], [20, 40, 80]);
@@ -4072,12 +3869,8 @@ mod tests {
 
     #[test]
     fn cpu_temperature_levels_validate_range_order_and_types() {
-        let root = TempDir::new();
-        let defaults = crate::fixtures::inputs().defaults;
-        let read = |settings: &str| {
-            fs::write(root.join("config.toml"), format!("[bar]\n{settings}")).unwrap();
-            super::bar(&root, &defaults, None)
-        };
+        let f = ConfigFixture::new();
+        let read = |settings: &str| f.write(&format!("[bar]\n{settings}")).bar();
         assert_eq!(read("").unwrap().load.cpu_temperature_celsius, [85, 95]);
         let valid =
             read("cpu_temperature_warning_celsius = 30\ncpu_temperature_critical_celsius = 120\n")
@@ -4487,15 +4280,14 @@ mod tests {
 
     #[test]
     fn typing_quiet_configuration_bounds_and_defaults() {
-        let root = TempDir::new();
-        let defaults = crate::fixtures::inputs().defaults;
+        let f = ConfigFixture::new();
         for (source, expected) in [
             ("", 2000),
             ("[agents]\nsend_typing_quiet_ms = 0\n", 0),
             ("[agents]\nsend_typing_quiet_ms = 60000\n", 60000),
         ] {
-            fs::write(root.join("config.toml"), source).unwrap();
-            let (resolved, warnings) = resolved_config(&root, &defaults).unwrap();
+            f.write(source);
+            let (resolved, warnings) = resolved_config(&f.root, &f.defaults).unwrap();
             assert!(warnings.is_empty(), "{warnings:?}");
             assert_eq!(resolved["agents"]["send_typing_quiet_ms"], expected);
         }
@@ -4508,22 +4300,17 @@ mod tests {
             "true",
             "\"2000\"",
         ] {
-            fs::write(
-                root.join("config.toml"),
-                format!("[agents]\nsend_typing_quiet_ms = {value}\n"),
-            )
-            .unwrap();
-            assert!(resolved_config(&root, &defaults).is_err(), "{value}");
+            f.write(&format!("[agents]\nsend_typing_quiet_ms = {value}\n"));
+            assert!(resolved_config(&f.root, &f.defaults).is_err(), "{value}");
         }
     }
 
     #[test]
     fn agent_settings_take_window_or_none_and_a_bounded_enter_delay() {
-        let root = TempDir::new();
-        let defaults = crate::fixtures::inputs().defaults;
+        let f = ConfigFixture::new();
         let agents = |source: &str| {
-            fs::write(root.join("config.toml"), source).unwrap();
-            super::agents(&root, &defaults, None)
+            f.write(source);
+            super::agents(&f.root, &f.defaults, None)
         };
         assert_eq!(
             agents("[agents]\nterminal_access = \"none\"\nsend_enter_delay_ms = 5000\n"),
@@ -4553,9 +4340,8 @@ mod tests {
 
     #[test]
     fn unknown_configuration_keys_preserve_known_settings() {
-        let root = TempDir::new();
-        fs::write(
-            root.join("config.toml"),
+        let f = ConfigFixture::new();
+        f.write(
             r#"
 new_top_level = [1, { nested = true }, 2026-10-24T12:34:56Z]
 [shell]
@@ -4590,15 +4376,13 @@ new_field = true
 [new_table]
 nested = { value = true }
 "#,
-        )
-        .unwrap();
+        );
         let log = super::DiagnosticLog::open_in(
-            Ok(root.join("logs")),
+            Ok(f.root.join("logs")),
             "g1-0123456789abcdef0123456789abcdef",
             "workspace",
         );
-        let defaults = crate::fixtures::inputs().defaults;
-        let config = super::read_config(&root, &defaults, Some(&log)).unwrap();
+        let config = super::read_config(&f.root, &f.defaults, Some(&log)).unwrap();
         assert_eq!(config.shell.starship, Some(false));
         assert_eq!(config.terminal.background_opacity, Some(0.37));
         assert_eq!(config.panels.heading, Some(super::PanelHeading::Connected));
@@ -4629,7 +4413,7 @@ nested = { value = true }
             "terminal.future_border_width",
         ];
         assert_eq!(config.unknown_keys(), expected);
-        let log_path = fs::read_dir(root.join("logs"))
+        let log_path = fs::read_dir(f.root.join("logs"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .find(|path| path.is_file())
@@ -4642,7 +4426,7 @@ nested = { value = true }
         for key in expected {
             let warning = format!(
                 "eon: ignoring unknown setting {key} in {}",
-                root.join("config.toml").display()
+                f.root.join("config.toml").display()
             );
             assert_eq!(
                 logged
@@ -4653,13 +4437,9 @@ nested = { value = true }
             );
         }
 
-        fs::write(
-            root.join("config.toml"),
-            "[terminal]\nfuture_border_width = 2\nbackground_opacity = 'opaque'\n",
-        )
-        .unwrap();
+        f.write("[terminal]\nfuture_border_width = 2\nbackground_opacity = 'opaque'\n");
         assert!(
-            super::read_config(&root, &defaults, None)
+            super::read_config(&f.root, &f.defaults, None)
                 .unwrap_err()
                 .contains("background_opacity")
         );
@@ -4669,29 +4449,26 @@ nested = { value = true }
     // several reads per start and per new terminal once did (EON-C9: one warning).
     #[test]
     fn rereads_through_one_log_warn_once_per_unknown_or_deprecated_key() {
-        let root = TempDir::new();
+        let f = ConfigFixture::new();
         let log = super::DiagnosticLog::open_in(
-            Ok(root.join("logs")),
+            Ok(f.root.join("logs")),
             "g1-0123456789abcdef0123456789abcdef",
             "workspace",
         );
-        let path = root.join("config.toml");
-        fs::write(&path, "[popup]\nside_margin = 13.0\n").unwrap();
-        let inputs = crate::fixtures::inputs();
+        let path = f.root.join("config.toml");
+        f.write("[popup]\nside_margin = 13.0\n");
         for _ in 0..3 {
-            terminal_presentation(&root, &inputs.defaults, Some(&log)).unwrap();
-            super::shell_command(&root, &inputs.defaults, Some(&log)).unwrap();
+            terminal_presentation(&f.root, &f.defaults, Some(&log)).unwrap();
+            super::shell_command(&f.root, &f.defaults, Some(&log)).unwrap();
         }
-        fs::write(
-            &path,
+        f.write(
             "[popup]\nside_margin = 13.0\n[terminal]\nnew_field = 1\n[bar]\nshow_version = false\n",
-        )
-        .unwrap();
+        );
         for _ in 0..2 {
-            terminal_presentation(&root, &inputs.defaults, Some(&log)).unwrap();
-            super::bar(&root, &inputs.defaults, Some(&log)).unwrap();
+            terminal_presentation(&f.root, &f.defaults, Some(&log)).unwrap();
+            super::bar(&f.root, &f.defaults, Some(&log)).unwrap();
         }
-        let log_path = fs::read_dir(root.join("logs"))
+        let log_path = fs::read_dir(f.root.join("logs"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .find(|path| path.is_file())
@@ -4807,14 +4584,12 @@ nested = { value = true }
 
     #[test]
     fn quota_window_widgets_and_unknown_names() {
-        let root = TempDir::new();
-        let defaults = crate::fixtures::inputs().defaults;
-        fs::write(root.join("config.toml"),
-            "[bar]\nwidgets = ['claude_quota_7d', 'cpu', 'claude_quota_5h', 'claude_quota_scoped', 'codex_quota_5h', 'codex_quota_7d', 'codex_quota', 'claude_quota', 'future_quota']\n"
-        ).unwrap();
-        let bar = super::bar(&root, &defaults, None).unwrap();
+        let f = ConfigFixture::new();
+        f.write(
+            "[bar]\nwidgets = ['claude_quota_7d', 'cpu', 'claude_quota_5h', 'claude_quota_scoped', 'codex_quota_5h', 'codex_quota_7d', 'codex_quota', 'claude_quota', 'future_quota']\n",
+        );
         assert_eq!(
-            bar.widgets,
+            f.bar().unwrap().widgets,
             [
                 "claude_quota_7d",
                 "cpu",
@@ -4825,24 +4600,16 @@ nested = { value = true }
             ]
         );
         assert_eq!(
-            super::config_warnings(
-                &super::parse_config(&root, &defaults).unwrap(),
-                Path::new("config.toml"),
-                &defaults,
-            ),
+            f.warnings(),
             [
                 "eon: ignoring unknown bar.widgets name \"codex_quota\" in config.toml",
                 "eon: ignoring unknown bar.widgets name \"claude_quota\" in config.toml",
                 "eon: ignoring unknown bar.widgets name \"future_quota\" in config.toml",
             ]
         );
-        fs::write(
-            root.join("config.toml"),
-            "[bar]\nwidgets = ['claude_quota_5h', 'claude_quota_5h']\n",
-        )
-        .unwrap();
         assert!(
-            super::bar(&root, &defaults, None)
+            f.write("[bar]\nwidgets = ['claude_quota_5h', 'claude_quota_5h']\n")
+                .bar()
                 .unwrap_err()
                 .contains("repeats")
         );
@@ -4850,19 +4617,13 @@ nested = { value = true }
 
     #[test]
     fn deprecated_show_version_reads_as_bar_widgets() {
-        let root = TempDir::new();
-        let defaults = crate::fixtures::inputs().defaults;
+        let f = ConfigFixture::new();
         let read = |source: &str| {
-            fs::write(root.join("config.toml"), source).unwrap();
-            let warnings = super::config_warnings(
-                &super::parse_config(&root, &defaults)?,
-                Path::new("config.toml"),
-                &defaults,
-            );
-            Ok::<_, String>((super::bar(&root, &defaults, None)?.widgets, warnings))
+            let widgets = f.write(source).bar()?.widgets;
+            Ok::<_, String>((widgets, f.warnings()))
         };
         let (widgets, warnings) = read("[bar]\nshow_version = false\n").unwrap();
-        let mut expected = defaults.bar_widgets.to_vec();
+        let mut expected = f.defaults.bar_widgets.to_vec();
         expected.retain(|widget| *widget != "version");
         assert_eq!(widgets, expected);
         assert_eq!(
@@ -4870,7 +4631,7 @@ nested = { value = true }
             ["eon: bar.show_version in config.toml is deprecated since v0.1.2; use bar.widgets"]
         );
         let (widgets, warnings) = read("[bar]\nshow_version = true\n").unwrap();
-        assert_eq!(widgets, defaults.bar_widgets);
+        assert_eq!(widgets, f.defaults.bar_widgets);
         assert_eq!(warnings.len(), 1);
         let (widgets, warnings) =
             read("[bar]\nshow_version = false\nwidgets = ['version']\n").unwrap();
@@ -4950,113 +4711,80 @@ nested = { value = true }
 
     #[test]
     fn supplied_defaults_survive_partial_overrides_and_repeated_reads() {
-        let root = TempDir::new();
-        let mut defaults = crate::fixtures::inputs().defaults;
-        defaults.shell.command = vec!["supplied-shell".into(), "--interactive".into()];
-        defaults.shell.starship = false;
-        defaults.terminal.background_opacity = 0.37;
-        defaults.terminal.background_blur = false;
-        defaults.terminal.font_fallbacks = vec!["Supplied Font".into()];
-        defaults.anima.style = "aquarium".into();
-        defaults.anima.duration_seconds = 7;
-        defaults.popups.geometry.side_margin = 23.0;
-        defaults.custom_popup_keep_alive = false;
-        defaults.popups.entries[1].label = "Supplied Git".into();
-        defaults.popups.entries[1].command = PopupCommand::Argv(vec!["supplied-git".into()]);
+        let mut f = ConfigFixture::new();
+        f.defaults.shell.command = vec!["supplied-shell".into(), "--interactive".into()];
+        f.defaults.shell.starship = false;
+        f.defaults.terminal.background_opacity = 0.37;
+        f.defaults.terminal.background_blur = false;
+        f.defaults.terminal.font_fallbacks = vec!["Supplied Font".into()];
+        f.defaults.anima.style = "aquarium".into();
+        f.defaults.anima.duration_seconds = 7;
+        f.defaults.popups.geometry.side_margin = 23.0;
+        f.defaults.custom_popup_keep_alive = false;
+        f.defaults.popups.entries[1].label = "Supplied Git".into();
+        f.defaults.popups.entries[1].command = PopupCommand::Argv(vec!["supplied-git".into()]);
 
         assert_eq!(
-            super::shell_command(&root, &defaults, None).unwrap(),
-            defaults.shell.command
+            super::shell_command(&f.root, &f.defaults, None).unwrap(),
+            f.defaults.shell.command
         );
-        assert!(
-            !super::read_shell_config(&root, &defaults, None)
-                .unwrap()
-                .starship
-        );
-        assert_eq!(
-            super::terminal_presentation(&root, &defaults, None)
-                .unwrap()
-                .font_fallbacks,
-            ["Supplied Font"]
-        );
-        assert_eq!(
-            super::startup_animation(&root, &defaults, None)
-                .unwrap()
-                .unwrap()
-                .duration_seconds,
-            7
-        );
-        assert_eq!(
-            super::popup_catalog(&root, &defaults, None).unwrap(),
-            defaults.popups
-        );
+        assert!(!f.shell().unwrap().starship);
+        assert_eq!(f.terminal().unwrap().font_fallbacks, ["Supplied Font"]);
+        assert_eq!(f.anima().unwrap().unwrap().duration_seconds, 7);
+        assert_eq!(f.popups().unwrap(), f.defaults.popups);
 
-        fs::write(root.join("config.toml"), "[shell]\nzoxide = false\n[terminal]\npane_frames = false\nfont_fallbacks = []\n[anima]\nduration_seconds = 2\n[popup]\nvertical_margin = 0\n[popups.git]\nkeep_alive = false\n[popups.extra]\ncommand = ['supplied-extra']\nkeybinding = 'Alt+Shift+F'\n").unwrap();
-        let shell = super::read_shell_config(&root, &defaults, None).unwrap();
-        assert_eq!(shell.command, defaults.shell.command);
+        f.write("[shell]\nzoxide = false\n[terminal]\npane_frames = false\nfont_fallbacks = []\n[anima]\nduration_seconds = 2\n[popup]\nvertical_margin = 0\n[popups.git]\nkeep_alive = false\n[popups.extra]\ncommand = ['supplied-extra']\nkeybinding = 'Alt+Shift+F'\n");
+        let shell = f.shell().unwrap();
+        assert_eq!(shell.command, f.defaults.shell.command);
         assert!(!shell.starship && !shell.zoxide && shell.atuin && shell.carapace);
-        let terminal = super::terminal_presentation(&root, &defaults, None).unwrap();
+        let terminal = f.terminal().unwrap();
         assert_eq!(terminal.background_opacity, 0.37);
         assert!(!terminal.background_blur && !terminal.pane_frames);
         assert!(terminal.font_fallbacks.is_empty());
-        let anima = super::startup_animation(&root, &defaults, None)
-            .unwrap()
-            .unwrap();
+        let anima = f.anima().unwrap().unwrap();
         assert_eq!(
             (anima.style.as_str(), anima.duration_seconds),
             ("aquarium", 2)
         );
-        let popups = super::popup_catalog(&root, &defaults, None).unwrap();
-        assert_eq!(popups.geometry, defaults.popups.geometry);
+        let popups = f.popups().unwrap();
+        assert_eq!(popups.geometry, f.defaults.popups.geometry);
         assert_eq!(
             popups.entries[1].command,
-            defaults.popups.entries[1].command
+            f.defaults.popups.entries[1].command
         );
         assert_eq!(popups.entries[1].label, "Supplied Git");
         assert!(!popups.entries[1].keep_alive);
         assert!(!popups.entries.last().unwrap().keep_alive);
 
-        fs::write(root.join("config.toml"), "[shell]\ncommand = ['later-shell']\n[terminal]\nbackground_opacity = 0.0\n[anima]\nenabled = false\n").unwrap();
+        f.write("[shell]\ncommand = ['later-shell']\n[terminal]\nbackground_opacity = 0.0\n[anima]\nenabled = false\n");
         assert_eq!(
-            super::shell_command(&root, &defaults, None).unwrap(),
+            super::shell_command(&f.root, &f.defaults, None).unwrap(),
             ["later-shell"]
         );
+        assert_eq!(f.terminal().unwrap().background_opacity, 0.0);
+        assert!(f.anima().unwrap().is_none());
         assert_eq!(
-            super::terminal_presentation(&root, &defaults, None)
+            f.write("[terminal]\nunknown = true\n")
+                .terminal()
                 .unwrap()
                 .background_opacity,
-            0.0
-        );
-        assert!(
-            super::startup_animation(&root, &defaults, None)
-                .unwrap()
-                .is_none()
-        );
-        fs::write(root.join("config.toml"), "[terminal]\nunknown = true\n").unwrap();
-        assert_eq!(
-            super::terminal_presentation(&root, &defaults, None)
-                .unwrap()
-                .background_opacity,
-            defaults.terminal.background_opacity
+            f.defaults.terminal.background_opacity
         );
     }
 
     #[test]
     fn shell_configuration_is_strict_and_defaults_without_a_file() {
-        let inputs = crate::fixtures::inputs();
-        let root = TempDir::new();
-        let default = read_shell_config(&root, &inputs.defaults, None).unwrap();
+        let f = ConfigFixture::new();
+        let default = f.shell().unwrap();
         assert_eq!(default.command, ["fixture-shell"]);
         assert!(
             default.starship && default.zoxide && default.atuin && default.carapace && default.mise
         );
 
-        fs::write(
-            root.join("config.toml"),
-            "[shell]\ncommand = [\"eon-bash\", \"--norc\"]\nstarship = false\nzoxide = false\natuin = false\ncarapace = false\nmise = false\n",
-        )
-        .unwrap();
-        let configured = read_shell_config(&root, &inputs.defaults, None).unwrap();
+        let configured = f
+            .write("[shell]\ncommand = [\"eon-bash\", \"--norc\"]\nstarship = false\nzoxide = false\natuin = false\ncarapace = false\nmise = false\n")
+            .shell()
+            .unwrap();
         assert_eq!(configured.command, ["eon-bash", "--norc"]);
         assert!(
             !configured.starship
@@ -5074,100 +4802,50 @@ nested = { value = true }
             ("[shell]\nstarship = 'false'\n", "starship"),
             ("[shell\n", "invalid Eon configuration"),
         ] {
-            fs::write(root.join("config.toml"), source).unwrap();
-            assert!(
-                read_shell_config(&root, &inputs.defaults, None)
-                    .unwrap_err()
-                    .contains(expected)
-            );
+            assert!(f.write(source).shell().unwrap_err().contains(expected));
         }
     }
 
     #[test]
     fn final_tab_warning_reads_its_setting_and_rejects_non_booleans() {
-        let inputs = crate::fixtures::inputs();
-        let root = TempDir::new();
-        assert!(warning_close_last_tab(&root, &inputs.defaults, None).unwrap());
-        fs::write(
-            root.join("config.toml"),
-            "[session]\nwarning_close_last_tab = false\n",
-        )
-        .unwrap();
-        assert!(!warning_close_last_tab(&root, &inputs.defaults, None).unwrap());
-        fs::write(
-            root.join("config.toml"),
-            "[session]\nwarning_close_last_tab = 'no'\n",
-        )
-        .unwrap();
-        assert!(
-            warning_close_last_tab(&root, &inputs.defaults, None)
-                .unwrap_err()
-                .contains("warning_close_last_tab")
-        );
+        assert_bool_setting("warning_close_last_tab", warning_close_last_tab);
     }
 
     #[test]
     fn the_working_badge_setting_reads_its_value_and_rejects_non_booleans() {
-        let inputs = crate::fixtures::inputs();
-        let root = TempDir::new();
-        assert!(animate_working_badge(&root, &inputs.defaults, None).unwrap());
-        fs::write(
-            root.join("config.toml"),
-            "[session]\nanimate_working_badge = false\n",
-        )
-        .unwrap();
-        assert!(!animate_working_badge(&root, &inputs.defaults, None).unwrap());
-        fs::write(
-            root.join("config.toml"),
-            "[session]\nanimate_working_badge = 'no'\n",
-        )
-        .unwrap();
-        assert!(
-            animate_working_badge(&root, &inputs.defaults, None)
-                .unwrap_err()
-                .contains("animate_working_badge")
-        );
+        assert_bool_setting("animate_working_badge", animate_working_badge);
     }
 
     #[test]
     fn attention_settings_read_independent_booleans() {
-        let inputs = crate::fixtures::inputs();
-        let root = TempDir::new();
-        let read = || attention_settings(&root, &inputs.defaults, None);
+        let f = ConfigFixture::new();
+        let read = || attention_settings(&f.root, &f.defaults, None);
         let (sidebar, attention) = read().unwrap();
         assert!(sidebar && attention.notify && attention.notify_names);
-        fs::write(
-            root.join("config.toml"),
-            "[sidebar]\nenabled = false\n[attention]\nnotify_names = false\n",
-        )
-        .unwrap();
+        f.write("[sidebar]\nenabled = false\n[attention]\nnotify_names = false\n");
         let (sidebar, attention) = read().unwrap();
         assert!(!sidebar && attention.notify && !attention.notify_names);
         for (source, key) in [
             ("[sidebar]\nenabled = 'no'\n", "enabled"),
             ("[attention]\nnotify = 'no'\n", "notify"),
         ] {
-            fs::write(root.join("config.toml"), source).unwrap();
+            f.write(source);
             assert!(read().unwrap_err().contains(key));
         }
     }
 
     #[test]
     fn startup_animation_settings_are_validated_and_can_be_disabled() {
-        let inputs = crate::fixtures::inputs();
-        let root = TempDir::new();
-        fs::write(root.join("config.toml"), "[anima]\nenabled = false\n").unwrap();
+        let f = ConfigFixture::new();
         assert!(
-            startup_animation(&root, &inputs.defaults, None)
+            f.write("[anima]\nenabled = false\n")
+                .anima()
                 .unwrap()
                 .is_none()
         );
-        fs::write(
-            root.join("config.toml"),
-            "[anima]\nstyle = 'aquarium'\nduration_seconds = 5\n",
-        )
-        .unwrap();
-        let configured = startup_animation(&root, &inputs.defaults, None)
+        let configured = f
+            .write("[anima]\nstyle = 'aquarium'\nduration_seconds = 5\n")
+            .anima()
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -5182,47 +4860,28 @@ nested = { value = true }
             ("[anima]\nstyle = \"bad\\nstyle\"\n", "anima.style"),
             ("[anima]\nenabled = 'yes'\n", "enabled"),
         ] {
-            fs::write(root.join("config.toml"), source).unwrap();
-            assert!(
-                startup_animation(&root, &inputs.defaults, None)
-                    .unwrap_err()
-                    .contains(field)
-            );
+            assert!(f.write(source).anima().unwrap_err().contains(field));
         }
     }
 
     #[test]
     fn cursor_trail_duration_accepts_off_and_keeps_other_bounds() {
-        let root = TempDir::new();
-        let mut defaults = crate::fixtures::inputs().defaults;
-        defaults.terminal.cursor_trail_duration = Some(1.5);
-        assert_eq!(
-            terminal_presentation(&root, &defaults, None)
-                .unwrap()
-                .cursor_trail_duration,
-            Some(1.5)
-        );
+        let mut f = ConfigFixture::new();
+        f.defaults.terminal.cursor_trail_duration = Some(1.5);
+        assert_eq!(f.terminal().unwrap().cursor_trail_duration, Some(1.5));
         for value in ["0", "0.0", "0.25", "4.0"] {
-            fs::write(
-                root.join("config.toml"),
-                format!("[terminal]\ncursor_trail_duration = {value}\n"),
-            )
-            .unwrap();
             assert_eq!(
-                terminal_presentation(&root, &defaults, None)
+                f.write(&format!("[terminal]\ncursor_trail_duration = {value}\n"))
+                    .terminal()
                     .unwrap()
                     .cursor_trail_duration,
                 Some(value.parse().unwrap())
             );
         }
         for value in ["-0.01", "0.24", "4.01", "nan", "inf", "'0'"] {
-            fs::write(
-                root.join("config.toml"),
-                format!("[terminal]\ncursor_trail_duration = {value}\n"),
-            )
-            .unwrap();
             assert!(
-                terminal_presentation(&root, &defaults, None)
+                f.write(&format!("[terminal]\ncursor_trail_duration = {value}\n"))
+                    .terminal()
                     .unwrap_err()
                     .contains("cursor_trail_duration"),
                 "accepted {value}"
@@ -5232,9 +4891,8 @@ nested = { value = true }
 
     #[test]
     fn terminal_presentation_is_strict_and_bounded() {
-        let inputs = crate::fixtures::inputs();
-        let root = TempDir::new();
-        let presentation = terminal_presentation(&root, &inputs.defaults, None).unwrap();
+        let f = ConfigFixture::new();
+        let presentation = f.terminal().unwrap();
         assert_eq!(presentation.background_opacity, 0.6);
         assert!(presentation.background_blur);
 
@@ -5253,8 +4911,7 @@ nested = { value = true }
                 true,
             ),
         ] {
-            fs::write(root.join("config.toml"), source).unwrap();
-            let presentation = terminal_presentation(&root, &inputs.defaults, None).unwrap();
+            let presentation = f.write(source).terminal().unwrap();
             assert_eq!(presentation.background_opacity, expected_opacity);
             assert_eq!(presentation.background_blur, expected_blur);
         }
@@ -5293,11 +4950,8 @@ nested = { value = true }
                 "background_blur",
             ),
         ] {
-            fs::write(root.join("config.toml"), source).unwrap();
             assert!(
-                terminal_presentation(&root, &inputs.defaults, None)
-                    .unwrap_err()
-                    .contains(field),
+                f.write(source).terminal().unwrap_err().contains(field),
                 "invalid {field} configuration did not name its field"
             );
         }
@@ -5305,10 +4959,9 @@ nested = { value = true }
 
     #[test]
     fn popup_configuration_owns_defaults_overrides_and_collisions() {
-        let inputs = crate::fixtures::inputs();
-        let root = TempDir::new();
+        let f = ConfigFixture::new();
 
-        let defaults = popup_catalog(&root, &inputs.defaults, None).unwrap();
+        let defaults = f.popups().unwrap();
         assert_eq!(
             defaults
                 .entries
@@ -5325,9 +4978,9 @@ nested = { value = true }
             (11.0, 7.0)
         );
 
-        fs::write(
-            root.join("config.toml"),
-            r#"[popups.git]
+        let configured = f
+            .write(
+                r#"[popups.git]
 enabled = false
 
 [popups.agent]
@@ -5338,9 +4991,9 @@ keybinding = "Super+A"
 keybinding = "Alt+Shift+F"
 label = "Browse"
 "#,
-        )
-        .unwrap();
-        let configured = popup_catalog(&root, &inputs.defaults, None).unwrap();
+            )
+            .popups()
+            .unwrap();
         assert_eq!(
             configured
                 .entries
@@ -5369,12 +5022,7 @@ label = "Browse"
                 "popups.anima.command",
             ),
         ] {
-            fs::write(root.join("config.toml"), source).unwrap();
-            assert!(
-                popup_catalog(&root, &inputs.defaults, None)
-                    .unwrap_err()
-                    .contains(expected)
-            );
+            assert!(f.write(source).popups().unwrap_err().contains(expected));
         }
 
         for keybinding in [
@@ -5390,15 +5038,13 @@ label = "Browse"
             "Alt+8",
             "Alt+9",
         ] {
-            fs::write(
-                root.join("config.toml"),
-                format!("[popups.extra]\ncommand = [\"tool\"]\nkeybinding = \"{keybinding}\"\n"),
-            )
-            .unwrap();
             assert!(
-                popup_catalog(&root, &inputs.defaults, None)
-                    .unwrap_err()
-                    .contains("is reserved for an Eon shortcut"),
+                f.write(&format!(
+                    "[popups.extra]\ncommand = [\"tool\"]\nkeybinding = \"{keybinding}\"\n"
+                ))
+                .popups()
+                .unwrap_err()
+                .contains("is reserved for an Eon shortcut"),
                 "{keybinding} was not reserved"
             );
         }
@@ -5414,31 +5060,27 @@ label = "Browse"
             "Ctrl+Alt+Shift+H",
             "Ctrl+Shift+C",
         ] {
-            fs::write(
-                root.join("config.toml"),
-                format!("[popups.extra]\ncommand = [\"tool\"]\nkeybinding = \"{keybinding}\"\n"),
-            )
-            .unwrap();
             assert!(
-                popup_catalog(&root, &inputs.defaults, None)
-                    .unwrap()
-                    .entries
-                    .iter()
-                    .any(|entry| entry.id == "extra"),
+                f.write(&format!(
+                    "[popups.extra]\ncommand = [\"tool\"]\nkeybinding = \"{keybinding}\"\n"
+                ))
+                .popups()
+                .unwrap()
+                .entries
+                .iter()
+                .any(|entry| entry.id == "extra"),
                 "{keybinding} was rejected"
             );
         }
 
         // A popup on a focus key loads without a key, with a warning naming it.
         for keybinding in ["Alt+H", "alt+j", "Alt+K", "Alt+L"] {
-            fs::write(
-                root.join("config.toml"),
-                format!(
+            let catalog = f
+                .write(&format!(
                     "[popups.extra]\ncommand = [\"tool\"]\nkeybinding = \"{keybinding}\"\n[popups.project]\nkeybinding = \"{keybinding}\"\n"
-                ),
-            )
-            .unwrap();
-            let catalog = popup_catalog(&root, &inputs.defaults, None).unwrap();
+                ))
+                .popups()
+                .unwrap();
             for id in ["extra", "project"] {
                 assert_eq!(
                     catalog
@@ -5452,11 +5094,7 @@ label = "Browse"
                 );
             }
             assert_eq!(
-                super::config_warnings(
-                    &super::parse_config(&root, &inputs.defaults).unwrap(),
-                    Path::new("config.toml"),
-                    &inputs.defaults,
-                ),
+                f.warnings(),
                 ["extra", "project"].map(|id| format!(
                     "eon: popups.{id}.keybinding {keybinding} in config.toml is reserved for moving focus; popup {id} loads without a key"
                 ))
@@ -5485,12 +5123,7 @@ label = "Browse"
                 "popups.project.command is Eon-owned",
             ),
         ] {
-            fs::write(root.join("config.toml"), source).unwrap();
-            assert!(
-                popup_catalog(&root, &inputs.defaults, None)
-                    .unwrap_err()
-                    .contains(expected)
-            );
+            assert!(f.write(source).popups().unwrap_err().contains(expected));
         }
     }
 
@@ -5499,8 +5132,7 @@ label = "Browse"
     /// warning, and its key and label stay configurable.
     #[test]
     fn files_ignores_command_enabled_and_keep_alive_with_a_warning() {
-        let inputs = crate::fixtures::inputs();
-        let root = TempDir::new();
+        let f = ConfigFixture::new();
         let packaged = PopupCommand::Argv(vec!["fixture-files".into()]);
         let warning = |key: &str| {
             format!(
@@ -5530,8 +5162,7 @@ label = "Browse"
                 &[][..],
             ),
         ] {
-            fs::write(root.join("config.toml"), source).unwrap();
-            let catalog = popup_catalog(&root, &inputs.defaults, None).unwrap();
+            let catalog = f.write(source).popups().unwrap();
             let files = catalog
                 .entries
                 .iter()
@@ -5543,11 +5174,7 @@ label = "Browse"
                 "{source}"
             );
             assert_eq!(
-                super::config_warnings(
-                    &super::parse_config(&root, &inputs.defaults).unwrap(),
-                    Path::new("config.toml"),
-                    &inputs.defaults,
-                ),
+                f.warnings(),
                 ignored.iter().map(|key| warning(key)).collect::<Vec<_>>(),
                 "{source}"
             );
@@ -5558,28 +5185,19 @@ label = "Browse"
     fn editor_popup_settings_round_trip_and_count_against_the_catalog_limit() {
         use eon_workspace_protocol::v51::MAX_ENTRIES;
 
-        let mut defaults = crate::fixtures::inputs().defaults;
+        let mut f = ConfigFixture::new();
         let editor = PopupDefinition {
             id: "editor".into(),
             label: "Editor".into(),
-            shortcut: PopupKey::Bound(Shortcut {
-                modifiers: ALT | SHIFT,
-                key: "KeyO".into(),
-            }),
+            shortcut: PopupKey::Bound(shortcut(ALT | SHIFT, "KeyO")),
             command: PopupCommand::Editor,
             keep_alive: true,
         };
-        defaults.popups.entries.push(editor.clone());
-        let root = TempDir::new();
-        let path = root.join("config.toml");
-        let printed = print_defaults(&defaults, false).unwrap();
-        fs::write(&path, printed).unwrap();
-        assert_eq!(
-            popup_catalog(&root, &defaults, None).unwrap(),
-            defaults.popups
-        );
+        f.defaults.popups.entries.push(editor.clone());
+        let printed = print_defaults(&f.defaults, false).unwrap();
+        assert_eq!(f.write(&printed).popups().unwrap(), f.defaults.popups);
         let json: serde_json::Value =
-            serde_json::from_str(&print_defaults(&defaults, true).unwrap()).unwrap();
+            serde_json::from_str(&print_defaults(&f.defaults, true).unwrap()).unwrap();
         assert_eq!(
             json["popups"]["editor"],
             serde_json::json!({
@@ -5587,25 +5205,20 @@ label = "Browse"
             })
         );
 
-        fs::write(&path, "[popups.editor]\ncommand = ['hx']\nkeep_alive = false\nkeybinding = 'Alt+Shift+F'\nlabel = 'Code'\n").unwrap();
-        let catalog = popup_catalog(&root, &defaults, None).unwrap();
+        let catalog = f
+            .write("[popups.editor]\ncommand = ['hx']\nkeep_alive = false\nkeybinding = 'Alt+Shift+F'\nlabel = 'Code'\n")
+            .popups()
+            .unwrap();
         let configured = catalog.entries.last().unwrap();
         assert_eq!(
             configured,
             &PopupDefinition {
                 label: "Code".into(),
-                shortcut: PopupKey::Bound(Shortcut {
-                    modifiers: ALT | SHIFT,
-                    key: "KeyF".into()
-                }),
+                shortcut: PopupKey::Bound(shortcut(ALT | SHIFT, "KeyF")),
                 ..editor
             },
         );
-        let warnings = super::config_warnings(
-            &super::parse_config(&root, &defaults).unwrap(),
-            Path::new("config.toml"),
-            &defaults,
-        );
+        let warnings = f.warnings();
         assert_eq!(warnings.len(), 2);
         for (warning, setting) in warnings.iter().zip(["command", "keep_alive"]) {
             assert!(
@@ -5615,42 +5228,31 @@ label = "Browse"
             assert!(warning.contains("[editor] command"), "{warning}");
         }
 
-        let custom = (0..=MAX_ENTRIES - defaults.popups.entries.len())
+        let custom = (0..=MAX_ENTRIES - f.defaults.popups.entries.len())
             .map(|index| format!("[popups.extra-{index}]\ncommand = ['tool']\nkeybinding = ''\n"))
             .collect::<String>();
-        fs::write(&path, &custom).unwrap();
         assert_eq!(
-            popup_catalog(&root, &defaults, None).unwrap_err(),
+            f.write(&custom).popups().unwrap_err(),
             format!("popups accepts at most {MAX_ENTRIES} enabled entries")
         );
-        fs::write(
-            &path,
-            format!("{custom}\n[popups.editor]\nenabled = false\n"),
-        )
-        .unwrap();
-        let catalog = popup_catalog(&root, &defaults, None).unwrap();
+        let catalog = f
+            .write(&format!("{custom}\n[popups.editor]\nenabled = false\n"))
+            .popups()
+            .unwrap();
         assert_eq!(catalog.entries.len(), MAX_ENTRIES);
         assert!(catalog.entries.iter().all(|entry| entry.id != "editor"));
     }
 
     #[test]
     fn configured_popup_keys_take_built_in_defaults() {
-        let mut inputs = crate::fixtures::inputs();
-        inputs.defaults.popups.entries.push(PopupDefinition {
+        let mut f = ConfigFixture::new();
+        f.defaults.popups.entries.push(PopupDefinition {
             id: "commands".into(),
             label: "Commands".into(),
-            shortcut: PopupKey::Bound(Shortcut {
-                modifiers: ALT | SHIFT,
-                key: "KeyM".into(),
-            }),
+            shortcut: PopupKey::Bound(shortcut(ALT | SHIFT, "KeyM")),
             command: PopupCommand::Argv(vec!["fixture-commands".into()]),
             keep_alive: false,
         });
-        let root = TempDir::new();
-        let key = |modifiers, key: &str| Shortcut {
-            modifiers,
-            key: key.into(),
-        };
         let overridden = |default, by: &str| PopupKey::Overridden {
             default,
             by: by.into(),
@@ -5661,23 +5263,26 @@ label = "Browse"
             (
                 "[popups.editor]\ncommand = [\"hx\"]\nkeybinding = \"Alt+Shift+M\"\n",
                 vec![
-                    ("commands", overridden(key(ALT | SHIFT, "KeyM"), "editor")),
-                    ("editor", PopupKey::Bound(key(ALT | SHIFT, "KeyM"))),
+                    (
+                        "commands",
+                        overridden(shortcut(ALT | SHIFT, "KeyM"), "editor"),
+                    ),
+                    ("editor", PopupKey::Bound(shortcut(ALT | SHIFT, "KeyM"))),
                 ],
             ),
             (
                 "[popups.extra]\ncommand = [\"tool\"]\nkeybinding = \"Alt+Z\"\n",
                 vec![
-                    ("project", overridden(key(ALT, "KeyZ"), "extra")),
-                    ("extra", PopupKey::Bound(key(ALT, "KeyZ"))),
+                    ("project", overridden(shortcut(ALT, "KeyZ"), "extra")),
+                    ("extra", PopupKey::Bound(shortcut(ALT, "KeyZ"))),
                 ],
             ),
             // So does a built-in the user moved onto another's default.
             (
                 "[popups.anima]\nkeybinding = \"Alt+Shift+J\"\n",
                 vec![
-                    ("git", overridden(key(ALT | SHIFT, "KeyJ"), "anima")),
-                    ("anima", PopupKey::Bound(key(ALT | SHIFT, "KeyJ"))),
+                    ("git", overridden(shortcut(ALT | SHIFT, "KeyJ"), "anima")),
+                    ("anima", PopupKey::Bound(shortcut(ALT | SHIFT, "KeyJ"))),
                 ],
             ),
             // An empty keybinding leaves any popup without a key.
@@ -5686,23 +5291,18 @@ label = "Browse"
                 vec![("project", PopupKey::Unbound), ("extra", PopupKey::Unbound)],
             ),
         ] {
-            fs::write(root.join("config.toml"), source).unwrap();
-            let catalog = popup_catalog(&root, &inputs.defaults, None).unwrap();
+            let catalog = f.write(source).popups().unwrap();
             for (id, key) in expected {
                 let entry = catalog.entries.iter().find(|entry| entry.id == id);
                 assert_eq!(entry.map(|entry| &entry.shortcut), Some(&key), "{source}");
             }
         }
         // Two defaults on one chord stay an error even while a configured popup holds it.
-        inputs.defaults.popups.entries.last_mut().unwrap().shortcut =
-            PopupKey::Bound(key(ALT | SHIFT, "KeyJ"));
-        fs::write(
-            root.join("config.toml"),
-            "[popups.extra]\ncommand = [\"tool\"]\nkeybinding = \"Alt+Shift+J\"\n",
-        )
-        .unwrap();
+        f.defaults.popups.entries.last_mut().unwrap().shortcut =
+            PopupKey::Bound(shortcut(ALT | SHIFT, "KeyJ"));
         assert!(
-            popup_catalog(&root, &inputs.defaults, None)
+            f.write("[popups.extra]\ncommand = [\"tool\"]\nkeybinding = \"Alt+Shift+J\"\n")
+                .popups()
                 .unwrap_err()
                 .contains("popups.commands.keybinding conflicts with popups.git.keybinding")
         );
@@ -5713,19 +5313,16 @@ label = "Browse"
     /// takes the key without failing the load (EON-C10).
     #[test]
     fn scrollback_owns_its_command_and_yields_its_default_key() {
-        let mut inputs = crate::fixtures::inputs();
-        inputs.defaults.popups.entries.push(PopupDefinition {
+        let mut f = ConfigFixture::new();
+        f.defaults.popups.entries.push(PopupDefinition {
             id: "scrollback".into(),
             label: "Scrollback".into(),
-            shortcut: PopupKey::Bound(Shortcut {
-                modifiers: ALT | SHIFT,
-                key: "KeyE".into(),
-            }),
+            shortcut: PopupKey::Bound(shortcut(ALT | SHIFT, "KeyE")),
             command: PopupCommand::Scrollback,
             keep_alive: false,
         });
         let json: serde_json::Value =
-            serde_json::from_str(&super::print_defaults(&inputs.defaults, true).unwrap()).unwrap();
+            serde_json::from_str(&super::print_defaults(&f.defaults, true).unwrap()).unwrap();
         assert_eq!(
             json["popups"]["scrollback"],
             serde_json::json!({
@@ -5735,11 +5332,10 @@ label = "Browse"
             })
         );
         assert!(
-            super::print_defaults(&inputs.defaults, false)
+            super::print_defaults(&f.defaults, false)
                 .unwrap()
                 .contains("[popups.scrollback]\n# command and keep_alive are Eon-owned.\n")
         );
-        let root = TempDir::new();
         for (source, expected) in [
             (
                 "[popups.scrollback]\ncommand = ['less']\n",
@@ -5750,15 +5346,11 @@ label = "Browse"
                 "popups.scrollback.keep_alive must remain false",
             ),
         ] {
-            fs::write(root.join("config.toml"), source).unwrap();
-            assert_eq!(
-                popup_catalog(&root, &inputs.defaults, None).unwrap_err(),
-                expected
-            );
+            assert_eq!(f.write(source).popups().unwrap_err(), expected);
         }
         let scrollback = |source: &str| {
-            fs::write(root.join("config.toml"), source).unwrap();
-            popup_catalog(&root, &inputs.defaults, None)
+            f.write(source)
+                .popups()
                 .unwrap()
                 .entries
                 .into_iter()
@@ -5777,10 +5369,7 @@ label = "Browse"
             ),
             (
                 "History",
-                &PopupKey::Bound(Shortcut {
-                    modifiers: ALT | SHIFT,
-                    key: "KeyV".into(),
-                }),
+                &PopupKey::Bound(shortcut(ALT | SHIFT, "KeyV")),
                 &PopupCommand::Scrollback,
                 false
             )
@@ -5791,20 +5380,17 @@ label = "Browse"
                 .unwrap()
                 .shortcut,
             PopupKey::Overridden {
-                default: Shortcut {
-                    modifiers: ALT | SHIFT,
-                    key: "KeyE".into(),
-                },
+                default: shortcut(ALT | SHIFT, "KeyE"),
                 by: "less".into(),
             }
         );
         assert_eq!(
             prepare_popup_command(
                 &PopupCommand::Scrollback,
-                &inputs.managed,
-                &root,
-                &root,
-                &inputs.defaults,
+                &crate::fixtures::inputs().managed,
+                &f.root,
+                &f.root,
+                &f.defaults,
                 None
             )
             .unwrap_err(),
@@ -5817,7 +5403,16 @@ label = "Browse"
         let mut inputs = crate::fixtures::inputs();
         inputs.managed.shell_bin = None;
         let root = TempDir::new();
+        let run = |command: &_, programs: &_, dir: &_, defaults: &_| {
+            prepare_popup_command(command, programs, dir, &root, defaults, None)
+        };
+        let with_bin = |bin: &str| ManagedPrograms {
+            shell_bin: Some(bin.into()),
+            ..crate::fixtures::inputs().managed
+        };
         let launch = root.join("launch");
+        let agent =
+            |defaults: &_| run(&PopupCommand::AgentAuto, &inputs.managed, &launch, defaults);
         fs::create_dir_all(&launch).unwrap();
         let executable = launch.join("tool");
         fs::write(&executable, "#!/bin/sh\n").unwrap();
@@ -5825,43 +5420,16 @@ label = "Browse"
         let command = PopupCommand::Argv(vec!["./tool".into()]);
 
         assert_eq!(
-            prepare_popup_command(
-                &command,
-                &inputs.managed,
-                &launch,
-                &root,
-                &inputs.defaults,
-                None
-            )
-            .unwrap()
-            .argv,
+            run(&command, &inputs.managed, &launch, &inputs.defaults)
+                .unwrap()
+                .argv,
             [OsString::from("./tool")]
         );
-        assert!(
-            prepare_popup_command(
-                &command,
-                &inputs.managed,
-                &root,
-                &root,
-                &inputs.defaults,
-                None
-            )
-            .is_err()
-        );
+        assert!(run(&command, &inputs.managed, &root, &inputs.defaults).is_err());
         if crate::supervisor::effective_uid() != 0 {
             // The owner cannot execute this file, even though the group bit is set.
             fs::set_permissions(&executable, fs::Permissions::from_mode(0o010)).unwrap();
-            assert!(
-                prepare_popup_command(
-                    &command,
-                    &inputs.managed,
-                    &launch,
-                    &root,
-                    &inputs.defaults,
-                    None
-                )
-                .is_err()
-            );
+            assert!(run(&command, &inputs.managed, &launch, &inputs.defaults).is_err());
             fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         }
         fs::create_dir(launch.join("bin")).unwrap();
@@ -5869,32 +5437,22 @@ label = "Browse"
         fs::write(&path_tool, "#!/bin/sh\n").unwrap();
         fs::set_permissions(&path_tool, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(
-            prepare_popup_command(
+            run(
                 &PopupCommand::Argv(vec!["path-tool".into()]),
-                &ManagedPrograms {
-                    shell_bin: Some("bin".into()),
-                    ..crate::fixtures::inputs().managed
-                },
+                &with_bin("bin"),
                 &launch,
-                &root,
                 &inputs.defaults,
-                None
             )
             .unwrap()
             .argv,
             [OsString::from("path-tool")]
         );
         assert!(
-            prepare_popup_command(
+            run(
                 &PopupCommand::Argv(vec![path_tool.into_os_string()]),
-                &ManagedPrograms {
-                    shell_bin: Some("invalid:path".into()),
-                    ..crate::fixtures::inputs().managed
-                },
+                &with_bin("invalid:path"),
                 &launch,
-                &root,
                 &inputs.defaults,
-                None
             )
             .unwrap_err()
             .contains("cannot construct Eon terminal PATH")
@@ -5905,32 +5463,14 @@ label = "Browse"
             &["./tool", "--fallback"],
         ];
         assert_eq!(
-            prepare_popup_command(
-                &PopupCommand::AgentAuto,
-                &inputs.managed,
-                &launch,
-                &root,
-                &defaults,
-                None
-            )
-            .unwrap()
-            .argv,
+            agent(&defaults).unwrap().argv,
             [OsString::from("./tool"), OsString::from("--fallback")]
         );
         let preferred = launch.join("preferred-agent");
         fs::write(&preferred, "#!/bin/sh\n").unwrap();
         fs::set_permissions(&preferred, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(
-            prepare_popup_command(
-                &PopupCommand::AgentAuto,
-                &inputs.managed,
-                &launch,
-                &root,
-                &defaults,
-                None
-            )
-            .unwrap()
-            .argv,
+            agent(&defaults).unwrap().argv,
             [
                 OsString::from("./preferred-agent"),
                 OsString::from("--preferred")
@@ -5946,16 +5486,7 @@ label = "Browse"
             ]))
         };
         assert_eq!(
-            prepare_popup_command(
-                &PopupCommand::AgentAuto,
-                &inputs.managed,
-                &launch,
-                &root,
-                &defaults,
-                None
-            )
-            .unwrap()
-            .argv,
+            agent(&defaults).unwrap().argv,
             [
                 std::env::current_exe().unwrap().into_os_string(),
                 "agent".into(),
@@ -5965,15 +5496,7 @@ label = "Browse"
         );
         defaults.agent_launch = |_, _| Err("cannot read agent configuration".into());
         assert_eq!(
-            prepare_popup_command(
-                &PopupCommand::AgentAuto,
-                &inputs.managed,
-                &launch,
-                &root,
-                &defaults,
-                None
-            )
-            .unwrap_err(),
+            agent(&defaults).unwrap_err(),
             "cannot read agent configuration"
         );
 
@@ -5981,13 +5504,11 @@ label = "Browse"
         // unavailable or malformed one fails the edit rather than running Helix.
         let edit = |config: &str| {
             fs::write(root.join("config.toml"), config).unwrap();
-            prepare_popup_command(
+            run(
                 &PopupCommand::Edit("/src/a b.rs".into()),
                 &inputs.managed,
                 &launch,
-                &root,
                 &inputs.defaults,
-                None,
             )
         };
         assert_eq!(
