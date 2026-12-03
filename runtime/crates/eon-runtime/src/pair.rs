@@ -1444,6 +1444,6 @@ mod tests {
 }
 
 #[cfg(test)]
-mod real_pty;
-#[cfg(test)]
 mod files_keys_tests;
+#[cfg(test)]
+mod real_pty;
