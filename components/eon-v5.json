@@ -283,8 +283,8 @@
     {
       "id": "yazi",
       "project": "Yazi",
-      "version": "26.5.6",
-      "revision": "aa526434f00bb44e2e902d9a4ac5f810da1018b9",
+      "version": "26.9.1",
+      "revision": "80a63dd5dda6cf69170129dc92aff8f5b2b6401a",
       "targets": ["x86_64-linux", "aarch64-darwin"],
       "source": {
         "kind": "git",

@@ -393,17 +393,17 @@
     "yazi": {
       "flake": false,
       "locked": {
-        "lastModified": 1778004159,
-        "narHash": "sha256-sdaqZwLb+fBTg5Pd6WWfOWKCavsXWSSZrBEXuYuc8iM=",
+        "lastModified": 1796146450,
+        "narHash": "sha256-xqD2YmX4fC436vTptT7fNy0tqqp9dDgtfWwZQAN2Wro=",
         "owner": "sxyazi",
         "repo": "yazi",
-        "rev": "aa526434f00bb44e2e902d9a4ac5f810da1018b9",
+        "rev": "80a63dd5dda6cf69170129dc92aff8f5b2b6401a",
         "type": "github"
       },
       "original": {
         "owner": "sxyazi",
         "repo": "yazi",
-        "rev": "aa526434f00bb44e2e902d9a4ac5f810da1018b9",
+        "rev": "80a63dd5dda6cf69170129dc92aff8f5b2b6401a",
         "type": "github"
       }
     }

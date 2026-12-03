@@ -2,7 +2,7 @@
 let
   inherit (pkgs) lib;
   revision = "2d52c0b8b399aa476bfeff36a6256cffe76eb2a5";
-  vendor = "${yaziPackage.cargoDeps}/source-registry-0/yazi-prebuilt-0.1.0";
+  vendor = "${yaziPackage.cargoDeps}/yazi-prebuilt-0.1.0";
   batUrl = "https://raw.githubusercontent.com/sharkdp/bat/v0.25.0";
   definitions = builtins.fromJSON (builtins.readFile ./yazi-syntaxes.json);
   unverified = "redistribution terms not identified; distributed unmodified as part of Yazi's upstream syntax pack (yazi-prebuilt ${revision})";

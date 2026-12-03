@@ -47,18 +47,17 @@ in {
   exclusions = {
     linux-raw-sys = exclusion [ "0.4.15" "0.12.1" ] "Rust Linux ABI bindings; no bundled native library.";
     dirs-sys = exclusion [ "0.4.1" "0.5.0" ] "Rust platform-directory queries; no bundled native library.";
-    inotify-sys = exclusion [ "0.1.5" ] "Rust Linux syscall bindings; no bundled native library.";
+    inotify-sys = exclusion [ "0.1.5" "0.1.8" ] "Rust Linux syscall bindings; no bundled native library.";
     renderdoc-sys = exclusion [ "1.1.0" ] "Rust RenderDoc API declarations; no RenderDoc binary is shipped.";
     yeslogic-fontconfig-sys = exclusion [ "6.0.1" ] "Rust declarations for fontconfig, which Rune's dlopen feature loads at run time; no bundled native code.";
     wayland-sys = exclusion [ "0.31.10" "0.31.11" ] "Rust bindings to the host Wayland library, excluded by the archive host boundary.";
     rayon-core = exclusion [ "1.13.0" ] "Pure Rust thread pool; links enforces a single Cargo runtime instance.";
+    prettyplease = exclusion [ "0.3.0" ] "Pure-Rust host proc-macro formatter; links enforces a single Cargo version.";
     stacker = exclusion [ "0.1.25" ] "The C shim is compiled only for Windows; the selected Linux build uses separately classified psm assembly.";
     tree-sitter-language = exclusion [ "0.1.7" ] "Rust/C ABI declarations; compiled parsers and the C runtime have separate notice entries.";
     tree-sitter-bash = exclusion [ "0.25.1" ] "Crate-owned generated C parser/scanner uses the crate's MIT terms, accounted by its Cargo notice.";
     tree-sitter-fish = exclusion [ "3.6.0" ] "Crate-owned generated C parser/scanner declares MIT; the Cargo report records its stock original-notice gap.";
-    signal-hook = withoutFeatures [ "0.3.18" "0.4.4" ] [ "extended-siginfo-raw" ] "The C signal-info extractor is disabled; the selected crate is Rust-only.";
+    signal-hook = withoutFeatures [ "0.3.18" "0.4.4" "0.4.6" ] [ "extended-siginfo-raw" ] "The C signal-info extractor is disabled; the selected crate is Rust-only.";
     wayland-backend = withoutFeatures [ "0.3.14" "0.3.16" ] [ "log" ] "The C logging shims are disabled in the selected features.";
-    av-scenechange = withoutFeatures [ "0.14.1" ] [ "asm" ] "Native assembly is disabled; cc does not produce shipped objects.";
-    rav1e = withoutFeatures [ "0.8.1" ] [ "asm" ] "Native assembly is disabled; cc does not produce shipped objects.";
   };
 }
