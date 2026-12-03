@@ -2238,6 +2238,22 @@ fn preview_live(p: &Scenario, pane: &str, tag: &str, log: &mut Log, end: Instant
     }
 }
 
+fn preview_adapter(frames: impl Read, pid: u32) -> Option<String> {
+    BufReader::new(frames.take(8 * 1024 * 1024))
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter_map(|row| serde_json::from_slice::<Value>(&row).ok())
+        .find_map(|row| {
+            if row["v"] != 2 || row["kind"] != "start" || row["pid"] != pid {
+                return None;
+            }
+            row["adapter"]
+                .as_str()
+                .filter(|adapter| !adapter.trim().is_empty())
+                .map(str::to_owned)
+        })
+}
+
 fn rune_preview_body(
     p: &mut Scenario,
     sw: &mut Option<mac::Switched>,
@@ -2254,7 +2270,20 @@ fn rune_preview_body(
         p.show_backdrop(LIGHT, log)?;
         p.desktop = Some(p.capture("desktop", log, end)?);
     }
+    let frames = (!p.personal_mac)
+        .then(|| fs::canonicalize(&p.evidence))
+        .transpose()
+        .map_err(failed)?
+        .map(|dir| dir.join("rune-preview-frames.jsonl"));
+    let retain_frames = |name| {
+        frames.as_ref().map_or(Ok(()), |frames| {
+            fs::rename(frames, frames.with_file_name(name)).map_err(failed)
+        })
+    };
     let mut new = p.eon(&["window", "new", "--no-anima", "--rune-preview"]);
+    if let Some(frames) = &frames {
+        new.env("EON_VENUS_FRAME_TIMINGS", frames);
+    }
     let out = succeed(log, new.arg("--dir").arg(p.work()), end, true)?;
     let id = String::from_utf8_lossy(&out).trim().to_owned();
     let id_ok = owned_window(&p.runtime, &id).is_some();
@@ -2330,6 +2359,7 @@ fn rune_preview_body(
     log.line(&format!("mac-proof: preview capture {geom}"));
     cap_res?;
     let auto_skip = capture_gate(&rep, p.screen.is_ok())?;
+    retain_frames("rune-preview-initial-frames.jsonl")?;
     let mut kill = Command::new("kill");
     succeed(log, kill.args(["-KILL", &pid1.to_string()]), end, false)?;
     until(end, || {
@@ -2357,9 +2387,31 @@ fn rune_preview_body(
     })?;
     let reattached = terms(p, log, &detached, false)?;
     preview_live(p, &pane0, "attach", log, end)?;
+    retain_frames("rune-preview-attached-frames.jsonl")?;
     let r_end = end.min(Instant::now() + Duration::from_secs(30));
+    let mut focus_timeout = None;
     let reload = until(r_end, || {
-        mac::activate(pid2).map_err(Failure::Check)?;
+        if frames.is_some() {
+            let script = format!(
+                "tell application \"System Events\" to tell (first process whose unix id is {pid2})\n\
+                 set frontmost to true\ntry\nperform action \"AXRaise\" of window 1\nend try\n\
+                 return frontmost and ((count of windows) is 1) and \
+                 ((value of attribute \"AXFocusedWindow\") is not missing value)\nend tell"
+            );
+            let mut osa = Command::new("osascript");
+            let key = succeed(log, osa.args(["-e", &script]), r_end, true)?.trim_ascii() == b"true";
+            let focused = p.workspace(log, r_end)?["focus"]["window_focused"].as_bool();
+            focus_timeout = Some(match (key, focused) {
+                (true, Some(false)) => "macOS reports Rune key while Eon reports focus false",
+                (false, _) => "Rune preview did not become the key window",
+                _ => "reload timed out after macOS reported the Rune window key",
+            });
+            if !key || focused != Some(true) {
+                return Ok(None);
+            }
+        } else {
+            mac::activate(pid2).map_err(Failure::Check)?;
+        }
         let mut rel = p.eon(&["window", "reload", &id, "--json"]);
         let (st, out) = execute(log, &mut rel, r_end, true)?;
         let r: Value = serde_json::from_slice(&out).map_err(|e| Failure::Check(e.to_string()))?;
@@ -2368,6 +2420,10 @@ fn rune_preview_body(
             false if is_reload_focus_refusal(&r) => Ok(None),
             false => Err(Failure::Check(format!("reload {id} exited {st}: {r}"))),
         }
+    })
+    .map_err(|error| match focus_timeout {
+        Some(why) => failed_while(why, error),
+        None => error,
     })?;
     check_preview_reload(&reload, &id)?;
     let pid3 = p.wait_for_window(log, end, |p, log| p.preview(pid2, log, end))?;
@@ -2381,6 +2437,11 @@ fn rune_preview_body(
     let _ = until(settled, || {
         Ok(p.survivors(log, settled)?.is_empty().then_some(()))
     });
+    if let Some(frames) = frames {
+        let adapter = preview_adapter(File::open(&frames).map_err(failed)?, pid3)
+            .ok_or_else(|| Failure::Check(format!("no frame adapter for Rune preview {pid3}")))?;
+        log.line(&format!("mac-proof: Rune adapter for {pid3}: {adapter}"));
+    }
     let skip = match &p.screen {
         Err(r) => Some(format!("needs {}: {r}", Need::Screen.as_str())),
         Ok(()) => auto_skip,
@@ -3891,6 +3952,18 @@ mod tests {
         assert_eq!(attention_after(before, seen), None);
         assert_eq!(attention_after(before, seen + 1), None);
         assert!(matches!(failed_while("why", Failure::Timeout), Failure::Check(w) if w == "why"));
+    }
+
+    #[test]
+    fn preview_adapter_uses_the_final_presenter_receipt() {
+        let frames = b"{\"v\":2,\"kind\":\"start\",\"pid\":10,\"adapter\":\"earlier\"}\n\
+                       {\"v\":2,\"kind\":\"start\",\"pid\":20,\"adapter\":\n\
+                       {\"v\":1,\"kind\":\"start\",\"pid\":20,\"adapter\":\"old schema\"}\n\
+                       {\"v\":2,\"kind\":\"start\",\"pid\":20,\"adapter\":\" \"}\n\
+                       {\"v\":2,\"kind\":\"frame\",\"pid\":20,\"adapter\":\"wrong kind\"}\n\
+                       {\"v\":2,\"kind\":\"start\",\"pid\":20,\"adapter\":\"Metal\"}\n";
+        assert_eq!(preview_adapter(&frames[..], 20).as_deref(), Some("Metal"));
+        assert_eq!(preview_adapter(&frames[..], 30), None);
     }
 
     #[test]
