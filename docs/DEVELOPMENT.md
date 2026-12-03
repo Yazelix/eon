@@ -347,11 +347,30 @@ requires green workspace tests, package build and mac-proof on the exact
 release tree. It also checks the outstanding post-landing Darwin results
 and the P0 beads they opened.
 
-The `build` job keeps the strict Nix package gate. With `legs=both`, the jobs
-use separate Apple Silicon runners and finish independently. Both jobs retain
-a 120-minute timeout and read-only cache access. A newer run of either workflow
-replaces its earlier run on the same ref. Runs on other refs have their own
-cancellation groups.
+The `build` job keeps the strict Nix package gate and read-only cache access.
+With `legs=both`, the jobs use separate Apple Silicon runners and finish
+independently. Both jobs have a 120-minute timeout, which also covers the cold
+fallback build for `workspace-tests`. `mac-proof.yml` replaces earlier runs on
+the same ref; `darwin-build.yml` scopes concurrency by event, ref, and check,
+so `push` to `edge` (`build`) cannot cancel a `workflow_dispatch --ref edge`
+run, and other refs keep their own groups.
+
+`workspace-tests` caches a `file://` Nix binary cache (`darwin-nix-v1-`) of the
+`yazi`, `fzf`, `zoxide`, and `cargo-nextest` runtime closures, keyed by the
+SHA-256 of their evaluated `aarch64-darwin` store paths. Routine `ci/edge-<sha>`
+and `ci/<bead>` runs restore `edge`'s entry and skip upload on exact hits; seed
+`edge` via `workflow_dispatch --ref edge -f legs=workspace-tests` (or `both`)
+initially, after Nixpkgs/Yazi/`fzf`/`zoxide`/`cargo-nextest` bumps, or after
+eviction. Warm-up, export, and explicit save run before Orbit `cargo build` and
+tests, so later failures keep the seed and Cargo scripts never run before upload.
+Fork PRs can read `edge` caches (keep contents public); writes are ref-scoped
+(not `permissions`-gated), so ref isolation (not `nix store verify --no-trust`,
+which checks integrity only) supplies provenance before step-scoped `?trusted=1`
+with `fallback = true`. Cache key, restore, export, and save are best effort,
+never failing or skipping builds or tests: bad restores drop to cold source
+builds, prefix hits (`restore-keys`) reuse unchanged tools and save under the
+new key while old entries expire, and a persistently corrupt exact hit stays
+cold until cleared with `gh cache delete` or a `darwin-nix-v1-` namespace bump.
 
 `workspace-tests` builds release Orbit directly from source and supplies it as
 `ORBIT_BIN`, so a failing package dependency cannot block test collection. It

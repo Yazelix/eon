@@ -34,10 +34,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: eon-darwin-build-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build:
     name: ${{ matrix.check }}
@@ -45,6 +41,9 @@ jobs:
     if: github.repository == 'Yazelix/eon' && github.event.repository.private == false
     runs-on: macos-15
     timeout-minutes: 120
+    concurrency:
+      group: eon-darwin-build-${{ github.event_name }}-${{ github.ref }}-${{ matrix.check }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       # Filtered edge pushes run build. Manual dispatch selects workspace-tests,
@@ -88,10 +87,73 @@ jobs:
         if: matrix.check == 'build'
         run: nix build --print-build-logs --no-link .#packages.aarch64-darwin.default
 
+      - name: Compute Nix dev-shell cache key
+        if: matrix.check == 'workspace-tests'
+        id: nix_cache_key
+        continue-on-error: true
+        run: |
+          nix eval --no-allow-import-from-derivation --raw .#devShells.aarch64-darwin.default --apply 's: builtins.concatStringsSep "\n" [ (builtins.dirOf (builtins.dirOf s.EON_TEST_QUICK_YAZI)) (builtins.dirOf (builtins.dirOf s.EON_TEST_QUICK_FZF)) (builtins.dirOf (builtins.dirOf s.EON_TEST_QUICK_ZOXIDE)) "" ]' > "$RUNNER_TEMP/nix-cache-paths.txt"
+          nix eval --no-allow-import-from-derivation --raw .#checks.aarch64-darwin.eon-test-stress.cargoNextest.outPath --apply 'p: p + "\n"' >> "$RUNNER_TEMP/nix-cache-paths.txt"
+          key="$(shasum -a 256 "$RUNNER_TEMP/nix-cache-paths.txt" | awk '{print $1}')"
+          test -n "$key" && test "$(grep -c '^/nix/store/' "$RUNNER_TEMP/nix-cache-paths.txt")" -eq 4 && printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Nix dev-shell cache
+        if: matrix.check == 'workspace-tests' && steps.nix_cache_key.outcome == 'success'
+        id: nix_cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/nix-cache
+          key: darwin-nix-v1-workspace-tests-${{ steps.nix_cache_key.outputs.key }}
+          restore-keys: darwin-nix-v1-workspace-tests-
+
+      - name: Warm Nix dev-shell and export cache
+        if: matrix.check == 'workspace-tests'
+        id: nix_devshell
+        env:
+          KEY_OK: ${{ steps.nix_cache_key.outcome == 'success' }}
+          RESTORE_OK: ${{ steps.nix_cache.outcome == 'success' }}
+          CACHE_HIT: ${{ steps.nix_cache.outputs.cache-hit }}
+        run: |
+          cache="$RUNNER_TEMP/nix-cache"
+          warmed=false
+          if [ "$RESTORE_OK" = true ] && [ -e "$cache" ]; then
+            if grep -qxF 'StoreDir: /nix/store' "$cache/nix-cache-info" 2>/dev/null \
+              && nix store verify --store "file://$cache" --no-trust --all --quiet \
+              && NIX_CONFIG=$'extra-substituters = file://'"$cache"$'?trusted=1\nfallback = true' nix develop -c true; then
+              warmed=true
+            else
+              echo "::warning::Restored Nix cache unusable; dropping it and falling back to source build"
+            fi
+          fi
+          [ "$warmed" = true ] || { rm -rf "$cache" || true; nix develop -c true; }
+          if [ "$KEY_OK" = true ] && [ "$CACHE_HIT" != true ]; then
+            paths=()
+            if [ -r "$RUNNER_TEMP/nix-cache-paths.txt" ] \
+              && while IFS= read -r p; do [ -z "$p" ] || paths+=("$p"); done < "$RUNNER_TEMP/nix-cache-paths.txt" \
+              && test "${#paths[@]}" -eq 4 && rm -rf "$cache" "$cache.new" \
+              && nix copy --to "file://$cache.new?compression=zstd" "${paths[@]}" \
+              && mv "$cache.new" "$cache"; then
+              printf 'save=true\n' >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning::Nix dev-shell cache export failed; continuing without saving cache"
+              rm -rf "$cache" "$cache.new" || true
+            fi
+          fi
+
+      - name: Save Nix dev-shell cache
+        if: matrix.check == 'workspace-tests' && steps.nix_devshell.outputs.save == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/nix-cache
+          key: darwin-nix-v1-workspace-tests-${{ steps.nix_cache_key.outputs.key }}
+
       - name: Build release Orbit for workspace tests
         if: matrix.check == 'workspace-tests'
         id: release_orbit
         run: |
+          rm -rf "$RUNNER_TEMP/nix-cache" || true
           nix develop -c cargo build --locked --release -p eon-orbit
           printf 'ORBIT_BIN=%s/release/eon-orbit\n' "$CARGO_TARGET_DIR" >> "$GITHUB_ENV"
 
