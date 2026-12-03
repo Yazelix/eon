@@ -82,30 +82,13 @@ pub struct FontSetup {
     logical: CellMetrics,
     pub(super) family: Option<&'static str>,
     pub(super) configured: bool,
+    /// Faces registered with Rune for heading glyphs, by Venus's face, with their family.
+    #[cfg(feature = "candidate-rune")]
+    rune_faces:
+        std::collections::HashMap<fontdb::ID, Result<crate::rune_candidate::dialog::Font, String>>,
 }
 
 impl FontSetup {
-    #[cfg(feature = "candidate-rune")]
-    pub(crate) fn register_popup_face(&self) -> Option<(fontdb::ID, std::sync::Arc<[u8]>)> {
-        let db = self.font_system.db();
-        let id = db.query(&fontdb::Query {
-            families: &[Family::SansSerif],
-            ..Default::default()
-        })?;
-        let face = db.face(id)?;
-        let path = match &face.source {
-            fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => path,
-            fontdb::Source::Binary(_) => return None,
-        };
-        if face.post_script_name != "DejaVuSans" || face.index != 0 || !packaged_font(path) {
-            return None;
-        }
-        let bytes = db.with_face_data(id, |bytes, _| std::sync::Arc::<[u8]>::from(bytes))?;
-        rune::text::add_font(bytes.clone())
-            .iter()
-            .any(|name| name == "DejaVu Sans")
-            .then_some((id, bytes))
-    }
     pub fn new(settings: &FontSettings) -> Result<Self, RenderError> {
         Self::with_directories(settings, None)
     }
@@ -249,6 +232,8 @@ impl FontSetup {
             },
             family,
             configured: settings != &FontSettings::default(),
+            #[cfg(feature = "candidate-rune")]
+            rune_faces: Default::default(),
         })
     }
 
@@ -287,52 +272,64 @@ impl FontSetup {
         crate::rune_candidate::dialog::Font::new(family, bytes, index).map_err(RenderError)
     }
 
+    /// Registers with Rune the face Venus's layout chose for a heading glyph, admitted only
+    /// once Rune shapes `sample` in that face (bytes and collection index) alone, and names its
+    /// family there (eon-yp6vg.12).
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn rune_face(
+        &mut self,
+        id: fontdb::ID,
+        sample: &str,
+    ) -> Result<&'static str, String> {
+        let db = self.font_system.db();
+        self.rune_faces
+            .entry(id)
+            .or_insert_with(|| {
+                let family = db
+                    .face(id)
+                    .and_then(|face| Some(face.families.first()?.0.clone()));
+                let face = family.and_then(|family| {
+                    db.with_face_data(id, |bytes, index| {
+                        (family, std::sync::Arc::<[u8]>::from(bytes), index)
+                    })
+                });
+                let (family, bytes, index) =
+                    face.ok_or_else(|| format!("Venus's heading face {id:?} has no data"))?;
+                crate::rune_candidate::dialog::Font::shaping(family, bytes, index, sample.into())
+            })
+            .as_ref()
+            .map(crate::rune_candidate::dialog::Font::family)
+            .map_err(Clone::clone)
+    }
+
+    #[cfg(all(test, feature = "candidate-rune"))]
+    pub(crate) fn reject_rune_faces_for_test(&mut self) {
+        for font in self.rune_faces.values_mut().flatten() {
+            font.reject_face_for_test();
+        }
+    }
+
+    /// Why Rune no longer shapes an admitted heading face as admitted, if it does not.
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn rune_face_problem(&mut self) -> Option<String> {
+        self.rune_faces.values_mut().find_map(|font| {
+            let font = font.as_mut().ok()?;
+            (!font.validate()).then(|| format!("Rune selected another face for {}", font.family()))
+        })
+    }
+
     /// Shape header text, such as tab labels and hints, in the font file at `path` alone instead
     /// of the platform's sans-serif choice. The database's other faces of that file's family
     /// leave it, so a layout check measures one known file whatever else is installed.
     pub fn set_header_font_file(&mut self, path: &std::path::Path) -> Result<(), RenderError> {
-        self.set_header_font(
-            fontdb::Source::File(path.into()),
-            &path.display().to_string(),
-        )
-        .map(|_| ())
-    }
-
-    #[cfg(feature = "candidate-rune")]
-    pub(crate) fn set_packaged_header_font(
-        &mut self,
-        bytes: std::sync::Arc<[u8]>,
-    ) -> Result<String, RenderError> {
-        let db = self.font_system.db();
-        let known = db.faces().any(|face| {
-            face.post_script_name == "DejaVuSans"
-                && db.with_face_data(face.id, |data, index| index == 0 && data == &*bytes)
-                    == Some(true)
-        });
-        if !known {
-            return Err(RenderError(
-                "expected the packaged DejaVu Sans regular face".into(),
-            ));
-        }
-        self.set_header_font(
-            fontdb::Source::Binary(std::sync::Arc::new(bytes)),
-            "packaged DejaVu Sans",
-        )
-    }
-
-    fn set_header_font(
-        &mut self,
-        source: fontdb::Source,
-        description: &str,
-    ) -> Result<String, RenderError> {
         let db = self.font_system.db_mut();
-        let loaded = db.load_font_source(source);
+        let loaded = db.load_font_source(fontdb::Source::File(path.into()));
         let family = loaded
             .first()
             .and_then(|&id| db.face(id))
             .and_then(|face| face.families.first())
             .map(|(name, _)| name.clone())
-            .ok_or_else(|| RenderError(format!("no font face in {description}")))?;
+            .ok_or_else(|| RenderError(format!("no font face in {}", path.display())))?;
         let others = db
             .faces()
             .filter(|face| {
@@ -350,10 +347,11 @@ impl FontSetup {
         });
         if !chosen.is_some_and(|id| loaded.contains(&id)) {
             return Err(RenderError(format!(
-                "header text would not use {description}"
+                "header text would not use {}",
+                path.display()
             )));
         }
-        Ok(family)
+        Ok(())
     }
 
     /// Header text's shaped width at `metrics`, as the renderer measures tab labels and hints.
@@ -376,30 +374,6 @@ fn platform_ui_face(fonts: &mut FontSystem, size: f32) -> Option<fontdb::ID> {
         .flat_map(|run| run.glyphs)
         .next()
         .map(|glyph| glyph.font_id)
-}
-
-#[cfg(feature = "candidate-rune")]
-fn packaged_font(path: &std::path::Path) -> bool {
-    if let Some(dirs) = std::env::var_os("EON_VENUS_FONT_DIRS") {
-        return std::env::split_paths(&dirs)
-            .any(|dir| !dir.as_os_str().is_empty() && dir.is_absolute() && path.starts_with(dir));
-    }
-    let Some(config) = std::env::var_os("FONTCONFIG_FILE").map(std::path::PathBuf::from) else {
-        return false;
-    };
-    let Ok(rules) = std::fs::read_to_string(&config) else {
-        return false;
-    };
-    rules.lines().any(|line| {
-        let line = line.trim();
-        line.strip_prefix("<dir prefix=\"relative\">")
-            .and_then(|line| line.strip_suffix("</dir>"))
-            .is_some_and(|dir| {
-                config
-                    .parent()
-                    .is_some_and(|parent| path.starts_with(parent.join(dir)))
-            })
-    })
 }
 
 fn load_directories(
@@ -430,6 +404,29 @@ fn load_directories(
 mod tests {
     use super::super::{cells::NERD_FONT_FAMILY, shaping};
     use super::*;
+
+    /// A collection face is admitted by its index: Rune shapes the glyph in that very face, and
+    /// a face Rune stops selecting is reported.
+    #[cfg(feature = "candidate-rune")]
+    #[test]
+    fn rune_admits_a_heading_face_only_where_it_shapes_in_that_face() {
+        let mut fonts = FontSetup::with_directories(&FontSettings::default(), None).unwrap();
+        let face = |fonts: &FontSetup, admit: &dyn Fn(&fontdb::FaceInfo) -> bool| {
+            fonts
+                .font_system
+                .db()
+                .faces()
+                .find(|face| admit(face))
+                .map(|face| face.id)
+        };
+        let collection = face(&fonts, &|face| face.index > 0)
+            .expect("the accepted font environment supplies a font collection");
+        let family = fonts.rune_face(collection, "A").unwrap();
+        assert_eq!(fonts.rune_face(collection, "A"), Ok(family));
+        assert_eq!(fonts.rune_face_problem(), None);
+        fonts.reject_rune_faces_for_test();
+        assert!(fonts.rune_face_problem().is_some());
+    }
 
     #[test]
     fn packaged_font_directories_supply_fallbacks_missing_from_platform_fonts() {

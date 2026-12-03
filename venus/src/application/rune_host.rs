@@ -29,7 +29,7 @@
 use super::*;
 use crate::render::{RenderTimings, slot_scene};
 use crate::rune_candidate::{
-    Failure, SlotGeometry, dialog, header_pilot,
+    Failure, SlotGeometry, dialog,
     rune_host::{
         FrameTarget, chrome_effect, compose_chrome_instances, frame_target, hosted_renderer,
         without_chrome,
@@ -52,12 +52,14 @@ use std::{
     },
 };
 
+pub(crate) mod headings;
 pub(crate) mod layout;
 #[cfg(feature = "gpu-recovery-proof")]
 #[path = "../../tests/support/rune_recovery_probe.rs"]
 mod recovery_probe;
 #[cfg(test)]
 mod recovery_tests;
+use headings::{HEADINGS, HeadingTarget};
 use layout::{BACKDROP, EFFECT_BASE, Layout, OVERLAY, PARTS, SELECTED};
 
 /// Rune delivers only its own window's events; Venus's handlers take a window ID.
@@ -298,6 +300,8 @@ struct Receipt {
     target: Option<FrameTarget>,
     attachments: [u64; PARTS],
     drawn: u8,
+    /// The heading binding the frame drew.
+    headings: u64,
 }
 
 #[derive(Default)]
@@ -446,43 +450,6 @@ struct Early {
     modifiers: Option<winit::event::Modifiers>,
 }
 
-struct PopupHeader {
-    face: glyphon::fontdb::ID,
-    bytes: Arc<[u8]>,
-    workspace: Option<Rc<WorkspaceScene>>,
-    title: Option<header_pilot::Title>,
-    verified: Option<header_pilot::Title>,
-}
-
-impl PopupHeader {
-    fn verify_face(&mut self, text: &mut rune::text::TextSystem) -> bool {
-        let Some(title) = &self.title else {
-            return false;
-        };
-        if self.verified.as_ref() == Some(title) {
-            return true;
-        }
-        let layout = text.layout_rich(
-            &title.source,
-            &[],
-            title.style("DejaVu Sans"),
-            title.scale,
-            None,
-        );
-        if layout.len() != 1
-            || !layout
-                .get(0)
-                .unwrap()
-                .runs()
-                .all(|run| run.font().index == 0 && run.font().data.as_ref() == &*self.bytes)
-        {
-            return false;
-        }
-        self.verified.clone_from(&self.title);
-        true
-    }
-}
-
 /// The Rune app's state: Venus's `Application` and the host's own bookkeeping.
 pub(crate) struct Host {
     app: Application,
@@ -503,8 +470,10 @@ pub(crate) struct Host {
     loss: Option<DeviceLoss>,
     #[cfg(feature = "gpu-recovery-proof")]
     proof: Option<recovery_probe::Probe>,
-    mismatches: [Option<(String, bool)>; PARTS],
-    popup_header: Option<PopupHeader>,
+    mismatches: [Option<(String, bool)>; PARTS + 1],
+    /// The heading Rune's accessibility focus is on: where the host moved it, following
+    /// Venus's focus, or where a Focus request to Rune took it.
+    heading_focus: Option<String>,
     /// The window is closing or gone: an exit needs no second close.
     closing: bool,
     storms: Storms,
@@ -535,7 +504,7 @@ impl Host {
             #[cfg(feature = "gpu-recovery-proof")]
             proof: None,
             mismatches: Default::default(),
-            popup_header: None,
+            heading_focus: None,
             closing: false,
             storms: Storms::default(),
         }
@@ -757,11 +726,6 @@ impl Host {
         if let Some(prompt) = &mut self.app.close_prompt {
             prompt.withdraw_draw();
         }
-        if let Some(header) = &mut self.popup_header {
-            header.workspace = None;
-            header.title = None;
-            header.verified = None;
-        }
         self.mismatches = Default::default();
         self.app.render_notice = Some("Recovering GPU renderer".into());
         self.app.refresh_client_view();
@@ -770,6 +734,8 @@ impl Host {
     fn receive_frame(&mut self, tx: &mut Tx) -> bool {
         self.frames.queued.set(false);
         self.begin();
+        // A receipt may attest the control Venus's focus is waiting on.
+        self.sync_heading_focus(tx);
         self.finish(tx)
     }
 
@@ -803,6 +769,7 @@ impl Host {
                 target,
                 attachments,
                 mut drawn,
+                headings,
             }))) => {
                 if self.app.window_occluded
                     || !self.geometry.is_some_and(|geometry| geometry.has_output)
@@ -832,6 +799,10 @@ impl Host {
                     if current != drawn_attachment {
                         drawn &= !(1 << mark);
                     }
+                }
+                // A frame of an earlier heading binding certifies no heading.
+                if headings != window.heading_binding.get() {
+                    drawn &= !(1 << HEADINGS);
                 }
                 if drawn & (1 << SELECTED) == 0 {
                     candidate.revision = None;
@@ -1162,6 +1133,15 @@ impl Host {
             if app.background_opacity < 1.0 && !f.rt.transparent {
                 return Err("the GPU surface does not support premultiplied transparency".into());
             }
+            // The dialog face that draws the headings is the host's until the first window takes
+            // it. Rune writes linear heading colours where Venus writes encoded ones (eon-yp6vg.12).
+            let headings = host.dialog_font.is_some()
+                || host
+                    .rune_window()
+                    .is_some_and(|window| window.dialog_font.borrow().is_some());
+            if headings && !f.format.is_srgb() {
+                return Err("Rune draws heading controls only on an sRGB target".into());
+            }
             bench_trace(
                 "surface_alpha",
                 format_args!("{} {}", app.background_opacity, f.rt.transparent),
@@ -1202,8 +1182,8 @@ impl Host {
             };
             let mut renderer = hosted_renderer(f, (size, scale), fonts, look)?;
             renderer.enable_workspace_slots(icon);
-            if f.rt.state.popup_header.is_some() {
-                renderer.enable_header_pilot(false);
+            if headings {
+                renderer.enable_hosted_headings();
             }
             if crate::frame_time().is_some() {
                 f.rt.state
@@ -1238,7 +1218,6 @@ impl Host {
             dialog,
             workspace,
             candidate,
-            overlay,
             shown,
             ..
         } = app.draw_view(unshifted, started);
@@ -1265,19 +1244,6 @@ impl Host {
         window
             .renderer
             .set_hyperlink(shown.as_ref().map(|link| (link.row, link.column)));
-        window.renderer.set_popup_migration(
-            !overlay
-                && dialog.is_none()
-                && status.is_empty()
-                && self.popup_header.as_ref().is_some_and(|header| {
-                    header.title.is_some()
-                        && header
-                            .workspace
-                            .as_ref()
-                            .zip(workspace.as_ref())
-                            .is_some_and(|(bound, scene)| Rc::ptr_eq(bound, scene))
-                }),
-        );
         let mut clips = [None; PARTS];
         if let NativeWindow::Rune(native) = &window.native {
             for slot in &native.layout.borrow().slots {
@@ -1315,52 +1281,6 @@ impl Host {
             self.frames.work.replace(Some(work));
         }
         Ok(candidate)
-    }
-
-    fn prepare_popup_title(&mut self) -> bool {
-        let Some(header) = &mut self.popup_header else {
-            return false;
-        };
-        let Some(workspace) = self
-            .app
-            .workspace_scene()
-            .filter(|workspace| workspace.popup_label().is_some() && workspace.sidebar().is_none())
-        else {
-            header.workspace = None;
-            return header.title.take().is_some();
-        };
-        let dialog_open = self.app.dialog_open();
-        let overlay = self
-            .app
-            .update_chrome_interaction(Some(&workspace), dialog_open);
-        let candidate = self.app.presentation_candidate(Some(&workspace));
-        let workspace = (!overlay
-            && !dialog_open
-            && self
-                .app
-                .status_for(self.app.terminal_scroll_offset() == 0.0, candidate)
-                .is_empty()
-            && self.identity.is_some_and(|(_, format)| format.is_srgb()))
-        .then_some(workspace);
-        if header
-            .workspace
-            .as_ref()
-            .zip(workspace.as_ref())
-            .is_some_and(|(old, new)| Rc::ptr_eq(old, new))
-        {
-            return false;
-        }
-        let title = workspace.as_ref().and_then(|workspace| {
-            self.app
-                .window
-                .as_mut()?
-                .renderer
-                .fitted_popup_title(workspace, header.face)
-        });
-        header.workspace = workspace;
-        let changed = header.title != title;
-        header.title = title;
-        changed
     }
 
     fn trace_presented(&self, candidate: PresentationIdentity, drawn: u8) {
@@ -1447,16 +1367,18 @@ impl Host {
             .map(|window| window.layout.borrow().clone())
             .unwrap_or_default();
         let attachments = self.attachments(&layout);
-        let mut root = layout.view(|slot| attachments[slot.mark as usize]);
-        if let Some(title) = self
-            .popup_header
-            .as_ref()
-            .and_then(|header| header.title.as_ref())
-        {
-            root = root
-                .child(header_pilot::marker())
-                .child(title.view("DejaVu Sans"));
-        }
+        let headings = window
+            .and_then(|window| {
+                let family = window.dialog_font.borrow().as_ref()?.family();
+                Some(headings::view(
+                    &window.headings.borrow(),
+                    family,
+                    &self.app.window.as_ref()?.renderer,
+                    self.app.workspace_focus,
+                ))
+            })
+            .unwrap_or_else(|| [rune::el(), rune::el()]);
+        let root = layout.view(|slot| attachments[slot.mark as usize], headings);
         let caret = window
             .filter(|window| window.drawn.get() & (1 << SELECTED) != 0)
             .and_then(|window| window.ime_area.get());
@@ -1481,6 +1403,7 @@ impl Host {
         mut identity: PresentationIdentity,
         mask: u8,
         attachments: [u64; PARTS],
+        headings: bool,
     ) {
         let Some(window) = &self.app.window else {
             return;
@@ -1518,8 +1441,65 @@ impl Host {
                 identity,
                 target: self.identity,
                 attachments,
-                drawn: drawn | (1 << OVERLAY),
+                drawn: drawn | (1 << OVERLAY) | (u8::from(headings) << HEADINGS),
+                headings: self
+                    .rune_window()
+                    .map_or(0, |window| window.heading_binding.get()),
             }));
+        }
+    }
+
+    /// Whether accessibility may act on a heading control now (eon-yp6vg.12): the attested
+    /// frame holds it, no dialog is open, the presented geometry is current, and a focus event
+    /// is not the echo of Venus's own focus.
+    fn admits_heading(&self, target: &HeadingTarget, click: bool) -> bool {
+        let Some(frame) = self.rune_window().and_then(RuneWindow::attested_headings) else {
+            return false;
+        };
+        frame.admits(target)
+            && (*target != HeadingTarget::ReturnToLive || frame.scrollback().is_some())
+            && !self.app.dialog_open()
+            && self.app.presentation.has_presented_geometry()
+            && (click || self.app.focused_heading().as_ref() != Some(target))
+    }
+
+    /// Before the view: hover and press from the current pointer. True when the heading visuals
+    /// changed.
+    fn refresh_headings(&mut self) -> bool {
+        let Some(window) = &self.app.window else {
+            return false;
+        };
+        let before = window.renderer.header_interaction().clone();
+        let workspace = self.app.workspace_scene();
+        let dialog_open = self.app.dialog_open();
+        self.app
+            .update_chrome_interaction(workspace.as_deref(), dialog_open);
+        self.app
+            .window
+            .as_ref()
+            .is_some_and(|window| *window.renderer.header_interaction() != before)
+    }
+
+    /// Moves Rune's accessibility focus to the heading Venus's focus is on, once an attested
+    /// frame holds that control, and off any other heading meanwhile. A dialog Rune draws keeps
+    /// Rune's focus in its modal; behind one Venus paints (the Attention inbox) the heading
+    /// loses it. Closing a dialog puts the focus back on the heading.
+    fn sync_heading_focus(&mut self, tx: &mut Tx) {
+        let venus_dialog = self.app.dialog_open() && !self.app.rune_dialog_open();
+        let focus = self.app.focused_heading().filter(|target| {
+            !venus_dialog
+                && self
+                    .rune_window()
+                    .and_then(|window| window.attested_headings())
+                    .is_some_and(|frame| frame.focusable(target))
+        });
+        let focus = focus.map(|target| target.key());
+        if focus != self.heading_focus {
+            match &focus {
+                Some(key) => tx.focus(key, false),
+                None => tx.blur(),
+            }
+            self.heading_focus = focus;
         }
     }
 
@@ -1541,6 +1521,16 @@ impl Host {
         *cache = Some((detail, false));
         true
     }
+}
+
+/// The heading controls the hosted renderer captured last.
+fn window_headings(host: &Host) -> Option<Arc<headings::HeadingFrame>> {
+    host.app
+        .window
+        .as_ref()?
+        .renderer
+        .hosted_headings()
+        .cloned()
 }
 
 fn root_slot((width, height): (u32, u32), scale: f32) -> SlotGeometry {
@@ -1610,22 +1600,8 @@ impl HostCompositor {
         if host.rune_window().is_none() {
             return Ok(());
         }
-        if let Some(header) = &mut host.popup_header
-            && header.title.is_some()
-            && !header.verify_face(&mut f.rt.text)
-        {
-            header.title = None;
-        }
         host.frames.work.take();
-        let mut candidate = host.prepare_workspace_frame(f.dt as f32)?;
-        let paint = &host.app.window.as_ref().unwrap().renderer.header_paint;
-        if (paint.title.is_some() || !paint.outline.is_empty())
-            && let Some(header) = &mut host.popup_header
-            && (paint.overlap || paint.title != header.title)
-        {
-            header.title = None;
-            candidate = host.prepare_workspace_frame(0.0)?;
-        }
+        let candidate = host.prepare_workspace_frame(f.dt as f32)?;
         let layout = host.rune_window().unwrap().layout.borrow().clone();
         let attachments = host.attachments(&layout);
         let mut seen = 0_u8;
@@ -1636,12 +1612,8 @@ impl HostCompositor {
         let (size, format) = (f.size, f.format);
         let mounted = f.rt.presented("eon-dialog").is_some();
         let mut dialog_receipt = None;
-        let instances = if mounted
-            || f.rt.state.popup_header.is_some()
-            || f.rt.marks.len() != f.rt.instances.len()
-        {
+        let instances = if mounted || f.rt.marks.len() != f.rt.instances.len() {
             let host = &f.rt.state;
-            let window = host.app.window.as_ref().unwrap();
             let native = host.rune_window().unwrap();
             let paint = native.dialog_paint.borrow();
             let scale = f.rt.env.scale;
@@ -1684,13 +1656,7 @@ impl HostCompositor {
                     });
                     Some(paint)
                 });
-            let header = &window.renderer.header_paint;
-            if !compose_chrome_instances(
-                f.rt,
-                header.title.as_ref().map(|_| header),
-                dialog,
-                &mut self.instances,
-            ) {
+            if !compose_chrome_instances(f.rt, dialog, &mut self.instances) {
                 self.instances
                     .extend_from_slice(without_chrome(&f.rt.instances));
                 dialog_receipt = None;
@@ -1784,11 +1750,47 @@ impl HostCompositor {
         if let Some(error) = failure {
             return Err(error.into());
         }
+        // The heading controls: a new capture binds for the next frame's view; the bound one
+        // attests from this frame's instances.
+        let face_problem = window.renderer.rune_face_problem();
+        let host = &f.rt.state;
+        let native = host.rune_window().unwrap();
+        let captured = window_headings(host);
+        let binding = captured
+            .as_ref()
+            .map_or(headings::Binding::Same, |frame| native.bind_headings(frame));
+        let rebound = binding == headings::Binding::Rebound;
+        // This frame drew the wider capture a narrowing kept, attested or not.
+        let narrowed = binding == headings::Binding::Narrowed;
+        let heading_problem = if rebound || narrowed || captured.is_none() {
+            None
+        } else if let Some(problem) = captured
+            .as_ref()
+            .and_then(|frame| frame.face_problem.clone())
+            .or(face_problem)
+        {
+            Some(problem)
+        } else if !native
+            .dialog_font
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(dialog::Font::validate)
+        {
+            Some("Rune no longer selects the admitted heading face".to_owned())
+        } else {
+            headings::attest(&native.headings.borrow(), &f.rt.instances, &f.rt.marks).err()
+        };
+        let headings_drawn = captured.is_some()
+            && !rebound
+            && heading_problem.is_none()
+            && (!narrowed || native.attested_headings().is_some());
         let host = &mut f.rt.state;
         if let Some(rows) = &host.frames.slot_scenes {
             rows.replace(slot_scenes(&layout, host.slot_models(&layout), drawn));
         }
-        let mut retry = false;
+        // A narrowing frame drew the wider capture: the next frame draws the narrower one.
+        let mut retry = rebound || narrowed;
+        retry |= host.observe_mismatch(HEADINGS, heading_problem);
         for slot in &layout.slots {
             let problem = wrong[slot.mark as usize].take().or_else(|| {
                 (slot.clip.is_some() && seen & (1 << slot.mark) == 0).then(|| {
@@ -1812,7 +1814,7 @@ impl HostCompositor {
             );
         } else {
             host.observe_mismatch(BACKDROP, None);
-            host.admit_drawn(&layout, candidate, drawn, attachments);
+            host.admit_drawn(&layout, candidate, drawn, attachments, headings_drawn);
             host.frames.dialog_staged.set(dialog_receipt);
         }
         let reprepare = mounted
@@ -1916,8 +1918,21 @@ fn poll(host: &mut Host, _clock: f64, tx: &mut Tx) -> bool {
     }
     host.admit_present();
     let deadline = host.app.end_turn();
-    let popup_changed = host.prepare_popup_title();
-    host.finish_with_deadline(tx, deadline) || popup_changed
+    let headings = host.refresh_headings();
+    host.finish_with_deadline(tx, deadline) || headings
+}
+
+/// A heading control's accessibility action, between `begin` and `finish_live` as every input.
+fn heading_act(host: &mut Host, target: &HeadingTarget, click: bool, tx: &mut Tx) {
+    if !click {
+        // Rune's focus is already on the control, admitted or not.
+        host.heading_focus = Some(target.key());
+    }
+    if host.begin() && host.admits_heading(target, click) {
+        host.app.heading_accessibility(target, click);
+    }
+    host.sync_heading_focus(tx);
+    host.finish_live(tx);
 }
 
 /// Runs a launch through the Rune host. Errors are startup refusals and fatal window, render or
@@ -1962,15 +1977,6 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
         .is_some()
         .then(|| fonts.rune_dialog_font())
         .transpose()?;
-    let popup_header = fonts
-        .register_popup_face()
-        .map(|(face, bytes)| PopupHeader {
-            face,
-            bytes,
-            workspace: None,
-            title: None,
-            verified: None,
-        });
     let initial = initial_window_size(
         application.columns,
         application.rows,
@@ -2054,7 +2060,6 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
     }
     let mut host = Host::new(application, app.handle(), control, frames, Some(fonts));
     host.dialog_font = dialog_font;
-    host.popup_header = popup_header;
     #[cfg(feature = "gpu-recovery-proof")]
     if let Ok(mode) = std::env::var("EON_VENUS_RECOVERY_PROOF_WORKER") {
         host.proof = Some(recovery_probe::Probe {

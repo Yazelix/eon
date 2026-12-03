@@ -7,6 +7,7 @@ use crate::contour::{
     title_tab_bands,
 };
 
+use super::headings::{Control, ControlState, HeadingTarget, Run, Surface, plain};
 use super::{
     CellFont, CellMetrics, CursorPoint, DrawStyleKind, PlacedText, RectangleBatch, Renderer,
     SceneColor,
@@ -31,26 +32,6 @@ use glyphon::{
 use winit::dpi::PhysicalSize;
 
 const OPENAI_BLOSSOM_ID: u16 = 1;
-
-#[cfg(feature = "candidate-rune")]
-pub(super) struct PopupPilot {
-    pub(super) move_draws: bool,
-    cached: Option<(
-        crate::contour::PopupTitleInput,
-        Option<FrameTitleTab>,
-        Option<FrameTitle>,
-    )>,
-}
-
-#[cfg(feature = "candidate-rune")]
-impl PopupPilot {
-    pub(super) fn new(move_draws: bool) -> Self {
-        Self {
-            move_draws,
-            cached: None,
-        }
-    }
-}
 const CLAUDE_SPLAT_ID: u16 = 2;
 const EON_ICON_ID: u16 = 3;
 const CLAUDE_CODE_ID: u16 = 4;
@@ -278,6 +259,29 @@ fn stack_label_color(fill: SceneColor) -> SceneColor {
     blend_to_contrast(palette::DARK.primary_text, fill, 4.5)
 }
 
+/// A pane title's ink and pill fill, hovered or not.
+fn pane_title_ink(
+    color: SceneColor,
+    hovered: bool,
+    bottom_edge: bool,
+    backing: Backing,
+    background: SceneColor,
+) -> (SceneColor, Option<SceneColor>) {
+    if hovered {
+        let fill = palette::DARK.chrome_highlight;
+        return (blend_to_contrast(color, fill, 4.5), Some(fill));
+    }
+    if let Some(ink) = backing.title_ink(color, 4.5, bottom_edge) {
+        (ink, None)
+    } else if bottom_edge {
+        // The bottom title spans the card and the opaque frame.
+        let bar = palette::DARK.bar_background;
+        (blend_to_contrast(color, bar, 4.5), Some(bar))
+    } else {
+        (blend_to_contrast(color, background, 4.5), None)
+    }
+}
+
 fn pane_id_color(
     name: SceneColor,
     selected: bool,
@@ -405,7 +409,7 @@ const ANTIGRAVITY_RGBA_256: &[u8; 256 * 256 * 4] =
 
 /// Pointer hover and press state for the workspace chrome, part of the content cache key.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct HeaderInteraction {
+pub(crate) struct HeaderInteraction {
     hovered_header: Option<(WorkspaceFocus, String)>,
     quota_hovered: Option<usize>,
     workspace_label_hovered: bool,
@@ -568,6 +572,17 @@ pub fn read_eon_icon(path: &std::path::Path) -> Result<std::sync::Arc<[u8]>, Str
 /// `centre`, in whole physical pixels. A glyph's side bearings and baseline leave its ink off the
 /// middle of its layout box, so the ink box comes from the rasterized glyphs, placed as glyphon
 /// places them; a whole-pixel origin moves that ink by exactly the origin.
+/// The whole pixels a header button's glyph draws in: inside `target` across, `clip` down.
+fn button_glyph_bounds(target: SceneRect, clip: SceneRect) -> SceneRect {
+    let (left, top) = (target.left.ceil(), clip.top.ceil());
+    SceneRect {
+        left,
+        top,
+        width: (target.right().floor() - left).max(0.0),
+        height: (clip.bottom().floor() - top).max(0.0),
+    }
+}
+
 pub(super) fn ink_centred_glyph(
     font_system: &mut FontSystem,
     swash_cache: &mut SwashCache,
@@ -1567,51 +1582,6 @@ impl Renderer {
         &mut self,
         workspace: &WorkspaceScene,
     ) -> Vec<Option<FrameTitleTab>> {
-        #[cfg(feature = "candidate-rune")]
-        let card_stroke = self.card_stroke_width();
-        #[cfg(feature = "candidate-rune")]
-        if let Some(pilot) = &mut self.popup_pilot
-            && let Some(label) = workspace.popup_label()
-            && workspace.sidebar().is_none()
-        {
-            let stroke = physical_outline_width(self.border_width, self.metrics.scale);
-            let card = workspace.card_fill(workspace.chrome, self.metrics, card_stroke);
-            let input = crate::contour::PopupTitleInput {
-                label: label.into(),
-                row: workspace.popup_title_row(self.metrics),
-                card: card.bounds,
-                radius: card.radius,
-                clip: workspace.chrome,
-                frame_top: workspace
-                    .tab_viewport
-                    .bottom()
-                    .max(workspace.header.bottom()),
-                hide: workspace.heading_action(crate::HeadingAction::HidePopup),
-                metrics: self.metrics,
-                stroke,
-                heading: self.panel_heading,
-            };
-            if pilot.cached.as_ref().is_none_or(|(key, ..)| key != &input) {
-                let tab = FrameTitleTab::popup(
-                    &mut self.fonts.font_system,
-                    self.metrics,
-                    workspace,
-                    stroke,
-                )
-                .map(|tab| tab.with_heading(self.panel_heading));
-                let compact = input.row.filter(|_| tab.is_none()).map(|row| {
-                    fit_compact_popup_title(
-                        &mut self.fonts.font_system,
-                        self.metrics,
-                        label,
-                        row,
-                        input.hide,
-                    )
-                });
-                pilot.cached = Some((input, tab, compact));
-            }
-            return vec![pilot.cached.as_ref().and_then(|(_, tab, _)| tab.clone())];
-        }
         FrameTitleTab::workspace(
             &mut self.fonts.font_system,
             self.metrics,
@@ -1625,39 +1595,6 @@ impl Renderer {
         .into_iter()
         .map(|tab| tab.map(|tab| tab.with_heading(self.panel_heading)))
         .collect()
-    }
-
-    #[cfg(feature = "candidate-rune")]
-    pub(crate) fn fitted_popup_title(
-        &mut self,
-        workspace: &WorkspaceScene,
-        face: glyphon::fontdb::ID,
-    ) -> Option<crate::rune_candidate::header_pilot::Title> {
-        let row = workspace.popup_title_row(self.metrics)?;
-        self.workspace_title_tabs(workspace);
-        let (_, tab, compact) = self.popup_pilot.as_ref()?.cached.as_ref()?;
-        let title = tab
-            .as_ref()
-            .map(|tab| &tab.title)
-            .or(compact.as_ref())?
-            .clone();
-        let before = self.text.len();
-        self.build_frame_title(
-            &title,
-            row,
-            workspace.chrome,
-            palette::DARK.primary_text,
-            physical_outline_width(self.border_width, self.metrics.scale),
-        );
-        if self.text.len() == before {
-            return None;
-        }
-        let text = self.text.pop()?;
-        text.buffer
-            .layout_runs()
-            .flat_map(|run| run.glyphs.iter())
-            .all(|glyph| glyph.font_id == face && glyph.glyph_id != 0)
-            .then(|| pilot_title(title, text, self.metrics))
     }
 
     /// Steps every drawn animated badge one frame by rewriting only its own uploaded vertices,
@@ -3191,85 +3128,43 @@ impl Renderer {
             let background = super::backdrop(backgrounds.first().copied());
             let mut clip = workspace.chrome;
             let mut gaps = Vec::new();
-            #[cfg(feature = "candidate-rune")]
-            let pilot = self.popup_pilot.as_ref().and_then(|pilot| {
-                pilot
-                    .cached
-                    .as_ref()
-                    .filter(|_| workspace.sidebar().is_none())
-                    .map(|(_, tab, compact)| (pilot.move_draws, tab.clone(), compact.clone()))
-            });
-            #[cfg(feature = "candidate-rune")]
-            let migrating = pilot.as_ref().is_some_and(|(move_draws, ..)| *move_draws);
-            #[cfg(feature = "candidate-rune")]
-            let mut compact_cut = None;
-            if let Some(row) = workspace.popup_title_row(self.metrics) {
+            if let Some(row) = workspace.popup_title_row() {
                 let hide = workspace.heading_action(crate::HeadingAction::HidePopup);
-                let mut fit_tab = || {
-                    FrameTitleTab::popup(
-                        &mut self.fonts.font_system,
-                        self.metrics,
-                        workspace,
-                        stroke,
-                    )
-                    .map(|tab| tab.with_heading(self.panel_heading))
-                };
-                #[cfg(feature = "candidate-rune")]
-                let tab = pilot
-                    .as_ref()
-                    .map_or_else(&mut fit_tab, |(_, tab, _)| tab.clone());
-                #[cfg(not(feature = "candidate-rune"))]
-                let tab = fit_tab();
-                let cut = card.bounds.top + super::rounded_radius(card.bounds, card.radius);
+                let tab = FrameTitleTab::popup(
+                    &mut self.fonts.font_system,
+                    self.metrics,
+                    workspace,
+                    stroke,
+                )
+                .map(|tab| tab.with_heading(self.panel_heading));
                 let backing = self.card_backing(background);
                 // Like the Agents heading, a compact framed title also crosses the opaque frame.
                 let adapted = backing.title_ink(primary, 4.5, self.pane_frames && tab.is_none());
                 let title = if let Some(tab) = tab {
-                    #[cfg(feature = "candidate-rune")]
-                    if migrating {
-                        rectangles.pilot_cut = Some(cut);
-                    }
                     rectangles.push_title_tab_outline(
                         card,
                         &tab,
                         stroke,
                         palette::DARK.card_outline,
                     );
-                    #[cfg(feature = "candidate-rune")]
-                    {
-                        rectangles.pilot_cut = None;
-                    }
+                    let cut = card.bounds.top + super::rounded_radius(card.bounds, card.radius);
                     clip.top = cut;
                     clip.height = (workspace.chrome.bottom() - cut).max(0.0);
                     tab.title
                 } else {
                     // A compact title stops before the button, which sits in its own gap.
-                    let mut fit = || {
-                        fit_compact_popup_title(
-                            &mut self.fonts.font_system,
-                            self.metrics,
-                            label,
-                            row,
-                            hide,
-                        )
-                    };
-                    #[cfg(feature = "candidate-rune")]
-                    let title = pilot
-                        .as_ref()
-                        .and_then(|(_, _, compact)| compact.clone())
-                        .unwrap_or_else(&mut fit);
-                    #[cfg(not(feature = "candidate-rune"))]
-                    let title = fit();
-                    #[cfg(feature = "candidate-rune")]
-                    if migrating && !title.label.is_empty() {
-                        compact_cut = Some(cut);
-                    }
+                    let title = fit_compact_popup_title(
+                        &mut self.fonts.font_system,
+                        self.metrics,
+                        label,
+                        row,
+                        hide,
+                    );
                     gaps.push(title.border_gap(row, self.metrics));
                     gaps.extend(hide.map(|hide| heading_button_gap(hide, self.metrics)));
                     title
                 };
-                #[cfg(feature = "candidate-rune")]
-                let before = self.text.len();
+                let first = self.text.len();
                 let gap = self.build_frame_title(
                     &title,
                     row,
@@ -3280,12 +3175,7 @@ impl Renderer {
                 if adapted.is_none() && gap.width > self.metrics.padding {
                     rectangles.push_rounded(gap, tokens::inner_radius(self.metrics), bar);
                 }
-                #[cfg(feature = "candidate-rune")]
-                if migrating && self.text.len() > before {
-                    let text = self.text.pop().expect("popup title was just placed");
-                    rectangles.header_paint.title = Some(pilot_title(title, text, self.metrics));
-                    rectangles.header_paint.later_text = before;
-                }
+                self.capture_title(first, "popup");
                 self.push_heading_button(
                     workspace,
                     focus,
@@ -3298,10 +3188,6 @@ impl Renderer {
                 );
             }
             rectangles.clip = Some(clip);
-            #[cfg(feature = "candidate-rune")]
-            {
-                rectangles.pilot_cut = compact_cut;
-            }
             rectangles.push_card_outline(
                 card.bounds,
                 card.radius,
@@ -3309,10 +3195,6 @@ impl Renderer {
                 stroke,
                 palette::DARK.card_outline,
             );
-            #[cfg(feature = "candidate-rune")]
-            {
-                rectangles.pilot_cut = None;
-            }
             rectangles.clip = None;
         }
         let terminals = std::iter::once(workspace.terminal)
@@ -3350,6 +3232,7 @@ impl Renderer {
                 // Only the selected column's expanded header shows selection and scrollback.
                 let current = pane.selected && selected_column;
                 let Some(rect) = pane.rect.intersection(workspace.header_viewport) else {
+                    self.capture_reserved_pane(workspace, pane);
                     continue;
                 };
                 let scrollback_width = if current {
@@ -3382,19 +3265,12 @@ impl Renderer {
                     palette::DARK.secondary_text
                 };
                 let bottom_edge = self.pane_frames && index + 1 == panes.len() && !pane.selected;
-                let hovered = self.header.hovers(WorkspaceFocus::Panes, &pane.id);
-                let mut pill_fill = hovered.then_some(palette::DARK.chrome_highlight);
-                let title_color = if let Some(fill) = pill_fill {
-                    blend_to_contrast(color, fill, 4.5)
-                } else if let Some(ink) = backing.title_ink(color, 4.5, bottom_edge) {
-                    ink
-                } else if bottom_edge {
-                    // The bottom title spans the card and the opaque frame.
-                    pill_fill = Some(palette::DARK.bar_background);
-                    blend_to_contrast(color, palette::DARK.bar_background, 4.5)
-                } else {
-                    blend_to_contrast(color, background, 4.5)
-                };
+                // A hosted build captures the title at rest; Rune draws its hover.
+                let hovered =
+                    self.headings.is_none() && self.header.hovers(WorkspaceFocus::Panes, &pane.id);
+                let title_ink =
+                    |hovered| pane_title_ink(color, hovered, bottom_edge, backing, background);
+                let (title_color, pill_fill) = title_ink(hovered);
                 let title_surfaces = pill_fill.map_or(surfaces, |fill| [fill; 2]);
                 let row = if bottom_edge {
                     bottom_title_row(
@@ -3450,7 +3326,19 @@ impl Renderer {
                     notch.is_some(),
                 );
                 rectangles.clip = Some(rect);
-                if pill.width > self.metrics.padding {
+                if self.headings.is_some() {
+                    let ink = [false, true].map(|hovered| {
+                        let (title, fill) = title_ink(hovered);
+                        let surfaces = fill.map_or(surfaces, |fill| [fill; 2]);
+                        (
+                            title,
+                            pane_id_color(title, current, pane.live, surfaces),
+                            fill,
+                        )
+                    });
+                    let ring = (notch.is_none() && current).then_some(WorkspaceFocus::Panes);
+                    self.capture_pane_title(first_text, pane, rect, pill, ring, ink);
+                } else if pill.width > self.metrics.padding {
                     if let Some(fill) = pill_fill {
                         rectangles.push_rounded(pill, tokens::inner_radius(self.metrics), fill);
                     }
@@ -3483,8 +3371,16 @@ impl Renderer {
                             }
                             crate::PaneHeaderAction::Zoom => tokens::ZOOM_GLYPH,
                         };
+                        let control = || {
+                            (
+                                HeadingTarget::PaneAction(pane.id.clone(), action),
+                                action.label(pane.label(), workspace.zoomed_pane().is_some()),
+                                (current && enabled).then_some(WorkspaceFocus::PaneAction(action)),
+                            )
+                        };
                         self.push_header_button(
                             rectangles,
+                            control,
                             target,
                             row,
                             rect,
@@ -3501,6 +3397,8 @@ impl Renderer {
                             background,
                         );
                     }
+                } else {
+                    self.capture_reserved_actions(workspace, pane);
                 }
                 rectangles.clip = None;
             }
@@ -3519,6 +3417,7 @@ impl Renderer {
                 let close = crate::HeadingAction::CloseStack(stack_index);
                 let target = workspace.heading_action(close);
                 let tab = title_tabs.get(column_index).and_then(Option::as_ref);
+                let first_text = self.text.len();
                 let gap = if let Some(tab) = tab {
                     rectangles.push_title_tab_outline(
                         fill,
@@ -3538,6 +3437,7 @@ impl Renderer {
                     });
                     self.build_border_title(stack_label, row, card, width.max(0.0), color)
                 };
+                self.capture_title(first_text, &format!("stack:{stack_index}"));
                 // Without its notch the button sits in a gap in the top edge.
                 let button_gap = target
                     .filter(|_| tab.is_none_or(|tab| tab.action.is_none()))
@@ -3583,6 +3483,7 @@ impl Renderer {
     fn push_header_button(
         &mut self,
         rectangles: &mut RectangleBatch,
+        control: impl FnOnce() -> (HeadingTarget, String, Option<WorkspaceFocus>),
         target: SceneRect,
         row: SceneRect,
         clip: SceneRect,
@@ -3591,6 +3492,22 @@ impl Renderer {
         color: SceneColor,
         background: SceneColor,
     ) {
+        if self.headings.is_some() {
+            let (heading, label, ring) = control();
+            self.capture_button(
+                heading,
+                label,
+                ring,
+                target,
+                row,
+                clip,
+                glyph,
+                state.enabled,
+                color,
+                background,
+            );
+            return;
+        }
         let pill = if state.pressed {
             palette::DARK.accent
         } else {
@@ -3603,6 +3520,33 @@ impl Renderer {
         if state.focused {
             rectangles.push_rounded_outline(target, radius, palette::DARK.accent);
         }
+        let (buffer, left, top, ink) = self.button_glyph(glyph, target, row, state.enabled, color);
+        let c = ink(if state.hovered { pill } else { background });
+        let bounds = button_glyph_bounds(target, clip);
+        self.text.push(PlacedText {
+            buffer: buffer.into(),
+            custom_glyph: None,
+            left,
+            top,
+            right: bounds.right() as i32,
+            bottom: bounds.bottom() as i32,
+            bound_left: bounds.left as i32,
+            bound_top: bounds.top as i32,
+            color: Color::rgb(c.r, c.g, c.b),
+        });
+    }
+
+    /// A header button's `glyph`, ink-centred in `target` on `row`, and its ink over a fill:
+    /// readable at 4.5:1, or at 3:1 in the dead-pane colour when disabled. Venus paints it and
+    /// the Rune capture records it from here.
+    fn button_glyph(
+        &mut self,
+        glyph: &str,
+        target: SceneRect,
+        row: SceneRect,
+        enabled: bool,
+        color: SceneColor,
+    ) -> (Buffer, f32, f32, impl Fn(SceneColor) -> SceneColor + use<>) {
         let (buffer, left, top) = ink_centred_glyph(
             &mut self.fonts.font_system,
             &mut self.swash_cache,
@@ -3610,26 +3554,15 @@ impl Renderer {
             glyph,
             (target.left + target.width / 2.0, row.top + row.height / 2.0),
         );
-        let c = blend_to_contrast(
-            if state.enabled {
-                color
-            } else {
-                palette::DARK.dead_pane_text
-            },
-            if state.hovered { pill } else { background },
-            if state.enabled { 4.5 } else { 3.0 },
-        );
-        self.text.push(PlacedText {
-            buffer: buffer.into(),
-            custom_glyph: None,
-            left,
-            top,
-            right: target.right().floor() as i32,
-            bottom: clip.bottom().floor() as i32,
-            bound_left: target.left.ceil() as i32,
-            bound_top: clip.top.ceil() as i32,
-            color: Color::rgb(c.r, c.g, c.b),
-        });
+        let base = if enabled {
+            color
+        } else {
+            palette::DARK.dead_pane_text
+        };
+        let contrast = if enabled { 4.5 } else { 3.0 };
+        (buffer, left, top, move |fill| {
+            blend_to_contrast(base, fill, contrast)
+        })
     }
 
     /// Draws a heading's button, which is as tall as its title row: a popup's or the Agents
@@ -3650,8 +3583,16 @@ impl Renderer {
             return;
         };
         rectangles.clip = Some(clip);
+        let control = || {
+            (
+                HeadingTarget::Heading(action),
+                workspace.heading_action_label(action),
+                Some(WorkspaceFocus::HeadingAction(action)),
+            )
+        };
         self.push_header_button(
             rectangles,
+            control,
             target,
             target,
             clip,
@@ -3668,6 +3609,307 @@ impl Renderer {
             background,
         );
         rectangles.clip = None;
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    /// Starts capturing the heading controls for a Rune host instead of painting them.
+    pub(crate) fn enable_hosted_headings(&mut self) {
+        self.headings = Some(super::headings::HeadingFrame::default());
+        self.content_key = None;
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    /// The pointer state the heading view draws from.
+    pub(crate) fn header_interaction(&self) -> &HeaderInteraction {
+        &self.header
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    /// The heading controls the last build captured.
+    pub(crate) fn hosted_headings(&self) -> Option<&std::sync::Arc<super::headings::HeadingFrame>> {
+        self.hosted_headings.as_ref()
+    }
+
+    /// Why Rune no longer shapes a heading glyph face as admitted, if it does not.
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn rune_face_problem(&mut self) -> Option<String> {
+        self.fonts.rune_face_problem()
+    }
+
+    /// A captured control's visual state under the current pointer.
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn heading_visual(
+        &self,
+        target: &HeadingTarget,
+        enabled: bool,
+    ) -> super::headings::Visual {
+        use super::headings::{HOVERED, PRESSED, REST};
+        let Some((region, id)) = target.hover() else {
+            return REST;
+        };
+        if !enabled || !self.header.hovers(region, id) {
+            return REST;
+        }
+        let pressed = match target {
+            HeadingTarget::PaneAction(pane, action) => self
+                .header
+                .pressed_pane
+                .as_ref()
+                .is_some_and(|(id, held)| id == pane && held == action),
+            HeadingTarget::Heading(action) => self.header.pressed_heading == Some(*action),
+            _ => false,
+        };
+        if pressed { PRESSED } else { HOVERED }
+    }
+
+    /// The interaction a build depends on: a hosted build leaves the hover and press Rune draws
+    /// out (eon-yp6vg.12). Tooltip-bearing button hovers stay, since Venus draws the tooltip.
+    pub(super) fn header_key(&self) -> HeaderInteraction {
+        let mut header = self.header.clone();
+        if self.headings.is_some() {
+            header.pressed_pane = None;
+            header.pressed_heading = None;
+            if header
+                .hovered_header
+                .as_ref()
+                .is_some_and(|(focus, _)| *focus == WorkspaceFocus::Panes)
+            {
+                header.hovered_header = None;
+            }
+        }
+        header
+    }
+
+    /// Ends a build's capture: a pill an overlay took is drawn but no longer acts.
+    pub(super) fn finish_headings(&mut self) {
+        let Some(headings) = &mut self.headings else {
+            return;
+        };
+        if self.terminal.scrollback_rect.is_none() {
+            for control in &mut headings.controls {
+                if control.target == HeadingTarget::ReturnToLive {
+                    control.state = ControlState::Inert;
+                }
+            }
+        }
+        if self.hosted_headings.as_deref() != Some(headings) {
+            self.hosted_headings = Some(std::sync::Arc::new(headings.clone()));
+        }
+    }
+
+    pub(super) fn capture(&mut self, control: Control) {
+        if let Some(headings) = &mut self.headings {
+            headings.push(control);
+        }
+    }
+
+    /// The text placed from `first` on, taken out of Venus's paint for Rune.
+    pub(super) fn take_run(&mut self, first: usize) -> Option<Run> {
+        let text = self.text.drain(first..).next()?;
+        let label = text
+            .buffer
+            .lines
+            .iter()
+            .map(|line| line.text())
+            .collect::<String>();
+        let weight = text.buffer.lines.first().map_or(400.0, |line| {
+            f32::from(line.attrs_list().defaults().weight.0)
+        });
+        let color = SceneColor {
+            r: text.color.r(),
+            g: text.color.g(),
+            b: text.color.b(),
+        };
+        let metrics = text.buffer.metrics();
+        Some(Run {
+            ink: plain(&label, color),
+            label,
+            origin: [text.left, text.top],
+            bounds: SceneRect {
+                left: text.bound_left as f32,
+                top: text.bound_top as f32,
+                width: (text.right - text.bound_left).max(0) as f32,
+                height: (text.bottom - text.bound_top).max(0) as f32,
+            },
+            size: metrics.font_size,
+            line_height: metrics.line_height,
+            weight,
+            family: None,
+        })
+    }
+
+    /// A popup's title or a Stack's label, drawn only.
+    fn capture_title(&mut self, first: usize, key: &str) {
+        if self.headings.is_none() {
+            return;
+        }
+        let Some(run) = self.take_run(first) else {
+            return;
+        };
+        let rect = run.bounds;
+        self.capture(Control {
+            text: Some(run),
+            ..Control::new(
+                HeadingTarget::Title(key.into()),
+                ControlState::Inert,
+                rect,
+                "",
+            )
+        });
+    }
+
+    /// A pane's title with its pill, at rest and hovered: (title, identity, fill) inks.
+    #[allow(clippy::too_many_arguments)]
+    fn capture_pane_title(
+        &mut self,
+        first: usize,
+        pane: &crate::WorkspacePane,
+        rect: SceneRect,
+        pill: SceneRect,
+        ring: Option<WorkspaceFocus>,
+        ink: [(SceneColor, SceneColor, Option<SceneColor>); 2],
+    ) {
+        let text = self.take_run(first).map(|mut run| {
+            let segments = |(title, id, _): (SceneColor, SceneColor, Option<SceneColor>)| {
+                if id != title && run.label.starts_with(&pane.id) {
+                    vec![(pane.id.len(), id), (run.label.len(), title)]
+                } else {
+                    vec![(run.label.len(), title)]
+                }
+            };
+            run.ink = [segments(ink[0]), segments(ink[1]), segments(ink[1])];
+            run
+        });
+        let surface = (pill.width > self.metrics.padding).then(|| Surface {
+            rect: pill,
+            radius: tokens::inner_radius(self.metrics),
+            fill: [ink[0].2, ink[1].2, ink[1].2],
+            ring,
+        });
+        let target = HeadingTarget::Pane(pane.id.clone());
+        self.capture(Control {
+            surface,
+            text,
+            ..Control::new(target, ControlState::Interactive, rect, pane.label())
+        });
+    }
+
+    /// A pane title scrolled out of view, and its reserved buttons: accessible only.
+    fn capture_reserved_pane(&mut self, workspace: &WorkspaceScene, pane: &crate::WorkspacePane) {
+        if self.headings.is_none() {
+            return;
+        }
+        let target = HeadingTarget::Pane(pane.id.clone());
+        self.capture(Control::new(
+            target,
+            ControlState::Reserved,
+            pane.rect,
+            pane.label(),
+        ));
+        self.capture_reserved_actions(workspace, pane);
+    }
+
+    /// A pane's hidden buttons, which keep their accessible bounds.
+    fn capture_reserved_actions(
+        &mut self,
+        workspace: &WorkspaceScene,
+        pane: &crate::WorkspacePane,
+    ) {
+        if self.headings.is_none() {
+            return;
+        }
+        for action in crate::PaneHeaderAction::ALL {
+            if let Some((bounds, enabled)) = workspace.pane_action(&pane.id, action) {
+                let state = if enabled {
+                    ControlState::Reserved
+                } else {
+                    ControlState::Hidden
+                };
+                self.capture(Control::new(
+                    HeadingTarget::PaneAction(pane.id.clone(), action),
+                    state,
+                    bounds,
+                    action.label(pane.label(), workspace.zoomed_pane().is_some()),
+                ));
+            }
+        }
+    }
+
+    /// A header button as `push_header_button` draws it, in each visual state.
+    #[allow(clippy::too_many_arguments)]
+    fn capture_button(
+        &mut self,
+        heading: HeadingTarget,
+        label: String,
+        ring: Option<WorkspaceFocus>,
+        target: SceneRect,
+        row: SceneRect,
+        clip: SceneRect,
+        glyph: &str,
+        enabled: bool,
+        color: SceneColor,
+        background: SceneColor,
+    ) {
+        let Some(rect) = target.intersection(clip) else {
+            return;
+        };
+        let (buffer, left, top, ink) = self.button_glyph(glyph, target, row, enabled, color);
+        let ink = [
+            background,
+            palette::DARK.chrome_highlight,
+            palette::DARK.accent,
+        ]
+        .map(|fill| vec![(glyph.len(), ink(fill))]);
+        let weight = buffer.lines.first().map_or(400.0, |line| {
+            f32::from(line.attrs_list().defaults().weight.0)
+        });
+        let face = buffer
+            .layout_runs()
+            .next()
+            .and_then(|run| run.glyphs.first())
+            .map(|glyph| glyph.font_id);
+        #[cfg(feature = "candidate-rune")]
+        let family = match face.map(|id| self.fonts.rune_face(id, glyph)) {
+            Some(Ok(family)) => Some(family),
+            Some(Err(problem)) => {
+                if let Some(headings) = &mut self.headings {
+                    headings.face_problem.get_or_insert(problem);
+                }
+                None
+            }
+            None => None,
+        };
+        #[cfg(not(feature = "candidate-rune"))]
+        let family = face.and(None);
+        let text = Run {
+            label: glyph.into(),
+            origin: [left, top],
+            bounds: button_glyph_bounds(target, clip),
+            size: buffer.metrics().font_size,
+            line_height: buffer.metrics().line_height,
+            weight,
+            family,
+            ink,
+        };
+        let state = if enabled {
+            ControlState::Interactive
+        } else {
+            ControlState::Disabled
+        };
+        self.capture(Control {
+            surface: Some(Surface {
+                rect: target,
+                radius: tokens::inner_radius(self.metrics),
+                fill: [
+                    None,
+                    Some(palette::DARK.chrome_highlight),
+                    Some(palette::DARK.accent),
+                ],
+                ring: ring.filter(|_| enabled),
+            }),
+            text: Some(text),
+            ..Control::new(heading, state, rect, label)
+        });
     }
 
     /// Pane and sidebar titles share shaping, placement and their measured border gap.
@@ -3761,28 +4003,6 @@ impl Renderer {
             bound_top: bounds.top,
             color: Color::rgb(letter.r, letter.g, letter.b),
         });
-    }
-}
-
-#[cfg(feature = "candidate-rune")]
-fn pilot_title(
-    title: FrameTitle,
-    text: PlacedText,
-    metrics: CellMetrics,
-) -> crate::rune_candidate::header_pilot::Title {
-    crate::rune_candidate::header_pilot::Title {
-        source: title.label,
-        origin: [text.left, text.top],
-        clip: text.bounds(),
-        scale: metrics.scale,
-        size: text.buffer.metrics().font_size,
-        weight: f32::from(text.buffer.lines[0].attrs_list().defaults().weight.0),
-        line_height: chrome_title_metrics(metrics).text_height,
-        color: SceneColor {
-            r: text.color.r(),
-            g: text.color.g(),
-            b: text.color.b(),
-        },
     }
 }
 

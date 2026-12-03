@@ -1,4 +1,5 @@
 use super::*;
+use crate::scene::pixel_edge;
 
 pub(crate) const BACKDROP: u32 = 0;
 pub(crate) const SELECTED: u32 = 1;
@@ -43,15 +44,16 @@ impl Layout {
         };
         let mut slots = Vec::new();
         if let Some(scene) = workspace {
-            scene.terminal = snap(scene.terminal);
-            scene.header_viewport = snap(scene.header_viewport);
+            scene.terminal = scene.terminal.snapped();
+            scene.header_viewport = scene.header_viewport.snapped();
+            scene.snap_heading_geometry(SceneRect::snapped);
             for column in &mut scene.other_columns {
-                column.terminal = snap(column.terminal);
+                column.terminal = column.terminal.snapped();
             }
             let mut push = |mark, pane: &str, column, viewport, allocated| {
                 let paint = renderer.workspace_terminal_clip(scene, allocated, viewport);
                 let clip = paint
-                    .map(|(rect, _)| from_edges(edges(rect).map(pixel_edge)))
+                    .map(|(rect, _)| rect.covered())
                     .and_then(|clip| clip.intersection(target));
                 slots.push(Slot {
                     mark,
@@ -104,7 +106,13 @@ impl Layout {
         self.slots.iter().find(|slot| slot.column == Some(index))
     }
 
-    pub fn view(&self, mut attachment: impl FnMut(&Slot) -> u64) -> rune::El {
+    /// The held backdrop, the heading layer, the terminal slots, the floating headings, then
+    /// the held overlay.
+    pub fn view(
+        &self,
+        mut attachment: impl FnMut(&Slot) -> u64,
+        [headings, floating]: [rune::El; 2],
+    ) -> rune::El {
         let held = |mark, key| {
             let effect = rune::effect(EFFECT_BASE + mark).key(key);
             if self.scale > 0.0 {
@@ -121,11 +129,13 @@ impl Layout {
             .h_full()
             .instant_changes()
             .child(held(BACKDROP, "venus-bg"))
+            .child(headings)
             .children(
                 self.slots
                     .iter()
                     .filter_map(|slot| Some(slot.view(slot.clip?, self.scale, attachment(slot)))),
             )
+            .child(floating)
             .child(held(OVERLAY, "venus-overlay"))
     }
 }
@@ -157,31 +167,10 @@ impl Slot {
         site.mark == EFFECT_BASE + self.mark
             && site.instance.fade == [0; 4]
             && site.instance.clip.into_iter().all(f32::is_finite)
-            && viewport == edges(self.viewport)
-            && self.clip.map(edges) == Some(clip)
+            && viewport == self.viewport.edges()
+            && self.clip.map(SceneRect::edges) == Some(clip)
             && matches_stamp(site.data, attachment)
     }
-}
-
-fn edges(rect: SceneRect) -> [f32; 4] {
-    [rect.left, rect.top, rect.right(), rect.bottom()]
-}
-
-fn from_edges([left, top, right, bottom]: [f32; 4]) -> SceneRect {
-    SceneRect {
-        left,
-        top,
-        width: right - left,
-        height: bottom - top,
-    }
-}
-
-fn snap(rect: SceneRect) -> SceneRect {
-    from_edges(edges(rect).map(f32::round))
-}
-
-fn pixel_edge(edge: f32) -> f32 {
-    (edge - 0.5).ceil()
 }
 
 fn encode(stamp: u64) -> [f32; 4] {
@@ -226,8 +215,8 @@ mod tests {
 
     #[test]
     fn attestation_distinguishes_a_clipped_pixel_from_a_moved_grid() {
-        let viewport = from_edges([13.0, 1.0, 1000.0, 602.0]);
-        let clip = from_edges([14.0, 2.0, 999.0, 601.0]);
+        let viewport = SceneRect::from_edges([13.0, 1.0, 1000.0, 602.0]);
+        let clip = SceneRect::from_edges([14.0, 2.0, 999.0, 601.0]);
         let slot = Slot {
             mark: SELECTED,
             pane: "p1".into(),

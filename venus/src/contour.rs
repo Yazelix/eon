@@ -9,11 +9,6 @@ use crate::{CellMetrics, DialogScene, PanelHeading, SceneRect, WorkspaceScene};
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, SwashCache, Wrap};
 use std::ops::Range;
 
-#[cfg(all(test, feature = "candidate-rune"))]
-thread_local! {
-    pub(crate) static TITLE_FIT_WORK: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
-}
-
 /// The single outer shape shared by a card's backdrop and terminal paint.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CardFill {
@@ -47,22 +42,6 @@ pub(crate) struct FrameTitleTab {
     pub(crate) title: FrameTitle,
     /// `start` of the mirrored action notch at the card's right, on headings that hold a button.
     pub(crate) action: Option<f32>,
-}
-
-/// Geometry the popup fitter reads from the workspace.
-#[cfg(feature = "candidate-rune")]
-#[derive(Clone, PartialEq)]
-pub(crate) struct PopupTitleInput {
-    pub label: String,
-    pub row: Option<SceneRect>,
-    pub card: SceneRect,
-    pub radius: f32,
-    pub clip: SceneRect,
-    pub frame_top: f32,
-    pub hide: Option<SceneRect>,
-    pub metrics: CellMetrics,
-    pub stroke: f32,
-    pub heading: PanelHeading,
 }
 
 pub(crate) fn fit_compact_popup_title(
@@ -431,11 +410,7 @@ impl FrameTitle {
         label: &str,
         available: f32,
     ) -> Self {
-        #[cfg(all(test, feature = "candidate-rune"))]
-        TITLE_FIT_WORK.set([TITLE_FIT_WORK.get()[0] + 1, TITLE_FIT_WORK.get()[1], 1]);
         let (label, width) = fit_header_text(fonts, metrics, label, available);
-        #[cfg(all(test, feature = "candidate-rune"))]
-        TITLE_FIT_WORK.set([TITLE_FIT_WORK.get()[0], TITLE_FIT_WORK.get()[1], 0]);
         Self { label, width }
     }
 
@@ -466,7 +441,7 @@ impl FrameTitleTab {
         stroke: f32,
     ) -> Option<Self> {
         let label = workspace.popup_label()?;
-        let row = workspace.popup_title_row(metrics)?;
+        let row = workspace.popup_title_row()?;
         let card = workspace.card_fill(workspace.chrome, metrics, stroke);
         // A clear raster row separates the cap from both the bar and the title box.
         let frame_top = workspace
@@ -954,12 +929,6 @@ pub(crate) fn fit_header_text_after(
     buffer.set_size(None, Some(title.text_height));
     buffer.set_wrap(Wrap::None);
     let measure = |buffer: &mut Buffer, fonts: &mut FontSystem, text: &str| {
-        #[cfg(all(test, feature = "candidate-rune"))]
-        TITLE_FIT_WORK.set([
-            TITLE_FIT_WORK.get()[0],
-            TITLE_FIT_WORK.get()[1] + TITLE_FIT_WORK.get()[2],
-            TITLE_FIT_WORK.get()[2],
-        ]);
         buffer.set_text(
             text,
             &Attrs::new().family(Family::SansSerif),

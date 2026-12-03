@@ -1,16 +1,15 @@
 //! Private Rune host candidate entry. Built only with the non-default `candidate-rune` feature.
 //!
-//! - `venus-rune-candidate [--fixture header-pilot] [--host rune|venus]` runs the
-//!   canonical fixtures with `EON_VENUS_PRESENTATION_CONTROL` unset. Each stdin line
-//!   advances one step. Presentations print `drawn CYCLE STEP NAME`. The header pilot
-//!   appends `WIDTH HEIGHT SCALE FOLLOW_UPS`. Exit 0 on window close, 1 on render, GPU,
-//!   geometry or admission failure, and 2 on refusal or invalid arguments.
+//! - `venus-rune-candidate [--host rune|venus]` runs the canonical fixtures with
+//!   `EON_VENUS_PRESENTATION_CONTROL` unset. Each stdin line advances one step. Presentations
+//!   print `drawn CYCLE STEP NAME`. Exit 0 on window close, 1 on render, GPU, geometry or
+//!   admission failure, and 2 on refusal or invalid arguments.
 //! - Any other invocation (eon-yp6vg.7.9) takes `eon-venus`'s own launch arguments and
 //!   presentation control, and runs Venus's `Application` with Rune as the native host. Exit 1
 //!   on a startup, render or admission failure, as `eon-venus`.
 #![forbid(unsafe_code)]
 
-use eon_venus::rune_candidate::{Host, run, run_header_pilot};
+use eon_venus::rune_candidate::{Host, run};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -23,23 +22,17 @@ fn main() -> ExitCode {
         );
         return ExitCode::from(2);
     }
-    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
-    let (pilot, flags) = match arguments.as_slice() {
-        [flag, name, rest @ ..] if flag == "--fixture" && name == "header-pilot" => (true, rest),
-        flags => (false, flags),
-    };
-    let host = match flags {
+    let flags: Vec<_> = std::env::args_os().skip(1).collect();
+    let host = match flags.as_slice() {
         [flag, host] if flag == "--host" => host.to_str(),
-        [] if !pilot && std::env::var_os("EON_VENUS_PRESENTATION_CONTROL").is_none() => {
-            Some("rune")
-        }
+        [] if std::env::var_os("EON_VENUS_PRESENTATION_CONTROL").is_none() => Some("rune"),
         _ => None,
     };
     let fixture = match host {
         Some("rune") => Some(Host::Rune),
         Some("venus") => Some(Host::Venus),
-        _ if pilot || matches!(flags, [flag, _] if flag == "--host") => {
-            eprintln!("usage: venus-rune-candidate [--fixture header-pilot] --host rune|venus");
+        _ if matches!(flags.as_slice(), [flag, _] if flag == "--host") => {
+            eprintln!("usage: venus-rune-candidate --host rune|venus");
             return ExitCode::from(2);
         }
         _ => None,
@@ -53,11 +46,7 @@ fn main() -> ExitCode {
             }
         };
     };
-    match if pilot {
-        run_header_pilot(host)
-    } else {
-        run(host)
-    } {
+    match run(host) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("venus-rune-candidate: {error}");

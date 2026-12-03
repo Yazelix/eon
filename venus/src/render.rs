@@ -3,8 +3,6 @@ use crate::contour::{
     fit_header_text, physical_outline_width, rounded_outline_rects, rounded_radius, span_rects,
     title_tab_bands, title_tab_outline_rects,
 };
-#[cfg(feature = "candidate-rune")]
-use crate::rune_candidate::header_pilot::HeaderPaint;
 use crate::{
     Color as SceneColor, DialogScene, DrawRow, DrawStyle, GlyphRun, ImageKey, ImageResource, Scene,
     ScenePlacement, ScenePreview, SceneRect, WorkspaceFocus, WorkspaceScene,
@@ -53,6 +51,7 @@ mod chrome;
 pub(crate) use chrome::scroll_thumb;
 mod cursor_trail;
 mod fonts;
+pub(crate) mod headings;
 #[cfg(feature = "candidate-rune")]
 mod hosted_backdrop;
 mod images;
@@ -498,18 +497,6 @@ struct PlacedText {
     bound_left: i32,
     bound_top: i32,
     color: Color,
-}
-
-#[cfg(feature = "candidate-rune")]
-impl PlacedText {
-    fn bounds(&self) -> SceneRect {
-        SceneRect {
-            left: self.bound_left as f32,
-            top: self.bound_top as f32,
-            width: (self.right - self.bound_left) as f32,
-            height: (self.bottom - self.bound_top) as f32,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1543,7 +1530,7 @@ struct HostedPaint {
 /// One shared GPU/text owner, optionally presenting to its own native window.
 pub struct Renderer {
     #[cfg(test)]
-    grid_rebuilds: u64,
+    pub(crate) grid_rebuilds: u64,
     #[cfg(test)]
     glyphon_prepares: u64,
     #[cfg(all(test, feature = "candidate-rune"))]
@@ -1581,13 +1568,13 @@ pub struct Renderer {
     hint_popup_hit: Option<chrome::HintPopupHit>,
     content_key: Option<ContentKey>,
     pane_titles: Option<PaneTitleCache>,
-    #[cfg(feature = "candidate-rune")]
-    popup_pilot: Option<chrome::PopupPilot>,
-    #[cfg(feature = "candidate-rune")]
-    pub(crate) header_paint: HeaderPaint,
     notice_lines: usize,
     terminal: TerminalLayer,
     header: HeaderInteraction,
+    /// The heading controls a hosted build captures instead of painting (eon-yp6vg.12), and
+    /// the last set it captured.
+    headings: Option<headings::HeadingFrame>,
+    hosted_headings: Option<Arc<headings::HeadingFrame>>,
     spinners: Spinners,
     /// The Eon icon's premultiplied RGBA image, when Eon supplied a readable one.
     eon_icon: Option<Arc<[u8]>>,
@@ -1878,44 +1865,6 @@ impl Renderer {
             (blink_visible, Some(cursor_delta)),
             preedit,
             generation,
-        )
-        .map(|_| ())
-    }
-
-    #[cfg(feature = "candidate-rune")]
-    pub(crate) fn enable_header_pilot(&mut self, move_draws: bool) {
-        self.popup_pilot = Some(chrome::PopupPilot::new(move_draws));
-        self.content_key = None;
-    }
-
-    #[cfg(feature = "candidate-rune")]
-    pub(crate) fn set_popup_migration(&mut self, move_draws: bool) {
-        if let Some(pilot) = &mut self.popup_pilot
-            && std::mem::replace(&mut pilot.move_draws, move_draws) != move_draws
-        {
-            self.content_key = None;
-        }
-    }
-
-    #[cfg(feature = "candidate-rune")]
-    pub(crate) fn prepare_hosted_workspace(
-        &mut self,
-        scene: &Scene,
-        workspace: &WorkspaceScene,
-        generation: u64,
-    ) -> Result<(), RenderError> {
-        self.prepare_workspace_slots(
-            Some(scene),
-            (None, 0.0),
-            Some(workspace),
-            &[],
-            None,
-            WorkspaceFocus::Terminal,
-            "",
-            (true, Some(0.0)),
-            "",
-            generation,
-            [None; PARTS],
         )
         .map(|_| ())
     }
@@ -2212,10 +2161,6 @@ impl Renderer {
             hint_popup_hit: None,
             content_key: None,
             pane_titles: None,
-            #[cfg(feature = "candidate-rune")]
-            popup_pilot: None,
-            #[cfg(feature = "candidate-rune")]
-            header_paint: HeaderPaint::default(),
             notice_lines: 1,
             terminal: TerminalLayer {
                 hyperlink: None,
@@ -2227,6 +2172,8 @@ impl Renderer {
                 last_cursor_frame: None,
             },
             header: HeaderInteraction::default(),
+            headings: None,
+            hosted_headings: None,
             spinners: Spinners::new(spinners_turn, focus_color),
             eon_icon,
             cursor_tail: cursor_tail
@@ -2291,23 +2238,6 @@ impl Renderer {
             dialog,
             (blink_visible, cursor_delta),
         );
-        #[cfg(feature = "candidate-rune")]
-        if self.header_paint.overlap
-            || (!self.header_paint.outline.is_empty()
-                && !cursors.bytes.is_empty()
-                && workspace.is_none_or(|workspace| {
-                    std::iter::once(workspace.terminal)
-                        .chain(workspace.other_columns.iter().map(|column| column.terminal))
-                        .any(|terminal| self.header_paint.overlaps(terminal, false))
-                }))
-        {
-            if self.hosted_paint.is_none() {
-                return Err(RenderError(
-                    "retained Venus paint overlaps the migrated popup title or outline".into(),
-                ));
-            }
-            self.header_paint.overlap = true;
-        }
         self.upload_dynamic_vertices(&cursors.bytes);
         #[cfg(test)]
         {
@@ -2803,7 +2733,7 @@ impl Renderer {
             preedit: preedit.to_owned(),
             status: status.to_owned(),
             hyperlink: self.terminal.hyperlink,
-            header: self.header.clone(),
+            header: self.header_key(),
             scrollback_label: self.terminal.scrollback_label.clone(),
             dialog: dialog.cloned(),
             cpu: workspace
@@ -2845,6 +2775,11 @@ impl Renderer {
         self.hint_popup_hit = None;
         self.spinners.clear();
         self.terminal.scrollback_rect = None;
+        if let Some(headings) = &mut self.headings {
+            headings.controls.clear();
+            headings.face_problem = None;
+            headings.scale = self.metrics.scale;
+        }
         let viewport = workspace.map_or(
             SceneRect {
                 left: 0.0,
@@ -3104,36 +3039,7 @@ impl Renderer {
         }
         #[cfg(feature = "candidate-rune")]
         self.finish_part(OVERLAY, &rectangles, &mut part_start);
-        #[cfg(feature = "candidate-rune")]
-        {
-            let mut paint = std::mem::take(&mut rectangles.header_paint);
-            paint.overlap |= (!paint.outline.is_empty() || paint.title.is_some())
-                && self.text.iter().enumerate().any(|(index, text)| {
-                    let later = index >= paint.later_text;
-                    let clip = text.bounds();
-                    if !paint.overlaps(clip, later) {
-                        return false;
-                    }
-                    if text.custom_glyph.is_some() {
-                        return true;
-                    }
-                    crate::contour::buffer_ink(
-                        &mut self.fonts.font_system,
-                        &mut self.swash_cache,
-                        &text.buffer,
-                    )
-                    .and_then(|(x0, y0, x1, y1)| {
-                        clip.intersection(SceneRect {
-                            left: text.left.floor() + x0 as f32 - 1.0,
-                            top: text.top.floor() + y0 as f32 - 1.0,
-                            width: (x1 - x0) as f32 + 2.0,
-                            height: (y1 - y0) as f32 + 2.0,
-                        })
-                    })
-                    .is_some_and(|ink| paint.overlaps(ink, later))
-                });
-            self.header_paint = paint;
-        }
+        self.finish_headings();
         self.row_text.finish();
         self.cursor_vertex_boundary = cursor_vertex_boundary;
         self.upload_vertices(&rectangles.bytes);
@@ -3303,7 +3209,7 @@ impl Renderer {
         if width > area.width - padding || height > area.height {
             return None;
         }
-        let rect = SceneRect {
+        let mut rect = SceneRect {
             left: area.right() - width - padding,
             top: if in_header {
                 area.top + (area.height - height) / 2.0
@@ -3313,6 +3219,11 @@ impl Renderer {
             width,
             height,
         };
+        // A hosted build snaps the pill, which Rune draws where the outline's gap is (eon-yp6vg.12
+        // G3).
+        if self.windowed.is_none() {
+            rect = rect.snapped();
+        }
         if rect.intersection(clip) != Some(rect)
             || cursor.is_some_and(|cursor| cursor.intersection(rect).is_some())
         {
@@ -3349,15 +3260,33 @@ impl Renderer {
             DrawStyleKind::Status(Wrap::None),
             clip,
         );
-        rectangles.push_rounded(
-            rect,
-            tokens::capsule_radius(height),
-            if in_header {
-                palette::DARK.scrollback_pill_header
-            } else {
-                palette::DARK.scrollback_pill_overlay
-            },
-        );
+        let fill = if in_header {
+            palette::DARK.scrollback_pill_header
+        } else {
+            palette::DARK.scrollback_pill_overlay
+        };
+        if self.headings.is_some() {
+            let text = self.take_run(first);
+            self.capture(headings::Control {
+                surface: Some(headings::Surface {
+                    rect,
+                    radius: tokens::capsule_radius(height),
+                    fill: [Some(fill); 3],
+                    ring: None,
+                }),
+                text,
+                description: Some(format!("{label} above live output")),
+                floating: !in_header,
+                ..headings::Control::new(
+                    headings::HeadingTarget::ReturnToLive,
+                    headings::ControlState::Interactive,
+                    rect,
+                    "Return to live output",
+                )
+            });
+        } else {
+            rectangles.push_rounded(rect, tokens::capsule_radius(height), fill);
+        }
         if !in_header {
             self.text_overlay = Some((
                 first,
@@ -3961,10 +3890,6 @@ struct RectangleBatch {
     /// Image draws in stream order and their own vertices.
     images: Vec<ImageDraw>,
     image_bytes: Vec<u8>,
-    #[cfg(feature = "candidate-rune")]
-    pilot_cut: Option<f32>,
-    #[cfg(feature = "candidate-rune")]
-    header_paint: HeaderPaint,
 }
 
 impl RectangleBatch {
@@ -4194,10 +4119,6 @@ impl RectangleBatch {
             card_clip: None,
             images: Vec::new(),
             image_bytes: Vec::new(),
-            #[cfg(feature = "candidate-rune")]
-            pilot_cut: None,
-            #[cfg(feature = "candidate-rune")]
-            header_paint: HeaderPaint::default(),
         }
     }
 
@@ -4213,23 +4134,6 @@ impl RectangleBatch {
                 return;
             };
             rect = clipped;
-        }
-        #[cfg(feature = "candidate-rune")]
-        if let Some(cut) = self.pilot_cut
-            && rect.top < cut
-            && valid_rect(rect)
-        {
-            let height = rect.bottom().min(cut) - rect.top;
-            if let Some(moved) = (SceneRect { height, ..rect }).intersection(SceneRect {
-                left: 0.0,
-                top: 0.0,
-                width: self.width as f32,
-                height: self.height as f32,
-            }) {
-                self.header_paint.outline.push((moved, color, alpha));
-            }
-            rect.height = (rect.bottom() - cut).max(0.0);
-            rect.top = cut;
         }
         if rect.width <= 0.0 || rect.height <= 0.0 {
             return;
@@ -4334,12 +4238,6 @@ impl RectangleBatch {
     }
 
     fn write_points(&mut self, points: &[CursorPoint], color: SceneColor, alpha: f32) {
-        #[cfg(feature = "candidate-rune")]
-        if !self.header_paint.outline.is_empty() {
-            self.header_paint.overlap |= self
-                .header_paint
-                .overlaps_points(points.iter().map(|p| [p.x, p.y]));
-        }
         let to_x = |value: f32| value / self.width as f32 * 2.0 - 1.0;
         let to_y = |value: f32| 1.0 - value / self.height as f32 * 2.0;
         let rgba = [

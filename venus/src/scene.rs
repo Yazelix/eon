@@ -48,6 +48,11 @@ pub struct SceneRect {
     pub height: f32,
 }
 
+/// The whole-pixel edge of the pixels whose centres lie past `edge`.
+pub(crate) fn pixel_edge(edge: f32) -> f32 {
+    (edge - 0.5).ceil()
+}
+
 impl SceneRect {
     /// Rounded native dimensions used by Orbit resize admission.
     #[must_use]
@@ -66,6 +71,34 @@ impl SceneRect {
     #[must_use]
     pub fn bottom(self) -> f32 {
         self.top + self.height
+    }
+
+    #[must_use]
+    pub fn edges(self) -> [f32; 4] {
+        [self.left, self.top, self.right(), self.bottom()]
+    }
+
+    #[must_use]
+    pub fn from_edges([left, top, right, bottom]: [f32; 4]) -> Self {
+        Self {
+            left,
+            top,
+            width: right - left,
+            height: bottom - top,
+        }
+    }
+
+    /// This rect with its edges on whole pixels.
+    #[must_use]
+    pub fn snapped(self) -> Self {
+        Self::from_edges(self.edges().map(f32::round))
+    }
+
+    /// This rect on the whole pixels whose centres it covers, as the GPU fills it: an edge on a
+    /// half pixel takes that pixel.
+    #[must_use]
+    pub(crate) fn covered(self) -> Self {
+        Self::from_edges(self.edges().map(pixel_edge))
     }
 
     pub fn contains(self, x: f32, y: f32) -> bool {
@@ -2513,6 +2546,8 @@ pub struct WorkspaceScene {
     tab_scroll_limit: f32,
     pane_scroll_limit: f32,
     popup_label: Option<String>,
+    /// The popup's title row, decided once on the unsnapped scene.
+    popup_title: Option<SceneRect>,
     /// The Hide buttons in the popup and Agents headings' title rows, while each fits.
     popup_hide: Option<SceneRect>,
     sidebar_hide: Option<SceneRect>,
@@ -4599,6 +4634,7 @@ impl WorkspaceScene {
                         .label
                         .clone()
                 }),
+                popup_title: None,
                 popup_hide: None,
                 sidebar_hide: None,
                 zoomed: false,
@@ -4803,6 +4839,7 @@ impl WorkspaceScene {
             tab_scroll_limit,
             pane_scroll_limit,
             popup_label: None,
+            popup_title: None,
             popup_hide: None,
             sidebar_hide: None,
             zoomed,
@@ -4821,7 +4858,8 @@ impl WorkspaceScene {
                 height: button,
             })
         };
-        self.popup_hide = self.popup_title_row(metrics).and_then(target);
+        self.popup_title = self.fit_popup_title_row(metrics);
+        self.popup_hide = self.popup_title.and_then(target);
         self.sidebar_hide = self.sidebar_title_row(metrics).and_then(target);
         // A Stack's Close shows with its label while every column is laid out, on a card whose
         // top edge runs through the title row.
@@ -4850,7 +4888,11 @@ impl WorkspaceScene {
 
     /// The popup's title row, while its card's top edge runs through it and its terminal
     /// leaves it clear.
-    pub(crate) fn popup_title_row(&self, metrics: CellMetrics) -> Option<SceneRect> {
+    pub(crate) fn popup_title_row(&self) -> Option<SceneRect> {
+        self.popup_title
+    }
+
+    fn fit_popup_title_row(&self, metrics: CellMetrics) -> Option<SceneRect> {
         self.popup_label.as_ref()?;
         let terminal = self.visible_terminal()?;
         let row = SceneRect {
@@ -4865,6 +4907,33 @@ impl WorkspaceScene {
             return None;
         }
         Some(row)
+    }
+
+    /// Rounds, by edges, every rect both a hosted build's outlines and Rune's heading controls
+    /// read, after the scene decided what shows (eon-yp6vg.12 G1, G2).
+    #[cfg(feature = "candidate-rune")]
+    pub(crate) fn snap_heading_geometry(&mut self, snap: impl Fn(SceneRect) -> SceneRect) {
+        let panes = |panes: &mut Vec<WorkspacePane>| {
+            for pane in panes {
+                pane.rect = snap(pane.rect);
+                pane.actions = pane.actions.map(|actions| actions.map(&snap));
+            }
+        };
+        panes(&mut self.panes);
+        for column in &mut self.other_columns {
+            panes(&mut column.panes);
+            column.chrome = snap(column.chrome);
+            column.stack_close = column.stack_close.map(&snap);
+        }
+        self.chrome = snap(self.chrome);
+        for rect in [
+            &mut self.stack_close,
+            &mut self.popup_title,
+            &mut self.popup_hide,
+            &mut self.sidebar_hide,
+        ] {
+            *rect = rect.map(&snap);
+        }
     }
 
     /// The Agents heading's title row, while the sidebar's card's top edge runs through it.

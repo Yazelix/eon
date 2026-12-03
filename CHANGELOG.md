@@ -181,6 +181,10 @@ installation, and proven contract changes.
 - The packaged Rune preview displays split workspace columns, popups, and
   workspace controls, including the window menu and confirmation dialogs
   (`eon-yp6vg.9`).
+- The packaged Rune preview draws pane titles with their Zoom and Close buttons,
+  Stack labels and Close, the popup and Agents Hide buttons, and the scrollback
+  pill. They take pointer, keyboard and accessibility input only once drawn
+  (`eon-yp6vg.12`).
 - The packaged Rune preview uses the rebased Rune engine, including Rune's
   upstream window-close handling (`eon-yp6vg.67`).
 - On macOS, `eon window attach` of an open, unfocused Rune preview window

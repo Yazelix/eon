@@ -1127,7 +1127,7 @@ fn popup_tabs_clear_the_bar_and_text_or_keep_the_border_gap_title() {
             FrameTitleTab::popup(&mut fonts.font_system, metrics, &workspace, stroke).is_none()
         );
         assert!(
-            workspace.popup_title_row(metrics).is_some(),
+            workspace.popup_title_row().is_some(),
             "zero-gap popup must keep its existing title"
         );
     }
@@ -1143,7 +1143,7 @@ fn popup_tabs_clear_the_bar_and_text_or_keep_the_border_gap_title() {
         "narrow padding cannot clear the thick stroke"
     );
     assert!(
-        workspace.popup_title_row(metrics).is_some(),
+        workspace.popup_title_row().is_some(),
         "thick-stroke fallback must retain the existing title"
     );
 }
@@ -1248,7 +1248,7 @@ fn popup_fallback_keeps_rtl_ink_inside_its_measured_border_gap() {
         assert!(
             FrameTitleTab::popup(&mut fonts.font_system, metrics, &workspace, stroke).is_none()
         );
-        let row = workspace.popup_title_row(metrics).unwrap();
+        let row = workspace.popup_title_row().unwrap();
         let available = row.width - metrics.padding * 2.0;
         let title = FrameTitle::fit(
             &mut fonts.font_system,
@@ -4277,7 +4277,7 @@ fn compact_heading_button_gap_keeps_the_titles_margin_and_clears_its_gap() {
                 0.0,
                 |_, text| (text.into(), text.len() as f32 * metrics.width),
             );
-            let row = workspace.popup_title_row(metrics).unwrap();
+            let row = workspace.popup_title_row().unwrap();
             let hide = workspace.heading_action(HeadingAction::HidePopup).unwrap();
             let gap = crate::contour::heading_button_gap(hide, metrics);
             // The edge breaks half a padding before and after the button, as around a title.

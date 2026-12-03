@@ -146,17 +146,32 @@ shared atlas and image store. Rune draws the Shortcuts viewer in its shared
 dialog shell. The other dialogs use Venus's existing painter and wait for
 the workspace overlay to draw before admitting pointer input. Final-close
 and Quit require a fresh Enter after their first draw.
-The popup heading uses the existing header pilot when the packaged
-face, target, and overlay conditions qualify. A translucent window requests a
-premultiplied surface and uses a transparent clear. A surface that cannot
-provide premultiplied transparency returns the same startup error as Winit.
+
+Rune draws the heading controls: pane titles with their Zoom and Close, the
+scrollback pill, popup and Agents Hide, Stack labels and Stack Close. The
+hosted build captures each one where Winit would paint it, with its snapped
+rect, fitted text and the colours of each visual state, and the host binds
+that capture apart from the slot layout. A frame attests the controls when
+every one drew at its rect, clipped as its kind expects and outside any
+layer, and only an attested capture takes pointer, keyboard or accessibility
+input. A capture that only drops controls or input, as when a tooltip takes
+the pill, keeps the attestation and redraws on the next frame; a control that
+takes input again is a new capture. Hover, press and the keyboard ring come
+from Venus's interaction. A title's hover and a button's press redraw without
+a Venus rebuild; a button's hover (whose tooltip Venus paints) and a ring change still
+rebuild Venus. Rune draws them
+only on an sRGB surface; any other returns a startup error.
+Venus keeps the outlines, their gaps and the tooltips. A translucent window
+requests a premultiplied surface and uses a transparent clear. A surface that
+cannot provide premultiplied transparency returns the same startup error as
+Winit.
 
 The live host uses the applied physical target for the standalone root as
 well. The full-window `GRID_MARK` route serves fixture probes. The .54
 cutover can remove the Winit branches of workspace sizing, terminal hit and
 input routing, and the monolithic workspace painter once their replacement
-proofs cover the same behavior. Keep the standalone backdrop and the popup
-heading bridge while their callers use them.
+proofs cover the same behavior. Keep the standalone backdrop while its
+callers use it.
 
 The optional frame-timing stream uses Venus's v2 format. Rune reports update
 and encode-through-submit intervals with a separate Venus preparation
@@ -220,28 +235,6 @@ VK_ICD_FILENAMES=<mesa>/share/vulkan/icd.d/lvp_icd.x86_64.json \
   timeout 600s cargo test --locked -p eon-venus --features candidate-rune \
   --lib rune_hosted_grid_matches_the_venus_parent -- --ignored
 ```
-
-### Measured popup header pilot
-
-`venus-rune-candidate --fixture header-pilot --host rune|venus` opens the
-private popup comparison at 1280 × 800 logical pixels. Set
-`EON_VENUS_TEST_SANS_FONT` to the packaged DejaVu Sans regular TTF. Both
-hosts shape the popup geometry with the same Venus font setup. Rune draws the
-fitted title and upper outline through its public text and compositor APIs.
-Use `EON_VENUS_TEST_HEADER_LOOK=notch|connected` to select the translucent
-Notch or opaque Connected fixture.
-
-Each stdin line advances the shared fixture. A completed presentation prints
-`drawn CYCLE STEP NAME WIDTH HEIGHT SCALE FOLLOW_UPS`. The dimensions are
-device pixels and the follow-up count is cumulative. A resize can produce a
-receipt for the current step at the newly painted geometry.
-
-For the Linux comparison, use a closure-only `FONTCONFIG_FILE` containing
-the package's font directories and the preview wrapper's library paths.
-Darwin uses the packaged font directories and native color emoji. Run the
-mounted layout test with `eon-test --run-ignored only` and the ignored
-`rune_header_pilot_outline_and_grid_match_venus` test on the headless Vulkan
-or Metal adapter used for the grid proof.
 
 ### Generated active-terminal parity
 

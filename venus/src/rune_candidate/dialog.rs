@@ -1,8 +1,10 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use rune::{
-    El, Family, TextStyle, effect, el,
-    render::Instance,
+    El, Family, TextStyle,
+    color::srgb_decode,
+    effect, el,
+    render::{Instance, KIND_TRIANGLE},
     text::{self, RichLayoutOptions, TextSystem},
 };
 
@@ -213,18 +215,17 @@ impl Paint {
     pub(crate) fn append_frame(&self, out: &mut Vec<Instance>, clip: [f32; 4]) {
         let Some((card, tab)) = &self.tab else { return };
         let palette = Palette::builtin(PaletteMode::Dark);
-        let push = super::header_pilot::push_band;
         for rect in title_tab_bands(*card, tab, 0.0) {
-            push(out, rect, palette.dialog_background, 1.0, clip);
+            push_band(out, rect, palette.dialog_background, 1.0, clip);
         }
         let cut = card.bounds.top + rounded_radius(card.bounds, card.radius);
         let mut below = clip;
         below[1] = below[1].max(cut);
         for (rect, alpha) in rounded_outline_rects(card.bounds, card.radius, self.stroke) {
-            push(out, rect, palette.card_outline, alpha, below);
+            push_band(out, rect, palette.card_outline, alpha, below);
         }
         for (rect, alpha) in title_tab_outline_rects(*card, tab, self.stroke) {
-            push(out, rect, palette.card_outline, alpha, clip);
+            push_band(out, rect, palette.card_outline, alpha, clip);
         }
     }
 
@@ -370,36 +371,80 @@ fn ink(
     )
 }
 
-use super::header_pilot::linear;
+fn push_band(
+    out: &mut Vec<Instance>,
+    rect: SceneRect,
+    color: crate::Color,
+    alpha: f32,
+    clip: [f32; 4],
+) {
+    let (x, y, r, b) = (rect.left, rect.top, rect.right(), rect.bottom());
+    let triangle = |radii, uv| Instance {
+        rect: [x, y, rect.width, rect.height],
+        radii,
+        uv,
+        fill: linear(color).premul(alpha),
+        border: [0.0; 4],
+        params: [0.0, KIND_TRIANGLE, 0.0, 1.0],
+        clip,
+        fade: [0; 4],
+    };
+    out.push(triangle([x, y, x, b], [r, b, 0.0, 0.0]));
+    out.push(triangle([x, y, r, b], [r, y, 0.0, 0.0]));
+}
+
+/// The sRGB scene colour as Rune's linear colour.
+pub(crate) fn linear(color: crate::Color) -> rune::Color {
+    let [r, g, b] = [color.r, color.g, color.b].map(|byte| srgb_decode(f32::from(byte) / 255.0));
+    rune::Color { r, g, b, a: 1.0 }
+}
 
 /// The admitted face stays fixed for the life of the preview window.
 pub(crate) struct Font {
     family: &'static str,
     bytes: Arc<[u8]>,
     index: u32,
+    /// The text Rune must shape in this face alone.
+    sample: String,
     pub(crate) epoch: Option<(u64, bool)>,
     text: RefCell<TextSystem>,
 }
 
 impl Font {
     pub(crate) fn new(family: String, bytes: Arc<[u8]>, index: u32) -> Result<Self, String> {
+        Self::shaping(family, bytes, index, "Shortcuts".into())
+    }
+
+    /// The face at `index` in `bytes`, admitted only if Rune shapes `sample` in it alone.
+    pub(crate) fn shaping(
+        family: String,
+        bytes: Arc<[u8]>,
+        index: u32,
+        sample: String,
+    ) -> Result<Self, String> {
         if bytes.is_empty()
             || bytes.len() > 64 * 1024 * 1024
             || !text::add_font(Arc::clone(&bytes)).contains(&family)
         {
-            return Err(format!("Rune could not register dialog font {family}"));
+            return Err(format!("Rune could not register font {family}"));
         }
         let family: &'static str = Box::leak(family.into_boxed_str());
         let mut font = Self {
             family,
             bytes,
             index,
+            sample,
             epoch: None,
             text: RefCell::new(TextSystem::new(&[], (family, "monospace"))),
         };
         font.validate()
             .then_some(font)
-            .ok_or_else(|| format!("Rune selected a different dialog face for {family}"))
+            .ok_or_else(|| format!("Rune selected a different face for {family}"))
+    }
+
+    /// The Rune family name of the admitted face.
+    pub(crate) fn family(&self) -> &'static str {
+        self.family
     }
 
     pub(crate) fn validate(&mut self) -> bool {
@@ -411,7 +456,7 @@ impl Font {
         }
         let style = TextStyle::new(16.0, 400.0).family(Family::Named(self.family));
         let mut text = self.text.borrow_mut();
-        let layout = text.layout_rich("Shortcuts", &[], style, 1.0, None);
+        let layout = text.layout_rich(&self.sample, &[], style, 1.0, None);
         let mut runs = layout.lines().flat_map(|line| line.runs()).peekable();
         let valid = runs.peek().is_some()
             && runs.all(|run| {
@@ -568,10 +613,7 @@ mod tests {
 
     #[test]
     fn shortcut_overlay_keeps_offscreen_labels_and_refuses_only_chrome() {
-        use super::super::{
-            header_pilot::marker,
-            rune_host::{compose_chrome_instances, grid_view, without_chrome},
-        };
+        use super::super::rune_host::{compose_chrome_instances, grid_view, without_chrome};
         use crate::{DialogKind, ShortcutGroup, ShortcutRow, scene::DIALOG_PLACEMENTS};
         use accesskit::Role;
         use winit::dpi::PhysicalSize;
@@ -608,7 +650,7 @@ mod tests {
         MEASURE_CALLS.set(0);
         let mut rt = rune::Runtime::new(
             (scene, paint),
-            |(scene, paint), _| grid_view().child(marker()).child(paint.view(scene)),
+            |(scene, paint), _| grid_view().child(paint.view(scene)),
             (320.0, 180.0),
             rune::Env::new(true, 1.0),
         );
@@ -644,24 +686,14 @@ mod tests {
             .position(|instance| marker(instance) && instance.border[0] == FRAME as f32)
             .unwrap();
         assert!(!rt.marks[..first_dialog].contains(&PAINT));
-        assert!(compose_chrome_instances(
-            &rt,
-            None,
-            Some(&rt.state.1),
-            &mut out
-        ));
+        assert!(compose_chrome_instances(&rt, Some(&rt.state.1), &mut out));
         assert_eq!(out.iter().filter(|instance| marker(instance)).count(), 1);
         assert_eq!(
             out.iter().find(|instance| marker(instance)).unwrap().border[0],
             1.0
         );
         rt.marks.pop();
-        assert!(!compose_chrome_instances(
-            &rt,
-            None,
-            Some(&rt.state.1),
-            &mut out
-        ));
+        assert!(!compose_chrome_instances(&rt, Some(&rt.state.1), &mut out));
         assert!(out.is_empty());
         let base = without_chrome(&rt.instances);
         assert!(base.len() < rt.instances.len());

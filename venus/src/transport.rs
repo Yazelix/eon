@@ -3779,21 +3779,24 @@ pub(crate) mod tests {
     }
 
     impl TestSocket {
+        /// A socket path in a private directory, short enough for macOS's 104-byte socket
+        /// paths under a long `TMPDIR`, as `OrbitPeer::new` makes.
         pub(crate) fn new() -> Self {
+            use std::os::unix::fs::DirBuilderExt;
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let directory = loop {
                 let directory = std::env::temp_dir().join(format!(
-                    "venus-transport-{}-{}",
+                    "vt-{:x}-{:x}",
                     std::process::id(),
                     NEXT.fetch_add(1, Ordering::Relaxed)
                 ));
                 // A killed test with this process ID may have left one: skip it.
-                match fs::create_dir(&directory) {
+                match fs::DirBuilder::new().mode(0o700).create(&directory) {
                     Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
                     created => break created.map(|()| directory).unwrap(),
                 }
             };
-            let path = directory.join("orbit.sock");
+            let path = directory.join("s");
             Self { directory, path }
         }
     }

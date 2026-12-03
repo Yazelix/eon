@@ -669,6 +669,7 @@ fn output_loss_withdraws_input_and_regain_redraws_at_the_same_size() {
         target: host.identity,
         attachments: host.attachments(&host.rune_window().unwrap().layout.borrow()),
         drawn: 1 << SELECTED,
+        headings: 0,
     }));
     assert!(host.frames.report(FrameOutcome::Drawn, None));
     host.receive_frame(&mut Tx::default());
@@ -748,6 +749,7 @@ fn stage_at(host: &mut Host, slot: SlotGeometry, identity: PresentationIdentity)
             target: host.identity,
             attachments: host.attachments(&host.rune_window().unwrap().layout.borrow()),
             drawn: 1 << SELECTED,
+            headings: 0,
         }));
     }
 }
@@ -1861,6 +1863,47 @@ fn upward_preview(frame_revision: u64, outcome: session::PreviewOutcome) -> Serv
 }
 
 #[test]
+fn heading_controls_refuse_a_non_srgb_target() {
+    for (format, refusal) in [
+        (wgpu::TextureFormat::Rgba8UnormSrgb, None),
+        (
+            wgpu::TextureFormat::Rgba8Unorm,
+            Some("Rune draws heading controls only on an sRGB target"),
+        ),
+    ] {
+        let mut host = host_before_window(&["orbit.sock"], "stdin-ready-focus-v2", || {});
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let mut fonts = FontSetup::with_directories(&host.app.fonts, None).unwrap();
+        host.dialog_font = Some(fonts.rune_dialog_font().unwrap());
+        host.fonts = Some(fonts);
+        host.apply_geometry(FULL);
+        let frames = Rc::clone(&host.frames);
+        let mut compositor = HostCompositor::new(&frames);
+        let size @ (width, height) = FULL.size;
+        let mut rt = rune::Runtime::new(
+            host,
+            view,
+            (width as f32, height as f32),
+            Default::default(),
+        );
+        rt.set_srgb_blend(false);
+        let target = rune::render::Offscreen::with_format(&device, width, height, format);
+        let mut ui = rune::render::Renderer::new(&device, format);
+        ui.set_srgb_blend(false);
+        rt.frame(0.0);
+        let _ = offscreen_frame(
+            (&device, &queue),
+            &mut ui,
+            &mut rt,
+            (size, &target),
+            (0.0, false),
+            |frame| compositor.render(frame),
+        );
+        assert_eq!(rt.state.failure.get().as_deref(), refusal, "{format:?}");
+    }
+}
+
+#[test]
 fn hosted_cursor_tail_follows_the_frame_clock() {
     let mut host = host_before_window(&["orbit.sock"], "stdin-ready-focus-v2", || {});
     let proof = std::env::var_os("EON_RUNE_PROOF_DIR").map(PathBuf::from);
@@ -2001,49 +2044,6 @@ fn hosted_cursor_tail_follows_the_frame_clock() {
     assert_eq!(rt.state.app.presented_revision(), None);
 }
 
-fn compose_test_workspace(mut host: Host, setup: impl FnOnce(&mut Host)) -> Host {
-    let (size, format) = (NATIVE.size, rune::render::OFFSCREEN_FORMAT);
-    let (device, queue) = wgpu::Device::noop(&Default::default());
-    let mut renderer = Renderer::hosted(
-        device.clone(),
-        queue.clone(),
-        format,
-        size,
-        NATIVE.scale,
-        FontSetup::with_directories(&FontSettings::default(), None).unwrap(),
-    )
-    .unwrap();
-    renderer.enable_workspace_slots(None);
-    host.app.window.as_mut().unwrap().renderer = renderer;
-    host.app.initial_scale_pending = false;
-    host.apply_geometry(NATIVE);
-    setup(&mut host);
-    let mut rt = rune::Runtime::new(
-        host,
-        |host, cx| host.view(cx.env().scale),
-        (size.0 as f32, size.1 as f32),
-        rune::Env::new(true, 1.0),
-    );
-    rt.track_marks = true;
-    rt.frame(0.0);
-    let target = rune::render::Offscreen::with_format(&device, size.0, size.1, format);
-    let mut ui = rune::render::Renderer::new(&device, format);
-    ui.set_srgb_blend(false);
-    let mut compositor = HostCompositor::new(&rt.state.frames);
-    offscreen_frame(
-        (&device, &queue),
-        &mut ui,
-        &mut rt,
-        (size, &target),
-        (0.0, false),
-        |frame| {
-            frame.rt.state.identity = Some((frame.device_key(), format));
-            compositor.render(frame);
-        },
-    );
-    rt.state
-}
-
 #[test]
 fn rune_draws_the_menu_and_admits_its_click_only_after_the_dialog_receipt() {
     let (mut rt, device, queue) = dialog_runtime();
@@ -2072,48 +2072,6 @@ fn rune_draws_the_menu_and_admits_its_click_only_after_the_dialog_receipt() {
     host.receive_frame(&mut Tx::default());
     click(host);
     assert!(quit_prompt_open(&host.app));
-}
-
-#[test]
-fn live_popup_outline_overlap_uses_held_paint_without_quitting() {
-    let host = compose_test_workspace(busy_host(|| {}), |host| {
-        let mut snapshot = busy_window_snapshot(b"p1.sock".to_vec());
-        show_test_popup(&mut snapshot);
-        snapshot.sidebar = eon_workspace_protocol::v51::Sidebar::Closed;
-        host.app
-            .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snapshot)));
-        let workspace = host.app.workspace_scene().unwrap();
-        let renderer = &mut host.app.window.as_mut().unwrap().renderer;
-        renderer.enable_header_pilot(true);
-        // Cache the font decision so this fallback test needs no platform font catalog.
-        let title = header_pilot::Title {
-            source: "Files".into(),
-            origin: [32.0, 100.0],
-            clip: workspace.chrome,
-            scale: 1.0,
-            size: 16.0,
-            weight: 400.0,
-            line_height: 20.0,
-            color: Color::from(orbit_protocol::Rgb::default()),
-        };
-        host.popup_header = Some(PopupHeader {
-            face: glyphon::fontdb::ID::dummy(),
-            bytes: Arc::default(),
-            workspace: Some(workspace),
-            verified: Some(title.clone()),
-            title: Some(title),
-        });
-        prepare(host);
-        let paint = &mut host.app.window.as_mut().unwrap().renderer.header_paint;
-        assert!(!paint.outline.is_empty());
-        paint.title = None;
-        paint.overlap = true;
-    });
-    assert_eq!(host.failure.get(), None);
-    let paint = &host.app.window.as_ref().unwrap().renderer.header_paint;
-    assert!(paint.outline.is_empty() && !paint.overlap);
-    assert!(host.popup_header.unwrap().title.is_none());
-    assert_ne!(host.frames.staged.get().unwrap().drawn & (1 << OVERLAY), 0);
 }
 
 #[test]
@@ -2577,7 +2535,7 @@ fn canonical_workspace_slots_follow_snapshot_zoom_and_popup_without_motion() {
         let mut previous = Layout::default();
         let mut rt = Runtime::new(
             previous.clone(),
-            |layout, _| layout.view(|slot| u64::from(slot.mark)),
+            |layout, _| layout.view(|slot| u64::from(slot.mark), [rune::el(), rune::el()]),
             (1.0, 1.0),
             Env::new(true, 1.0),
         );
@@ -2751,6 +2709,107 @@ fn canonical_workspace_slots_follow_snapshot_zoom_and_popup_without_motion() {
     }
 }
 
+/// Reads back what `paint` draws into a fresh offscreen target `size` big.
+fn read_back(
+    gpu: &rune::render::Gpu,
+    size: (u32, u32),
+    paint: &mut dyn FnMut(&mut wgpu::CommandEncoder, &wgpu::TextureView),
+) -> Vec<u8> {
+    let format = rune::render::OFFSCREEN_FORMAT;
+    let target = rune::render::Offscreen::with_format(&gpu.device, size.0, size.1, format);
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    paint(&mut encoder, &target.view);
+    target.copy(&mut encoder);
+    gpu.queue.submit([encoder.finish()]);
+    target.read(&gpu.device)
+}
+
+/// The GPU parity tests' two sides at one size: the Rune host's composited frame and the full
+/// Venus painter's.
+struct Readback<'a> {
+    gpu: &'a rune::render::Gpu,
+    size: (u32, u32),
+    ui: rune::render::Renderer,
+    compositor: HostCompositor,
+}
+
+impl<'a> Readback<'a> {
+    fn new(gpu: &'a rune::render::Gpu, size: (u32, u32), runtime: &rune::Runtime<Host>) -> Self {
+        let mut ui = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+        ui.set_srgb_blend(false);
+        let compositor = HostCompositor::new(&runtime.state.frames);
+        Self {
+            gpu,
+            size,
+            ui,
+            compositor,
+        }
+    }
+
+    fn rune(&mut self, runtime: &mut rune::Runtime<Host>) -> Vec<u8> {
+        let Self {
+            gpu,
+            size,
+            ui,
+            compositor,
+        } = self;
+        read_back(gpu, *size, &mut |encoder, target| {
+            let mut frame = rune::Frame {
+                device: &gpu.device,
+                queue: &gpu.queue,
+                target,
+                encoder,
+                format: rune::render::OFFSCREEN_FORMAT,
+                ui,
+                rt: runtime,
+                size: *size,
+                dt: 0.0,
+                update_ms: 0.0,
+            };
+            frame.rt.state.identity = Some((frame.device_key(), rune::render::OFFSCREEN_FORMAT));
+            compositor.render_frame(&mut frame).unwrap();
+        })
+    }
+
+    /// What `parent` paints of `app`'s workspace as presentation `revision`.
+    fn venus(&self, parent: &mut Renderer, app: &Application, revision: u64) -> Vec<u8> {
+        let workspace = app.workspace_scene().unwrap();
+        let columns = column_scenes(&app.workspace_model, &app.column_views, Some(&workspace));
+        let status = app.status_for(true, app.presentation_candidate(Some(&workspace)));
+        parent.set_scrollback_label(app.visible_scrollback_label(Some(&workspace)));
+        parent
+            .prepare_workspace_slots(
+                app.terminal.model.scene(),
+                (None, 0.0),
+                Some(&workspace),
+                &columns,
+                None,
+                app.workspace_focus,
+                &status,
+                (app.blink_visible, Some(0.0)),
+                "",
+                revision,
+                [None; PARTS],
+            )
+            .unwrap();
+        read_back(self.gpu, self.size, &mut |encoder, view| {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            parent.draw_hosted(&mut pass).unwrap();
+        })
+    }
+}
+
 #[test]
 #[ignore = "needs an isolated Vulkan or Metal adapter, see venus/docs/DEVELOPMENT.md"]
 fn partitioned_workspace_pixels_match_the_full_venus_painter() {
@@ -2801,36 +2860,8 @@ fn partitioned_workspace_pixels_match_the_full_venus_painter() {
         (1280.0, 800.0),
         rune::Env::new(true, 1.0),
     );
-    let mut ui = rune::render::Renderer::new(&gpu.device, format);
-    ui.set_srgb_blend(false);
-    let mut compositor = HostCompositor::new(&runtime.state.frames);
+    let mut readback = Readback::new(&gpu, size, &runtime);
     let mut parent = renderer();
-    let read = |paint: &mut dyn FnMut(&mut wgpu::CommandEncoder, &wgpu::TextureView)| {
-        let target = rune::render::Offscreen::with_format(&gpu.device, size.0, size.1, format);
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        paint(&mut encoder, &target.view);
-        target.copy(&mut encoder);
-        gpu.queue.submit([encoder.finish()]);
-        target.read(&gpu.device)
-    };
-    let mut read_preview = |runtime: &mut rune::Runtime<Host>| {
-        read(&mut |encoder, target| {
-            let mut frame = rune::Frame {
-                device: &gpu.device,
-                queue: &gpu.queue,
-                target,
-                encoder,
-                format,
-                ui: &mut ui,
-                rt: runtime,
-                size,
-                dt: 0.0,
-                update_ms: 0.0,
-            };
-            frame.rt.state.identity = Some((frame.device_key(), format));
-            compositor.render_frame(&mut frame).unwrap();
-        })
-    };
     for popup in [false, true] {
         if popup {
             show_test_popup(&mut snapshot);
@@ -2876,7 +2907,7 @@ fn partitioned_workspace_pixels_match_the_full_venus_painter() {
         }
         runtime.invalidate();
         runtime.frame(0.0);
-        let preview = read_preview(&mut runtime);
+        let preview = readback.rune(&mut runtime);
         let app = &runtime.state.app;
         let views = || std::iter::once(&app.terminal).chain(&app.column_views);
         parent.sweep_images(
@@ -2891,39 +2922,8 @@ fn partitioned_workspace_pixels_match_the_full_venus_painter() {
         assert_eq!(receipt.drawn, peer | (1 << SELECTED) | (1 << OVERLAY));
         let resident = app.window.as_ref().unwrap().renderer.image_resident();
         assert_eq!(resident, if popup { 1 } else { 2 } * 64 * 64 * 4);
+        let expected = readback.venus(&mut parent, app, revision);
         let workspace = app.workspace_scene().unwrap();
-        let columns = column_scenes(&app.workspace_model, &app.column_views, Some(&workspace));
-        let status = app.status_for(true, app.presentation_candidate(Some(&workspace)));
-        parent
-            .prepare_workspace_slots(
-                app.terminal.model.scene(),
-                (None, 0.0),
-                Some(&workspace),
-                &columns,
-                None,
-                app.workspace_focus,
-                &status,
-                (app.blink_visible, Some(0.0)),
-                "",
-                revision,
-                [None; PARTS],
-            )
-            .unwrap();
-        let expected = read(&mut |encoder, view| {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            parent.draw_hosted(&mut pass).unwrap();
-        });
         if let Some(dir) = std::env::var_os("EON_RUNE_PROOF_DIR") {
             for (host, pixels) in [("rune", &preview), ("winit", &expected)] {
                 let path = PathBuf::from(&dir).join(format!("workspace-{popup}-{host}.png"));
@@ -2972,7 +2972,7 @@ fn partitioned_workspace_pixels_match_the_full_venus_painter() {
                 .unwrap();
             before.clip[0] = layout.selected().unwrap().clip.unwrap().left + 1.0;
             assert!(
-                read_preview(&mut runtime) != expected,
+                readback.rune(&mut runtime) != expected,
                 "the one-pixel clip red control"
             );
             let staged = runtime.state.frames.staged.get().expect("sibling receipt");
@@ -3298,4 +3298,1925 @@ fn counting_costs_under_half_a_microsecond_per_event() {
     deltas.sort();
     println!("median detector cost per 100,000 events: {:?}", deltas[5]);
     assert!(deltas[5] <= Duration::from_millis(50), "{deltas:?}");
+}
+
+/// A workspace host composing headings on a GPU-less device: each step runs one Rune frame and
+/// the host compositor, as Rune's frame loop does.
+struct HeadingRig {
+    rt: rune::Runtime<Host>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    ui: rune::render::Renderer,
+    target: rune::render::Offscreen,
+    compositor: HostCompositor,
+    /// The window's drawn bits after the last frame rendered, before its receipt.
+    rendered: u8,
+}
+
+impl HeadingRig {
+    fn new(host: Host) -> Self {
+        Self::capturing(host, true)
+    }
+
+    /// A rig whose renderer captures heading controls for Rune, or paints them itself.
+    fn capturing(mut host: Host, headings: bool) -> Self {
+        let (size, format) = (NATIVE.size, rune::render::OFFSCREEN_FORMAT);
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let mut fonts = FontSetup::with_directories(&FontSettings::default(), None).unwrap();
+        let font = fonts.rune_dialog_font().unwrap();
+        let mut renderer = Renderer::hosted(
+            device.clone(),
+            queue.clone(),
+            format,
+            size,
+            NATIVE.scale,
+            fonts,
+        )
+        .unwrap();
+        renderer.enable_workspace_slots(None);
+        if headings {
+            renderer.enable_hosted_headings();
+        }
+        host.app.window.as_mut().unwrap().renderer = renderer;
+        host.rune_window().unwrap().dialog_font.replace(Some(font));
+        host.app.initial_scale_pending = false;
+        host.apply_geometry(NATIVE);
+        let mut rt = rune::Runtime::new(
+            host,
+            |host, cx| host.view(cx.env().scale),
+            (size.0 as f32, size.1 as f32),
+            rune::Env::new(true, 1.0),
+        );
+        rt.track_marks = true;
+        let target = rune::render::Offscreen::with_format(&device, size.0, size.1, format);
+        let mut ui = rune::render::Renderer::new(&device, format);
+        ui.set_srgb_blend(false);
+        let compositor = HostCompositor::new(&rt.state.frames);
+        Self {
+            rt,
+            device,
+            queue,
+            ui,
+            target,
+            compositor,
+            rendered: 0,
+        }
+    }
+
+    /// One poll and frame, then its completion as Rune's post-present hook reports it.
+    fn frame(&mut self) {
+        self.poll();
+        self.draw(None, false);
+    }
+
+    fn frames(&mut self, count: usize) {
+        for _ in 0..count {
+            self.frame();
+        }
+    }
+
+    /// As Rune polls: the view rebuilds only when the poll or a frame asks for it.
+    fn poll(&mut self) {
+        self.rt.update_if(|host, tx| poll(host, 0.0, tx));
+    }
+
+    /// Rune's view and the host compositor. `skip` reports the frame skipped instead of drawn;
+    /// `shift` binds a one-pixel-shifted capture after the view drew the real one, as a capture
+    /// the view never drew.
+    fn draw(&mut self, skip: Option<FrameSkip>, shift: bool) {
+        self.render(shift);
+        let host = &mut self.rt.state;
+        let outcome = if skip.is_some() {
+            FrameOutcome::Skipped
+        } else {
+            FrameOutcome::Drawn
+        };
+        if host.frames.report(outcome, skip) {
+            // As Rune's post-present hook does: inside an update, whose requests apply.
+            self.rt.update_if(Host::receive_frame);
+        }
+    }
+
+    /// The view and compositor of one frame, whose receipt stays staged.
+    fn render(&mut self, shift: bool) {
+        let format = rune::render::OFFSCREEN_FORMAT;
+        self.rt.frame(0.0);
+        if shift {
+            let window = self.rt.state.rune_window().unwrap();
+            let mut bound = window.headings.borrow_mut();
+            let mut moved = (*bound.frame).clone();
+            if let Some(control) = moved.controls.first_mut() {
+                control.rect.left += 1.0;
+            }
+            let mut shifted = headings::Bound::new(Arc::new(moved));
+            shifted.copy_witness(&bound);
+            *bound = shifted;
+        }
+        let compositor = &mut self.compositor;
+        offscreen_frame(
+            (&self.device, &self.queue),
+            &mut self.ui,
+            &mut self.rt,
+            (NATIVE.size, &self.target),
+            (0.0, false),
+            |frame| {
+                // A later device leaves the identity stale, as device loss does.
+                let identity = (frame.device_key(), format);
+                frame.rt.state.identity.get_or_insert(identity);
+                compositor.render(frame);
+            },
+        );
+        self.rendered = self
+            .rt
+            .state
+            .rune_window()
+            .map_or(0, |window| window.drawn.get());
+    }
+
+    /// A replacement device in `format`, as device loss brings.
+    fn lose_device(&mut self, format: wgpu::TextureFormat) {
+        let ((width, height), (device, queue)) =
+            (NATIVE.size, wgpu::Device::noop(&Default::default()));
+        self.target = rune::render::Offscreen::with_format(&device, width, height, format);
+        self.ui = rune::render::Renderer::new(&device, format);
+        self.ui.set_srgb_blend(false);
+        (self.device, self.queue) = (device, queue);
+    }
+
+    fn bound(&self) -> Arc<headings::HeadingFrame> {
+        Arc::clone(&self.rt.state.rune_window().unwrap().headings.borrow().frame)
+    }
+
+    fn attested(&self) -> bool {
+        self.rt.state.rune_window().unwrap().drawn.get() & (1 << HEADINGS) != 0
+    }
+}
+
+fn centre(rect: SceneRect) -> (f32, f32) {
+    (rect.left + rect.width / 2.0, rect.top + rect.height / 2.0)
+}
+
+fn control(frame: &headings::HeadingFrame, target: &HeadingTarget) -> headings::Control {
+    frame
+        .controls
+        .iter()
+        .find(|control| &control.target == target)
+        .unwrap_or_else(|| panic!("no {target:?} in {:#?}", frame.controls))
+        .clone()
+}
+
+#[test]
+fn heading_controls_take_input_only_after_a_frame_attests_them() {
+    let mut rig = HeadingRig::new(busy_host(|| {}));
+    rig.frame();
+    let frame = rig.bound();
+    assert!(
+        !frame.controls.is_empty(),
+        "the hosted build captured no heading"
+    );
+    // The first view drew the previous (empty) binding: the capture binds without input.
+    assert!(!rig.attested());
+    let pane = frame
+        .controls
+        .iter()
+        .find_map(|control| match &control.target {
+            HeadingTarget::Pane(id) if control.state == headings::ControlState::Interactive => {
+                Some(id.clone())
+            }
+            _ => None,
+        })
+        .expect("a visible pane title");
+    let title = control(&frame, &HeadingTarget::Pane(pane.clone()));
+    let (x, y) = centre(title.rect);
+    let hit = |rig: &HeadingRig| {
+        let host = &rig.rt.state;
+        let workspace = host.app.workspace_scene().unwrap();
+        let native = &host.app.window.as_ref().unwrap().native;
+        native
+            .workspace_hit(&workspace, x, y)
+            .map(|hit| format!("{hit:?}"))
+    };
+    assert_eq!(hit(&rig), None, "an unattested title takes the pointer");
+    rig.frame();
+    assert!(rig.attested(), "the bound headings did not attest");
+    assert_eq!(hit(&rig), Some(format!("Pane({pane:?})")));
+    // The Rune tree carries the title as a button with Venus's label.
+    let tree = rig.rt.accessibility_tree();
+    assert!(
+        tree.nodes.iter().any(|(_, node)| {
+            node.role() == accesskit::Role::Button && node.label() == Some(title.label.as_str())
+        }),
+        "no accessible title {:?}",
+        title.label
+    );
+    // An idle frame keeps the attestation and binding.
+    rig.frame();
+    assert!(rig.attested());
+    assert!(Arc::ptr_eq(&frame, &rig.bound()));
+}
+
+#[test]
+fn a_heading_drawn_off_its_rect_never_attests() {
+    use rune::render::Kind;
+
+    let mut rig = HeadingRig::new(busy_host(|| {}));
+    rig.frame();
+    rig.frame();
+    assert!(rig.attested());
+    let window = rig.rt.state.rune_window().unwrap();
+    let bound = window.headings.borrow();
+    assert_eq!(
+        headings::attest(&bound, &rig.rt.instances, &rig.rt.marks),
+        Ok(())
+    );
+    // The same instances against a capture one pixel off: the witness rejects it even when
+    // every clip still fits.
+    for shift in [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] {
+        let mut moved = (*bound.frame).clone();
+        let control = moved
+            .controls
+            .iter_mut()
+            .find(|control| control.state == headings::ControlState::Interactive)
+            .unwrap();
+        control.rect.left += shift[0];
+        control.rect.width += shift[2] - shift[0];
+        let mut shifted = headings::Bound::new(Arc::new(moved));
+        shifted.copy_witness(&bound);
+        assert!(headings::attest(&shifted, &rig.rt.instances, &rig.rt.marks).is_err());
+    }
+    // The witnesses stand, but a glyph clipped narrower than its run, or any heading instance
+    // drawn inside a layer, is not the capture.
+    let glyph = rig
+        .rt
+        .marks
+        .iter()
+        .zip(&rig.rt.instances)
+        .position(|(&mark, instance)| {
+            mark >= headings::HEADING_MARK_BASE && instance.kind() == Some(Kind::Glyph)
+        })
+        .unwrap();
+    let mut narrow = rig.rt.instances.clone();
+    narrow[glyph].clip[2] -= 1.0;
+    assert!(headings::attest(&bound, &narrow, &rig.rt.marks).is_err());
+    let (mut layered, mut marks) = (rig.rt.instances.clone(), rig.rt.marks.clone());
+    for (at, kind) in [(glyph + 1, Kind::LayerEnd), (glyph, Kind::Layer)] {
+        let mut scope = rig.rt.instances[glyph];
+        scope.params[1] = f32::from(kind as u8);
+        layered.insert(at, scope);
+        marks.insert(at, 0);
+    }
+    assert!(headings::attest(&bound, &layered, &marks).is_err());
+}
+
+/// Whether `new` only narrows `old`, as a model independent of `Bound::narrow`: the same scale
+/// and face, and its controls in order among `old`'s, each the same or gone from Interactive to
+/// Inert.
+fn narrows(old: &headings::HeadingFrame, new: &headings::HeadingFrame) -> bool {
+    use headings::ControlState::{Inert, Interactive};
+    let mut rest = old.controls.iter();
+    old.scale == new.scale
+        && old.face_problem == new.face_problem
+        && new.controls.iter().all(|kept| {
+            rest.any(|was| {
+                let mut inert = was.clone();
+                inert.state = Inert;
+                was == kept || (was.state == Interactive && inert == *kept)
+            })
+        })
+}
+
+/// The author key of the node Rune's accessibility tree reports focused.
+fn ax_focus(rt: &rune::Runtime<Host>) -> Option<String> {
+    let tree = rt.accessibility_tree();
+    let focus = tree.focus;
+    tree.nodes
+        .iter()
+        .find(|(id, _)| *id == focus)
+        .and_then(|(_, node)| node.author_id().map(str::to_owned))
+}
+
+/// Every AccessKit action, to compare whole action sets.
+const ALL_ACTIONS: [accesskit::Action; 22] = {
+    use accesskit::Action::*;
+    [
+        Click,
+        Focus,
+        Blur,
+        Collapse,
+        Expand,
+        CustomAction,
+        Decrement,
+        Increment,
+        HideTooltip,
+        ShowTooltip,
+        ReplaceSelectedText,
+        ScrollDown,
+        ScrollLeft,
+        ScrollRight,
+        ScrollUp,
+        ScrollIntoView,
+        ScrollToPoint,
+        SetScrollOffset,
+        SetTextSelection,
+        SetSequentialFocusNavigationStartingPoint,
+        SetValue,
+        ShowContextMenu,
+    ]
+};
+
+/// The rest of the recorded D3 gap (eon-yp6vg.79, eon-yp6vg.81): a title scrolled out of the
+/// header keeps its whole pane rect as Rune's bounds, where Winit's node has none.
+#[test]
+fn a_scrolled_out_rune_title_keeps_its_unclipped_bounds() {
+    let mut rig = HeadingRig::new(busy_host(|| {}));
+    rig.rt
+        .state
+        .app
+        .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(
+            heading_snapshot(1, 40, false, false),
+        )));
+    rig.frame();
+    rig.frame();
+    assert!(rig.attested());
+    let workspace = rig.rt.state.app.workspace_scene().unwrap();
+    let pane = workspace
+        .panes
+        .iter()
+        .find(|pane| pane.rect.intersection(workspace.header_viewport).is_none())
+        .expect("a title scrolled out of the header");
+    let target = HeadingTarget::Pane(pane.id.clone());
+    let frame = rig.bound();
+    assert_eq!(
+        control(&frame, &target).state,
+        headings::ControlState::Reserved
+    );
+    let tree = rig.rt.accessibility_tree();
+    let (_, node) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.author_id() == Some(target.key().as_str()))
+        .unwrap();
+    let bounds = node.bounds().unwrap();
+    let rect = pane.rect;
+    assert_eq!(
+        [bounds.x0, bounds.y0, bounds.x1, bounds.y1].map(|value| value as f32),
+        [rect.left, rect.top, rect.right(), rect.bottom()]
+    );
+}
+
+#[test]
+fn rune_heading_accessibility_matches_winit_and_routes_only_admitted_actions() {
+    use crate::{PaneHeaderAction, WorkspaceFocus};
+    use accesskit::{Action, Role};
+    use headings::ControlState::{Disabled, Hidden, Inert};
+
+    let mut rig = HeadingRig::new(busy_host(|| {}));
+    rig.frame();
+    rig.frame();
+    assert!(rig.attested());
+    let frame = rig.bound();
+    let close = HeadingTarget::PaneAction("p1".into(), PaneHeaderAction::Close);
+    // Rune's focus follows Venus's to a heading only once a frame attests it.
+    let mut waiting = HeadingRig::new(busy_host(|| {}));
+    waiting.rt.state.window_event(WindowEvent::Focused(true));
+    waiting.frame();
+    waiting
+        .rt
+        .state
+        .app
+        .set_workspace_focus(WorkspaceFocus::PaneAction(PaneHeaderAction::Close));
+    assert_eq!(ax_focus(&waiting.rt), None);
+    // Its ring changes the capture once more before a frame attests it. A Focus Rune delivers
+    // meanwhile is refused, and Rune's focus does not stay on the control.
+    let title = HeadingTarget::Pane("p1".into());
+    waiting.poll();
+    waiting.render(false);
+    assert!(!waiting.attested());
+    assert!(
+        waiting
+            .rt
+            .accessibility_action(&title.key(), Action::Focus, None)
+    );
+    // Rune handles the action on its next frame, whose receipt stays staged.
+    waiting.render(false);
+    assert_eq!(ax_focus(&waiting.rt), None);
+    waiting.frames(4);
+    assert!(waiting.attested());
+    assert_eq!(ax_focus(&waiting.rt), Some(close.key()));
+    // The Shortcuts viewer keeps Rune's focus while it is open, through a rebind behind it, and
+    // closing it puts the focus back on the heading.
+    waiting
+        .rt
+        .state
+        .app
+        .activate_workspace_header(WorkspaceHeaderControl::Shortcuts);
+    for shift in [false, true, false, false] {
+        waiting.poll();
+        waiting.draw(None, shift);
+        assert_eq!(waiting.rt.presented_focus_key(), Some("eon-dialog"));
+    }
+    escape(&mut waiting.rt.state.app);
+    waiting.frames(4);
+    assert!(waiting.attested());
+    assert_eq!(ax_focus(&waiting.rt), Some(close.key()));
+    // The window menu's modal holds Rune's focus off the heading, and closing it gives it back.
+    waiting.rt.state.app.set_window_menu(true);
+    waiting.frames(2);
+    assert_ne!(ax_focus(&waiting.rt), Some(close.key()));
+    waiting.rt.state.app.set_window_menu(false);
+    waiting.frames(4);
+    assert_eq!(ax_focus(&waiting.rt), Some(close.key()));
+    // The Attention inbox, which Venus paints, has no Rune modal: the host takes the focus off.
+    waiting.rt.state.app.set_attention_inbox(true);
+    waiting.frames(2);
+    assert!(waiting.rt.state.app.attention_inbox.open);
+    assert_eq!(ax_focus(&waiting.rt), None);
+    // A Focus on the heading behind it is refused and leaves Rune's focus off the heading.
+    let rt = &mut waiting.rt;
+    assert!(rt.accessibility_action(&close.key(), Action::Focus, None));
+    waiting.frame();
+    assert_eq!(ax_focus(&waiting.rt), None);
+    waiting.rt.state.app.set_attention_inbox(false);
+    waiting.frames(4);
+    assert_eq!(ax_focus(&waiting.rt), Some(close.key()));
+    let tree = rig.rt.accessibility_tree();
+    let node = |key: &str| {
+        tree.nodes
+            .iter()
+            .find(|(_, node)| node.author_id() == Some(key))
+            .map(|(_, node)| node)
+    };
+    for control in &frame.controls {
+        let key = control.target.key();
+        if control.state == Inert || matches!(control.target, HeadingTarget::Title(_)) {
+            assert!(
+                node(&key).is_none_or(|node| node.role() != Role::Button),
+                "{key} is not a control"
+            );
+            continue;
+        }
+        let node = node(&key).unwrap_or_else(|| panic!("{key} is not in the tree"));
+        assert_eq!(node.role(), Role::Button, "{key}");
+        assert_eq!(node.label(), Some(control.label.as_str()), "{key}");
+        assert_eq!(node.description(), control.description.as_deref(), "{key}");
+        let disabled = matches!(control.state, Disabled | Hidden);
+        assert_eq!(node.is_disabled(), disabled, "{key}");
+        // Winit's whole action sets: none when disabled, Click alone for Return to live.
+        let expected: &[Action] = match (disabled, &control.target) {
+            (true, _) => &[],
+            (false, HeadingTarget::ReturnToLive) => &[Action::Click],
+            (false, _) => &[Action::Click, Action::Focus],
+        };
+        let actions: Vec<_> = ALL_ACTIONS
+            .into_iter()
+            .filter(|action| node.supports_action(*action))
+            .collect();
+        assert_eq!(actions, expected, "{key}");
+        // The recorded gap (D3 option 1, eon-yp6vg.79 and eon-yp6vg.81 before .54): a Rune
+        // pane title reports neither its selection nor its expansion, which Winit sets.
+        assert_eq!(
+            (node.is_selected(), node.is_expanded()),
+            (None, None),
+            "{key}"
+        );
+    }
+    let zoom = HeadingTarget::PaneAction("p1".into(), PaneHeaderAction::Zoom);
+    assert_eq!(
+        control(&frame, &zoom).state,
+        Disabled,
+        "one pane cannot zoom"
+    );
+    assert!(
+        !rig.rt
+            .accessibility_action(&zoom.key(), Action::Click, None)
+    );
+    // Focus on the focused pane's Close moves Venus's focus there and nowhere else.
+    let focus = |rig: &HeadingRig| rig.rt.state.app.workspace_focus;
+    assert_ne!(
+        focus(&rig),
+        WorkspaceFocus::PaneAction(PaneHeaderAction::Close)
+    );
+    assert!(
+        rig.rt
+            .accessibility_action(&close.key(), Action::Focus, None)
+    );
+    rig.frame();
+    assert_eq!(
+        focus(&rig),
+        WorkspaceFocus::PaneAction(PaneHeaderAction::Close)
+    );
+    // A blur, and Rune's echo of the host-synced focus, change nothing.
+    rig.rt
+        .accessibility_action(&close.key(), Action::Blur, None);
+    rig.frame();
+    rig.frame();
+    assert_eq!(
+        focus(&rig),
+        WorkspaceFocus::PaneAction(PaneHeaderAction::Close)
+    );
+    // The blur Rune reports when Venus moves its focus away never takes it back.
+    rig.rt
+        .state
+        .app
+        .set_workspace_focus(WorkspaceFocus::Terminal);
+    rig.frame();
+    rig.frame();
+    assert_eq!(focus(&rig), WorkspaceFocus::Terminal);
+    // No heading acts under a dialog.
+    rig.rt.state.app.set_window_menu(true);
+    rig.frame();
+    rig.rt
+        .accessibility_action(&title.key(), Action::Click, None);
+    rig.frame();
+    assert!(rig.rt.state.app.window_menu.open);
+    assert_ne!(focus(&rig), WorkspaceFocus::Panes);
+    // Even an action Rune delivers past the menu: Close's Click would move focus first.
+    rig.rt
+        .state
+        .app
+        .set_workspace_focus(WorkspaceFocus::PaneAction(PaneHeaderAction::Close));
+    rig.rt
+        .update(|host, tx| heading_act(host, &close, true, tx));
+    assert_eq!(
+        focus(&rig),
+        WorkspaceFocus::PaneAction(PaneHeaderAction::Close)
+    );
+}
+
+#[test]
+fn a_tooltip_taking_the_pill_keeps_the_hovered_hide_attested() {
+    use crate::HeadingAction;
+
+    let mut rig = HeadingRig::new(busy_host(|| {}));
+    rig.rt
+        .state
+        .app
+        .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(
+            heading_snapshot(1, 2, true, false),
+        )));
+    let (peer, stream) = scroll_back(&mut rig.rt.state, "hide-pill");
+    rig.rt.state.window_event(WindowEvent::Focused(true));
+    rig.rt.state.window_event(WindowEvent::CursorEntered {
+        device_id: DeviceId::dummy(),
+    });
+    rig.frames(3);
+    assert!(rig.attested());
+    let pill = |rig: &HeadingRig| {
+        let frame = rig.bound();
+        let pill = frame
+            .controls
+            .iter()
+            .find(|control| control.target == HeadingTarget::ReturnToLive);
+        pill.map(|pill| (pill.state, pill.rect))
+    };
+    let (state, pill_rect) = pill(&rig).unwrap();
+    assert_eq!(state, headings::ControlState::Interactive);
+    let label = control(&rig.bound(), &HeadingTarget::ReturnToLive).label;
+    let pill_button = |rig: &HeadingRig| {
+        let tree = rig.rt.accessibility_tree();
+        tree.nodes.iter().any(|(_, node)| {
+            node.role() == accesskit::Role::Button && node.label() == Some(label.as_str())
+        })
+    };
+    assert!(pill_button(&rig));
+    let hide = control(
+        &rig.bound(),
+        &HeadingTarget::Heading(HeadingAction::HidePopup),
+    );
+    let (x, y) = centre(hide.rect);
+    rig.rt.state.window_event(WindowEvent::CursorMoved {
+        device_id: DeviceId::dummy(),
+        position: PhysicalPosition::new(f64::from(x), f64::from(y)),
+    });
+    rig.frame();
+    rig.frame();
+    let binding = rig.rt.state.rune_window().unwrap().heading_binding.get();
+    // A stationary pointer: the tooltip keeps the pill out of input (its capture drops it, a
+    // narrowing), and Hide stays hovered, attested and live with no rebind.
+    for _ in 0..6 {
+        rig.frame();
+        assert!(rig.attested());
+        let renderer = &rig.rt.state.app.window.as_ref().unwrap().renderer;
+        assert_eq!(
+            renderer.heading_visual(&hide.target, true),
+            headings::HOVERED
+        );
+        assert!(pill(&rig).is_none_or(|(state, _)| state == headings::ControlState::Inert));
+        assert!(!pill_button(&rig), "Rune kept the covered pill a button");
+    }
+    assert_eq!(
+        rig.rt.state.rune_window().unwrap().heading_binding.get(),
+        binding
+    );
+    let scene = rig.rt.state.app.workspace_scene().unwrap();
+    let native = &rig.rt.state.app.window.as_ref().unwrap().native;
+    assert_eq!(
+        native.workspace_hit(&scene, x, y),
+        Some(WorkspaceHit::HeadingAction(HeadingAction::HidePopup))
+    );
+    // Off Hide the tooltip goes, the pill acts again, and its click returns to live.
+    let (x, y) = centre(pill_rect);
+    rig.rt.state.window_event(WindowEvent::CursorMoved {
+        device_id: DeviceId::dummy(),
+        position: PhysicalPosition::new(f64::from(x), f64::from(y)),
+    });
+    rig.frames(3);
+    assert!(rig.attested());
+    assert_eq!(
+        pill(&rig),
+        Some((headings::ControlState::Interactive, pill_rect))
+    );
+    // A redraw nothing invalidated still shows what the last capture bound.
+    rig.draw(None, false);
+    assert!(pill_button(&rig), "Rune left the uncovered pill inert");
+    left(&mut rig.rt.state, ElementState::Pressed);
+    left(&mut rig.rt.state, ElementState::Released);
+    let deadline = Instant::now() + PEER_TIMEOUT;
+    while OrbitPeer::read(&stream) != ClientMessage::ReturnToLive {
+        assert!(Instant::now() < deadline, "the pill click returns to live");
+    }
+    // Back at live output the pill leaves Rune's view and tree on the redraw after the capture
+    // dropped it, and the headings stay attested.
+    scroll(&peer, &stream, &mut rig.rt.state, 1, 0);
+    rig.frame();
+    assert_eq!(pill(&rig), None);
+    rig.draw(None, false);
+    assert!(rig.attested());
+    assert!(
+        !pill_button(&rig),
+        "Rune kept the pill after returning to live"
+    );
+    // A snapshot that closes the popup takes its Hide out of hit testing before any rebind.
+    rig.rt
+        .state
+        .app
+        .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(
+            heading_snapshot(1, 2, false, false),
+        )));
+    let scene = rig.rt.state.app.workspace_scene().unwrap();
+    let hide = HeadingTarget::Heading(HeadingAction::HidePopup);
+    assert_eq!(super::super::heading_hit(&scene, &hide), None);
+}
+
+/// Device loss keeps the Rune headings: a replacement renderer captures them again and a frame
+/// attests that capture, while a non-sRGB replacement target is refused.
+#[test]
+fn device_loss_rebuilds_the_rune_headings() {
+    let mut rig = HeadingRig::new(busy_host(|| {}));
+    for format in [
+        rune::render::OFFSCREEN_FORMAT,
+        wgpu::TextureFormat::Rgba8Unorm,
+    ] {
+        rig.frames(3);
+        assert!(rig.attested(), "the headings never attested on {format:?}");
+        assert_eq!(Some(rig.bound()), window_headings(&rig.rt.state));
+        rig.lose_device(format);
+    }
+    rig.frame();
+    let refusal = "Rune draws heading controls only on an sRGB target";
+    assert_eq!(rig.rt.state.failure.get().as_deref(), Some(refusal));
+}
+
+/// I9: once the headings attest, unchanged inputs request no redraw: no poll, frame or frame
+/// receipt invalidates the view, and the compositor does not animate.
+#[test]
+fn idle_headings_request_no_redraw() {
+    let mut rig = HeadingRig::new(busy_host(|| {}));
+    rig.frames(4);
+    let commits = rig.rt.stats.commits;
+    for _ in 0..3 {
+        assert!(rig.attested());
+        assert_eq!(
+            rig.rt.stats.commits, commits,
+            "an idle frame rebuilt the view"
+        );
+        assert!(!rig.compositor.animating(), "an idle frame animated");
+        assert!(
+            !rig.rt.update_if(|host, tx| poll(host, 0.0, tx)),
+            "an idle poll asked for a redraw"
+        );
+        rig.render(false);
+        let reported = rig.rt.state.frames.report(FrameOutcome::Drawn, None);
+        assert!(
+            !reported || !rig.rt.update_if(Host::receive_frame),
+            "an idle frame receipt asked for a redraw"
+        );
+    }
+}
+
+/// Attaches an Orbit peer to the host's selected terminal, one row back from live output; the
+/// peer's stream reads what the host sends.
+fn scroll_back(host: &mut Host, name: &str) -> (Peer, UnixStream) {
+    let peer = Peer::new(host, name);
+    let stream = peer.orbit.accept();
+    scroll(&peer, &stream, host, 0, 1);
+    (peer, stream)
+}
+
+/// Sends fixture `step` to the attached terminal `rows_from_live` rows back from live output.
+fn scroll(peer: &Peer, stream: &UnixStream, host: &mut Host, step: usize, rows_from_live: u64) {
+    let app = &host.app;
+    let workspace = app.workspace_scene();
+    let window = app.window.as_ref().unwrap();
+    let screen = window.grid_screen(workspace.as_deref()).unwrap();
+    let mut grid = grid_fixture(
+        step,
+        surface_size(screen, window.renderer.metrics()).unwrap(),
+    );
+    let Some(ServerMessage::Frame(frame)) = grid.last_mut() else {
+        unreachable!()
+    };
+    frame.scroll_position.history_rows = 10;
+    frame.scroll_position.rows_from_live = rows_from_live;
+    // Selected content hides the pill.
+    for cell in frame.rows.iter_mut().flat_map(|row| &mut row.cells) {
+        cell.style.selected = false;
+    }
+    peer.send(stream, host, grid, |host| {
+        host.app.terminal.model.rows_from_live() == Some(rows_from_live)
+    });
+}
+
+/// Without heading capture Venus paints the scrollback pill, and a click on it still returns
+/// to live output.
+#[test]
+fn a_pill_venus_paints_still_returns_to_live() {
+    let mut rig =
+        HeadingRig::capturing(host(&["orbit.sock"], "stdin-ready-focus-v2", || {}), false);
+    let (_peer, stream) = scroll_back(&mut rig.rt.state, "painted-pill");
+    rig.frames(3);
+    let renderer = &rig.rt.state.app.window.as_ref().unwrap().renderer;
+    assert!(renderer.hosted_headings().is_none());
+    let (x, y) = centre(renderer.presented_scrollback_rect().unwrap());
+    rig.rt.state.window_event(WindowEvent::CursorMoved {
+        device_id: DeviceId::dummy(),
+        position: PhysicalPosition::new(f64::from(x), f64::from(y)),
+    });
+    left(&mut rig.rt.state, ElementState::Pressed);
+    left(&mut rig.rt.state, ElementState::Released);
+    let deadline = Instant::now() + PEER_TIMEOUT;
+    while OrbitPeer::read(&stream) != ClientMessage::ReturnToLive {
+        assert!(Instant::now() < deadline, "the pill click returns to live");
+    }
+}
+
+/// What each heading press asks Eon for: a title focuses its own pane, Close closes the pane
+/// it belongs to, a Stack Close first asks without consent, and a release away from the
+/// pressed control asks nothing.
+#[test]
+fn heading_presses_send_eon_their_own_requests() {
+    use crate::transport::tests::{FakeEon, TestSocket};
+    use crate::{HeadingAction, PaneHeaderAction};
+    use eon_workspace_protocol::v51::{Action as WorkspaceAction, WorkspaceAction as CommonAction};
+    use std::os::unix::net::UnixListener;
+
+    let socket = TestSocket::new();
+    // Private, and within macOS's 104-byte socket paths under a long Nix TMPDIR.
+    let private_root = socket.path.parent().unwrap();
+    assert_eq!(
+        private_root.metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert!(socket.path.as_os_str().len() - std::env::temp_dir().as_os_str().len() < 40);
+    let mut eon = FakeEon::new(UnixListener::bind(&socket.path).unwrap());
+    let mut rig = HeadingRig::new(busy_host(|| {}));
+    rig.rt.state.app.workspace_transport = Some(WorkspaceTransport::start_with_refresh(
+        socket.path.clone(),
+        Duration::from_secs(30),
+        || {},
+    ));
+    eon.answer_refresh(&heading_snapshot(2, 2, false, false));
+    rig.rt.state.window_event(WindowEvent::Focused(true));
+    rig.rt.state.window_event(WindowEvent::CursorEntered {
+        device_id: DeviceId::dummy(),
+    });
+    let show = |rig: &mut HeadingRig, snapshot| {
+        rig.rt
+            .state
+            .app
+            .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snapshot)));
+        rig.frames(3);
+        assert!(rig.attested());
+    };
+    let point = |rig: &mut HeadingRig, target: &HeadingTarget| {
+        let (x, y) = centre(control(&rig.bound(), target).rect);
+        rig.rt.state.window_event(WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: PhysicalPosition::new(f64::from(x), f64::from(y)),
+        });
+        // A hover shows a reserved button: its capture rebinds, then attests.
+        rig.frames(3);
+    };
+    let press = |rig: &mut HeadingRig, target: &HeadingTarget, release: &HeadingTarget| {
+        point(rig, target);
+        left(&mut rig.rt.state, ElementState::Pressed);
+        rig.frame();
+        point(rig, release);
+        left(&mut rig.rt.state, ElementState::Released);
+        rig.frame();
+    };
+    let click = |rig: &mut HeadingRig, target: &HeadingTarget| press(rig, target, target);
+    let snapshot = heading_snapshot(2, 2, false, false);
+    show(&mut rig, snapshot);
+    let title = HeadingTarget::Pane("p1".into());
+    let close = HeadingTarget::PaneAction("p1".into(), PaneHeaderAction::Close);
+    let focus = WorkspaceAction::Workspace(CommonAction::FocusId("p1".into()));
+    click(&mut rig, &title);
+    assert_eq!(eon.exchange().1, focus);
+    // Pressed on the selected pane's Close, released on p1's title: neither acts.
+    let selected_close = HeadingTarget::PaneAction("p3".into(), PaneHeaderAction::Close);
+    press(&mut rig, &selected_close, &title);
+    click(&mut rig, &title);
+    assert_eq!(eon.exchange().1, focus);
+    // The unselected pane's Close, hidden but in the tree, closes that pane.
+    assert!(
+        rig.rt
+            .accessibility_action(&close.key(), accesskit::Action::Click, None)
+    );
+    rig.frame();
+    assert_eq!(
+        eon.exchange().1,
+        WorkspaceAction::ClosePane { pane: "p1".into() }
+    );
+    // A Stack Close asks Runtime first, with no consent.
+    let stack = heading_snapshot(4, 2, false, false);
+    let expected =
+        crate::application::heading_request(&stack, HeadingAction::CloseStack(0)).unwrap();
+    show(&mut rig, stack);
+    click(
+        &mut rig,
+        &HeadingTarget::Heading(HeadingAction::CloseStack(0)),
+    );
+    let request = eon.exchange().1;
+    assert!(matches!(
+        request,
+        WorkspaceAction::CloseColumn { consent: None, .. }
+    ));
+    assert_eq!(request, expected);
+}
+
+#[test]
+fn heading_hover_and_press_redraw_rune_without_a_venus_rebuild() {
+    use crate::PaneHeaderAction;
+
+    let mut rig = HeadingRig::new(busy_host(|| {}));
+    rig.frame();
+    rig.frame();
+    assert!(rig.attested());
+    let frame = rig.bound();
+    fn renderer(rig: &HeadingRig) -> &Renderer {
+        &rig.rt.state.app.window.as_ref().unwrap().renderer
+    }
+    let rebuilds = |rig: &HeadingRig| renderer(rig).grid_rebuilds;
+    let point = |rig: &mut HeadingRig, (x, y): (f32, f32)| {
+        rig.rt.state.window_event(WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: PhysicalPosition::new(f64::from(x), f64::from(y)),
+        });
+        rig.frame();
+    };
+    rig.rt.state.window_event(WindowEvent::Focused(true));
+    rig.rt.state.window_event(WindowEvent::CursorEntered {
+        device_id: DeviceId::dummy(),
+    });
+    rig.frame();
+    // What Rune drew of a control last frame: its instances, by its mark.
+    let drawn = |rig: &HeadingRig, target: &HeadingTarget| {
+        let index = frame.controls.iter().position(|c| &c.target == target);
+        let mark = headings::HEADING_MARK_BASE + index.unwrap() as u32;
+        let instances = rig.rt.instances.iter().zip(&rig.rt.marks);
+        format!(
+            "{:?}",
+            instances.filter(|&(_, &m)| m == mark).collect::<Vec<_>>()
+        )
+    };
+    let title = control(&frame, &HeadingTarget::Pane("p1".into()));
+    // The selected title's ring follows keyboard focus into the pane titles and back.
+    let focus = rig.rt.state.app.workspace_focus;
+    let ringed = |rig: &mut HeadingRig, focus| {
+        rig.rt.state.app.set_workspace_focus(focus);
+        rig.frame();
+        rig.frame();
+        drawn(rig, &title.target)
+    };
+    let unringed = ringed(&mut rig, WorkspaceFocus::Terminal);
+    assert_ne!(
+        ringed(&mut rig, WorkspaceFocus::Panes),
+        unringed,
+        "Rune kept the focused title unringed"
+    );
+    ringed(&mut rig, focus);
+    let before = rebuilds(&rig);
+    let rest = drawn(&rig, &title.target);
+    point(&mut rig, centre(title.rect));
+    assert_eq!(
+        renderer(&rig).heading_visual(&title.target, true),
+        headings::HOVERED
+    );
+    assert_ne!(
+        drawn(&rig, &title.target),
+        rest,
+        "Rune kept drawing the hovered title at rest"
+    );
+    rig.frames(3);
+    assert_eq!(
+        rebuilds(&rig),
+        before,
+        "a title hover or idle frame rebuilt Venus"
+    );
+    assert!(Arc::ptr_eq(&frame, &rig.bound()));
+    assert!(rig.attested());
+    // The only pane's Close: pressed while held, and its release asks for the final close.
+    let close = control(
+        &frame,
+        &HeadingTarget::PaneAction("p1".into(), PaneHeaderAction::Close),
+    );
+    point(&mut rig, centre(close.rect));
+    let hovered = drawn(&rig, &close.target);
+    left(&mut rig.rt.state, ElementState::Pressed);
+    rig.frame();
+    assert_eq!(
+        renderer(&rig).heading_visual(&close.target, true),
+        headings::PRESSED
+    );
+    assert_ne!(
+        drawn(&rig, &close.target),
+        hovered,
+        "Rune kept drawing the pressed Close as hovered"
+    );
+    assert!(rig.rt.state.app.dialog.is_none());
+    left(&mut rig.rt.state, ElementState::Released);
+    rig.frame();
+    assert!(
+        rig.rt.state.app.dialog.is_some(),
+        "the last pane's Close asks first"
+    );
+}
+
+/// A tab of `count` two-pane columns, with a shown popup and the Agents sidebar as asked.
+fn heading_snapshot(
+    count: usize,
+    per_column: usize,
+    popup: bool,
+    sidebar: bool,
+) -> eon_workspace_protocol::v51::Snapshot {
+    use eon_workspace_protocol::v51::{Column, Sidebar};
+    let mut snapshot = busy_window_snapshot(b"/tmp/unused-rune-peer.sock".to_vec());
+    snapshot.sidebar = if sidebar {
+        Sidebar::Open
+    } else {
+        Sidebar::Closed
+    };
+    snapshot.busy = None;
+    snapshot.running = None;
+    let pane = snapshot.tabs[0].columns[0].panes[0].clone();
+    let tab = &mut snapshot.tabs[0];
+    tab.columns = (0..count.max(1))
+        .map(|index| {
+            let panes = (0..per_column)
+                .map(|offset| {
+                    let id = format!("p{}", index * per_column + offset + 1);
+                    eon_workspace_protocol::v51::Pane {
+                        label: id.clone(),
+                        session: format!("s{}", index * per_column + offset + 1),
+                        endpoint: format!("/tmp/unused-rune-{id}.sock").into_bytes(),
+                        id,
+                        ..pane.clone()
+                    }
+                })
+                .collect::<Vec<_>>();
+            let expanded = panes[0].id.clone();
+            Column { panes, expanded }
+        })
+        .collect();
+    tab.selected_pane = tab.columns.last().map(|column| column.expanded.clone());
+    if popup {
+        show_test_popup(&mut snapshot);
+    }
+    snapshot
+}
+
+/// I1, I8 and I10 after a frame: heading points resolve only through the attested capture, and
+/// an attested capture drew exactly where it says.
+fn check_heading_frame(rig: &HeadingRig, context: &dyn Fn() -> String) {
+    let host = &rig.rt.state;
+    let native = host.rune_window().unwrap();
+    let Some(workspace) = host.app.workspace_scene() else {
+        return;
+    };
+    let bound = native.headings.borrow();
+    let attested = native.drawn.get() & (1 << HEADINGS) != 0;
+    if attested {
+        assert_eq!(
+            headings::attest(&bound, &rig.rt.instances, &rig.rt.marks),
+            Ok(()),
+            "{}",
+            context()
+        );
+    }
+    // I8: a shown pane control stays inside the header viewport.
+    let viewport = workspace.header_viewport;
+    for control in &bound.frame.controls {
+        let reserved = matches!(
+            control.state,
+            headings::ControlState::Reserved | headings::ControlState::Hidden
+        );
+        if matches!(
+            control.target,
+            HeadingTarget::Pane(_) | HeadingTarget::PaneAction(..)
+        ) && !reserved
+        {
+            let rect = control.rect;
+            assert!(
+                rect.left >= viewport.left.round()
+                    && rect.top >= viewport.top.round()
+                    && rect.right() <= viewport.right().round()
+                    && rect.bottom() <= viewport.bottom().round(),
+                "{:?} at {rect:?} leaves {viewport:?}: {}",
+                control.target,
+                context()
+            );
+        }
+    }
+    let host_native = &host.app.window.as_ref().unwrap().native;
+    for control in &bound.frame.controls {
+        let rect = control.rect;
+        for (x, y) in [
+            centre(rect),
+            (rect.left, rect.top),
+            (rect.right() - 0.5, rect.bottom() - 0.5),
+            (rect.right() + 0.5, rect.top),
+        ] {
+            let hit = host_native.workspace_hit(&workspace, x, y);
+            let expected = attested
+                .then(|| bound.frame.hit(x, y))
+                .flatten()
+                .and_then(|target| heading_hit(&workspace, target));
+            let heading = matches!(
+                hit,
+                Some(
+                    WorkspaceHit::Pane(_)
+                        | WorkspaceHit::PaneAction(..)
+                        | WorkspaceHit::HeadingAction(_)
+                )
+            );
+            if heading || expected.is_some() {
+                assert_eq!(
+                    hit,
+                    expected,
+                    "{:?} at {x},{y}: {}",
+                    control.target,
+                    context()
+                );
+            }
+        }
+        // The plan's disjoint regions: at an attested control's centre, Rune's hit is the one
+        // Winit's hit order finds there, ahead of the menu, tabs, drag region and hints.
+        let acts = control.state == headings::ControlState::Interactive
+            && !matches!(
+                control.target,
+                HeadingTarget::Title(_) | HeadingTarget::ReturnToLive
+            );
+        if attested && acts && !host.app.dialog_open() {
+            let (x, y) = centre(rect);
+            assert_eq!(
+                host_native.workspace_hit(&workspace, x, y),
+                workspace.hit_test(x, y),
+                "{:?} against Winit's hit order: {}",
+                control.target,
+                context()
+            );
+        }
+    }
+}
+
+/// I10 before a view: a hovered or pressed control is the attested target under the pointer.
+fn check_heading_hover(rig: &HeadingRig, context: &dyn Fn() -> String) {
+    let host = &rig.rt.state;
+    let native = host.rune_window().unwrap();
+    let Some(workspace) = host.app.workspace_scene() else {
+        return;
+    };
+    let renderer = &host.app.window.as_ref().unwrap().renderer;
+    let (x, y) = (host.app.cursor.x as f32, host.app.cursor.y as f32);
+    let attested = native.attested_headings();
+    for control in &native.headings.borrow().frame.controls {
+        if renderer.heading_visual(&control.target, true) == headings::REST {
+            continue;
+        }
+        let frame = attested
+            .as_ref()
+            .unwrap_or_else(|| panic!("{:?} hovered unattested: {}", control.target, context()));
+        assert_eq!(
+            frame
+                .hit(x, y)
+                .and_then(|target| heading_hit(&workspace, target)),
+            heading_hit(&workspace, &control.target),
+            "{:?} hovered away from the pointer: {}",
+            control.target,
+            context()
+        );
+    }
+}
+
+#[test]
+fn seeded_heading_steps_keep_input_on_attested_controls() {
+    use accesskit::Action;
+    use eon_workspace_protocol::v51::{decode_response, encode_response};
+
+    for seed in 0_u64..8 {
+        let mut rig = HeadingRig::new(busy_host(|| {}));
+        rig.rt.state.window_event(WindowEvent::Focused(true));
+        rig.rt.state.window_event(WindowEvent::CursorEntered {
+            device_id: DeviceId::dummy(),
+        });
+        rig.frame();
+        let mut state = seed;
+        let mut history: Vec<String> = Vec::new();
+        let mut pressed = false;
+        for _ in 0..32 {
+            state = state
+                .wrapping_mul(6364136223846793005_u64)
+                .wrapping_add(1442695040888963407);
+            let choice = (state >> 33) as usize;
+            let frame = rig.bound();
+            let control = frame
+                .controls
+                .get((choice >> 4) % frame.controls.len().max(1))
+                .cloned();
+            let before_attested = rig.attested();
+            let before_dialog = rig.rt.state.app.dialog_open();
+            let effects = |rig: &HeadingRig| {
+                let app = &rig.rt.state.app;
+                (app.workspace_focus, app.zoomed(), app.dialog.is_some())
+            };
+            let before = effects(&rig);
+            let layout =
+                |rig: &HeadingRig| rig.rt.state.rune_window().unwrap().layout.borrow().clone();
+            let before_layout = layout(&rig);
+            // The slot and overlay bits this step's frame must keep, unless the layout moved.
+            let kept = rig.rt.state.rune_window().unwrap().drawn.get() & !(1 << HEADINGS);
+            let (mut skip, mut shift, mut ax) = (None, false, None);
+            match choice % 9 {
+                0 => {
+                    let (count, popup, sidebar) = (
+                        1 + (choice >> 8) % 4,
+                        (choice >> 10).is_multiple_of(3),
+                        (choice >> 12) & 1 == 0,
+                    );
+                    // Nine panes overflow the selected column's header, so titles scroll out.
+                    let per_column = if (choice >> 14) & 1 == 0 { 2 } else { 9 };
+                    let bytes = encode_response(&Response::Snapshot(heading_snapshot(
+                        count, per_column, popup, sidebar,
+                    )))
+                    .unwrap();
+                    rig.rt.state.app.handle_workspace(WorkspaceEvent::Response(
+                        decode_response(&bytes).unwrap(),
+                    ));
+                    history.push(format!(
+                        "snapshot {count}x{per_column} popup={popup} sidebar={sidebar}"
+                    ));
+                }
+                1 | 2 => {
+                    let (x, y) = control.as_ref().map_or((480.0, 300.0), |control| {
+                        let rect = control.rect;
+                        match (choice >> 12) % 4 {
+                            0 => centre(rect),
+                            1 => (rect.left, rect.top),
+                            2 => (rect.right() - 0.5, rect.bottom() - 0.5),
+                            _ => (rect.right() + 0.5, rect.top),
+                        }
+                    });
+                    rig.rt.state.window_event(WindowEvent::CursorMoved {
+                        device_id: DeviceId::dummy(),
+                        position: PhysicalPosition::new(f64::from(x), f64::from(y)),
+                    });
+                    history.push(format!("move {x},{y}"));
+                }
+                3 => {
+                    pressed = !pressed;
+                    let state = if pressed {
+                        ElementState::Pressed
+                    } else {
+                        ElementState::Released
+                    };
+                    left(&mut rig.rt.state, state);
+                    history.push(format!("{state:?}"));
+                }
+                4 => {
+                    if let Some(control) = &control {
+                        let action =
+                            [Action::Click, Action::Focus, Action::Blur][(choice >> 8) % 3];
+                        rig.rt
+                            .accessibility_action(&control.target.key(), action, None);
+                        ax = Some((control.clone(), action));
+                        history.push(format!("ax {action:?} {:?}", control.target));
+                    }
+                }
+                5 => {
+                    let open = !rig.rt.state.app.window_menu.open;
+                    rig.rt.state.app.set_window_menu(open);
+                    history.push(format!("menu {open}"));
+                }
+                6 => {
+                    skip = Some(FrameSkip::Covered);
+                    history.push("covered".into());
+                }
+                7 => {
+                    shift = true;
+                    history.push("shifted capture".into());
+                }
+                _ => {
+                    let scale = [1.0, 1.25, 1.5, 2.0][(choice >> 8) % 4];
+                    rig.rt.state.apply_geometry(Geometry { scale, ..NATIVE });
+                    rig.rt
+                        .set_viewport((960.0 / scale as f32, 600.0 / scale as f32), scale as f32);
+                    history.push(format!("scale {scale}"));
+                }
+            }
+            let context = || format!("seed {seed}: {history:?}");
+            rig.poll();
+            check_heading_hover(&rig, &context);
+            rig.draw(skip, shift);
+            check_heading_frame(&rig, &context);
+            // I1 for accessibility: an action the host may not admit has no effect.
+            if let Some((control, _)) = ax
+                && (!before_attested || before_dialog || !frame.admits(&control.target))
+            {
+                assert_eq!(
+                    effects(&rig),
+                    before,
+                    "inadmissible AX acted: {}",
+                    context()
+                );
+            }
+            if shift {
+                assert!(
+                    !rig.attested(),
+                    "a capture the view never drew attested: {}",
+                    context()
+                );
+            }
+            // I3: a heading rebind withdraws the heading bit at once and leaves the terminal
+            // slots drawn, even before the frame's receipt. A new capture that only narrows
+            // the bound one keeps it.
+            let narrowed = narrows(&frame, &rig.bound());
+            if !Arc::ptr_eq(&frame, &rig.bound()) && !narrowed {
+                assert_eq!(
+                    rig.rendered & (1 << HEADINGS),
+                    0,
+                    "a rebind kept the heading bit: {}",
+                    context()
+                );
+            }
+            if skip.is_none() && layout(&rig) == before_layout {
+                assert_eq!(
+                    rig.rendered & kept,
+                    kept,
+                    "a heading rebind withdrew the slots or overlay: {}",
+                    context()
+                );
+            }
+        }
+        // Liveness: with the menu closed and the pointer released, the capture attests.
+        if pressed {
+            left(&mut rig.rt.state, ElementState::Released);
+        }
+        rig.rt.state.app.set_window_menu(false);
+        for _ in 0..3 {
+            if rig.rt.state.app.dialog.is_some() {
+                escape(&mut rig.rt.state.app);
+            }
+        }
+        rig.frames(4);
+        assert!(rig.attested(), "seed {seed}: {history:?}");
+        check_heading_frame(&rig, &|| format!("seed {seed} settled: {history:?}"));
+    }
+}
+
+#[test]
+fn enter_presses_a_heading_only_once_its_capture_attests() {
+    use crate::{PaneHeaderAction, WorkspaceFocus};
+    let mut rig = HeadingRig::new(busy_host(|| {}));
+    rig.frame();
+    rig.frame();
+    assert!(rig.attested());
+    rig.rt
+        .state
+        .app
+        .set_workspace_focus(WorkspaceFocus::PaneAction(PaneHeaderAction::Close));
+    rig.frame();
+    let enter = |rig: &mut HeadingRig| {
+        for state in [ElementState::Pressed, ElementState::Released] {
+            rig.rt.state.app.handle_shortcut_key(&ShortcutKey {
+                physical_key: PhysicalKey::Code(KeyCode::Enter),
+                state,
+                repeat: false,
+            });
+        }
+    };
+    // A capture the view never drew withdraws the heading keys until a frame attests again.
+    rig.poll();
+    rig.draw(None, true);
+    assert!(!rig.attested());
+    enter(&mut rig);
+    assert!(
+        !rig.rt.state.app.dialog_open(),
+        "Enter pressed an unattested Close"
+    );
+    rig.frame();
+    rig.frame();
+    assert!(rig.attested());
+    enter(&mut rig);
+    assert!(
+        rig.rt.state.app.dialog_open(),
+        "the last pane's Close asks first"
+    );
+}
+
+#[test]
+fn a_receipt_of_an_earlier_binding_certifies_no_heading() {
+    let mut rig = HeadingRig::new(busy_host(|| {}));
+    rig.frame();
+    rig.frame();
+    assert!(rig.attested());
+    // A frame drew the bound capture; Venus binds another before its receipt arrives.
+    rig.poll();
+    rig.render(false);
+    assert_ne!(rig.rendered & (1 << HEADINGS), 0);
+    let mut next = (*rig.bound()).clone();
+    next.controls[0].rect.left += 1.0;
+    let window = rig.rt.state.rune_window().unwrap();
+    assert_eq!(
+        window.bind_headings(&Arc::new(next)),
+        headings::Binding::Rebound
+    );
+    assert!(!rig.attested());
+    let host = &mut rig.rt.state;
+    assert!(host.frames.report(FrameOutcome::Drawn, None));
+    host.receive_frame(&mut Tx::default());
+    assert!(
+        !rig.attested(),
+        "the earlier binding's receipt certified the new capture"
+    );
+    assert_ne!(
+        rig.rt.state.rune_window().unwrap().drawn.get() & (1 << OVERLAY),
+        0
+    );
+}
+
+/// One P1-GPU row: the workspace, its keyboard focus, and what the terminal and pointer do.
+#[derive(Clone, Copy)]
+struct Parity {
+    columns: usize,
+    panes: usize,
+    popup: bool,
+    sidebar: bool,
+    focus: Option<crate::WorkspaceFocus>,
+    /// The selected terminal one row back from live output, so it shows its pill.
+    scroll: bool,
+    /// Where the pointer rests on a pane heading, if anywhere.
+    pointer: Option<Pointer>,
+    size: (u32, u32),
+}
+
+/// A pointer on a pane heading: on the first pane's disabled Zoom (which shows a tooltip) or
+/// title, or pressing the selected pane's Close (only the selected pane shows its buttons).
+#[derive(Clone, Copy, PartialEq)]
+enum Pointer {
+    DisabledZoom,
+    Title,
+    PressedClose,
+}
+
+const PARITY: Parity = Parity {
+    columns: 1,
+    panes: 1,
+    popup: false,
+    sidebar: false,
+    focus: None,
+    scroll: false,
+    pointer: None,
+    size: (1280, 800),
+};
+
+/// The keyboard ring stroke pixels a frameless row may differ in (deviation D-ring): Rune
+/// strokes the ring as an SDF border, Venus as row bands, and their curves anti-alias
+/// differently. R1 measured 36 to 80; framed rows differ in none.
+const RING_TOLERANCE: usize = 96;
+
+/// The pixels of a row's rounded fills' curved ends (the pills') that may differ, for the same
+/// reason as the ring (deviation D-ring). R2 measured 52 to 112, growing with the scale.
+const CURVE_TOLERANCE: usize = 128;
+
+/// The scales the parity rows run at. Both tolerances grow with the scale and hold at the
+/// highest of these (desk 2026-12-01): a row above it fails rather than stretch them.
+const PARITY_SCALES: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
+
+/// Polls, draws and reads back `count` frames, applying each receipt as Rune's post-present
+/// hook does. The last frame's pixels.
+fn present_frames(
+    runtime: &mut rune::Runtime<Host>,
+    readback: &mut Readback,
+    count: usize,
+) -> Vec<u8> {
+    let mut pixels = Vec::new();
+    for _ in 0..count {
+        // As Rune polls and receives frames: the view rebuilds only when they ask for it.
+        runtime.update_if(|host, tx| poll(host, 0.0, tx));
+        runtime.frame(0.0);
+        pixels = readback.rune(runtime);
+        if runtime.state.frames.report(FrameOutcome::Drawn, None) {
+            runtime.update_if(Host::receive_frame);
+        }
+    }
+    pixels
+}
+
+/// One P1-GPU row: Rune's hosted headings against the full Venus painter on the same snapped
+/// scene. Text runs are masked (their glyphs come from two rasterisers) and so are the
+/// terminal slots, which `partitioned_workspace_pixels_match_the_full_venus_painter` owns.
+/// Every other pixel must match, but for up to `ring_budget` keyboard ring stroke pixels and
+/// [`CURVE_TOLERANCE`] pixels of rounded fill ends. Ink,
+/// what a run adds to the same frame drawn without text, must lie inside its run's clip, and a
+/// button glyph's must centre within one device pixel of Venus's. An error names what differed.
+fn heading_parity(
+    gpu: &rune::render::Gpu,
+    look: crate::render::HostedLook,
+    scale: f64,
+    row: Parity,
+    ring_budget: usize,
+    name: &str,
+) -> std::result::Result<(), String> {
+    let highest = PARITY_SCALES[PARITY_SCALES.len() - 1];
+    if scale > highest {
+        return Err(format!(
+            "{name}: scale {scale} is above {highest}, the highest the ring and curve tolerances hold at"
+        ));
+    }
+    let format = rune::render::OFFSCREEN_FORMAT;
+    let size = row.size;
+    let renderer = |fonts| {
+        Renderer::hosted_with_look(
+            gpu.device.clone(),
+            gpu.queue.clone(),
+            format,
+            size,
+            scale,
+            fonts,
+            look,
+        )
+        .unwrap()
+    };
+    let mut host = busy_host(|| {});
+    let mut fonts = FontSetup::new(&FontSettings::default()).unwrap();
+    let font = fonts.rune_dialog_font().unwrap();
+    let mut candidate = renderer(fonts);
+    candidate.enable_workspace_slots(None);
+    candidate.enable_hosted_headings();
+    host.app.window.as_mut().unwrap().renderer = candidate;
+    host.rune_window().unwrap().dialog_font.replace(Some(font));
+    host.app.initial_scale_pending = false;
+    host.apply_geometry(Geometry {
+        size,
+        scale,
+        has_output: true,
+    });
+    host.app
+        .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(
+            heading_snapshot(row.columns, row.panes, row.popup, row.sidebar),
+        )));
+    if let Some(focus) = row.focus {
+        host.app.set_workspace_focus(focus);
+    }
+    let _orbit = row.scroll.then(|| scroll_back(&mut host, name));
+    let logical = (size.0 as f32 / scale as f32, size.1 as f32 / scale as f32);
+    let mut runtime = rune::Runtime::new(
+        host,
+        |host, cx| host.view(cx.env().scale),
+        logical,
+        rune::Env::new(true, scale as f32),
+    );
+    runtime.track_marks = true;
+    let mut readback = Readback::new(gpu, size, &runtime);
+    // The first frame binds the capture; the next draws it.
+    let mut preview = present_frames(&mut runtime, &mut readback, 3);
+    let mut hovered = None;
+    let mut pressed = None;
+    if let Some(pointer) = row.pointer {
+        use crate::PaneHeaderAction::{Close, Zoom};
+        use headings::ControlState::{Disabled, Interactive};
+        let frame = Arc::clone(&runtime.state.rune_window().unwrap().headings.borrow().frame);
+        let (target, state) = match pointer {
+            Pointer::DisabledZoom => (HeadingTarget::PaneAction("p1".into(), Zoom), Disabled),
+            Pointer::Title => (HeadingTarget::Pane("p1".into()), Interactive),
+            Pointer::PressedClose => {
+                let selected = frame
+                    .controls
+                    .iter()
+                    .find(|control| {
+                        control.state == Interactive
+                            && matches!(&control.target, HeadingTarget::PaneAction(_, Close))
+                    })
+                    .ok_or_else(|| format!("{name}: no shown Close"))?;
+                (selected.target.clone(), Interactive)
+            }
+        };
+        let control = frame
+            .controls
+            .iter()
+            .find(|control| control.target == target)
+            .ok_or_else(|| format!("{name}: no {}", target.key()))?;
+        if control.state != state {
+            return Err(format!("{name}: {} is {:?}", target.key(), control.state));
+        }
+        if let HeadingTarget::PaneAction(pane, Close) = &target {
+            pressed = Some(pane.clone());
+        }
+        hovered = target.hover().map(|(focus, id)| (focus, id.to_owned()));
+        let (x, y) = centre(control.rect);
+        let host = &mut runtime.state;
+        host.window_event(WindowEvent::Focused(true));
+        host.window_event(WindowEvent::CursorEntered {
+            device_id: DeviceId::dummy(),
+        });
+        host.window_event(WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: PhysicalPosition::new(f64::from(x), f64::from(y)),
+        });
+        if pointer == Pointer::PressedClose {
+            left(host, ElementState::Pressed);
+        }
+        preview = present_frames(&mut runtime, &mut readback, 3);
+    }
+    let native = runtime.state.rune_window().unwrap();
+    if native.drawn.get() & (1 << HEADINGS) == 0 {
+        return Err(format!("{name}: the headings never attested"));
+    }
+    let frame = Arc::clone(&native.headings.borrow().frame);
+    let slots = native.layout.borrow().slots.clone();
+    if row.scroll
+        && !frame.controls.iter().any(|control| {
+            control.target == HeadingTarget::ReturnToLive && control.floating == row.popup
+        })
+    {
+        return Err(format!("{name}: no pill, floating {}", row.popup));
+    }
+    // The same frame without its text: ink is what text adds, whatever lies beneath it.
+    let mut bare = (*frame).clone();
+    for control in &mut bare.controls {
+        control.text = None;
+    }
+    native
+        .headings
+        .replace(headings::Bound::new(Arc::new(bare)));
+    runtime.invalidate();
+    runtime.frame(0.0);
+    let bare = readback.rune(&mut runtime);
+    let app = &runtime.state.app;
+    let mut parent = renderer(FontSetup::new(&FontSettings::default()).unwrap());
+    let candidate = &app.window.as_ref().unwrap().renderer;
+    parent.set_hovered_header(hovered);
+    parent.set_pressed_pane_action(pressed.map(|pane| (pane, crate::PaneHeaderAction::Close)));
+    if parent.header_interaction() != candidate.header_interaction() {
+        return Err(format!(
+            "{name}: the Venus painter's interaction {:?} is not the host's {:?}",
+            parent.header_interaction(),
+            candidate.header_interaction()
+        ));
+    }
+    let expected = readback.venus(&mut parent, app, app.presentation.generation);
+    let runs: Vec<_> = frame
+        .controls
+        .iter()
+        .filter(|control| {
+            !matches!(
+                control.state,
+                headings::ControlState::Reserved | headings::ControlState::Hidden
+            )
+        })
+        .filter_map(|control| {
+            let bounds = control.text.as_ref()?.bounds;
+            // A button's glyph is centred in its target square; a title only needs ink.
+            let square = control.surface.as_ref().map(|surface| surface.rect);
+            Some((&control.target, bounds, square))
+        })
+        .collect();
+    let inside = |rect: SceneRect, x: u32, y: u32| {
+        let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+        rect.contains(x, y)
+    };
+    let pixel = |image: &[u8], x: u32, y: u32| {
+        let at = ((y * size.0 + x) * 4) as usize;
+        [image[at], image[at + 1], image[at + 2], image[at + 3]]
+    };
+    let rings: Vec<(SceneRect, f32)> = frame
+        .controls
+        .iter()
+        .filter_map(|control| control.surface.as_ref())
+        .filter(|surface| surface.ring == Some(app.workspace_focus))
+        .map(|surface| (surface.rect, surface.radius))
+        .collect();
+    let on_ring = |x: u32, y: u32| {
+        let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+        rings.iter().any(|&(ring, radius)| {
+            let outside = |inset: f32| {
+                x < ring.left + inset
+                    || y < ring.top + inset
+                    || x > ring.right() - inset
+                    || y > ring.bottom() - inset
+            };
+            let corner = (x < ring.left + radius + 1.0 || x > ring.right() - radius - 1.0)
+                && (y < ring.top + radius + 1.0 || y > ring.bottom() - radius - 1.0);
+            !outside(-1.5) && (outside(1.5) || corner)
+        })
+    };
+    // A rounded fill's curved ends, which the two rasterisers anti-alias differently too.
+    let fills: Vec<(SceneRect, f32)> = frame
+        .controls
+        .iter()
+        .filter_map(|control| control.surface.as_ref())
+        .filter(|surface| surface.radius > 0.0 && surface.fill.iter().any(Option::is_some))
+        .map(|surface| (surface.rect, surface.radius))
+        .collect();
+    let on_curve = |x: u32, y: u32| {
+        let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+        fills.iter().any(|&(fill, radius)| {
+            x > fill.left - 1.5
+                && y > fill.top - 1.5
+                && x < fill.right() + 1.5
+                && y < fill.bottom() + 1.5
+                && (x < fill.left + radius + 1.0 || x > fill.right() - radius - 1.0)
+                && (y < fill.top + radius + 1.0 || y > fill.bottom() - radius - 1.0)
+        })
+    };
+    let floating: Vec<_> = frame
+        .controls
+        .iter()
+        .filter(|control| control.floating)
+        .map(|control| control.rect)
+        .collect();
+    let (mut ring_pixels, mut ring_delta) = (0, 0);
+    let (mut curve_pixels, mut curve_delta) = (0, 0);
+    let (mut different, mut stray) = (0, 0);
+    let (mut first, mut first_stray) = (None, None);
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            if runs.iter().any(|(_, bounds, _)| inside(*bounds, x, y)) {
+                continue;
+            }
+            let rune = pixel(&preview, x, y);
+            if rune != pixel(&bare, x, y) {
+                stray += 1;
+                first_stray.get_or_insert((x, y));
+            }
+            // A floating pill lies over a slot, and is compared.
+            if slots
+                .iter()
+                .any(|slot| slot.clip.is_some_and(|clip| inside(clip, x, y)))
+                && !floating.iter().any(|&rect| inside(rect, x, y))
+            {
+                continue;
+            }
+            let venus = pixel(&expected, x, y);
+            if rune == venus {
+                continue;
+            }
+            let delta = (0..4)
+                .map(|channel| rune[channel].abs_diff(venus[channel]))
+                .fold(0, u8::max);
+            if on_ring(x, y) {
+                ring_pixels += 1;
+                ring_delta = ring_delta.max(delta);
+            } else if on_curve(x, y) {
+                curve_pixels += 1;
+                curve_delta = curve_delta.max(delta);
+            } else {
+                different += 1;
+                first.get_or_insert((x, y));
+            }
+        }
+    }
+    let mut problems = Vec::new();
+    if different != 0 {
+        problems.push(format!(
+            "{different} unmasked pixels differ, first at {first:?}"
+        ));
+    }
+    if stray != 0 {
+        problems.push(format!(
+            "{stray} pixels of text ink outside every run's clip, first at {first_stray:?}"
+        ));
+    }
+    if curve_pixels > CURVE_TOLERANCE {
+        problems.push(format!(
+            "rounded fill ends differ in {curve_pixels} pixels (at most {curve_delta} per \
+             channel), over the {CURVE_TOLERANCE} allowed"
+        ));
+    }
+    if ring_pixels > ring_budget {
+        problems.push(format!(
+            "the ring stroke differs in {ring_pixels} pixels (at most {ring_delta} per \
+             channel), over the {ring_budget} allowed"
+        ));
+    }
+    // Each run's ink: present, and centred where Venus centres it.
+    for (target, bounds, square) in &runs {
+        let region = match square {
+            Some(square) if !matches!(target, HeadingTarget::Pane(_)) => {
+                square.intersection(*bounds).unwrap_or(*bounds)
+            }
+            _ => *bounds,
+        };
+        let centroid = |image: &[u8]| {
+            let (left, top) = (region.left.ceil() as u32, region.top.ceil() as u32);
+            let (right, bottom) = (
+                region.right().floor() as u32,
+                region.bottom().floor() as u32,
+            );
+            let (mut sum, mut count) = ((0.0, 0.0), 0.0);
+            for y in top..bottom.min(size.1) {
+                for x in left..right.min(size.0) {
+                    if !on_ring(x, y) && pixel(image, x, y) != pixel(&bare, x, y) {
+                        sum.0 += x as f64;
+                        sum.1 += y as f64;
+                        count += 1.0;
+                    }
+                }
+            }
+            (count > 0.0).then(|| (sum.0 / count, sum.1 / count))
+        };
+        match (centroid(&preview), centroid(&expected)) {
+            (None, _) => problems.push(format!("{target:?} drew no ink")),
+            (Some(_), None) if region != *bounds => {
+                problems.push(format!("{target:?}: Venus drew no ink"));
+            }
+            (Some(rune), Some(venus))
+                if region != *bounds
+                    && ((rune.0 - venus.0).abs() > 1.0 || (rune.1 - venus.1).abs() > 1.0) =>
+            {
+                problems.push(format!(
+                    "{target:?} ink centre {rune:.2?}, Venus {venus:.2?}"
+                ));
+            }
+            _ => {}
+        }
+    }
+    if let Some(dir) = std::env::var_os("EON_RUNE_PROOF_DIR") {
+        for (host, pixels) in [("rune", &preview), ("winit", &expected)] {
+            let path = PathBuf::from(&dir).join(format!("headings-{name}-{host}.png"));
+            rune::render::write_png(&path, size.0, size.1, pixels).unwrap();
+        }
+    }
+    if curve_pixels != 0 {
+        eprintln!(
+            "P1-GPU {name}: rounded fill ends differ in {curve_pixels} pixels, \
+             at most {curve_delta} per channel"
+        );
+    }
+    if ring_pixels != 0 {
+        eprintln!(
+            "P1-GPU {name}: the ring stroke differs in {ring_pixels} pixels, \
+             at most {ring_delta} per channel"
+        );
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{name}: {}", problems.join("; ")))
+    }
+}
+
+#[test]
+#[ignore = "needs an isolated Vulkan or Metal adapter, see venus/docs/DEVELOPMENT.md"]
+fn rune_headings_match_the_venus_painter_outside_their_glyphs() {
+    use crate::render::{HOSTED_LOOK, HostedLook, PanelHeading};
+    use crate::{PaneHeaderAction, WorkspaceFocus};
+
+    let gpu = rune::render::Gpu::headless();
+    let looks = [
+        (
+            "connected",
+            HostedLook {
+                pane_frames: true,
+                panel_heading: PanelHeading::Connected,
+                ..HOSTED_LOOK
+            },
+            0,
+        ),
+        (
+            "notch",
+            HostedLook {
+                pane_frames: true,
+                panel_heading: PanelHeading::Notch,
+                ..HOSTED_LOOK
+            },
+            0,
+        ),
+        ("frameless", HOSTED_LOOK, RING_TOLERANCE),
+    ];
+    let two = Parity {
+        columns: 2,
+        panes: 2,
+        ..PARITY
+    };
+    let rows = [
+        (
+            "one-pane-zoom-tooltip",
+            Parity {
+                pointer: Some(Pointer::DisabledZoom),
+                ..PARITY
+            },
+        ),
+        (
+            "hovered-title",
+            Parity {
+                pointer: Some(Pointer::Title),
+                ..two
+            },
+        ),
+        (
+            "pressed-close",
+            Parity {
+                pointer: Some(Pointer::PressedClose),
+                ..two
+            },
+        ),
+        (
+            "two-columns-ring",
+            Parity {
+                focus: Some(WorkspaceFocus::Panes),
+                ..two
+            },
+        ),
+        (
+            "close-ring",
+            Parity {
+                focus: Some(WorkspaceFocus::PaneAction(PaneHeaderAction::Close)),
+                ..two
+            },
+        ),
+        (
+            "header-pill",
+            Parity {
+                scroll: true,
+                ..two
+            },
+        ),
+        ("stack", Parity { columns: 4, ..two }),
+        (
+            "popup-floating-pill",
+            Parity {
+                panes: 2,
+                popup: true,
+                scroll: true,
+                ..PARITY
+            },
+        ),
+        (
+            "sidebar-overflow",
+            Parity {
+                panes: 9,
+                sidebar: true,
+                ..PARITY
+            },
+        ),
+        (
+            "tiny",
+            Parity {
+                size: (640, 400),
+                ..two
+            },
+        ),
+    ];
+    let mut failures = Vec::new();
+    let mut passed = 0;
+    for (look_name, look, ring_budget) in looks {
+        for scale in PARITY_SCALES {
+            for (row_name, row) in rows {
+                let name = format!("{look_name}-{scale}-{row_name}");
+                match heading_parity(&gpu, look, scale, row, ring_budget, &name) {
+                    Ok(()) => passed += 1,
+                    Err(problem) => failures.push(problem),
+                }
+            }
+        }
+    }
+    // A scale above the tested ones fails instead of stretching the tolerances.
+    let above = heading_parity(&gpu, HOSTED_LOOK, 2.5, two, RING_TOLERANCE, "above");
+    if above.is_ok() {
+        failures.push("a row above the highest tested scale passed".to_owned());
+    }
+    eprintln!(
+        "P1-GPU heading rows: {passed} passed, {} failed",
+        failures.len()
+    );
+    for failure in &failures {
+        eprintln!("P1-GPU {failure}");
+    }
+    assert!(
+        failures.is_empty(),
+        "{} heading rows differ",
+        failures.len()
+    );
 }

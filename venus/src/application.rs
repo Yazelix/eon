@@ -377,8 +377,6 @@ struct DrawView {
     candidate: PresentationIdentity,
     shown: Option<LinkFocus>,
     hover_changed: bool,
-    #[cfg(feature = "candidate-rune")]
-    overlay: bool,
     scene_ns: u64,
 }
 
@@ -847,6 +845,32 @@ struct DialogReceipt {
     kind: DialogKindTag,
 }
 
+/// The workspace hit of an attested heading control, by the scene's own ids.
+#[cfg(feature = "candidate-rune")]
+fn heading_hit<'a>(
+    workspace: &'a WorkspaceScene,
+    target: &rune_host::headings::HeadingTarget,
+) -> Option<WorkspaceHit<'a>> {
+    use rune_host::headings::HeadingTarget;
+    let pane = |id: &str| {
+        workspace
+            .column_panes()
+            .flat_map(|(panes, _)| panes)
+            .find(|pane| pane.id == id)
+            .map(|pane| pane.id.as_str())
+    };
+    match target {
+        HeadingTarget::Pane(id) => pane(id).map(WorkspaceHit::Pane),
+        HeadingTarget::PaneAction(id, action) => {
+            pane(id).map(|id| WorkspaceHit::PaneAction(id, *action))
+        }
+        HeadingTarget::Heading(action) => workspace
+            .heading_action(*action)
+            .map(|_| WorkspaceHit::HeadingAction(*action)),
+        HeadingTarget::ReturnToLive | HeadingTarget::Title(_) => None,
+    }
+}
+
 /// Venus's side of the Rune window. Rune takes title and redraw only from a callback's `Tx`, so
 /// Application's requests wait here until the callback returns.
 #[cfg(any(test, feature = "candidate-rune"))]
@@ -876,6 +900,12 @@ struct RuneWindow {
     dialog_generation: Cell<u64>,
     #[cfg(feature = "candidate-rune")]
     dialog_receipt: Cell<Option<DialogReceipt>>,
+    /// The heading controls Rune draws, bound apart from `layout` (eon-yp6vg.12), and the
+    /// count of their bindings, which a receipt names.
+    #[cfg(feature = "candidate-rune")]
+    headings: RefCell<rune_host::headings::Bound>,
+    #[cfg(feature = "candidate-rune")]
+    heading_binding: Cell<u64>,
 }
 
 #[cfg(any(test, feature = "candidate-rune"))]
@@ -895,6 +925,35 @@ impl RuneWindow {
     fn forget_draw(&self) {
         self.drawn.set(0);
         self.dialog_receipt.set(None);
+    }
+
+    /// Binds a new capture: a rebind clears only its own receipt bit.
+    #[cfg(feature = "candidate-rune")]
+    fn bind_headings(
+        &self,
+        frame: &Arc<rune_host::headings::HeadingFrame>,
+    ) -> rune_host::headings::Binding {
+        use rune_host::headings::Binding;
+        let mut bound = self.headings.borrow_mut();
+        if *bound.frame == **frame {
+            return Binding::Same;
+        }
+        if let Some(narrowed) = bound.narrow(frame) {
+            *bound = narrowed;
+            return Binding::Narrowed;
+        }
+        *bound = bound.rebind(frame);
+        self.drawn
+            .set(self.drawn.get() & !(1 << rune_host::headings::HEADINGS));
+        self.heading_binding.set(self.heading_binding.get() + 1);
+        Binding::Rebound
+    }
+
+    /// The attested heading frame.
+    #[cfg(feature = "candidate-rune")]
+    fn attested_headings(&self) -> Option<Arc<rune_host::headings::HeadingFrame>> {
+        (self.drawn.get() & (1 << rune_host::headings::HEADINGS) != 0)
+            .then(|| Arc::clone(&self.headings.borrow().frame))
     }
 
     #[cfg(feature = "candidate-rune")]
@@ -1010,8 +1069,20 @@ impl NativeWindow {
     ) -> Option<WorkspaceHit<'a>> {
         #[cfg(feature = "candidate-rune")]
         if let Self::Rune(window) = self {
+            // Heading controls hit only where an attested frame drew them.
+            if let Some(frame) = window.attested_headings()
+                && let Some(target) = frame.hit(x, y)
+            {
+                return heading_hit(workspace, target);
+            }
             if let Some(chrome) = workspace.chrome_hit(x, y) {
-                return self.chrome_drawn().then_some(chrome);
+                let ported = matches!(
+                    chrome,
+                    WorkspaceHit::Pane(_)
+                        | WorkspaceHit::PaneAction(..)
+                        | WorkspaceHit::HeadingAction(_)
+                );
+                return (!ported && self.chrome_drawn()).then_some(chrome);
             }
             let layout = window.layout.borrow();
             let slot = layout
@@ -3740,7 +3811,16 @@ impl Application {
         {
             return None;
         }
-        self.window.as_ref()?.renderer.presented_scrollback_rect()
+        let window = self.window.as_ref()?;
+        #[cfg(feature = "candidate-rune")]
+        if let NativeWindow::Rune(native) = &window.native
+            && window.renderer.hosted_headings().is_some()
+        {
+            // The pill Rune drew and attested, while no overlay covers it. Without heading
+            // capture Venus paints the pill, and its presented rect stands.
+            return native.attested_headings()?.scrollback();
+        }
+        window.renderer.presented_scrollback_rect()
     }
 
     fn terminal_scene_for_presentation(&self) -> Option<&Scene> {
@@ -5864,6 +5944,13 @@ impl Application {
                         self.input
                             .consumes_shortcut(event.physical_key, event.state, false, true);
                 }
+                if matches!(
+                    focus,
+                    WorkspaceFocus::PaneAction(_) | WorkspaceFocus::HeadingAction(_)
+                ) && !self.heading_keys_admitted()
+                {
+                    return true;
+                }
                 if let WorkspaceFocus::PaneAction(action) = focus {
                     if let Some(id) = self.workspace_scene().and_then(|scene| {
                         scene
@@ -7208,8 +7295,10 @@ impl Application {
             .flatten();
         let hovered_hit = (hovering && popup_hit.is_none())
             .then(|| {
-                workspace
-                    .and_then(|scene| scene.hit_test(self.cursor.x as f32, self.cursor.y as f32))
+                workspace.and_then(|scene| {
+                    let native = &self.window.as_ref()?.native;
+                    native.workspace_hit(scene, self.cursor.x as f32, self.cursor.y as f32)
+                })
             })
             .flatten();
         let hovered_header = match hovered_hit {
@@ -7313,7 +7402,7 @@ impl Application {
         let shown = self
             .visible_link(unshifted, candidate)
             .and(self.links.focus.clone());
-        let _overlay = self.update_chrome_interaction(workspace.as_deref(), dialog.is_some());
+        self.update_chrome_interaction(workspace.as_deref(), dialog.is_some());
         DrawView {
             workspace,
             dialog,
@@ -7321,8 +7410,6 @@ impl Application {
             shown,
             hover_changed,
             scene_ns,
-            #[cfg(feature = "candidate-rune")]
-            overlay: _overlay,
         }
     }
 
@@ -8426,97 +8513,162 @@ impl Application {
                             accessibility.action_target(request.target_node, request.action)
                         });
                         let click = request.action == accesskit::Action::Click;
-                        match target {
-                            Some(AccessibilityTarget::WindowMenu { action, activate }) => {
-                                if activate {
-                                    self.activate_window_action(action);
-                                } else {
-                                    self.select_window_action(action);
-                                }
-                            }
-                            Some(AccessibilityTarget::InboxFilter(filter)) => {
-                                self.filter_attention_inbox(filter)
-                            }
-                            Some(AccessibilityTarget::InboxRow {
-                                tab,
-                                target,
-                                activate,
-                            }) => {
-                                if activate {
-                                    self.activate_inbox_row(tab, target);
-                                } else {
-                                    self.attention_inbox.highlighted = Some((tab, target));
-                                    self.reveal_inbox_highlight();
-                                    self.refresh_client_view();
-                                }
-                            }
-                            Some(AccessibilityTarget::Link { row, column, copy }) => {
-                                self.activate_accessible_link(row, column, copy);
-                            }
-                            Some(AccessibilityTarget::ReturnToLive)
-                                if self
-                                    .scrollback_rect(self.workspace_scene().as_deref())
-                                    .is_some() =>
-                            {
-                                self.send(ClientMessage::ReturnToLive);
-                            }
-                            Some(AccessibilityTarget::ReturnToLive) => {}
-                            Some(AccessibilityTarget::PaneAction {
-                                pane,
-                                action,
-                                activate,
-                            }) => {
-                                if activate {
-                                    self.set_workspace_focus(WorkspaceFocus::Terminal);
-                                }
-                                self.pane_button(&pane, action, activate);
-                            }
-                            Some(AccessibilityTarget::HeadingAction { action, activate }) => {
-                                if activate {
-                                    self.set_workspace_focus(WorkspaceFocus::Terminal);
-                                }
-                                self.heading_button(action, activate);
-                            }
-                            Some(AccessibilityTarget::HeaderControl { control, activate }) => {
-                                if activate {
-                                    self.set_workspace_focus(WorkspaceFocus::Terminal);
-                                    self.activate_workspace_header(control);
-                                } else {
-                                    self.set_workspace_focus(WorkspaceFocus::Header(control));
-                                }
-                            }
-                            Some(AccessibilityTarget::SidebarRow { target, activate }) => {
-                                if activate {
-                                    self.set_workspace_focus(WorkspaceFocus::Terminal);
-                                    self.activate_sidebar_row(&target);
-                                } else {
-                                    self.focus_sidebar_row(target);
-                                }
-                            }
-                            Some(target) => {
-                                if click {
-                                    self.set_workspace_focus(WorkspaceFocus::Terminal);
-                                }
-                                let request = accessibility_workspace_request(
-                                    target,
-                                    click,
-                                    self.workspace_model.snapshot(),
-                                );
-                                if let Some(focus) =
-                                    accessibility_workspace_focus(request, |action| {
-                                        self.queue_workspace(WorkspaceAction::Workspace(action))
-                                    })
-                                    && !click
-                                {
-                                    self.set_workspace_focus(focus);
-                                }
-                            }
-                            None => {}
-                        }
+                        self.accessibility_action(target, click);
                     }
                     AccessKitWindowEvent::AccessibilityDeactivated => {}
                 }
             }
+        }
+    }
+
+    /// Whether Enter or Space may press the focused heading button: on Rune, only one an
+    /// attested frame drew (eon-yp6vg.12).
+    fn heading_keys_admitted(&self) -> bool {
+        #[cfg(feature = "candidate-rune")]
+        if let Some(WindowState {
+            native: NativeWindow::Rune(window),
+            ..
+        }) = &self.window
+        {
+            return self
+                .focused_heading()
+                .zip(window.attested_headings())
+                .is_some_and(|(target, frame)| {
+                    frame.state(&target) == Some(rune_host::headings::ControlState::Interactive)
+                });
+        }
+        true
+    }
+
+    /// A Rune heading control's accessibility action, once the host admitted it.
+    #[cfg(feature = "candidate-rune")]
+    fn heading_accessibility(&mut self, target: &rune_host::headings::HeadingTarget, click: bool) {
+        use rune_host::headings::HeadingTarget;
+        let target = match target {
+            HeadingTarget::Pane(id) => AccessibilityTarget::Pane(id.clone()),
+            HeadingTarget::PaneAction(pane, action) => AccessibilityTarget::PaneAction {
+                pane: pane.clone(),
+                action: *action,
+                activate: click,
+            },
+            HeadingTarget::Heading(action) => AccessibilityTarget::HeadingAction {
+                action: *action,
+                activate: click,
+            },
+            HeadingTarget::ReturnToLive => AccessibilityTarget::ReturnToLive,
+            HeadingTarget::Title(_) => return,
+        };
+        self.pending_pane = None;
+        self.pending_close = None;
+        self.pending_picker = None;
+        self.presentation.popup_close = None;
+        self.accessibility_action(Some(target), click);
+    }
+
+    /// The heading control Venus's keyboard focus is on, for Rune's accessibility focus.
+    #[cfg(feature = "candidate-rune")]
+    fn focused_heading(&self) -> Option<rune_host::headings::HeadingTarget> {
+        use rune_host::headings::HeadingTarget;
+        let workspace = self.workspace_scene()?;
+        let selected = || {
+            workspace
+                .panes
+                .iter()
+                .find(|pane| pane.selected)
+                .map(|pane| pane.id.clone())
+        };
+        match self.workspace_focus {
+            WorkspaceFocus::Panes => selected().map(HeadingTarget::Pane),
+            WorkspaceFocus::PaneAction(action) => {
+                selected().map(|id| HeadingTarget::PaneAction(id, action))
+            }
+            WorkspaceFocus::HeadingAction(action) => Some(HeadingTarget::Heading(action)),
+            _ => None,
+        }
+    }
+
+    /// An accessibility action's effect, shared by the winit adapter and the Rune heading
+    /// controls (eon-yp6vg.12).
+    fn accessibility_action(&mut self, target: Option<AccessibilityTarget>, click: bool) {
+        match target {
+            Some(AccessibilityTarget::WindowMenu { action, activate }) => {
+                if activate {
+                    self.activate_window_action(action);
+                } else {
+                    self.select_window_action(action);
+                }
+            }
+            Some(AccessibilityTarget::InboxFilter(filter)) => self.filter_attention_inbox(filter),
+            Some(AccessibilityTarget::InboxRow {
+                tab,
+                target,
+                activate,
+            }) => {
+                if activate {
+                    self.activate_inbox_row(tab, target);
+                } else {
+                    self.attention_inbox.highlighted = Some((tab, target));
+                    self.reveal_inbox_highlight();
+                    self.refresh_client_view();
+                }
+            }
+            Some(AccessibilityTarget::Link { row, column, copy }) => {
+                self.activate_accessible_link(row, column, copy);
+            }
+            Some(AccessibilityTarget::ReturnToLive)
+                if self
+                    .scrollback_rect(self.workspace_scene().as_deref())
+                    .is_some() =>
+            {
+                self.send(ClientMessage::ReturnToLive);
+            }
+            Some(AccessibilityTarget::ReturnToLive) => {}
+            Some(AccessibilityTarget::PaneAction {
+                pane,
+                action,
+                activate,
+            }) => {
+                if activate {
+                    self.set_workspace_focus(WorkspaceFocus::Terminal);
+                }
+                self.pane_button(&pane, action, activate);
+            }
+            Some(AccessibilityTarget::HeadingAction { action, activate }) => {
+                if activate {
+                    self.set_workspace_focus(WorkspaceFocus::Terminal);
+                }
+                self.heading_button(action, activate);
+            }
+            Some(AccessibilityTarget::HeaderControl { control, activate }) => {
+                if activate {
+                    self.set_workspace_focus(WorkspaceFocus::Terminal);
+                    self.activate_workspace_header(control);
+                } else {
+                    self.set_workspace_focus(WorkspaceFocus::Header(control));
+                }
+            }
+            Some(AccessibilityTarget::SidebarRow { target, activate }) => {
+                if activate {
+                    self.set_workspace_focus(WorkspaceFocus::Terminal);
+                    self.activate_sidebar_row(&target);
+                } else {
+                    self.focus_sidebar_row(target);
+                }
+            }
+            Some(target) => {
+                if click {
+                    self.set_workspace_focus(WorkspaceFocus::Terminal);
+                }
+                let request =
+                    accessibility_workspace_request(target, click, self.workspace_model.snapshot());
+                if let Some(focus) = accessibility_workspace_focus(request, |action| {
+                    self.queue_workspace(WorkspaceAction::Workspace(action))
+                }) && !click
+                {
+                    self.set_workspace_focus(focus);
+                }
+            }
+            None => {}
         }
     }
 

@@ -37,6 +37,7 @@ fn receipt(host: &Host) -> Receipt {
         target: host.identity,
         attachments: host.attachments(&layout),
         drawn: u8::from(terminal) << SELECTED,
+        headings: 0,
     }
 }
 
