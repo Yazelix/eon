@@ -1033,7 +1033,7 @@ fn push_popup_marker(
     rectangles.push_rounded_outline_width(front, radius, stroke, color);
 }
 
-/// Paint the row and badge together, returning text colours readable on that surface.
+/// Paint the row and badge together, returning text colours and their resolved backing.
 fn push_attention_row_surface(
     row: &crate::SidebarRow,
     hovered: bool,
@@ -1041,7 +1041,7 @@ fn push_attention_row_surface(
     surface: Backing,
     spinners: &mut Spinners,
     rectangles: &mut RectangleBatch,
-) -> (SceneColor, SceneColor, SceneColor) {
+) -> (SceneColor, SceneColor, Backing) {
     let background = surface.nominal();
     let fill = if row.focused || hovered {
         let hover = palette::DARK.chrome_highlight;
@@ -1079,20 +1079,26 @@ fn push_attention_row_surface(
     }
     let backing = fill.map_or(surface, Backing::Surface);
     spinners.push_badge(row.glyph, backing, rectangles);
-    let (title, detail) = if row.current {
-        (palette::DARK.primary_text, palette::DARK.primary_text)
-    } else if row.glyph.dimmed {
-        (palette::DARK.secondary_text, palette::DARK.tertiary_text)
+    let light = fill.is_none() && contrast_extreme(background) == grey(0);
+    let roles = if light {
+        backing.palette()
     } else {
-        (palette::DARK.primary_text, palette::DARK.secondary_text)
+        &palette::DARK
     };
-    // Like Stack labels, resting rows follow the terminal color rather than guessing wallpaper.
-    let background = fill.unwrap_or(background);
-    (
-        blend_to_contrast(title, background, 4.5),
-        blend_to_contrast(detail, background, 4.5),
-        background,
-    )
+    let (title, detail) = if row.current {
+        (roles.primary_text, roles.primary_text)
+    } else if row.glyph.dimmed {
+        (roles.secondary_text, roles.tertiary_text)
+    } else {
+        (roles.primary_text, roles.secondary_text)
+    };
+    let ink = |color| {
+        if light && let Some(ink) = adapt_outside(color, backing, 4.5) {
+            return ink;
+        }
+        blend_to_contrast(color, backing.nominal(), 4.5)
+    };
+    (ink(title), ink(detail), backing)
 }
 
 /// Draws one attention badge's glyph in its resolved `color`: ◆ needs input, ✕ error, ✓ finished, the
@@ -1866,7 +1872,7 @@ impl Renderer {
         if row.rect.intersection(list).is_none() {
             return;
         }
-        let (title, detail, fill) = push_attention_row_surface(
+        let (title, detail, backing) = push_attention_row_surface(
             row,
             hovered,
             tokens::inner_radius(self.metrics),
@@ -1874,11 +1880,6 @@ impl Renderer {
             &mut self.spinners,
             rectangles,
         );
-        let backing = if row.focused || hovered {
-            Backing::Surface(fill)
-        } else {
-            surface
-        };
         self.push_row_icon(row, list, backing, rectangles);
         if let Some(marker) = row.popup_marker {
             push_popup_marker(
@@ -2645,7 +2646,11 @@ impl Renderer {
             let bar = palette::DARK.bar_background;
             // A compact framed title crosses from the opaque frame into the card.
             let crosses_frame = self.pane_frames && tab.is_none();
-            let adapted = backing.title_ink(primary, 4.5, crosses_frame);
+            let adapted = if !crosses_frame && contrast_extreme(background) == grey(0) {
+                adapt_outside(backing.palette().primary_text, backing, 4.5)
+            } else {
+                backing.title_ink(primary, 4.5, crosses_frame)
+            };
             let title_color = adapted.unwrap_or(primary);
             let gap = if let Some(tab) = tab {
                 self.build_frame_title(&tab.title, row, area, title_color, stroke)
@@ -5362,8 +5367,10 @@ mod tests {
                 if compact {
                     assert!(contrast_ratio(ink, bar) >= 4.5);
                 }
-                if sidebar_fill == dark {
+                if sidebar_fill == dark || opaque_pill {
                     assert_eq!(ink, palette::DARK.primary_text);
+                } else {
+                    assert_eq!(ink, Backing::Surface(light).palette().primary_text);
                 }
                 // The popup card title adapts to the popup terminal's background (eon-zcvbh).
                 let popup = renderer.text.iter().find(|text| {
@@ -6645,19 +6652,18 @@ mod tests {
                 row.focused = focused;
                 row.current = current;
                 row.glyph.dimmed = dimmed;
-                let white = grey(255);
-                for (surface, background) in [
-                    (
-                        Backing::card(palette::DARK.terminal_fallback, 0.8, true),
-                        palette::DARK.terminal_fallback,
-                    ),
-                    (Backing::card(white, 0.8, true), white),
-                    (
-                        Backing::Surface(palette::DARK.terminal_fallback),
-                        palette::DARK.terminal_fallback,
-                    ),
-                    (Backing::Surface(white), white),
+                let [mid, white] = [128, 255].map(grey);
+                let dark = palette::DARK.terminal_fallback;
+                for surface in [
+                    Backing::card(dark, 0.8, true),
+                    Backing::card(white, 0.8, true),
+                    Backing::card(white, 0.8, false),
+                    Backing::card(mid, 0.8, true),
+                    Backing::card(grey(170), 0.8, true),
+                    Backing::Surface(dark),
+                    Backing::Surface(white),
                 ] {
+                    let background = surface.nominal();
                     let paint = |row: &crate::SidebarRow| {
                         let mut rectangles = RectangleBatch::new(1600, 900);
                         let colors = push_attention_row_surface(
@@ -6674,27 +6680,44 @@ mod tests {
                     let mut pane = row.clone();
                     pane.popup_marker = None;
                     assert_eq!(popup, paint(&pane));
-                    let fill = if focused || hovered {
+                    let backing = if focused || hovered {
                         let rgb = [2, 3, 4].map(|i| {
                             (f32::from_ne_bytes(popup.1[i * 4..i * 4 + 4].try_into().unwrap())
                                 * 255.0)
                                 .round() as u8
                         });
-                        SceneColor {
+                        Backing::Surface(SceneColor {
                             r: rgb[0],
                             g: rgb[1],
                             b: rgb[2],
-                        }
+                        })
                     } else {
-                        background
+                        surface
                     };
-                    for text in [popup.0.0, popup.0.1] {
-                        assert!(contrast_ratio(text, fill) >= 4.5);
+                    let light = !focused && !hovered && background != dark;
+                    let roles = if light {
+                        surface.palette()
+                    } else {
+                        &palette::DARK
+                    };
+                    let seeds = if current {
+                        [roles.primary_text; 2]
+                    } else if dimmed {
+                        [roles.secondary_text, roles.tertiary_text]
+                    } else {
+                        [roles.primary_text, roles.secondary_text]
+                    };
+                    for (text, seed) in [popup.0.0, popup.0.1].into_iter().zip(seeds) {
+                        if light && background != mid {
+                            for painted in surface.surfaces() {
+                                assert!(contrast_ratio(text, painted) >= 4.5, "{painted:?}");
+                            }
+                            assert!(background != white || text == seed, "{text:?}");
+                        } else {
+                            assert_eq!(text, blend_to_contrast(seed, backing.nominal(), 4.5));
+                        }
                     }
-                    if current {
-                        let primary = blend_to_contrast(palette::DARK.primary_text, fill, 4.5);
-                        assert_eq!(popup.0, (primary, primary, fill));
-                    }
+                    assert_eq!(popup.0.2, backing);
                 }
             }
         }

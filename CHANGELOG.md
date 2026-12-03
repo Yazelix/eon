@@ -47,6 +47,8 @@ installation, and proven contract changes.
   text limit for `History` replies (EON-C1, EON-C10, `eon-grp8v`).
 - Document NVIDIA cooldowns per `XDG_RUNTIME_DIR` and exit-4 `missing-supervisor`
   when an outside caller's supervisor is absent (EON-C32, EON-C35, `eon-28737`).
+- The Agents sidebar heading and row text use the light palette on light
+  terminal cards and adapt to the painted background (`eon-l4zfc`).
 - On macOS, `eon update`'s `[y/N]` question waits for the answer instead of
   keeping a CPU core busy (`eon-n7gc3`).
 - Eon's private state files and locks are opened without following links or

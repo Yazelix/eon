@@ -591,11 +591,11 @@ request, and the window still opens.
 
 ## Agents sidebar
 
-The Agents card heading and the popup card title adapt their text colour to
-their card's terminal background and opacity. Each uses an opaque bar fill
-when one text colour cannot stay legible across the translucent backdrop or
+The Agents heading uses the light primary role when it sits wholly on a light
+card. It and the popup title adapt to terminal colour and opacity, with an
+opaque bar fill when ink cannot stay legible across the translucent card or
 the compact framed title's edge. The empty-sidebar hint adapts to the
-sidebar's terminal background like the row text.
+sidebar's nominal terminal colour.
 
 Sidebar and attention inbox rows identify Claude Code with Anthropic's standalone
 Clawd symbol, Codex with a colour vector of Codex's symbol, OpenCode
@@ -655,13 +655,14 @@ stroke. Corners are proportional to each square's size, and interiors stay
 hollow. The stroke follows popup cards' neutral `border_width`, reduced only
 when it would fill the smaller squares. The mark takes the title color and
 the stale-row palette (`eon-5bft1`, Lucca's "1 ok, do it" approval).
-Row text retains at least 4.5:1 contrast against the terminal or
-highlight background, including stale text. Resting row text and marks darken when the terminal
-background needs contrast, as Stack labels do. The mark's size scales with the
-sidebar font. The current row has a one-physical-pixel outline in the configured
-focus colour, adapted only as needed for 3:1 against the sidebar background,
-with no selection fill. Hover or keyboard focus adds the dark highlight fill
-on every row, adapted only as needed for 1.5:1 against the background; the
+Row text retains at least 4.5:1 contrast against the terminal or highlight
+background, including stale text. Resting light rows use the light palette.
+When the painted backdrop range cannot support 4.5:1 with one ink colour,
+resting light row text adapts to the nominal terminal colour. The mark's size
+scales with the sidebar font. The current row has a one-physical-pixel outline
+in the configured focus colour, adapted only as needed for 3:1 against the
+sidebar background, with no selection fill. Hover or keyboard focus adds the
+dark highlight fill on every row, adapted only as needed for 1.5:1 against the background. The
 current outline keeps its colour. Keyboard focus adds a mint one-pixel outline,
 inset one pixel on the current row so both remain visible, adapted only as
 needed for 3:1 against the row fill. Rows have no mint pressed flash. Current
