@@ -44,7 +44,7 @@ jobs:
     # No paid private-repository runs or runs from forks.
     if: github.repository == 'Yazelix/eon' && github.event.repository.private == false
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       # Filtered edge pushes run build. Manual dispatch selects workspace-tests,

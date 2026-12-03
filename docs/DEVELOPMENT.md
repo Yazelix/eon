@@ -349,7 +349,7 @@ and the P0 beads they opened.
 
 The `build` job keeps the strict Nix package gate. With `legs=both`, the jobs
 use separate Apple Silicon runners and finish independently. Both jobs retain
-a 90-minute timeout and read-only cache access. A newer run of either workflow
+a 120-minute timeout and read-only cache access. A newer run of either workflow
 replaces its earlier run on the same ref. Runs on other refs have their own
 cancellation groups.
 
