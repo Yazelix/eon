@@ -232,7 +232,46 @@ import ./default.nix {
       sourceNotices."crates/atuin-nucleo/bench/LICENSE" = "${atuinPackage.src}/LICENSE";
     }
     { id = "helix"; package = helixPackage; roots = [ "helix-term" ]; manifest = "helix-term/Cargo.toml"; }
-    { id = "yazi"; package = yaziPackage; roots = [ "yazi-fm" "yazi-cli" ]; source = yazi; nixpkgs = true; }
+    {
+      id = "yazi";
+      package = yaziPackage;
+      roots = [ "yazi-fm" "yazi-cli" ];
+      source = yazi;
+      crateNotices = {
+        mlua-sys = originalCrateNotice "mlua-rs/mlua"
+          "cbd45a79ffdcf424314eaf43b51dcb6807ef5297" "0.14.0" [
+            { name = "LICENSE"; hash = "sha256-Y7YaMNPjq8/LG9pLmfTuqf231qsF+8UTRh/vbPibryk="; }
+          ];
+        quantette = originalCrateNotice "IanManske/quantette"
+          "066855ad3efb4143c3b901c812f80b9b17f8f303" "0.6.0" [
+            { name = "LICENSE-MIT"; hash = "sha256-jytDBofelWK/rDucLljVmJ0vC5V3KSjpTCOpQoeMkZo="; }
+            { name = "LICENSE-APACHE"; hash = "sha256-qsc7MUj20dcRHbyjIJn2jSbGRMaBOuHk8F9leaomY/4="; }
+          ];
+        russh = originalCrateNotice "Eugeny/russh"
+          "4977b1afba8802137ac93f3e2c8bf916c35f437c" "0.65.4" [
+            { name = "LICENSE.txt"; hash = "sha256-z8d0m5b2O9McPEK1xHG/dWgUBT6EfBDz6wA0F7xSPTA="; }
+          ];
+        russh-cryptovec = originalCrateNotice "Eugeny/russh"
+          "907c732562c5732aad6c140dba958eafddc41ba0" "0.62.0" [
+            { name = "LICENSE.txt"; hash = "sha256-z8d0m5b2O9McPEK1xHG/dWgUBT6EfBDz6wA0F7xSPTA="; }
+          ];
+        russh-util = originalCrateNotice "Eugeny/russh"
+          "3d09c20c52a542ffa327723d3a44cb1edd9b0ca4" "0.52.0" [
+            { name = "LICENSE-2.0.txt"; hash = "sha256-z8d0m5b2O9McPEK1xHG/dWgUBT6EfBDz6wA0F7xSPTA="; }
+          ];
+        # yazi-rs/prebuilt ships no LICENSE; MIT terms and author evidence are in audit-evidence.md#yazi.
+        yazi-prebuilt = {
+          version = "0.1.0";
+          revision = "2d52c0b8b399aa476bfeff36a6256cffe76eb2a5";
+          files = [ "${yazi}/LICENSE" ];
+        };
+        zune-inflate = originalCrateNotice "etemesi254/zune-image"
+          "69502ce83fdfecdd0beefd677e2abb3781b29d98" "0.2.54" [
+            { name = "LICENSE.md"; hash = "sha256-6HDX/XgZqfBFPGJ5jLUq6V0UioyR3C3h2YP5lxQ8ct4="; }
+            { name = "LICENSE-ZLIB"; hash = "sha256-f6QpVB5VsVCZCeBY8tIaN0Z+SVjscTs1f24M+dxO41I="; }
+          ];
+      };
+    }
     { id = "installer"; package = installerPackage; roots = [ "eon-install" ]; target = "x86_64-unknown-linux-musl"; }
     {
       id = "launcher";
@@ -273,9 +312,12 @@ import ./default.nix {
       embedded = [ "codexbar-static-dependencies" ];
     };
     ${installerPackage.name}.embedded = [ "rust-nixpkgs-standard-library" "musl-runtime" "installer-zstd" ];
-    ${yaziPackage.name}.embedded = [
-      "system-linker-runtime" "rust-nixpkgs-standard-library" "yazi-upstream-syntax-pack"
-    ];
+    ${yaziPackage.name} = {
+      embedded = [ "system-linker-runtime" "rust-standard-library" "yazi-upstream-syntax-pack" ];
+      cargo_source_licenses = {
+        "git+https://github.com/yazi-rs/ratatui.git?branch=fix_buffer_diff_wide_cells#dde5e05eccfe5b7cb7712b4bdf76edd0c2cd1f25" = [ "MIT" ];
+      };
+    };
     ${eonRust.name} = {
       source = "${eonRust.src}";
       notice_files = map (notice: "${notice}") [

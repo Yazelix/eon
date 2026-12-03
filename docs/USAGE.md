@@ -1100,12 +1100,15 @@ already shown. In quick search, Enter uses the highlighted folder for the tab,
 Tab moves Yazi there without using it and shows Files, and Esc or Ctrl+C
 closes the popup. Quick search excludes the directory currently open in Files.
 In Files, Alt+Enter uses the hovered folder, or Yazi's
-current one, for the tab without moving Yazi; Tab returns to quick search
+current one, for the tab without moving Yazi (in a virtual directory such as
+Trash, or any non-disk URL, it notifies `Not a folder on disk` and changes
+nothing); Tab returns to quick search
 without moving Yazi; Enter on a folder moves into it; Shift+Tab shows the
 hovered file's details. Esc first leaves a visual mode, selection, filter,
 find or search, one per press, and otherwise closes the popup; Ctrl+C does the
 same and no longer closes a Yazi tab. In a Files left over from a supervisor
-recovery, they quit Yazi instead. Every other Yazi key, including file
+recovery, they quit Yazi instead. Ctrl+S leaves search view and keeps any
+selection or find. Every other Yazi key, including file
 operations, works as usual; Z, q and Q do nothing. Each time Alt+Shift+Y
 shows a hidden Files, Files moves to the tab's current directory; the same
 Yazi keeps its tabs and history, so H goes back to where you were.

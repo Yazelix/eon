@@ -304,7 +304,7 @@ busy popup. The Runtime invariant and installed journey check both outcomes.
 ### How should a tab picker reach folders absent from Zoxide history?
 
 - **Owner:** Eon selection policy; Yazi filesystem navigation
-- **Read first:** [Yazi 26.5.6](https://github.com/sxyazi/yazi/tree/aa526434f00bb44e2e902d9a4ac5f810da1018b9),
+- **Read first:** [Yazi 26.9.1](https://github.com/sxyazi/yazi/tree/80a63dd5dda6cf69170129dc92aff8f5b2b6401a),
   especially its default keymap, built-in Zoxide plugin, `--cwd-file`, quit action,
   and terminal writer; [fzf 0.73.1](https://github.com/junegunn/fzf/tree/ce4bef75954bebd87e0886435bcf8c6904328ab0)
   expected-key and NUL-output behavior; Zoxide's pinned query/list behavior above.

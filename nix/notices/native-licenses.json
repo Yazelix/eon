@@ -2,29 +2,29 @@
   "yazi-native-lua": {
     "crate": {
       "name": "lua-src",
-      "version": "550.0.0",
-      "checksum": "e836dc8ae16806c9bdcf42003a88da27d163433e3f9684c52f0301258004a4fb"
+      "version": "551.1.1",
+      "checksum": "fc850974ab58b3b4bb65ac2415a077861a1c16b087629ee01cd04ccb9c82be61"
     },
-    "version": "5.5.0",
+    "version": "5.5.1",
     "licenses": [
       "MIT"
     ],
     "files": [
-      "lua-5.5.0/lua.h"
+      "lua-5.5.1/lua.h"
     ],
     "hosts": [
       "yazi"
     ],
     "binding": {
       "name": "mlua-sys",
-      "version": "0.10.0",
+      "version": "0.14.0",
       "features": [
         "lua55",
         "vendored"
       ],
       "build_package": [
         "lua-src",
-        "550.0.0"
+        "551.1.1"
       ]
     }
   },
@@ -158,10 +158,10 @@
   "yazi-native-jemalloc": {
     "crate": {
       "name": "tikv-jemalloc-sys",
-      "version": "0.6.1+5.3.0-1-ge13ca993e8ccb9ba9847cc330696e02839f328f7",
-      "checksum": "cd8aa5b2ab86a2cefa406d889139c162cbb230092f7d1d7cbc1716405d852a3b"
+      "version": "0.7.1+5.3.1-0-g81034ce1f1373e37dc865038e1bc8eeecf559ce8",
+      "checksum": "1a2825c78386b4ae0314074867860ba9577875de945f05992c38815cbec327f0"
     },
-    "version": "5.3.0-1-ge13ca993e8ccb9ba9847cc330696e02839f328f7",
+    "version": "5.3.1-0-g81034ce1f1373e37dc865038e1bc8eeecf559ce8",
     "licenses": [
       "BSD-2-Clause"
     ],

@@ -25,7 +25,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     yazi = {
-      url = "github:sxyazi/yazi/aa526434f00bb44e2e902d9a4ac5f810da1018b9";
+      url = "github:sxyazi/yazi/80a63dd5dda6cf69170129dc92aff8f5b2b6401a";
       flake = false;
     };
     ratconfig = {
@@ -92,6 +92,7 @@
           zig = nixpkgs-zig.legacyPackages.${system}.zig_0_17;
           eonCargo = builtins.fromTOML (builtins.readFile ./eon/crates/eon/Cargo.toml);
           helixCargo = builtins.fromTOML (builtins.readFile "${helix}/Cargo.toml");
+          yaziCargo = builtins.fromTOML (builtins.readFile "${yazi}/Cargo.toml");
           component =
             id:
             let
@@ -753,23 +754,31 @@
 
           yaziPackage =
             assert yazi.rev == yaziIdentity.revision;
-            assert pkgs.yazi-unwrapped.version == yaziIdentity.version;
-            if !archive then pkgs.yazi-unwrapped else pkgs.yazi-unwrapped.overrideAttrs (old: {
-              # The vendored lua-src hands Lua's C files to cc in directory order, which
-              # differs between filesystems, so yazi's link order did between hosts.
-              postPatch = (old.postPatch or "") + ''
-                luaSrc=("$cargoDepsCopy"/*/lua-src-*)
-                test ''${#luaSrc[@]} = 1
-                patch -d "''${luaSrc[0]}" -p1 < ${./nix/lua-src-sorted-sources.patch}
-              '';
-              passthru = old.passthru // {
-                srcs = old.passthru.srcs // {
-                  code_src = yazi // {
-                    name = "source";
-                  };
-                };
+            assert lib.assertMsg (yaziCargo.workspace.package.version == yaziIdentity.version)
+              "Yazi manifest version does not match the selected Cargo workspace";
+            rustPlatform.buildRustPackage {
+              pname = "yazi";
+              inherit (yaziCargo.workspace.package) version;
+              src = yazi;
+              cargoLock = {
+                lockFile = "${yazi}/Cargo.lock";
+                outputHashes."ratatui-core-0.1.2" = "sha256-wbbG0PbGolztosfuXzVZ6MvgbDRfp8UqmRjvbCDyZFg=";
               };
-            });
+              cargoBuildFlags = [ "-p" "yazi-fm" "-p" "yazi-cli" ];
+              buildInputs = [ pkgs.rust-jemalloc-sys ];
+              env = {
+                VERGEN_GIT_SHA = builtins.substring 0 7 yazi.rev;
+                VERGEN_BUILD_DATE = builtins.concatStringsSep "-" (builtins.match "(.{4})(.{2})(.{2}).*" yazi.lastModifiedDate);
+              };
+              auditable = true;
+              doCheck = false;
+              meta = {
+                description = "Blazing fast terminal file manager written in Rust, based on async I/O";
+                license = lib.licenses.mit;
+                mainProgram = "yazi";
+                platforms = [ system ];
+              };
+            };
 
           # Eon's Helix is built without Steel (EON-C9), which nova-helix enables by
           # default. buildRustPackage reads buildNoDefaultFeatures and buildFeatures
@@ -875,12 +884,12 @@
             prepend_keymap = [
               { on = "<Enter>", run = "plugin smart-enter", desc = "Enter the hovered folder, else open as usual" },
               { on = "<Tab>", run = "plugin quick-search", desc = "Search recent folders" },
-              { on = "<BackTab>", run = "spot", desc = "Spot hovered file" },
               { on = "<S-Tab>", run = "spot", desc = "Spot hovered file" },
               { on = "<A-Enter>", run = "plugin tab-folder", desc = "Use the hovered or current folder for the tab" },
               { on = "<Esc>", run = "plugin close", desc = "Leave a selection, filter or find, else close" },
               { on = "<C-[>", run = "plugin close", desc = "Leave a selection, filter or find, else close" },
               { on = "<C-c>", run = "plugin close", desc = "Leave a selection, filter or find, else close" },
+              { on = "<C-s>", run = "escape --view", desc = "Cancel the ongoing search" },
               # Files has one search and one close.
               { on = "Z", run = "noop" },
               { on = "q", run = "noop" },
@@ -904,7 +913,7 @@
             return {
               entry = function()
                 local hovered = cx.active.current.hovered
-                ya.emit(hovered and hovered.cha.is_dir and "enter" or "open", {})
+                ya.emit(hovered and hovered.stat.is_dir and "enter" or "open", {})
               end,
             }
             EOF
@@ -1088,7 +1097,8 @@
             local target = ya.sync(function()
               local current = cx.active.current
               local hovered = current.hovered
-              return tostring(hovered and hovered.cha.is_dir and hovered.url or current.cwd)
+              local url = (hovered and hovered.stat.is_dir and hovered.url or current.cwd).physical
+              return url.spec.is_regular and tostring(url) or nil
             end)
 
             local function notify(content, level)
@@ -1156,7 +1166,11 @@
               act(function(_, id) return { "popup", "hide", id } end, function() ya.emit("quit", {}) end)
             end
 
-            function M:entry() M.set(target()) end
+            function M:entry()
+              local dir = target()
+              if not dir then return notify("Not a folder on disk", "error") end
+              M.set(dir)
+            end
 
             return M
             EOF
@@ -1167,8 +1181,8 @@
 
             local busy = ya.sync(function()
               local tab = cx.active
-              return tab.mode.is_visual or #tab.selected > 0 or tab.finder ~= nil
-                or tab.current.files.filter ~= nil or tab.current.cwd.is_search
+              return not tab.mode.is_normal or #tab.selected > 0 or tab.finder ~= nil
+                or tab.current.files.filter ~= nil or tab.current.cwd.spec.is_view
             end)
 
             function M:entry()
