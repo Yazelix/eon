@@ -1305,13 +1305,15 @@ The real-PTY program-status check reads the records through a
   keeps a `working` record and reads the foreground `other`; the request
   after the job returns drops it, advances the update sequence by one and
   reads `child`; a report after the return survives the next request.
-- A job reports `blocked` and leaves a writer in its group that keeps the PTY
-  full across the job's return, so the return lands inside a detached turn;
-  the turn ends there, the job's report is dropped and the shell's report
-  just after the return survives, over three rounds; each round's writer
-  marks the end of its output with a `done` report of its own. With the
-  turn's early end removed, the check failed in its first round in each of
-  three runs.
+- A job reports `blocked` and writes a burst of zero-scroll colored wide
+  graphemes that keeps Orbit inside a detached turn across the job's exit, so
+  the foreground return lands mid-turn; the turn ends there, the job's report
+  is dropped, and the shell's post-return `working` and `done` reports
+  (preceded by a CAN byte and 9 KiB of `\r` with `-opost`, exceeding Orbit's
+  8 KiB read buffer so no stale `other`-sampled read reaches them and no
+  background writer can interleave) survive, over three rounds. With the
+  turn's early end removed in `orbit/src/host.rs`, the check failed in all 5
+  of 5 stress runs (4 in round 1, 1 in round 2) and in the Nix check (round 1).
 - With the child flooding the PTY, 200 requests are each answered within the
   worker-stall bound of two seconds; the check prints their distribution.
   On 2026-10-22, on the x86_64 Linux development machine at a load average
