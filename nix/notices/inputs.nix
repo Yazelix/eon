@@ -87,9 +87,9 @@ let
     ];
   # Rune's root notice covers MIT crates that ship no local copy of those terms.
   # The archive retains crate-local terms, including rune-tiny-skia-path's BSD-3-Clause.
-  runeSource = "git+https://github.com/Yazelix/eon-rune?rev=887d73225d9f78a546d062c410451d2f87f331c8#887d73225d9f78a546d062c410451d2f87f331c8";
+  runeSource = "git+https://github.com/Yazelix/eon-rune?rev=8d3eac9aa2302f096e3e9236c9652f9ba1bac0b9#8d3eac9aa2302f096e3e9236c9652f9ba1bac0b9";
   runeLicense = pkgs.fetchurl {
-    url = "https://raw.githubusercontent.com/Yazelix/eon-rune/887d73225d9f78a546d062c410451d2f87f331c8/LICENSE";
+    url = "https://raw.githubusercontent.com/Yazelix/eon-rune/8d3eac9aa2302f096e3e9236c9652f9ba1bac0b9/LICENSE";
     hash = "sha256-sf5pr+L2/giE78iTbatpu986MZs4KKll7hME+9amACE=";
   };
   # Shipping Venus and the Rune preview build the same crate with different features.

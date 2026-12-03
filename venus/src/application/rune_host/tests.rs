@@ -1405,7 +1405,7 @@ fn dialog_host(geometry: Geometry) -> (Host, wgpu::Device, wgpu::Queue) {
     let mut renderer = Renderer::hosted(
         device.clone(),
         queue.clone(),
-        rune::render::OFFSCREEN_FORMAT,
+        rune::render::OFFSCREEN_FORMAT_LINEAR,
         size,
         geometry.scale,
         fonts,
@@ -1438,7 +1438,7 @@ fn encode_dialog(
     refuse: bool,
 ) {
     let size = rt.state.geometry.unwrap().size;
-    let format = rune::render::OFFSCREEN_FORMAT;
+    let format = rune::render::OFFSCREEN_FORMAT_LINEAR;
     let mut ui = rune::render::Renderer::new(device, format);
     ui.set_srgb_blend(false);
     let target = rune::render::Offscreen::with_format(device, size.0, size.1, format);
@@ -2776,6 +2776,7 @@ fn canonical_workspace_slots_follow_snapshot_zoom_and_popup_without_motion() {
                             mark: EFFECT_BASE + mark,
                             data: instance.uv,
                             scale: instance.params[3],
+                            opacity: 1.0,
                             format: wgpu::TextureFormat::Rgba8Unorm,
                             origin: [0.0; 2],
                             size: [width, height],
@@ -2815,7 +2816,7 @@ fn read_back(
     size: (u32, u32),
     paint: &mut dyn FnMut(&mut wgpu::CommandEncoder, &wgpu::TextureView),
 ) -> Vec<u8> {
-    let format = rune::render::OFFSCREEN_FORMAT;
+    let format = rune::render::OFFSCREEN_FORMAT_LINEAR;
     let target = rune::render::Offscreen::with_format(&gpu.device, size.0, size.1, format);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     paint(&mut encoder, &target.view);
@@ -2835,7 +2836,8 @@ struct Readback<'a> {
 
 impl<'a> Readback<'a> {
     fn new(gpu: &'a rune::render::Gpu, size: (u32, u32), runtime: &rune::Runtime<Host>) -> Self {
-        let mut ui = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+        let mut ui =
+            rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT_LINEAR);
         ui.set_srgb_blend(false);
         let compositor = HostCompositor::new(&runtime.state.frames);
         Self {
@@ -2859,14 +2861,15 @@ impl<'a> Readback<'a> {
                 queue: &gpu.queue,
                 target,
                 encoder,
-                format: rune::render::OFFSCREEN_FORMAT,
+                format: rune::render::OFFSCREEN_FORMAT_LINEAR,
                 ui,
                 rt: runtime,
                 size: *size,
                 dt: 0.0,
                 update_ms: 0.0,
             };
-            frame.rt.state.identity = Some((frame.device_key(), rune::render::OFFSCREEN_FORMAT));
+            frame.rt.state.identity =
+                Some((frame.device_key(), rune::render::OFFSCREEN_FORMAT_LINEAR));
             compositor.render_frame(&mut frame).unwrap();
         })
     }
@@ -2917,7 +2920,7 @@ fn partitioned_workspace_pixels_match_the_full_venus_painter() {
 
     let gpu = rune::render::Gpu::headless();
     let size = (1280, 800);
-    let format = rune::render::OFFSCREEN_FORMAT;
+    let format = rune::render::OFFSCREEN_FORMAT_LINEAR;
     let mut host = busy_host(|| {});
     let look = crate::render::HostedLook {
         background_opacity: 0.8,
@@ -2955,6 +2958,7 @@ fn partitioned_workspace_pixels_match_the_full_venus_painter() {
         }],
     });
     let mut runtime = rune::Runtime::new(host, view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    runtime.set_srgb_blend(false);
     let mut readback = Readback::new(&gpu, size, &runtime);
     let mut parent = renderer();
     for popup in [false, true] {
@@ -3415,7 +3419,7 @@ impl HeadingRig {
 
     /// A rig whose renderer captures heading controls for Rune, or paints them itself.
     fn capturing(mut host: Host, headings: bool) -> Self {
-        let (size, format) = (NATIVE.size, rune::render::OFFSCREEN_FORMAT);
+        let (size, format) = (NATIVE.size, rune::render::OFFSCREEN_FORMAT_LINEAR);
         let (device, queue) = wgpu::Device::noop(&Default::default());
         let mut fonts = FontSetup::with_directories(&FontSettings::default(), None).unwrap();
         let font = fonts.rune_dialog_font().unwrap();
@@ -3443,6 +3447,7 @@ impl HeadingRig {
             rune::Env::new(true, 1.0),
         );
         rt.track_marks = true;
+        rt.set_srgb_blend(false);
         let target = rune::render::Offscreen::with_format(&device, size.0, size.1, format);
         let mut ui = rune::render::Renderer::new(&device, format);
         ui.set_srgb_blend(false);
@@ -3494,7 +3499,7 @@ impl HeadingRig {
 
     /// The view and compositor of one frame, whose receipt stays staged.
     fn render(&mut self, shift: bool) {
-        let format = rune::render::OFFSCREEN_FORMAT;
+        let format = rune::render::OFFSCREEN_FORMAT_LINEAR;
         self.rt.frame(0.0);
         if shift {
             let window = self.rt.state.rune_window().unwrap();
@@ -4059,11 +4064,14 @@ fn a_tooltip_taking_the_pill_keeps_the_hovered_hide_attested() {
 fn device_loss_rebuilds_the_rune_headings() {
     let mut rig = HeadingRig::new(busy_host(|| {}));
     for format in [
-        rune::render::OFFSCREEN_FORMAT,
+        rune::render::OFFSCREEN_FORMAT_LINEAR,
         wgpu::TextureFormat::Rgba8Unorm,
     ] {
         rig.frames(3);
-        assert!(rig.attested(), "the headings never attested on {format:?}");
+        assert!(
+            rig.attested(),
+            "the headings never attested before the loss to {format:?}"
+        );
         assert_eq!(Some(rig.bound()), window_headings(&rig.rt.state));
         rig.lose_device(format);
     }
@@ -4849,7 +4857,7 @@ fn heading_parity(
             "{name}: scale {scale} is above {highest}, the highest the ring and curve tolerances hold at"
         ));
     }
-    let format = rune::render::OFFSCREEN_FORMAT;
+    let format = rune::render::OFFSCREEN_FORMAT_LINEAR;
     let size = row.size;
     let renderer = |fonts| {
         Renderer::hosted_with_look(
@@ -4888,6 +4896,7 @@ fn heading_parity(
     let logical = (size.0 as f32 / scale as f32, size.1 as f32 / scale as f32);
     let mut runtime = rune::Runtime::new(host, view, logical, rune::Env::new(true, scale as f32));
     runtime.track_marks = true;
+    runtime.set_srgb_blend(false);
     let mut readback = Readback::new(gpu, size, &runtime);
     // The first frame binds the capture; the next draws it.
     let mut preview = present_frames(&mut runtime, &mut readback, 3);

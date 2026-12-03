@@ -121,7 +121,7 @@ impl Probe {
     }
 }
 
-const OFFSCREEN: wgpu::TextureFormat = rune::render::OFFSCREEN_FORMAT;
+const OFFSCREEN: wgpu::TextureFormat = rune::render::OFFSCREEN_FORMAT_LINEAR;
 
 fn packaged_fonts() -> FontSetup {
     FontSetup::with_directories(
@@ -186,7 +186,8 @@ fn parent_frame(gpu: &rune::render::Gpu, parent: &mut Renderer, entry: &mut Entr
     entry.sync_images(parent);
     prepare_parent(parent, entry.scene(), entry.generation, true);
     let size = parent.size();
-    let target = rune::render::Offscreen::new(&gpu.device, size.width, size.height);
+    let target =
+        rune::render::Offscreen::with_format(&gpu.device, size.width, size.height, OFFSCREEN);
     read_parent(gpu, parent, &target, true)
 }
 

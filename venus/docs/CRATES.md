@@ -125,7 +125,7 @@ for one zero-payload semantic action without a new dependency or adapter.
 
 - **Selected shape:** winit 0.30.13 with Wayland, dynamic Wayland loading, and
   raw-window-handle 0.6 only, patched to exact `Yazelix/winit-0.30` commit
-  `c7b36f8a72c1bcb43d21343b02d6b625889a871f` (branch `eon-rune-winit-5986ab76`)
+  `f49b5985ed344b4c548c1270274dc560cefb31fa` (branch `eon-rune-winit-59471bc8`)
 - **Status:** Active on native Linux Wayland
 - **Owner consequence:** The host owns window and event-loop lifecycle, native input and IME
   collection, compositor blur protocol selection, resize, surface recovery, socket
@@ -135,7 +135,8 @@ for one zero-payload semantic action without a new dependency or adapter.
   Replace the patch with the first accepted stable winit containing the
   background-effect backport, marked-text source-transition correction,
   the Wayland precision scroll fix, and the Rune APIs below (macOS IME,
-  Wayland wake and frame, macOS launch); a winit without them breaks the
+  Wayland wake and frame, macOS launch, `wayland_wm_state` and
+  `reap_closed_wayland_windows`); a winit without them breaks the
   `candidate-rune` build.
 - **Rune APIs:** `c7b36f8a` (eon-yp6vg.47, pinned by eon-yp6vg.57)
   descends from the Wayland precision scroll commit `c1dacc9d` and adds only
@@ -150,6 +151,39 @@ for one zero-payload semantic action without a new dependency or adapter.
   and the post-landing mac-proof. A later pin keeps `c7b36f8a` in
   its ancestry (`git merge-base --is-ancestor`) and repeats the split-axis
   and compact-frame scroll regressions.
+- **Wayland backports for Rune `59471bc8e`:** `f49b5985` (eon-yp6vg.73) is
+  `c7b36f8a` plus four Wayland-only commits from Rune's vendored winit, each
+  naming its Rune source: the WM state from the latest configure
+  (`WindowExtWayland::wayland_wm_state`, #2283), `current_monitor` skipping
+  outputs the compositor removed and waking on output changes (#2409), one
+  monitor entry per output (#2634), and
+  `ActiveEventLoopExtWayland::reap_closed_wayland_windows` (#2739). Shipping
+  Venus calls none of the new APIs but runs six changed paths:
+  1. A configure that changes only the decoration mode or the WM
+     capabilities counts as a resize. Venus drops the same-size `Resized`
+     once initial scale admission is done and the renderer metrics still
+     match.
+  2. A window on an output the compositor removed without
+     `wl_surface.leave` no longer reports it as its monitor, which Venus
+     reads for startup scale admission.
+  3. Entering or leaving an output wakes the loop (`AboutToWait`) even
+     without a resize.
+  4. `run_on_demand` (behind `run_app`) reaps windows the application
+     dropped before its final roundtrip. Venus keeps its window until
+     `run_app` returns, so there is nothing to reap.
+  5. Wayland `WindowId`s come from a per-loop counter instead of the
+     `wl_surface` proxy address. All 15 former address sites (keyboard,
+     pointer, touch, text input, state, window) look the surface up and
+     skip one with no live window.
+  6. A text-input `done` takes its pending commit and preedit before the
+     window lookup, so a batch for a reaped window is dropped instead of
+     reaching the next one. Event order for a live window is unchanged.
+
+  Evidence for `f49b5985` is in the eon-yp6vg.73 proof record: winit's
+  26 Wayland tests, including the split-axis and compact-frame scroll
+  regressions; `git merge-base --is-ancestor c7b36f8a f49b5985`; and, on
+  the Eon candidate tree, the native Sway tests, Tier 1 and
+  `rune_recovery_native`.
 
 ### GPU and text
 
@@ -397,48 +431,54 @@ dependency decision does not establish public-distribution proof.
   (eon-yp6vg.54) removes the feature.
   `gpu-recovery-proof` enables the isolated native fault-injection harness.
 - **Source:** `https://github.com/Yazelix/eon-rune` at
-  `887d73225d9f78a546d062c410451d2f87f331c8` (tree
-  `2572f2bf6d65d7d7c5c4e2c0de6d987b7ad8847a`, protected branch `eon-pin-octk1-f2`,
-  which the lead fast-forwards from `3f795ac2` before this pin lands), a
-  direct child of `3f795ac2` (tree `d26d5dfb`), itself a direct child of
-  `a865358c` (tree `9f2a0ab2`, protected branch
-  `eon-pin-yp6vg-68-v2`), itself a direct child of `ffe13280`
-  (`eon-pin-yp6vg-78-v2`), itself a direct child of `3bff6449`
-  (`eon-pin-yp6vg-83`) and based on the upstream `5986ab76` rebase from eon-yp6vg.67.
-  `a865358c` bounds every Wayland pipe one clipboard worker call reads by a
-  fixed 5 s deadline, so a stalled provider ends that read with
-  `HostFailure` instead of holding later reads and writes (eon-yp6vg.68).
-  On macOS, `3f795ac2` makes the first window inside
-  `applicationWillFinishLaunching:` only when the task starts with the default
-  role Launch Services gives the apps it starts, a launch heuristic: the timing
-  follows the task's initial role, not how the process was started. A process
-  its parent execs (`venus-rune-candidate` from `eon window new --rune-preview`,
-  and test workers) starts with no role, so it makes the window after AppKit
-  finishes launching (eon-octk1); one that `execve`s in place keeps whatever
-  role it had. The early window let the window server name such a process front
-  before AppKit took the activation. `RUNE_WINDOW_AFTER_LAUNCH` still keeps
-  every launch late.
-  `887d7322` drops the `rune-launch-display` thread, whose only call was
-  `CGMainDisplayID`. With that thread, a rare launch never became active; on
-  CI without it, none has. The mechanism is not known (eon-octk1).
+  `8d3eac9aa2302f096e3e9236c9652f9ba1bac0b9` (tree
+  `0540ae023901bf9370f111420e6833679ca6e25d`, protected branch
+  `eon-pin-yp6vg-73`): the fork stack of `887d7322` (`eon-pin-octk1-f2`), that
+  is `a865358c` (`eon-pin-yp6vg-68-v2`) and the two eon-octk1 macOS launch
+  patches, rebased linearly onto upstream `anomalyco/rune` `59471bc8e`
+  (eon-yp6vg.73). Each fork patch was re-applied, folded, or dropped where an
+  upstream change covers it, checked with `git range-diff`. Upstream now
+  supplies the macOS Quit request and reply mechanism (`on_quit_request` and
+  `QuitResponse` from #2310, `QuitReason` from #2926). Venus keeps the VEN-C8
+  policy: it decides when to prompt, detach or quit. The fork's own copy of the
+  mechanism was dropped after upstream's real-AppKit `macos_quit_request`
+  harness and its 12 quit unit tests passed on a native macos-15 run of Eon's
+  pair (this Rune's parent `96d5310f` with winit `f49b5985`). No Venus-level
+  macOS Quit run covers the Rune preview yet. Upstream also
+  owns window geometry reports (#2170) and skips present on a lost device
+  (#2401).
+  Every Wayland pipe one clipboard worker call reads shares a fixed 5 s
+  deadline, so a stalled provider ends that read with `HostFailure` instead
+  of holding later reads and writes (eon-yp6vg.68).
+  On macOS, `96d5310f` (`3f795ac2` before the rebase) makes the first window
+  inside `applicationWillFinishLaunching:` only when the task starts with the
+  default role Launch Services gives the apps it starts, a launch heuristic:
+  the timing follows the task's initial role, not how the process was started.
+  A process its parent execs (`venus-rune-candidate` from
+  `eon window new --rune-preview`, and test workers) starts with no role, so it
+  makes the window after AppKit finishes launching (eon-octk1); one that
+  `execve`s in place keeps whatever role it had. The early window let the
+  window server name such a process front before AppKit took the activation.
+  `RUNE_WINDOW_AFTER_LAUNCH` still keeps every launch late.
+  `8d3eac9a` (`887d7322` before the rebase) drops the `rune-launch-display`
+  thread, whose only call was `CGMainDisplayID`. With that thread, a rare
+  launch never became active; on CI without it, none has. The mechanism is
+  not known (eon-octk1).
   Both patches are Eon's own. Each drops at the weekly rebase only if upstream
   makes the same change.
   The AccessKit projection supports opt-in clip viewports, read-only scroll
   metadata, and explicit selection and expansion state (eon-yp6vg.79).
-  Ancestor `a521039c57e61715f0d4eecdee45b94383c003c1` (protected branch
-  `eon-pin-yp6vg-74`) carries the per-device GPU loss signal for eon-yp6vg.74.
+  A native frame carries the per-device GPU loss signal
+  (`Frame::device_loss()`, eon-yp6vg.74).
   Views can mount native accessibility proxies while an assistive client is
-  active and delegate Click and Focus through Rune (`0ec56152`, eon-yp6vg.81).
-  `3bff6449` is a direct child of `0ec56152` and lets a Wayland
-  window present on the replacement GPU while a frame callback the lost
-  frame requested is still outstanding (eon-yp6vg.83).
-  On all platforms, `render.rs` gates submission through `admits_present`,
-  which requires `!gpu.loss.is_lost() && !failed_on(gpu)`, and `draw.rs` routes
-  an aborted lost frame through `lost_present` under the Recover policy.
+  active and delegate Click and Focus through Rune (eon-yp6vg.81).
+  A Wayland window presents on the replacement GPU while a frame callback the
+  lost frame requested is still outstanding, and paints once at turn end
+  when present is admitted again (eon-yp6vg.83).
   The turn-end recovery paint is Wayland-specific. Darwin's native Metal
   recovery proof uses the post-landing `mac-proof` `appkit-events-recovery:rune`
   scenario.
-  `ffe13280` adds `WindowHandle::request_attention` (eon-yp6vg.78), the attention-only
+  `WindowHandle::request_attention` (eon-yp6vg.78) is the attention-only
   request Venus sends for Present (VEN-C14). Rune makes no focus, raise or
   restore call for it, and on Wayland the compositor decides its effect.
   Upstream anomalyco/rune has no attention-only request. The patch drops
@@ -472,16 +512,19 @@ dependency decision does not establish public-distribution proof.
   | `sctk-adwaita` | frame corners and early settings read | not selected in the CSD-free graph |
   | `accesskit_atspi_common` | AT-SPI item roles | not applied: keep the shared shipping graph |
   | `accesskit_windows` | Windows only | not applied |
-  | `winit` | Windows taskbar and placement; macOS IME APIs (`set_ime_text`, `take_ime_clauses`, `take_ime_replacement`); Wayland finger and continuous scroll gain ×12 | IME APIs applied: root winit `c7b36f8a` (eon-yp6vg.47/.57) has them. Taskbar and placement not applied (Windows only). Scroll gain not applied: root winit `c7b36f8a` lacks it. Root winit is shared with shipping Venus, so the decision is eon-yp6vg.7.2's |
+  | `winit` | Windows taskbar and placement; macOS IME APIs (`set_ime_text`, `take_ime_clauses`, `take_ime_replacement`); Wayland finger and continuous scroll gain ×12; Wayland WM state, output filtering, monitor dedupe and closed-window reaping; macOS keys after an IME commit (#2763); Wayland text input across seat changes (#2746); macOS swipe buttons | IME APIs and the four Wayland backports applied: root winit `f49b5985` (eon-yp6vg.47/.57/.73) has them. #2763 and #2746 not applied: each changes shipping Venus and needs its own IME proof (eon-yp6vg.84 and eon-yp6vg.85). Swipe buttons not applied (a product decision). Taskbar and placement not applied (Windows only). Scroll gain not applied: root winit `f49b5985` lacks it. Root winit is shared with shipping Venus, so the decision is eon-yp6vg.7.2's |
   | `accesskit_macos` | `AXHeading`, a main-thread borrow panic guard, text runs past 64 KiB | not applied. A root patch would change shipping Darwin Venus's `accesskit_macos 0.27.2`. Gap for Darwin qualification (eon-yp6vg.58) |
 
   `rune-tiny-skia-path` is vendored from the same rev and carries its own
   BSD-3-Clause license.
-- **Lock:** 484 packages. The candidate reevaluates the Rune source packages
+- **Lock:** 497 packages. The candidate reevaluates the Rune source packages
   and adds the preview-only `stacker`/`psm` chain, with
   `ar_archive_writer`/`object` as host build dependencies. Existing shared
   package versions and checksums are preserved. The lock retains unselected
-  X11 packages through target-specific dependencies.
+  X11 packages through target-specific dependencies, and since `96d5310f`
+  Rune's Android, Windows and Emscripten ones (`accesskit_android`, wgpu's
+  GLES backend with `glow` and `khronos-egl`, `windows-registry`,
+  `wgpu-core-deps-emscripten`), which no Eon target selects.
 - **Versions:** in the original 7.6 pin, each added crates.io package
   is set to the version in Rune's own lock, the versions eon-yp6vg.46
   qualified. The minimal resolution chose `image 0.25.9` for the workspace's

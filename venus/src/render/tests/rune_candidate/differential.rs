@@ -447,7 +447,7 @@ fn replay(
             if resized {
                 targets = None;
             }
-            let target = |()| rune::render::Offscreen::new(device, w, h);
+            let target = |()| rune::render::Offscreen::with_format(device, w, h, OFFSCREEN);
             let [a, b] = targets.get_or_insert_with(|| [(); 2].map(target));
             let points = (w as f32 / scale, h as f32 / scale);
             rt.update(|state, tx| {
