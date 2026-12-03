@@ -2238,6 +2238,23 @@ fn preview_live(p: &Scenario, pane: &str, tag: &str, log: &mut Log, end: Instant
     }
 }
 
+fn preview_adapter(frames: impl Read, pid: u32) -> Option<String> {
+    // A killed presenter may leave an incomplete row before the final client's receipt.
+    BufReader::new(frames.take(8 * 1024 * 1024))
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter_map(|row| serde_json::from_slice::<Value>(&row).ok())
+        .find_map(|row| {
+            if row["v"] != 2 || row["kind"] != "start" || row["pid"] != pid {
+                return None;
+            }
+            row["adapter"]
+                .as_str()
+                .filter(|adapter| !adapter.trim().is_empty())
+                .map(str::to_owned)
+        })
+}
+
 fn rune_preview_body(
     p: &mut Scenario,
     sw: &mut Option<mac::Switched>,
@@ -2254,7 +2271,15 @@ fn rune_preview_body(
         p.show_backdrop(LIGHT, log)?;
         p.desktop = Some(p.capture("desktop", log, end)?);
     }
+    let frames = (!p.personal_mac)
+        .then(|| fs::canonicalize(&p.evidence))
+        .transpose()
+        .map_err(failed)?
+        .map(|dir| dir.join("rune-preview-frames.jsonl"));
     let mut new = p.eon(&["window", "new", "--no-anima", "--rune-preview"]);
+    if let Some(frames) = &frames {
+        new.env("EON_VENUS_FRAME_TIMINGS", frames);
+    }
     let out = succeed(log, new.arg("--dir").arg(p.work()), end, true)?;
     let id = String::from_utf8_lossy(&out).trim().to_owned();
     let id_ok = owned_window(&p.runtime, &id).is_some();
@@ -2381,6 +2406,13 @@ fn rune_preview_body(
     let _ = until(settled, || {
         Ok(p.survivors(log, settled)?.is_empty().then_some(()))
     });
+    if let Some(frames) = frames {
+        let adapter = preview_adapter(File::open(&frames).map_err(failed)?, pid3)
+            .ok_or_else(|| Failure::Check(format!("no frame adapter for Rune preview {pid3}")))?;
+        log.line(&format!(
+            "mac-proof: Rune preview adapter for {pid3}: {adapter}"
+        ));
+    }
     let skip = match &p.screen {
         Err(r) => Some(format!("needs {}: {r}", Need::Screen.as_str())),
         Ok(()) => auto_skip,
@@ -3891,6 +3923,18 @@ mod tests {
         assert_eq!(attention_after(before, seen), None);
         assert_eq!(attention_after(before, seen + 1), None);
         assert!(matches!(failed_while("why", Failure::Timeout), Failure::Check(w) if w == "why"));
+    }
+
+    #[test]
+    fn preview_adapter_uses_the_final_presenter_receipt() {
+        let frames = b"{\"v\":2,\"kind\":\"start\",\"pid\":10,\"adapter\":\"earlier\"}\n\
+                       {\"v\":2,\"kind\":\"start\",\"pid\":20,\"adapter\":\n\
+                       {\"v\":1,\"kind\":\"start\",\"pid\":20,\"adapter\":\"old schema\"}\n\
+                       {\"v\":2,\"kind\":\"start\",\"pid\":20,\"adapter\":\" \"}\n\
+                       {\"v\":2,\"kind\":\"frame\",\"pid\":20,\"adapter\":\"wrong kind\"}\n\
+                       {\"v\":2,\"kind\":\"start\",\"pid\":20,\"adapter\":\"Metal\"}\n";
+        assert_eq!(preview_adapter(&frames[..], 20).as_deref(), Some("Metal"));
+        assert_eq!(preview_adapter(&frames[..], 30), None);
     }
 
     #[test]
