@@ -7,11 +7,12 @@ Website: [eonterm.com](https://eonterm.com)
 
 ![Glowing violet three-fold Eon loop](assets/eon.png)
 
-Eon is an agentic development environment (ADE): the terminal for humans and
-agents to work together. It is a native Wayland workspace for long-running
-work such as coding agents, builds, servers and editors. Its **terminals keep running after you detach the window** with
-Alt+Shift+D. Run `eon window attach` and every tab, pane and terminal is
-where you left it.
+Eon is an open-source ([Apache-2.0](LICENSE)) terminal for humans and agents to
+work together, with a native Linux desktop on Wayland built for running fleets
+of AI coding agents. Press Alt+Shift+D to detach a window while its terminals
+keep running, and return with `eon window attach`. Apple Silicon macOS 14+ runs
+as an early Nix [preview](#status-and-limits). SSH remote workspaces are the
+first milestone after the beta.
 
 ## Demo
 
@@ -19,25 +20,23 @@ where you left it.
 
 ## Why Eon
 
-`eon agent` chooses and runs coding-agent subscriptions using rota's existing
-commands on Linux; see [Agent commands](docs/USAGE.md#agent-commands).
-
-- **Detach the window, keep the work.** [Orbit](orbit/README.md) runs each
-  terminal's process and state apart from the window. Alt+Shift+D detaches;
-  `eon window attach` returns to the same terminals. Closing the window quits
-  it, and `eon window stop` ends a detached window's terminals when you choose.
-- **Made for coding agents.** Each tab has an Agent popup (**Alt+Shift+L**) that
-  starts the first installed of Codex, Grok, OpenCode, Pi or Claude and keeps
-  its session while hidden. When you're signed in, Codex and Claude quota appear
-  in the top bar.
-- **A tab per project.** Each tab starts in a directory you pick with Zoxide
-  quick search or in Yazi, and that Yazi stays as the tab's Files popup. New
-  panes open there, and the tab's Git popup runs LazyGit in it.
-- **One pinned tool set.** Nushell, Helix, Yazi, LazyGit and Anima are pinned
-  together, so every install gets the same tools.
-- **One terminal emulator, natively drawn.** Unlike tmux inside another
-  terminal, one emulator owns each terminal's state, and
-  [Venus](venus/README.md) draws it with `wgpu` on Vulkan.
+- The bar shows Codex and Claude [quota](docs/CONFIGURATION.md#agent-quota) from
+  your signed-in accounts; Google quota is opt-in and uses your signed-in `agy`.
+  On Linux, [`eon agent`](docs/USAGE.md#agent-commands) admits launches and
+  headless runs against live quota and project caps.
+- Alt+Q opens the [attention inbox](docs/USAGE.md#attention-inbox) (Alt+G jumps
+  across sessions) for agents needing input, in error or finished. Eon tracks
+  [background work](docs/USAGE.md#agent-sidebar) while processes an agent
+  started outlive its turn. [`eon pane send`](docs/USAGE.md#sending-to-a-terminal)
+  refuses input while you type.
+- Helix, Yazi, LazyGit and Nushell ship pinned together. Each tab starts in a
+  folder you pick with Zoxide or Yazi, and its Files, Git, Editor and Agent
+  popups open there.
+- [Orbit](orbit/README.md) runs each terminal's process and state outside the
+  window. Closing the window quits it; Alt+Shift+D detaches, and
+  `eon window stop` ends a detached window.
+- One emulator owns each terminal's state, and [Venus](venus/README.md) draws it
+  with `wgpu` on Vulkan on Linux Wayland.
 
 ## Get started
 
