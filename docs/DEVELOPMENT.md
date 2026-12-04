@@ -687,6 +687,20 @@ Below 20 samples the p95 is the slowest sample.
 Samples are the data; the summaries are recomputed from them. The `pty` layer
 counts `pty_bytes` and `pty_reads`.
 
+### When a run needs a quiet window
+
+On a shared machine, reserve a quiet window only for wall-clock timing
+comparisons between revisions or subjects. These include Tier 2
+`eon-bench gate` and its baseline recording, terminal and multiplexer timing
+comparisons, and Venus frame measurements and logger-off controls. The same
+rule applies when comparing `floor`, `orbit` or idle `response` timings.
+Prepare benchmark artifacts before the window.
+
+Run Tier 1 frame invariants, `frames --mode check` and other functional checks,
+the `memory` suite and one-window memory measurements, `response --pressure`
+and other runs that generate their own load, and loaded flake and race
+reproductions at normal resource caps without a quiet-window booking.
+
 ### Output regression gate
 
 Run Tier 1 with `nix develop -c eon-test -p eon-bench --profile bench-gate --no-tests=fail`. Darwin `workspace-tests` includes it.
@@ -751,8 +765,8 @@ release bench before the quiet window. Use that bench for both runs so they
 share the same cell keys. Record the parent into a fresh baseline. Find the
 parent Orbit executable in its package's `bin/` directory. `--source-tree`
 identifies the measured build. The receipt records the bench build separately.
-On a shared machine, get a coordinator's quiet grant and run timing commands
-through its heavy wrapper with the granted exemption.
+On a shared machine, record the baseline and run the gate in a
+[quiet window](#when-a-run-needs-a-quiet-window).
 
 ```sh
 baseline_dir="${XDG_STATE_HOME:-$HOME/.local/state}/eon-bench"
@@ -844,8 +858,9 @@ Eon similarly uses its excluded diagnostic presentation to establish its first
 grid, then detaches it before output.
 
 `--settle-ms` defaults to 1000; `--deadline` bounds each subject launch at
-300 s. Shared `--max-load`, `--load-wait` and `--cpus` controls apply. No quiet
-window is reserved, and actual load is recorded beside each sample/snapshot.
+300 s. Shared `--max-load`, `--load-wait` and `--cpus` controls apply. Memory
+measurements need no quiet window. The suite records load with each sample
+and snapshot.
 Before isolation, `live-artifacts.json` records observed live executable-path
 and backing-inode matches for the candidate Orbit/eonbase binaries (Nix may
 hardlink identical executables under different store paths). Other mappings and background
@@ -1156,8 +1171,9 @@ nix run .#bench -- terminals --eon CANDIDATE/bin/eon --out NEW_DIR \
   --cpus 2,4,6,8 --max-load 8 --load-wait 10 --deadline 180
 ```
 
-The hardware cohort uses `--renderer /dev/dri/renderD128`; use a fresh output
-directory for each cohort and the coordinator's granted quiet window.
+The hardware cohort uses `--renderer /dev/dri/renderD128`. Use a fresh output
+directory and a [quiet window](#when-a-run-needs-a-quiet-window) for each
+timing cohort.
 This compares Eon, foot, Alacritty, kitty, Ghostty and WezTerm on the shared
 headless launcher. The bench closure pins reference binaries through the
 flake's nixpkgs lock, and Herdr's official app/core binary archives by version
@@ -1446,8 +1462,8 @@ needs becomes unreadable, or when telemetry falls more than 5 s behind or
 cannot be written. A failed telemetry write fails a run without pressure
 too. The tool
 needs no root, IO controller, sysctl, swap or scheduler change, and does not
-use `ionice`, which has no effect under kyber. Pressure runs share the
-machine: schedule them through the coordinator's quiet window or a VM.
+use `ionice`, which has no effect under kyber. Pressure runs generate their own
+load and run at normal caps without a quiet-window booking.
 
 ### Venus frames and idle CPU
 
@@ -1469,10 +1485,10 @@ BENCH/bin/eon-bench frames --eon edge=CANDIDATE/bin/eon \
 Correctness checks and captures use the coordinator's heavy wrapper. Frames
 refuses excessive load immediately and never waits while holding that slot;
 measurement/control samples must pass the gate at both recorded load boundaries.
-The shared `--load-wait` flag does not apply here. A timed
-run requires its booked quiet slot and the same wrapper with the granted
-`HEAVY_QUIET_EXEMPT=1`; never benchmark on a busy machine. After the untimed
-check, use `--mode measure`, omit `--quick`, and keep the recorded conditions.
+The shared `--load-wait` flag does not apply here. Use a
+[quiet window](#when-a-run-needs-a-quiet-window) for `--mode measure` and
+`--mode control`. After the untimed check, use `--mode measure`, omit
+`--quick`, and keep the recorded conditions.
 `--eon`, `--revision` and `--candidate-tree` accept a second matching label to
 interleave two candidates within each cell and round in the same booking.
 The bench tree is independent of both candidate trees. Preserve all artifacts
@@ -1522,7 +1538,7 @@ private Venus PID and actual selected adapter; its clean-shutdown footer counts
 all successful presentations, including dropped final rows. The last presentation
 before measurement must include the fixture's selected revision. Compare matched
 `--mode control` CPU/completion observations with the logger disabled in the same
-quiet booking to quantify its overhead; control supplies no frame statistics.
+quiet window to quantify its overhead; control supplies no frame statistics.
 Stage tracing is disabled in both modes. A clean exit, zero reported loss, one
 start/footer, and one frame row per successful presentation are required. Logger
 errors, malformed/truncated rows, missing tail rows or an incomplete cell withhold
