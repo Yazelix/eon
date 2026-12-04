@@ -221,13 +221,27 @@ fn executable(path: &Path, source: impl AsRef<[u8]>) {
 fn persistent_venus_executable(path: &Path) {
     executable(
         path,
-        "#!/bin/sh\nwhile [ ! -e \"$EON_TEST_STOP\" ]; do sleep 0.01; done\n",
+        "#!/bin/sh\ncase \"$EON_VENUS_PRESENTATION_CONTROL\" in stdin-ready-focus-v2) printf ready-v1;; esac\nwhile [ ! -e \"$EON_TEST_STOP\" ]; do sleep 0.01; done\n",
+    );
+}
+
+fn admitting_venus_executable(path: &Path) {
+    executable(
+        path,
+        "#!/bin/sh\n[ -n \"$EON_TEST_VENUS_PID\" ] && printf '%s' \"$$\" > \"$EON_TEST_VENUS_PID\"\ncase \"$EON_VENUS_PRESENTATION_CONTROL\" in stdin-ready-focus-v2) printf ready-v1;; esac\nexec cat >/dev/null\n",
+    );
+}
+
+fn detached_venus_executable(path: &Path) {
+    executable(
+        path,
+        "#!/bin/sh\ncase \"$EON_VENUS_PRESENTATION_CONTROL:$*\" in stdin-ready-focus-v2:*--workspace*) head -c 1 >/dev/null; printf ready-v1;; stdin-ready-focus-v2:*) printf ready-v1;; esac\n",
     );
 }
 
 fn configure_mock_desktop(config: &Path) {
     fs::create_dir_all(config).unwrap();
-    // These lifecycle mocks do not implement native font admission.
+    // Skip default font fallbacks and Anima so mock desktops start deterministically.
     fs::write(
         config.join("config.toml"),
         "[terminal]\nfont_fallbacks = []\n\n[anima]\nenabled = false\n",
@@ -5510,11 +5524,6 @@ fn anima_window() -> (PairWindow, TestProcess) {
         "[terminal]\nfont_fallbacks = []\n\n[anima]\nenabled = true\nduration_seconds = 3\n",
     )
     .unwrap();
-    // Anima waits for a ready Venus.
-    executable(
-        &window.root.join("venus"),
-        "#!/bin/sh\nprintf '%s' \"$$\" > \"$EON_TEST_VENUS_PID\"\nprintf ready-v1\ncat >/dev/null\n",
-    );
     let supervisor = window.spawn(&[]);
     let launch = window.pair_launch("terminal-2");
     assert!(
@@ -7739,10 +7748,7 @@ fn stop_accounts_for_late_ready_pair_and_retains_partial_cleanup_owner() {
     executable(&bin.join("eon-files"), "#!/bin/sh\ncat\n");
     executable(&bin.join("eon-nu"), "#!/bin/sh\ncat\n");
     managed_orbit_executable(&orbit);
-    executable(
-        &venus,
-        "#!/bin/sh\nprintf '%s' \"$$\" > \"$EON_TEST_VENUS_PID\"\nexec cat >/dev/null\n",
-    );
+    admitting_venus_executable(&venus);
     let binary = Path::new(env!("CARGO_BIN_EXE_eon"));
     let mut supervisor = TestProcess {
         child: eon_command(binary)
@@ -7838,7 +7844,7 @@ fn stop_result_covers_queued_operation_and_managed_cleanup() {
     let root = temporary_directory();
     configure_mock_desktop(&root.join("config"));
     managed_orbit_executable(&root.join("orbit"));
-    executable(&root.join("venus"), "#!/bin/sh\ncat >/dev/null\n");
+    admitting_venus_executable(&root.join("venus"));
     let gates = tempfile::tempdir_in(&root).unwrap();
     let ready_gate = gates.path().join("ready");
     let stop_gate = gates.path().join("stop");
@@ -7930,7 +7936,7 @@ fn events_cli_streams_resumes_interrupts_and_exits_on_closed_stdout() {
     let orbit = root.join("orbit");
     let venus = root.join("venus");
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\ncat >/dev/null\n");
+    admitting_venus_executable(&venus);
     let binary = Path::new(env!("CARGO_BIN_EXE_eon"));
     let mut supervisor = TestProcess {
         child: eon_command(binary)
@@ -8199,7 +8205,7 @@ fn a_stalled_subscriber_never_delays_requests_another_subscriber_or_stop() {
     let orbit = root.join("orbit");
     let venus = root.join("venus");
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\ncat >/dev/null\n");
+    admitting_venus_executable(&venus);
     // Two directories named by nearly PATH_MAX bytes each (about 4000 on Linux, 1000 on
     // macOS), so every directory event is large and a reader that stops reading fills its
     // connection.
@@ -8773,6 +8779,128 @@ fn rejected_native_startup_creates_no_session_in_either_product() {
 }
 
 #[test]
+fn first_terminal_routes_wait_for_venus_admission_before_starting_command() {
+    let root = short_window("wa");
+    let [config, orbit, venus, cmd, dir, eonbase, bin] =
+        ["config", "orbit", "venus", "cmd", "dir", "eonbase", "bin"].map(|name| root.join(name));
+    fs::create_dir(&dir).unwrap();
+    fs::create_dir(&bin).unwrap();
+    for (path, tag) in [(&cmd, "cmd"), (&bin.join("eon-files"), "files")] {
+        executable(
+            path,
+            format!(
+                "#!/bin/sh\nprintf {tag} > \"$EON_TEST_CMD_LOG\"\nread -r _ < \"$EON_TEST_CMD_RELEASE\"\n"
+            ),
+        );
+    }
+    executable(
+        &venus,
+        "#!/bin/sh\ncase \"$EON_VENUS_PRESENTATION_CONTROL:$*\" in stdin-ready-focus-v2:*--workspace*) head -c 1 >/dev/null;; esac\nprintf '%s\\n' \"$EON_VENUS_PRESENTATION_CONTROL\" > \"$EON_TEST_ENTERED\"\nread -r _ < \"$EON_TEST_RELEASE\"\nexit 1\n",
+    );
+    let eon = Path::new(env!("CARGO_BIN_EXE_eon"));
+    symlink(eon, &eonbase).unwrap();
+    let (cmd_arg, dir_arg) = (cmd.to_str().unwrap(), dir.to_str().unwrap());
+    let mut failures = Vec::new();
+    let routes = [
+        ("eonbase", eonbase.as_path(), vec!["--", cmd_arg]),
+        ("eon-dir", eon, vec!["run", "--dir", dir_arg, "--", cmd_arg]),
+        ("eon-pair", eon, vec!["run", "--", cmd_arg]),
+    ];
+    for (index, (route, binary, args)) in routes.into_iter().enumerate() {
+        let case = root.join(index.to_string());
+        fs::create_dir(&case).unwrap();
+        let open_fifo = |name| {
+            let path = case.join(name);
+            let status = Command::new("mkfifo").arg(&path).status().unwrap();
+            assert!(status.success());
+            let fd = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&path)
+                .unwrap();
+            (path, fd)
+        };
+        let (entered, mut entered_fd) = open_fifo("entered");
+        let (release, mut release_fd) = open_fifo("release");
+        let (cmd_release, mut cmd_release_fd) = open_fifo("cmd-release");
+        let [runtime, orbit_log, cmd_log, stderr_log, stop] =
+            ["r", "orbit.log", "cmd.log", "stderr.log", "stop"].map(|n| case.join(n));
+        let mut supervisor = ManagedChild(
+            eon_command(binary)
+                .args(args)
+                .process_group(0)
+                .env("EON_TEST_RUN_CHILD", "1")
+                .envs([
+                    ("EON_RUNTIME_DIR", &runtime),
+                    ("EON_CONFIG_HOME", &config),
+                    ("EON_ORBIT", &orbit),
+                    ("EON_VENUS", &venus),
+                    ("EON_SESSION_BIN", &bin),
+                    ("EON_TEST_ORBIT_LOG", &orbit_log),
+                    ("EON_TEST_CMD_LOG", &cmd_log),
+                    ("EON_TEST_ENTERED", &entered),
+                    ("EON_TEST_RELEASE", &release),
+                    ("EON_TEST_CMD_RELEASE", &cmd_release),
+                    ("EON_TEST_STOP", &stop),
+                ])
+                .stdout(Stdio::null())
+                .stderr(fs::File::create(&stderr_log).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + WAIT;
+        let mut mode_bytes = Vec::new();
+        while !mode_bytes.contains(&b'\n') && supervisor.0.try_wait().unwrap().is_none() {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let timeout = Timespec {
+                tv_sec: left.as_secs() as _,
+                tv_nsec: left.subsec_nanos() as _,
+            };
+            let _ = rustix::event::poll(
+                &mut [PollFd::new(&entered_fd, PollFlags::IN)],
+                Some(&timeout),
+            );
+            let mut buf = [0; 128];
+            if let Ok(n) = entered_fd.read(&mut buf) {
+                mode_bytes.extend_from_slice(&buf[..n]);
+            }
+        }
+        let mode = String::from_utf8_lossy(&mode_bytes).trim().to_owned();
+        let alive = supervisor.0.try_wait().unwrap().is_none();
+        let (orbit_before, cmd_before) = (orbit_log.exists(), fs::read_to_string(&cmd_log).ok());
+        let _ = release_fd.write_all(b"reject\n");
+        let _ = cmd_release_fd.write_all(b"stop\n");
+        if mode != "stdin-ready-focus-v2" {
+            let _ = fs::write(&stop, "");
+        }
+        let status = child_exit(&mut supervisor.0, WAIT).ok();
+        let _ = fs::write(&stop, "");
+        drop(supervisor);
+        let stderr = fs::read_to_string(&stderr_log).unwrap_or_default();
+        let cmd_after = fs::read_to_string(&cmd_log).ok();
+        let admitted_and_rejected = mode == "stdin-ready-focus-v2"
+            && alive
+            && !orbit_before
+            && cmd_before.is_none()
+            && status.is_some_and(|s| !s.success())
+            && stderr.contains("cannot admit Eon Desktop presentation")
+            && !orbit_log.exists()
+            && cmd_after.is_none();
+        if !admitted_and_rejected {
+            failures.push(format!(
+                "{route}: mode={mode:?} alive={alive} orbit=({orbit_before},{}) cmd=({cmd_before:?},{cmd_after:?}) status={status:?} stderr={stderr:?}",
+                orbit_log.exists(),
+            ));
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn invalid_presentation_configuration_precedes_supervisor_generation_and_children() {
     let root = temporary_directory();
     let runtime = root.join("runtime");
@@ -8874,7 +9002,7 @@ fn bare_eon_attaches_only_to_the_live_current_generation() {
     managed_orbit_executable(&orbit);
     executable(
         &venus,
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$EON_TEST_LOG\"\nwhile test ! -e \"$EON_TEST_STOP\"; do sleep 0.01; done\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$EON_TEST_LOG\"\ncase \"$EON_VENUS_PRESENTATION_CONTROL\" in stdin-ready-focus-v2) printf ready-v1;; esac\nwhile test ! -e \"$EON_TEST_STOP\"; do sleep 0.01; done\n",
     );
 
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
@@ -9292,7 +9420,7 @@ fn eonbase_replaces_exact_residue_after_its_supervisor_and_session_die() {
     let orbit = root.join("orbit");
     let venus = root.join("venus");
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\ncat >/dev/null\n");
+    admitting_venus_executable(&venus);
 
     let eon = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
     let binary = root.join("eonbase");
@@ -9368,7 +9496,7 @@ fn pane_rename_cli_sets_clears_and_reports_the_runtime_label() {
     let orbit = root.join("orbit");
     let venus = root.join("venus");
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\nexit 0\n");
+    detached_venus_executable(&venus);
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
     let child = eon_command(&binary)
         .arg("run")
@@ -9621,7 +9749,7 @@ fn workspace_requests_project_callers_and_close_only_the_target_workspace() {
     let orbit = root.join("orbit");
     let venus = root.join("venus");
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\nexit 0\n");
+    detached_venus_executable(&venus);
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
     let child = eon_command(&binary)
         .arg("run")
@@ -10308,7 +10436,7 @@ fn workspace_cli_lists_creates_switches_renames_and_closes() {
     let orbit = root.join("orbit");
     let venus = root.join("venus");
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\nexit 0\n");
+    detached_venus_executable(&venus);
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
     let child = eon_command(&binary)
         .arg("run")
@@ -10526,7 +10654,7 @@ fn workspace_picker_switches_creates_closes_and_cancels() {
     let orbit = root.join("orbit");
     let venus = root.join("venus");
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\nexit 0\n");
+    detached_venus_executable(&venus);
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
     let child = eon_command(&binary)
         .arg("run")
@@ -10921,7 +11049,7 @@ fn workspace_control_follows_the_exact_caller_across_generations() {
     let orbit = root.join("orbit");
     let venus = root.join("venus");
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\nexit 0\n");
+    detached_venus_executable(&venus);
     let binary = Path::new(env!("CARGO_BIN_EXE_eon"));
     // A second immutable assembly exercises the real supervisor without a second build.
     let previous_binary = root.join("previous-eon");
@@ -11597,7 +11725,7 @@ fn delayed_second_cli_receives_committed_workspace_and_controls_three_sessions()
     let orbit = root.join("orbit");
     let venus = root.join("venus");
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\nexit 0\n");
+    detached_venus_executable(&venus);
 
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
     let child = eon_command(&binary)
@@ -11800,7 +11928,7 @@ fn launch_directory_can_disappear_after_the_initial_session_starts() {
     fs::create_dir(&launch).unwrap();
     let launch_directory = fs::canonicalize(&launch).unwrap();
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\ncat >/dev/null\n");
+    admitting_venus_executable(&venus);
 
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
     let child = eon_command(&binary)
@@ -11847,7 +11975,7 @@ fn terminals_drop_the_launching_agents_tool_settings() {
     let orbit = root.join("orbit");
     let venus = root.join("venus");
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\ncat >/dev/null\n");
+    admitting_venus_executable(&venus);
     // A stand-in systemd user manager, first on the supervisor's PATH, whose desktop
     // session has its own locale.
     let desktop = root.join("desktop");
@@ -11938,7 +12066,7 @@ fn a_failed_desktop_locale_read_is_probed_and_noted_once() {
     let orbit = root.join("orbit");
     let venus = root.join("venus");
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\ncat >/dev/null\n");
+    admitting_venus_executable(&venus);
     // A stand-in systemd user manager, first on the supervisor's PATH, that
     // counts its runs and fails.
     let desktop = root.join("desktop");
@@ -12046,7 +12174,7 @@ fn tab_directory_retargets_future_sessions_without_crossing_tabs() {
     let second_directory = fs::canonicalize(&second).unwrap();
     fs::create_dir(&session_bin).unwrap();
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\nexit 0\n");
+    detached_venus_executable(&venus);
     executable(
         &reporter,
         "#!/bin/sh\nprintf '%s\\n' \"$PWD\" >> \"$EON_TEST_CHILD_CWD_LOG\"\nwhile test ! -e \"$EON_TEST_STOP\"; do sleep 0.01; done\n",
@@ -12287,7 +12415,7 @@ fn tab_directory_records_one_zoxide_visit_unless_disabled() {
     let orbit = root.join("orbit");
     let venus = root.join("venus");
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\nexit 0\n");
+    detached_venus_executable(&venus);
     executable(
         &session_bin.join("zoxide"),
         format!(
@@ -12390,10 +12518,7 @@ fn session_exit_prunes_the_workspace_and_the_last_exit_closes_eon() {
         let orbit = root.join("orbit");
         let venus = root.join("venus");
         managed_orbit_executable(&orbit);
-        executable(
-            &venus,
-            "#!/bin/sh\nprintf '%s' \"$$\" > \"$EON_TEST_VENUS_PID\"\ncat >/dev/null\n",
-        );
+        admitting_venus_executable(&venus);
 
         let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
         let child = eon_command(&binary)
@@ -12481,10 +12606,7 @@ fn closing_the_final_tab_ends_the_window_and_its_terminals() {
     let orbit = root.join("orbit");
     let venus = root.join("venus");
     managed_orbit_executable(&orbit);
-    executable(
-        &venus,
-        "#!/bin/sh\nprintf '%s' \"$$\" > \"$EON_TEST_VENUS_PID\"\ncat >/dev/null\n",
-    );
+    admitting_venus_executable(&venus);
 
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
     let child = eon_command(&binary)
@@ -12733,7 +12855,10 @@ fn launch_overlapping_last_session_exit_starts_a_fresh_session() {
     let venus = root.join("venus");
     let command = root.join("command");
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\ncat >/dev/null\nsleep 2\n");
+    executable(
+        &venus,
+        "#!/bin/sh\ncase \"$EON_VENUS_PRESENTATION_CONTROL\" in stdin-ready-focus-v2) printf ready-v1;; esac\ncat >/dev/null\nsleep 2\n",
+    );
     executable(
         &command,
         "#!/bin/sh\nwhile test ! -e \"$EON_TEST_CHILD_EXIT\"; do sleep 0.01; done\n",
@@ -12871,7 +12996,7 @@ fn replacement_reconciles_exact_tombstone_endpoints_without_deleting_replacement
     let orbit = root.join("orbit");
     let venus = root.join("venus");
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\ncat >/dev/null\n");
+    admitting_venus_executable(&venus);
 
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
     let replacement = || {
@@ -13013,7 +13138,7 @@ fn replacement_eon_adopts_exact_runs_and_projects_numeric_workspace() {
     managed_orbit_executable(&orbit);
     executable(
         &venus,
-        "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$$\" \"$EON_VENUS_PRESENTATION_CONTROL\" \"$*\" >> \"$EON_TEST_VENUS_LOG\"\ncat >/dev/null\n",
+        "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$$\" \"$EON_VENUS_PRESENTATION_CONTROL\" \"$*\" >> \"$EON_TEST_VENUS_LOG\"\ncase \"$EON_VENUS_PRESENTATION_CONTROL\" in stdin-ready-focus-v2) printf ready-v1;; esac\ncat >/dev/null\n",
     );
 
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
@@ -13279,7 +13404,7 @@ fn identity_record_retains_build_derived_launch_facts_and_recordless_recovery() 
     );
     executable(
         &window.root.join("venus"),
-        "#!/bin/sh\nprintf '%s' \"$$\" > \"$EON_TEST_VENUS_PID\"\nexec 3<&0\n(cat <&3 >/dev/null; touch \"$EON_TEST_VENUS_PID.eof.$$\") &\nwhile test ! -e \"$EON_TEST_VENUS_PID.detach\" && test ! -e \"$EON_TEST_VENUS_PID.eof.$$\"; do sleep 0.01; done\n",
+        "#!/bin/sh\nprintf '%s' \"$$\" > \"$EON_TEST_VENUS_PID\"\ncase \"$EON_VENUS_PRESENTATION_CONTROL\" in stdin-ready-focus-v2) printf ready-v1;; esac\nexec 3<&0\n(cat <&3 >/dev/null; touch \"$EON_TEST_VENUS_PID.eof.$$\") &\nwhile test ! -e \"$EON_TEST_VENUS_PID.detach\" && test ! -e \"$EON_TEST_VENUS_PID.eof.$$\"; do sleep 0.01; done\n",
     );
     let launch = || {
         let mut command = window.command(&[]);
@@ -13788,37 +13913,29 @@ fn launch_sweeps_257_dead_lifetimes_and_exact_stop_survives_retained_overflow() 
 
 #[test]
 fn desktop_launch_failure_stops_the_ready_session_through_management() {
-    let root = temporary_directory();
-    let runtime = root.join("runtime");
-    let config = root.join("config");
-    configure_mock_desktop(&config);
-    let orbit_log = root.join("orbit.log");
-    let orbit = root.join("orbit");
-    managed_orbit_executable(&orbit);
+    let window = PairWindow::new();
+    let mut first = window.start_ready(window.command_with_arguments(&[
+        "run",
+        "--dir",
+        window.launch.to_str().unwrap(),
+    ]));
+    let orbit_pid = live_identity(&window.generation().join("orbit.sock")).process_id;
+    window.crash(&mut first);
 
-    let output = eon_command(Path::new(env!("CARGO_BIN_EXE_eon")))
-        .arg("run")
-        .env("EON_RUNTIME_DIR", &runtime)
-        .env("EON_CONFIG_HOME", &config)
-        .env("EON_ORBIT", &orbit)
-        .env("EON_VENUS", root.join("missing-venus"))
-        .env("EON_TEST_ORBIT_LOG", &orbit_log)
-        .output()
-        .unwrap();
-
+    let mut command = window.command_with_arguments(&["run"]);
+    command
+        .env("EON_VENUS", window.root.join("missing-venus"))
+        .stderr(Stdio::piped());
+    let output = command.output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("cannot launch Eon Desktop"));
-    let orbit_pid: u32 = fs::read_to_string(&orbit_log)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    assert!(!process::exists(orbit_pid));
+    wait_for_process_removal(orbit_pid, "recovered Orbit survived Stop");
     assert_eq!(
-        fs::read_dir(runtime.join("generations")).unwrap().count(),
+        fs::read_dir(window.runtime.join("generations"))
+            .unwrap()
+            .count(),
         0
     );
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -13841,14 +13958,16 @@ fn rejected_ready_identity_stops_the_spawned_session_through_management() {
         configure_mock_desktop(&config);
         let orbit_log = root.join("orbit.log");
         let orbit = root.join("orbit");
+        let venus = root.join("venus");
         managed_orbit_executable(&orbit);
+        admitting_venus_executable(&venus);
 
         let output = eon_command(Path::new(env!("CARGO_BIN_EXE_eon")))
             .arg("run")
             .env("EON_RUNTIME_DIR", &runtime)
             .env("EON_CONFIG_HOME", &config)
             .env("EON_ORBIT", &orbit)
-            .env("EON_VENUS", root.join("missing-venus"))
+            .env("EON_VENUS", &venus)
             .env("EON_TEST_ORBIT_LOG", &orbit_log)
             .env(variable, value)
             .output()
@@ -13900,7 +14019,9 @@ fn marked_ready_claim_never_falls_back_to_child_stop() {
     let orbit_log = root.join("orbit.log");
     let fallback_stop = root.join("fallback-stop");
     let orbit = root.join("orbit");
+    let venus = root.join("venus");
     managed_orbit_executable(&orbit);
+    admitting_venus_executable(&venus);
 
     let binary = Path::new(env!("CARGO_BIN_EXE_eon"));
     let supervisor_log = root.join("supervisor.log");
@@ -13911,7 +14032,7 @@ fn marked_ready_claim_never_falls_back_to_child_stop() {
         .env("EON_RUNTIME_DIR", &runtime)
         .env("EON_CONFIG_HOME", &config)
         .env("EON_ORBIT", &orbit)
-        .env("EON_VENUS", root.join("missing-venus"))
+        .env("EON_VENUS", &venus)
         .env("EON_TEST_ORBIT_LOG", &orbit_log)
         .env("EON_TEST_REPLACE_READY_RECORD", "1")
         .env("EON_TEST_STOP", &fallback_stop)
@@ -13974,31 +14095,10 @@ fn marked_ready_claim_never_falls_back_to_child_stop() {
 
 #[test]
 fn lost_stop_response_still_finishes_the_supervisor() {
-    let root = temporary_directory();
-    let runtime = root.join("runtime");
-    let config = root.join("config");
-    configure_mock_desktop(&config);
-    let fallback_stop = root.join("fallback-stop");
-    let orbit = root.join("orbit");
-    let venus = root.join("venus");
-    managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\nexit 0\n");
-
-    let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
-    let mut supervisor = TestProcess {
-        child: eon_command(&binary)
-            .arg("run")
-            .env("EON_RUNTIME_DIR", &runtime)
-            .env("EON_CONFIG_HOME", &config)
-            .env("EON_ORBIT", &orbit)
-            .env("EON_VENUS", &venus)
-            .env("EON_TEST_STOP", &fallback_stop)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-        stop: fallback_stop,
-    };
+    let root = short_window("ls");
+    let runtime = root.join("r");
+    let mut supervisor =
+        TestProcess::spawn(window_run(&mut window_command(&root)), root.join("stop"));
     let generation = generation_runtime(&runtime);
     let control = generation.join("eon.sock");
     wait_for_ready(&control);
@@ -14021,31 +14121,10 @@ fn lost_stop_response_still_finishes_the_supervisor() {
 /// keeps running until its own generation's Stop (EON-C11).
 #[test]
 fn a_reserved_stop_for_another_generation_stops_nothing() {
-    let root = temporary_directory();
-    let runtime = root.join("runtime");
-    let config = root.join("config");
-    configure_mock_desktop(&config);
-    let fallback_stop = root.join("fallback-stop");
-    let orbit = root.join("orbit");
-    let venus = root.join("venus");
-    managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\nexit 0\n");
-
-    let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
-    let mut supervisor = TestProcess {
-        child: eon_command(&binary)
-            .arg("run")
-            .env("EON_RUNTIME_DIR", &runtime)
-            .env("EON_CONFIG_HOME", &config)
-            .env("EON_ORBIT", &orbit)
-            .env("EON_VENUS", &venus)
-            .env("EON_TEST_STOP", &fallback_stop)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-        stop: fallback_stop,
-    };
+    let root = short_window("rs");
+    let runtime = root.join("r");
+    let mut supervisor =
+        TestProcess::spawn(window_run(&mut window_command(&root)), root.join("stop"));
     let generation = generation_runtime(&runtime);
     let control = generation.join("eon.sock");
     wait_for_ready(&control);
@@ -14093,7 +14172,7 @@ fn stop_confirmation_refuses_a_replacement_supervisor() {
     let orbit = root.join("orbit");
     let venus = root.join("venus");
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\nexit 0\n");
+    detached_venus_executable(&venus);
 
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
     let launch = |stop: &Path| {
@@ -14206,7 +14285,7 @@ fn concurrent_launches_converge_and_generation_stop_is_owner_routed() {
     let orbit = root.join("orbit");
     let venus = root.join("venus");
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\nexit 0\n");
+    detached_venus_executable(&venus);
 
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
     // Each launch's stderr is kept: a losing launch that fails names its cause.
@@ -15988,7 +16067,7 @@ fn fresh_window_pair_counts_other_running_windows_and_attach_shows_none() {
     let stop = root.join("stop");
     configure_mock_desktop(&root.join("config"));
     managed_orbit_executable(&root.join("orbit"));
-    executable(&root.join("venus"), "#!/bin/sh\ncat >/dev/null\n");
+    admitting_venus_executable(&root.join("venus"));
     let bin = root.join("bin");
     let logs = root.join("logs");
     fs::create_dir(&bin).unwrap();
@@ -19144,7 +19223,7 @@ fn generations_that_predate_the_reserved_stop_say_how_to_quit_them() {
     let orbit = root.join("orbit");
     let venus = root.join("venus");
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\nexit 0\n");
+    detached_venus_executable(&venus);
     let mut current = TestProcess {
         child: eon_command(&binary)
             .arg("run")
@@ -20237,31 +20316,11 @@ fn window_attach_runs_the_build_that_started_its_generation() {
 
 #[test]
 fn stop_without_terminal_requires_yes() {
-    let root = temporary_directory();
-    let runtime = root.join("runtime");
-    let config = root.join("config");
-    configure_mock_desktop(&config);
-    let stop = root.join("stop");
-    let orbit = root.join("orbit");
-    let venus = root.join("venus");
-    managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\nexit 0\n");
-
+    let root = short_window("sy");
+    let (runtime, config) = (root.join("r"), root.join("config"));
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
-    let mut supervisor = TestProcess {
-        child: eon_command(&binary)
-            .arg("run")
-            .env("EON_RUNTIME_DIR", &runtime)
-            .env("EON_CONFIG_HOME", &config)
-            .env("EON_ORBIT", &orbit)
-            .env("EON_VENUS", &venus)
-            .env("EON_TEST_STOP", &stop)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-        stop,
-    };
+    let mut supervisor =
+        TestProcess::spawn(window_run(&mut window_command(&root)), root.join("stop"));
     let generation = generation_runtime(&runtime);
     wait_for_ready(&generation.join("eon.sock"));
 
@@ -20334,7 +20393,7 @@ fn batch_stop_preserves_current_until_all_and_reports_unavailable_generations() 
     let orbit = root.join("orbit");
     let venus = root.join("venus");
     managed_orbit_executable(&orbit);
-    executable(&venus, "#!/bin/sh\nexit 0\n");
+    detached_venus_executable(&venus);
 
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
     let child = eon_command(&binary)
@@ -20491,7 +20550,7 @@ fn terminal_access_workspace(root: &Path, agents: &str) -> (TestProcess, PathBuf
             ),
         );
     } else {
-        executable(&venus, "#!/bin/sh\nexit 0\n");
+        detached_venus_executable(&venus);
     }
     // The fake Orbits never run it.
     let bin = root.join("bin");
@@ -20821,7 +20880,7 @@ while [ ! -e "$EON_TEST_EDITOR_RELEASE" ] && [ ! -e "$EON_TEST_STOP" ]; do sleep
     executable(
         &window.root.join("venus"),
         format!(
-            "#!/bin/sh\nEON_TEST_PRESENTATION_HELPER=1 exec '{}' --exact presentation_request_helper --nocapture >/dev/null\n",
+            "#!/bin/sh\ncase \"$EON_VENUS_PRESENTATION_CONTROL\" in stdin-ready-focus-v2) printf ready-v1;; esac\nEON_TEST_PRESENTATION_HELPER=1 exec '{}' --exact presentation_request_helper --nocapture >/dev/null\n",
             std::env::current_exe().unwrap().display(),
         ),
     );

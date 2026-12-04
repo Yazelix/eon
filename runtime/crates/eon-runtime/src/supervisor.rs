@@ -1456,7 +1456,6 @@ fn supervise(
             |session| session.endpoint.clone(),
         )
     };
-    let fresh_animation = startup_animation.is_some() && sessions.is_empty() && !recovered_pair;
     let mut initial_venus = || {
         let mut command = venus_command(
             inputs,
@@ -1481,7 +1480,7 @@ fn supervise(
         }
         command
     };
-    let admitted = if terminal.requires_startup_admission() || fresh_animation || preview {
+    let admitted = if sessions.is_empty() || terminal.requires_startup_admission() || preview {
         let snapshot = if mode == LaunchMode::Workspace {
             let workspaces = if sessions.is_empty() && !recovered_pair {
                 WorkspaceSet::registered_pending(
@@ -1541,18 +1540,15 @@ fn supervise(
                     },
                 );
             }
-            Some(snapshot)
-        } else {
-            None
-        };
-        let snapshot = snapshot.map(|mut snapshot| {
             if let Some(attention) = &mut attention {
                 // A starting window holds one workspace.
                 let workspaces = [snapshot.clone()];
                 attention.present(&mut snapshot, &workspaces, false, Instant::now());
             }
-            snapshot
-        });
+            Some(snapshot)
+        } else {
+            None
+        };
         Some(
             PresentationProcess::start(
                 initial_venus(),
@@ -5706,7 +5702,10 @@ mod tests {
             setup();
             let runtime = root.join("generations").join(generation);
             let mut inputs = crate::fixtures::inputs();
+            let venus = root.join("venus");
+            script(&venus, "#!/bin/sh\nprintf ready-v1\nexec cat >/dev/null\n");
             inputs.orbit = launcher;
+            inputs.venus = venus;
             let log = DiagnosticLog::open_in(Ok(root.join("logs")), generation, "eonbase");
             let lock = super::lock_supervisor_lifecycle(&root.join("lifecycle.lock")).unwrap();
             let settings = super::WindowSettings::read(

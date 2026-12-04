@@ -13,7 +13,7 @@ pub(super) fn short_window(prefix: &str) -> PathBuf {
         .unwrap();
     configure_mock_desktop(&root.join("config"));
     managed_orbit_executable(&root.join("orbit"));
-    executable(&root.join("venus"), "#!/bin/sh\nexit 0\n");
+    detached_venus_executable(&root.join("venus"));
     root
 }
 
@@ -195,10 +195,7 @@ impl PairWindow {
             fs::create_dir(directory).unwrap();
         }
         managed_orbit_executable(&window.root.join("orbit"));
-        executable(
-            &window.root.join("venus"),
-            "#!/bin/sh\nprintf '%s' \"$$\" > \"$EON_TEST_VENUS_PID\"\ncat >/dev/null\n",
-        );
+        admitting_venus_executable(&window.root.join("venus"));
         executable(
             &session_bin.join("eon-files"),
             r#"#!/bin/sh

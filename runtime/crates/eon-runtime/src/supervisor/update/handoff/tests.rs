@@ -575,16 +575,15 @@ impl Fixture {
                 &root.join("venus"),
                 r#"#!/bin/sh
 echo "$$" > "$EON_TEST_HANDOFF_ROOT/venus-pid"
-if [ -n "${EON_TEST_FRESH_SENTINEL-}" ]; then
+if [ -n "${EON_TEST_FRESH_SENTINEL-}" ] || [ "${EON_UPDATE_TEST_FAULT-}" = fresh-launch-display ]; then
     "$EON_TEST_HANDOFF_ROOT/store/a/bin/eon" --check-fresh-descriptors 3>&1 >/dev/null || exit
 fi
-if [ "${EON_UPDATE_TEST_FAULT-}" = fresh-launch-display ]; then
-    exec "$EON_TEST_HANDOFF_ROOT/store/a/bin/eon" --check-fresh-descriptors 3>&1 >/dev/null
-fi
+case "$EON_VENUS_PRESENTATION_CONTROL:$*" in stdin-ready-focus-v2:*--workspace*) head -c 1 >/dev/null; printf ready-v1;; stdin-ready-focus-v2:*) printf ready-v1;; esac
+[ "${EON_UPDATE_TEST_FAULT-}" = fresh-launch-display ] && exit 0
 while IFS= read -r line; do
-    if [ "$line" = present ]; then
-        echo "old Venus after exec" >&2
-    fi
+    case "$line" in
+        *present) echo "old Venus after exec" >&2;;
+    esac
 done
 "#,
             );

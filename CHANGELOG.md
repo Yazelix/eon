@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Fresh launches without terminal presentation overrides (such as empty
+  `[terminal] font_fallbacks`, and Anima off in full Eon) now wait for Eon
+  Desktop to admit initial geometry before starting the first terminal, command,
+  or Files pair, and start nothing if admission fails (`eon-wta9f`, EON-C19).
 - Detaching a window at pane-ID capacity while it has a pending Files tab keeps
   the supervisor, live terminals, and refused pending tab alive so the window
   remains attachable; workspace errors while reaping a terminal exit are logged
