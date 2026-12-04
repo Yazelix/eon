@@ -563,7 +563,7 @@ fn live_output_keeps_application_input_admitted_before_repaint() {
     }
 
     fn linked_frame(revision: u64, uri: &str) -> TransportEvent {
-        use orbit_protocol::{Cell, CellStyle, CellWidth, Row, StyleColor, Underline};
+        use orbit_protocol::{Cell, CellWidth, Row};
         let TransportEvent::Server(ServerMessage::Frame(mut frame)) =
             frame(revision, Screen::Alternate)
         else {
@@ -574,22 +574,7 @@ fn live_output_keeps_application_input_admitted_before_repaint() {
             width: CellWidth::Wide,
             text: "界".into(),
             hyperlink: uri.into(),
-            style: CellStyle {
-                foreground: StyleColor::None,
-                background: StyleColor::None,
-                underline_color: StyleColor::None,
-                underline: Underline::None,
-                bold: false,
-                italic: false,
-                faint: false,
-                blink: false,
-                inverse: false,
-                invisible: false,
-                strikethrough: false,
-                overline: false,
-                selected: false,
-                protected: false,
-            },
+            style: crate::plain_cell_style(),
         };
         frame.rows = vec![Row {
             wrapped: false,
@@ -3317,10 +3302,7 @@ fn release_shortcut(app: &mut Application, event_loop: &ActiveEventLoop, code: K
 fn a_quick_popup_hide_and_show_keeps_the_popup_attached() {
     run_quit_probe("popup-toggle", |app, event_loop, busy, _, _| {
         use eon_workspace_protocol::v51 as workspace;
-        use orbit_protocol::{
-            Capabilities, Cell, CellStyle, CellWidth, Colors, Cursor, CursorShape, Dimensions,
-            Frame, Rgb, Row, Screen, StyleColor, Underline,
-        };
+        use orbit_protocol::Screen;
         use std::{
             io::{Read, Write},
             os::unix::net::{UnixListener, UnixStream},
@@ -3365,55 +3347,8 @@ fn a_quick_popup_hide_and_show_keeps_the_popup_attached() {
                     .unwrap();
                 if index == 0 {
                     drawing.recv().unwrap();
-                    let style = CellStyle {
-                        foreground: StyleColor::None,
-                        background: StyleColor::None,
-                        underline_color: StyleColor::None,
-                        underline: Underline::None,
-                        bold: false,
-                        italic: false,
-                        faint: false,
-                        blink: false,
-                        inverse: false,
-                        invisible: false,
-                        strikethrough: false,
-                        overline: false,
-                        selected: false,
-                        protected: false,
-                    };
-                    let frame = Frame {
-                        revision: 1,
-                        dimensions: Dimensions { cols: 1, rows: 1 },
-                        screen: Screen::Alternate,
-                        scroll_position: orbit_protocol::ScrollPosition::default(),
-                        title: "yazi".into(),
-                        working_directory: String::new(),
-                        capabilities: Capabilities { hyperlinks: true },
-                        colors: Colors {
-                            background: Rgb::BLACK,
-                            foreground: Rgb::BLACK,
-                            cursor: None,
-                            palette: [Rgb::BLACK; orbit_protocol::PALETTE_LEN],
-                        },
-                        cursor: Cursor {
-                            visible: false,
-                            blinking: false,
-                            password_input: false,
-                            shape: CursorShape::Block,
-                            viewport: None,
-                        },
-                        rows: vec![Row {
-                            wrapped: false,
-                            wrap_continuation: false,
-                            cells: vec![Cell {
-                                width: CellWidth::Narrow,
-                                text: "y".into(),
-                                hyperlink: String::new(),
-                                style,
-                            }],
-                        }],
-                        graphics: None,
-                    };
+                    let mut frame = super::text_frame("yazi", "y", (1, 1));
+                    frame.screen = Screen::Alternate;
                     stream
                         .write_all(
                             &session::encode_server_message(&ServerMessage::Frame(Box::new(frame)))

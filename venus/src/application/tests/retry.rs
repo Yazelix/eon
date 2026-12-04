@@ -21,10 +21,18 @@ fn orbit_retry_schedule_is_bounded_and_resettable() {
     assert_eq!(retry.deadline, Some(now + Duration::from_millis(250)));
 }
 
+fn test_app(args: &[&str], admission: Option<&str>) -> Application {
+    let args = crate::launch::launch_arguments(
+        args.iter().map(OsString::from),
+        admission.map(OsString::from),
+    )
+    .unwrap();
+    Application::new(args, EventSink::Host(Arc::new(|_| true)))
+}
+
 #[test]
 fn orbit_retry_retires_previous_terminal_interaction() {
-    let arguments = crate::launch::launch_arguments([OsString::from("orbit.sock")], None).unwrap();
-    let mut app = Application::new(arguments, EventSink::Host(Arc::new(|_| true)));
+    let mut app = test_app(&["orbit.sock"], None);
     let now = Instant::now();
     app.terminal.orbit_retry.schedule(now);
     app.terminal
@@ -101,12 +109,7 @@ fn only_supervised_orbit_busy_is_retryable() {
     let detail =
         "An earlier client still holds this terminal, or this window is not admitted yet; retrying";
     for supervised in [true, false] {
-        let arguments = crate::launch::launch_arguments(
-            [OsString::from("orbit.sock")],
-            supervised.then(|| OsString::from("stdin-focus-v2")),
-        )
-        .unwrap();
-        let mut app = Application::new(arguments, EventSink::Host(Arc::new(|_| true)));
+        let mut app = test_app(&["orbit.sock"], supervised.then_some("stdin-focus-v2"));
         app.column_views.push(TerminalView::new(None));
         app.handle_transport(TransportEvent::Server(ServerMessage::Busy));
         app.handle_column_transport(0, TransportEvent::Server(ServerMessage::Busy));
@@ -246,4 +249,28 @@ fn attachment_revision_collision_waits_for_the_new_generation() {
 
     presentation.publish(attachment_b);
     assert_eq!(presentation.presented_revision(), Some(1));
+}
+
+#[test]
+fn reattach_hides_cached_terminal_from_winit_draw_and_accessibility() {
+    use accesskit::ActivationHandler;
+    let mut app = test_app(&["--workspace", "eon.sock"], Some("stdin-focus-v2"));
+    install_noop_window(&mut app);
+    app.window_focused = true;
+    let _peer = Transport::capture_next();
+    app.handle_workspace(WorkspaceEvent::Response(WorkspaceResponse::Snapshot(
+        chrome::stack_snapshot(&[&["p1"]]),
+    )));
+    assert_reattach_hides_scene(
+        &mut app,
+        |app| app,
+        (16, 1),
+        true,
+        |app, _| {
+            app.render();
+            assert_eq!(app.render_notice, None);
+            let (a11y, _) = app.window.as_mut().unwrap().native.accessibility().unwrap();
+            a11y.activation().request_initial_tree().unwrap()
+        },
+    );
 }

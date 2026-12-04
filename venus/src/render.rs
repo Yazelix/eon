@@ -1516,7 +1516,9 @@ pub struct Renderer {
     #[cfg(all(test, feature = "candidate-rune"))]
     differential_image_vertices: Vec<u8>,
     #[cfg(test)]
-    last_dynamic_cursor_bytes: Vec<u8>,
+    pub(crate) last_dynamic_cursor_bytes: Vec<u8>,
+    #[cfg(test)]
+    pub(crate) headless_present: bool,
     windowed: Option<WindowedTarget>,
     device: wgpu::Device,
     device_lost: Arc<AtomicBool>,
@@ -2112,6 +2114,8 @@ impl Renderer {
             differential_image_vertices: Vec::new(),
             #[cfg(test)]
             last_dynamic_cursor_bytes: Vec::new(),
+            #[cfg(test)]
+            headless_present: false,
             windowed,
             device,
             device_lost,
@@ -2472,6 +2476,15 @@ impl Renderer {
             .map(|text| (text.top, text.bound_top))
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_has_drawn_text(&self, needle: &str) -> bool {
+        self.text
+            .iter()
+            .flat_map(|t| t.buffer.lines.iter().map(|l| l.text()))
+            .collect::<String>()
+            .contains(needle)
+    }
+
     /// When a pending image entry of the last drawn frame shows its marker, which needs a redraw.
     #[must_use]
     pub fn next_marker_deadline(&self) -> Option<Instant> {
@@ -2510,6 +2523,10 @@ impl Renderer {
             preedit,
             generation,
         )?;
+        #[cfg(test)]
+        if self.headless_present {
+            return Ok(PresentOutcome::Presented(None));
+        }
         let target = self.windowed.as_mut().ok_or_else(|| {
             RenderError("a hosted Venus renderer has no presentation surface".into())
         })?;

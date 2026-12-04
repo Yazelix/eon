@@ -4,25 +4,10 @@ use super::*;
 fn frame_background_changes_keep_opacity_in_the_grid_and_padding() {
     use orbit_protocol::{
         Capabilities, Cell, CellStyle, Colors, Cursor, CursorShape, Dimensions, Frame, Rgb, Row,
-        StyleColor, Underline,
+        StyleColor,
     };
 
-    let style = CellStyle {
-        foreground: StyleColor::None,
-        background: StyleColor::None,
-        underline_color: StyleColor::None,
-        bold: false,
-        italic: false,
-        faint: false,
-        blink: false,
-        inverse: false,
-        invisible: false,
-        strikethrough: false,
-        overline: false,
-        selected: false,
-        protected: false,
-        underline: Underline::None,
-    };
+    let style = crate::plain_cell_style();
     let explicit = Rgb {
         r: 34,
         g: 180,

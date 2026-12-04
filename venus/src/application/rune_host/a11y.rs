@@ -98,7 +98,13 @@ pub(super) fn view(host: &Host, active: bool, layout: &Layout, scale: f32) -> Op
             let terminal = layout
                 .selected()
                 .filter(|_| stamp.terminal)
-                .and_then(|slot| Some((app.terminal.model.scene()?, slot.viewport, slot.clip?)));
+                .and_then(|slot| {
+                    Some((
+                        app.terminal.model.current_scene()?,
+                        slot.viewport,
+                        slot.clip?,
+                    ))
+                });
             let tree = bridge.snapshot.rune_update(
                 painted.workspace.as_deref(),
                 painted.dialog.as_deref(),

@@ -778,6 +778,15 @@ impl SessionModel {
         self.scene.as_ref()
     }
 
+    /// The scene published by the current attachment, or `None` while detached or awaiting
+    /// this attachment's first frame (VEN-C1).
+    #[must_use]
+    pub fn current_scene(&self) -> Option<&Scene> {
+        self.scene
+            .as_ref()
+            .filter(|_| self.is_attached() && !self.awaiting_current_frame)
+    }
+
     /// Charge measured scene construction to this model's next presentation.
     #[doc(hidden)]
     pub fn record_scene_build_ns(&mut self, ns: u64) {

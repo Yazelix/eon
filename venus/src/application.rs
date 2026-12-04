@@ -906,6 +906,8 @@ struct RuneWindow {
     headings: RefCell<rune_host::headings::Bound>,
     #[cfg(feature = "candidate-rune")]
     heading_binding: Cell<u64>,
+    #[cfg(test)]
+    accessibility: Option<Accessibility>,
 }
 
 #[cfg(any(test, feature = "candidate-rune"))]
@@ -1192,14 +1194,16 @@ impl NativeWindow {
         }
     }
 
-    fn accessibility(&mut self) -> Option<(&Accessibility, &mut accesskit_winit::Adapter)> {
+    fn accessibility(&mut self) -> Option<(&Accessibility, Option<&mut accesskit_winit::Adapter>)> {
         match self {
             Self::Winit {
                 accessibility,
                 adapter,
                 ..
-            } => Some((accessibility, adapter)),
-            #[cfg(any(test, feature = "candidate-rune"))]
+            } => Some((accessibility, Some(adapter))),
+            #[cfg(test)]
+            Self::Rune(window) => window.accessibility.as_ref().map(|a| (a, None)),
+            #[cfg(all(not(test), feature = "candidate-rune"))]
             Self::Rune(_) => None,
         }
     }
@@ -3823,15 +3827,8 @@ impl Application {
         window.renderer.presented_scrollback_rect()
     }
 
-    fn terminal_scene_for_presentation(&self) -> Option<&Scene> {
-        let model = &self.terminal.model;
-        model
-            .scene()
-            .filter(|_| model.is_attached() && !model.awaiting_current_frame())
-    }
-
     fn presentation_candidate(&self, workspace: Option<&WorkspaceScene>) -> PresentationIdentity {
-        let revision = self.terminal_scene_for_presentation().and_then(|scene| {
+        let revision = self.terminal.model.current_scene().and_then(|scene| {
             let state = self.window.as_ref()?;
             surface_size(state.grid_screen(workspace)?, state.renderer.metrics())
                 .filter(|&size| {
@@ -4346,8 +4343,7 @@ impl Application {
             && live
             && endpoint.is_some()
             && (self.terminal.model.scene().is_none()
-                || (self.terminal.model.is_attached()
-                    && !self.terminal.model.awaiting_current_frame()))
+                || self.terminal.model.current_scene().is_some())
         {
             self.next_animation = None;
             if let Some(state) = &mut self.window {
@@ -4965,7 +4961,7 @@ impl Application {
         }
         let blinking = std::iter::once(&self.terminal)
             .chain(&self.column_views)
-            .filter_map(|view| view.model.scene())
+            .filter_map(|view| view.model.current_scene())
             .any(Scene::has_blinking_content);
         if update_blink(blinking, &mut self.blink_visible, &mut self.next_blink, now)
             && self.window.is_some()
@@ -6696,12 +6692,12 @@ impl Application {
         state.set_title(window_title(
             self.terminal
                 .model
-                .scene()
+                .current_scene()
                 .map(|scene| scene.title.as_str()),
             self.render_notice.as_deref(),
         ));
         let caret_area = |origin: (f32, f32)| {
-            self.terminal.model.scene()?.cursor.map(|cursor| {
+            self.terminal.model.current_scene()?.cursor.map(|cursor| {
                 let metrics = state.renderer.metrics();
                 let left =
                     origin.0 + metrics.padding + f32::from(cursor.leading_column()) * metrics.width;
@@ -6743,8 +6739,8 @@ impl Application {
         state.set_cursor(pointer_icon);
         if let Some((accessibility, adapter)) = state.native.accessibility() {
             accessibility.update(
-                Some(adapter),
-                self.terminal.model.scene(),
+                adapter,
+                self.terminal.model.current_scene(),
                 workspace.as_deref(),
                 dialog.as_deref(),
                 workspace_focus,
@@ -7273,8 +7269,7 @@ impl Application {
     fn reset_cursor_animation_for_frame(&mut self) {
         if !cursor_animation_allowed(self.window_focused, self.window_occluded)
             || (self.terminal.model.scene().is_some()
-                && (!self.terminal.model.is_attached()
-                    || self.terminal.model.awaiting_current_frame()))
+                && self.terminal.model.current_scene().is_none())
         {
             self.reset_cursor_animation();
         }
@@ -7456,7 +7451,7 @@ impl Application {
             .renderer
             .set_scrollback_label(scrollback_label.clone());
         match state.renderer.render(
-            self.terminal.model.scene(),
+            self.terminal.model.current_scene(),
             self.terminal.model.scroll_preview(),
             scroll_offset,
             workspace.as_deref(),
@@ -7475,7 +7470,11 @@ impl Application {
             Ok(outcome @ PresentOutcome::Presented(_)) => {
                 state.native.ime_presented();
                 if scene_started.is_some() {
-                    let revision = self.terminal.model.scene().map(|scene| scene.revision);
+                    let revision = self
+                        .terminal
+                        .model
+                        .current_scene()
+                        .map(|scene| scene.revision);
                     let receive_ns = revision.and_then(|revision| {
                         self.terminal
                             .transport
@@ -7507,10 +7506,10 @@ impl Application {
                 }
                 self.links.unshifted = unshifted;
                 self.links.shown = shown;
-                if let Some((accessibility, adapter)) = state.native.accessibility() {
+                if let Some((accessibility, Some(adapter))) = state.native.accessibility() {
                     accessibility.present_links(
                         adapter,
-                        self.terminal.model.scene(),
+                        self.terminal.model.current_scene(),
                         link_generation,
                     );
                 }
@@ -7546,8 +7545,8 @@ impl Application {
                 ) && let Some((accessibility, adapter)) = state.native.accessibility()
                 {
                     accessibility.update(
-                        Some(adapter),
-                        self.terminal.model.scene(),
+                        adapter,
+                        self.terminal.model.current_scene(),
                         workspace.as_deref(),
                         dialog.as_deref(),
                         workspace_focus,
@@ -9020,7 +9019,7 @@ fn column_scenes<'a>(
                     .iter()
                     .find(|view| view.active_endpoint.as_deref() == Some(endpoint))?
                     .model
-                    .scene()
+                    .current_scene()
             })
             .collect()
     })

@@ -37,6 +37,26 @@ fn fixture_input_lock() -> eon_workspace_protocol::v51::Shortcut {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn plain_cell_style() -> orbit_protocol::CellStyle {
+    orbit_protocol::CellStyle {
+        foreground: orbit_protocol::StyleColor::None,
+        background: orbit_protocol::StyleColor::None,
+        underline_color: orbit_protocol::StyleColor::None,
+        underline: orbit_protocol::Underline::None,
+        bold: false,
+        italic: false,
+        faint: false,
+        blink: false,
+        inverse: false,
+        invisible: false,
+        strikethrough: false,
+        overline: false,
+        selected: false,
+        protected: false,
+    }
+}
+
 mod accessibility;
 mod application;
 mod contour;

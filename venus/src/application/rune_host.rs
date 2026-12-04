@@ -328,7 +328,10 @@ fn slot_scenes(layout: &Layout, models: [Option<&SessionModel>; PARTS], drawn: u
     let mut rows = Vec::with_capacity(layout.slots.len());
     for slot in &layout.slots {
         let model = models[slot.mark as usize].filter(|_| drawn & (1 << slot.mark) != 0);
-        rows.push(slot_scene(slot.column, model.and_then(SessionModel::scene)));
+        rows.push(slot_scene(
+            slot.column,
+            model.and_then(SessionModel::current_scene),
+        ));
     }
     rows
 }
@@ -1231,7 +1234,7 @@ impl Host {
             shown,
             ..
         } = app.draw_view(unshifted, started);
-        let scene = app.terminal.model.scene();
+        let scene = app.terminal.model.current_scene();
         let columns = column_scenes(
             &app.workspace_model,
             &app.column_views,
@@ -1435,14 +1438,10 @@ impl Host {
         for slot in &layout.slots {
             if mask & (1 << slot.mark) != 0
                 && models[slot.mark as usize].is_some_and(|model| {
-                    model.is_attached()
-                        && !model.awaiting_current_frame()
-                        && model
-                            .scene()
-                            .zip(surface_size(rect_screen(slot.viewport), metrics))
-                            .is_some_and(|(scene, size)| {
-                                Application::scene_matches_grid(scene, size)
-                            })
+                    model
+                        .current_scene()
+                        .zip(surface_size(rect_screen(slot.viewport), metrics))
+                        .is_some_and(|(scene, size)| Application::scene_matches_grid(scene, size))
                 })
             {
                 drawn |= 1 << slot.mark;

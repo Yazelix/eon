@@ -1,7 +1,8 @@
 use super::*;
 use crate::application::tests::script;
 use crate::application::tests::{
-    OrbitPeer, PEER_TIMEOUT, busy_window_snapshot, noop_renderer, show_test_popup,
+    OrbitPeer, PEER_TIMEOUT, assert_reattach_hides_scene, busy_window_snapshot, noop_renderer,
+    show_test_popup,
 };
 use crate::rune_candidate::fixture_messages;
 use crate::rune_candidate::offscreen_frame;
@@ -141,6 +142,13 @@ fn host(arguments: &[&str], admission: &str, quit: impl Fn() + Send + Sync + 'st
         SlotGeometry::new([0.0, 0.0, 960.0, 600.0], 1.0),
     );
     host
+}
+
+fn activate_a11y(rt: &mut rune::Runtime<Host>) -> rune::AccessibilityLink {
+    let mut link = rune::AccessibilityLink::new();
+    link.activate();
+    link.service(rt, "Venus");
+    link
 }
 
 /// A workspace window running g7 with p1 busy, before admission, so no attachment starts.
@@ -804,7 +812,7 @@ fn stage_at(host: &mut Host, slot: SlotGeometry, identity: PresentationIdentity)
         && host.geometry.is_some_and(|geometry| {
             geometry.has_output && root_slot(geometry.size, geometry.scale as f32) == slot
         })
-        && (identity.revision.is_some() || host.app.terminal_scene_for_presentation().is_none())
+        && (identity.revision.is_some() || host.app.terminal.model.current_scene().is_none())
     {
         host.frames.staged.set(Some(Receipt {
             identity,
@@ -1827,15 +1835,13 @@ fn a_refused_dialog_splice_keeps_the_live_grid_and_captures_the_press() {
     let metrics = host.app.window.as_ref().unwrap().renderer.metrics();
     let grid = surface_size(host.app.terminal_size().unwrap(), metrics).unwrap();
     peer.send(&stream, &mut host, grid_fixture(0, grid), |host| {
-        host.app.terminal_scene_for_presentation().is_some()
+        host.app.terminal.model.current_scene().is_some()
     });
     host.app
         .activate_workspace_header(WorkspaceHeaderControl::Shortcuts);
 
     let mut rt = dialog_test_runtime(host, NATIVE.size);
-    let mut link = rune::AccessibilityLink::new();
-    link.activate();
-    link.service(&mut rt, "Venus");
+    let _link = activate_a11y(&mut rt);
     encode_dialog(&mut rt, &device, &queue, true);
     let tree = rt.accessibility_tree();
     use accesskit::Role;
@@ -1916,9 +1922,7 @@ fn an_undrawn_inbox_captures_pointer_without_activating_a_filter() {
     let receipt = prepare(&mut host);
     present(&mut host, receipt);
     let mut rt = rune::Runtime::new(host, view, (960.0, 600.0), rune::Env::new(true, 1.0));
-    let mut link = rune::AccessibilityLink::new();
-    link.activate();
-    link.service(&mut rt, "Venus");
+    let _link = activate_a11y(&mut rt);
     rt.frame(0.0);
     let tree = rt.accessibility_tree();
     assert!(tree.nodes.iter().any(|(_, node)| node.is_modal()));
@@ -2882,7 +2886,7 @@ impl<'a> Readback<'a> {
         parent.set_scrollback_label(app.visible_scrollback_label(Some(&workspace)));
         parent
             .prepare_workspace_slots(
-                app.terminal.model.scene(),
+                app.terminal.model.current_scene(),
                 (None, 0.0),
                 Some(&workspace),
                 &columns,
@@ -5317,5 +5321,36 @@ fn rune_headings_match_the_venus_painter_outside_their_glyphs() {
         failures.is_empty(),
         "{} heading rows differ",
         failures.len()
+    );
+}
+
+#[test]
+fn reattach_hides_cached_terminal_from_rune_draw_and_accessibility() {
+    let mut host = host(&["--workspace", "eon.sock"], "stdin-focus-v2", || {});
+    host.apply_geometry(NATIVE);
+    let _peer = Transport::capture_next();
+    let snap = busy_window_snapshot(b"p1.sock".to_vec());
+    host.app
+        .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snap)));
+    let mut rt = rune::Runtime::new(host, view, (960.0, 600.0), rune::Env::new(true, 1.0));
+    let _link = activate_a11y(&mut rt);
+    rt.frame(0.0);
+    let window = rt.state.rune_window().unwrap();
+    let viewport = window.layout.borrow().selected().unwrap().viewport;
+    let metrics = rt.state.app.window.as_ref().unwrap().renderer.metrics();
+    let size = surface_size(rect_screen(viewport), metrics).unwrap();
+    assert_reattach_hides_scene(
+        &mut rt,
+        |rt| &mut rt.state.app,
+        (size.cols, size.rows),
+        false,
+        |rt, shown| {
+            let id = prepare(&mut rt.state);
+            assert_eq!(id.revision.is_some(), shown);
+            present_at(&mut rt.state, native_slot(), id);
+            rt.invalidate();
+            rt.frame(0.0);
+            rt.accessibility_tree()
+        },
     );
 }

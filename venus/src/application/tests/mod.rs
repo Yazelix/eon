@@ -262,12 +262,102 @@ pub(super) fn noop_renderer() -> Renderer {
     .unwrap()
 }
 
+pub(super) fn text_frame(
+    title: &str,
+    text: &str,
+    (cols, rows): (u16, u16),
+) -> orbit_protocol::Frame {
+    use orbit_protocol::{Cell, CellWidth, CursorViewport, Dimensions, Rgb, Row, Screen};
+    let TransportEvent::Server(ServerMessage::Frame(mut frame)) = native::frame(1, Screen::Primary)
+    else {
+        unreachable!()
+    };
+    frame.title = title.into();
+    frame.dimensions = Dimensions { cols, rows };
+    frame.colors.foreground = Rgb {
+        r: 255,
+        g: 255,
+        b: 255,
+    };
+    frame.cursor.visible = true;
+    frame.cursor.viewport = Some(CursorViewport {
+        x: 0,
+        y: 0,
+        at_wide_tail: false,
+    });
+    let blank = Cell {
+        width: CellWidth::Narrow,
+        style: crate::plain_cell_style(),
+        text: String::new(),
+        hyperlink: String::new(),
+    };
+    let row = Row {
+        wrapped: false,
+        wrap_continuation: false,
+        cells: vec![blank; usize::from(cols)],
+    };
+    frame.rows = vec![row; usize::from(rows)];
+    for (cell, ch) in frame.rows[0].cells.iter_mut().zip(text.chars()) {
+        cell.text = ch.to_string();
+    }
+    *frame
+}
+
+pub(super) fn assert_reattach_hides_scene<T>(
+    host: &mut T,
+    app: fn(&mut T) -> &mut Application,
+    size: (u16, u16),
+    check_value: bool,
+    mut present: impl FnMut(&mut T, bool) -> accesskit::TreeUpdate,
+) {
+    let make = |title, text| {
+        TransportEvent::Server(ServerMessage::Frame(Box::new(text_frame(
+            title, text, size,
+        ))))
+    };
+    let mut check = |host: &mut T, text: &str, title: &str, shown: bool| {
+        let tree = present(host, shown);
+        let r = &app(host).window.as_ref().unwrap().renderer;
+        let ns = &tree.nodes;
+        let has = |s| {
+            ns.iter()
+                .any(|(_, n)| n.label() == Some(s) || n.value().is_some_and(|v| v.contains(s)))
+        };
+        let term = ns
+            .iter()
+            .any(|(_, n)| n.role() == accesskit::Role::Terminal);
+        let cursor = !r.last_dynamic_cursor_bytes.is_empty();
+        assert_eq!(
+            (r.test_has_drawn_text(text), cursor, has(title), term),
+            (shown, shown, shown, shown)
+        );
+        assert!(!check_value || has(text) == shown);
+        assert!(has("Eon session tabs"));
+    };
+    app(host).handle_transport(TransportEvent::Server(ServerMessage::Attached));
+    app(host).handle_transport(make("old-title", "OLD-SECRET"));
+    check(host, "OLD-SECRET", "old-title", true);
+    app(host).handle_transport(TransportEvent::RetryableLoss("drop".into()));
+    let _retry = Transport::capture_next();
+    let due = app(host).terminal.orbit_retry.deadline.unwrap();
+    app(host).retry_orbit(due);
+    app(host).handle_transport(TransportEvent::Server(ServerMessage::Attached));
+    assert_eq!(app(host).terminal.model.scene().unwrap().revision, 1);
+    check(host, "OLD-SECRET", "old-title", false);
+    app(host).handle_transport(make("fresh-title", "FRESH-OUTPUT"));
+    check(host, "FRESH-OUTPUT", "fresh-title", true);
+}
+
 pub(super) fn install_noop_window(app: &mut Application) {
+    let mut renderer = noop_renderer();
+    renderer.headless_present = true;
+    let size = renderer.size();
     app.window = Some(WindowState {
-        renderer: noop_renderer(),
+        renderer,
         scale_factor: 1.0,
         native: NativeWindow::Rune(Box::new(RuneWindow {
             output: Cell::new(true),
+            accessibility: Some(Accessibility::new(size, false)),
             ..RuneWindow::default()
         })),
         effects: NativeEffects::default(),

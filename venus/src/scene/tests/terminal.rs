@@ -2,22 +2,7 @@ use super::*;
 
 #[test]
 fn background_opacity_provenance_distinguishes_default_explicit_selection_and_inverse() {
-    let mut style = CellStyle {
-        foreground: StyleColor::None,
-        background: StyleColor::None,
-        underline_color: StyleColor::None,
-        bold: false,
-        italic: false,
-        faint: false,
-        blink: false,
-        inverse: false,
-        invisible: false,
-        strikethrough: false,
-        overline: false,
-        selected: false,
-        protected: false,
-        underline: Underline::None,
-    };
+    let mut style = crate::plain_cell_style();
 
     assert!(is_default_background(style));
     style.background = StyleColor::Rgb(Rgb::BLACK);

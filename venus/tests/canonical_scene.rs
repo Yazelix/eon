@@ -549,11 +549,14 @@ fn a_new_attachment_replaces_state_without_a_compatibility_window() {
 #[test]
 fn reconnect_preserves_the_last_scene_and_accepts_a_fresh_revision() {
     let mut model = with_frame(42, Screen::Primary);
+    assert_eq!(model.current_scene().unwrap().revision, 42);
     model.mark_lost("Orbit closed the local session");
+    assert!(model.current_scene().is_none());
 
     model.prepare_reconnect();
     assert_eq!(model.connection(), &ConnectionState::Connecting);
     assert_eq!(model.scene().unwrap().revision, 42);
+    assert!(model.current_scene().is_none());
     assert!(model.awaiting_current_frame());
 
     model.mark_lost("The selected Eon pane is offline");
@@ -568,11 +571,13 @@ fn reconnect_preserves_the_last_scene_and_accepts_a_fresh_revision() {
 
     model.apply(ServerMessage::Attached).unwrap();
     assert!(model.awaiting_current_frame());
+    assert!(model.current_scene().is_none());
     model
         .apply(frame_message(frame(1, Screen::Alternate)))
         .unwrap();
     assert!(!model.awaiting_current_frame());
     assert_eq!(model.scene().unwrap().revision, 1);
+    assert_eq!(model.current_scene().unwrap().revision, 1);
     assert_eq!(model.scene().unwrap().screen, Screen::Alternate);
 }
 
