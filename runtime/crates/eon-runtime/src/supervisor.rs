@@ -5449,7 +5449,7 @@ mod tests {
         static IDLE_ENTRY: std::cell::RefCell<Option<IdleEntry>> = const { std::cell::RefCell::new(None) };
     }
 
-    type IdleEntry = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+    type IdleEntry = (mpsc::Sender<()>, mpsc::Receiver<()>);
 
     pub(super) fn idle_entered() {
         if let Some((entered, release)) = IDLE_ENTRY.with(|entry| entry.borrow_mut().take()) {
@@ -5499,7 +5499,7 @@ mod tests {
         self,
         tests::{leased_orbit, orbit_pid, script},
     };
-    use crate::test_support::{ChildGuard, TempDir, wait_for, wait_until};
+    use crate::test_support::{ChildGuard, TempDir, wait_until};
     use crate::workspace::{LaunchCommand, Session, SessionOperation};
     use orbit_protocol::management::Screen;
     use std::{
@@ -5512,6 +5512,7 @@ mod tests {
         },
         path::{Path, PathBuf},
         process::Command,
+        sync::mpsc::{self, RecvTimeoutError},
         time::{Duration, Instant},
     };
 
@@ -5636,34 +5637,19 @@ mod tests {
         let root = TempDir::new();
         let runtime = root.join("generations").join(GENERATION);
         prepare_runtime(&runtime).unwrap();
-        let pid_file = root.join("child.pid");
         let gate = root.join("child-exit");
-        let launcher = root.join("marked-orbit");
-        script(
-            &launcher,
-            &format!(
-                "#!/bin/sh\nprintf 1 > \"$2.record\"\nprintf '%s' \"$$\" > '{}'\ncount=0\nwhile [ ! -e '{}' ] && [ \"$count\" -lt 1000 ]; do count=$((count+1)); sleep 0.01; done\n",
-                pid_file.display(),
-                gate.display(),
-            ),
-        );
-        let supervisor = spawn_terminal_supervisor(&root, GENERATION, launcher, || {});
-        let deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT;
-        let pid = wait_for(
-            "fake Orbit was not started",
-            deadline.saturating_duration_since(Instant::now()),
-            || {
-                fs::read_to_string(&pid_file)
-                    .ok()
-                    .and_then(|text| text.parse::<u32>().ok())
-            },
-        );
+        let (supervisor, release) = spawn_terminal_supervisor(&root, GENERATION, None);
+        release.send(()).unwrap();
+        let pid = fs::read_to_string(root.join("child.pid"))
+            .unwrap()
+            .parse::<u32>()
+            .unwrap();
         let socket = runtime.join("eon.sock");
         let inspected = crate::control::send_action_from_until(
             &socket,
             None,
             Action::Workspace(eon_workspace_protocol::v51::WorkspaceAction::InspectRuntime),
-            deadline,
+            Instant::now() + SESSION_CLEANUP_TIMEOUT,
         )
         .unwrap();
         assert!(
@@ -5688,18 +5674,31 @@ mod tests {
         assert!(!socket.exists());
     }
 
-    /// Runs a Terminal-mode supervisor of `generation` under `root` on its own
-    /// thread, with `launcher` as its Orbit and a 250 ms start timeout; `setup`
-    /// runs first on that thread.
+    /// Holds a Terminal supervisor at its first idle turn after a malformed
+    /// Orbit record leaves it responsible for the still-running child.
     fn spawn_terminal_supervisor(
         root: &Path,
         generation: &'static str,
-        launcher: PathBuf,
-        setup: impl FnOnce() + Send + 'static,
-    ) -> std::thread::JoinHandle<Result<i32, String>> {
+        idle_cap: Option<Duration>,
+    ) -> (
+        std::thread::JoinHandle<Result<i32, String>>,
+        mpsc::Sender<()>,
+    ) {
+        let launcher = root.join("marked-orbit");
+        script(
+            &launcher,
+            &format!(
+                "#!/bin/sh\nset -e\numask 077\nprintf '%s' \"$$\" > '{}'\nprintf 1 > \"$2.record.tmp\"\nmv -f \"$2.record.tmp\" \"$2.record\"\ncount=0\nwhile [ ! -e '{}' ] && [ \"$count\" -lt 3000 ]; do count=$((count+1)); sleep 0.01; done\n",
+                root.join("child.pid").display(),
+                root.join("child-exit").display(),
+            ),
+        );
+        let (entered, idle_entry) = mpsc::channel();
+        let (release, released) = mpsc::channel();
         let root = root.to_path_buf();
-        std::thread::spawn(move || {
-            setup();
+        let supervisor = std::thread::spawn(move || {
+            IDLE_CAP.with(|idle| idle.set(idle_cap));
+            IDLE_ENTRY.with(|entry| *entry.borrow_mut() = Some((entered, released)));
             let runtime = root.join("generations").join(generation);
             let mut inputs = crate::fixtures::inputs();
             let venus = root.join("venus");
@@ -5707,15 +5706,14 @@ mod tests {
             inputs.orbit = launcher;
             inputs.venus = venus;
             let log = DiagnosticLog::open_in(Ok(root.join("logs")), generation, "eonbase");
-            let lock = super::lock_supervisor_lifecycle(&root.join("lifecycle.lock")).unwrap();
+            let lock = super::lock_supervisor_lifecycle(&root.join("lifecycle.lock"))?;
             let settings = super::WindowSettings::read(
                 root.clone(),
                 LaunchMode::Terminal,
                 &inputs,
                 &super::LaunchOptions::default(),
                 Some(&log),
-            )
-            .unwrap();
+            )?;
             super::supervise(
                 &inputs,
                 settings,
@@ -5730,9 +5728,20 @@ mod tests {
                 "",
                 false,
                 &log,
-                Duration::from_millis(250),
+                super::TERMINAL_START_TIMEOUT,
             )
-        })
+        });
+        let idle_budget =
+            super::TERMINAL_START_TIMEOUT + 2 * SESSION_CLEANUP_TIMEOUT + Duration::from_secs(5);
+        match idle_entry.recv_timeout(idle_budget) {
+            Ok(()) => (supervisor, release),
+            Err(RecvTimeoutError::Timeout) => panic!("supervisor stalled before first idle wait"),
+            Err(RecvTimeoutError::Disconnected) => match supervisor.join() {
+                Ok(Err(error)) => panic!("supervisor failed before first idle wait: {error}"),
+                Ok(Ok(status)) => panic!("supervisor exited before first idle wait: {status}"),
+                Err(payload) => std::panic::resume_unwind(payload),
+            },
+        }
     }
 
     #[test]
@@ -5746,30 +5755,13 @@ mod tests {
         let runtime = root.join("generations").join(GENERATION);
         prepare_runtime(&runtime).unwrap();
         let gate = root.join("child-exit");
-        let launcher = root.join("marked-orbit");
-        script(
-            &launcher,
-            &format!(
-                "#!/bin/sh\nprintf 1 > \"$2.record\"\ncount=0\nwhile [ ! -e '{}' ] && [ \"$count\" -lt 3000 ]; do count=$((count+1)); sleep 0.01; done\n",
-                gate.display(),
-            ),
-        );
-        // A 5 s idle cap, and the loop held at its first idle entry, which comes
-        // after the loop's own `accept` found no client on its bound listener.
-        let (entered, idle_entry) = std::sync::mpsc::channel();
-        let (release, released) = std::sync::mpsc::channel();
-        let supervisor = spawn_terminal_supervisor(&root, GENERATION, launcher, move || {
-            IDLE_CAP.with(|idle| idle.set(Some(Duration::from_secs(5))));
-            IDLE_ENTRY.with(|entry| *entry.borrow_mut() = Some((entered, released)));
-        });
+        let (supervisor, release) =
+            spawn_terminal_supervisor(&root, GENERATION, Some(Duration::from_secs(5)));
         let socket = runtime.join("eon.sock");
         let inspect = || Action::Workspace(WorkspaceAction::InspectRuntime);
-        let deadline = Instant::now() + Duration::from_secs(30);
-        idle_entry.recv_timeout(Duration::from_secs(10)).unwrap();
 
-        // The request is whole in the listen backlog before the loop starts its idle
-        // wait, and the clock starts before the release: only a wait that ends on
-        // a waiting client answers within 2 s of a 5 s cap, however threads run.
+        // Queue the whole request before releasing the idle hook. A wait that
+        // ignores the client would delay the reply by the full 5 s cap.
         let mut client = UnixStream::connect(&socket).unwrap();
         client
             .set_read_timeout(Some(Duration::from_secs(10)))
@@ -5797,6 +5789,7 @@ mod tests {
 
         fs::remove_file(runtime.join("orbit.sock.record")).unwrap();
         fs::write(gate, "exit").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
         // Each request wakes the loop to notice the reaped Orbit.
         while !supervisor.is_finished() {
             assert!(Instant::now() < deadline, "the supervisor did not exit");
@@ -6436,7 +6429,7 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{context}: resume failed: {error}"));
             let deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT;
             // Wait for Orbit to finish changing its record and sockets, leaving discovery to reap it.
-            let exited_start = wait_for(
+            let exited_start = crate::test_support::wait_for(
                 &format!("{context}: resumed Orbit did not exit after {error:?}"),
                 deadline.saturating_duration_since(Instant::now()),
                 || {
