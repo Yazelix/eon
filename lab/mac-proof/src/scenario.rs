@@ -118,13 +118,11 @@ const STEPS: &[Spec] = &[
         name: "rune-preview",
         needs: GUI,
         requires: &["session"],
-        proves: "`eon window new --no-anima --rune-preview` launches venus-rune-candidate \
-                 (client `rune-preview`), captures a scale-1 PNG + capture-geometry.json \
-                 (skipped for Yu without Screen Recording or on an immediate System Events \
-                 Automation -1743 refusal, recording resize_error), survives kill+attach and \
-                 reload with live terminal round trips, then answers a Present to its live \
-                 window, while Finder is active, with a Venus attention request that takes no \
-                 focus, and stops cleanly",
+        proves: "`eon window new --no-anima --rune-preview` launches venus-rune-candidate (`rune-preview`) \
+                 and captures a scale-1 PNG and capture-geometry.json. Captures are left for Yu \
+                 without Screen Recording or on System Events -1743 (resize_error). The run \
+                 checks hosted focus before reload and terminal liveness through kill, attach \
+                 and reload, requests attention on Present while Finder keeps focus, and stops cleanly",
         window: false,
         timeout: Duration::from_secs(3 * 60),
         body: rune_preview,
@@ -2238,6 +2236,66 @@ fn preview_live(p: &Scenario, pane: &str, tag: &str, log: &mut Log, end: Instant
     }
 }
 
+fn preview_adapter(frames: impl Read, pid: u32, killed: bool) -> Option<String> {
+    let limit = 8 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    (frames.take(limit + 1).read_to_end(&mut bytes).ok()? <= limit as usize).then_some(())?;
+    let mut rows = serde_json::Deserializer::from_slice(&bytes).into_iter::<Value>();
+    let start = match rows.next().transpose().ok()? {
+        Some(v) if v["v"] == 2 && v["kind"] == "start" && v["pid"] == pid => v,
+        _ => return (killed && bytes.is_empty()).then(String::new),
+    };
+    let adapter = start["adapter"].as_str()?.trim();
+    let mixed = rows.any(|row| match row {
+        Ok(v) => v["kind"] == "start" || v.get("pid").is_some_and(|owner| owner != pid),
+        Err(e) => !killed || !e.is_eof(),
+    });
+    (!mixed && !adapter.is_empty()).then(|| adapter.to_owned())
+}
+
+fn read_receipts<R: Read>(files: [io::Result<R>; 3], pids: [u32; 3]) -> Result<String, Failure> {
+    let mut adapter = String::new();
+    for (i, (receipt, pid)) in files.into_iter().zip(pids).enumerate() {
+        let file = receipt.map_err(|e| Failure::Check(format!("Rune frame receipt {pid}: {e}")))?;
+        adapter = preview_adapter(file, pid, i == 0)
+            .ok_or_else(|| Failure::Check(format!("invalid Rune frame receipt for {pid}")))?;
+    }
+    Ok(adapter)
+}
+
+enum FocusProbe {
+    Activate,
+    SystemEvents,
+    Workspace,
+}
+
+const RELOAD_TIMEOUT: &str = "Rune preview reload timed out";
+const MACOS_NOT_KEY: &str = "macOS did not confirm one focused Rune window in front";
+
+fn preview_focus(
+    hosted: bool,
+    waiting: &mut &'static str,
+    mut probe: impl FnMut(FocusProbe) -> Result<Option<bool>, Failure>,
+) -> Result<bool, Failure> {
+    if !hosted {
+        return probe(FocusProbe::Activate).map(|_| true);
+    }
+    let mismatch = (*waiting != RELOAD_TIMEOUT && *waiting != MACOS_NOT_KEY).then_some(*waiting);
+    let mut query =
+        |step, timeout| probe(step).map_err(|e| failed_while(mismatch.unwrap_or(timeout), e));
+    if query(FocusProbe::SystemEvents, "macOS focus probe timed out")? != Some(true) {
+        *waiting = MACOS_NOT_KEY;
+        return Ok(false);
+    }
+    let focus = query(FocusProbe::Workspace, "Eon focus query timed out")?;
+    *waiting = match focus {
+        Some(true) => RELOAD_TIMEOUT,
+        Some(false) => "macOS reports Rune key while Eon reports focus false",
+        None => "Eon never reported Rune window focus",
+    };
+    Ok(focus == Some(true))
+}
+
 fn rune_preview_body(
     p: &mut Scenario,
     sw: &mut Option<mac::Switched>,
@@ -2254,7 +2312,20 @@ fn rune_preview_body(
         p.show_backdrop(LIGHT, log)?;
         p.desktop = Some(p.capture("desktop", log, end)?);
     }
+    let collect = !p.personal_mac;
+    let dir = std::path::absolute(&p.evidence).map_err(failed)?;
+    let frames =
+        ["initial-", "attached-", ""].map(|s| dir.join(format!("rune-preview-{s}frames.jsonl")));
+    let retain_frames = |i: usize| {
+        if collect {
+            fs::rename(&frames[2], &frames[i]).map_err(failed)?;
+        }
+        Ok(())
+    };
     let mut new = p.eon(&["window", "new", "--no-anima", "--rune-preview"]);
+    if collect {
+        new.env("EON_VENUS_FRAME_TIMINGS", &frames[2]);
+    }
     let out = succeed(log, new.arg("--dir").arg(p.work()), end, true)?;
     let id = String::from_utf8_lossy(&out).trim().to_owned();
     let id_ok = owned_window(&p.runtime, &id).is_some();
@@ -2273,8 +2344,7 @@ fn rune_preview_body(
     let client = &ws["running"]["this"]["client"];
     check(client == "rune-preview", || format!("bad client: {ws}"))?;
     let (pane0, before) = (panes(&ws)[0].id.clone(), terminal_ids(&ws));
-    let non_empty = !before.is_empty() && before.iter().all(|t| !t.is_empty());
-    check(non_empty, || format!("no terms: {ws}"))?;
+    check(!before.contains(""), || format!("empty terminal id: {ws}"))?;
     let pid1 = p.wait_for_window(log, end, |p, log| p.preview(0, log, end))?;
     preview_live(p, &pane0, "init", log, end)?;
     let cap_res = if p.screen.is_ok() {
@@ -2330,6 +2400,7 @@ fn rune_preview_body(
     log.line(&format!("mac-proof: preview capture {geom}"));
     cap_res?;
     let auto_skip = capture_gate(&rep, p.screen.is_ok())?;
+    retain_frames(0)?;
     let mut kill = Command::new("kill");
     succeed(log, kill.args(["-KILL", &pid1.to_string()]), end, false)?;
     until(end, || {
@@ -2337,29 +2408,50 @@ fn rune_preview_body(
     })?;
     let detached = terms(p, log, &before, true)?;
     let (a_end, mut attach_err) = (end.min(Instant::now() + Duration::from_secs(60)), None);
-    let pid2 = until(a_end, || {
-        if let Some(pid) = p.preview(pid1, log, a_end)? {
-            let ok = mac::windows(pid).is_ok_and(|(w, _)| !w.is_empty());
-            return Ok(ok.then_some(pid));
-        }
-        let mut att = p.eon(&["window", "attach", &id]);
-        match execute(log, &mut att, a_end, false) {
-            Ok((st, _)) if st.success() => attach_err = None,
-            Ok((st, _)) => attach_err = Some(format!("window attach {id} exited {st}")),
-            Err(Failure::Timeout) => return Err(Failure::Timeout),
-            Err(e) => attach_err = Some(format!("window attach {id}: {}", cause(&e))),
-        }
-        Ok(None)
-    })
-    .map_err(|e| match (e, attach_err) {
-        (Failure::Timeout, Some(why)) => Failure::Check(why),
-        (e, _) => e,
-    })?;
+    let pid2 = p
+        .wait_for_window(log, a_end, |p, log| {
+            if let Some(pid) = p.preview(pid1, log, a_end)? {
+                return Ok(Some(pid));
+            }
+            let mut att = p.eon(&["window", "attach", &id]);
+            match execute(log, &mut att, a_end, false) {
+                Ok((st, _)) if st.success() => attach_err = None,
+                Ok((st, _)) => attach_err = Some(format!("window attach {id} exited {st}")),
+                Err(Failure::Timeout) => return Err(Failure::Timeout),
+                Err(e) => attach_err = Some(format!("window attach {id}: {}", cause(&e))),
+            }
+            Ok(None)
+        })
+        .map_err(|e| match (e, attach_err) {
+            (Failure::Timeout, Some(why)) => Failure::Check(why),
+            (e, _) => e,
+        })?;
     let reattached = terms(p, log, &detached, false)?;
     preview_live(p, &pane0, "attach", log, end)?;
+    retain_frames(1)?;
     let r_end = end.min(Instant::now() + Duration::from_secs(30));
+    let hosted = collect && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true");
+    let mut waiting_for = RELOAD_TIMEOUT;
     let reload = until(r_end, || {
-        mac::activate(pid2).map_err(Failure::Check)?;
+        check(Instant::now() < r_end, || waiting_for.to_owned())?;
+        let focused = preview_focus(hosted, &mut waiting_for, |probe| match probe {
+            FocusProbe::Activate => mac::activate(pid2).map(|()| None).map_err(Failure::Check),
+            FocusProbe::Workspace => Ok(p.workspace(log, r_end)?["focus"]["window_focused"].as_bool()),
+            FocusProbe::SystemEvents => {
+                let script = format!(
+                    "tell application \"System Events\" to tell (first process whose unix id is {pid2})\n\
+                     set frontmost to true\ntry\nperform action \"AXRaise\" of window 1\nend try\n\
+                     return frontmost and ((count of windows) is 1) and \
+                     ((value of attribute \"AXFocusedWindow\") is not missing value)\nend tell"
+                );
+                let mut osa = Command::new("osascript");
+                let key = succeed(log, osa.args(["-e", &script]), r_end, true)?;
+                Ok(Some(key.trim_ascii() == b"true"))
+            }
+        })?;
+        if !focused {
+            return Ok(None);
+        }
         let mut rel = p.eon(&["window", "reload", &id, "--json"]);
         let (st, out) = execute(log, &mut rel, r_end, true)?;
         let r: Value = serde_json::from_slice(&out).map_err(|e| Failure::Check(e.to_string()))?;
@@ -2368,7 +2460,8 @@ fn rune_preview_body(
             false if is_reload_focus_refusal(&r) => Ok(None),
             false => Err(Failure::Check(format!("reload {id} exited {st}: {r}"))),
         }
-    })?;
+    })
+    .map_err(|error| failed_while(waiting_for, error))?;
     check_preview_reload(&reload, &id)?;
     let pid3 = p.wait_for_window(log, end, |p, log| p.preview(pid2, log, end))?;
     log.line(&format!("mac-proof: preview pids {pid1}->{pid2}->{pid3}"));
@@ -2381,6 +2474,10 @@ fn rune_preview_body(
     let _ = until(settled, || {
         Ok(p.survivors(log, settled)?.is_empty().then_some(()))
     });
+    if collect {
+        let adapter = read_receipts(frames.map(File::open), [pid1, pid2, pid3])?;
+        log.line(&format!("mac-proof: Rune adapter for {pid3}: {adapter}"));
+    }
     let skip = match &p.screen {
         Err(r) => Some(format!("needs {}: {r}", Need::Screen.as_str())),
         Ok(()) => auto_skip,
@@ -3890,7 +3987,82 @@ mod tests {
         assert_eq!(attention_after(&log[..seen as usize + 16], seen), None);
         assert_eq!(attention_after(before, seen), None);
         assert_eq!(attention_after(before, seen + 1), None);
-        assert!(matches!(failed_while("why", Failure::Timeout), Failure::Check(w) if w == "why"));
+    }
+
+    #[test]
+    fn preview_adapter_uses_the_final_presenter_receipt() {
+        let header =
+            |pid| format!("{{\"v\":2,\"kind\":\"start\",\"pid\":{pid},\"adapter\":\"Metal\"}}\n");
+        let (initial, attached, final_frames) = (header(10), header(20), header(30));
+        let read = |i: usize, trace: &str| {
+            let mut receipts = [initial.as_str(), attached.as_str(), final_frames.as_str()];
+            receipts[i] = trace;
+            read_receipts(receipts.map(|text| Ok(text.as_bytes())), [10, 20, 30]).ok()
+        };
+        for (i, trace, expected) in [
+            (0, String::new(), Some("Metal")),
+            (0, format!("{initial}{{\"v\":"), Some("Metal")),
+            (0, header(99), None),
+            (0, format!("{initial}{initial}"), None),
+            (0, format!("{initial}!{initial}"), None),
+            (1, String::new(), None),
+            (1, header(99), None),
+            (2, String::new(), None),
+            (2, final_frames.replace("\"v\":2", "\"v\":1"), None),
+            (2, final_frames.replace("\"start\"", "\"frame\""), None),
+            (2, final_frames.replace("Metal", " "), None),
+            (2, format!("{final_frames}{{\"v\":"), None),
+            (2, format!("{final_frames}{attached}"), None),
+            (2, format!(r#"{final_frames}{{"pid":99}}"#), None),
+        ] {
+            assert_eq!(read(i, &trace).as_deref(), expected, "receipt {i}: {trace}");
+        }
+    }
+
+    #[test]
+    fn preview_focus_routes_ssh_and_short_circuits_without_mac_key_focus() {
+        for (hosted, key, want, expected) in [
+            (false, false, true, &["activate"][..]),
+            (true, false, false, &["System Events"][..]),
+            (true, true, true, &["System Events", "workspace"][..]),
+        ] {
+            let mut calls = Vec::new();
+            let mut waiting = RELOAD_TIMEOUT;
+            let focus = preview_focus(hosted, &mut waiting, |probe| {
+                let (name, value) = match probe {
+                    FocusProbe::Activate => ("activate", None),
+                    FocusProbe::SystemEvents => ("System Events", Some(key)),
+                    FocusProbe::Workspace => ("workspace", Some(true)),
+                };
+                calls.push(name);
+                Ok(value)
+            });
+            assert!(matches!(focus, Ok(value) if value == want));
+            assert_eq!(calls, expected);
+        }
+    }
+
+    #[test]
+    fn preview_focus_attributes_deadlines_and_missing_reports() {
+        const KEY: Result<Option<bool>, Failure> = Ok(Some(true));
+        const TIMEOUT: Result<Option<bool>, Failure> = Err(Failure::Timeout);
+        const UNFOCUSED: &str = "macOS reports Rune key while Eon reports focus false";
+        const MISSING: &str = "Eon never reported Rune window focus";
+        for (replies, expected) in [
+            (vec![TIMEOUT], "macOS focus probe timed out"),
+            (vec![KEY, TIMEOUT], "Eon focus query timed out"),
+            (vec![KEY, Ok(Some(false)), KEY, TIMEOUT], UNFOCUSED),
+            (vec![KEY, Ok(None), TIMEOUT], MISSING),
+        ] {
+            let (mut waiting, mut replies) = (RELOAD_TIMEOUT, replies.into_iter());
+            let poll = || preview_focus(true, &mut waiting, |_| replies.next().unwrap());
+            let result = std::iter::repeat_with(poll)
+                .take(2)
+                .find(|result| !matches!(result, Ok(false)))
+                .expect("one of two polls timed out");
+            let error = failed_while(waiting, result.expect_err("probe timed out"));
+            assert_eq!(cause(&error), expected);
+        }
     }
 
     #[test]
