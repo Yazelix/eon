@@ -6418,9 +6418,13 @@ mod tests {
         });
         let [left, right, popup] = [240, 60, 9].map(grey);
         let [left_scene, right_scene, popup_scene] =
-            [left, right, popup].map(|background| crate::Scene {
-                background,
-                ..padding_scene()
+            [(1, left), (2, right), (3, popup)].map(|(attachment, background)| {
+                let mut scene = padding_scene();
+                scene.graphics.attachment = attachment;
+                crate::Scene {
+                    background,
+                    ..scene
+                }
             });
         let mut model = crate::WorkspaceModel::default();
         model.apply(Response::Snapshot(snapshot.clone()));

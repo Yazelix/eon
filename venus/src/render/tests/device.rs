@@ -117,6 +117,28 @@ fn blink_test_workspace(metrics: CellMetrics) -> WorkspaceScene {
     )
 }
 
+fn paint_workspace(
+    renderer: &mut Renderer,
+    workspace: &WorkspaceScene,
+    selected: &Scene,
+    peer: Option<&Scene>,
+    generation: u64,
+) {
+    renderer.rebuild_if_needed(
+        Some(selected),
+        None,
+        0.0,
+        Some(workspace),
+        &[peer],
+        None,
+        WorkspaceFocus::Terminal,
+        "",
+        true,
+        "",
+        generation,
+    );
+}
+
 #[test]
 fn cursor_blink_reuses_grid_and_glyphon_preparation() {
     let mut renderer = blink_test_renderer(None);
@@ -217,6 +239,101 @@ fn sgr_blink_still_rebuilds_foregrounds_and_prepares_glyphs() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "duplicate terminal attachment")]
+fn grid_rejects_duplicate_attachments_even_on_a_cached_frame() {
+    let mut renderer = blink_test_renderer(None);
+    let workspace = blink_test_workspace(renderer.metrics());
+    let scene = blink_test_scene();
+    let mut other = scene.clone();
+    for attachment in [1, scene.graphics.attachment] {
+        other.graphics.attachment = attachment;
+        paint_workspace(&mut renderer, &workspace, &scene, Some(&other), 1);
+    }
+}
+
+#[test]
+fn workspace_focus_reuses_shapes_and_preserves_the_image_band() {
+    use orbit_protocol::{PlacementState, SourceRect, session::PixelFormat};
+
+    let mut renderer = blink_test_renderer(None);
+    renderer.resize(PhysicalSize::new(900, 600), 1.0);
+    let workspace = blink_test_workspace(renderer.metrics());
+    let mut first = blink_test_scene();
+    let mut second = first.clone();
+    first.graphics.attachment = 1;
+    second.graphics.attachment = 2;
+    second.content[0].cells[0].text = "B".into();
+    first.graphics.placements.push(ScenePlacement {
+        resource: 1,
+        state: PlacementState::Ready,
+        source: SourceRect {
+            x: 0,
+            y: 0,
+            width: 2,
+            height: 2,
+        },
+        target: SceneRect {
+            width: 1.0,
+            height: 1.0,
+            ..SceneRect::default()
+        },
+    });
+    let refs = HashSet::from([ImageKey {
+        attachment: 1,
+        resource: 1,
+    }]);
+    renderer.sweep_images(HashSet::from([1, 2]), HashSet::new(), &refs);
+    renderer
+        .upload_image(
+            ImageResource {
+                attachment: 1,
+                resource: 1,
+                format: PixelFormat::Rgba,
+                width: 2,
+                height: 2,
+                pixels: vec![255; 16],
+            },
+            &refs,
+        )
+        .unwrap();
+
+    let paint = |renderer: &Renderer| {
+        (
+            text_areas(&renderer.text, renderer.text_overlay.as_ref())
+                .map(|area| area.bounds)
+                .collect::<Vec<_>>(),
+            draw_steps(
+                renderer.vertex_count,
+                Some(renderer.cursor_vertex_boundary),
+                &renderer.images.draws,
+            ),
+            renderer.image_resync(1, &first.graphics.placements, &refs),
+        )
+    };
+    paint_workspace(&mut renderer, &workspace, &first, Some(&second), 1);
+    let before: HashMap<_, _> = renderer
+        .row_text
+        .rows
+        .iter()
+        .map(|(key, row)| (*key, Arc::clone(&row.shaped)))
+        .collect();
+    assert!(before.keys().any(|key| key.attachment == 1));
+    assert!(before.keys().any(|key| key.attachment == 2));
+    paint_workspace(&mut renderer, &workspace, &second, Some(&first), 2);
+    assert_eq!(renderer.row_text.rows.len(), before.len());
+    for (slot, shape) in before {
+        assert!(Arc::ptr_eq(&shape, &renderer.row_text.rows[&slot].shaped));
+    }
+    let swapped = paint(&renderer);
+    assert!(swapped.1.contains(&DrawStep::Image(0)));
+    assert_eq!(swapped.2, None);
+    renderer.row_text.rows.clear();
+    paint_workspace(&mut renderer, &workspace, &second, Some(&first), 3);
+    assert_eq!(paint(&renderer), swapped);
+}
+
+#[test]
 fn sgr_blink_in_other_columns_and_previews_invalidates_only_visible_foregrounds() {
     use orbit_protocol::session::VerticalDirection;
 
@@ -226,6 +343,7 @@ fn sgr_blink_in_other_columns_and_previews_invalidates_only_visible_foregrounds(
     let scene = padding_scene();
     for (index, invisible) in [false, true].into_iter().enumerate() {
         let mut other = padding_scene();
+        other.graphics.attachment = 1;
         other.content[0].cells[0].text = "A".into();
         other.content[0].cells[0].style.blink = true;
         other.content[0].cells[0].style.invisible = invisible;

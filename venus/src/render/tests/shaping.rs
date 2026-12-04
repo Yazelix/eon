@@ -314,7 +314,7 @@ fn row_text_cache_reuses_equal_rows_after_placement_changes() {
     let mut row = padding_scene().content.remove(0);
     row.cells[0].text = "A".into();
     let slot = RowTextSlot {
-        terminal: 0,
+        attachment: 0,
         preview: None,
         row: 0,
     };
@@ -325,37 +325,26 @@ fn row_text_cache_reuses_equal_rows_after_placement_changes() {
         height: 100.0,
     };
     let mut cache = RowTextCache::default();
-    let mut text = Vec::new();
-    cache.place(
-        slot,
-        &row,
-        context,
-        &mut fonts.font_system,
-        true,
-        origin,
-        10.25,
-        origin,
-        &mut text,
-    );
-    let first = Arc::clone(cache.rows[&slot].shaped.as_ref().unwrap());
-    text.clear();
     // Blink, clip, position, cursor and hover are placement state, never shape state.
-    cache.place(
-        slot,
-        &row,
-        context,
-        &mut fonts.font_system,
-        false,
-        origin,
-        15.75,
-        origin,
-        &mut text,
-    );
-    assert!(Arc::ptr_eq(
-        &first,
-        cache.rows[&slot].shaped.as_ref().unwrap()
-    ));
-    assert_eq!(text[0].top, 15.75 - context.cell_font.top_offset);
+    let mut first = None;
+    for (blink, top) in [(true, 10.25), (false, 15.75)] {
+        let mut text = Vec::new();
+        cache.place(
+            slot,
+            &row,
+            context,
+            &mut fonts.font_system,
+            blink,
+            origin,
+            top,
+            origin,
+            &mut text,
+        );
+        let shaped = &cache.rows[&slot].shaped;
+        let first = first.get_or_insert_with(|| Arc::clone(shaped));
+        assert!(Arc::ptr_eq(first, shaped));
+        assert_eq!(text[0].top, top - context.cell_font.top_offset);
+    }
     cache.begin();
     cache.finish();
     assert!(cache.rows.is_empty(), "a missing scene cannot retain rows");
@@ -512,7 +501,7 @@ fn row_text_cache_exactly_matches_uncached_placement_after_clip_and_blink_change
         height: 200.0,
     };
     let slot = RowTextSlot {
-        terminal: 0,
+        attachment: 0,
         preview: None,
         row: 0,
     };
@@ -583,13 +572,13 @@ fn row_text_cache_keeps_only_visible_slots_and_separates_terminals_and_previews(
     let mut cache = RowTextCache::default();
     for offset in 0..40 {
         cache.begin();
-        for terminal in 0..2 {
+        for attachment in 0..2 {
             for index in 0..60 {
                 let top = (index as f32 - offset as f32) * context.metrics.height - 0.25;
                 let mut text = Vec::new();
                 cache.place(
                     RowTextSlot {
-                        terminal,
+                        attachment,
                         preview: None,
                         row: index,
                     },
@@ -612,7 +601,7 @@ fn row_text_cache_keeps_only_visible_slots_and_separates_terminals_and_previews(
     for preview in [None, Some(true), Some(false)] {
         cache.place(
             RowTextSlot {
-                terminal: 0,
+                attachment: 0,
                 preview,
                 row: 0,
             },
@@ -631,15 +620,12 @@ fn row_text_cache_keeps_only_visible_slots_and_separates_terminals_and_previews(
 }
 
 #[test]
-fn fully_dirty_rows_bypass_retention_and_equal_rows_resume_reuse() {
+fn fully_dirty_rows_replace_shapes_and_equal_rows_reuse_them() {
     let mut fonts = clipping_test_fonts();
     let context = row_text_context(&mut fonts, 3);
     let mut row = padding_scene().content.remove(0);
-    for cell in &mut row.cells {
-        cell.text = "a".into();
-    }
     let slot = RowTextSlot {
-        terminal: 0,
+        attachment: 0,
         preview: None,
         row: 0,
     };
@@ -650,28 +636,19 @@ fn fully_dirty_rows_bypass_retention_and_equal_rows_resume_reuse() {
         height: 100.0,
     };
     let mut cache = RowTextCache::default();
-    let mut text = Vec::new();
-    cache.place(
-        slot,
-        &row,
-        context,
-        &mut fonts.font_system,
-        true,
-        clip,
-        0.0,
-        clip,
-        &mut text,
-    );
-    assert!(cache.rows[&slot].shaped.is_some());
-    for value in ["b", "c", "d"] {
-        for cell in &mut row.cells {
-            cell.text = value.into();
-            cell.style.selected = true;
-            cell.hyperlink = format!("urn:{value}");
+    for (value, changed) in [("a", true), ("b", true), ("c", true), ("c", false)] {
+        let previous = cache.rows.get(&slot).map(|row| Arc::downgrade(&row.shaped));
+        if changed {
+            for cell in &mut row.cells {
+                cell.text = value.into();
+                cell.style.selected = true;
+                cell.hyperlink = format!("urn:{value}");
+            }
+            row.wrapped = !row.wrapped;
+            row.wrap_continuation = !row.wrap_continuation;
         }
-        row.wrapped = !row.wrapped;
-        row.wrap_continuation = !row.wrap_continuation;
-        text.clear();
+        let mut text = Vec::new();
+        cache.begin();
         cache.place(
             slot,
             &row,
@@ -683,59 +660,20 @@ fn fully_dirty_rows_bypass_retention_and_equal_rows_resume_reuse() {
             clip,
             &mut text,
         );
-        assert!(
-            cache.rows[&slot].shaped.is_none(),
-            "fully dirty shapes must not be retained"
-        );
+        cache.finish();
+        assert_eq!(cache.rows.len(), 1);
+        if let Some(previous) = previous {
+            let previous = previous.upgrade();
+            assert_eq!(previous.is_none(), changed);
+            if let Some(previous) = previous {
+                assert!(Arc::ptr_eq(&previous, &cache.rows[&slot].shaped));
+            }
+        }
         assert_eq!(cache.rows[&slot].content, row);
         let uncached =
             uncached_row_text(&row, context, &mut fonts.font_system, true, clip, 0.0, clip);
         assert_eq!(row_text_snapshot(&text), row_text_snapshot(&uncached));
     }
-    text.clear();
-    cache.place(
-        slot,
-        &row,
-        context,
-        &mut fonts.font_system,
-        true,
-        clip,
-        0.0,
-        clip,
-        &mut text,
-    );
-    let stable = Arc::clone(cache.rows[&slot].shaped.as_ref().unwrap());
-    text.clear();
-    cache.place(
-        slot,
-        &row,
-        context,
-        &mut fonts.font_system,
-        true,
-        clip,
-        0.0,
-        clip,
-        &mut text,
-    );
-    assert!(Arc::ptr_eq(
-        &stable,
-        cache.rows[&slot].shaped.as_ref().unwrap()
-    ));
-    // One changed cell keeps the ordinary cached-row path.
-    row.cells[0].text = "e".into();
-    text.clear();
-    cache.place(
-        slot,
-        &row,
-        context,
-        &mut fonts.font_system,
-        true,
-        clip,
-        0.0,
-        clip,
-        &mut text,
-    );
-    assert!(cache.rows[&slot].shaped.is_some());
 }
 
 fn assert_row_cache_transition(change: impl FnOnce(&mut DrawRow, &mut RowTextContext)) {
@@ -765,17 +703,17 @@ fn assert_row_cache_transition(change: impl FnOnce(&mut DrawRow, &mut RowTextCon
     let original_context = context;
     let slots = [
         RowTextSlot {
-            terminal: 0,
+            attachment: 0,
             preview: None,
             row: 0,
         },
         RowTextSlot {
-            terminal: 0,
+            attachment: 0,
             preview: None,
             row: 1,
         },
         RowTextSlot {
-            terminal: 1,
+            attachment: 1,
             preview: None,
             row: 0,
         },
@@ -801,7 +739,7 @@ fn assert_row_cache_transition(change: impl FnOnce(&mut DrawRow, &mut RowTextCon
             &mut text,
         );
     }
-    let before = slots.map(|slot| Arc::clone(cache.rows[&slot].shaped.as_ref().unwrap()));
+    let before = slots.map(|slot| Arc::clone(&cache.rows[&slot].shaped));
     change(&mut row, &mut context);
     assert!(
         row != original_row || context != original_context,
@@ -820,7 +758,7 @@ fn assert_row_cache_transition(change: impl FnOnce(&mut DrawRow, &mut RowTextCon
         clip,
         &mut text,
     );
-    let refreshed = Arc::clone(cache.rows[&target].shaped.as_ref().unwrap());
+    let refreshed = Arc::clone(&cache.rows[&target].shaped);
     assert!(
         !Arc::ptr_eq(&before[0], &refreshed),
         "changed input must invalidate the target row"
@@ -850,7 +788,7 @@ fn assert_row_cache_transition(change: impl FnOnce(&mut DrawRow, &mut RowTextCon
         &mut text,
     );
     assert!(
-        Arc::ptr_eq(&refreshed, cache.rows[&target].shaped.as_ref().unwrap()),
+        Arc::ptr_eq(&refreshed, &cache.rows[&target].shaped),
         "updated key must reuse the next equal row"
     );
     for index in 1..slots.len() {
@@ -867,10 +805,7 @@ fn assert_row_cache_transition(change: impl FnOnce(&mut DrawRow, &mut RowTextCon
             &mut text,
         );
         assert!(
-            Arc::ptr_eq(
-                &before[index],
-                cache.rows[&slots[index]].shaped.as_ref().unwrap()
-            ),
+            Arc::ptr_eq(&before[index], &cache.rows[&slots[index]].shaped),
             "other rows and terminals must retain their shapes"
         );
     }

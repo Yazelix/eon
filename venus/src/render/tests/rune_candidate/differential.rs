@@ -256,10 +256,9 @@ impl Prepared {
         let size = renderer.size();
         let mut rows = Vec::new();
         for (key, row) in &renderer.row_text.rows {
-            let reused = match (&row.shaped, before.get(key)) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                _ => false,
-            };
+            let reused = before
+                .get(key)
+                .is_some_and(|old| Arc::ptr_eq(old, &row.shaped));
             rows.push((key.row, row.content.clone(), reused));
         }
         rows.sort_by_key(|row| row.0);
@@ -311,7 +310,7 @@ fn prepare(
         .row_text
         .rows
         .iter()
-        .filter_map(|(key, row)| Some((*key, row.shaped.clone()?)))
+        .map(|(key, row)| (*key, Arc::clone(&row.shaped)))
         .collect();
     if hosted {
         renderer
@@ -709,8 +708,12 @@ fn workspace_slots_shape_the_rows_the_full_painter_shapes() {
         // Whether it rebuilt, its text by part in painting order, and each row with whether it
         // was shaped anew.
         let prepare = |r: &mut Renderer, clips| {
-            let before: Vec<_> =
-                (r.row_text.rows.values().filter_map(|w| w.shaped.clone())).collect();
+            let before: Vec<_> = r
+                .row_text
+                .rows
+                .values()
+                .map(|row| Arc::clone(&row.shaped))
+                .collect();
             let reused = |row: &Arc<_>| before.iter().any(|old| Arc::ptr_eq(old, row));
             let focus = WorkspaceFocus::Terminal;
             let (rebuilt, ..) = r
@@ -740,7 +743,7 @@ fn workspace_slots_shape_the_rows_the_full_painter_shapes() {
                 .map(|t| (t.bound_left, t.bound_top, t.right, t.bottom))
                 .collect();
             let mut rows: Vec<_> = (r.row_text.rows.iter())
-                .map(|(k, row)| (k.terminal, k.row, !row.shaped.as_ref().is_some_and(reused)))
+                .map(|(k, row)| (k.attachment, k.row, !reused(&row.shaped)))
                 .collect();
             rows.sort_unstable();
             (rebuilt, text, rows)

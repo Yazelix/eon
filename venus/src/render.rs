@@ -502,7 +502,7 @@ struct PlacedText {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 // shortcut: reuse only the same row slot, extend to moved rows in the scroll-handoff slice.
 struct RowTextSlot {
-    terminal: usize,
+    attachment: u64,
     preview: Option<bool>,
     row: usize,
 }
@@ -529,7 +529,7 @@ struct ShapedRow {
 struct CachedRowText {
     content: DrawRow,
     context: RowTextContext,
-    shaped: Option<Arc<ShapedRow>>,
+    shaped: Arc<ShapedRow>,
     used: bool,
 }
 
@@ -570,36 +570,16 @@ impl RowTextCache {
         let cached = self.rows.entry(slot).or_insert_with(|| CachedRowText {
             content: row.clone(),
             context,
-            shaped: None,
+            shaped: Arc::new(shape_row_text(row, context, fonts)),
             used: true,
         });
-        let changed = cached.content != *row || cached.context != context;
-        let bypass = changed
-            && cached.context == context
-            && !row.cells.is_empty()
-            && cached.content.cells.len() == row.cells.len()
-            && cached
-                .content
-                .cells
-                .iter()
-                .zip(&row.cells)
-                .all(|(old, new)| old != new);
-        if changed {
-            cached.shaped = None;
+        if cached.content != *row || cached.context != context {
             copy_row_key(&mut cached.content, row);
             cached.context = context;
+            cached.shaped = Arc::new(shape_row_text(row, context, fonts));
         }
         cached.used = true;
-        let shaped = if bypass {
-            // Fully dirty rows have nothing to reuse; retain only their key, not their shapes.
-            Arc::new(shape_row_text(row, context, fonts))
-        } else {
-            Arc::clone(
-                cached
-                    .shaped
-                    .get_or_insert_with(|| Arc::new(shape_row_text(row, context, fonts))),
-            )
-        };
+        let shaped = &cached.shaped;
         let mut visible = shaped
             .cells
             .iter()
@@ -626,7 +606,7 @@ impl RowTextCache {
                 let box_drawing = shaped.buffers[index].1;
                 text.push(PlacedText {
                     buffer: TextBuffer::Row {
-                        row: Arc::clone(&shaped),
+                        row: Arc::clone(shaped),
                         index,
                     },
                     custom_glyph: None,
@@ -2704,6 +2684,20 @@ impl Renderer {
         preedit: &str,
         generation: u64,
     ) -> bool {
+        let graphics = std::iter::once(scene)
+            .chain(columns.iter().copied())
+            .map(|scene| scene.map(|scene| &scene.graphics))
+            .collect::<Vec<_>>();
+        debug_assert!(
+            {
+                let mut attachments = HashSet::new();
+                graphics
+                    .iter()
+                    .flatten()
+                    .all(|graphics| attachments.insert(graphics.attachment))
+            },
+            "duplicate terminal attachment"
+        );
         let preview = scene.and_then(|_| preview_rows(scroll_preview));
         let text_blink_visible = blink_visible
             || !std::iter::once(scene)
@@ -2713,10 +2707,6 @@ impl Renderer {
                 .chain(preview.into_iter().flat_map(|(_, rows)| rows))
                 .flat_map(|row| &row.cells)
                 .any(|cell| cell.style.blink && cell.style.foreground_visible(true));
-        let graphics = std::iter::once(scene)
-            .chain(columns.iter().copied())
-            .map(|scene| scene.map(|scene| &scene.graphics))
-            .collect::<Vec<_>>();
         let key = ContentKey {
             images: self.images.store.derive(&graphics, Instant::now()),
             generation,
@@ -2899,13 +2889,7 @@ impl Renderer {
                 rectangles.card_clip = card_clip;
                 let text_clip =
                     terminal_text_clip(column.terminal, clip, self.metrics, self.pane_frames);
-                self.build_scene_text(
-                    scene,
-                    blink_visible,
-                    column.terminal,
-                    text_clip,
-                    text_slot + 1,
-                );
+                self.build_scene_text(scene, blink_visible, column.terminal, text_clip);
                 build_scene_rectangles(
                     &mut rectangles,
                     scene,
@@ -2934,7 +2918,7 @@ impl Renderer {
                 let origin = shifted(workspace.terminal, scroll_offset);
                 let text_clip =
                     terminal_text_clip(workspace.terminal, clip, self.metrics, self.pane_frames);
-                self.build_scene_text(scene, blink_visible, origin, text_clip, 0);
+                self.build_scene_text(scene, blink_visible, origin, text_clip);
                 self.build_preview_text(scene, scroll_preview, blink_visible, origin, text_clip);
                 cursor_vertex_boundary = build_scene_rectangles(
                     &mut rectangles,
@@ -2988,7 +2972,7 @@ impl Renderer {
             let clip = scene_grid(scene, viewport, self.metrics);
             rectangles.clip = Some(clip);
             let origin = shifted(viewport, scroll_offset);
-            self.build_scene_text(scene, blink_visible, origin, clip, 0);
+            self.build_scene_text(scene, blink_visible, origin, clip);
             self.build_preview_text(scene, scroll_preview, blink_visible, origin, clip);
             cursor_vertex_boundary = build_scene_rectangles(
                 &mut rectangles,
@@ -3400,14 +3384,13 @@ impl Renderer {
         blink_visible: bool,
         origin: SceneRect,
         clip: SceneRect,
-        terminal: usize,
     ) {
         let context = self.row_text_context(scene);
         for (row_index, row) in scene.content.iter().enumerate() {
             let top = origin.top + self.metrics.padding + row_index as f32 * self.metrics.height;
             self.row_text.place(
                 RowTextSlot {
-                    terminal,
+                    attachment: scene.graphics.attachment,
                     preview: None,
                     row: row_index,
                 },
@@ -3439,7 +3422,7 @@ impl Renderer {
             let top = preview_row_top(scene, direction, row_index, self.metrics, origin);
             self.row_text.place(
                 RowTextSlot {
-                    terminal: 0,
+                    attachment: scene.graphics.attachment,
                     preview: Some(direction == VerticalDirection::Up),
                     row: row_index,
                 },
