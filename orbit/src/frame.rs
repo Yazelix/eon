@@ -7,13 +7,13 @@ use libghostty_vt::{
     fmt::{Format, Formatter},
     grid_ref::GridRef,
     kitty::graphics::{Graphics as Storage, Image, ImageFormat},
-    point::{Coordinate, Point},
+    point::{Coordinate, Point, Space},
     render::{
         CellIterator, ImageIterator, ImageLayer as GhosttyImageLayer, ImageProtocol, RowIterator,
         Snapshot,
     },
     screen::{CellContentTag, CellWide as GhosttyCellWidth, Screen as GhosttyScreen},
-    selection::Selection,
+    selection::{Order, Selection},
     style::{Style, StyleColor as GhosttyStyleColor, Underline as GhosttyUnderline},
     terminal::CursorStyle as GhosttyCursorShape,
 };
@@ -48,7 +48,28 @@ pub(crate) struct FrameExtractor {
     /// The last frame extraction's serial; each extraction takes the next.
     serial: u64,
     resources: Resources,
+    /// What the selection below the viewport holds; PTY output clears it.
+    pub(crate) below: Option<((u32, Coordinate, u16), Below)>,
 }
+
+/// What the selection below the viewport holds, as the copy's formatter reads
+/// it, keyed in the cache by its first row, the selection's last cell and the
+/// column count (ORB-C9).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Below {
+    /// Kept text follows.
+    text: bool,
+    /// Kept text follows on the bottom row's line, before a hard break.
+    kept: bool,
+    /// Kept text follows on the bottom row's logical line, on the copy's first
+    /// line of text below, past only empty rows: where the copy writes the
+    /// bottom row's unwritten cells as spaces.
+    carry: bool,
+}
+
+/// The rows in the first chunk the copy's formatter reads below the viewport;
+/// each later chunk doubles (ORB-C9).
+const PROBE_ROWS: u32 = 64;
 
 /// The current attachment's resources (ORB-C16).
 struct Resources {
@@ -151,6 +172,7 @@ impl FrameExtractor {
             graphics,
             serial: 0,
             resources: Resources::default(),
+            below: None,
         })
     }
 
@@ -352,10 +374,13 @@ impl FrameExtractor {
         let mut frame_rows = Vec::with_capacity(usize::from(rows));
         let mut text_bytes = 0;
         let mut link_bytes = 0;
+        let mut marks = Vec::new();
         for y in 0..rows {
             size.add_row().map_err(|_| errno(libc::EOVERFLOW))?;
             let row = row_iter.next().ok_or_else(|| errno(libc::EPROTO))?;
             let raw_row = row.raw_row().map_err(|_| errno(libc::EIO))?;
+            let range = row.selection().map_err(|_| errno(libc::EIO))?;
+            let (mut last_written, mut last_kept) = (None, None);
             let mut cell_iter = self.cells.update(row).map_err(|_| errno(libc::EIO))?;
             let mut frame_cells = Vec::with_capacity(usize::from(cols));
             for x in 0..cols {
@@ -372,6 +397,12 @@ impl FrameExtractor {
                 text.clear();
                 cell.graphemes_utf8(&mut text)
                     .map_err(|_| errno(libc::EOVERFLOW))?;
+                // The copy trims only spaces, so it keeps a combining mark on
+                // one, and it keeps a placeholder's text, which the frame clears.
+                if range.is_some_and(|r| (r.start_x..=r.end_x).contains(&x)) && !text.is_empty() {
+                    last_written = Some(x);
+                    last_kept = text.contains(|c| c != ' ').then_some(x).or(last_kept);
+                }
                 let placeholder = self.graphics && text.starts_with(PLACEHOLDER);
                 if placeholder {
                     text.clear();
@@ -398,7 +429,6 @@ impl FrameExtractor {
                 link_bytes += hyperlink.len();
                 let style = cell_style(
                     style,
-                    cell.is_selected().map_err(|_| errno(libc::EIO))?,
                     raw_cell.is_protected().map_err(|_| errno(libc::EIO))?,
                 )?;
                 frame_cells.push(ProtocolCell {
@@ -418,10 +448,18 @@ impl FrameExtractor {
                     .map_err(|_| errno(libc::EIO))?,
                 cells: frame_cells,
             });
+            marks.push(range.map(|r| (r.start_x, r.end_x, last_written, last_kept)));
         }
         if row_iter.next().is_some() {
             return Err(errno(libc::EPROTO));
         }
+        let top =
+            u32::try_from(scrollbar.offset + scrollbar.len).map_err(|_| errno(libc::EOVERFLOW))?;
+        mark(
+            &mut frame_rows,
+            &marks,
+            below(&mut self.below, terminal, top, cols),
+        );
         let mut bytes = size.bytes();
         text_bytes = 0;
         for cell in frame_rows.iter_mut().flat_map(|row| &mut row.cells) {
@@ -524,7 +562,6 @@ impl FrameExtractor {
             };
             let style = cell_style(
                 style,
-                false,
                 raw_cell.is_protected().map_err(|_| errno(libc::EIO))?,
             )?;
             if self.graphics && chars[..length].first() == Some(&PLACEHOLDER) {
@@ -579,6 +616,16 @@ pub(crate) fn plain_text<'t>(
     selection: Option<Selection<'t>>,
     unwrap: bool,
 ) -> Option<String> {
+    let bytes = untrimmed(terminal, selection, unwrap)?;
+    Some(plain_lines(std::str::from_utf8(&bytes).ok()?))
+}
+
+/// The plain text [`plain_text`] trims, as libghostty writes it.
+fn untrimmed<'t>(
+    terminal: &'t Terminal<'static, '_>,
+    selection: Option<Selection<'t>>,
+    unwrap: bool,
+) -> Option<libghostty_vt::alloc::Bytes<'static>> {
     let mut formatter = Formatter::new(terminal).ok()?;
     formatter
         .set_format(Format::Plain)
@@ -589,8 +636,7 @@ pub(crate) fn plain_text<'t>(
         .ok()?
         .set_selection(selection)
         .ok()?;
-    let bytes = formatter.format_alloc(None).ok()?;
-    Some(plain_lines(std::str::from_utf8(&bytes).ok()?))
+    formatter.format_alloc(None).ok()
 }
 
 /// The text with each line's trailing spaces and the trailing blank lines
@@ -870,6 +916,157 @@ fn blank(style: CellStyle) -> CellStyle {
     }
 }
 
+/// A row's selected columns, the last one with text, and the last one whose
+/// text the trimmed copy keeps.
+type Marks = Option<(u16, u16, Option<u16>, Option<u16>)>;
+
+/// Marks what the trimmed copy keeps and one cell per line break it holds,
+/// walking up from what follows the viewport (ORB-C9).
+fn mark(rows: &mut [Row], marks: &[Marks], below: Below) {
+    let (mut text, mut kept, mut carry) = (below.text, below.kept, below.carry);
+    for (row, marks) in rows.iter_mut().zip(marks).rev() {
+        let Some((start, end, last_written, last_kept)) = *marks else {
+            continue;
+        };
+        let (start, end) = (usize::from(start), usize::from(end));
+        let cells = &mut row.cells;
+        // The copy skips a first row that starts on a wide character's
+        // spacer at the wrap.
+        if start > 0 && matches!(cells.get(start), Some(c) if c.width == CellWidth::SpacerHead) {
+            continue;
+        }
+        // A row with no text writes a line break, as a hard break does.
+        let has_text = last_written.is_some();
+        let breaks = !row.wrapped || !has_text;
+        let tail =
+            |x: usize| matches!(cells.get(x + 1), Some(c) if c.width == CellWidth::SpacerTail);
+        let kept_end = last_kept.map(usize::from).map(|x| x + usize::from(tail(x)));
+        let last = (row.wrapped && has_text && kept)
+            .then_some(end)
+            .or(kept_end);
+        let stub = (breaks && text).then(|| last.map_or(start, |last| last + 1));
+        let stub = stub.filter(|&stub| stub <= end);
+        // A wide character's second cell may follow the selected range.
+        let upto = last.map_or(end, |last| last.max(end));
+        // Unwritten cells after a soft-wrapped row's text, unlike written
+        // spaces, carry down the wrap past empty rows' breaks to the next text;
+        // the formatter skips a wide character's spacer at the wrap.
+        let carried = last_written.filter(|_| carry && row.wrapped);
+        for (x, cell) in cells.iter_mut().enumerate().take(upto + 1).skip(start) {
+            let carried = carried.is_some_and(|written| x > usize::from(written))
+                && cell.width != CellWidth::SpacerHead;
+            cell.style.selected = last.is_some_and(|last| x <= last) || stub == Some(x) || carried;
+        }
+        text |= last_kept.is_some();
+        kept = last_kept.is_some() || (!breaks && kept);
+        carry = row.wrap_continuation && (kept || (!has_text && carry));
+    }
+}
+
+/// What the selection below the viewport, from screen row `top`, holds, as the
+/// copy's formatter writes it, read in row chunks doubling from `PROBE_ROWS` so
+/// the work stops at the first kept text: within the bottom row's logical
+/// line, only under a soft-wrapped bottom row, and to the end. Kept in `cache`,
+/// and taken as kept text when libghostty fails, so the highlight never fails a
+/// frame (ORB-C9).
+fn below(
+    cache: &mut Option<((u32, Coordinate, u16), Below)>,
+    terminal: &Terminal<'static, '_>,
+    top: u32,
+    cols: u16,
+) -> Below {
+    let mut facts = || -> Result<_, GhosttyError> {
+        let Some(selection) = terminal.selection()? else {
+            return Ok(Below::default());
+        };
+        let mut end = selection.to_ordered(Order::Forward)?.end();
+        let last = terminal.point_from_grid_ref(end, Space::Screen)?;
+        let mut last = last.ok_or(GhosttyError::InvalidValue)?;
+        // A drag ending on a wide character's spacer at the wrap copies the
+        // character on the next row.
+        if end.cell()?.wide()? == GhosttyCellWidth::SpacerHead {
+            last = Coordinate {
+                x: 1,
+                y: last.y + 1,
+            };
+            end = terminal.grid_ref(Point::Screen(last))?;
+        }
+        if last.y < top {
+            return Ok(Below::default());
+        }
+        let key = (top, last, cols);
+        if let Some((_, facts)) = cache.filter(|(cached, _)| *cached == key) {
+            return Ok(facts);
+        }
+        let at = |x, y| terminal.grid_ref(Point::Screen(Coordinate { x, y }));
+        let wrapped = |y| at(0, y)?.row()?.is_wrapped();
+        // The copy's untrimmed text of rows `y..=to`; it trims spaces and line
+        // breaks alone, so any other byte is kept text.
+        let read = |y, to| {
+            let stop = if to < last.y { at(cols - 1, to)? } else { end };
+            let range = Selection::new(terminal, at(0, y)?, stop, false);
+            untrimmed(terminal, Some(range), true).ok_or(GhosttyError::InvalidValue)
+        };
+        let kept_text = |bytes: &[u8]| bytes.iter().any(|&byte| byte != b' ' && byte != b'\n');
+        let scan = || -> Result<bool, GhosttyError> {
+            let (mut y, mut rows) = (top, PROBE_ROWS);
+            while y <= last.y {
+                let to = last.y.min(y.saturating_add(rows - 1));
+                if kept_text(&read(y, to)?) {
+                    return Ok(true);
+                }
+                (y, rows) = (to + 1, rows.saturating_mul(2));
+            }
+            Ok(false)
+        };
+        // Within the bottom row's logical line, whether the copy's first line
+        // of text, past any empty rows' breaks, keeps text, and whether no
+        // break comes first. A chunk ending on an empty row ends the line it
+        // reads: the copy writes that row's break before the next text.
+        let line = || -> Result<(bool, bool), GhosttyError> {
+            let (mut y, mut rows, mut broke, mut lead) = (top, PROBE_ROWS, false, true);
+            while y <= last.y {
+                let mut to = y;
+                while to < last.y.min(y.saturating_add(rows - 1)) && wrapped(to)? {
+                    to += 1;
+                }
+                let bytes = read(y, to)?;
+                let mut text = &bytes[..];
+                if lead {
+                    let breaks = text.iter().take_while(|&&byte| byte == b'\n').count();
+                    (broke, lead) = (broke || breaks > 0, breaks == text.len());
+                    text = &text[breaks..];
+                }
+                let line_end = text.iter().position(|&byte| byte == b'\n');
+                if kept_text(&text[..line_end.unwrap_or(text.len())]) {
+                    return Ok((!broke, true));
+                }
+                let empty = read(to, to)?.is_empty();
+                if line_end.is_some() || !wrapped(to)? || (empty && !lead) {
+                    break;
+                }
+                broke |= empty;
+                (y, rows) = (to + 1, rows.saturating_mul(2));
+            }
+            Ok((false, false))
+        };
+        // Only a soft-wrapped bottom row continues its line below.
+        let (kept, carry) = wrapped(top - 1)?
+            .then(line)
+            .transpose()?
+            .unwrap_or_default();
+        let text = carry || scan()?;
+        let facts = Below { text, kept, carry };
+        *cache = Some((key, facts));
+        Ok(facts)
+    };
+    facts().unwrap_or(Below {
+        text: true,
+        kept: true,
+        carry: true,
+    })
+}
+
 fn first_codepoint_len(text: &str) -> usize {
     text.chars().next().map_or(0, char::len_utf8)
 }
@@ -948,7 +1145,7 @@ fn underline(value: GhosttyUnderline) -> io::Result<Underline> {
     }
 }
 
-fn cell_style(style: Style, selected: bool, protected: bool) -> io::Result<CellStyle> {
+fn cell_style(style: Style, protected: bool) -> io::Result<CellStyle> {
     Ok(CellStyle {
         foreground: style_color(style.fg_color),
         background: style_color(style.bg_color),
@@ -961,7 +1158,7 @@ fn cell_style(style: Style, selected: bool, protected: bool) -> io::Result<CellS
         invisible: style.invisible,
         strikethrough: style.strikethrough,
         overline: style.overline,
-        selected,
+        selected: false,
         protected,
         underline: underline(style.underline)?,
     })
@@ -970,6 +1167,7 @@ fn cell_style(style: Style, selected: bool, protected: bool) -> io::Result<CellS
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pointer::format_selection;
     use libghostty_vt::terminal::ScrollViewport;
     use orbit_protocol::session::{self, MAX_RESOURCE_SIDE, ServerMessage, VerticalPreview};
 
@@ -1776,5 +1974,226 @@ mod tests {
             plain_lines("a\u{1b}b\tc\u{85}\r\nd \u{301}  \n  \n\n"),
             "a\u{fffd}b\u{fffd}c\u{fffd}\u{fffd}\nd \u{301}"
         );
+    }
+
+    /// Selects screen cells `from..=to`, in either order.
+    fn select(terminal: &Terminal<'static, 'static>, from: (u16, u32), to: (u16, u32)) {
+        let at = |(x, y)| terminal.grid_ref(Point::Screen(Coordinate { x, y }));
+        let selection = Selection::new(terminal, at(from).unwrap(), at(to).unwrap(), false);
+        terminal.set_selection(Some(selection)).unwrap();
+    }
+
+    /// Each row's marks: `#` kept text, `.` a blank or stub, `~` a spacer,
+    /// `-` unmarked, without trailing unmarked cells or rows.
+    fn masks(frame: &Frame) -> Vec<String> {
+        let mark = |cell: &ProtocolCell| match cell {
+            cell if !cell.style.selected => '-',
+            cell if matches!(cell.width, CellWidth::SpacerHead | CellWidth::SpacerTail) => '~',
+            cell if !cell.text.contains(|c| c != ' ') => '.',
+            _ => '#',
+        };
+        let row = |row: &Row| row.cells.iter().map(mark).collect::<String>();
+        let mut masks: Vec<_> = frame.rows.iter().map(row).collect();
+        masks
+            .iter_mut()
+            .for_each(|mask| mask.truncate(mask.trim_end_matches('-').len()));
+        while masks.last().is_some_and(String::is_empty) {
+            masks.pop();
+        }
+        masks
+    }
+
+    /// The text the marks spell: a blank as a space, which on a wrapped row
+    /// waits for later text; the final blank of a line-ending or empty row as
+    /// its line break; and a full row's break before later marks.
+    fn spelled(frame: &Frame) -> String {
+        let (mut text, mut spaces) = (String::new(), String::new());
+        let kept = |cell: &ProtocolCell| cell.text.contains(|c| c != ' ');
+        for (y, row) in frame.rows.iter().enumerate() {
+            let marked: Vec<_> = row.cells.iter().filter(|c| c.style.selected).collect();
+            let empty = marked.iter().all(|cell| cell.text.is_empty());
+            for (index, cell) in marked.iter().enumerate() {
+                if matches!(cell.width, CellWidth::SpacerHead | CellWidth::SpacerTail) {
+                    continue;
+                }
+                if kept(cell) {
+                    text += &std::mem::take(&mut spaces);
+                    text += &cell.text;
+                } else if index + 1 == marked.len() && (!row.wrapped || empty) {
+                    if !row.wrapped {
+                        text += &std::mem::take(&mut spaces);
+                    }
+                    text.push('\n');
+                } else {
+                    spaces.push(' ');
+                }
+            }
+            let full =
+                matches!(marked.last(), Some(c) if c.width == CellWidth::SpacerTail || kept(c));
+            let later = frame.rows[y + 1..].iter().flat_map(|row| &row.cells);
+            if !row.wrapped && full && later.into_iter().any(|cell| cell.style.selected) {
+                text.push('\n');
+            }
+        }
+        text
+    }
+
+    /// A selection marks exactly what its copy keeps, plus one cell for each
+    /// line break the copy holds: the marks spell the copied text (ORB-C9).
+    #[test]
+    fn the_highlight_spells_the_copy_with_one_stub_per_line_break() {
+        let short = "ab\r\ncdef\r\ng";
+        let (long, edge) = ("xxxxxxxxxxxxxx\r\ny", "xxxxxxxxxx   \r\nz");
+        let spaces = "abcdefg      \r\nz";
+        // A wrapped row erased after the fact still breaks the line, which
+        // drops the space before it.
+        let erased = "abcdefg hijklmnop\x1b[2;8H\x1b[1K";
+        // An unwritten cell before a wide character's wrap carries past the
+        // erased row and copies as a space before the next text.
+        let unwritten = "abcdef\x1b[8G界hijklmp\x1b[2;8H\x1b[1K";
+        // A written space is trimmed, and the wide character's spacer skipped.
+        let written = "abcdef \x1b[8G界hijklmp\x1b[2;8H\x1b[1K";
+        for (cols, text, from, to, expected) in [
+            (10, short, (0, 0), (9, 2), &["##.", "####.", "#"][..]),
+            (10, short, (9, 2), (0, 0), &["##.", "####.", "#"]),
+            (10, "ab\r\n\r\ncd", (0, 0), (9, 2), &["##.", ".", "##"]),
+            (10, "ab   \r\ncd", (0, 0), (9, 1), &["##.", "##"]),
+            (10, long, (0, 0), (9, 2), &["##########", "####.", "#"]),
+            (10, "abcdefg   hij", (0, 0), (9, 1), &["#######...", "###"]),
+            (10, "abcdefg   hij", (0, 0), (9, 0), &["#######"]),
+            (10, edge, (0, 0), (9, 2), &["##########", ".", "#"]),
+            (10, spaces, (0, 0), (9, 2), &["#######", ".", "#"]),
+            (10, "a界\r\nb", (0, 0), (9, 1), &["##~.", "#"]),
+            (10, "a界b", (0, 0), (1, 0), &["##~"]),
+            (10, "a界b", (2, 0), (3, 0), &["-#~#"]),
+            (4, "abc界", (0, 0), (3, 1), &["###~", "#~"]),
+            (4, "abc界", (0, 0), (2, 0), &["###"]),
+            (4, "abc界\r\nd", (3, 0), (3, 2), &["", "#~.", "#"]),
+            (4, "abc界\r\nd", (0, 0), (3, 0), &["###~", "#~"]),
+            (4, "abc界\r\nd", (3, 0), (3, 0), &["", "#~"]),
+            (10, "abcdefghij\r\nk", (0, 0), (9, 1), &["##########", "#"]),
+            (4, "ab界\r\nz", (0, 0), (3, 1), &["###~", "#"]),
+            (10, "ab\r\ncd", (5, 0), (9, 1), &["-----.", "##"]),
+            (10, "ab\r\ncd", (0, 0), (8, 1), &["##.", "##"]),
+            (10, "a\tb", (0, 0), (9, 0), &["#.......#"]),
+            (10, "a  b", (1, 0), (2, 0), &[]),
+            (10, "ab\r\n   ", (0, 0), (9, 1), &["##"]),
+            (10, "ab \u{301}\r\nc", (0, 0), (9, 1), &["###.", "#"]),
+            (10, "a \u{301}b", (0, 0), (9, 0), &["###"]),
+            (10, "\u{10EEEE}\r\nb", (0, 0), (9, 1), &["..", "#"]),
+            (8, erased, (0, 0), (7, 2), &["#######", ".", "#"]),
+            (8, erased, (0, 0), (7, 1), &["#######"]),
+            (8, unwritten, (0, 0), (7, 2), &["######.", ".", "#"]),
+            (8, written, (0, 0), (7, 2), &["######", ".", "#"]),
+        ] {
+            let mut terminal = Terminal::new(cols, 4).unwrap();
+            terminal.vt_write(text.as_bytes());
+            select(&terminal, from, to);
+            let mut extractor = FrameExtractor::new(true).unwrap();
+            let frame = extractor.frame(1, &terminal).unwrap();
+            assert_eq!(masks(&frame), expected, "{text:?} {from:?} {to:?}");
+            // The placeholder's text reaches clients blank (ORB-C16).
+            let copied = format_selection(&terminal)
+                .unwrap()
+                .replace(PLACEHOLDER, " ");
+            assert_eq!(spelled(&frame), copied, "{text:?}");
+            // Each mark lies in the row's selected range as libghostty renders
+            // it, or is the second cell of a marked wide character.
+            let snapshot = extractor.state.update(&terminal).unwrap();
+            let mut ranges = extractor.rows.update(&snapshot).unwrap();
+            for (y, row) in frame.rows.iter().enumerate() {
+                let range = ranges.next().unwrap().selection().unwrap();
+                for (x, cell) in row.cells.iter().enumerate() {
+                    let inside = range.is_some_and(|r| (r.start_x..=r.end_x).contains(&(x as u16)));
+                    let tail = cell.width == CellWidth::SpacerTail
+                        && x > 0
+                        && row.cells[x - 1].style.selected;
+                    assert!(
+                        !cell.style.selected || inside || tail,
+                        "{text:?} at {x},{y}"
+                    );
+                }
+            }
+        }
+        // Carried cells stop at a hard break, though libghostty still copies
+        // them past an erased row the next row continues: an ORB-C9 deviation
+        // until eon-fnee5 fixes the copy.
+        let mut terminal = Terminal::new(8, 4).unwrap();
+        terminal.vt_write(b"ab\r\n123456789\x1b[2;8H\x1b[1K");
+        select(&terminal, (0, 0), (7, 2));
+        let mut extractor = FrameExtractor::new(true).unwrap();
+        let frame = extractor.frame(1, &terminal).unwrap();
+        assert_eq!(masks(&frame), ["##.", ".", "#"]);
+        assert_eq!(spelled(&frame), "ab\n\n9");
+        assert_eq!(format_selection(&terminal).unwrap(), "ab\n\n      9");
+    }
+
+    /// Below the viewport, what the copy reads decides the bottom row's line
+    /// break and soft wrap, until output may change it (ORB-C9).
+    #[test]
+    fn a_selection_past_the_viewport_bottom_keeps_only_what_follows() {
+        // A reversed selection, whose end is the one below the viewport.
+        let open = |rest: &str, end| {
+            let mut terminal = Terminal::new(10, 4).unwrap();
+            terminal.set_scrollback_max_bytes(Some(4096)).unwrap();
+            terminal.vt_write(format!("a0\r\na1\r\na2\r\n{rest}").as_bytes());
+            select(&terminal, end, (0, 1));
+            terminal.scroll_viewport(ScrollViewport::Top).unwrap();
+            (terminal, FrameExtractor::new(false).unwrap())
+        };
+        for (rest, end, bottom) in [
+            ("a3\r\na4\r\na5", (1, 5), "##."),
+            ("a3\r\n\r\n\r\n\r\n\r\nz", (9, 6), "##"),
+            ("a3\r\n   \r\nz", (9, 4), "##"),
+            ("abcdefg     hij", (9, 4), "#######..."),
+            ("abcdefg      \r\nz", (0, 5), "#######"),
+            // A drag ending on the spacer before a wrapped wide character
+            // copies the character below the viewport.
+            ("xxxxxxxxx界\r\nz", (9, 3), "#########~"),
+            // An erased wrapped row's break, flushed by a trailing space, is
+            // no kept text for the bottom row's line.
+            (
+                "abcdefghi 0123456789 \x1b[3;10H\x1b[1K",
+                (0, 5),
+                "#########",
+            ),
+            // Nor is the text after that break.
+            (
+                "abcdefghi 0123456789 z\x1b[3;10H\x1b[1K",
+                (9, 5),
+                "#########",
+            ),
+            // An unwritten cell carries past an erased row below it.
+            (
+                "abcdefgh\x1b[10G界klmnopqrz\x1b[3;10H\x1b[1K",
+                (9, 5),
+                "########.",
+            ),
+            // The 64-row chunk ending on an erased row still ends the line.
+            (
+                &format!("abcdefghi {}z\x1b[3;10H\x1b[1K", " ".repeat(640)),
+                (9, 68),
+                "#########",
+            ),
+        ] {
+            let (terminal, mut extractor) = open(rest, end);
+            let frame = extractor.frame(1, &terminal).unwrap();
+            assert_eq!(masks(&frame)[3], bottom, "{rest:?}");
+            let copied = format_selection(&terminal).unwrap();
+            assert!(copied.starts_with(&spelled(&frame)), "{rest:?} {copied:?}");
+        }
+        let (wide, _) = open("xxxxxxxxx界\r\nz", (9, 3));
+        assert_eq!(format_selection(&wide).unwrap(), "a1\na2\nxxxxxxxxx界");
+        // Output into the rows below once reported, or a new selection end,
+        // renews what the bottom row shows.
+        let (mut terminal, mut extractor) = open("a3\r\n\r\n\r\n\r\n\r\nz", (9, 6));
+        assert_eq!(masks(&extractor.frame(1, &terminal).unwrap())[3], "##");
+        terminal.vt_write(b"\x1b[2;1Hq");
+        terminal.scroll_viewport(ScrollViewport::Top).unwrap();
+        assert_eq!(masks(&extractor.frame(2, &terminal).unwrap())[3], "##");
+        extractor.below = None;
+        assert_eq!(masks(&extractor.frame(3, &terminal).unwrap())[3], "##.");
+        select(&terminal, (9, 4), (0, 1));
+        assert_eq!(masks(&extractor.frame(4, &terminal).unwrap())[3], "##");
     }
 }

@@ -142,6 +142,9 @@ names the old key and its replacement.
 - A fast second Alt+Z no longer hides a quick search that is still starting,
   or dismisses a pending tab, and shortcuts no longer wait up to 25 ms for
   the window's idle turn (`eon-quick-search-parity-23y9.11`).
+- A multi-line selection highlights only the text it copies, with one cell
+  after each line break it crosses, instead of lighting up the empty rest of
+  short rows (`eon-jur9p`).
 - Pressing the Sessions shortcut twice confirms the picker even when the
   second key arrives before the opening reply or its first redraw
   (`eon-qx62f`).

@@ -1675,6 +1675,59 @@ press and release, and checks that exactly the copied text's cells are
 highlighted; giving the third press libghostty's native events instead of
 span events made it fail, and so did presenting no cell as selected.
 
+The highlight marks what the copy keeps (ORB-C9). libghostty reports each row's
+selected range; while reading the frame, Rust notes the last of those cells
+with text, a written space included, and the last whose text the copy's trim
+keeps (text other than spaces alone, so a combining mark on a space counts, and
+a graphics placeholder, counted before the frame blanks it), then walks the
+rows bottom up. A row marks up to its last kept cell and a wide character's
+second cell; a soft-wrapped row marks to its range's end while kept text
+follows on its logical line before a hard break; a row that ends its line, or
+has no text in its range, marks one more cell for the break when kept text
+follows, as the copy's newlines do, and the break drops the written spaces
+waiting before it. Unwritten cells after a row's last text are no written
+spaces: the formatter carries them past empty rows' breaks and writes them as
+spaces before the next text when that text's row continues the wrap, so a
+soft-wrapped row marks them, but not a wide character's spacer, which the
+formatter skips, when every row down to that text continues the wrap and that
+text's line keeps text. After a hard break libghostty also copies them past an
+erased row that the next row continues; the highlight stops at the break there.
+A first row that starts on a wrapped wide character's spacer marks nothing, as
+the formatter skips it. This follows kitty's per-line limit (`xlimit_for_line`)
+with VS Code's one-character line-break stub, since libghostty exposes the
+ranges but not the formatter's point map. When the selection continues below
+the viewport, its end taken past a wide character's spacer at the wrap as
+libghostty copies it, the copy's formatter reads the rest in row chunks
+doubling from 64 (`PROBE_ROWS`); the copy trims only trailing spaces and line
+breaks, so any other byte is kept text. Only for a soft-wrapped bottom row, a
+read of its logical line says whether the copy's first line of text below, past
+any empty rows' breaks, keeps text, and whether no break comes first: it stops
+at the first chunk with kept text, or at the line's end. A chunk that ends on
+an empty row ends the line it reads, since the copy writes that row's break
+only before the next text. A read to the selection's end says whether kept text
+follows: it stops at the first chunk with kept text. The frame extractor keeps
+both until the selection's end, the viewport or the width changes, or a PTY
+read clears them, so a selection reaching thousands of rows below costs a frame
+no more than one inside the viewport; a libghostty failure there counts as kept
+text, so the highlight never fails a frame.
+`the_highlight_spells_the_copy_with_one_stub_per_line_break` rebuilds the
+copied text from the marked cells for every row of its table, checks each row's
+exact marks, and checks every mark lies in the row's selected range as
+libghostty renders it or is a marked wide character's second cell;
+`a_selection_past_the_viewport_bottom_keeps_only_what_follows` covers the rest
+below the viewport and its cache, and
+`pty_output_renews_the_selection_below_the_viewport` the clear on a real PTY
+read. Marking to each range's end, dropping the stub, assuming text below the
+viewport, carrying kept text across a hard break, keeping written spaces across
+an empty wrapped row or dropping its break, dropping the unwritten cells it
+carries, carrying them across a hard break or onto a wide character's spacer,
+losing an empty row's break at a chunk's end, letting spaces keep a break,
+taking a combining mark on a space as blank, skipping the wide character's
+second cell, marking a first row that starts on a wrapped wide character's
+spacer, ending below the viewport at the spacer, reading past a line break
+below for the bottom row's line, counting spaces below as kept text, ignoring
+the cache's key, or not clearing it on a PTY read made them fail.
+
 Unit tests in [src/pointer.rs](../src/pointer.rs) cover the rest of the
 gesture mechanism (ORB-C9). `spans_end_only_at_ascii_space_tab_and_unwritten_cells`
 triple-clicks punctuation, a space run, which selects and copies as empty,

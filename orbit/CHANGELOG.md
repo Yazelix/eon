@@ -28,6 +28,10 @@ remain canonical in `docs/CONTRACTS.md`, dependency decisions in
   ORBS v15, ORBF v3 and management v10 stay unchanged. `orbit-protocol` adds
   the compatible `reserved_presentation_basename` helper. Standalone Venus
   rejects `~` basenames. Eon Runtime and Eon need no changes.
+- A selection's presentation marks only what its copy keeps, plus one cell
+  for each line break the copy holds; short rows no longer light up to the
+  right edge (ORB-C9, `eon-jur9p`). ORBS and ORBF are unchanged; Venus, Eon
+  Runtime and Eon need no change.
 
 - A paste that writes PTY bytes returns a scrolled-back primary viewport to
   live output, as a key does; management lease input still never moves it

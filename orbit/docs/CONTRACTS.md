@@ -687,6 +687,21 @@ rule keeps its wire representation.
     reflow, or screen transition cannot reinterpret or erase, and returns it
     for the semantic selection clipboard. Explicit Copy returns the same frozen
     text for the ordinary clipboard.
+  - The selected presentation marks what the copy keeps. On each row Orbit marks
+    the selected cells up to the last one whose text the trimmed copy keeps,
+    with the second cell of a wide character; trailing unwritten cells and
+    spaces stay unmarked. A soft-wrapped row stays marked to the end of its
+    selected range while copied text follows on its logical line. Where later
+    copied text follows, a soft-wrapped row with no text in its selected range
+    ends the copy's line, so it shows only its first selected cell. Where the
+    trimmed copy includes a hard line break after the row, Orbit also marks the
+    first selected cell after the row's kept text, or the first selected cell of
+    a row with none, which shows the break, so a blank line inside the selection
+    shows only that cell; a row whose kept text reaches the end of its selected
+    range has none. A selection that copies nothing marks no cell. For a
+    selection that continues below the viewport, Orbit reads its remainder to
+    decide the same. Orbit marks no cell outside the selected range libghostty
+    presents except the second cell of a selected wide character.
   - An accepted Finish returns one ordered typed completion naming the
     authoritative presentation revision at sequence completion. A client may
     send another press immediately when it already presented that revision;
@@ -737,7 +752,11 @@ rule keeps its wire representation.
   can stop the selected span (`a;界,é` selects `a;界`). This inherited
   libghostty limitation is outside the click-ladder correction.
 - **Proof:** the `eon-awmq.3` import commit, with the `eon-awmq.7.3` commit
-  for history, span delimiters, drag-back, highlighted cells and pressure
+  for history, span delimiters, drag-back, highlighted cells and pressure, and
+  the `eon-jur9p` commit for the trimmed highlight (amended 2026-11-28, approved
+  by desk under Lucca's 2026-11-13 delegation; the empty soft-wrapped row
+  sentence, conditioned on later copied text, and "the selected range libghostty
+  presents" approved by desk on 2026-11-28 under the same delegation)
   - **Environment:** x86_64 Linux; `nix flake check -L` (`orbit-laws`,
     `orbit-boundary`, `orbit-terminfo`, every `orbit-<name>` real-PTY
     check); sandboxed `nix develop -c eon-test` (workspace and installer,
@@ -750,6 +769,21 @@ rule keeps its wire representation.
     - [`spans_end_only_at_ascii_space_tab_and_unwritten_cells`](../src/pointer.rs),
       [`a_drag_back_to_the_press_cell_clears_the_selection`](../src/pointer.rs)
       and [`a_held_gesture_survives_output_that_scrolls_it_into_history`](../src/pointer.rs)
+    - [`the_highlight_spells_the_copy_with_one_stub_per_line_break`](../src/frame.rs)
+      rebuilds the copied text from the marked cells for short lines, reversed
+      selections, a blank line, printed trailing spaces, soft wraps, wide text at
+      both selection edges and across a wrap, tabs, combining marks, a graphics
+      placeholder, a wrapped row erased afterwards and selections ending on the
+      wrap's wide spacer, asserts each row's exact marks, and checks every mark
+      lies in the row's selected range as libghostty renders it or is the second
+      cell of a marked wide character.
+    - [`a_selection_past_the_viewport_bottom_keeps_only_what_follows`](../src/frame.rs)
+      reads text, unwritten rows, spaces, soft-wrap continuations and a wide
+      character wrapped below the viewport, and keeps those facts until they are
+      cleared or the selection's end changes.
+    - [`pty_output_renews_the_selection_below_the_viewport`](../src/pty.rs)
+      shows a real child's output below the viewport in the next frame, through
+      the PTY read that clears those facts.
     - [`orbit-selection`](../tests/real_pty/selection.rs) checks the route,
       Shift, Cancel, the click ladder's frozen text for both copy effects,
       Finish revisions, terminal-routed mouse bytes and client-scoped copy

@@ -367,6 +367,7 @@ impl Orbit {
                 Ok(len) => {
                     let watched = self.pointer.watch(&self.terminal)?;
                     self.terminal.vt_write(&data[..len]);
+                    self.extractor.below = None;
                     if let Some(tracked_before) = watched {
                         self.pointer.after_output(&self.terminal, tracked_before)?;
                     }
@@ -1239,6 +1240,59 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         };
         assert_eq!(status, 0);
+    }
+
+    /// A PTY read renews what the frame knows below the viewport (ORB-C9);
+    /// the read path is the boundary, so a real child writes.
+    #[test]
+    fn pty_output_renews_the_selection_below_the_viewport() {
+        use libghostty_vt::{
+            point::{Coordinate, Point},
+            selection::Selection,
+        };
+        let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
+        let script = "stty -echo; printf R; read x; printf '\\033[2;1Hq'";
+        let command = ["/bin/sh", "-c", script].map(OsString::from);
+        let mut orbit = Orbit::spawn(&command, None, None, 10, 4).unwrap();
+        let mut data = [0; 8192];
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut read = |orbit: &mut Orbit, until: u8| loop {
+            assert!(Instant::now() < deadline, "PTY child did not write in time");
+            orbit.flush_writes().unwrap();
+            match orbit.read_into(&mut data).unwrap() {
+                PtyRead::Bytes(len) if data[..len].contains(&until) => break,
+                PtyRead::Closed => panic!("PTY closed early"),
+                PtyRead::Bytes(_) => {}
+                PtyRead::Blocked(_) => thread::sleep(Duration::from_millis(10)),
+            }
+        };
+        read(&mut orbit, b'R');
+        orbit
+            .terminal
+            .vt_write(b"\ra0\r\na1\r\na2\r\na3\r\n\r\n\r\n\r\n\r\nz");
+        let at = |x, y| {
+            orbit
+                .terminal
+                .grid_ref(Point::Screen(Coordinate { x, y }))
+                .unwrap()
+        };
+        let selection = Selection::new(&orbit.terminal, at(9, 6), at(0, 1), false);
+        orbit.terminal.set_selection(Some(selection)).unwrap();
+        orbit.terminal.scroll_viewport(ScrollViewport::Top).unwrap();
+        let marked = |orbit: &mut Orbit, revision| {
+            let frame = orbit.frame(revision).unwrap();
+            frame.rows[3]
+                .cells
+                .iter()
+                .filter(|cell| cell.style.selected)
+                .count()
+        };
+        // Only blank rows follow `a3`, so it ends the copy without a break.
+        assert_eq!(marked(&mut orbit, 1), 2);
+        assert!(orbit.writes.push(b"\n"));
+        read(&mut orbit, b'q');
+        orbit.terminal.scroll_viewport(ScrollViewport::Top).unwrap();
+        assert_eq!(marked(&mut orbit, 2), 3);
     }
 
     #[test]
