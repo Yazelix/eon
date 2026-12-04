@@ -100,3 +100,34 @@ jobs:
       - name: Check eon-test stress exit status
         if: ${{ !cancelled() }}
         run: nix build --print-build-logs --no-link .#checks.x86_64-linux.eon-test-stress
+
+      - name: Check workspace dependency cache keys
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/edge' }}
+        timeout-minutes: 5
+        run: |
+          snapshot=$(mktemp -d "$RUNNER_TEMP/dependency-cache.XXXXXX")
+          trap 'rm -rf "$snapshot"' EXIT
+          for variant in base source standalone lock; do
+            mkdir "$snapshot/$variant"
+            git archive HEAD | tar -x -C "$snapshot/$variant"
+          done
+          printf '\n// Dependency cache probe\n' >> "$snapshot/source/venus/src/lib.rs"
+          manifest=eon/tools/fake-curl/Cargo.toml
+          sed -E 's/^version = "([^"]+)"/version = "\1+cache-probe"/' "$snapshot/base/$manifest" > "$snapshot/standalone/$manifest"
+          if cmp -s "$snapshot/base/$manifest" "$snapshot/standalone/$manifest"; then exit 1; fi
+          printf '\n# Dependency cache probe\n' >> "$snapshot/lock/Cargo.lock"
+          EON_DEPENDENCY_PROBE="$snapshot" nix eval --no-allow-import-from-derivation --impure --expr '
+            let
+              keys = variant: let
+                f = builtins.getFlake ("path:" + builtins.getEnv "EON_DEPENDENCY_PROBE" + "/" + variant);
+                linux = f.checks.x86_64-linux;
+                mac = f.packages.aarch64-darwin.default;
+              in { release = linux.default.cargoArtifacts.drvPath; test = linux.eon-tests.cargoArtifacts.drvPath;
+                   vendor = mac.eonRust.cargoDeps.drvPath; package = mac.drvPath; orbit = linux.orbit-command-line.drvPath; };
+              base = keys "base"; source = keys "source"; standalone = keys "standalone"; lock = keys "lock";
+              same = a: b: [ a.release a.test a.vendor ] == [ b.release b.test b.vendor ];
+              require = condition: message: if condition then true else throw message;
+            in
+            assert require (same base source && base.package != source.package) "Rust source probe";
+            assert require (same base standalone && base.orbit == standalone.orbit) "standalone manifest probe";
+            require (base.release != lock.release && base.test != lock.test) "root lock probe"'

@@ -150,12 +150,23 @@
             root = ./.;
             fileset = crateFiles;
           };
+          workspace = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace;
+          workspaceMemberPaths = map (member: ./. + "/${member}") workspace.members;
+          # Standalone tools do not contribute to the root workspace's dependency graph.
+          dependencySource = lib.fileset.toSource {
+            root = ./.;
+            fileset = lib.fileset.unions ([ ./Cargo.toml ./Cargo.lock ] ++ workspaceMemberPaths);
+          };
+          workspaceManifests = map (path: toString (path + "/Cargo.toml")) ([ ./. ] ++ workspaceMemberPaths);
+          checkedDependencySource =
+            assert lib.assertMsg (lib.sort builtins.lessThan (craneLib.findCargoFiles dependencySource).cargoTomls == lib.sort builtins.lessThan workspaceManifests)
+              "dependency cache source must contain exactly the root workspace manifests";
+            dependencySource;
           # Preserve the workspace graph, replacing only selected crates with real files.
           packageSource =
             paths:
             if pkgs.stdenv.isLinux then
               let
-                workspace = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace;
                 dependencyTables =
                   cargo:
                   map (kind: cargo.${kind} or { }) [
@@ -195,7 +206,7 @@
                   path:
                   !(builtins.elem path paths)
                   && lib.any (selected: lib.hasPrefix "${toString selected}/" (toString path)) paths
-                ) (map (member: ./. + "/${member}") workspace.members);
+                ) workspaceMemberPaths;
                 realSource = lib.fileset.toSource {
                   root = ./.;
                   fileset = lib.fileset.difference (lib.fileset.intersection crateFiles (
@@ -209,7 +220,7 @@
                   )) (lib.fileset.unions unused);
                 };
                 source = craneLib.mkDummySrc {
-                  src = crateSource;
+                  src = checkedDependencySource;
                   extraDummyScript = ''
                     chmod -R u+w "$out"
                     cp -R ${realSource}/. "$out"
@@ -451,7 +462,7 @@
           workspaceCargoArtifacts = craneLib.buildDepsOnly {
             pname = "eon-workspace";
             version = "0";
-            src = crateSource;
+            src = checkedDependencySource;
             cargoVendorDir = null;
             cargoDeps = rustPlatform.importCargoLock workspaceCargoLock;
             postPatch = cargoVendorTimestamps;
@@ -1459,7 +1470,7 @@
           };
           # Release artifacts cannot cover dev-profile tests; cache their dependencies separately.
           eonTestCargoArtifacts = craneLib.buildDepsOnly (eonTestArgs // {
-            src = crateSource;
+            src = checkedDependencySource;
             buildPhaseCargoCommand = "cargoWithProfile test ${eonTestArgs.cargoExtraArgs} --no-run";
             doCheck = false;
             installCargoArtifactsMode = "use-symlink";
