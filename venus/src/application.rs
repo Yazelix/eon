@@ -11,7 +11,7 @@ use crate::{
     WorkspaceEvent, WorkspaceFocus, WorkspaceHeaderControl, WorkspaceHit, WorkspaceModel,
     WorkspaceScene, WorkspaceTransport, active_popup, attention_only_change, bench_trace,
     bench_tracing, focused_terminal, labels_only_change, read_eon_icon, shown_workspace,
-    validate_copy_uri, validate_open_uri, wrapped_lines,
+    transport::PeerIdentity, validate_copy_uri, validate_open_uri, wrapped_lines,
 };
 use crate::{Result, launch::LaunchArguments};
 use crate::{WindowCommand, external_command};
@@ -1896,6 +1896,7 @@ enum AttentionInboxCommand {
 /// One Orbit terminal this window presents: its attachment, model and viewport state.
 struct TerminalView {
     orbit_socket: Option<PathBuf>,
+    endpoint_identity: Option<PeerIdentity>,
     transport: Option<Transport>,
     model: SessionModel,
     deferred_selection: VecDeque<ClientMessage>,
@@ -1982,6 +1983,7 @@ impl TerminalView {
     fn new(orbit_socket: Option<PathBuf>) -> Self {
         Self {
             orbit_socket,
+            endpoint_identity: None,
             transport: None,
             model: SessionModel::new(),
             deferred_selection: VecDeque::new(),
@@ -1999,6 +2001,18 @@ impl TerminalView {
             images_resyncing: false,
             refusal_resync: RefusalResync::default(),
         }
+    }
+
+    fn connect(&mut self, wake: &Wake, socket: PathBuf) {
+        self.orbit_socket = Some(socket.clone());
+        let (wake, expected) = (wake.clone(), self.endpoint_identity);
+        self.transport = Some(Transport::start_pinned(socket, expected, move || wake()));
+    }
+
+    fn pin_endpoint(&mut self) {
+        self.endpoint_identity = self
+            .endpoint_identity
+            .or_else(|| self.transport.as_ref()?.endpoint_identity());
     }
 
     /// Whether this terminal reattaches now to recover its images (VEN-C31): whenever its
@@ -2473,8 +2487,7 @@ impl Application {
     }
 
     fn start_orbit(&mut self, socket: PathBuf) {
-        self.terminal.orbit_socket = Some(socket.clone());
-        self.terminal.transport = Some(orbit_transport(&self.transport_wake, socket));
+        self.terminal.connect(&self.transport_wake, socket);
     }
 
     /// Clears attachment-bound input and returns any focus loss for the outgoing transport.
@@ -4314,7 +4327,7 @@ impl Application {
         // Orbit time to release this attachment first.
         let owes_viewport = self.terminal.pending_viewport.is_some();
         let keep_outgoing = !same_endpoint
-            && self.terminal.transport.is_some()
+            && self.terminal.active_endpoint_live
             && self
                 .terminal
                 .active_endpoint
@@ -4355,7 +4368,7 @@ impl Application {
         if !same_endpoint {
             let incoming = endpoint.as_deref().filter(|_| live).and_then(|endpoint| {
                 let index = self.column_views.iter().position(|view| {
-                    view.transport.is_some() && view.active_endpoint.as_deref() == Some(endpoint)
+                    view.active_endpoint_live && view.active_endpoint.as_deref() == Some(endpoint)
                 })?;
                 Some(self.column_views.swap_remove(index))
             });
@@ -4397,6 +4410,7 @@ impl Application {
             self.terminal.model = SessionModel::new();
         }
         if !live && endpoint.is_some() {
+            self.terminal.endpoint_identity = None;
             self.terminal
                 .model
                 .mark_lost("The selected Eon pane is offline");
@@ -4544,7 +4558,7 @@ impl Application {
         view.retry_suppressed = false;
         view.last_resize = None;
         view.orbit_retry.reset();
-        view.transport = Some(orbit_transport(&self.transport_wake, socket));
+        view.connect(&self.transport_wake, socket);
     }
 
     fn retry_allowed(&self) -> bool {
@@ -4604,8 +4618,8 @@ impl Application {
                 continue;
             }
             let socket = PathBuf::from(OsString::from_vec(endpoint.clone()));
-            let mut view = TerminalView::new(Some(socket.clone()));
-            view.transport = Some(orbit_transport(&self.transport_wake, socket));
+            let mut view = TerminalView::new(None);
+            view.connect(&self.transport_wake, socket);
             view.active_endpoint = Some(endpoint);
             view.active_endpoint_live = true;
             self.column_views.push(view);
@@ -4677,6 +4691,7 @@ impl Application {
         }
         let attached = !was_attached && view.model.is_attached();
         if attached {
+            view.pin_endpoint();
             view.orbit_retry.reset();
             view.last_resize = None;
             // Orbit forwards focus to applications that request it; this column is unfocused.
@@ -4716,12 +4731,11 @@ impl Application {
             view.model.prepare_reconnect();
             view.retry_suppressed = false;
             view.last_resize = None;
-            view.transport = Some(orbit_transport(
-                &self.transport_wake,
-                view.orbit_socket
-                    .clone()
-                    .expect("a column view has an attachment socket"),
-            ));
+            let socket = view
+                .orbit_socket
+                .clone()
+                .expect("a column view has an attachment socket");
+            view.connect(&self.transport_wake, socket);
         }
     }
 
@@ -6241,6 +6255,7 @@ impl Application {
                     }
                 }
                 if !was_attached && self.terminal.model.is_attached() {
+                    self.terminal.pin_endpoint();
                     self.terminal.orbit_retry.reset();
                     self.reset_terminal_interaction();
                     self.send_resize();
@@ -9023,11 +9038,6 @@ fn column_scenes<'a>(
             })
             .collect()
     })
-}
-
-fn orbit_transport(wake: &Wake, socket: PathBuf) -> Transport {
-    let wake = wake.clone();
-    Transport::start(socket, move || wake())
 }
 
 /// Write a terminal's clipboard effect natively and report the result on that terminal.

@@ -54,6 +54,27 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### `eon-orbit -> eon-process` and `eon-process -> libc` edges (eon-8k2gm)
+
+For `eon-8k2gm` over `b732d670`, `orbit/Cargo.toml` adds workspace-internal leaf
+dependency `eon-process = { path = "../eon/crates/eon-process" }` and
+`eon/crates/eon-process/Cargo.toml` adds already-locked `libc = "=0.2.189"`
+(`venus/Cargo.toml` also moves `eon-process` from Linux-only to
+`[dependencies]`) so Orbit, Runtime, and Venus share one peer-credential and
+process-identity implementation. The workspace `Cargo.lock` gains only those two
+dependency edges (`eon-orbit -> eon-process` and `eon-process -> libc`), and
+`lab/Cargo.lock` gains only `eon-process -> libc`; zero new packages, versions,
+checksums, sources, or target runtime/native selections enter the graph.
+`archive-notices propose-audit-renewal` against realized notice input
+`/nix/store/2x64566wx6ga6njvz69jcladxfpwl63g-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus
+15 / 4, and `venus-rune-preview` 20 / 10), renewing only the four workspace
+`graph_sha256` context digests: `c71947a9` → `44b55f64` for Eon, `0d62e6b7` →
+`f43b9f4d` for Orbit, `0c40e10b` → `ae7742b1` for Venus, and `5eee7fa1` →
+`edf3e655` for `venus-rune-preview`. The other nine producers' graphs are
+unchanged. This records no new license decision.
+
 ### Rune rebase onto upstream `59471bc8e` and winit `f49b5985` pin bump (eon-yp6vg.73)
 
 For `eon-yp6vg.73` Step 2 over `2602942a`, `Cargo.toml`, `venus/Cargo.toml`,

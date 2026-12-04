@@ -90,6 +90,7 @@ dependencies = [
 name = "eon-process"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rustix",
 ]
 

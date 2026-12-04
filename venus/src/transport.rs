@@ -12,13 +12,18 @@ use std::{
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
     thread,
     time::{Duration, Instant, SystemTime},
 };
+
+/// Connected peer process identity `(pid, start)`, read from the kernel socket via `eon-process`
+/// before `Hello` is sent. Survives metadata-only changes (`chmod`) and eliminates pathname TOCTOU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PeerIdentity(pub(crate) u32, pub(crate) u64);
 
 /// Events delivered from the local-session worker to the native event loop.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +57,7 @@ impl std::error::Error for SendError {}
 pub struct Transport {
     messages: mpsc::SyncSender<ClientMessage>,
     events: Arc<EventQueue>,
+    endpoint: Arc<OnceLock<PeerIdentity>>,
 }
 
 /// One complete result from the Eon-owned workspace request boundary.
@@ -1133,6 +1139,7 @@ impl Transport {
         let transport = Self {
             messages,
             events: Arc::default(),
+            endpoint: Arc::default(),
         };
         assert!(NEXT_CAPTURE.replace(Some(transport)).is_none());
         receiver
@@ -1141,18 +1148,28 @@ impl Transport {
     /// Connect on a worker thread, queue decoded server messages, and wake the event loop.
     #[must_use]
     pub fn start(socket: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        Self::start_pinned(socket, None, wake)
+    }
+
+    #[must_use]
+    pub(crate) fn start_pinned(
+        socket: PathBuf,
+        expected: Option<PeerIdentity>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         #[cfg(test)]
         if let Some(transport) = NEXT_CAPTURE.take() {
             return transport;
         }
         let (messages, receiver) = mpsc::sync_channel(256);
         let events = Arc::new(EventQueue::default());
+        let endpoint = Arc::new(OnceLock::new());
         let notify = notifier(Arc::clone(&events), wake);
         if let Err(error) = thread::Builder::new()
             .name("venus-orbit-reader".into())
             .spawn({
-                let notify = Arc::clone(&notify);
-                move || run(socket, receiver, notify)
+                let (endpoint, notify) = (Arc::clone(&endpoint), Arc::clone(&notify));
+                move || run(socket, expected, endpoint, receiver, notify)
             })
         {
             notify(
@@ -1160,7 +1177,16 @@ impl Transport {
                 0,
             );
         }
-        Self { messages, events }
+        Self {
+            messages,
+            events,
+            endpoint,
+        }
+    }
+
+    /// Peer process identity observed on the connected socket before sending `Hello`.
+    pub(crate) fn endpoint_identity(&self) -> Option<PeerIdentity> {
+        self.endpoint.get().copied()
     }
 
     /// Queue one canonical Orbit message without blocking the native event loop.
@@ -1383,25 +1409,85 @@ fn notifier(
     })
 }
 
+fn peek_busy(stream: &mut UnixStream) -> Option<TransportEvent> {
+    stream.set_nonblocking(true).ok()?;
+    match read_message(stream) {
+        Ok(Some((ServerMessage::Busy, _))) => Some(TransportEvent::Server(ServerMessage::Busy)),
+        _ => None,
+    }
+}
+
+fn connect_verified<S>(
+    socket: &Path,
+    expected: Option<PeerIdentity>,
+    connect: impl FnOnce() -> io::Result<S>,
+    peer_pid: impl FnOnce(&S) -> io::Result<u32>,
+    process_info: impl FnOnce(u32) -> io::Result<Option<eon_process::ProcessInfo>>,
+    busy_on_not_connected: impl FnOnce(&mut S) -> Option<TransportEvent>,
+) -> Result<(S, PeerIdentity), TransportEvent> {
+    let path = socket.display();
+    let err =
+        |e: io::Error| socket_loss(format!("Cannot connect to Orbit at {path}: {e}"), e.kind());
+    let unverified = |e: io::Error| {
+        TransportEvent::Lost(format!(
+            "Cannot verify Orbit peer at {path}: {e}; reopen the session to retry"
+        ))
+    };
+    let replaced = || TransportEvent::Lost(format!("Orbit endpoint at {path} was replaced"));
+    let mut stream = connect().map_err(err)?;
+    let pid = match peer_pid(&stream) {
+        Ok(pid) => pid,
+        Err(error) => {
+            if expected.is_some() {
+                return Err(unverified(error));
+            }
+            if error.kind() == ErrorKind::NotConnected
+                && let Some(busy) = busy_on_not_connected(&mut stream)
+            {
+                return Err(busy);
+            }
+            return Err(err(error));
+        }
+    };
+    if expected.is_some_and(|pinned| pinned.0 != pid) {
+        return Err(replaced());
+    }
+    let start = match process_info(pid) {
+        Ok(Some(info)) if info.start != 0 => info.start,
+        Ok(Some(_)) => return Err(unverified(ErrorKind::InvalidData.into())),
+        Ok(None) if expected.is_some() => return Err(unverified(ErrorKind::NotFound.into())),
+        Ok(None) => return Err(err(ErrorKind::NotFound.into())),
+        Err(error) => return Err(unverified(error)),
+    };
+    let observed = PeerIdentity(pid, start);
+    if expected.is_some_and(|pinned| pinned != observed) {
+        return Err(replaced());
+    }
+    Ok((stream, observed))
+}
+
 fn run(
     socket: PathBuf,
+    expected: Option<PeerIdentity>,
+    endpoint: Arc<OnceLock<PeerIdentity>>,
     receiver: mpsc::Receiver<ClientMessage>,
     notify: Arc<dyn Fn(TransportEvent, usize) + Send + Sync>,
 ) {
-    let mut stream = match UnixStream::connect(&socket) {
-        Ok(stream) => stream,
-        Err(error) => {
-            let kind = error.kind();
-            notify(
-                socket_loss(
-                    format!("Cannot connect to Orbit at {}: {error}", socket.display()),
-                    kind,
-                ),
-                0,
-            );
+    let (mut stream, peer) = match connect_verified(
+        &socket,
+        expected,
+        || UnixStream::connect(&socket),
+        |stream| eon_process::peer_pid(stream),
+        eon_process::process_info,
+        peek_busy,
+    ) {
+        Ok(connected) => connected,
+        Err(event) => {
+            notify(event, 0);
             return;
         }
     };
+    let _ = endpoint.set(peer);
     let writer = match stream.try_clone() {
         Ok(writer) => writer,
         Err(error) => {
@@ -1413,11 +1499,13 @@ fn run(
         }
     };
     if let Err(error) = write_message(&mut stream, &ClientMessage::Hello) {
-        let kind = error.kind();
-        notify(
-            socket_loss(format!("Cannot start the Orbit attachment: {error}"), kind),
-            0,
-        );
+        let event = peek_busy(&mut stream).unwrap_or_else(|| {
+            socket_loss(
+                format!("Cannot start the Orbit attachment: {error}"),
+                error.kind(),
+            )
+        });
+        notify(event, 0);
         return;
     }
 
@@ -1897,6 +1985,7 @@ pub(crate) mod tests {
         drop(Transport {
             messages: mpsc::sync_channel(1).0,
             events: Arc::clone(&events),
+            endpoint: Arc::default(),
         });
         assert_eq!(next(), "pushed");
         assert_eq!(events.drain(), [accepted()]);
@@ -2072,6 +2161,61 @@ pub(crate) mod tests {
         release.send(()).unwrap();
         drop(third);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn connect_verified_checks_peer_pid_and_start_identity() {
+        let base = eon_process::ProcessInfo::default();
+        let pi = |start| eon_process::ProcessInfo { start, ..base };
+        let (pin, p) = (PeerIdentity(42, 100), Path::new("/tmp/o.sock"));
+        let run = |e, pid, r, b| connect_verified(p, e, || Ok(()), |_| pid, |_| r, |_| b);
+        let busy = TransportEvent::Server(ServerMessage::Busy);
+        let b = Some(busy.clone());
+        let ok = |e| run(e, Ok(42), Ok(Some(pi(100))), None).unwrap().1;
+        assert_eq!((ok(None), ok(Some(pin))), (pin, pin));
+        let r = connect_verified(p, Some(pin), || Ok(()), |_| Ok(99), |_| panic!(), |_| None);
+        assert!(matches!(r, Err(TransportEvent::Lost(d)) if d.contains("was replaced")));
+        let nc = || Err(ErrorKind::NotConnected.into());
+        let (perm, inv) = (
+            Err(ErrorKind::PermissionDenied.into()),
+            Err(ErrorKind::InvalidData.into()),
+        );
+        let (unv, next) = ("Cannot verify Orbit peer", "reopen the session to retry");
+        let failures: Vec<_> = [
+            (
+                "recycled-pid",
+                Ok(42),
+                Ok(Some(pi(200))),
+                None,
+                "was replaced",
+                "",
+            ),
+            ("reaped-start", Ok(42), Ok(None), None, unv, next),
+            ("zero-start", Ok(42), Ok(Some(pi(0))), None, unv, next),
+            ("stat-error", Ok(42), inv, None, unv, next),
+            ("macos-early-busy", nc(), Ok(None), b.clone(), unv, next),
+            ("perm-denied", perm, Ok(None), None, unv, next),
+        ]
+        .into_iter()
+        .filter_map(|(name, pid, reply, busy_evt, needle, action)| {
+            let got = run(Some(pin), pid, reply, busy_evt);
+            let ok = matches!(
+                &got,
+                Err(TransportEvent::Lost(d)) if d.contains(needle) && d.contains(action)
+            );
+            (!ok).then(|| format!("{name}: expected Lost({needle:?}, {action:?}), got {got:?}"))
+        })
+        .collect();
+        assert!(
+            failures.is_empty(),
+            "connect_verified pinned failures:\n{}",
+            failures.join("\n")
+        );
+        assert_eq!(run(None, nc(), Ok(None), b), Err(busy));
+        assert!(matches!(
+            run(None, Ok(42), Ok(None), None),
+            Err(TransportEvent::RetryableLoss(d)) if d.contains("Cannot connect")
+        ));
     }
 
     #[test]
@@ -3134,35 +3278,7 @@ pub(crate) mod tests {
 
         /// Yazi draws one cell, and the window receives it.
         fn redraw(&mut self) {
-            let mut redraw = frame(1);
-            redraw.dimensions = Dimensions { cols: 1, rows: 1 };
-            redraw.capabilities.hyperlinks = true;
-            redraw.rows = vec![orbit_protocol::Row {
-                wrapped: false,
-                wrap_continuation: false,
-                cells: vec![orbit_protocol::Cell {
-                    width: orbit_protocol::CellWidth::Narrow,
-                    text: "y".into(),
-                    hyperlink: String::new(),
-                    style: orbit_protocol::CellStyle {
-                        foreground: orbit_protocol::StyleColor::None,
-                        background: orbit_protocol::StyleColor::None,
-                        underline_color: orbit_protocol::StyleColor::None,
-                        underline: orbit_protocol::Underline::None,
-                        bold: false,
-                        italic: false,
-                        faint: false,
-                        blink: false,
-                        inverse: false,
-                        invisible: false,
-                        strikethrough: false,
-                        overline: false,
-                        selected: false,
-                        protected: false,
-                    },
-                }],
-            }];
-            let redraw = ServerMessage::Frame(Box::new(redraw));
+            let redraw = ServerMessage::Frame(Box::new(encodable_frame(1)));
             self.terminal
                 .write_all(&session::encode_server_message(&redraw).unwrap())
                 .unwrap();
@@ -3744,6 +3860,38 @@ pub(crate) mod tests {
                 rows: Vec::new(),
             },
         }))
+    }
+
+    pub(crate) fn encodable_frame(revision: u64) -> Frame {
+        let mut frame = frame(revision);
+        frame.dimensions = Dimensions { cols: 1, rows: 1 };
+        frame.capabilities.hyperlinks = true;
+        frame.rows = vec![orbit_protocol::Row {
+            wrapped: false,
+            wrap_continuation: false,
+            cells: vec![orbit_protocol::Cell {
+                width: orbit_protocol::CellWidth::Narrow,
+                text: "y".into(),
+                hyperlink: String::new(),
+                style: orbit_protocol::CellStyle {
+                    foreground: orbit_protocol::StyleColor::None,
+                    background: orbit_protocol::StyleColor::None,
+                    underline_color: orbit_protocol::StyleColor::None,
+                    underline: orbit_protocol::Underline::None,
+                    bold: false,
+                    italic: false,
+                    faint: false,
+                    blink: false,
+                    inverse: false,
+                    invisible: false,
+                    strikethrough: false,
+                    overline: false,
+                    selected: false,
+                    protected: false,
+                },
+            }],
+        }];
+        frame
     }
 
     fn frame(revision: u64) -> Frame {

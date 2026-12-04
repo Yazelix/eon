@@ -1,5 +1,6 @@
 //! Runs a short-lived child as the leader of its own process group and collects its output
-//! within a deadline and a size cap, on Linux and macOS.
+//! within a deadline and a size cap, and provides Unix peer-credential and process-identity
+//! helpers, on Linux and macOS.
 //!
 //! The child's exit decides, not the end of its output (unless `eof` asks for both): what its
 //! pipes hold when it exits is drained, so a descendant holding a pipe never delays the return.
@@ -19,7 +20,10 @@ use std::time::{Duration, Instant};
 
 #[allow(unsafe_code)]
 mod platform;
-pub use platform::die_with_parent;
+pub use platform::{
+    ProcessInfo, die_with_parent, parse_linux_stat, peer_credentials, peer_pid, peer_uid,
+    process_info,
+};
 
 const FIRST_TICK: Duration = Duration::from_millis(1);
 const LAST_TICK: Duration = Duration::from_millis(20);

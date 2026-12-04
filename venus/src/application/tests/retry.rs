@@ -274,3 +274,160 @@ fn reattach_hides_cached_terminal_from_winit_draw_and_accessibility() {
         },
     );
 }
+
+struct Reap(std::process::Child);
+impl Drop for Reap {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn waking_app(
+    sock: impl Into<OsString>,
+    sup: bool,
+) -> (Application, std::sync::mpsc::Receiver<()>) {
+    let (tx, wakes) = std::sync::mpsc::channel();
+    let mode = sup.then(|| OsString::from("stdin-focus-v2"));
+    let args = crate::launch::launch_arguments([sock.into()], mode).unwrap();
+    let sink = EventSink::Host(Arc::new(move |_| tx.send(()).is_ok() || true));
+    (Application::new(args, sink), wakes)
+}
+
+fn wait_app(
+    app: &mut Application,
+    rx: &std::sync::mpsc::Receiver<()>,
+    done: impl Fn(&Application) -> bool,
+) {
+    while !done(app) {
+        rx.recv_timeout(PEER_TIMEOUT).unwrap();
+        app.drain_transport_events(|_, _| unreachable!());
+    }
+}
+
+fn send_frame(stream: &mut UnixStream, rev: u64) {
+    let frame = ServerMessage::Frame(Box::new(crate::transport::tests::encodable_frame(rev)));
+    for msg in [ServerMessage::Attached, frame] {
+        let _ = stream.write_all(&session::encode_server_message(&msg).unwrap());
+    }
+}
+
+#[test]
+fn retry_distinguishes_same_endpoint_from_replacement() {
+    use std::{fs, io::BufRead, os::unix::fs::*};
+    let peer = OrbitPeer::new("retry");
+    let (mut app, wakes) = waking_app(&peer.socket, false);
+    let rev = |a: &Application| a.terminal.model.scene().map(|s| s.revision);
+    let due = |a: &Application| a.terminal.orbit_retry.deadline.is_some();
+    for n in [1, 2] {
+        if n == 1 {
+            app.start_orbit(peer.socket.clone());
+        } else {
+            let meta = || fs::symlink_metadata(&peer.socket).unwrap();
+            let before = (meta().mode(), meta().ctime(), meta().ctime_nsec());
+            let perm = fs::Permissions::from_mode(before.0 ^ 0o040);
+            fs::set_permissions(&peer.socket, perm).unwrap();
+            assert_ne!((meta().mode(), meta().ctime(), meta().ctime_nsec()), before);
+            app.retry_orbit(app.terminal.orbit_retry.deadline.unwrap());
+        }
+        let mut s = peer.accept();
+        send_frame(&mut s, n);
+        wait_app(&mut app, &wakes, |a| rev(a) == Some(n));
+        assert!(app.terminal.model.is_attached() && app.terminal.orbit_retry.deadline.is_none());
+        drop(s);
+        wait_app(&mut app, &wakes, due);
+    }
+    fs::remove_file(&peer.socket).unwrap();
+    let h = "application::tests::retry::replacement_peer_helper";
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", h, "--nocapture", "-q"]);
+    cmd.env("EON_REPLACE_SOCK", &peer.socket);
+    let mut child = Reap(cmd.stdout(Stdio::piped()).spawn().unwrap());
+    let (rtx, ready) = std::sync::mpsc::channel();
+    let out = io::BufReader::new(child.0.stdout.take().unwrap());
+    thread::spawn(move || {
+        for line in out.lines().map_while(std::result::Result::ok) {
+            if line.ends_with("READY") {
+                let _ = rtx.send(());
+            }
+        }
+    });
+    ready.recv_timeout(PEER_TIMEOUT).expect("helper READY");
+    app.retry_orbit(app.terminal.orbit_retry.deadline.unwrap());
+    let done = |a: &Application| a.terminal.transport.is_none() || rev(a) == Some(3);
+    wait_app(&mut app, &wakes, done);
+    let status = child.0.wait().unwrap();
+    assert_ne!(status.code(), Some(2), "replacement received Hello");
+    assert!(status.success(), "replacement helper failed: {status}");
+    let conn = app.terminal.model.connection();
+    assert!(matches!(conn, ConnectionState::Lost { detail } if detail.contains("was replaced")));
+    assert_eq!(rev(&app), Some(2));
+    assert_eq!(app.terminal.orbit_retry.deadline, None);
+}
+
+#[test]
+fn replacement_peer_helper() {
+    if let Ok(socket) = std::env::var("EON_REPLACE_SOCK") {
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        println!("READY");
+        let mut stream = OrbitPeer::accept_stream(&listener);
+        if stream.read(&mut [0u8; 4]).unwrap() > 0 {
+            send_frame(&mut stream, 3);
+            std::process::exit(2);
+        }
+    }
+}
+
+#[test]
+fn visible_pane_role_swaps_preserve_endpoint_pin_and_retry_state() {
+    use eon_workspace_protocol::v51::Response::Snapshot;
+    let peer = OrbitPeer::new("col");
+    let p1 = b"/tmp/p1.sock".to_vec();
+    let p2 = peer.socket.as_os_str().as_encoded_bytes().to_vec();
+    let mut snap = busy_window_snapshot(p1.clone());
+    let mut col = snap.tabs[0].columns[0].clone();
+    (col.panes[0].id, col.panes[0].endpoint, col.expanded) = ("p2".into(), p2.clone(), "p2".into());
+    snap.tabs[0].columns.push(col);
+    let (mut app, wakes) = waking_app("/tmp/w.sock", true);
+    app.workspace_model.apply(Snapshot(snap.clone()));
+    app.terminal.active_endpoint = Some(p1);
+    app.terminal.active_endpoint_live = true;
+    app.reconcile_column_views();
+    let mut attached = peer.accept();
+    send_frame(&mut attached, 1);
+    wait_app(&mut app, &wakes, |a| {
+        a.column_views[0].endpoint_identity.is_some()
+    });
+    let (now, pin1) = (Instant::now(), Some(PeerIdentity(11, 101)));
+    let pin2 = app.column_views[0].endpoint_identity;
+    app.terminal.endpoint_identity = pin1;
+    app.column_views[0].transport = None;
+    drop(attached);
+    app.terminal.orbit_retry.schedule(now);
+    app.column_views[0].orbit_retry.schedule(now);
+    let due = app.terminal.orbit_retry.deadline;
+    snap.tabs[0].selected_pane = Some("p2".into());
+    app.workspace_model.apply(Snapshot(snap));
+    app.set_orbit_attachment(Some(p2.clone()), true);
+    app.reconcile_column_views();
+    let (t, c) = (&app.terminal, &app.column_views[0]);
+    assert_eq!((t.endpoint_identity, t.orbit_retry.deadline), (pin2, due));
+    assert_eq!((c.endpoint_identity, c.orbit_retry.deadline), (pin1, due));
+    app.retry_orbit(due.unwrap());
+    let mut busy = peer.accept();
+    busy.write_all(&session::encode_server_message(&ServerMessage::Busy).unwrap())
+        .unwrap();
+    drop(busy);
+    wait_app(&mut app, &wakes, |a| a.terminal.transport.is_none());
+    assert_eq!(
+        app.terminal.model.connection(),
+        &ConnectionState::Lost {
+            detail: MANAGED_BUSY_RETRY_DETAIL.into(),
+        }
+    );
+    assert!(app.terminal.orbit_retry.deadline.is_some());
+    assert_eq!(app.terminal.endpoint_identity, pin2);
+    app.set_orbit_attachment(Some(p2), false);
+    assert_eq!(app.terminal.endpoint_identity, None);
+}

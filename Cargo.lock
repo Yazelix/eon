@@ -973,6 +973,7 @@ dependencies = [
 name = "eon-orbit"
 version = "0.1.0"
 dependencies = [
+ "eon-process",
  "libc",
  "libghostty-vt",
  "orbit-protocol",
@@ -984,6 +985,7 @@ name = "eon-process"
 version = "0.1.0"
 dependencies = [
  "eon-test-support",
+ "libc",
  "rustix 1.1.4",
 ]
 

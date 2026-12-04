@@ -401,8 +401,7 @@ struct Process {
     settled: bool,
 }
 
-/// The boot clock in ticks, which `/proc` start times count.
-#[cfg(target_os = "linux")]
+/// Boot ticks on Linux or epoch microseconds on macOS, matching `ProcessInfo::start`.
 struct Clock {
     now: u64,
     second: u64,
@@ -440,37 +439,6 @@ fn children(pid: pid_t, limit: usize) -> Vec<pid_t> {
     found
 }
 
-/// The fields of `/proc/<pid>/stat` after the process name, which may hold
-/// any bytes, numbered from the state as 0.
-#[cfg(target_os = "linux")]
-fn stat(pid: &str) -> io::Result<Vec<String>> {
-    let stat = std::fs::read(format!("/proc/{pid}/stat"))?;
-    let name_end = stat.iter().rposition(|&byte| byte == b')');
-    let fields = name_end
-        .and_then(|end| std::str::from_utf8(&stat[end + 1..]).ok())
-        .ok_or_else(|| errno(libc::EPROTO))?;
-    Ok(fields.split_whitespace().map(str::to_owned).collect())
-}
-
-#[cfg(target_os = "linux")]
-fn process(pid: pid_t, clock: &Clock) -> Option<Process> {
-    let fields = stat(&pid.to_string()).ok()?;
-    let started: u64 = fields.get(19)?.parse().ok()?;
-    Some(Process {
-        start: started,
-        parent: fields.get(1)?.parse().ok()?,
-        group: fields.get(2)?.parse().ok()?,
-        running: !matches!(fields.first()?.as_str(), "T" | "t" | "Z" | "X"),
-        settled: started.saturating_add(clock.second) <= clock.now,
-    })
-}
-
-/// The wall clock in microseconds, which libproc start times count.
-#[cfg(target_os = "macos")]
-struct Clock {
-    now: u64,
-}
-
 #[cfg(target_os = "macos")]
 impl Clock {
     fn now() -> Option<Self> {
@@ -479,6 +447,7 @@ impl Clock {
             .ok()?;
         Some(Self {
             now: u64::try_from(since.as_micros()).ok()?,
+            second: 1_000_000,
         })
     }
 }
@@ -495,61 +464,14 @@ fn children(pid: pid_t, limit: usize) -> Vec<pid_t> {
     pids
 }
 
-/// The BSD record of `pid`, if libproc returns all of it for that process.
-#[cfg(target_os = "macos")]
-fn bsd_info(pid: pid_t) -> Option<libc::proc_bsdinfo> {
-    let mut info = libc::proc_bsdinfo {
-        pbi_flags: 0,
-        pbi_status: 0,
-        pbi_xstatus: 0,
-        pbi_pid: 0,
-        pbi_ppid: 0,
-        pbi_uid: 0,
-        pbi_gid: 0,
-        pbi_ruid: 0,
-        pbi_rgid: 0,
-        pbi_svuid: 0,
-        pbi_svgid: 0,
-        rfu_1: 0,
-        pbi_comm: [0; libc::MAXCOMLEN],
-        pbi_name: [0; 32],
-        pbi_nfiles: 0,
-        pbi_pgid: 0,
-        pbi_pjobc: 0,
-        e_tdev: 0,
-        e_tpgid: 0,
-        pbi_nice: 0,
-        pbi_start_tvsec: 0,
-        pbi_start_tvusec: 0,
-    };
-    let size = std::mem::size_of_val(&info) as libc::c_int;
-    // SAFETY: info is writable for exactly size bytes and remains live for the call;
-    // the result is used only after the complete record and matching PID are checked.
-    let read =
-        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
-    (read == size && u32::try_from(pid) == Ok(info.pbi_pid)).then_some(info)
-}
-
-/// A BSD record's start time in microseconds.
-#[cfg(target_os = "macos")]
-fn started(info: &libc::proc_bsdinfo) -> Option<u64> {
-    if info.pbi_start_tvusec >= 1_000_000 {
-        return None;
-    }
-    info.pbi_start_tvsec
-        .checked_mul(1_000_000)?
-        .checked_add(info.pbi_start_tvusec)
-}
-
-#[cfg(target_os = "macos")]
 fn process(pid: pid_t, clock: &Clock) -> Option<Process> {
-    let info = bsd_info(pid)?;
+    let info = eon_process::process_info(u32::try_from(pid).ok()?).ok()??;
     Some(Process {
-        start: started(&info)?,
-        parent: info.pbi_ppid.try_into().ok()?,
-        group: info.pbi_pgid.try_into().ok()?,
-        running: !matches!(info.pbi_status, libc::SSTOP | libc::SZOMB),
-        settled: started(&info)?.saturating_add(1_000_000) <= clock.now,
+        start: info.start,
+        parent: info.parent.try_into().ok()?,
+        group: info.group.try_into().ok()?,
+        running: !info.stopped && !info.ended,
+        settled: info.start.saturating_add(clock.second) <= clock.now,
     })
 }
 
@@ -652,104 +574,23 @@ pub(crate) fn set_send_buffer(stream: &UnixStream, size: usize) -> io::Result<()
     rustix::net::sockopt::set_socket_send_buffer_size(stream, size).map_err(Into::into)
 }
 
-// A raw PID remains representable until peer_pid validates it; rustix's
-// UCred contains a NonZero PID and cannot preserve that validation order.
-#[cfg(target_os = "linux")]
-fn peer_credentials(stream: &UnixStream) -> io::Result<libc::ucred> {
-    let mut credentials = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut length = std::mem::size_of_val(&credentials) as libc::socklen_t;
-    // SAFETY: getsockopt writes at most length bytes to the live integer-only
-    // credentials record; the borrowed stream keeps the descriptor open.
-    if unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut credentials).cast(),
-            &raw mut length,
-        )
-    } == -1
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(credentials)
-}
-
 /// The effective user ID of the socket's peer.
-#[cfg(target_os = "linux")]
 pub(crate) fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
-    Ok(peer_credentials(stream)?.uid)
-}
-
-/// The effective user ID of the socket's peer.
-#[cfg(target_os = "macos")]
-pub(crate) fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
-    let (mut uid, mut gid) = (0, 0);
-    // SAFETY: getpeereid fills both identities of the owned socket's peer.
-    if unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut uid, &raw mut gid) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(uid)
+    eon_process::peer_uid(stream)
 }
 
 /// The process ID of the socket's peer, as the kernel recorded it when the
 /// peer connected (ORB-C3).
-#[cfg(target_os = "linux")]
 pub(crate) fn peer_pid(stream: &UnixStream) -> io::Result<u32> {
-    peer_pid_value(peer_credentials(stream)?.pid)
+    eon_process::peer_pid(stream)
 }
 
-/// The process ID of the socket's peer, as the kernel recorded it when the
-/// peer connected (ORB-C3).
-#[cfg(target_os = "macos")]
-pub(crate) fn peer_pid(stream: &UnixStream) -> io::Result<u32> {
-    let mut pid: pid_t = 0;
-    let mut length = std::mem::size_of::<pid_t>() as libc::socklen_t;
-    // SAFETY: getsockopt fills the peer's pid of the owned socket.
-    if unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_LOCAL,
-            libc::LOCAL_PEERPID,
-            (&raw mut pid).cast(),
-            &raw mut length,
-        )
-    } == -1
-    {
-        return Err(io::Error::last_os_error());
-    }
-    peer_pid_value(pid)
-}
-
-fn peer_pid_value(pid: pid_t) -> io::Result<u32> {
-    u32::try_from(pid)
-        .ok()
-        .filter(|pid| *pid != 0)
-        .ok_or_else(|| errno(libc::EPROTO))
-}
-
-/// The kernel's start time of process `pid`, in clock ticks since boot.
-#[cfg(target_os = "linux")]
+/// The kernel's start time of process `pid` (ticks since boot on Linux,
+/// microseconds on macOS).
 pub(crate) fn process_start_identity(pid: u32) -> io::Result<u64> {
-    stat(&pid.to_string())?
-        .get(19)
-        .and_then(|value| value.parse().ok())
-        .ok_or_else(|| errno(libc::EPROTO))
-}
-
-/// The kernel's start time of process `pid` in microseconds, as macOS
-/// reports it.
-#[cfg(target_os = "macos")]
-pub(crate) fn process_start_identity(pid: u32) -> io::Result<u64> {
-    pid_t::try_from(pid)
-        .ok()
-        .and_then(bsd_info)
-        .and_then(|info| started(&info))
-        .filter(|identity| *identity != 0)
+    eon_process::process_info(pid)?
+        .map(|info| info.start)
+        .filter(|&start| start != 0)
         .ok_or_else(|| errno(libc::EPROTO))
 }
 
@@ -757,22 +598,6 @@ pub(crate) fn process_start_identity(pid: u32) -> io::Result<u64> {
 mod descriptor_tests {
     use super::*;
     use std::io::{Read, Write};
-
-    #[test]
-    fn socket_credentials_preserve_identity_and_reject_invalid_pids() {
-        let (stream, _peer) = UnixStream::pair().unwrap();
-        assert_eq!(peer_uid(&stream).unwrap(), effective_uid());
-        assert_eq!(peer_pid(&stream).unwrap(), std::process::id());
-        for pid in [0, -1, i32::MIN] {
-            assert_eq!(
-                peer_pid_value(pid).unwrap_err().raw_os_error(),
-                Some(libc::EPROTO)
-            );
-        }
-        for pid in [1, i32::MAX] {
-            assert_eq!(peer_pid_value(pid).unwrap(), pid as u32);
-        }
-    }
 
     fn observe_errno(operation: impl FnOnce()) -> c_int {
         // SAFETY: the pointer is this thread's errno. The supplied operation

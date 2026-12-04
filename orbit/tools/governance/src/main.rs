@@ -761,7 +761,7 @@ mod dependency_direction {
         ("archive-notices", &[]),
         ("orbit-protocol", &[]),
         ("eon-workspace-protocol", &[]),
-        ("eon-orbit", &["orbit-protocol"]),
+        ("eon-orbit", &["orbit-protocol", "eon-process"]),
         ("orbit-governance", &[]),
         ("eon-bench", &["orbit-protocol", "eon-process"]),
         ("eon-venus", WITH_PROCESS),

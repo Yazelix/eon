@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Venus pins the connected Orbit peer's process identity (PID and start time) on
+  the first accepted handshake and refuses a replacement listener or unreadable
+  peer identity at the same socket pathname during Retry without sending
+  `Hello`, cancelling retry and keeping the last coherent scene (`eon-8k2gm`).
 - Fresh launches without terminal presentation overrides (such as empty
   `[terminal] font_fallbacks`, and Anima off in full Eon) now wait for Eon
   Desktop to admit initial geometry before starting the first terminal, command,

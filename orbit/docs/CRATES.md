@@ -68,9 +68,11 @@ dependency gate, and Beads retain the full candidate evidence.
   and `event`, `fs`, `net`, `param`, `process`, `pty`, `std`, `termios` and `time`, plus
   `std::io::pipe`, in the host's one platform seam,
   [`src/platform.rs`](../src/platform.rs). `libc` 0.2.189 remains for fixed-fd
-  worker dup2, signal handlers/errno, peer credentials,
-  Darwin foreground groups and process information, and errno names; the host's opt-in trace uses rustix's
-  monotonic clock. Fork-hook registration uses std's `CommandExt::pre_exec`.
+  worker dup2, signal handlers/errno,
+  Darwin foreground groups and child listing, and errno names; the host's opt-in trace uses rustix's
+  monotonic clock. Fork-hook registration uses std's `CommandExt::pre_exec`. Peer
+  credentials and process-start queries live in the shared leaf crate `eon-process`
+  (below).
 - **Status:** Selected for ordinary and managed Sessions on x86_64 Linux and
   Apple Silicon macOS, with the proof status of [ORB-C1](CONTRACTS.md),
   [ORB-C13](CONTRACTS.md) and [ORB-C14](CONTRACTS.md); ORB-C14's accepted
@@ -128,6 +130,25 @@ dependency gate, and Beads retain the full candidate evidence.
   post-candidate `pty-process` evidence is recorded there for a future decision. This
   host's native ORB-C14 proof is recorded in `eon-mac-launch-kz4p.12`, the old Orbit's
   in `eon-orb-c14-mac-reproof-l8rz`, and the host's import in `eon-awmq.3`.
+
+### Shared peer and process identity
+
+- **Selected shape:** Private `eon-process` 0.1.0 workspace leaf crate (`rustix` 1.1.4 and
+  `libc` 0.2.189 only; no dependencies on other Eon crates)
+- **Status:** Selected for Linux and Apple Silicon macOS peer credentials (`SO_PEERCRED`
+  preserving PID 0, `LOCAL_PEERPID`, `getpeereid`) and process-start/status queries
+  (`/proc/<pid>/stat`, `proc_pidinfo(PROC_PIDTBSDINFO)`)
+- **Credible alternatives:** Duplicate peer-identity and process-start unsafe code across
+  Orbit, Eon Runtime, and Venus; introduce a new dedicated peer-identity crate; use
+  `rustix` 1.1.4 `socket_peercred` (unsound on Linux PID 0, tracked by `eon-ojwmi`)
+- **Why:** Orbit, Eon Runtime, and Venus all need the exact same OS peer-credential and
+  process-start queries on Linux and macOS. Moving the existing Orbit and Runtime code
+  into `eon-process` collapses two shipped copies to one (`-4` shipped unsafe blocks, zero
+  new unsafe sites) while keeping Venus's transport safe and platform-neutral.
+  `eon-process` must stay a leaf crate with no dependencies on other Eon crates
+  (enforced by `orbit-governance`'s `dependency_direction` test). Exit is moving the
+  three helpers back into `orbit/src/platform.rs`.
+- **Evidence:** `eon-8k2gm` (desk approval 2026-12-04); `eon-ojwmi`
 
 ### Linux PTY Session shutdown
 

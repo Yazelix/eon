@@ -54,9 +54,29 @@ Venus may start before Orbit. A missing, refused, reset, or dropped local socket
 retries after 250 ms, 500 ms, 1 s, 2 s, 4 s, and then every 5 s. Venus retains
 the last coherent scene during recovery and replaces it only with a fresh
 complete frame. Busy, incompatible, exited, invalid protocol or model, resource,
-input, and worker-start failures remain terminal and visible.
+unreadable peer identity, input, and worker-start failures remain terminal and
+visible.
 Routine workspace attachment and first-frame progress are silent; standalone
 attachment retains progress messages.
+
+On each connection, Venus reads the connected listener's PID and process start
+time directly from the connected Unix stream via `eon-process` (`SO_PEERCRED`
+and `/proc/<pid>/stat` on Linux; `LOCAL_PEERPID` and
+`proc_pidinfo(PROC_PIDTBSDINFO)` on macOS) before sending `Hello`, and pins
+that peer identity on the first accepted handshake. Because identity comes from
+the connected listener process rather than socket-file metadata, metadata-only
+changes such as `chmod` do not look like replacement and there is no pathname
+TOCTOU window. If a retry connects to a different peer process, or if a pinned
+retry cannot read the connected peer's identity (for example, when the peer,
+original or replacement, sends an early `Busy` such as Orbit's
+crowded-negotiation `turn_away` and closes before `LOCAL_PEERPID` can be read
+on macOS, since macOS cannot identify the peer once Orbit closes), Venus drops
+the stream without sending `Hello`, cancels retry, and ends terminally while
+keeping the last coherent scene. When the peer's identity cannot be read, the
+notice also tells the user to reopen the session to retry.
+Visible panes keep their pin and recovery state across selected/column role
+swaps; when a supervising workspace reports a pane offline, Venus clears the
+pin so a later live attachment can pin its new Orbit process.
 
 ### Workspace mode
 

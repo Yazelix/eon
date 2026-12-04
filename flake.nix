@@ -550,6 +550,8 @@
               src = packageSource [
                 ./orbit
                 ./orbit/crates/protocol
+                ./eon/crates/eon-process
+                ./eon/crates/eon-test-support
               ];
               cargoLock = workspaceCargoLock;
               outputs = [

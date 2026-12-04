@@ -134,3 +134,47 @@ fn a_child_is_bounded_by_its_exit_deadline_cap_and_cancel_and_leaves_no_group() 
     assert!(started.elapsed() < Duration::from_secs(5));
     gone(group);
 }
+
+#[test]
+fn peer_credentials_and_process_info() {
+    let (s, _p) = std::os::unix::net::UnixStream::pair().unwrap();
+    let (uid, pid) = (rustix::process::geteuid().as_raw(), std::process::id());
+    let v = platform::peer_pid_value;
+    assert_eq!((peer_uid(&s).unwrap(), peer_pid(&s).unwrap()), (uid, pid));
+    assert_eq!(peer_credentials(&s).unwrap(), (pid as libc::pid_t, uid));
+    for bad in [0, -1, i32::MIN] {
+        assert_eq!(v(bad).unwrap_err().raw_os_error(), Some(libc::EPROTO));
+    }
+    assert_eq!((v(1).unwrap(), v(i32::MAX).unwrap()), (1, i32::MAX as u32));
+    let info = process_info(pid).unwrap().unwrap();
+    assert!(info.start > 0 && !info.stopped && !info.ended && process_info(0).unwrap().is_none());
+    let parsed = parse_linux_stat(b"1 (a)b) T 7 9 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 55").unwrap();
+    assert_eq!(
+        parsed,
+        ProcessInfo {
+            start: 55,
+            parent: 7,
+            group: 9,
+            stopped: true,
+            ended: false,
+        }
+    );
+    let dead = parse_linux_stat(b"1 (a)b) X 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 55").unwrap();
+    assert!(dead.ended && dead.group == 0 && dead.start == 55);
+    assert!(parse_linux_stat(b"1 (bad").is_err());
+    #[cfg(target_os = "linux")]
+    {
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let stat_path = format!("/proc/{}/stat", child.id());
+        let live = process_info(child.id()).unwrap().unwrap();
+        child.kill().unwrap();
+        let flags = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+        let cpid = Pid::from_child(&child);
+        while waitid(WaitId::Pid(cpid), flags).err() == Some(rustix::io::Errno::INTR) {}
+        let (opened, ps) = (File::open(&stat_path).unwrap(), platform::process_stat);
+        let zombie = ps(File::open(&stat_path)).unwrap().unwrap();
+        child.wait().unwrap();
+        assert!(!live.ended && zombie.ended && zombie.start == live.start);
+        assert!(ps(Ok(opened)).unwrap().is_none() && ps(File::open("/proc/self")).is_err());
+    }
+}

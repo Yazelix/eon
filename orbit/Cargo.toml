@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+eon-process = { path = "../eon/crates/eon-process" }
 libc = "=0.2.189"
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs.git", rev = "4466c0f45f51f964f86d1974a50502dbec7cb0de" }
 orbit-protocol = { path = "crates/protocol" }

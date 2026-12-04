@@ -3,8 +3,6 @@
 
 #![allow(unsafe_code)]
 
-#[cfg(target_os = "linux")]
-use std::path::Path;
 use std::{fs, io, os::unix::process::CommandExt, process::Command};
 
 pub enum Terminal {
@@ -36,24 +34,14 @@ pub fn session(command: &mut Command, terminal: Terminal, reset_hangup: bool) {
 }
 
 /// Whether `pid` still names a process, an unreaped zombie included.
-#[cfg(target_os = "linux")]
 pub fn exists(pid: u32) -> bool {
-    Path::new("/proc").join(pid.to_string()).exists()
+    eon_process::process_info(pid).unwrap().is_some()
 }
 
 /// The start identity of `pid`, in the unit Eon Runtime compares with
 /// Orbit's `process_start`.
-#[cfg(target_os = "linux")]
 pub fn start_identity(pid: u32) -> u64 {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    stat.rsplit_once(')')
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap()
-        .parse()
-        .unwrap()
+    eon_process::process_info(pid).unwrap().unwrap().start
 }
 
 /// The environment `pid` started with: each entry ends in a NUL.
@@ -66,69 +54,6 @@ pub fn environ(pid: u32) -> Vec<u8> {
 #[cfg(target_os = "linux")]
 pub fn cmdline(pid: u32) -> Vec<u8> {
     fs::read(format!("/proc/{pid}/cmdline")).unwrap()
-}
-
-#[cfg(target_os = "macos")]
-fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
-    let mut info = libc::proc_bsdinfo {
-        pbi_flags: 0,
-        pbi_status: 0,
-        pbi_xstatus: 0,
-        pbi_pid: 0,
-        pbi_ppid: 0,
-        pbi_uid: 0,
-        pbi_gid: 0,
-        pbi_ruid: 0,
-        pbi_rgid: 0,
-        pbi_svuid: 0,
-        pbi_svgid: 0,
-        rfu_1: 0,
-        pbi_comm: [0; libc::MAXCOMLEN],
-        pbi_name: [0; 32],
-        pbi_nfiles: 0,
-        pbi_pgid: 0,
-        pbi_pjobc: 0,
-        e_tdev: 0,
-        e_tpgid: 0,
-        pbi_nice: 0,
-        pbi_start_tvsec: 0,
-        pbi_start_tvusec: 0,
-    };
-    let size = std::mem::size_of_val(&info) as libc::c_int;
-    // A nonzero argument makes libproc report zombies too.
-    // SAFETY: proc_pidinfo fills at most `size` bytes of the zeroed record.
-    let read = unsafe {
-        libc::proc_pidinfo(
-            libc::pid_t::try_from(pid).unwrap(),
-            libc::PROC_PIDTBSDINFO,
-            1,
-            (&raw mut info).cast(),
-            size,
-        )
-    };
-    if read <= 0 {
-        assert_eq!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::ESRCH)
-        );
-        return None;
-    }
-    assert_eq!(read, size);
-    Some(info)
-}
-
-/// Whether `pid` still names a process, an unreaped zombie included.
-#[cfg(target_os = "macos")]
-pub fn exists(pid: u32) -> bool {
-    bsd_info(pid).is_some()
-}
-
-/// The start identity of `pid`, in the unit Eon Runtime compares with
-/// Orbit's `process_start`: microseconds, as libproc reports it.
-#[cfg(target_os = "macos")]
-pub fn start_identity(pid: u32) -> u64 {
-    let info = bsd_info(pid).unwrap();
-    info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
 }
 
 /// The arguments and then the environment `pid` started with, each entry
@@ -269,47 +194,6 @@ pub fn waits(pid: u32) -> std::io::Result<Option<bool>> {
 }
 
 /// The process ID the kernel reports for the peer that connected `stream`.
-#[cfg(target_os = "linux")]
 pub fn peer_pid(stream: &std::os::unix::net::UnixStream) -> u32 {
-    use std::os::fd::AsRawFd;
-    let mut credentials = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: the descriptor is a live Unix socket and both out-pointers name
-    // initialized storage of the size passed.
-    let result = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut credentials).cast(),
-            &raw mut length,
-        )
-    };
-    assert_eq!(result, 0, "{}", io::Error::last_os_error());
-    u32::try_from(credentials.pid).unwrap()
-}
-
-/// The process ID the kernel reports for the peer that connected `stream`.
-#[cfg(target_os = "macos")]
-pub fn peer_pid(stream: &std::os::unix::net::UnixStream) -> u32 {
-    use std::os::fd::AsRawFd;
-    let mut pid: libc::pid_t = 0;
-    let mut length = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
-    // SAFETY: the descriptor is a live Unix socket and both out-pointers name
-    // initialized storage of the size passed.
-    let result = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_LOCAL,
-            libc::LOCAL_PEERPID,
-            (&raw mut pid).cast(),
-            &raw mut length,
-        )
-    };
-    assert_eq!(result, 0, "{}", io::Error::last_os_error());
-    u32::try_from(pid).unwrap()
+    eon_process::peer_pid(stream).unwrap()
 }

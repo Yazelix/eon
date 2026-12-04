@@ -8,11 +8,9 @@ mod retry;
 mod selection;
 mod shortcuts;
 
-#[cfg(any(target_os = "linux", feature = "candidate-rune"))]
 /// The probe window's generation, which the Reserved Stop carries.
 pub(super) const GENERATION_G7: &str = "g1-00000000000000000000000000000007";
 
-#[cfg(any(target_os = "linux", feature = "candidate-rune"))]
 /// A workspace snapshot whose one window, g7, is running with p1 (at `endpoint`) busy: a close
 /// request asks before it quits (VEN-C8).
 pub(super) fn busy_window_snapshot(endpoint: Vec<u8>) -> Snapshot {
@@ -210,19 +208,23 @@ impl OrbitPeer {
     }
 
     pub(super) fn accept(&self) -> UnixStream {
+        let stream = Self::accept_stream(&self.listener);
+        assert_eq!(Self::read(&stream), ClientMessage::Hello);
+        stream
+    }
+
+    pub(super) fn accept_stream(listener: &UnixListener) -> UnixStream {
         let deadline = Instant::now() + PEER_TIMEOUT;
         loop {
-            match self.listener.accept() {
+            match listener.accept() {
                 Ok((stream, _)) => {
                     // macOS inherits nonblocking mode from the listener.
                     stream.set_nonblocking(false).unwrap();
                     stream.set_read_timeout(Some(PEER_TIMEOUT)).unwrap();
-                    assert_eq!(Self::read(&stream), ClientMessage::Hello);
+                    stream.set_write_timeout(Some(PEER_TIMEOUT)).unwrap();
                     return stream;
                 }
-                Err(error)
-                    if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
-                {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
                     thread::sleep(Duration::from_millis(2));
                 }
                 other => panic!("Orbit client did not connect: {other:?}"),
