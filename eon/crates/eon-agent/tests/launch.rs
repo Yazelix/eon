@@ -2,9 +2,11 @@
 #![cfg(target_os = "linux")]
 
 use std::{
+    collections::BTreeMap,
     env, fs,
+    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -310,7 +312,6 @@ high = ['never-start-this', '--model', 'high', '{{prompt}}']
 #[test]
 fn process_cap_follows_account_directory_and_executable_symlinks() {
     use rota::{config::Cap, readings::running};
-    use std::{collections::BTreeMap, os::unix::fs::symlink};
     let dir = tempfile::tempdir().unwrap();
     let dir = fs::canonicalize(dir.path()).unwrap();
     let account = dir.join("account");
@@ -319,21 +320,22 @@ fn process_cap_follows_account_directory_and_executable_symlinks() {
     symlink(&account, &alias).unwrap();
     let cap = Cap {
         max: 1,
-        executable: "sleep".into(),
+        executable: "bash".into(),
         runtime_executables: vec![],
         script: None,
         env: BTreeMap::from([("ROTA_TEST_ACCOUNT".into(), account.to_str().unwrap().into())]),
         exclude_args: vec![],
     };
     let executable_alias = dir.join("worker-alias");
-    symlink(tool("sleep"), &executable_alias).unwrap();
+    symlink(tool("bash"), &executable_alias).unwrap();
     let mut child = Command::new(executable_alias)
-        .arg("30")
+        .args(["-c", "read -r _"])
+        .stdin(Stdio::piped())
         .current_dir(&dir)
         .env("ROTA_TEST_ACCOUNT", "alias")
         .spawn()
         .unwrap();
-    wait_for_exec(&mut child, &tool("sleep"));
+    wait_for_exec(&mut child, &tool("bash"));
     let count = running(&cap);
     let mut config =
         rota::config::Config::parse(include_str!("../config.example.toml"), "rota").unwrap();
@@ -431,10 +433,6 @@ fn invalid_filename_bytes_are_an_input_error() {
 #[test]
 fn wrapped_alias_uses_configured_runtime_identity() {
     use rota::{config::Cap, readings::running};
-    use std::{
-        collections::BTreeMap,
-        os::unix::fs::{PermissionsExt, symlink},
-    };
     let dir = tempfile::tempdir().unwrap();
     let dir = fs::canonicalize(dir.path()).unwrap();
     // A child process writes both executables. A write descriptor opened here
@@ -445,7 +443,7 @@ fn wrapped_alias_uses_configured_runtime_identity() {
         assert!(status.success(), "cp {} {}", from.display(), to.display());
     };
     let native = dir.join(".worker-wrapped");
-    copy(&tool("sleep"), &native);
+    copy(&tool("bash"), &native);
     let wrapper = dir.join("worker");
     let source = dir.join("worker.source");
     fs::write(
@@ -469,7 +467,8 @@ fn wrapped_alias_uses_configured_runtime_identity() {
         exclude_args: vec![],
     };
     let mut child = Command::new(alias)
-        .arg("30")
+        .args(["-c", "read -r _"])
+        .stdin(Stdio::piped())
         .env("ROTA_TEST_WRAPPED", &dir)
         .spawn()
         .unwrap();
@@ -484,7 +483,6 @@ fn wrapped_alias_uses_configured_runtime_identity() {
 #[test]
 fn interpreted_cli_cap_distinguishes_other_scripts() {
     use rota::{config::Cap, readings::running};
-    use std::{collections::BTreeMap, process::Stdio};
     let dir = tempfile::tempdir().unwrap();
     let dir = fs::canonicalize(dir.path()).unwrap();
     let script = dir.join("cli.sh");

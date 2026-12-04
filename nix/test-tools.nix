@@ -1,8 +1,6 @@
 { pkgs }:
 let
   linux = pkgs.lib.optionals pkgs.stdenv.isLinux;
-  # Rota cap fixtures copy or rename sleep, which multicall cannot support.
-  coreutils = pkgs.coreutils.override { singleBinary = false; };
   # Temporary patch for cargo-nextest < 0.9.148 (nextest-rs/nextest#3624, PR #3632):
   # retain earlier stress iteration failures in the final RunStats under --no-fail-fast.
   cargoNextest =
@@ -26,7 +24,7 @@ in
     pkgs.bash
     # The Boat probe validates the guest's metadata JSON.
     pkgs.python3
-    coreutils
+    pkgs.coreutils
     # The harness finds the worktree root and rota fixtures create repos.
     pkgs.git
   ] ++ linux [
