@@ -66,10 +66,12 @@ The two unit tests use `rota-unit-test-<random>.scope`; execution tests use
 
 Enter the pinned x86_64-linux development environment with `nix develop`.
 It provides Rust/Cargo 1.100.0, formatting and lint tools, Git, `br` 0.7.2,
-`bv` 0.25.2, the pinned Ghostty source, Zig, native libraries and fonts that
-Orbit and Venus build and test with, and `eon-test`. The Beads binaries come
-from hash-verified release archives and retain their full upstream licenses
-under `share/licenses/<tool>/LICENSE`, including the OpenAI/Anthropic rider.
+`bv` 0.25.2, the prebuilt pinned `libghostty-vt` static library (the shipped
+`ReleaseFast` `-Dcpu=baseline` build via `pkg-config`, deliberately shared by
+dev and tests), native libraries and fonts for Orbit and Venus, and `eon-test`.
+The Beads binaries come from hash-verified release archives and retain their
+full upstream licenses under `share/licenses/<tool>/LICENSE`, including the
+OpenAI/Anthropic rider.
 The shell sets `CARGO_PROFILE_DEV_DEBUG=line-tables-only`: backtraces keep
 file and line, target directories are about a third smaller and links are
 faster, but debuggers see no variables. The shell sets the variable, so

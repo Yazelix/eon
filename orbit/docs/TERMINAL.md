@@ -82,13 +82,13 @@ crates.io. That sys crate built Ghostty commit
 binding, sys crate, and proc-macro stack. [`CRATES.md`](CRATES.md) records
 Orbit's current pin.
 
-By default, the sys crate clones its pinned Ghostty source when
-`GHOSTTY_SOURCE_DIR` is unset and may let Zig resolve packages from the network
-unless `GHOSTTY_ZIG_SYSTEM_DIR` supplies a prefetched package set. The proof's
-local Ghostty source checkout measured approximately 155 MiB; it is external
-dependency material, not owned Rust LOC. Eon's Nix composition prefetches the
-Ghostty source and Zig package inputs, so its Cargo build does not fetch them
-over the network.
+Eon enables `libghostty-vt`'s `pkg-config` feature and builds the pinned
+Ghostty source and prefetched Zig deps once into a Nix `libghostty-vt`
+derivation (`-Dcpu=baseline`, static archive only), exposing
+`libghostty-vt-static.pc` via `PKG_CONFIG_PATH` to the dev shell and Nix
+package builds; when `.pc` is missing, the crate falls back to cloning Ghostty
+and building it with Zig. The proof's local Ghostty checkout measured
+~155 MiB; it is external dependency material, not owned Rust LOC.
 
 ### Why Orbit sends structured frames
 

@@ -419,13 +419,42 @@
             sh ${ghostty}/nix/build-support/fetch-zig-cache.sh ${ghostty}/deps/libghostty-vt.txt
             mv "$ZIG_GLOBAL_CACHE_DIR/p" "$out"
           '';
-          # libghostty's build script compiles the pinned Ghostty source with Zig
-          # instead of cloning it; Orbit's package and the dev shell share this.
-          ghosttyBuildEnv = {
-            LIBGHOSTTY_VT_SYS_CPU = "baseline";
-            GHOSTTY_SOURCE_DIR = ghostty;
-            GHOSTTY_ZIG_SYSTEM_DIR = ghosttyDeps;
-          };
+          # Prebuilt static libghostty-vt archive from the pinned Ghostty source
+          # and Zig deps; shared by the dev shell and Nix package builds via pkg-config.
+          libghosttyVt =
+            assert ghostty.rev == "573c4a21e02311ae87844af26b6a7a179f82858e";
+            pkgs.stdenv.mkDerivation {
+              pname = "libghostty-vt";
+              version = "1.0.2-${builtins.substring 0 8 ghostty.rev}"; # Ghostty vt-1.0.2 pin
+              src = ghostty;
+              nativeBuildInputs = [
+                zig.hook
+              ]
+              # Ghostty runs Apple's libtool and xcrun nmedit, absent from Darwin stdenv.
+              ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.cctools ];
+              dontSetZigDefaultFlags = true;
+              dontUseZigBuild = true;
+              dontUseZigCheck = true;
+              dontStrip = true;
+              # Dev shell and eon-test deliberately use the shipped ReleaseFast build
+              # rather than a second Debug archive. Native builds omit -Dtarget like
+              # libghostty-vt-sys/build.rs; Ghostty's Config.zig pins macOS min 13.0.0.
+              zigBuildFlags = [
+                "-Demit-lib-vt=true"
+                "-Doptimize=ReleaseFast"
+                "-Dcpu=baseline"
+                "-Demit-xcframework=false"
+                "-Dapp-runtime=none"
+                "--system"
+                "${ghosttyDeps}"
+              ];
+              postInstall = ''
+                rm -rf "$out/lib/cmake" "$out/lib"/libghostty-vt.so* "$out/lib"/libghostty-vt*.dylib "$out/lib/pkgconfig/libghostty-vt.pc"
+                test -f "$out/lib/libghostty-vt.a"
+                test -f "$out/lib/pkgconfig/libghostty-vt-static.pc"
+                test -f "$out/include/ghostty/vt.h"
+              '';
+            };
 
           # orbit/build.rs runs the pinned Bend compiler and compiles its C with this
           # clang, named rather than put on PATH so it never becomes the dev shell's
@@ -470,15 +499,6 @@
             # buildRustPackage installs every top-level executable, including cached dummies.
             preInstall = ''
               find target/${pkgs.stdenv.hostPlatform.rust.cargoShortTarget}/release -maxdepth 1 -type f -executable -delete
-              (
-                shopt -s nullglob
-                zigCaches=(target/${pkgs.stdenv.hostPlatform.rust.cargoShortTarget}/release/build/libghostty-vt-sys/*/out/{zig-cache,zig-global-cache})
-                (( ''${#zigCaches[@]} > 0 )) || {
-                  echo "error: expected libghostty-vt-sys Zig cache directories under target/${pkgs.stdenv.hostPlatform.rust.cargoShortTarget}/release/build/libghostty-vt-sys/*/out/" >&2
-                  exit 1
-                }
-                rm -rf -- "''${zigCaches[@]}"
-              )
             '';
             strictDeps = true;
             doIncludeCrossToolchainEnv = false;
@@ -488,13 +508,8 @@
               rustPlatform.cargoCheckHook
               (pkgs.cargo-auditable-cargo-wrapper.override { cargo = rustToolchain; })
               pkgs.pkg-config
-              zig.hook
             ];
-            buildInputs = venusBuildInputs;
-            inherit (ghosttyBuildEnv) LIBGHOSTTY_VT_SYS_CPU GHOSTTY_SOURCE_DIR GHOSTTY_ZIG_SYSTEM_DIR;
-            dontUseZigBuild = true;
-            dontUseZigCheck = true;
-            dontUseZigInstall = true;
+            buildInputs = venusBuildInputs ++ [ libghosttyVt ];
             cargoBuildType = "release";
             cargoCheckType = "release";
             buildPhaseCargoCommand = ''
@@ -583,15 +598,10 @@
               nativeBuildInputs = [
                 pkgs.bun
                 pkgs.ncurses
-                zig.hook
-              ]
-              # Ghostty runs Apple's libtool and xcrun nmedit, absent from Darwin stdenv.
-              ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.cctools ];
+                pkgs.pkg-config
+              ];
+              buildInputs = [ libghosttyVt ];
               inherit (bendBuildEnv) BEND_SOURCE_DIR BEND_CLANG BEND_NO_TELEMETRY;
-              inherit (ghosttyBuildEnv) LIBGHOSTTY_VT_SYS_CPU GHOSTTY_SOURCE_DIR GHOSTTY_ZIG_SYSTEM_DIR;
-              dontUseZigBuild = true;
-              dontUseZigCheck = true;
-              dontUseZigInstall = true;
               postInstall = ''
                 mapfile -t workers < <(find target -type f -path '*/release/build/${workspacePackages.orbit}/*/out/${workspacePackages.orbit}-worker')
                 mapfile -t realPty < <(find target -type f -path '*/release/build/${workspacePackages.orbit}/*/out/real_pty-*' -perm -u+x)
@@ -2100,7 +2110,6 @@
               pkgs.git
               pkgs.ncurses
               pkgs.pkg-config
-              zig
               pkgs.bun
               eonTest
               (darwinClippy (if pkgs.stdenv.isLinux then darwinCrossTools "${zig}/bin/zig" else null))
@@ -2108,11 +2117,8 @@
               nushellPackage
               br
               bv
-            ]
-            # Orbit's build needs cctools here too, on Macs without Xcode's command line tools.
-            ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.cctools ];
-            buildInputs = venusBuildInputs;
-            inherit (ghosttyBuildEnv) LIBGHOSTTY_VT_SYS_CPU GHOSTTY_SOURCE_DIR GHOSTTY_ZIG_SYSTEM_DIR;
+            ];
+            buildInputs = venusBuildInputs ++ [ libghosttyVt ];
             inherit (bendBuildEnv) BEND_SOURCE_DIR BEND_CLANG BEND_NO_TELEMETRY;
             CARGO_PROFILE_DEV_DEBUG = "line-tables-only";
           } // venusFontEnvironment // venusTestEnvironment // quickSearchTestEnvironment);

@@ -54,6 +54,25 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Prebuilt Nix `libghostty-vt` via `pkg-config` (eon-yyu1a)
+
+For `eon-yyu1a` over `de38ec6a`, `orbit/Cargo.toml` enables the upstream
+`pkg-config` feature on the unchanged pinned `libghostty-vt` git dependency
+(`4466c0f45f51f964f86d1974a50502dbec7cb0de`), linking the prebuilt static
+`libghostty-vt` Nix derivation built from the unchanged Ghostty pin
+(`573c4a21e02311ae87844af26b6a7a179f82858e`) and `ghosttyDeps`. `Cargo.lock`
+adds only one host build-dependency edge (`libghostty-vt-sys 0.2.1` ->
+already-locked `pkg-config 0.3.33`); no crate version, revision, checksum, or
+target runtime dependency changes. `archive-notices propose-audit-renewal`
+against realized notice input
+`/nix/store/bxzjpqqbk3lnzibpihdns3kdv74b9gy9-eon-archive-notice-input.json`
+exited 0 with identical exception identities across every producer (Eon 9 host /
+2 unselected, Orbit 6 / 1, Venus 15 / 4, `venus-rune-preview` 20 / 10), renewing
+the four workspace `graph_sha256` context digests: `44b55f64` -> `ef9b83aa` for
+Eon, `f43b9f4d` -> `3f3bb103` for Orbit, `ae7742b1` -> `fcb74c55` for Venus, and
+`edf3e655` -> `01741f2b` for `venus-rune-preview`. The other producers' graphs
+are unchanged. This records no new license decision.
+
 ### `eon-orbit -> eon-process` and `eon-process -> libc` edges (eon-8k2gm)
 
 For `eon-8k2gm` over `b732d670`, `orbit/Cargo.toml` adds workspace-internal leaf

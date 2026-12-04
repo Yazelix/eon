@@ -38,9 +38,10 @@ dependency gate, and Beads retain the full candidate evidence.
 - **Why:** The binding supplies the chosen sole terminal authority and state-aware
   input. Its Formatter cannot provide exact client reconstruction, so Orbit keeps authority
   server-side and uses its public presentation surface.
-  Vendored builds explicitly select Zig's `baseline` CPU by default;
-  `LIBGHOSTTY_VT_SYS_CPU` permits an intentional deployment-specific override.
-  Rust-only CPU flags do not control this Zig build. No owned runtime logic is added.
+  Eon enables `pkg-config` to link a prebuilt Nix `libghostty-vt` static archive
+  (`-Dcpu=baseline`, `ReleaseFast`); vendored fallback builds also select Zig's
+  `baseline` CPU by default (`LIBGHOSTTY_VT_SYS_CPU` overrides it). Rust-only CPU
+  flags do not control this Zig build. No owned runtime logic is added.
   OSC 7501 program status needs Ghostty `8c425a7bd` or later, which no release of the
   binding builds. Upstream master, which replaced the `Yazelix/libghostty-rs` fork
   Orbit used before, carries the program-status and semantic-prompt callbacks and the

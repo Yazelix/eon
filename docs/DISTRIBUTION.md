@@ -16,11 +16,12 @@ states. Another Linux architecture, X11, Xwayland, Intel macOS, macOS signing
 and notarization, and macOS distribution outside Nix need
 separate scope and proof.
 
-Eon's Nix Orbit package explicitly selects `LIBGHOSTTY_VT_SYS_CPU=baseline`.
-The selected libghostty binding owns the Zig compiler invocation; Eon owns this
-distribution policy. The native library must not inherit the cache builder's
-CPU features. Older-hardware qualification applies only to the exact tested
-artifact; a successful local build does not prove cache substitution.
+Eon's Nix `libghostty-vt` derivation builds the pinned Ghostty source with
+`-Dcpu=baseline` and exposes the static archive via `pkg-config` to both the
+Orbit package and the development shell. Eon owns this distribution policy: the
+native library must not inherit the cache builder's CPU features.
+Older-hardware qualification applies only to the exact tested artifact; a
+successful local build does not prove cache substitution.
 
 No channel requires systemd or another specific init or service manager. The
 accepted runtime proof used COSMIC with systemd before consolidation and awaits
