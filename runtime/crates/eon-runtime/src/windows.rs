@@ -135,11 +135,11 @@ pub(super) enum Window {
 }
 
 /// A running window as `eon window ls` lists it.
-pub(super) struct Listed {
-    pub(super) id: String,
-    pub(super) short_id: String,
-    pub(super) root: PathBuf,
-    pub(super) record: GenerationRecord,
+struct Listed {
+    id: String,
+    short_id: String,
+    root: PathBuf,
+    record: GenerationRecord,
 }
 
 /// A namespace whose generations cannot be inspected: the default one, as
@@ -253,11 +253,7 @@ fn window_listing(
 
 /// Every running window: the default namespace's, this build's first, then
 /// each independent window's by ID (EON-C23).
-pub(super) fn running_windows(inputs: &Inputs) -> Result<Vec<Listed>, String> {
-    running_windows_until(inputs, Default::default())
-}
-
-fn running_windows_until(
+fn running_windows(
     inputs: &Inputs,
     inspection: InventoryInspection,
 ) -> Result<Vec<Listed>, String> {
@@ -433,7 +429,7 @@ fn select_window(
     }
     // Every other argument is matched against every running window, so one
     // that two windows answer to is refused, never picked.
-    let listed = running_windows_until(inputs, inspection)
+    let listed = running_windows(inputs, inspection)
         .map_err(|error| unavailable(format!("cannot list Eon windows: {error}")))?;
     let damaged = |window: &Listed| window.root == base && !valid_generation(&window.record.id);
     let ids: Vec<&str> = listed.iter().map(|window| window.id.as_str()).collect();
@@ -518,7 +514,7 @@ fn default_generation(inputs: &Inputs, inspection: InventoryInspection) -> Resul
     };
     let current = current_generation(inputs).map_err(unavailable)?;
     let base = base_runtime_directory("eon");
-    let windows: Vec<_> = running_windows_until(inputs, inspection)
+    let windows: Vec<_> = running_windows(inputs, inspection)
         .map_err(unavailable)?
         .into_iter()
         .filter(|window| window.root == base)
@@ -557,7 +553,7 @@ fn default_generation(inputs: &Inputs, inspection: InventoryInspection) -> Resul
 
 /// Launch advice is valid only when no other window remains live.
 pub(super) fn missing_default(inputs: &Inputs, inspection: InventoryInspection) -> Failure {
-    match running_windows_until(inputs, inspection) {
+    match running_windows(inputs, inspection) {
         Ok(windows) => match windows.first() {
             None => failure("missing-supervisor", DEFAULT_NOT_RUNNING),
             Some(window) => failure(
@@ -681,7 +677,7 @@ pub(super) fn quit(inputs: &Inputs, json: bool, arguments: &[OsString]) -> Resul
         let root = runtime_directory("eon");
         let id = runtime_window(&root).unwrap_or_else(|| resolved.generation[3..].to_owned());
         // As `eon window ls` shows it, else in full.
-        let window = window_listing(inputs, true, Default::default())
+        let window = window_listing(inputs, true, InventoryInspection::workspace(None))
             .ok()
             .and_then(|windows| {
                 windows
@@ -704,7 +700,7 @@ pub(super) fn quit(inputs: &Inputs, json: bool, arguments: &[OsString]) -> Resul
             false,
         )?);
     }
-    let windows = running_windows(inputs)?;
+    let windows = running_windows(inputs, Default::default())?;
     if let Some(window) = windows
         .iter()
         .find(|window| window.record.mode.is_none() && valid_generation(&window.record.id))
@@ -1333,7 +1329,7 @@ pub(super) fn stop_windows(inputs: &Inputs, bulk: Bulk, json: bool) -> Result<i3
 
 /// `eon window ls [--json]` (EON-C23).
 pub(super) fn list_windows(inputs: &Inputs, json: bool) -> Result<i32, String> {
-    let windows = running_windows(inputs)?;
+    let windows = running_windows(inputs, Default::default())?;
     if json {
         let windows: Vec<String> = windows
             .iter()

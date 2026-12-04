@@ -3940,21 +3940,29 @@ fn child_exit(child: &mut Child, timeout: Duration) -> std::io::Result<ExitStatu
 // Allow scheduling slack over RUNNING_PROBE_TIMEOUT while catching the 76 s CONTROL_TIMEOUT.
 const WINDOW_SELECTION_WAIT: Duration = Duration::from_secs(10);
 
-fn bounded_window_command(command: &mut Command, root: &Path) -> std::io::Result<Output> {
+fn bounded_window_output(
+    command: &mut Command,
+    root: &Path,
+    answers: Option<&[u8]>,
+) -> std::io::Result<Output> {
     let stdout = root.join("selection.stdout");
     let stderr = root.join("selection.stderr");
     let started = Instant::now();
     let mut child = ManagedChild(
         command
-            .env_remove("EON_WINDOW_RUNTIME_DIR")
-            .env_remove("EON_TERMINAL")
-            .env_remove("EON_TAB")
-            .stdin(Stdio::null())
+            .stdin(if answers.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(fs::File::create(&stdout)?)
             .stderr(fs::File::create(&stderr)?)
             .process_group(0)
             .spawn()?,
     );
+    if let Some(answers) = answers {
+        child.0.stdin.take().unwrap().write_all(answers)?;
+    }
     let status = child_exit(&mut child.0, WINDOW_SELECTION_WAIT);
     eprintln!("{:?} took {:?}", command.get_args(), started.elapsed());
     Ok(Output {
@@ -3962,6 +3970,17 @@ fn bounded_window_command(command: &mut Command, root: &Path) -> std::io::Result
         stdout: fs::read(stdout)?,
         stderr: fs::read(stderr)?,
     })
+}
+
+fn bounded_window_command(command: &mut Command, root: &Path) -> std::io::Result<Output> {
+    bounded_window_output(
+        command
+            .env_remove("EON_WINDOW_RUNTIME_DIR")
+            .env_remove("EON_TERMINAL")
+            .env_remove("EON_TAB"),
+        root,
+        None,
+    )
 }
 
 fn wait_for_exit(child: &mut Child) -> ExitStatus {
@@ -18020,17 +18039,34 @@ fn people_read_window_ids_as_the_listing_shows_them() {
             .starts_with("Stop window abcd1 and 1 live terminal [terminal-1]? [y/N] "),
         "{declined:?}"
     );
-    // So is the window `eon quit` ends from one of its terminals.
-    let quit = quit_with_answers(
-        command()
+    // So is the window `eon quit` ends from one of its terminals, even when an
+    // unrelated peer never answers its inspection probe.
+    let silent = generation_listener(&windows.join("abcd3000"), &format!("g1-{:032x}", 3));
+    let in_terminal_quit = || {
+        let mut command = command();
+        command
             .arg("quit")
             .env("EON_WINDOW_RUNTIME_DIR", windows.join("abcd1000"))
-            .env("EON_TERMINAL", "c1"),
-        b"y\n",
+            .env("EON_TERMINAL", "c1");
+        command
+    };
+    let unconfirmed = bounded_window_output(&mut in_terminal_quit(), &root, None)
+        .expect("bounded in-terminal quit");
+    assert_eq!(unconfirmed.status.code(), Some(1), "{unconfirmed:?}");
+    let stderr = String::from_utf8_lossy(&unconfirmed.stderr);
+    assert!(
+        stderr.starts_with(
+            "Quit this window? It stops 1 terminal; 1 still running: terminal-1. [y/N] "
+        ) && stderr.contains("not-confirmed"),
+        "{unconfirmed:?}"
     );
+    assert!(stops.lock().unwrap().is_empty(), "{stops:?}");
+    let quit = bounded_window_output(&mut in_terminal_quit(), &root, Some(b"y\n"))
+        .expect("bounded confirmed in-terminal quit");
     assert_eq!(quit.status.code(), Some(0), "{quit:?}");
     assert_eq!(stdout(&quit), "stopped window abcd1: terminal-1\n");
     assert_eq!(*stops.lock().unwrap(), [first]);
+    drop(silent);
     drop(servers);
     fs::remove_dir_all(root).unwrap();
 }

@@ -94,10 +94,11 @@ installation, and proven contract changes.
 - `eon agent slot ls` unions eight `/proc/locks` reads to avoid dropping live
   slot holders and waiters when concurrent lock churn shifts `/proc/locks`
   across page boundaries (`eon-3vomn`).
-- Eon workspace commands and `eon window attach`, `eon window stop` and
-  `eon window reload` use a short inspection deadline for each window during
-  selection, so a frozen unrelated window cannot hold up selection for the
-  full control timeout (`eon-7mu23`, `eon-dkee0`).
+- Eon workspace commands, `eon window attach`, `eon window stop`,
+  `eon window reload` and in-terminal `eon quit` use a short inspection
+  deadline for each window during selection, so a frozen unrelated window
+  cannot hold up selection or Quit for the full control timeout (`eon-7mu23`,
+  `eon-dkee0`, `eon-q3xvw`).
 - `eon run -- COMMAND` stays bound to the window's first tab even when a later
   tab picks its directory first. Closing the first tab before it starts
   cancels the command and the window exits 0. If a startup attempt may have
