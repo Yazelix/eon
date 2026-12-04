@@ -47,11 +47,9 @@ shows `EON α0.1.24`, `EON β0.2.0`, or `EON 1.0.0`, respectively; CLI version
 output keeps its numeric form. Eon remains in alpha. v0.2.0 is the planned first
 beta; its version/stage switch requires the release owner's explicit go-ahead.
 The signing key, release workflow and download instructions are prepared for
-that cut; download commands require publication. In alpha and beta, commands,
-configuration and behavior may still change, and the changelog records what
-did. `eon-igae` holds the scope for entering beta.
+that cut; download commands require publication. `eon-igae` holds the scope
+for entering beta.
 1.0.0 has no scheduled date: user reports, not a plan, decide when it comes.
-[EON-C28](CONTRACTS.md#eon-c28--1x-stability) states what 1.x would keep stable.
 Orbit, Venus and Eon Runtime keep their own package versions, and EONW its
 protocol version, as compatibility identities.
 
@@ -64,6 +62,38 @@ stage; publishing it gates beta.
 Eon's product version is bumped at least whenever EONW's protocol version
 changes, so one version never names builds that cannot control each other
 (`eon-7sjm`, decided 2026-10-24).
+From the announcement, bump the `edge` product version by at least a patch
+whenever the configuration or durable-state shape changes. State each release's
+migration floor in [CHANGELOG.md](../CHANGELOG.md).
+
+### Upgrades and compatibility
+
+The announcement is the macOS launch or the first public announcement,
+whichever comes first. On x86_64 Linux on native Wayland, the planned 0.x upgrade
+and rollback promise starts at the announcement and covers releases at or above
+the migration floor. The planned 1.x stability promise starts at v1.0.0 on the
+same platform. See [EON-C37](CONTRACTS.md#eon-c37--upgrades-within-0x) and
+[EON-C28](CONTRACTS.md#eon-c28--1x-stability).
+
+| Release class | Configuration | CLI, JSON and exit status | Durable state | Live terminals |
+| --- | --- | --- | --- | --- |
+| 0.x before the announcement | May break. Eon warns and names the replacement for a renamed or removed key. | May break with an `Action needed:` entry. | May break with a fixture for the format change. | Installing keeps terminals running. |
+| 0.x patch (`0.N.y`), from the announcement | Backward-compatible changes only. | Additions only. | Additive changes only. | Installing keeps terminals running. |
+| 0.x minor (`0.N.0`), from the announcement | A deprecated key keeps working for at least 60 days from the release that deprecated it with a warning naming the replacement. Only a later minor may replace it with a tombstone, once the migration floor passes the releases that need it. | May break with an `Action needed:` entry. | Versioned migration. | Installing keeps terminals running. |
+| 1.x | 1.0 configuration keeps working. Settings deprecated in 1.x still load and warn throughout 1.x. | EON-C28 covers the documented 1.0 interface. | Migrate on read. The floor stays at 1.0. | Installing keeps terminals running. EON-C28 covers listing and stopping older generations. |
+| 2.0 | May remove settings deprecated in 1.x. 2.0 ships `eon config migrate` for 1.x files. | May break with notice in the last 1.x release. | The floor is the last 1.x release. | Installing keeps terminals running. |
+
+The migration floor is the oldest release you can upgrade from without losing
+settings or durable state. Raise it only at a breaking release boundary, at
+least 60 days after the release that introduced the change. Under EON-C37, from
+the announcement a `config.toml` that loaded in a 0.x release at or above the
+floor loads with the same meaning or, for a deprecated key, its documented
+replacement and a warning naming it.
+
+When the rules for a release class permit removing a key, Eon leaves a tombstone
+and adds no alias. From the announcement, Eon warns about a tombstoned key, names
+the replacement and starts unless ignoring the key would widen access, run
+something you did not configure, or lose data.
 
 ### Release signing custody and recovery
 

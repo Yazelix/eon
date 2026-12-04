@@ -3,6 +3,11 @@
 This file records user-visible runtime, command, configuration, packaging,
 installation, and proven contract changes.
 
+Start entries that require user action with `Action needed:` and give the exact
+edit or command. Start deprecation entries with `Deprecated:` and name the
+replacement and when the deprecated item may first be removed. A removal entry
+names the old key and its replacement.
+
 ## Unreleased
 
 - Detaching a window at pane-ID capacity while it has a pending Files tab keeps

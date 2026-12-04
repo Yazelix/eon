@@ -205,9 +205,13 @@ Nova stays fully supported while Eon moves toward beta.
 
 Eon is in alpha. v0.2.0 is planned as the first beta and requires the release
 owner's explicit go-ahead. Its signing key and Linux install route are prepared
-for that cut. Commands, configuration and behavior may still change
-between releases. On Linux it installs without Nix or through Nix;
-the Mac preview installs through Nix. It was proved on COSMIC and private Sway
+for that cut. Until the macOS launch or the first public announcement, whichever
+comes first, releases may change commands, configuration and behavior. See
+[Upgrades and compatibility](docs/DISTRIBUTION.md#upgrades-and-compatibility)
+for the policy for each release class.
+
+On Linux it installs without Nix or through Nix. The Mac preview installs
+through Nix. It was proved on COSMIC and private Sway
 before the move to one repository. Here, installed checks so far run on a
 private headless Sway, plus a brief COSMIC launch check; the full desktop
 proofs and the bounded Orca

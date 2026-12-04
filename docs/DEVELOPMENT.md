@@ -1715,10 +1715,12 @@ The Eon Runtime test suite loads the configuration corpus in
 each release, each beside an `expected.json` of the resolved values and
 warnings it must keep giving (on a mismatch the test prints what the fixture
 resolves to). A release that adds or changes a configuration key adds or
-updates its fixture. A renamed or removed key keeps its alias and fixture until
-the declared migration floor (`MIGRATION_FLOOR` beside the corpus test in Eon
-Runtime's `managed_environment.rs`, also stated in `CHANGELOG.md`) passes them;
-then both go together.
+updates its fixture. A rename or removal adds a tombstone, a warning naming the
+replacement and a corpus fixture. Keep existing aliases, tombstones and their
+fixtures until the declared migration floor passes them. The floor is
+`MIGRATION_FLOOR` beside the corpus test in Eon Runtime's `managed_environment.rs`
+and is also stated in `CHANGELOG.md`.
+See [Configurability](AGENT-RULES.md#configurability).
 
 Use Beads for implementation plans and deferred decisions:
 
