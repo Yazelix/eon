@@ -1,5 +1,5 @@
 use super::super::{
-    AttachName, LeaseRequest, Naming, RequestKind, RunningSession, SessionEnd,
+    AttachName, LeaseRequest, Naming, Reap, RequestKind, RunningSession, SessionEnd,
     tests::tombstoned_session,
 };
 use crate::checkpoint::{
@@ -57,7 +57,7 @@ type Case = (&'static str, fn(&mut RunningSession));
 
 #[test]
 fn an_unsettled_row_refuses_capture() {
-    let cases: [Case; 6] = [
+    let cases: [Case; 7] = [
         ("a terminal request is in flight", |session| {
             session.request = Some(LeaseRequest {
                 kind: RequestKind::ProgramStatus,
@@ -81,7 +81,10 @@ fn an_unsettled_row_refuses_capture() {
             session.finished = Some(SessionEnd::OwnerLost(None));
         }),
         ("a terminal's end is not reconciled", |session| {
-            session.reap_failure_reported = true;
+            session.reap = Reap::Pending(Instant::now());
+        }),
+        ("a terminal's end is not reconciled", |session| {
+            session.reap = Reap::Reported;
         }),
     ];
     for (what, unsettle) in cases {

@@ -21,7 +21,7 @@ use super::{
     sessions::{
         self, AttachName, ManagedCandidate, RunningSession, TAB_VARIABLE, TERMINAL_VARIABLE,
         acquire_generation_sessions, acquire_runs, bound_io, name_presentation, recover_sessions,
-        session_finished, session_finished_within, start_orbit, stop_managed_sessions,
+        session_finished_at, session_finished_within, start_orbit, stop_managed_sessions,
         untracked_runs,
     },
     start_pump::{Capture, StartPump},
@@ -2590,8 +2590,7 @@ fn session_end_line(session: &RunningSession, status: i32) -> String {
 /// Notes once that a terminal which cannot be stopped or reconciled stays in
 /// its tab for a retry.
 fn report_kept_terminal(session: &mut RunningSession, log: &DiagnosticLog, error: &str) {
-    if !session.reap_failure_reported {
-        session.reap_failure_reported = true;
+    if session.record_reap_failure() {
         log.note(&format!(
             "terminal {} stays in its tab {}: {error}{}",
             session.id,
@@ -2605,12 +2604,22 @@ fn report_kept_terminal(session: &mut RunningSession, log: &DiagnosticLog, error
     }
 }
 
+#[cfg(test)]
 fn reap_finished_sessions(state: &mut SupervisorState, inputs: &Inputs, config: &Path) {
+    reap_finished_sessions_at(state, inputs, config, Instant::now());
+}
+
+fn reap_finished_sessions_at(
+    state: &mut SupervisorState,
+    inputs: &Inputs,
+    config: &Path,
+    now: Instant,
+) {
     let mut index = 0;
     let mut paneless = Vec::new();
     while index < state.sessions.len() {
         let session = &mut state.sessions[index];
-        let finished = match session_finished(session) {
+        let finished = match session_finished_at(session, now) {
             // A terminal that cannot be reconciled, after a failed Stop or an
             // exit of its own, stays in its tab for a retry and must not end
             // the supervisor or other tabs (EON-C8).
@@ -3249,7 +3258,7 @@ fn live_caller_row<'a>(state: &'a SupervisorState, caller: &str) -> Option<&'a R
 /// does before every accept whether or not a request arrives, so no request
 /// path reconciles after admission.
 fn reconcile(state: &mut SupervisorState, inputs: &Inputs, config: &Path) {
-    reap_finished_sessions(state, inputs, config);
+    reap_finished_sessions_at(state, inputs, config, Instant::now());
     state.settle_initial_reservation();
 }
 
@@ -5489,8 +5498,9 @@ mod tests {
         Action, DiagnosticLog, Dispatched, LaunchMode, PairStart, SESSION_CLEANUP_TIMEOUT,
         StopReason, SupervisorState, WorkspaceSet, current_generation, effective_uid,
         mark_before_start, pair_command, prepare_configuration, prepare_runtime,
-        reap_finished_sessions, settle_snapshot, stop_generation_sessions, stop_owned_session,
-        stop_owned_sessions, temporary_directory, venus_command, window_bar, xdg_path,
+        reap_finished_sessions, reap_finished_sessions_at, settle_snapshot,
+        stop_generation_sessions, stop_owned_session, stop_owned_sessions, temporary_directory,
+        venus_command, window_bar, xdg_path,
     };
     use crate::admission::Principal;
     use crate::editor::Sockets;
@@ -6101,7 +6111,14 @@ mod tests {
             "a failed stop keeps its pane"
         );
         fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
-        reap_finished_sessions(&mut state, &crate::fixtures::inputs(), &root);
+        wait_until(
+            "failed-stop terminal never reconciled",
+            Duration::from_secs(5),
+            || {
+                reap_finished_sessions(&mut state, &crate::fixtures::inputs(), &root);
+                state.sessions.len() == 1
+            },
+        );
         stop_generation_sessions(&mut state, &root, LaunchMode::Workspace).unwrap();
         drop(state);
     }
@@ -10619,24 +10636,30 @@ mod tests {
 
     #[test]
     fn a_terminal_whose_own_exit_cannot_be_reconciled_stays_only_in_its_tab() {
-        let roots = [TempDir::new(), TempDir::new(), TempDir::new()];
-        let go = roots[0].join("go");
+        let roots = std::array::from_fn::<_, 5, _>(|_| TempDir::new());
+        let [go, go4, go5] = [0, 3, 4].map(|i| roots[i].join("go"));
+        let wait_cmd = |path: &Path, body: &str| {
+            format!(
+                "while [ ! -e '{}' ]; do sleep 0.02; done; {body}",
+                path.display()
+            )
+        };
         let mut sessions = vec![
-            leased_orbit(
-                &roots[0],
-                &format!(
-                    "while [ ! -e '{}' ]; do sleep 0.02; done; exit 7",
-                    go.display()
-                ),
-            ),
+            leased_orbit(&roots[0], &wait_cmd(&go, "exit 7")),
             leased_orbit(&roots[1], "exec sleep 30"),
             leased_orbit(&roots[2], "exec sleep 30"),
+            leased_orbit(&roots[3], &wait_cmd(&go4, "exit 9")),
+            leased_orbit(&roots[4], &wait_cmd(&go5, "sleep 0.2; exit 11")),
         ];
-        sessions[1].id = "terminal-2".into();
-        sessions[2].id = "terminal-3".into();
+        for (index, session) in sessions.iter_mut().enumerate().skip(1) {
+            session.id = format!("terminal-{}", index + 1);
+        }
         // A closed lease whose run still holds its Live record leaves the end
-        // pending: the first reap waits for it, later reaps must not.
-        sessions::tests::close_lease(&sessions[2]);
+        // pending without stalling the reap loop, until teardown finishes or
+        // the cleanup deadline expires.
+        for session in &sessions[2..] {
+            sessions::tests::close_lease(session);
+        }
         // The terminal exits on its own, never sent Stop, and its final record
         // then no longer validates.
         let orbit = orbit_pid(&sessions[0]);
@@ -10648,29 +10671,79 @@ mod tests {
                 .ended
         });
         let record = sessions::tests::record(&sessions[0]).to_path_buf();
+        let record3 = sessions::tests::record(&sessions[2]).to_path_buf();
+        let record4 = sessions::tests::record(&sessions[3]).to_path_buf();
+        let record5 = sessions::tests::record(&sessions[4]).to_path_buf();
         fs::set_permissions(&record, fs::Permissions::from_mode(0o644)).unwrap();
         let mut state = admission_state(&roots[0], None, sessions);
         let inputs = crate::fixtures::inputs();
-        for _ in 0..2 {
-            reap_finished_sessions(&mut state, &inputs, &roots[0]);
-        }
-        let retry = std::time::Instant::now();
+        let first = Instant::now();
         reap_finished_sessions(&mut state, &inputs, &roots[0]);
-        assert!(retry.elapsed() < std::time::Duration::from_secs(1));
-        assert_eq!(state.sessions.len(), 3);
+        let first_elapsed = first.elapsed();
+        assert!(
+            first_elapsed < Duration::from_millis(100),
+            "first reap blocked for {first_elapsed:?}"
+        );
+        let after_first = Instant::now();
+        reap_finished_sessions_at(
+            &mut state,
+            &inputs,
+            &roots[0],
+            after_first + SESSION_CLEANUP_TIMEOUT - Duration::from_secs(1),
+        );
+        assert_eq!(state.sessions.len(), 5);
         let log = || read_logs(&roots[0].join("logs"));
-        assert_eq!(
+        let notes = |id: &str| {
             log()
-                .matches("terminal terminal-1 stays in its tab until its end reconciles")
-                .count(),
-            1
-        );
+                .matches(&format!(
+                    "terminal {id} stays in its tab until its end reconciles"
+                ))
+                .count()
+        };
+        assert_eq!(notes("terminal-1"), 1);
+        assert_eq!(notes("terminal-3"), 0);
+        assert_eq!(notes("terminal-4"), 0);
+        assert_eq!(notes("terminal-5"), 0);
+        // Closing a pane whose end is Pending still confirms it within the close bound.
+        fs::write(&go5, "").unwrap();
         assert_eq!(
-            log()
-                .matches("terminal terminal-3 stays in its tab until its end reconciles")
-                .count(),
-            1
+            stop_owned_session(&mut state.sessions, "terminal-5", &state.log),
+            Ok(Some(11))
         );
+        assert!(!record5.exists());
+        assert_eq!(state.sessions.len(), 4);
+
+        // A slow session that finishes before the deadline cleans up cleanly with no failure note.
+        fs::write(&go4, "").unwrap();
+        wait_until(
+            "slow terminal-4 never reconciled",
+            Duration::from_secs(5),
+            || {
+                reap_finished_sessions(&mut state, &inputs, &roots[0]);
+                !state
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == "terminal-4")
+            },
+        );
+        assert!(!record4.exists());
+        assert!(log().contains("terminal terminal-4 ended with status 9"));
+        assert_eq!(notes("terminal-4"), 0);
+
+        // Once the cleanup deadline elapses, the stalled terminal's failure is
+        // noted once without blocking, and a later close skips waiting for it.
+        let expired = after_first + SESSION_CLEANUP_TIMEOUT;
+        for _ in 0..2 {
+            let retry = Instant::now();
+            reap_finished_sessions_at(&mut state, &inputs, &roots[0], expired);
+            assert!(retry.elapsed() < Duration::from_secs(1));
+        }
+        assert_eq!(state.sessions.len(), 3);
+        assert_eq!(notes("terminal-3"), 1);
+        let close = Instant::now();
+        assert!(stop_owned_session(&mut state.sessions, "terminal-3", &state.log).is_err());
+        assert!(close.elapsed() < Duration::from_secs(1));
+        assert_eq!(state.sessions.len(), 3);
 
         // Once the record validates again, a later reap ends the terminal.
         fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
@@ -10678,15 +10751,15 @@ mod tests {
         assert_eq!(state.sessions.len(), 2);
         assert_eq!(state.initial_status, Some(7));
         kill_worker(&state.sessions[1]);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while state.sessions.len() > 1 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the pending end never reconciled"
-            );
-            reap_finished_sessions(&mut state, &inputs, &roots[0]);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_until(
+            "the pending end never reconciled",
+            Duration::from_secs(5),
+            || {
+                reap_finished_sessions(&mut state, &inputs, &roots[0]);
+                state.sessions.len() == 1
+            },
+        );
+        assert!(!record3.exists());
         assert_eq!(state.sessions[0].id, "terminal-2");
         assert_eq!(
             stop_owned_session(&mut state.sessions, "terminal-2", &state.log),

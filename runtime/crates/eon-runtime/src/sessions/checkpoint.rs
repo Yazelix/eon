@@ -5,7 +5,7 @@
 // (eon-t3fyd.8) call them; until then their tests consume it.
 #![cfg_attr(not(test), allow(dead_code))]
 
-use super::{AttachName, Naming, RunningSession};
+use super::{AttachName, Naming, Reap, RunningSession};
 use crate::checkpoint::{
     Error, Result,
     update::{Named, TerminalExtra},
@@ -26,7 +26,7 @@ impl RunningSession {
             Some("a terminal is stopping")
         } else if self.finished.is_some() {
             Some("a terminal has ended")
-        } else if self.reap_failure_reported {
+        } else if self.reap != Reap::Idle {
             Some("a terminal's end is not reconciled")
         } else {
             None

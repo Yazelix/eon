@@ -14,6 +14,10 @@ names the old key and its replacement.
   signal errors as bounded non-success without writing a false explicit-stop
   tombstone, while treating unsignalable (`EPERM`) distinct foreground groups
   like surviving foreground jobs (ORB-C12, `eon-wdknp`).
+- A slow Orbit exit no longer stalls window actions and `eon` CLI requests for
+  up to 5 s while the supervisor reaps it; pending terminal teardown resumes
+  non-blockingly across supervisor turns and still completes cleanup or logs a
+  reconciliation failure once the 5 s timeout elapses (`eon-n99iz`).
 - Venus pins the connected Orbit peer's process identity (PID and start time) on
   the first accepted handshake and refuses a replacement listener or unreadable
   peer identity at the same socket pathname during Retry without sending

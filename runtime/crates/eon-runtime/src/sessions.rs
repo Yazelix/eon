@@ -19,7 +19,7 @@ use orbit_protocol::management::{
     Record as ManagementRecord, Refusal, ServerMessage as ManagementServerMessage,
     TerminationReason, Tombstone, VisibleText,
 };
-use std::io::ErrorKind::{BrokenPipe, ConnectionReset};
+use std::io::ErrorKind::{BrokenPipe, ConnectionReset, Interrupted, WouldBlock};
 use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
@@ -286,6 +286,33 @@ fn operation_timeout(deadline: Instant, operation: &str) -> Result<Duration, Str
         .ok_or_else(|| format!("{operation} exceeded its deadline"))
 }
 
+enum WaitError {
+    Pending(String),
+    Failed(String),
+}
+
+impl From<String> for WaitError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<&str> for WaitError {
+    fn from(error: &str) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+fn wait_error(error: WaitError) -> String {
+    match error {
+        WaitError::Pending(error) | WaitError::Failed(error) => error,
+    }
+}
+
+fn wait_timeout(deadline: Instant, operation: &str) -> Result<Duration, WaitError> {
+    operation_timeout(deadline, operation).map_err(WaitError::Pending)
+}
+
 /// How long one startup poll waits, never past `deadline`.
 fn poll_step(deadline: Instant) -> Instant {
     (Instant::now() + Duration::from_millis(25)).min(deadline)
@@ -529,7 +556,7 @@ impl ManagedCandidate {
             answered_status: None,
             naming: None,
             stop_sent: false,
-            reap_failure_reported: false,
+            reap: Reap::Idle,
             default_shell: false,
             child: None,
             finished: None,
@@ -645,7 +672,7 @@ fn retire_dead_run(
     identity: &LiveIdentity,
     child: Option<&mut Child>,
     deadline: Instant,
-) -> Result<Option<ProcessOutcome>, String> {
+) -> Result<Option<ProcessOutcome>, WaitError> {
     remove_dead_endpoints(identity)?;
     let host_outcome = reap_child_process(child, identity, deadline)?;
     cleanup_record(record, object)?;
@@ -759,9 +786,10 @@ fn reconcile_tombstone(
             record_path.display()
         ));
     }
-    wait_endpoints_removed(&tombstone.identity, "ended terminal cleanup", deadline)?;
+    wait_endpoints_removed(&tombstone.identity, "ended terminal cleanup", deadline)
+        .map_err(wait_error)?;
     recorded_process_is_dead(&tombstone.identity)?;
-    reap_untracked_child(&tombstone.identity, deadline)?;
+    reap_untracked_child(&tombstone.identity, deadline).map_err(wait_error)?;
     cleanup_record(record_path, object)
 }
 
@@ -793,7 +821,7 @@ fn reconcile_if_ended(
             if !recorded_process_is_dead(identity)? {
                 return Ok(false);
             }
-            retire_dead_run(record_path, object, identity, None, deadline)?;
+            retire_dead_run(record_path, object, identity, None, deadline).map_err(wait_error)?;
             Ok(true)
         }
         _ => Ok(false),
@@ -872,7 +900,8 @@ fn discover_untracked_runs(
             ));
         }
         if recorded_process_is_dead(&identity)? {
-            retire_dead_run(&record_path, snapshot.object, &identity, None, deadline)?;
+            retire_dead_run(&record_path, snapshot.object, &identity, None, deadline)
+                .map_err(wait_error)?;
             continue;
         }
         before_endpoint_check(&identity);
@@ -943,14 +972,20 @@ pub(super) struct RunningSession {
     /// The last `AttachAllow` outcome for the presenting Venus (EON-C11).
     naming: Option<Naming>,
     stop_sent: bool,
-    /// The supervisor reported that this terminal cannot be reconciled yet;
-    /// later reaps retry without waiting.
-    pub(super) reap_failure_reported: bool,
+    /// Non-blocking reconciliation state once the lease closes.
+    reap: Reap,
     /// This Runtime started it with the window's default shell; a recovered
     /// run's start is unknown (EON-C11 busy terminals).
     pub(super) default_shell: bool,
     child: Option<Child>,
     finished: Option<SessionEnd>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reap {
+    Idle,
+    Pending(Instant),
+    Reported,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2009,6 +2044,10 @@ impl RunningSession {
         self.stop_sent && !self.is_finished()
     }
 
+    pub(super) fn record_reap_failure(&mut self) -> bool {
+        std::mem::replace(&mut self.reap, Reap::Reported) != Reap::Reported
+    }
+
     pub(super) fn run_id(&self) -> &str {
         &self.identity.run_id
     }
@@ -2502,9 +2541,9 @@ fn wait_endpoints_removed(
     identity: &LiveIdentity,
     operation: &str,
     deadline: Instant,
-) -> Result<(), String> {
+) -> Result<(), WaitError> {
     while !(endpoint_removed(&identity.presentation)? && endpoint_removed(&identity.management)?) {
-        operation_timeout(deadline, operation)?;
+        wait_timeout(deadline, operation)?;
         thread::sleep(Duration::from_millis(25));
     }
     Ok(())
@@ -2525,7 +2564,7 @@ fn process_outcome(code: Option<i32>, signal: Option<i32>) -> Option<ProcessOutc
 fn reap_untracked_child(
     identity: &LiveIdentity,
     deadline: Instant,
-) -> Result<Option<ProcessOutcome>, String> {
+) -> Result<Option<ProcessOutcome>, WaitError> {
     if !platform::process(identity.process_id)?.is_some_and(|process| {
         process.parent == std::process::id() && process.start == identity.process_start
     }) {
@@ -2547,10 +2586,10 @@ fn reap_untracked_child(
             }
             Err(rustix::io::Errno::CHILD) => return Ok(None),
             Err(rustix::io::Errno::INTR) => continue,
-            Err(error) => return Err(format!("cannot reap ended terminal: {error}")),
+            Err(error) => return Err(format!("cannot reap ended terminal: {error}").into()),
             Ok(None) => {}
         }
-        operation_timeout(deadline, "terminal process reaping")?;
+        wait_timeout(deadline, "terminal process reaping")?;
         thread::sleep(Duration::from_millis(25));
     }
 }
@@ -2559,7 +2598,7 @@ fn reap_child_process(
     child: Option<&mut Child>,
     identity: &LiveIdentity,
     deadline: Instant,
-) -> Result<Option<ProcessOutcome>, String> {
+) -> Result<Option<ProcessOutcome>, WaitError> {
     let Some(child) = child else {
         return reap_untracked_child(identity, deadline);
     };
@@ -2570,7 +2609,7 @@ fn reap_child_process(
         {
             return Ok(process_outcome(status.code(), status.signal()));
         }
-        operation_timeout(deadline, "terminal process reaping")?;
+        wait_timeout(deadline, "terminal process reaping")?;
         thread::sleep(Duration::from_millis(25));
     }
 }
@@ -2612,7 +2651,7 @@ fn wait_and_finalize_tombstone(
     reason: Option<TerminationReason>,
     response: Option<&Tombstone>,
     deadline: Instant,
-) -> Result<SessionEnd, String> {
+) -> Result<SessionEnd, WaitError> {
     let (reason, outcome, record_object) = loop {
         let Some(snapshot) = read_management_record(&session.record)? else {
             // A failed Orbit removes its own Live record as it exits, and
@@ -2622,13 +2661,13 @@ fn wait_and_finalize_tombstone(
                 super::pair::terminal_ended(&session.endpoint)?;
                 let host_outcome =
                     reap_child_process(session.child.as_mut(), &session.identity, deadline)?;
-                return owner_lost(session, reason, host_outcome);
+                return Ok(owner_lost(session, reason, host_outcome)?);
             }
             if Instant::now() >= deadline {
-                return Err(format!(
+                return Err(WaitError::Pending(format!(
                     "ended terminal record {} disappeared while its Orbit still runs",
                     session.record.display()
-                ));
+                )));
             }
             thread::sleep(Duration::from_millis(25));
             continue;
@@ -2641,7 +2680,7 @@ fn wait_and_finalize_tombstone(
                     let Some(current) = current.filter(|current| {
                         current.record == ManagementRecord::Live(identity.clone())
                     }) else {
-                        operation_timeout(deadline, "terminal tombstone reconciliation")?;
+                        wait_timeout(deadline, "terminal tombstone reconciliation")?;
                         continue;
                     };
                     if current.object != session.record_object {
@@ -2654,9 +2693,9 @@ fn wait_and_finalize_tombstone(
                         session.child.as_mut(),
                         deadline,
                     )?;
-                    return owner_lost(session, reason, host_outcome);
+                    return Ok(owner_lost(session, reason, host_outcome)?);
                 }
-                operation_timeout(deadline, "terminal tombstone reconciliation")?;
+                wait_timeout(deadline, "terminal tombstone reconciliation")?;
                 thread::sleep(Duration::from_millis(25));
             }
             ManagementRecord::Tombstone(tombstone)
@@ -2679,52 +2718,70 @@ fn wait_and_finalize_tombstone(
     Ok(end)
 }
 
-pub(super) fn session_finished(session: &mut RunningSession) -> Result<Option<i32>, String> {
-    session_finished_within(session, SESSION_CLEANUP_TIMEOUT)
+fn probe_end(session: &mut RunningSession, mut wait: Duration) -> Result<Option<i32>, WaitError> {
+    if let Some(status) = session.end_status() {
+        return Ok(Some(status));
+    }
+    match session.reap {
+        Reap::Idle => {
+            // An in-flight reply's bytes belong to its request; bytes after it are
+            // unsolicited, such as the Stopped an Orbit sends when a signal stops
+            // it (ORB-C12), and are discarded. Only the record says how the run
+            // ended.
+            let progress = match &mut session.request {
+                Some(request) => advance_request(&mut session.lease, request),
+                None => ReplyProgress::Complete,
+            };
+            match progress {
+                // A failed local reader says nothing of Orbit: the lease's own EOF
+                // does, without waiting.
+                ReplyProgress::Complete | ReplyProgress::DrainerFailed => {
+                    match session.lease.read(&mut [0; management::MAX_MESSAGE_BYTES]) {
+                        Ok(1..) => return Ok(None),
+                        Err(e) if matches!(e.kind(), WouldBlock | Interrupted) => return Ok(None),
+                        Ok(0) | Err(_) => {}
+                    }
+                }
+                ReplyProgress::WouldBlock => return Ok(None),
+                ReplyProgress::Closed => {}
+            }
+        }
+        Reap::Pending(_) => {}
+        Reap::Reported => wait = Duration::ZERO,
+    }
+    let end = wait_and_finalize_tombstone(session, None, None, Instant::now() + wait)?;
+    Ok(Some(end.status()))
 }
 
-/// As [`session_finished`], giving a closed lease's run at most `wait` to
-/// reconcile.
+#[cfg(test)]
+pub(super) fn session_finished(session: &mut RunningSession) -> Result<Option<i32>, String> {
+    session_finished_at(session, Instant::now())
+}
+
+/// Reconciles `session` without sleeping, deferring pending failure for `SESSION_CLEANUP_TIMEOUT`.
+pub(super) fn session_finished_at(
+    session: &mut RunningSession,
+    now: Instant,
+) -> Result<Option<i32>, String> {
+    match probe_end(session, Duration::ZERO) {
+        Ok(status) => Ok(status),
+        Err(WaitError::Pending(error)) => match session.reap {
+            Reap::Idle => {
+                session.reap = Reap::Pending(now + SESSION_CLEANUP_TIMEOUT);
+                Ok(None)
+            }
+            Reap::Pending(deadline) if now < deadline => Ok(None),
+            Reap::Pending(_) | Reap::Reported => Err(error),
+        },
+        Err(WaitError::Failed(error)) => Err(error),
+    }
+}
+
 pub(super) fn session_finished_within(
     session: &mut RunningSession,
     wait: Duration,
 ) -> Result<Option<i32>, String> {
-    if let Some(status) = session.end_status() {
-        return Ok(Some(status));
-    }
-    // An in-flight reply's bytes belong to its request; bytes after it are
-    // unsolicited, such as the Stopped an Orbit sends when a signal stops
-    // it (ORB-C12), and are discarded. Only the record says how the run
-    // ended.
-    let progress = match &mut session.request {
-        Some(request) => advance_request(&mut session.lease, request),
-        None => ReplyProgress::Complete,
-    };
-    match progress {
-        // A failed local reader says nothing of Orbit: the lease's own EOF
-        // does, without waiting.
-        ReplyProgress::Complete | ReplyProgress::DrainerFailed => {
-            match session.lease.read(&mut [0; management::MAX_MESSAGE_BYTES]) {
-                Ok(0) => {}
-                Ok(_) => return Ok(None),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => return Ok(None),
-                Err(_) => {}
-            }
-        }
-        ReplyProgress::WouldBlock => return Ok(None),
-        ReplyProgress::Closed => {}
-    }
-    // A run that already failed to reconcile gets one more look per reap,
-    // so it cannot stall the supervisor's loop and requests.
-    let wait = if session.reap_failure_reported {
-        Duration::ZERO
-    } else {
-        wait
-    };
-    Ok(Some(
-        wait_and_finalize_tombstone(session, None, None, Instant::now() + wait)?.status(),
-    ))
+    probe_end(session, wait).map_err(wait_error)
 }
 
 pub(super) fn stop_managed_sessions(
@@ -2823,6 +2880,7 @@ pub(super) fn stop_managed_sessions(
                 tombstone.as_ref(),
                 deadline,
             )
+            .map_err(wait_error)
         });
         if let Err(error) = result {
             if matches!(read_management_record(&session.record), Ok(Some(RecordSnapshot {
@@ -2834,6 +2892,7 @@ pub(super) fn stop_managed_sessions(
                     None,
                     deadline,
                 )
+                .map_err(wait_error)
             {
                 errors.push(format!(
                     "{}: cannot reconcile natural exit: {cleanup}",
@@ -3402,7 +3461,7 @@ pub(crate) mod tests {
             answered_status: None,
             naming: None,
             stop_sent: false,
-            reap_failure_reported: false,
+            reap: super::Reap::Idle,
             default_shell: false,
             child: None,
             finished: None,
@@ -4212,7 +4271,7 @@ pub(crate) mod tests {
             answered_status: None,
             naming: None,
             stop_sent: false,
-            reap_failure_reported: false,
+            reap: super::Reap::Idle,
             default_shell: false,
             child: None,
             finished: None,
