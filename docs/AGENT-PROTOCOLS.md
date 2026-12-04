@@ -149,41 +149,67 @@ the issue tool (beads_rust `br` when available), never its storage.
 
 ## AP-SESSION-001 — Session continuity across compaction
 
-Compaction is lossy; keep it rare and checkpointed. Write each user decision
-to its durable owner when it is made. Delegate work whose raw output matters
-only as a conclusion, such as broad searches, long logs and checks, or
-research, to a fresh subagent; subagents are authorized unless the user or
-local rules say otherwise.
+Write each user decision to its durable owner when it is made. Delegate work
+whose raw output matters only as a conclusion, such as broad searches, long
+logs and checks, or research, to a fresh subagent; subagents are authorized
+unless the user or local rules say otherwise.
 
-Budget absolute context tokens, not window share; if the host reports none,
-estimate high:
+Long-lived lead and desk sessions keep one "Standing decisions" block in their
+state folder's `standing-decisions.md`: every standing owner instruction,
+including decision modes, approvals, "don't ask about X", and conventions such
+as "continue means go". Record each immediately with its date and the owner's
+words; remove revoked entries. Update this block and in-flight issue state
+when they change, not at a context threshold. Builders are outside this
+long-lived-session regime.
 
-- From 300k, start no new step: close the issue if it can close soon, else
-  bring the current step to a verified state, checkpoint, and compact, or ask
-  the operator to. Never pass 400k without a checkpoint.
-- After a compaction, reread the instructions and the latest checkpoint, treat
-  the summary as discovery only, and continue.
-- After a session's fifth compaction, hand off from 300k instead of
-  compacting.
+Only the session's own launch sets `STARCOMPASS_STATE_DIR` to its absolute state
+folder before starting the host; independent leads set their own value, and
+builder/reviewer launchers clear it. The compact hook replays a bounded excerpt;
+read the full file after compaction even when replay is unavailable or truncated.
+Reread the instructions and latest checkpoint too; summaries are discovery only.
+
+A symptom is the owner correcting a session for forgetting or contradicting a
+recorded decision, or the session repeating a state-changing action it already
+did. At the first symptom, reread the block and latest checkpoint. At the second
+within the same compaction segment, hand off regardless of the compaction count.
+After the fifth compaction, hand off instead of compacting again.
 
 A checkpoint or handoff is an issue comment: state, next step, open decisions
-with reasons, and approaches ruled out. After a handoff, the next session
-primes, e.g. "prime, then continue <issue> from its handoff".
+with reasons, and approaches ruled out. Every handoff copies the standing
+decisions block in full when present and lists background loops and monitors to
+restart. After a handoff, the next session primes, e.g. "prime, then continue
+<issue> from its handoff".
 
 ## AP-COORDINATOR-001 — One coordinator across agent sessions
 
 When several agent sessions share a repository or machine, the user may name
 one coordinator session. It orders landings on the shared branch, freezes the
 branch during a final proof, schedules heavy runs and installs against machine
-load, and starts, briefs, and retires sessions. Other sessions follow its
-schedule and report their state, blocks, and pending user choices to it.
+load, starts sessions where account quota lets work finish, and briefs and
+retires them. Other sessions follow its schedule and report their state,
+blocks, and pending user choices to it. No session types reports or briefs
+into a terminal a person may use.
 
 The coordinator may relay user decisions, approvals included. A relayed
-decision binds only when the message quotes the user's words and names exactly
-what was approved. The receiver records it as relayed, with the date. The
-coordinator never decides for the user, never answers a host permission
-prompt, and never asks a session to do what its own permissions block. When a
-relay is ambiguous, the receiver asks the user directly.
+decision binds only in the project it was given for and only when the message
+quotes the user's words and names exactly what was approved. The receiver
+records it as relayed, with the date. When a relay is ambiguous, the receiver
+asks the user directly.
+
+The user may grant the coordinator standing approval for a named class of
+decisions with named exclusions; within it the coordinator approves, quoting
+the grant on each issue, and reports afterwards. A grant never reverses a user
+decision. Outside a grant, the coordinator never decides for the user. It never
+answers a host permission prompt or asks a session to do what its own
+permissions block.
+
+## AP-SEARCH-001 — Search narrowly
+
+Search inside one named folder. Never sweep `/`, a home directory, a cache
+root, or a folder of shared agent work trees, and never run `du` on them: one
+sweep can stall the whole machine. When a guard blocks a search, narrow it;
+never route around the guard. Hosts without a pre-tool hook, such as Codex,
+rely on this rule alone.
 
 ## AP-EXCEPTION-001 — Explicit local exceptions
 

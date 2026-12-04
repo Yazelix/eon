@@ -30,23 +30,20 @@ scope.
 Keep one deterministic path from canonical Orbit frames to Venus-owned draw
 inputs. A headless backend or recorded corpus may prove decoding, composition,
 damage, ordering, and failure behavior; it does not prove visual quality and
-never becomes another product backend. Do not mirror the wire schema by hand or
-claim that a lossy projection proves rich-presentation fidelity. Prefer golden
-state transitions and property checks for deterministic composition, then
-focused native dogfood for window behavior, text quality, input,
-accessibility, and lifecycle. Keep disposable proof state, sockets, and
-captures under one `mktemp -d` root cleaned on exit.
+never becomes another product backend. A lossy projection does not prove
+rich-presentation fidelity. Prefer golden state transitions and property checks
+for deterministic composition, then focused native dogfood for window behavior,
+text quality, input, accessibility, and lifecycle. Keep disposable proof state,
+sockets, and captures under one `mktemp -d` root cleaned on exit.
 
 ## Native host boundary
 
-Native Linux Wayland with Vulkan is the proved target; `aarch64-darwin` with
-Metal is the only approved expansion. Keep one shared protocol validator,
-model, scene, draw-input, renderer, accessibility, and semantic-action path.
-Isolate event-loop, window, graphics-surface, clipboard, IME,
+Vulkan on native Linux Wayland is proved; Metal on `aarch64-darwin` is the only
+approved expansion (`Platform Discipline`). Keep one shared protocol validator,
+model, scene, draw-input, renderer, accessibility, and semantic-action path,
+isolating event-loop, window, graphics-surface, clipboard, IME,
 accessibility-host, shortcut, and application-lifecycle mechanics at the native
-host boundary. Add no generic portability framework, duplicate renderer,
-protocol copy, X11 backend, Intel macOS target, signing, notarization, or
-distribution surface.
+host boundary; add no duplicate renderer or protocol copy.
 
 ## References and crates
 

@@ -9,7 +9,7 @@ edit generated files directly. Edit `.agent-protocols.local.md` or
 ## Protocol import record
 
 - Source: `https://github.com/Yazelix/starcompass`
-- Source commit: `37bc4b081810ebb072013201343615b34f666611`
+- Source commit: `5af2ac4e7f65548585886c2e441c1cbeb48e8bca`
 - Profiles: `regular`, `release`, `milestones`
 - Manifest: `.agent-protocols.json` (schema 1)
 - Directory rules: `orbit/`, `runtime/`, `venus/`; read a directory's `AGENTS.md` before changing files under it.
@@ -25,8 +25,9 @@ edit generated files directly. Edit `.agent-protocols.local.md` or
 | `AP-TEST-001` | 4 | `1c1c5eafa1f611fd7575ecf00b32a2068a477614c8be78ac4efa41630ec8b5ad` |
 | `AP-PROOF-001` | 12 | `1833a0bd0db4a8fa1c6f11fa155cc9f5599f0559b0846c05e9bace9cf61bcf94` |
 | `AP-PLAN-001` | 14 | `e759edf249af38d1b0424e8b0f10eb74e981b809a90abd953f70cc5324f71d94` |
-| `AP-SESSION-001` | 6 | `c7e5bcbaa142c0db12afc54318590fe00565bf2e77496847f9c31d2a866fa3cc` |
-| `AP-COORDINATOR-001` | 1 | `bd80e64f9b50e617a37531c5e48e0bc2672397edbd2f75c1e511d588954432c7` |
+| `AP-SESSION-001` | 7 | `1eda78eb33655f584dee4ea0e9a82608c457eed04bebb0bfca3533ff741f6b77` |
+| `AP-COORDINATOR-001` | 2 | `67ac157433f9f67edfaa78bbf213edd37a74d025939cd09bdc51187411bdd9f7` |
+| `AP-SEARCH-001` | 1 | `bfaf409e71175aff1a345532fa63b579b780b3256de211171c927ff6d7421122` |
 | `AP-EXCEPTION-001` | 2 | `2c4f00299922edac83286821af07ad485e5a630bca6acbbce918d87614abb395` |
 | `AP-GIT-001` | 6 | `2341e365f6f2e20e63484b0d33070141306348d2681920f5a1ab78a06f48dab7` |
 | `AP-PERF-001` | 2 | `671ba2f59620007d1a0c7338056af7a2010ea1bd2c8320dcb06c342aaca385fa` |
@@ -37,7 +38,8 @@ edit generated files directly. Edit `.agent-protocols.local.md` or
 
 ### Local exceptions
 
-No local exceptions.
+- `AP-GIT-001` in Location only for Eon builder worktrees (/mnt/build/eon-agents/worktrees/<issue-id>) and throwaway clones (/mnt/build/eon-agents/clones): Location-only exception: builder worktrees and throwaway clones may live under /mnt/build/eon-agents/worktrees/<issue-id> and /mnt/build/eon-agents/clones instead of .worktrees/<issue-id>, keeping large Cargo target trees and parallel builds off the main checkout filesystem. Every other AP-GIT-001 requirement (including an authorized branch named after the issue and removal after landing) stays binding.
+  Approved by Lucca on 2026-12-03; review condition: Revisit if Eon moves builder worktrees back under the repository's .worktrees/ directory.
 
 ## Repository-local rules
 
@@ -96,19 +98,16 @@ Eon composes these and keeps their ownership intact.
    commit is the proof's revision.
 3. **Review by risk tier.** Every slice ends with a review at the tier that
    the reviewer's `review-tier` run assigns from what the change touches,
-   never a tier its author picks. High finishes through converge with fresh
-   Opus and a second-lab reviewer. Medium finishes through converge with
-   fresh Codex and Neon at `high` effort, with at least one reviewer
-   outside the builder's lab.
-   Low gets one fresh second-lab review. Reviewers follow
-   [`REVIEW.md`](REVIEW.md), the proof record leads with evidence, and
-   missing required evidence blocks landing. Proof and Review says exactly
-   which, and how.
+   never a tier its author picks. Seat routing, fallbacks, and holds live in
+   Proof and Review; reviewers follow [`REVIEW.md`](REVIEW.md), the proof
+   record leads with evidence, and missing required evidence blocks landing.
 4. **Keep live terminals alive.** After an accepted runtime, package, or
    product-configuration change, refresh the active `eon` Nix profile element
-   from the current working tree before handoff. Never stop or restart a
-   running Eon supervisor unless the user explicitly authorizes it: that kills
-   its live terminals.
+   from the current working tree before handoff, verify it resolves to the
+   just-built store artifact, and pass its cheapest exact check (`AP-DELIVERY-001`;
+   a build or profile-update failure leaves the change incomplete). Never stop
+   or restart a running Eon supervisor unless the user explicitly authorizes
+   it: that kills its live terminals; report that a restart is required.
 5. **Humans and agents.** Every action a person can take on the workspace in
    an Eon window has an `eon` CLI path that an agent in an Eon terminal can
    use, and everything a person can see about that workspace an agent can
@@ -167,7 +166,6 @@ before:
 | Touching a contract, or a dependency, protocol, wire format, lifecycle, security or trust boundary | [Contract-Driven Method](docs/AGENT-RULES.md#contract-driven-method), [Platform Discipline](docs/AGENT-RULES.md#platform-discipline), [Proof and Review](docs/AGENT-RULES.md#proof-and-review) |
 | Choosing checks, proving, reviewing, committing | [Verification](docs/AGENT-RULES.md#verification), [Proof and Review](docs/AGENT-RULES.md#proof-and-review) |
 | Adding or changing a test, or running one that needs a real display | [Testing Discipline](docs/AGENT-RULES.md#testing-discipline) |
-| Refreshing the installed profile | [Local Runtime Synchronization](docs/AGENT-RULES.md#local-runtime-synchronization) |
 | Branches, promotion, releases | [Git Workflow](docs/AGENT-RULES.md#git-workflow) |
 | Adding or changing a window action or its CLI path, or reading or writing terminal contents | [Humans and Agents](docs/AGENT-RULES.md#humans-and-agents) |
 | Adding or changing a value a person sees or feels | [Configurability](docs/AGENT-RULES.md#configurability) |

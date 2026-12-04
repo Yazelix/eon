@@ -2,7 +2,7 @@
   "schema": 1,
   "source": {
     "repository": "https://github.com/Yazelix/starcompass",
-    "commit": "37bc4b081810ebb072013201343615b34f666611"
+    "commit": "5af2ac4e7f65548585886c2e441c1cbeb48e8bca"
   },
   "profiles": [
     "regular",
@@ -57,13 +57,18 @@
     },
     {
       "id": "AP-SESSION-001",
-      "version": 6,
-      "sha256": "c7e5bcbaa142c0db12afc54318590fe00565bf2e77496847f9c31d2a866fa3cc"
+      "version": 7,
+      "sha256": "1eda78eb33655f584dee4ea0e9a82608c457eed04bebb0bfca3533ff741f6b77"
     },
     {
       "id": "AP-COORDINATOR-001",
+      "version": 2,
+      "sha256": "67ac157433f9f67edfaa78bbf213edd37a74d025939cd09bdc51187411bdd9f7"
+    },
+    {
+      "id": "AP-SEARCH-001",
       "version": 1,
-      "sha256": "bd80e64f9b50e617a37531c5e48e0bc2672397edbd2f75c1e511d588954432c7"
+      "sha256": "bfaf409e71175aff1a345532fa63b579b780b3256de211171c927ff6d7421122"
     },
     {
       "id": "AP-EXCEPTION-001",
@@ -101,14 +106,23 @@
       "sha256": "fcf02386c663bb1ebf7eb96187edfe9512b24fbe16e4f7a56d352490a27852a4"
     }
   ],
-  "exceptions": [],
+  "exceptions": [
+    {
+      "approved_at": "2026-12-03",
+      "approved_by": "Lucca",
+      "protocol": "AP-GIT-001",
+      "reason": "Location-only exception: builder worktrees and throwaway clones may live under /mnt/build/eon-agents/worktrees/<issue-id> and /mnt/build/eon-agents/clones instead of .worktrees/<issue-id>, keeping large Cargo target trees and parallel builds off the main checkout filesystem. Every other AP-GIT-001 requirement (including an authorized branch named after the issue and removal after landing) stays binding.",
+      "review_condition": "Revisit if Eon moves builder worktrees back under the repository's .worktrees/ directory.",
+      "scope": "Location only for Eon builder worktrees (/mnt/build/eon-agents/worktrees/<issue-id>) and throwaway clones (/mnt/build/eon-agents/clones)"
+    }
+  ],
   "overlay": {
-    "sha256": "31e47ca492bf2a410ee77573b5e2a7c42f7bad13157c8cf418e3c1b2942da661"
+    "sha256": "ad88002217ca0262cbbde3030b27c2d7faf5f00c7eae1bc8068ceacfb95a55d4"
   },
   "nested": [
     {
       "path": "orbit",
-      "sha256": "4da281602bc0b1d762f0786397db8a59d35ea8f6fcf816c31907cf5446414b5a"
+      "sha256": "7bb4616fd57f8f549752310de77f3377908a9192bd44186087e2205c6560f42f"
     },
     {
       "path": "runtime",
@@ -116,7 +130,7 @@
     },
     {
       "path": "venus",
-      "sha256": "e70fed280ca42745966c43ad638a1dd87ff112a3871bc5003651978d2305a549"
+      "sha256": "6b8e3d71f1aa4935c303ad525b5be2bf5beb80f7f2c5dcc99d0a20c7ac026016"
     }
   ],
   "protocol_file": "docs/AGENT-PROTOCOLS.md"

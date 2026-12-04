@@ -1,4 +1,13 @@
 {
   "schema": 1,
-  "exceptions": []
+  "exceptions": [
+    {
+      "approved_at": "2026-12-03",
+      "approved_by": "Lucca",
+      "protocol": "AP-GIT-001",
+      "reason": "Location-only exception: builder worktrees and throwaway clones may live under /mnt/build/eon-agents/worktrees/<issue-id> and /mnt/build/eon-agents/clones instead of .worktrees/<issue-id>, keeping large Cargo target trees and parallel builds off the main checkout filesystem. Every other AP-GIT-001 requirement (including an authorized branch named after the issue and removal after landing) stays binding.",
+      "review_condition": "Revisit if Eon moves builder worktrees back under the repository's .worktrees/ directory.",
+      "scope": "Location only for Eon builder worktrees (/mnt/build/eon-agents/worktrees/<issue-id>) and throwaway clones (/mnt/build/eon-agents/clones)"
+    }
+  ]
 }

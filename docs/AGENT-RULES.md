@@ -142,24 +142,13 @@ installed UI that is one dogfood observation.
 | Promotion or release | Complete delivery and promotion proof. |
 | Output or render path, or preparation for a release | Tier 1 frame invariants via `nix develop -c eon-test -p eon-bench --profile bench-gate --no-tests=fail`, plus `eon-bench gate --baseline "${XDG_STATE_HOME:-$HOME/.local/state}/eon-bench/baseline-<machine>.json"` on that machine (baselines stay local and are never committed; two complete runs; the same cell's p50 and p95 must both exceed baseline by more than 25% in both runs to fail); without a baseline for this machine, record one with the parent revision's Eon and Orbit using `--record-baseline`, or name the missing Tier 2 check in the owning bead. |
 
-Every route preserves Git and user state, validates trust boundaries, keeps
-exact pins exact, preserves live terminals, and retains the cheapest check for a
-known regression.
-
-Before review of a code, test or script candidate, the author runs `eon-test`
-over each whole workspace it changes (root, and `lab/` by its row above);
-before pushing a landing, the lead runs `nix build`, batching landings
-that come close together. On Linux, `.#default`, `.#eonbase` and
-`.#checks.x86_64-linux.default` require the cached dev-profile
-`.#checks.x86_64-linux.eon-tests` check: default-profile executable tests for
-Eon, Runtime, Rota and Boat, then selected ignored tests one at a time against
-packaged release Orbit, and their doctests. Linux Nix verification executes
-these tests in the dev profile. Orbit, Venus and Darwin retain their existing
-package test routes.
-
-Changes to Orbit or Venus crates also keep `cargo fmt --check` and
-`cargo clippy --locked --all-targets -- -D warnings` green for the changed
-crate.
+Every route keeps exact pins exact and retains the cheapest check for a known
+regression. Before review of a code, test or script candidate, the author runs
+`eon-test` over each whole workspace it changes (root, and `lab/` by its row
+above); before pushing a landing, the lead runs `nix build`, batching close
+landings (Linux `eon-tests` details in [`docs/DEVELOPMENT.md`](DEVELOPMENT.md);
+Orbit/Venus `fmt`/`clippy` in
+[`REVIEW.md#required-evidence`](../REVIEW.md#required-evidence)).
 
 ## Proof and Review
 
@@ -170,89 +159,61 @@ crate.
   naming the source commit. Edit a contract index only when a contract, its
   checks, status, or gap changes. Existing indexed proofs stay valid as
   written.
-- **Tier.** The reviewer, not the author, runs `nix develop -c cargo run -q
+- **Tier.** The reviewer (never the author) runs `nix develop -c cargo run -q
   --manifest-path lab/Cargo.toml -p review-tier -- classify <edge> <candidate>`
-  from a checkout of the landing target, the current edge commit, so Cargo builds
-  the tool from that source; the candidate's copy never judges. The tool refuses
-  to run when its own source differs from that edge commit's. It classifies the
-  diff from the merge base of edge and the candidate to the candidate's
-  tree, and the tier is the highest that any changed path, mode or line
-  reaches; `review-tier rules` lists the rules, and a path they do not name
-  is High. A `classify` error counts as High. One ledger line per slice in
-  its bead records the whole output (the edge commit, the classifier's tree
-  hash, and the base and candidate trees; that run is the one that counts)
-  and each reviewer's pass count and findings. When fixes raise the tier,
-  the candidate gets the higher tier's full review. At landing the lead
-  re-runs `classify` against the edge it lands on; a different candidate
-  tree or a higher tier sends the slice back. A change to the rules that
-  lowers any tier needs Lucca's approval, as a contract change does.
-- **Darwin.** The lead uses `classify`'s `darwin:` line to set the proof
-  required on `edge`. The author and lead run `nix develop -c
-  eon-darwin-clippy` on the exact candidate and merged landing trees
-  respectively for every Rust change and every `ci` or `proof` change. A `ci`
-  or `proof` change needs green applicable Linux checks and Darwin cross-Clippy
-  to land; no landing waits for a native macOS run to finish. Native runs on a
-  candidate are early signal: a red one blocks the landing until it is fixed or
-  shown to be a runner failure. Immediately after landing, dispatch the listed
-  native Darwin build jobs on the exact landed `edge` commit, with mac-proof
-  for a `proof` change. A red post-landing Darwin result automatically files a
-  P0 bug naming the landing commit; a fix-forward or revert restores green
-  native Darwin before the next landing in that area (a change the failing job
-  or test covers; the fix-forward or revert itself may land), and before any
-  release. Before promoting to `main` or creating a release tag, require green
-  Darwin workspace tests, package build and mac-proof on the exact release
-  tree. `darwin: proof` covers macOS platform code (launch, the app bundle,
-  `cfg(target_os = "macos")` paths and mac-proof routes) and macOS-sensitive
-  code (sockets, paths, temp dirs, platform labels, shared memory, temporary
-  file and process APIs). Cross-Clippy checks compilation. Native proof
-  exercises runtime behavior such as socket discovery and Darwin alternatives
-  to `/dev/shm` and `O_TMPFILE`.
-- **High** (the default: contracts, wire and protocol code, Bend, lifecycle
-  and trust-boundary code, Rust lines with `unsafe`, signal, exec,
-  permission or socket-bind calls, mode and type changes, dependencies, Nix,
-  CI and component manifests, gate and validator code, agent policy including
-  `REVIEW.md`, and any path the rules do not name): the `converge` skill
-  (`AP-PROOF-001`) with a fresh Opus reviewer and the second-lab reviewer
-  (Codex at `xhigh` when it holds the seat).
-- **Medium** (ordinary product code, tests, assets, and Markdown that a build
-  or test reads): `converge` with fresh Codex (`gpt-6.1-sol`) and Gemini 4
-  Neon reviewers, both read-only and at `high` effort, for every builder, so
-  at least one is outside the builder's lab.
-- **Low** (other Markdown, and Beads planning): one fresh read-only
-  second-lab review.
-- **Second-lab seat at High and Low.** It defaults to Gemini 4 Neon at
-  `high` effort. Codex (`gpt-6.1-sol` at `xhigh` for High, `high` for Low)
-  is the fallback when the Google pools are under the floors that the lead's
+  from a checkout of the landing target, the current `edge` commit, so the
+  candidate's copy never judges (`lab/review-tier` enforces source provenance,
+  merge-base diffing, highest-tier aggregation, and default-High for unlisted
+  paths; a `classify` error counts as High). Record one bead ledger line per
+  slice with the whole output (that run counts) and each reviewer's pass count
+  and findings. If fixes raise the tier, run the higher tier's full review. At
+  landing, the lead re-runs `classify` against the landing `edge`; a different
+  candidate tree or higher tier sends the slice back. Lowering any tier rule
+  requires Lucca's approval, as a contract change does.
+- **Darwin.** The lead uses `classify`'s `darwin:` line to enforce the
+  pre-landing, post-landing, and release-tag Darwin gates in
+  [`REVIEW.md#required-evidence`](../REVIEW.md#required-evidence) (cross-Clippy
+  checks compilation; native proof exercises runtime behavior such as socket
+  discovery and Darwin alternatives to `/dev/shm` and `O_TMPFILE`). A red
+  post-landing Darwin result automatically files a P0 naming the landing commit;
+  a fix-forward or revert restores green native Darwin before the next landing
+  in that area (a change the failing job or test covers; the fix-forward or
+  revert itself may land) and before any release. `darwin: proof` covers macOS
+  platform code (launch, app bundle, `cfg(target_os = "macos")` paths, mac-proof
+  routes) and macOS-sensitive code (sockets, paths, temp dirs, platform labels,
+  shared memory, temporary file and process APIs; `review-tier rules`).
+- **High** (the default; `review-tier rules` lists all tier paths, modes and
+  tokens): `converge` (`AP-PROOF-001`) with a fresh Opus reviewer and the
+  second-lab reviewer (Codex at `xhigh` when it holds the seat).
+- **Medium**: `converge` with fresh Codex (`gpt-6.1-sol`) and Gemini 4 Neon
+  reviewers, both read-only and at `high` effort, for every builder, so at
+  least one is outside the builder's lab.
+- **Low**: one fresh read-only second-lab review.
+- **Second-lab seat at High and Low.** Defaults to Gemini 4 Neon at `high`
+  effort. Codex (`gpt-6.1-sol` at `xhigh` for High, `high` for Low) is the
+  fallback when the Google pools are under the floors that the lead's
   Google-account policy sets, the account is at its run cap, or Neon fails
-  twice. A fresh Claude review is the last fallback at Low. The seat never
-  goes to the builder's lab: when Gemini built the change, Codex takes it;
-  when an OpenAI model built it, Neon keeps it and Codex does not fall back
-  in; when Claude built it, a Claude review is not a fallback. The High Opus
-  seat stays with fresh Opus even on a Claude-built change. Lucca decided the
-  High and Low routing on 2026-11-21.
+  twice; a fresh Claude review is the last fallback at Low. Never goes to the
+  builder's lab (Gemini build -> Codex; OpenAI build -> Neon only, no Codex
+  fallback; Claude build -> no Claude fallback); High Opus stays fresh Opus
+  even on a Claude-built change (Lucca, 2026-11-21).
 - **Holds.** At every tier, each reviewer runs in a fresh session independent
   of the builder, and a seat with no available eligible reviewer holds the
   slice while the lead reports the hold.
-- **Re-checks.** After the first round, each reviewer re-checks only fixes to
-  its own findings and the author's rebuttals; text-only fixes need no
-  re-check. A full re-review is required only when a fix changes behavior
-  beyond its finding or crosses a trust boundary. The tier's reviewer
-  assignments replace converge's default reviewers for the full review
-  and any re-checks. Codex and Neon re-check at their seat's effort.
+- **Re-checks.** Follow `AP-PROOF-001`. The tier's reviewer assignments replace
+  `converge`'s default reviewers for the full review and any re-checks, and
+  Codex and Neon re-check at their seat's effort.
 - **Deletion pass before review.** Before requesting code review on any code
   bead, the builder lists what could be deleted in the touched area alongside
   the check that protects each deletion, or records `"no safe deletion found"`.
   Reviewers verify this check and flag missed non-defect deletions as
   should-fix findings.
-- **Checks.** The author runs the checks on the exact staged tree. The
-  bead's proof record leads with evidence: the tree, and for each check its
-  command, environment, exit status and summary line (nextest's `Summary`
-  line), the 1280×800 capture for a visible change, and each check
-  `REVIEW.md` requires for the paths touched, with its result or "lead at
-  landing". Lucca and the lead read that record, not the diff. Missing
-  required evidence blocks landing. Reviewers do not build or run suites;
-  they confirm the candidate tree is the one recorded. Docs, metadata and
-  planning follow-ups reuse suite proof under `AP-PROOF-001`.
+- **Checks.** The author runs checks on the exact staged tree. The bead's proof
+  record leads with evidence: tree, command, environment, exit status, summary
+  line (nextest's `Summary`), the 1280×800 capture for a visible change, and
+  each check `REVIEW.md` requires with its result or "lead at landing". Lucca
+  and the lead read that record, not the diff; missing required evidence blocks
+  landing (`AP-PROOF-001`, [`REVIEW.md`](../REVIEW.md#read-the-evidence-first)).
 - **Running Neon.** Run headless `agy` in plan mode, read-only, with the
   brief, the diff and `REVIEW.md` as files that it reads next to the
   candidate tree; it runs no commands. The brief names `REVIEW.md` and the
@@ -328,43 +289,17 @@ A test that needs a real display, such as Venus's ignored live regression,
 runs against its own isolated display as `venus/docs/DEVELOPMENT.md`
 describes.
 
-## Local Runtime Synchronization
-
-After refreshing the profile, verify that it resolves to the just-built store
-artifact and that the changed installed behavior or artifact passes its
-cheapest exact check. A build or profile-update failure leaves the change
-incomplete. Preserve the running processes and report that a restart is
-required.
-
 ## Git Workflow
 
-History keeps this ancestry invariant:
-
-```text
-stable ⊆ main ⊆ edge
-```
-
-All tracked changes originate on `edge`, the dogfood channel. `main` is the
-release channel: each release tags its exact `edge` commit with an immutable
-`vX.Y.Z` and fast-forwards `main` to it, with no merges, cherry-picks or direct
-commits. A promotion carries every commit since the last one; review that whole
-range, and revert unaccepted work on `edge` first. Roll back with a revert on
-`edge`, released normally; never move `main` backward. `stable` stays deferred
-until the user wants a slower channel.
-
-Promote only on the user's go for that release, once the release's delivery
-proof covers that exact commit and `edge` and the tag are pushed. The first
-promotion fetches only `edge`, skips the first check and uses the previous
-tag in place of `origin/main`:
-
-```sh
-git fetch origin edge main
-git merge-base --is-ancestor origin/main <sha>
-git merge-base --is-ancestor <sha> origin/edge
-git log --oneline origin/main..<sha>
-git diff origin/main <sha>
-git push origin <sha>:refs/heads/main
-```
+Channel order under `AP-PROMOTION-001`: `stable ⊆ main ⊆ edge`. All tracked
+changes originate on `edge`, the dogfood channel. `main` is the release
+channel: each release tags its exact `edge` commit with an immutable `vX.Y.Z`
+and fast-forwards `main` to it. A promotion carries every commit since the last
+one; review that whole range, and revert unaccepted work on `edge` first. Never
+move `main` backward. `stable` stays deferred until the user wants a slower
+channel. Promote only on the user's go for that release, once the release's
+delivery proof covers that exact commit and `edge` and the tag are pushed
+(commands in [`docs/DEVELOPMENT.md#channel-promotion`](DEVELOPMENT.md#channel-promotion)).
 
 ## Humans and Agents
 

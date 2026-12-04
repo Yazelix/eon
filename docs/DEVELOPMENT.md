@@ -1712,6 +1712,19 @@ br ready
 br show <id>
 ```
 
+## Channel promotion
+
+On the user's explicit go ([Git Workflow](AGENT-RULES.md#git-workflow)), fast-forward `main` to the proved `edge` `<sha>` (first promotion: fetch only `edge`, skip the first check, use the previous tag for `origin/main`):
+
+```sh
+git fetch origin edge main
+git merge-base --is-ancestor origin/main <sha>
+git merge-base --is-ancestor <sha> origin/edge
+git log --oneline origin/main..<sha>
+git diff origin/main <sha>
+git push origin <sha>:refs/heads/main
+```
+
 ## Demo media
 
 From the repository root, `nix run .#record-demo` records a scripted Eon
