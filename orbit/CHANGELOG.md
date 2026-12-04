@@ -6,6 +6,13 @@ remain canonical in `docs/CONTRACTS.md`, dependency decisions in
 
 ## Unreleased
 
+- Shutdown containment and management Stop report wait errors and non-benign
+  signal errors as bounded non-success instead of writing an explicit-stop
+  tombstone or exiting 0, while already-gone targets (`ESRCH`) and distinct
+  foreground groups Orbit lacks permission to signal (`EPERM`) stay benign so
+  grace runs and Stop completes with a tombstone (ORB-C12, `eon-wdknp`). ORBS,
+  ORBF and management stay unchanged; Venus, Eon Runtime and Eon need no change.
+
 - The Orbit host ships as `eon-orbit` with its worker at
   `libexec/eon-orbit/eon-orbit-worker`. The default standalone endpoint is
   `$XDG_RUNTIME_DIR/eon-orbit/orbit.sock` for an absolute runtime directory,

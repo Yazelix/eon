@@ -14,7 +14,7 @@ use crate::{
     history,
     input::wheel_direction,
     management::{Owner as Management, TextRead},
-    platform::{self, signal},
+    platform::{self, signal, signal_group},
     pty::{Orbit, PtyRead, status_code},
     socket::{
         ClientEvent, ClientState, Listener, ObserverInput, ObserverSend, Peer, Refusal, Role,
@@ -483,6 +483,7 @@ struct Host {
     pty_open: bool,
     /// Bend has heard that the direct child exited.
     child_exited: bool,
+    stop_failed: bool,
     compression: HistoryCompression,
 }
 
@@ -546,6 +547,7 @@ impl Host {
             closing: Vec::new(),
             pty_open: true,
             child_exited: false,
+            stop_failed: false,
             compression: HistoryCompression::default(),
         })
     }
@@ -1267,16 +1269,6 @@ impl Host {
         self.send(move |_| Ok(ServerMessage::CopiedText { location, text }))
     }
 
-    /// Ends the attachment after Bend refused it: the client keeps writing
-    /// what it queued, its Failure included, for at most the finish bound;
-    /// the slot is free at once.
-    fn close_client(&mut self) -> io::Result<()> {
-        if let Some(client) = self.client.take() {
-            self.close_after_flush(client);
-        }
-        self.drop_client()
-    }
-
     /// Refuses the observer's message with Failure(Protocol) and closes it
     /// once that is written, within the finish bound; its slot is free at once.
     fn refuse_observer(&mut self) -> io::Result<()> {
@@ -1294,12 +1286,6 @@ impl Host {
             deadline.set(Some(self.bounds.finish_ms));
             self.closing.push((peer, deadline));
         }
-    }
-
-    /// Ends the attachment.
-    fn drop_client(&mut self) -> io::Result<()> {
-        self.client = None;
-        Ok(())
     }
 
     /// A physical vertical wheel becomes Bend's to decide, with the state of
@@ -1496,8 +1482,12 @@ impl Host {
                 Decision::Clipboard => self.send_clipboard()?,
                 Decision::Capture { on } => self.orbit.capture_clipboard(on),
                 Decision::StatusLifetime { edge, marks } => self.orbit.apply_status(edge, marks),
-                Decision::Detach => self.drop_client()?,
-                Decision::Dismiss => self.close_client()?,
+                Decision::Detach => self.client = None,
+                Decision::Dismiss => {
+                    if let Some(client) = self.client.take() {
+                        self.close_after_flush(client);
+                    }
+                }
                 Decision::Reject(reason) => {
                     self.send(move |_| Ok(ServerMessage::Failure(reason.failure(fact))))?;
                     // A rejected wheel or pointer phase is answered and gone.
@@ -1606,7 +1596,8 @@ impl Host {
                     self.managed()?.reject(ManagementFailure::InvalidRequest)?
                 }
                 Decision::ManageStop => {
-                    let fact = self.stop_explicitly()?;
+                    let (o, f) = (&mut self.orbit, &mut self.stop_failed);
+                    let fact = stop_explicitly_with(o, f, Orbit::try_reap, contain_orbit)?;
                     self.queued.push_back(fact);
                 }
                 Decision::Metadata { revision, ordered } => {
@@ -1645,20 +1636,6 @@ impl Host {
         self.management.as_mut().ok_or_else(protocol)
     }
 
-    /// Carries out Bend's management stop: the child is hung up and reaped
-    /// with the bounded shutdown of ORB-C12. A child that already exited ends
-    /// the run naturally instead.
-    fn stop_explicitly(&mut self) -> io::Result<Fact> {
-        if let Some(status) = self.orbit.try_reap()? {
-            return Ok(Fact::ExitedBeforeStop { status });
-        }
-        if !self.contain()? {
-            return Ok(Fact::NotReaped);
-        }
-        let status = self.orbit.try_reap()?.ok_or_else(protocol)?;
-        Ok(Fact::Reaped { status })
-    }
-
     fn answer_peer(&mut self, answer: fn(Peer) -> io::Result<()>) -> io::Result<()> {
         answer(self.peer.take().ok_or_else(protocol)?)
     }
@@ -1681,23 +1658,20 @@ impl Host {
         Ok(())
     }
 
-    /// Waits up to two seconds for the child. Bend asks again while a stopped
-    /// child stays unreaped, so a termination signal ends the wait. Reads and
-    /// discards PTY output while waiting so a shell whose exit waits for its
-    /// terminal output to drain (macOS) can finish exiting.
+    /// Waits up to two seconds for the child, ending early on a termination
+    /// signal, while draining PTY output so macOS shells can finish exiting.
     fn reap(&mut self) -> io::Result<Fact> {
-        let deadline = Instant::now() + REAP_DEADLINE;
-        loop {
-            if let Some(status) = self.orbit.try_reap()? {
-                return Ok(Fact::Reaped { status });
-            }
+        let end = Instant::now() + REAP_DEADLINE;
+        let more = |o: &mut Orbit| {
             terminated()?;
-            if Instant::now() >= deadline {
-                return Ok(Fact::NotReaped);
+            if Instant::now() >= end {
+                return Ok(false);
             }
-            self.orbit.discard_shutdown_output();
-            thread::sleep(Duration::from_millis(10));
-        }
+            drain_pause(o);
+            Ok(true)
+        };
+        let (o, f) = (&mut self.orbit, &mut self.stop_failed);
+        reap_stop_with(o, f, Orbit::try_reap, more)
     }
 
     /// Gives the client, then a live observer, Bend's finish bound each to
@@ -1779,50 +1753,177 @@ impl Host {
         self.management = None;
         Ok(())
     }
+}
 
-    /// After a host failure: hang up the child, escalate to SIGKILL, and reap it.
-    /// The bounded shutdown of ORB-C12: an exited child is
-    /// reaped without a signal to its recyclable PID; otherwise the child's
-    /// group and a distinct foreground group get SIGHUP, then, after 500 ms,
-    /// SIGKILL with the foreground group read again, and the child must be
-    /// reaped within two seconds. Reports whether it was reaped; an unreaped
-    /// child that the SIGKILL could not reach fails, so only a killed child is
-    /// waited on again. Reads and discards PTY output while waiting so a shell
-    /// whose exit waits for its terminal output to drain (macOS) can finish exiting.
-    fn contain(&mut self) -> io::Result<bool> {
-        if self.orbit.child.is_none() || !matches!(self.orbit.try_reap(), Ok(None)) {
+/// Bounded ORB-C12 shutdown: SIGHUP (500 ms), SIGKILL (REAP_DEADLINE); non-fg-EPERM errors fail.
+fn contain_orbit(orbit: &mut Orbit) -> io::Result<bool> {
+    let pid = orbit.pid as platform::pid_t;
+    let reap = |o: &mut Orbit, budget: Duration| {
+        if budget.is_zero() {
+            return Ok(o.try_reap()?.is_some());
+        }
+        let end = Instant::now() + budget;
+        poll_reap_with(o, Orbit::try_reap, || Instant::now() < end, drain_pause)
+    };
+    let send = |o: &Orbit, s| signal_targets(pid, o.foreground_group(), s, signal, signal_group);
+    contain_with(orbit, reap, send)
+}
+
+/// Carries out Bend's management stop under ORB-C12 and latches `stop_failed` on error.
+fn stop_explicitly_with<T>(
+    state: &mut T,
+    stop_failed: &mut bool,
+    mut try_reap: impl FnMut(&mut T) -> io::Result<Option<u32>>,
+    contain: impl FnOnce(&mut T) -> io::Result<bool>,
+) -> io::Result<Fact> {
+    (|| {
+        if let Some(status) = try_reap(state)? {
+            return Ok(Fact::ExitedBeforeStop { status });
+        }
+        if !contain(state)? {
+            return Ok(Fact::NotReaped);
+        }
+        let status = try_reap(state)?.ok_or_else(protocol)?;
+        Ok(Fact::Reaped { status })
+    })()
+    .inspect_err(|_| *stop_failed = true)
+}
+
+fn drain_pause(orbit: &mut Orbit) {
+    orbit.discard_shutdown_output();
+    thread::sleep(Duration::from_millis(10));
+}
+
+fn reap_stop_with<T>(
+    state: &mut T,
+    stop_failed: &mut bool,
+    mut try_reap: impl FnMut(&mut T) -> io::Result<Option<u32>>,
+    mut wait_more: impl FnMut(&mut T) -> io::Result<bool>,
+) -> io::Result<Fact> {
+    loop {
+        if let Some(status) = try_reap(state).inspect_err(|_| *stop_failed = true)? {
+            return Ok(Fact::Reaped { status });
+        }
+        if !wait_more(state)? {
+            return Ok(Fact::NotReaped);
+        }
+    }
+}
+
+fn poll_reap_with<T>(
+    state: &mut T,
+    mut try_reap: impl FnMut(&mut T) -> io::Result<Option<u32>>,
+    mut before_deadline: impl FnMut() -> bool,
+    mut pause: impl FnMut(&mut T),
+) -> io::Result<bool> {
+    while before_deadline() {
+        if try_reap(state)?.is_some() {
             return Ok(true);
         }
-        let pid = self.orbit.pid as platform::pid_t;
-        let reaped_by = |orbit: &mut Orbit, deadline: Instant| {
-            while Instant::now() < deadline {
-                if !matches!(orbit.try_reap(), Ok(None)) {
-                    return true;
-                }
-                orbit.discard_shutdown_output();
-                thread::sleep(Duration::from_millis(10));
+        pause(state);
+    }
+    Ok(false)
+}
+
+/// Polls up to `budget`, kills the worker, runs `close`, and polls 500 ms if kill succeeded;
+/// each poll ends at a deadline on the monotonic `now`, checked after every probe.
+fn reap_worker_with<W>(
+    w: &mut W,
+    budget: Option<Duration>,
+    mut try_wait: impl FnMut(&mut W) -> io::Result<Option<ExitStatus>>,
+    mut now: impl FnMut() -> Duration,
+    mut pause: impl FnMut(),
+    close: impl FnOnce(),
+    kill: impl FnOnce(&mut W) -> io::Result<()>,
+) -> io::Result<Option<ExitStatus>> {
+    let mut poll = |w: &mut W, limit| -> io::Result<Option<ExitStatus>> {
+        let end = now() + limit;
+        loop {
+            match try_wait(w)? {
+                None if now() < end => pause(),
+                done => return Ok(done),
             }
-            false
-        };
-        let hang_up = |orbit: &Orbit, number| {
-            let foreground = orbit.foreground_group();
-            let child = signal(pid, number);
-            if let Some(group) = foreground.filter(|group| *group != pid) {
-                platform::signal_group(group, number);
-            }
-            child
-        };
-        if hang_up(&self.orbit, platform::Signal::HUP).is_ok()
-            && reaped_by(&mut self.orbit, Instant::now() + Duration::from_millis(500))
-        {
-            return Ok(true);
         }
-        let killed = hang_up(&self.orbit, platform::Signal::KILL);
-        let reaped = reaped_by(&mut self.orbit, Instant::now() + Duration::from_secs(2));
-        if !reaped {
-            killed?;
+    };
+    let died = budget.map(|b| poll(w, b)).transpose()?.flatten();
+    if died.is_none() {
+        let killed = kill(w);
+        close();
+        if killed.is_ok() {
+            let _ = poll(w, Duration::from_millis(500));
         }
-        Ok(reaped)
+    }
+    Ok(died)
+}
+
+fn signal_targets(
+    pid: platform::pid_t,
+    fg: Option<platform::pid_t>,
+    sig: platform::Signal,
+    child: impl FnOnce(platform::pid_t, platform::Signal) -> io::Result<()>,
+    group: impl FnOnce(platform::pid_t, platform::Signal) -> io::Result<()>,
+) -> (io::Result<()>, io::Result<()>) {
+    let first = child(pid, sig);
+    // ORB-C12: a distinct foreground group Orbit cannot signal (EPERM) is benign.
+    let second = match fg.filter(|&g| g != pid).map(|g| group(g, sig)) {
+        Some(Err(err)) if err.raw_os_error() != Some(libc::EPERM) => Err(err),
+        _ => Ok(()),
+    };
+    (first, second)
+}
+
+fn contain_with<T>(
+    state: &mut T,
+    mut reaped_by: impl FnMut(&mut T, Duration) -> io::Result<bool>,
+    mut hang_up: impl FnMut(&T, platform::Signal) -> (io::Result<()>, io::Result<()>),
+) -> io::Result<bool> {
+    if reaped_by(state, Duration::ZERO)? {
+        return Ok(true);
+    }
+    let (hup_child, hup_fg) = hang_up(state, platform::Signal::HUP);
+    if hup_child.is_ok() && reaped_by(state, Duration::from_millis(500))? {
+        hup_fg?;
+        return Ok(true);
+    }
+    let (kill_child, kill_fg) = hang_up(state, platform::Signal::KILL);
+    let reaped = reaped_by(state, REAP_DEADLINE)?;
+    hup_child.and(hup_fg).and(kill_child).and(kill_fg)?;
+    Ok(reaped)
+}
+
+fn finish_error(
+    error: io::Error,
+    stop_failed: bool,
+    run: &str,
+    contained: io::Result<bool>,
+    number: i32,
+    finish_host: impl FnOnce() -> io::Result<()>,
+    reap_worker: impl FnOnce() -> io::Result<Option<ExitStatus>>,
+) -> io::Result<u32> {
+    let fail = |op, e: io::Error| io::Error::new(e.kind(), format!("{op} failed: {e}; {run}"));
+    let contained = contained.map_err(|e| fail("shutdown containment", e));
+    let clean = !stop_failed && matches!(contained, Ok(true));
+    let recorded = (number != 0 && clean).then(finish_host).unwrap_or(Ok(()));
+    let died = reap_worker().map_err(|e| fail("worker cleanup", e))?;
+    if number != 0 {
+        recorded.map_err(|e| fail("the stop's tombstone", e))?;
+        if stop_failed {
+            return Err(fail("management stop", error));
+        }
+        return Ok(if contained? { 0 } else { 128 + number as u32 });
+    }
+    match died {
+        Some(status) if clean || !status.success() => {
+            let _ = writeln!(
+                io::stderr(),
+                "orbit: worker ended ({status}); the host saw: {error}; {run}"
+            );
+            Ok(status_code(status))
+        }
+        _ if stop_failed => Err(fail("management stop", error)),
+        _ => contained
+            .map_err(|e| io::Error::new(e.kind(), format!("{e}; the host saw: {error}")))
+            .and(Err(error)),
     }
 }
 
@@ -1842,16 +1943,14 @@ fn run_name(serve: &Serve) -> String {
     }
 }
 
-fn wait_worker(worker: &mut Child, deadline: Instant) -> io::Result<Option<ExitStatus>> {
-    loop {
-        if let Some(status) = worker.try_wait()? {
-            return Ok(Some(status));
-        }
-        if Instant::now() >= deadline {
-            return Ok(None);
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
+fn reap_worker(
+    w: &mut Child,
+    budget: Option<Duration>,
+    close: impl FnOnce(),
+) -> io::Result<Option<ExitStatus>> {
+    let (start, pause) = (Instant::now(), || thread::sleep(Duration::from_millis(10)));
+    let now = || start.elapsed();
+    reap_worker_with(w, budget, Child::try_wait, now, pause, close, Child::kill)
 }
 
 /// Serves one session from Orbit's command line and returns the
@@ -1875,10 +1974,8 @@ pub fn run(worker: &Path, arguments: &[OsString]) -> io::Result<u32> {
     let mut host = match opened {
         Ok(host) => host,
         Err(error) => {
-            let _ = bend.worker.kill();
-            let _ = bend.worker.wait();
-            // Before the child starts, a termination signal leaves nothing
-            // to stop.
+            let _ = reap_worker(&mut bend.worker, None, || drop(bend.facts));
+            // Before the child starts, a termination signal leaves nothing to stop.
             if platform::termination_signal() != 0 {
                 return Ok(0);
             }
@@ -1888,70 +1985,30 @@ pub fn run(worker: &Path, arguments: &[OsString]) -> io::Result<u32> {
     host.worker = Some(Rc::clone(&bend.decisions));
     match host.serve(&mut bend) {
         Ok(()) => {
+            // Normal exit closes the fact pipe before the bounded wait, unlike the kill-first paths.
             drop(bend.facts);
-            match wait_worker(&mut bend.worker, Instant::now() + Duration::from_secs(2))? {
+            match reap_worker(&mut bend.worker, Some(REAP_DEADLINE), || {})? {
                 Some(status) if status.success() => host.exit_code.ok_or_else(protocol),
                 Some(status) => Ok(status_code(status)),
-                None => {
-                    let _ = bend.worker.kill();
-                    Err(io::Error::from_raw_os_error(libc::ETIMEDOUT))
-                }
+                None => Err(errno(libc::ETIMEDOUT)),
             }
         }
         // A failed host, a terminated host, or a dead or stalled worker:
         // contain the child and remove the socket pathname before exiting.
         Err(error) => {
-            let reaped = matches!(host.contain(), Ok(true));
+            let (sf, contained) = (host.stop_failed, contain_orbit(&mut host.orbit));
             let number = platform::termination_signal();
-            // A termination signal is an explicit stop: once the child is
-            // reaped, a live observer hears its exit, and then a managed run's
-            // tombstone records the stop. The interactive
-            // client closes without Exited.
-            let mut recorded = Ok(());
-            if number != 0 && reaped {
+            // Stalled workers skip the initial poll so kill status never replaces the stall error.
+            let poll =
+                (error.kind() != io::ErrorKind::TimedOut).then_some(Duration::from_millis(500));
+            let finish_host = move || {
                 if let Ok(Some(code)) = host.orbit.try_reap() {
                     host.finish_observer(code as i32);
                 }
-                recorded = host.finish_management(TerminationReason::ExplicitStop);
-            }
-            drop(host);
-            // A stalled worker will not exit on its own, so it is killed at
-            // once, and no status it reaches replaces the stall's diagnostic.
-            let died = if error.kind() == io::ErrorKind::TimedOut {
-                None
-            } else {
-                wait_worker(
-                    &mut bend.worker,
-                    Instant::now() + Duration::from_millis(500),
-                )?
+                host.finish_management(TerminationReason::ExplicitStop)
             };
-            if died.is_none() {
-                let _ = bend.worker.kill();
-                let _ = bend.worker.wait();
-            }
-            // A termination signal is an orderly stop: it succeeds once the
-            // child is reaped and its tombstone is written.
-            if number != 0 {
-                recorded.map_err(|error| {
-                    io::Error::new(
-                        error.kind(),
-                        format!("the stop's tombstone failed: {error}; {run}"),
-                    )
-                })?;
-                return Ok(if reaped { 0 } else { 128 + number as u32 });
-            }
-            match died {
-                // One line names how the worker ended; a failed write
-                // leaves the worker's status as the host's.
-                Some(status) => {
-                    let _ = writeln!(
-                        io::stderr(),
-                        "orbit: worker ended ({status}); the host saw: {error}; {run}"
-                    );
-                    Ok(status_code(status))
-                }
-                None => Err(error),
-            }
+            let reap = || reap_worker(&mut bend.worker, poll, || drop(bend.facts));
+            finish_error(error, sf, &run, contained, number, finish_host, reap)
         }
     }
 }
@@ -2522,5 +2579,110 @@ mod tests {
         assert!(timer.expired());
         assert!(!timer.expired());
         assert_eq!(timer.deadline(), None);
+    }
+
+    #[test]
+    fn containment_reports_wait_and_signal_failures() {
+        use {platform::Signal, rustix::io::Errno, std::cell::Cell};
+        let ec = |err: io::Error| err.raw_os_error().unwrap();
+        let (e, p, inv) = (libc::ECHILD, libc::EPERM, libc::EINVAL);
+        let (ei, pipe, term) = (libc::EINTR, libc::EPIPE, libc::SIGTERM);
+        let (f, t, ee, ok) = (Ok(false), Ok(true), Err(e), Ok(()));
+        let (ep, iv, sr) = (Err(Errno::PERM), Err(Errno::INVAL), Err(Errno::SRCH));
+        let (h, k, z) = (Signal::HUP, Signal::KILL, ExitStatus::default());
+        let b = Some(REAP_DEADLINE);
+        let chk = |r: [Result<bool, i32>; 3], fg, es: [[_; 2]; 2], want, ws: &[Signal]| {
+            let (mut sigs, mut fgs) = (Vec::new(), false);
+            let reap = |_: &mut (), d: Duration| {
+                r[usize::from(!d.is_zero()) + usize::from(d == REAP_DEADLINE)].map_err(errno)
+            };
+            let send = |_: &(), sig| {
+                sigs.push(sig);
+                let i = usize::from(sig == k);
+                let ch = |id, s| platform::signal_group_with(id, s, |_, _| es[0][i]);
+                let grp = |g, s| {
+                    fgs = true;
+                    platform::signal_group_with(g, s, |_, _| es[1][i])
+                };
+                signal_targets(10, Some(fg), sig, ch, grp)
+            };
+            let got = contain_with(&mut (), reap, send).map_err(ec);
+            let expect = (want, ws.to_vec(), fg != 10 && !ws.is_empty());
+            assert_eq!((got, sigs, fgs), expect);
+            got
+        };
+        chk([ee, f, f], 20, [[ok, ok], [ok, ok]], Err(e), &[]).ok();
+        chk([f, ee, f], 20, [[ok, ok], [ok, ok]], Err(e), &[h]).ok();
+        chk([f, f, ee], 20, [[ok, ok], [ok, ok]], Err(e), &[h, k]).ok();
+        let (mut sf_m, mut sf_nr, mut sf_tr, mut sf_w, mut sf_s) = Default::default();
+        let s = chk([f, f, t], 20, [[ep, ok], [ok, ok]], Err(p), &[h, k]).map_err(errno);
+        let se = stop_explicitly_with(&mut (), &mut sf_m, |_| Ok(None), |_| s).unwrap_err();
+        stop_explicitly_with(&mut (), &mut sf_tr, |_| Err(errno(e)), |_| Ok(true)).unwrap_err();
+        let nr = stop_explicitly_with(&mut (), &mut sf_nr, |_| Ok(None), |_| Ok(false)).unwrap();
+        assert!(sf_m && sf_tr && !sf_nr && matches!(nr, Fact::NotReaped));
+        chk([f, f, t], 20, [[ok, ep], [ok, ok]], Err(p), &[h, k]).ok();
+        chk([f, t, f], 20, [[sr, ok], [sr, ok]], Ok(true), &[h]).ok();
+        let fg_ok = chk([f, t, f], 20, [[ok, ok], [ep, ok]], Ok(true), &[h]);
+        chk([f, f, t], 20, [[ok, ok], [ep, ep]], Ok(true), &[h, k]).ok();
+        chk([f, t, f], 20, [[ok, ok], [iv, ok]], Err(inv), &[h]).ok();
+        chk([f, f, t], 20, [[ok, ok], [ok, iv]], Err(inv), &[h, k]).ok();
+        chk([f, f, f], 10, [[ok, ok], [iv, iv]], Ok(false), &[h, k]).ok();
+        let reaped = chk([t, f, f], 20, [[ok, ok], [ok, ok]], Ok(true), &[]);
+        let r1 = reap_stop_with(&mut (), &mut sf_w, |_| Err(errno(e)), |_| Ok(true)).unwrap_err();
+        let r2 = reap_stop_with(&mut (), &mut sf_s, |_| Ok(None), |_| Err(errno(ei))).unwrap_err();
+        assert_eq!((sf_w, sf_s), (true, false));
+        let (mut n, mut first) = (0u32, true);
+        let tr = |n: &mut u32| Ok((*n > 0).then_some(0));
+        let late = poll_reap_with(&mut n, tr, || std::mem::take(&mut first), |n| *n += 1).unwrap();
+        let pe = poll_reap_with(&mut (), |_| Err(errno(e)), || true, |_| {}).unwrap_err();
+        assert_eq!((late, n, ec(pe)), (false, 1, e));
+        let run_rw = |budget, pre, kr: Result<(), i32>, lag| {
+            let (t, killed, mut closed) = (Cell::new(Duration::ZERO), Cell::new(false), false);
+            let tw = |_: &mut ()| {
+                assert!(!killed.get() || kr.is_ok(), "wait after failed kill");
+                t.set(t.get() + Duration::from_millis(lag));
+                Ok(pre)
+            };
+            let ps = || {
+                t.set(t.get() + Duration::from_millis(500));
+                assert!(t.get() <= REAP_DEADLINE * 5, "unbounded worker wait");
+            };
+            let cl = || {
+                assert!(killed.get(), "kill before close");
+                closed = true;
+            };
+            let kl = |_: &mut ()| {
+                killed.set(true);
+                kr.map_err(errno)
+            };
+            let got = reap_worker_with(&mut (), budget, tw, || t.get(), ps, cl, kl).unwrap();
+            (got, t.get().as_millis(), killed.get(), closed)
+        };
+        assert_eq!(run_rw(b, None, Err(p), 1500), (None, 3500, true, true));
+        assert_eq!(run_rw(b, None, Ok(()), 0), (None, 2500, true, true));
+        assert_eq!(run_rw(None, Some(z), Err(p), 0), (None, 0, true, true));
+        assert_eq!(run_rw(b, Some(z), Ok(()), 0), (Some(z), 0, false, false));
+        let err = |x: io::Error| (x.kind(), x.to_string());
+        let fin = |code, stop, c: Result<bool, i32>, sig, d: Option<ExitStatus>, want| {
+            let (mut rec, rw) = (false, || Ok(run_rw(b, d, Err(p), 0).0));
+            let h = || {
+                rec = true;
+                Ok(())
+            };
+            let out = finish_error(errno(code), stop, "r", c.map_err(errno), sig, h, rw);
+            assert_eq!((rec, out.map_err(err)), want);
+        };
+        let (sc, ms, un) = ("shutdown containment", "management stop", 128 + term as u32);
+        let m = |op, c, t: &str| Err((errno(c).kind(), format!("{op} failed: {}; r{t}", errno(c))));
+        let saw = m(sc, e, &format!("; the host saw: {}", errno(pipe)));
+        fin(ei, false, Err(p), term, None, (false, m(sc, p, "")));
+        fin(ec(se), sf_m, reaped, term, None, (false, m(ms, p, "")));
+        fin(ec(r1), sf_w, reaped, term, None, (false, m(ms, e, "")));
+        fin(ec(r2), sf_s, fg_ok, term, None, (true, Ok(0)));
+        fin(ei, false, f, term, None, (false, Ok(un)));
+        fin(pipe, false, t, 0, Some(z), (false, Ok(0)));
+        fin(pipe, false, Err(e), 0, Some(z), (false, saw));
+        fin(p, sf_m, t, 0, Some(z), (false, m(ms, p, "")));
+        fin(pipe, false, f, 0, Some(z), (false, Err(err(errno(pipe)))));
     }
 }

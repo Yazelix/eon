@@ -24,16 +24,21 @@ out of its environment, so no other runtime option reaches it. The host
 watches the decision pipe in every wait; if the worker dies or stalls, or the
 host receives SIGINT, SIGTERM or SIGHUP, the host hangs up the child's group
 and the terminal's foreground group, escalates to SIGKILL, reaps the child,
-and removes the socket pathname. Once a signal's stop reaps the child, it
+and removes the socket pathname. Once a signal's stop reaps the child cleanly, it
 gives a live observer the finish bound to
 take Exited with the child's code, writes a managed run's explicit tombstone
 and exits 0; the interactive client closes without
 Exited. If the tombstone cannot be written, the host exits 1 after one stderr
 line naming the error and the run; as it exits it attempts to remove its own
-live record, which stays if removal fails, as in a read-only directory. A
-signal that leaves the
+live record, which stays if removal fails, as in a read-only directory. Wait
+errors and non-benign signal errors during containment or management stop (with
+an already-gone target and an unsignalable `EPERM` distinct foreground group
+remaining benign so grace still runs and Stop completes with a tombstone) skip
+the explicit-stop tombstone and end with bounded non-success even if a
+termination signal is pending. A signal whose clean containment leaves the
 child unreaped exits 128 plus the signal, a
-dead worker exits with the worker's status after naming it on stderr, and
+dead worker exits with the worker's status after naming it on stderr (except an
+exit-0 worker cannot mask a shutdown failure), and
 after a stalled worker is killed the host exits 1. After a natural exit it exits
 with the child's code, which Bend decides with `Finish` ([Command line](BEHAVIOR.md#command-line)).
 

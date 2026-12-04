@@ -918,7 +918,7 @@ rule keeps its wire representation.
 
 ## ORB-C12 — Bounded Session shutdown
 
-- **Status:** Proved
+- **Status:** Partially proved
 - **Consumer:** Orbit lifecycle signals and canonical management Stop.
 - **Trigger:** Orbit accepts SIGINT, SIGTERM, SIGHUP, or management Stop after
   launching one PTY Session.
@@ -950,14 +950,20 @@ rule keeps its wire representation.
 - **Boundary:**
   - Deliberately detached processes, non-foreground groups outside the initial
     group, and SIGHUP-ignoring foreground jobs whose shell exits during grace may
-    survive.
+    survive. A distinct foreground process group that Orbit lacks permission to
+    signal (EPERM) is treated the same way: the grace period still runs and Stop
+    completes with a tombstone once the direct child is reaped, while every
+    other non-benign signal or wait error remains bounded non-success.
   - Orbit scans no process names, ancestry, session IDs, or procfs and claims no
     whole-descendant cleanup. Direct-child HUP and reaping were proved natively
     on Apple Silicon macOS for the previous Rust server (ORB-C14); the special
     detached and foreground-group topology remains Linux-proved only.
 - **Proof:** the `eon-awmq.3` import commit, with the
   `eon-orbit-stop-not-reaped-7vb4` commit for a management Stop whose child is
-  reaped after escalation
+  reaped after escalation; the `eon-wdknp` commit covers shutdown wait/signal
+  failure reporting, bounded worker cleanup, and the unsignalable (`EPERM`)
+  distinct foreground-group clause inside the host/platform helpers by unit
+  fault injection only
   - **Environment:** x86_64 Linux; `nix flake check -L` (`orbit-laws`,
     `orbit-boundary`, `orbit-terminfo`, every `orbit-<name>` real-PTY
     check); sandboxed `nix develop -c eon-test` (workspace and installer,
@@ -988,6 +994,18 @@ rule keeps its wire representation.
     - On macOS the direct-child HUP, safe signal shutdown and management Stop
       checks passed for the previous Rust server; the escalation and
       writing-descendant checks are Linux-only.
+    - [`containment_reports_wait_and_signal_failures`](../src/host.rs) and
+      [`signals_validate_ids_and_fall_back_to_the_direct_child`](../src/platform.rs)
+      exercise wait errors, non-benign signal errors, bounded worker cleanup,
+      and the unsignalable (`EPERM`) distinct foreground-group boundary inside
+      the host/platform helpers by unit fault injection only (an unprivileged
+      harness cannot raise kernel `EPERM` at the OS boundary).
+  - Amended on 2026-12-04 (approved by eon-desk) by `eon-wdknp`: unsignalable (EPERM) distinct foreground process group in Boundary.
+- **Open proof:**
+  - Real OS-boundary proof of a kernel-raised `EPERM` on a distinct foreground
+    process group (requires a cross-UID or privileged foreground job outside
+    unprivileged test sandboxes); `eon-wdknp` exercises the `EPERM` path only
+    in unit fault injection inside the shared helpers.
 
 ## ORB-C13 — Same-boot management ownership
 

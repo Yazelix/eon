@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Orbit shutdown containment and management Stop report wait and non-benign
+  signal errors as bounded non-success without writing a false explicit-stop
+  tombstone, while treating unsignalable (`EPERM`) distinct foreground groups
+  like surviving foreground jobs (ORB-C12, `eon-wdknp`).
 - Venus pins the connected Orbit peer's process identity (PID and start time) on
   the first accepted handshake and refuses a replacement listener or unreadable
   peer identity at the same socket pathname during Retry without sending

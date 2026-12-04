@@ -494,29 +494,35 @@ fn configure_child(parent: pid_t, stdin: BorrowedFd<'_>) -> io::Result<()> {
 /// completes; a child already gone is no error.
 pub(crate) fn signal(pid: pid_t, signal: Signal) -> io::Result<()> {
     use rustix::{io::Errno, process};
-    let pid = positive_pid(pid).ok_or_else(|| errno(libc::EINVAL))?;
-    match process::kill_process_group(pid, signal) {
+    let raw = positive_pid(pid).ok_or_else(|| errno(libc::EINVAL))?;
+    match process::kill_process_group(raw, signal) {
         Ok(()) => Ok(()),
-        Err(Errno::SRCH) => match process::kill_process(pid, signal) {
-            Ok(()) | Err(Errno::SRCH) => Ok(()),
-            Err(error) => Err(error.into()),
-        },
+        Err(Errno::SRCH) => signal_group_with(pid, signal, process::kill_process),
         Err(error) => Err(error.into()),
     }
 }
 
-/// Signals a process group; an absent group is ignored.
-pub(crate) fn signal_group(group: pid_t, signal: Signal) {
-    if let Some(group) = positive_pid(group) {
-        let _ = rustix::process::kill_process_group(group, signal);
+/// Signals a process group; an already-gone group is benign.
+pub(crate) fn signal_group(group: pid_t, signal: Signal) -> io::Result<()> {
+    signal_group_with(group, signal, rustix::process::kill_process_group)
+}
+
+pub(crate) fn signal_group_with(
+    group: pid_t,
+    signal: Signal,
+    kill: impl FnOnce(rustix::process::Pid, Signal) -> Result<(), rustix::io::Errno>,
+) -> io::Result<()> {
+    let group = positive_pid(group).ok_or_else(|| errno(libc::EINVAL))?;
+    match kill(group, signal) {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }
 
 fn positive_pid(pid: pid_t) -> Option<rustix::process::Pid> {
-    if pid <= 0 {
-        return None;
-    }
-    rustix::process::Pid::from_raw(pid)
+    (pid > 0)
+        .then(|| rustix::process::Pid::from_raw(pid))
+        .flatten()
 }
 
 /// A zero-length send, which fails only once the peer can no longer read.
@@ -728,10 +734,9 @@ mod descriptor_tests {
         let _guard = crate::test_support::FORK_AND_SOCKET_TEST.lock().unwrap();
         for pid in [0, -1, i32::MIN] {
             assert!(positive_pid(pid).is_none());
-            assert_eq!(
-                signal(pid, Signal::CONT).unwrap_err().raw_os_error(),
-                Some(libc::EINVAL)
-            );
+            for result in [signal(pid, Signal::CONT), signal_group(pid, Signal::CONT)] {
+                assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EINVAL));
+            }
         }
         let mut child = Command::new("sleep").arg("30").spawn().unwrap();
         let result = signal(child.id().try_into().unwrap(), Signal::KILL);

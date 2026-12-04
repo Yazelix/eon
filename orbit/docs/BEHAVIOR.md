@@ -1912,9 +1912,15 @@ group, when distinct, get SIGHUP, then after 500 ms SIGKILL, with the
 foreground group read again, and the direct child must be reaped within two
 seconds. It checks the socket's recorded identity before unlinking and leaves
 an observed replacement. A termination signal is an orderly stop, so the host
-then exits 0 once the child is reaped and any tombstone written, 1 if the
-tombstone fails, or 128 plus the signal if the child is not reaped; a
-dead worker's status is the host's. Before it exits with that status, the host
+then exits 0 once the child is reaped cleanly and any tombstone written, 1 if the
+tombstone fails, or 128 plus the signal if clean containment leaves the child
+unreaped; a wait error or non-benign signal error during containment or management
+stop skips the explicit-stop tombstone and ends with bounded non-success, while
+an already-gone signal target (`ESRCH`) and a distinct foreground group Orbit
+lacks permission to signal (`EPERM`) stay benign (the grace period still runs
+and Stop completes with a tombstone once the direct child is reaped). On an
+unrelated host error where containment succeeded cleanly and no Stop failed, a
+dead worker's status remains the host's. Before it exits with that status, the host
 writes one stderr line naming how the worker ended, the error the host saw,
 and the run: a managed run's Session and run IDs, otherwise the socket
 pathname, such as `orbit: worker ended (signal: 9 (SIGKILL)); the host saw:
@@ -1939,12 +1945,12 @@ takes whatever the worker has written before it judges the deadline, so a
 complete answer is accepted even when the host itself was paused past it, and
 it judges again after each read, so a worker that keeps writing without
 finishing its answer is cut off. A worker whose answer is still incomplete
-past the deadline has stalled: the host contains the child as for a dead worker, then kills the
-worker without waiting for it to exit, and exits 1 with `orbit: worker
-stalled: no answer within 2 s`. At startup it gives up before it binds the
-socket or starts the child. A termination signal ends the wait as it ends
-every other, so a stalled worker cannot delay the orderly stop; before the
-child starts, the host kills the worker and exits 0.
+past the deadline has stalled: the host contains the child as for a dead worker,
+performs bounded worker cleanup, and exits 1 with a report naming the stalled
+worker. At startup it gives up before it binds the socket or starts the
+child. A termination signal ends the wait as it ends every other, so a
+stalled worker cannot delay the orderly stop; before the child starts, the
+host kills the worker and exits 0.
 
 The real-PTY containment check exercises the worker's `IO.die`, SIGKILL of
 the worker with an interactive client and a metadata observer attached,
@@ -1971,7 +1977,24 @@ binding the socket or starting the child, and exits 0 at once when the script
 sends it SIGTERM. Without the deadline the first SIGSTOP case hangs, and with a
 wait that ignores signals the second reaps the child only after the deadline
 (sensitivity checks). The observer-finish check covers what the peers hear
-after a termination signal.
+after a termination signal. Deterministic unit checks
+(`signals_validate_ids_and_fall_back_to_the_direct_child` and
+`containment_reports_wait_and_signal_failures`) verify invalid group IDs, benign
+`ESRCH`, permission-denied (`EPERM`) distinct foreground groups keeping the grace
+period and completing with a tombstone, other non-benign foreground-group errors
+preserving grace while failing containment, direct-child signal and wait errors
+across all three containment phases and post-`NotReaped` `Reap` waits,
+timed-containment deadline precedence, bounded worker cleanup in the shared
+`reap_worker_with` helper that the startup, normal-exit, and error paths call
+(pre-kill and post-kill polling bounded by a monotonic deadline that also
+counts time lost during a probe, and no post-kill polling after a failed
+kill), survival of a failed management stop
+through the shared `stop_explicitly_with` latch helper that
+`Decision::ManageStop` calls under a pending termination signal without writing
+an explicit-stop tombstone, shutdown diagnostics naming the operation, run, and
+host error, and keeping a clean exit-0 worker status on unrelated host errors
+while failing when containment or management stop failed; each helper fault case
+fails without its fix (sensitivity check).
 
 When the worker dies, each attached peer's connection ends with nothing to
 read; Orbit closes them once the child is contained, about 0.5 s after the
