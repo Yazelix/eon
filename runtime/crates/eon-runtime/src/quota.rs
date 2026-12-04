@@ -1833,7 +1833,6 @@ mod tests {
         *provider.failure.lock().unwrap() = None;
         let before_start_failure = epoch_seconds().unwrap();
         clock.advance_to(T0 + milliseconds(UNIT));
-        clock.settle();
         let retained = provider.snapshot().unwrap();
         assert_eq!(retained.state, CodexQuotaState::Fresh);
         assert_eq!(retained.windows, quota.windows);
@@ -1961,7 +1960,6 @@ mod tests {
         fs::write(&reject, "").unwrap();
         let before_rejection = epoch_seconds().unwrap();
         clock.advance_to(T0 + milliseconds(UNIT * CODEX_UNITS));
-        clock.settle();
         quotas.apply(&mut snapshot);
         let failure = snapshot.codex_quota_failure.unwrap();
         assert_eq!(failure.reason, Failure::Estimated);
@@ -1973,7 +1971,6 @@ mod tests {
 
         fs::remove_file(reject).unwrap();
         clock.advance_to(T0 + milliseconds(UNIT * CODEX_UNITS * 2));
-        clock.settle();
         quotas.apply(&mut snapshot);
         assert!(snapshot.codex_quota_failure.is_none());
         assert!(snapshot.codex_quota.is_some());
@@ -2060,11 +2057,16 @@ mod tests {
             }
         }
 
+        /// Settles at the current time first, so no worker computes its wait before the move
+        /// and parks after it, then advances and settles at `now`.
         fn advance_to(&self, now: u64) {
+            self.settle();
             let mut state = self.lock();
             assert!(now >= state.now, "the manual clock only moves forward");
             state.now = now;
             self.changed.notify_all();
+            drop(state);
+            self.settle();
         }
 
         /// Waits until every live worker is parked past the current time.
@@ -2170,10 +2172,7 @@ mod tests {
             true,
         );
         let calls = || fs::read_to_string(root.join("calls")).unwrap_or_default();
-        let advance = |seconds| {
-            clock.advance_to(T0 + seconds * 1_000);
-            clock.settle();
-        };
+        let advance = |seconds| clock.advance_to(T0 + seconds * 1_000);
         advance(20u64);
         // A widget enabled after import shares the original import anchor.
         quotas.show(&[
@@ -2215,7 +2214,6 @@ mod tests {
     ) {
         for &(at, claude, codex) in steps {
             clock.advance_to(T0 + at * 1000);
-            clock.settle();
             assert_eq!(
                 reads(),
                 (claude, codex),
