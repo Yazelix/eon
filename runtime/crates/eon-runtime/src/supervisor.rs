@@ -2748,7 +2748,6 @@ fn close_workspace_pane(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn close_workspace_column(
     request: &Request,
     pane: &str,
@@ -3197,17 +3196,14 @@ fn stop_generation_sessions_until(
     let mut orbit_logs = String::new();
     for session in state
         .sessions
-        .iter_mut()
+        .iter()
         .zip(running)
         .filter_map(|(session, running)| running.then_some(session))
     {
-        if session.is_finished()
-            && !session.stopped()
-            && let Ok(Some(code)) = session_finished(session)
-        {
-            state.log.record(&session_end_line(session, code));
-        }
         if !session.stopped() {
+            if let Some(code) = session.end_status() {
+                state.log.record(&session_end_line(session, code));
+            }
             orbit_logs.push_str(&session.orbit_log_suffix());
         }
     }
@@ -3629,14 +3625,8 @@ fn stop_owned_sessions(
         settled.push((index, session, status));
     }
     // An ended run's status is already known, so reading it never waits.
-    let stopped = positions.into_iter().zip(runs).map(|(index, mut session)| {
-        let status = if session.is_finished() && !session.stopped() {
-            session_finished_within(&mut session, Duration::ZERO)
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
+    let stopped = positions.into_iter().zip(runs).map(|(index, session)| {
+        let status = session.end_status().filter(|_| !session.stopped());
         (index, session, status)
     });
     let mut ended = Vec::new();
@@ -4272,7 +4262,6 @@ fn dispatch_control_request(
     dispatch_registered_request(request, state, inputs, config, runtime, generation, None)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn dispatch_registered_request(
     request: Request,
     state: &mut SupervisorState,
@@ -5599,39 +5588,8 @@ mod tests {
     fn retained_starts_keep_an_empty_owner_alive_and_make_stop_retryable() {
         let root = TempDir::new();
         let (failed_starts, input, pid) = sessions::tests::retained_start(&root);
-        let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eonbase");
-        let mut state = SupervisorState {
-            created_build: "g1-00000000000000000000000000000001".into(),
-            active_build: "g1-00000000000000000000000000000001".into(),
-            failed_starts,
-            start_pump: Default::default(),
-            registry_worker: None,
-            registry_pending: None,
-            started_at: 1,
-            window: None,
-            running: None,
-            component_generation: "g1-00000000000000000000000000000001".into(),
-            application_id: String::new(),
-            decorations: false,
-            workspaces: None,
-            sessions: Vec::new(),
-            venus: None,
-            venus_path: None,
-            initial_child: Vec::new(),
-            initial_status: None,
-            stopping: None,
-            quotas: None,
-            attention: None,
-            pane_labels: super::super::pane_labels::Labels::default(),
-            agents: window_agents(),
-            notices: crate::notification::Notices::default(),
-            subscribers: crate::subscriptions::Subscribers::new("g1-test"),
-            scrollback: Snapshots::new(&root),
-            editor_sockets: Sockets::default(),
-            pair_dispatches: crate::pair::Dispatches::default(),
-            visits: Vec::new(),
-            log,
-        };
+        let mut state = admission_state(&root, None, Vec::new());
+        state.failed_starts = failed_starts;
         assert!(
             !state.terminals_finished(),
             "empty topology abandoned its retained child"
@@ -7571,38 +7529,7 @@ mod tests {
             |_| Ok(()),
         )
         .unwrap();
-        let mut state = SupervisorState {
-            created_build: "g1-00000000000000000000000000000001".into(),
-            active_build: "g1-00000000000000000000000000000001".into(),
-            failed_starts: sessions::FailedStarts::default(),
-            start_pump: Default::default(),
-            registry_worker: None,
-            registry_pending: None,
-            started_at: 1,
-            window: None,
-            running: None,
-            component_generation: "g1-00000000000000000000000000000001".into(),
-            application_id: String::new(),
-            decorations: false,
-            workspaces: Some(workspace),
-            sessions: Vec::new(),
-            venus: None,
-            venus_path: None,
-            initial_child: Vec::new(),
-            initial_status: None,
-            stopping: None,
-            quotas: None,
-            attention: None,
-            pane_labels: super::super::pane_labels::Labels::default(),
-            agents: window_agents(),
-            notices: crate::notification::Notices::default(),
-            subscribers: crate::subscriptions::Subscribers::new("g1-test"),
-            scrollback: crate::scrollback::Snapshots::new(Path::new("/unused")),
-            editor_sockets: Sockets::default(),
-            pair_dispatches: crate::pair::Dispatches::default(),
-            visits: Vec::new(),
-            log: DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon"),
-        };
+        let mut state = admission_state(&root, Some(workspace), Vec::new());
         let subscribe = |state: &mut SupervisorState, caller: Option<&str>, filter| {
             super::dispatch(
                 super::Incoming::Request(super::Request {
@@ -7787,40 +7714,9 @@ mod tests {
             |_| Ok(()),
         )
         .unwrap();
-        let mut state = SupervisorState {
-            created_build: "g1-00000000000000000000000000000001".into(),
-            active_build: "g1-00000000000000000000000000000001".into(),
-            failed_starts: sessions::FailedStarts::default(),
-            start_pump: Default::default(),
-            registry_worker: Some(
-                crate::session_registry::Worker::start(workspace.registry().clone()).unwrap(),
-            ),
-            registry_pending: None,
-            started_at: 1,
-            window: None,
-            running: None,
-            component_generation: "g1-00000000000000000000000000000001".into(),
-            application_id: String::new(),
-            decorations: false,
-            workspaces: Some(workspace),
-            sessions: Vec::new(),
-            venus: None,
-            venus_path: None,
-            initial_child: Vec::new(),
-            initial_status: None,
-            stopping: None,
-            quotas: None,
-            attention: None,
-            pane_labels: super::super::pane_labels::Labels::default(),
-            agents: window_agents(),
-            notices: crate::notification::Notices::default(),
-            subscribers: crate::subscriptions::Subscribers::new("g1-test"),
-            scrollback: crate::scrollback::Snapshots::new(Path::new("/unused")),
-            editor_sockets: Sockets::default(),
-            pair_dispatches: crate::pair::Dispatches::default(),
-            visits: Vec::new(),
-            log: DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon"),
-        };
+        let registry = workspace.registry().clone();
+        let mut state = admission_state(&root, Some(workspace), Vec::new());
+        state.registry_worker = Some(crate::session_registry::Worker::start(registry).unwrap());
         let Dispatched::Subscribe(subscriber) = super::dispatch(
             super::Incoming::Request(super::Request {
                 id: "subscribe-1".into(),
@@ -8003,38 +7899,8 @@ mod tests {
             inputs.defaults.popups.clone(),
         )
         .unwrap();
-        let mut state = SupervisorState {
-            created_build: "g1-00000000000000000000000000000001".into(),
-            active_build: "g1-00000000000000000000000000000001".into(),
-            failed_starts: sessions::FailedStarts::default(),
-            start_pump: Default::default(),
-            registry_worker: None,
-            registry_pending: None,
-            started_at: 1,
-            window: None,
-            running: None,
-            component_generation: "g1-00000000000000000000000000000001".into(),
-            application_id: String::new(),
-            decorations: false,
-            workspaces: Some(workspace),
-            sessions: vec![session],
-            venus: None,
-            venus_path: None,
-            initial_child: Vec::new(),
-            initial_status: None,
-            stopping: None,
-            quotas: None,
-            attention: Some(crate::attention::Attention::new(true)),
-            pane_labels: super::super::pane_labels::Labels::default(),
-            agents: window_agents(),
-            notices: crate::notification::Notices::default(),
-            subscribers: crate::subscriptions::Subscribers::new("g1-test"),
-            scrollback: crate::scrollback::Snapshots::new(Path::new("/unused")),
-            editor_sockets: Sockets::default(),
-            pair_dispatches: crate::pair::Dispatches::default(),
-            visits: Vec::new(),
-            log: DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon"),
-        };
+        let mut state = admission_state(&root, Some(workspace), vec![session]);
+        state.attention = Some(crate::attention::Attention::new(true));
         let Dispatched::Subscribe(subscriber) = super::dispatch(
             super::Incoming::Request(super::Request {
                 id: "subscribe-1".into(),
@@ -8135,38 +8001,8 @@ mod tests {
     fn finishing_window(root: &Path) -> (FinishingWindow, PathBuf) {
         let defaults = crate::fixtures::inputs().defaults;
         let catalog = crate::managed_environment::popup_catalog(root, &defaults, None).unwrap();
-        let state = SupervisorState {
-            created_build: "g1-00000000000000000000000000000001".into(),
-            active_build: "g1-00000000000000000000000000000001".into(),
-            failed_starts: sessions::FailedStarts::default(),
-            start_pump: Default::default(),
-            registry_worker: None,
-            registry_pending: None,
-            started_at: 1,
-            window: None,
-            running: None,
-            component_generation: "g1-00000000000000000000000000000001".into(),
-            application_id: String::new(),
-            decorations: false,
-            workspaces: None,
-            sessions: Vec::new(),
-            venus: None,
-            venus_path: None,
-            initial_child: Vec::new(),
-            initial_status: None,
-            stopping: None,
-            quotas: None,
-            attention: Some(crate::attention::Attention::new(true)),
-            pane_labels: super::super::pane_labels::Labels::default(),
-            agents: window_agents(),
-            notices: crate::notification::Notices::default(),
-            subscribers: crate::subscriptions::Subscribers::new("g1-test"),
-            scrollback: Snapshots::new(Path::new("/unused")),
-            editor_sockets: Sockets::default(),
-            pair_dispatches: crate::pair::Dispatches::default(),
-            visits: Vec::new(),
-            log: DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon"),
-        };
+        let mut state = admission_state(root, None, Vec::new());
+        state.attention = Some(crate::attention::Attention::new(true));
         let mut fixture = FinishingWindow {
             state,
             root: root.to_path_buf(),
@@ -10235,7 +10071,6 @@ mod tests {
     fn attaching_an_already_presented_window_retries_notice_close() {
         let root = temporary_directory();
         let inputs = crate::fixtures::inputs();
-        let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let session = leased_orbit(&root, "exec sleep 30");
         let workspace = WorkspaceSet::with_recovered_sessions(
             root.clone(),
@@ -10251,6 +10086,7 @@ mod tests {
             inputs.defaults.popups.clone(),
         )
         .unwrap();
+        let mut state = admission_state(&root, Some(workspace), vec![session]);
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "exec cat >/dev/null"]);
         let venus = super::PresentationProcess::start(
@@ -10259,42 +10095,12 @@ mod tests {
             None,
             super::PRESENTATION_ADMISSION_TIMEOUT,
             &mut [],
-            &log,
+            &state.log,
         )
         .unwrap();
         let (notices, take_close) = crate::notification::Notices::record_closes();
-        let mut state = SupervisorState {
-            created_build: "g1-00000000000000000000000000000001".into(),
-            active_build: "g1-00000000000000000000000000000001".into(),
-            failed_starts: sessions::FailedStarts::default(),
-            start_pump: Default::default(),
-            registry_worker: None,
-            registry_pending: None,
-            started_at: 1,
-            window: None,
-            running: None,
-            component_generation: "g1-00000000000000000000000000000001".into(),
-            application_id: String::new(),
-            decorations: false,
-            workspaces: Some(workspace),
-            sessions: vec![session],
-            venus: Some(venus),
-            venus_path: None,
-            initial_child: Vec::new(),
-            initial_status: None,
-            stopping: None,
-            quotas: None,
-            attention: None,
-            pane_labels: super::super::pane_labels::Labels::default(),
-            agents: window_agents(),
-            notices,
-            subscribers: crate::subscriptions::Subscribers::new("g1-test"),
-            scrollback: crate::scrollback::Snapshots::new(Path::new("/unused")),
-            editor_sockets: Sockets::default(),
-            pair_dispatches: crate::pair::Dispatches::default(),
-            visits: Vec::new(),
-            log,
-        };
+        state.venus = Some(venus);
+        state.notices = notices;
         let closes = (0..2)
             .map(|attempt| {
                 let (response, ended) = super::dispatch_control_request(
@@ -10645,7 +10451,7 @@ mod tests {
             .collect::<Vec<_>>();
         sessions[1].id = "terminal-2".into();
         sessions[2].id = "terminal-3".into();
-        let mut state = end_status_test_state(sessions, &roots[0].join("logs"));
+        let mut state = admission_state(&roots[0], None, sessions);
         let sessions = &mut state.sessions;
         // A dead worker sends Orbit down its failure path, which removes its
         // Live record and publishes no result: the run reconciles as ended.
@@ -10851,7 +10657,7 @@ mod tests {
         });
         let record = sessions::tests::record(&sessions[0]).to_path_buf();
         fs::set_permissions(&record, fs::Permissions::from_mode(0o644)).unwrap();
-        let mut state = end_status_test_state(sessions, &roots[0].join("logs"));
+        let mut state = admission_state(&roots[0], None, sessions);
         let inputs = crate::fixtures::inputs();
         for _ in 0..2 {
             reap_finished_sessions(&mut state, &inputs, &roots[0]);
@@ -10959,38 +10765,7 @@ mod tests {
         let session = leased_orbit(&root, "exec sleep 30");
         let orbit_log = session.orbit_log.clone().unwrap();
         kill_worker(&session);
-        let mut state = SupervisorState {
-            created_build: "g1-00000000000000000000000000000001".into(),
-            active_build: "g1-00000000000000000000000000000001".into(),
-            failed_starts: sessions::FailedStarts::default(),
-            start_pump: Default::default(),
-            registry_worker: None,
-            registry_pending: None,
-            started_at: 1,
-            window: None,
-            running: None,
-            component_generation: "g1-00000000000000000000000000000001".into(),
-            application_id: String::new(),
-            decorations: false,
-            workspaces: None,
-            sessions: vec![session],
-            venus: None,
-            venus_path: None,
-            initial_child: Vec::new(),
-            initial_status: None,
-            stopping: None,
-            quotas: None,
-            attention: None,
-            pane_labels: super::super::pane_labels::Labels::default(),
-            agents: window_agents(),
-            notices: crate::notification::Notices::default(),
-            subscribers: crate::subscriptions::Subscribers::new("g1-test"),
-            scrollback: crate::scrollback::Snapshots::new(Path::new("/unused")),
-            editor_sockets: Sockets::default(),
-            pair_dispatches: crate::pair::Dispatches::default(),
-            visits: Vec::new(),
-            log: DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon"),
-        };
+        let mut state = admission_state(&root, None, vec![session]);
 
         let error = stop_generation_sessions(&mut state, &root, LaunchMode::Workspace).unwrap_err();
         assert!(
@@ -12521,44 +12296,6 @@ rows = 30
         assert_eq!(xdg_path(Some(absolute.clone())), Some(absolute));
     }
 
-    fn end_status_test_state(
-        sessions: Vec<sessions::RunningSession>,
-        log_root: &Path,
-    ) -> SupervisorState {
-        SupervisorState {
-            failed_starts: sessions::FailedStarts::default(),
-            start_pump: Default::default(),
-            registry_worker: None,
-            registry_pending: None,
-            started_at: 1,
-            window: None,
-            running: None,
-            component_generation: "g1-00000000000000000000000000000001".into(),
-            created_build: "g1-00000000000000000000000000000001".into(),
-            active_build: "g1-00000000000000000000000000000001".into(),
-            application_id: String::new(),
-            decorations: false,
-            workspaces: None,
-            sessions,
-            venus: None,
-            venus_path: None,
-            initial_child: Vec::new(),
-            initial_status: None,
-            stopping: None,
-            quotas: None,
-            attention: None,
-            pane_labels: super::super::pane_labels::Labels::default(),
-            agents: window_agents(),
-            notices: crate::notification::Notices::default(),
-            subscribers: crate::subscriptions::Subscribers::new("g1-test"),
-            scrollback: crate::scrollback::Snapshots::new(Path::new("/unused")),
-            editor_sockets: Sockets::default(),
-            pair_dispatches: crate::pair::Dispatches::default(),
-            visits: Vec::new(),
-            log: DiagnosticLog::open_in(Ok(log_root.to_path_buf()), "g1-test", "eon"),
-        }
-    }
-
     fn read_logs(log_root: &Path) -> String {
         fs::read_dir(log_root)
             .unwrap()
@@ -12603,13 +12340,12 @@ rows = 30
             "{record:?}"
         );
 
-        let log_root = root.join("logs");
-        let mut state = end_status_test_state(vec![session], &log_root);
+        let mut state = admission_state(&root, None, vec![session]);
         let inputs = crate::fixtures::inputs();
         reap_finished_sessions(&mut state, &inputs, &root);
         assert!(state.sessions.is_empty());
         assert_eq!(state.initial_status, Some(128 + libc::SIGTERM));
-        let log = read_logs(&log_root);
+        let log = read_logs(&root.join("logs"));
         assert!(
             log.lines().any(|line| {
                 line.contains(&format!(
@@ -12630,8 +12366,7 @@ rows = 30
         let orbit = orbit_pid(&session);
         kill_process(Pid::from_raw(orbit).unwrap(), Signal::KILL).unwrap();
 
-        let log_root = root.join("logs");
-        let mut state = end_status_test_state(vec![session], &log_root);
+        let mut state = admission_state(&root, None, vec![session]);
         let inputs = crate::fixtures::inputs();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !state.sessions.is_empty() {
@@ -12641,7 +12376,7 @@ rows = 30
         }
 
         assert_eq!(state.initial_status, Some(1));
-        let log = read_logs(&log_root);
+        let log = read_logs(&root.join("logs"));
         assert!(
             log.lines().any(|line| {
                 line.contains(&format!(
@@ -12684,8 +12419,7 @@ rows = 30
         .unwrap();
         kill_orbit_worker(orbit);
 
-        let log_root = root.join("logs");
-        let mut state = end_status_test_state(sessions, &log_root);
+        let mut state = admission_state(&root, None, sessions);
         let inputs = crate::fixtures::inputs();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !state.sessions.is_empty() {
@@ -12695,7 +12429,7 @@ rows = 30
         }
 
         assert_eq!(state.initial_status, Some(1));
-        let log = read_logs(&log_root);
+        let log = read_logs(&root.join("logs"));
         assert!(
             log.lines().any(|line| {
                 line.contains(

@@ -33,7 +33,7 @@ use std::{
         process::ExitStatusExt,
     },
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, Command, Stdio},
     sync::Arc,
     thread,
     time::{Duration, Instant},
@@ -613,7 +613,8 @@ fn recorded_process_is_dead(identity: &LiveIdentity) -> Result<bool, String> {
     Ok(process.ended)
 }
 
-fn remove_dead_endpoint(path: &Path, expected: &EndpointIdentity) -> Result<(), String> {
+fn remove_dead_endpoint(expected: &EndpointIdentity) -> Result<(), String> {
+    let path = Path::new(OsStr::from_bytes(&expected.path));
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -652,14 +653,8 @@ fn retire_dead_run(
 }
 
 fn remove_dead_endpoints(identity: &LiveIdentity) -> Result<(), String> {
-    remove_dead_endpoint(
-        Path::new(OsStr::from_bytes(&identity.presentation.path)),
-        &identity.presentation,
-    )?;
-    remove_dead_endpoint(
-        Path::new(OsStr::from_bytes(&identity.management.path)),
-        &identity.management,
-    )
+    remove_dead_endpoint(&identity.presentation)?;
+    remove_dead_endpoint(&identity.management)
 }
 
 pub(super) fn recover_sessions(
@@ -764,16 +759,7 @@ fn reconcile_tombstone(
             record_path.display()
         ));
     }
-    let management_path = Path::new(OsStr::from_bytes(&tombstone.identity.management.path));
-    loop {
-        if endpoint_removed(&endpoint, tombstone.identity.presentation.object)?
-            && endpoint_removed(management_path, tombstone.identity.management.object)?
-        {
-            break;
-        }
-        operation_timeout(deadline, "ended terminal cleanup")?;
-        thread::sleep(Duration::from_millis(25));
-    }
+    wait_endpoints_removed(&tombstone.identity, "ended terminal cleanup", deadline)?;
     recorded_process_is_dead(&tombstone.identity)?;
     reap_untracked_child(&tombstone.identity, deadline)?;
     cleanup_record(record_path, object)
@@ -971,6 +957,15 @@ pub(super) struct RunningSession {
 pub(super) enum SessionEnd {
     Managed(TerminationReason, ProcessOutcome),
     OwnerLost(Option<ProcessOutcome>),
+}
+
+impl SessionEnd {
+    pub(super) fn status(self) -> i32 {
+        match self {
+            Self::Managed(_, outcome) => outcome_status(outcome),
+            Self::OwnerLost(_) => 1,
+        }
+    }
 }
 
 /// The one request in flight on a lease: what it asks, so its reply is never
@@ -1993,6 +1988,10 @@ impl RunningSession {
         self.finished
     }
 
+    pub(super) fn end_status(&self) -> Option<i32> {
+        self.finished.map(SessionEnd::status)
+    }
+
     pub(super) fn is_finished(&self) -> bool {
         self.finished.is_some()
     }
@@ -2483,10 +2482,11 @@ fn orbit_command(
     Ok(orbit_command)
 }
 
-fn endpoint_removed(path: &Path, expected: ObjectIdentity) -> Result<bool, String> {
+fn endpoint_removed(endpoint: &EndpointIdentity) -> Result<bool, String> {
+    let path = Path::new(OsStr::from_bytes(&endpoint.path));
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
-        Ok(metadata) if object_identity(&metadata) == expected => Ok(false),
+        Ok(metadata) if object_identity(&metadata) == endpoint.object => Ok(false),
         Ok(_) => Err(format!(
             "terminal endpoint {} was replaced during cleanup",
             path.display()
@@ -2498,6 +2498,18 @@ fn endpoint_removed(path: &Path, expected: ObjectIdentity) -> Result<bool, Strin
     }
 }
 
+fn wait_endpoints_removed(
+    identity: &LiveIdentity,
+    operation: &str,
+    deadline: Instant,
+) -> Result<(), String> {
+    while !(endpoint_removed(&identity.presentation)? && endpoint_removed(&identity.management)?) {
+        operation_timeout(deadline, operation)?;
+        thread::sleep(Duration::from_millis(25));
+    }
+    Ok(())
+}
+
 pub(super) fn outcome_status(outcome: ProcessOutcome) -> i32 {
     match outcome {
         ProcessOutcome::ExitCode(code) => code,
@@ -2505,20 +2517,9 @@ pub(super) fn outcome_status(outcome: ProcessOutcome) -> i32 {
     }
 }
 
-fn outcome_from_exit_status(status: ExitStatus) -> Option<ProcessOutcome> {
-    if let Some(code) = status.code() {
-        Some(ProcessOutcome::ExitCode(code))
-    } else {
-        status.signal().map(ProcessOutcome::Signal)
-    }
-}
-
-fn outcome_from_wait_status(status: rustix::process::WaitStatus) -> Option<ProcessOutcome> {
-    if let Some(code) = status.exit_status() {
-        Some(ProcessOutcome::ExitCode(code))
-    } else {
-        status.terminating_signal().map(ProcessOutcome::Signal)
-    }
+fn process_outcome(code: Option<i32>, signal: Option<i32>) -> Option<ProcessOutcome> {
+    code.map(ProcessOutcome::ExitCode)
+        .or_else(|| signal.map(ProcessOutcome::Signal))
 }
 
 fn reap_untracked_child(
@@ -2538,7 +2539,12 @@ fn reap_untracked_child(
         // Discovery can precede the failed-start owner's next reap.
         // Recovered runs return ECHILD; only an exact child can be reaped.
         match rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::NOHANG) {
-            Ok(Some((_, status))) => return Ok(outcome_from_wait_status(status)),
+            Ok(Some((_, status))) => {
+                return Ok(process_outcome(
+                    status.exit_status(),
+                    status.terminating_signal(),
+                ));
+            }
             Err(rustix::io::Errno::CHILD) => return Ok(None),
             Err(rustix::io::Errno::INTR) => continue,
             Err(error) => return Err(format!("cannot reap ended terminal: {error}")),
@@ -2562,7 +2568,7 @@ fn reap_child_process(
             .try_wait()
             .map_err(|error| format!("cannot reap ended terminal: {error}"))?
         {
-            return Ok(outcome_from_exit_status(status));
+            return Ok(process_outcome(status.code(), status.signal()));
         }
         operation_timeout(deadline, "terminal process reaping")?;
         thread::sleep(Duration::from_millis(25));
@@ -2665,16 +2671,7 @@ fn wait_and_finalize_tombstone(
             _ => return Err("terminal final record does not match the acquired run".into()),
         }
     };
-    let management_path = Path::new(OsStr::from_bytes(&session.identity.management.path));
-    loop {
-        if endpoint_removed(&session.endpoint, session.identity.presentation.object)?
-            && endpoint_removed(management_path, session.identity.management.object)?
-        {
-            break;
-        }
-        operation_timeout(deadline, "terminal endpoint cleanup")?;
-        thread::sleep(Duration::from_millis(25));
-    }
+    wait_endpoints_removed(&session.identity, "terminal endpoint cleanup", deadline)?;
     reap_child_process(session.child.as_mut(), &session.identity, deadline)?;
     cleanup_record(&session.record, record_object)?;
     let end = SessionEnd::Managed(reason, outcome);
@@ -2692,46 +2689,42 @@ pub(super) fn session_finished_within(
     session: &mut RunningSession,
     wait: Duration,
 ) -> Result<Option<i32>, String> {
-    let end = if let Some(end) = session.finished {
-        end
-    } else {
-        // An in-flight reply's bytes belong to its request; bytes after it are
-        // unsolicited, such as the Stopped an Orbit sends when a signal stops
-        // it (ORB-C12), and are discarded. Only the record says how the run
-        // ended.
-        let progress = match &mut session.request {
-            Some(request) => advance_request(&mut session.lease, request),
-            None => ReplyProgress::Complete,
-        };
-        match progress {
-            // A failed local reader says nothing of Orbit: the lease's own EOF
-            // does, without waiting.
-            ReplyProgress::Complete | ReplyProgress::DrainerFailed => match session
-                .lease
-                .read(&mut [0; management::MAX_MESSAGE_BYTES])
-            {
+    if let Some(status) = session.end_status() {
+        return Ok(Some(status));
+    }
+    // An in-flight reply's bytes belong to its request; bytes after it are
+    // unsolicited, such as the Stopped an Orbit sends when a signal stops
+    // it (ORB-C12), and are discarded. Only the record says how the run
+    // ended.
+    let progress = match &mut session.request {
+        Some(request) => advance_request(&mut session.lease, request),
+        None => ReplyProgress::Complete,
+    };
+    match progress {
+        // A failed local reader says nothing of Orbit: the lease's own EOF
+        // does, without waiting.
+        ReplyProgress::Complete | ReplyProgress::DrainerFailed => {
+            match session.lease.read(&mut [0; management::MAX_MESSAGE_BYTES]) {
                 Ok(0) => {}
                 Ok(_) => return Ok(None),
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => return Ok(None),
                 Err(_) => {}
-            },
-            ReplyProgress::WouldBlock => return Ok(None),
-            ReplyProgress::Closed => {}
+            }
         }
-        // A run that already failed to reconcile gets one more look per reap,
-        // so it cannot stall the supervisor's loop and requests.
-        let wait = if session.reap_failure_reported {
-            Duration::ZERO
-        } else {
-            wait
-        };
-        wait_and_finalize_tombstone(session, None, None, Instant::now() + wait)?
+        ReplyProgress::WouldBlock => return Ok(None),
+        ReplyProgress::Closed => {}
+    }
+    // A run that already failed to reconcile gets one more look per reap,
+    // so it cannot stall the supervisor's loop and requests.
+    let wait = if session.reap_failure_reported {
+        Duration::ZERO
+    } else {
+        wait
     };
-    Ok(Some(match end {
-        SessionEnd::Managed(_, outcome) => outcome_status(outcome),
-        SessionEnd::OwnerLost(_) => 1,
-    }))
+    Ok(Some(
+        wait_and_finalize_tombstone(session, None, None, Instant::now() + wait)?.status(),
+    ))
 }
 
 pub(super) fn stop_managed_sessions(
@@ -2801,46 +2794,36 @@ pub(super) fn stop_managed_sessions(
         .zip(writes)
     {
         let mut closed = false;
-        let response = if write.is_ok() {
-            match read_management_response(&mut session.lease, deadline, "terminal stop response") {
-                Ok(Some(ManagementServerMessage::Stopped(tombstone)))
-                    if tombstone.identity == session.identity
-                        && tombstone.reason == TerminationReason::ExplicitStop =>
-                {
-                    Some(Ok(tombstone))
-                }
-                Ok(Some(ManagementServerMessage::Failure(failure))) => Some(Err(format!(
-                    "terminal rejected stop for {}: {}",
-                    session.id, failure.detail
-                ))),
-                Ok(None) => {
-                    closed = true;
-                    None
-                }
-                Ok(Some(_)) => Some(Err(format!(
-                    "terminal returned the wrong stop result for {}",
-                    session.id
-                ))),
-                Err(_) => None,
+        let response = match write.and_then(|()| {
+            read_management_response(&mut session.lease, deadline, "terminal stop response")
+        }) {
+            Ok(Some(ManagementServerMessage::Stopped(tombstone)))
+                if tombstone.identity == session.identity
+                    && tombstone.reason == TerminationReason::ExplicitStop =>
+            {
+                Ok(Some(tombstone))
             }
-        } else {
-            None
+            Ok(Some(ManagementServerMessage::Failure(failure))) => Err(format!(
+                "terminal rejected stop for {}: {}",
+                session.id, failure.detail
+            )),
+            Ok(Some(_)) => Err(format!(
+                "terminal returned the wrong stop result for {}",
+                session.id
+            )),
+            other => {
+                closed = matches!(other, Ok(None));
+                Ok(None)
+            }
         };
-        let result = match response {
-            Some(Ok(tombstone)) => wait_and_finalize_tombstone(
+        let result = response.and_then(|tombstone| {
+            wait_and_finalize_tombstone(
                 session,
                 Some(TerminationReason::ExplicitStop),
-                Some(&tombstone),
+                tombstone.as_ref(),
                 deadline,
-            ),
-            Some(Err(error)) => Err(error),
-            None => wait_and_finalize_tombstone(
-                session,
-                Some(TerminationReason::ExplicitStop),
-                None,
-                deadline,
-            ),
-        };
+            )
+        });
         if let Err(error) = result {
             if matches!(read_management_record(&session.record), Ok(Some(RecordSnapshot {
                 record: ManagementRecord::Tombstone(ref tombstone), ..
