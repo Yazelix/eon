@@ -5118,3 +5118,84 @@ fn pane_title_cache_keys_geometry_typography_strokes_and_scrollback() {
     changed.header_viewport.top += 1.0;
     assert!(!cache.matches(&changed, metrics, (1.0, 2.0), &None));
 }
+
+#[test]
+fn uncovered_rejects_degenerate_and_inverted_areas() {
+    let rect = |left, top, width, height| SceneRect {
+        left,
+        top,
+        width,
+        height,
+    };
+    let cards = [rect(2.0, 2.0, 4.0, 4.0)];
+    for area in [
+        rect(0.0, 0.0, 0.0, 10.0),
+        rect(0.0, 0.0, 10.0, 0.0),
+        rect(0.0, 10.0, 10.0, -5.0),
+        rect(10.0, 0.0, -5.0, 10.0),
+        rect(f32::NAN, 0.0, 10.0, 10.0),
+    ] {
+        assert!(uncovered(area, &[]).is_empty(), "{area:?} without cards");
+        assert!(uncovered(area, &cards).is_empty(), "{area:?} with cards");
+    }
+}
+
+#[test]
+fn uncovered_fast_paths_match_reference_on_valid_areas() {
+    fn reference(area: SceneRect, cards: &[SceneRect]) -> Vec<SceneRect> {
+        let cards: Vec<_> = cards.iter().filter_map(|c| c.intersection(area)).collect();
+        let mut edges: Vec<_> = cards
+            .iter()
+            .flat_map(|c| [c.top, c.bottom()])
+            .chain([area.top, area.bottom()])
+            .collect();
+        edges.sort_by(f32::total_cmp);
+        edges.dedup();
+        let mut free = Vec::new();
+        for band in edges.windows(2) {
+            let mut spans: Vec<_> = cards
+                .iter()
+                .filter(|c| c.top <= band[0] && band[1] <= c.bottom())
+                .map(|c| (c.left, c.right()))
+                .collect();
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut left = area.left;
+            for (start, end) in spans.into_iter().chain([(area.right(), area.right())]) {
+                if start > left {
+                    free.push(SceneRect::from_edges([left, band[0], start, band[1]]));
+                }
+                left = left.max(end);
+            }
+        }
+        free
+    }
+    let rect = |left, top, width, height| SceneRect {
+        left,
+        top,
+        width,
+        height,
+    };
+    let bits = |rs: Vec<SceneRect>| {
+        rs.into_iter()
+            .map(|r| r.edges().map(f32::to_bits))
+            .collect::<Vec<_>>()
+    };
+    for (area, cards) in [
+        (rect(0.1, 0.2, 0.3, 0.4), vec![rect(5.0, 5.0, 1.0, 1.0)]),
+        (
+            rect(10.0, 20.0, 100.0, 1.0),
+            vec![rect(20.0, 19.0, 15.0, 3.0), rect(30.0, 20.0, 20.0, 1.0)],
+        ),
+        (
+            rect(0.0, 0.0, 100.0, 60.0),
+            vec![
+                rect(10.0, 0.0, 20.0, 30.0),
+                rect(25.0, 15.0, 30.0, 30.0),
+                rect(60.0, 40.0, 0.0, 10.0),
+            ],
+        ),
+        (rect(0.1, 0.1, 10.3, 10.3), vec![rect(1.3, 0.1, 2.7, 10.3)]),
+    ] {
+        assert_eq!(bits(uncovered(area, &cards)), bits(reference(area, &cards)));
+    }
+}

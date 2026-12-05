@@ -770,7 +770,10 @@ content model.
 The renderer caches shaped cell layers for equal rows at the same terminal and
 row slot. Fractional scrolling rebuilds placement and clipping from those layers;
 changed rows share immutable shapes for matching single-column printable ASCII
-cells within a rebuild. Each cell keeps its own placement, clip, and color.
+cells across rebuilds until cell metrics or font selection change, with regular
+and bold printable ASCII pre-warmed into the shape table and glyph atlas on
+renderer startup and metric changes. Each cell keeps its own placement, clip,
+and color.
 Cache entries retain only visible rows and partial clip edges, with no terminal
 history. Each changed frame still prepares
 the complete text-area stream and rectangle scene. Damage is derived locally

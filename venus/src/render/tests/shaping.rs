@@ -342,8 +342,8 @@ fn row_text_cache_reuses_equal_rows_after_placement_changes() {
     cache.finish();
     assert!(cache.rows.is_empty(), "a missing scene cannot retain rows");
     assert!(
-        cache.cell_shapes.is_empty(),
-        "a rebuild must clear cell shapes"
+        cache.cell_shapes[ascii_shape_index(b'A', false, false)].is_some(),
+        "an unchanged context keeps shaped ASCII cells across rebuilds"
     );
 }
 
@@ -951,3 +951,128 @@ row_cache_transition!(row_cache_transition_columns, |_, context| {
 row_cache_transition!(row_cache_transition_screen, |_, context| {
     context.screen = Screen::Alternate
 });
+
+#[test]
+fn row_text_cache_persists_ascii_shapes_across_rebuilds_until_context_changes() {
+    let mut fonts = clipping_test_fonts();
+    let context = row_text_context(&mut fonts, 8);
+    let mut row = padding_scene().content.remove(0);
+    row.cells[0].text = "A".into();
+    let origin = SceneRect::from_edges([0.0, 0.0, 200.0, 100.0]);
+    let mut cache = RowTextCache::default();
+    let place = |cache: &mut RowTextCache, fonts: &mut FontSystem, id, ctx| {
+        let slot = RowTextSlot {
+            attachment: 1,
+            preview: None,
+            row: id,
+        };
+        cache.place(
+            slot,
+            &row,
+            ctx,
+            fonts,
+            true,
+            origin,
+            0.0,
+            origin,
+            &mut Vec::new(),
+        );
+        Arc::clone(cache.rows[&slot].shaped[0].layers[0].as_ref().unwrap())
+    };
+    let first = place(&mut cache, &mut fonts.font_system, 0, context);
+    cache.begin();
+    cache.finish();
+    assert!(Arc::ptr_eq(
+        &first,
+        &place(&mut cache, &mut fonts.font_system, 1, context)
+    ));
+    let mut resized = context;
+    resized.metrics = fonts.metrics(2.0);
+    resized.cell_font = fitted_cell_font(
+        &mut fonts.font_system,
+        resized.metrics,
+        fonts.family,
+        fonts.configured,
+    );
+    cache.begin();
+    assert!(!Arc::ptr_eq(
+        &first,
+        &place(&mut cache, &mut fonts.font_system, 2, resized)
+    ));
+    assert_eq!(cache.cell_shapes.len(), ASCII_SLOTS);
+}
+
+#[test]
+fn wide_row_clip_break_matches_unclipped_text_and_foregrounds() {
+    let mut fonts = clipping_test_fonts();
+    let context = row_text_context(&mut fonts, 182);
+    let mut row = DrawRow {
+        wrapped: false,
+        wrap_continuation: false,
+        cells: vec![padding_scene().content[0].cells[0].clone(); 182],
+    };
+    row.cells[0].text = "A".into();
+    row.cells[1].text = "█".into();
+    row.cells[41].text = "\u{e0b0}".into();
+    row.cells[41].style.underline = orbit_protocol::Underline::Single;
+    row.cells[42].text = "界".into();
+    row.cells[42].width = CellWidth::Wide;
+    row.cells[42].style.underline = orbit_protocol::Underline::Curly;
+    row.cells[43].width = CellWidth::SpacerTail;
+    row.cells[44].text = "█".into();
+    row.cells[44].style.underline = orbit_protocol::Underline::Single;
+    row.cells[45].text = "Z".into();
+    row.cells[45].style.invisible = true;
+    row.cells[180].text = "X".into();
+    row.cells[180].style.underline = orbit_protocol::Underline::Curly;
+    let origin = SceneRect::from_edges([0.0, 0.0, 2400.0, 40.0]);
+    let clip = SceneRect::from_edges([
+        0.0,
+        0.0,
+        context.metrics.padding + 43.0 * context.metrics.width,
+        40.0,
+    ]);
+    let mut cache = RowTextCache::default();
+    let mut actual = Vec::new();
+    let slot = RowTextSlot {
+        attachment: 1,
+        preview: None,
+        row: 0,
+    };
+    cache.place(
+        slot,
+        &row,
+        context,
+        &mut fonts.font_system,
+        true,
+        origin,
+        0.0,
+        clip,
+        &mut actual,
+    );
+    let expected = uncached_row_text(
+        &row,
+        context,
+        &mut fonts.font_system,
+        true,
+        origin,
+        0.0,
+        clip,
+    );
+    assert_eq!(row_text_snapshot(&actual), row_text_snapshot(&expected));
+    let mut scene = padding_scene();
+    scene.columns = 182;
+    scene.rows = 1;
+    scene.content = vec![row];
+    let rects = |scene: &Scene, clip| {
+        let mut batch = RectangleBatch::new(2400, 40);
+        batch.clip = clip;
+        build_scene_rectangles(&mut batch, scene, &[], None, true, context.metrics, origin);
+        batch.bytes
+    };
+    let (clipped, full) = (rects(&scene, Some(clip)), rects(&scene, None));
+    scene.columns = 43;
+    scene.content[0].cells.truncate(43);
+    assert_eq!(clipped, rects(&scene, None));
+    assert!(clipped.len() < full.len());
+}

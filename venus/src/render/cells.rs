@@ -124,6 +124,9 @@ pub(super) fn cell_text_segments(text: &str) -> Vec<(&str, CellTextKind)> {
 }
 
 fn is_nerd_font_symbol(text: &str) -> bool {
+    if text.is_ascii() {
+        return false;
+    }
     text.chars().any(|character| {
         matches!(
             character,
@@ -407,10 +410,13 @@ fn build_row_foregrounds(
     row_top: f32,
 ) {
     for (column, cell) in row.cells.iter().enumerate() {
+        let left = row_left + column as f32 * metrics.width;
+        if rectangles.clip.is_some_and(|clip| left >= clip.right()) {
+            break;
+        }
         if !cell.style.foreground_visible(blink_visible) {
             continue;
         }
-        let left = row_left + column as f32 * metrics.width;
         let top = row_top;
         if let Some((offset, height)) = block_span(&cell.text, cell.width == CellWidth::Narrow) {
             rectangles.push(

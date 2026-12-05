@@ -444,6 +444,22 @@ fn rune_hosted_grid_matches_the_venus_parent() {
         let mut compositor =
             rune_host::GridCompositor::new(packaged_fonts(), failure.clone(), None);
         let mut parent = probe_terminal(&gpu, OFFSCREEN, size, f64::from(scale));
+        // Warming (at startup and DPI resize) must clear its vertices so draw_into paints only clear.
+        let clean = rune::render::Offscreen::new(&gpu.device, size.0, size.1);
+        for check_scale in [
+            None,
+            Some(if scale == 1.0 { 2.0 } else { 1.0 }),
+            Some(f64::from(scale)),
+        ] {
+            if let Some(next_scale) = check_scale {
+                parent.resize(PhysicalSize::new(size.0, size.1), next_scale);
+            }
+            let clear = read_parent(&gpu, &mut parent, &clean, true);
+            assert!(
+                clear.as_chunks::<4>().0.iter().all(|px| px == &clear[..4]),
+                "atlas warming left stray glyph vertices at x{scale} ({check_scale:?})"
+            );
+        }
         let mut parent_entry = Entry::new().unwrap();
         for index in 0..=STEP_COUNT + usize::from(scale == 1.0) {
             let tiled = index > STEP_COUNT;

@@ -926,3 +926,68 @@ fn background_opacity_premultiplies_clear_colors() {
     assert_eq!(translucent.a, 0.5);
     assert_eq!(encoded.r, 128.0 / 255.0);
 }
+
+#[test]
+fn startup_and_resize_warm_ascii_atlas_and_survive_icon_atlas_growth() {
+    let mut renderer = blink_test_renderer(None);
+    assert_eq!(renderer.row_text.cell_shapes.len(), ASCII_SLOTS);
+    assert_eq!(
+        renderer.row_text.cell_shapes[..ASCII_WARM_SLOTS]
+            .iter()
+            .filter(|slot| slot.is_some())
+            .count(),
+        ASCII_WARM_SLOTS
+    );
+    assert_eq!(renderer.warmed_ascii_glyphs, ASCII_WARM_SLOTS);
+    assert_eq!(renderer.glyphon_prepares, 0);
+    let a_1x = Arc::clone(
+        renderer.row_text.cell_shapes[ascii_shape_index(b'A', false, false)]
+            .as_ref()
+            .unwrap(),
+    );
+    // Same-scale resize preserves warmed shapes without re-warming.
+    renderer.warmed_ascii_glyphs = 0;
+    renderer.resize(PhysicalSize::new(400, 220), 1.0);
+    assert_eq!(renderer.warmed_ascii_glyphs, 0);
+    assert!(Arc::ptr_eq(
+        &a_1x,
+        renderer.row_text.cell_shapes[ascii_shape_index(b'A', false, false)]
+            .as_ref()
+            .unwrap()
+    ));
+    // Put a mask bar icon into glyphon's mask_atlas (in use, untrimmed) then grow on DPI resize.
+    renderer.text.push(PlacedText {
+        buffer: TextBuffer::Shared(Arc::clone(&a_1x)),
+        custom_glyph: Some(glyphon::CustomGlyph {
+            id: 1,
+            left: 0.0,
+            top: 0.0,
+            width: 16.0,
+            height: 16.0,
+            color: Some(Color::rgb(255, 255, 255)),
+            snap_to_physical_pixel: true,
+            metadata: 0,
+        }),
+        left: 0.0,
+        top: 0.0,
+        bound_left: 0,
+        bound_top: 0,
+        right: 64,
+        bottom: 64,
+        color: Color::rgb(255, 255, 255),
+    });
+    renderer.prepare_text().unwrap();
+    renderer.text.clear();
+    renderer.resize(PhysicalSize::new(640, 360), 3.0);
+    assert_eq!(renderer.warmed_ascii_glyphs, ASCII_WARM_SLOTS);
+    assert_eq!(renderer.glyphon_prepares, 0);
+    assert!(!Arc::ptr_eq(
+        &a_1x,
+        renderer.row_text.cell_shapes[ascii_shape_index(b'A', false, false)]
+            .as_ref()
+            .unwrap()
+    ));
+    renderer.lose_device_for_test();
+    renderer.resize(PhysicalSize::new(640, 360), 1.5);
+    assert_eq!(renderer.warmed_ascii_glyphs, 0);
+}

@@ -531,18 +531,64 @@ struct CachedRowText {
     used: bool,
 }
 
+const ASCII_START: u8 = b'!';
+const ASCII_COUNT: usize = (b'~' - ASCII_START + 1) as usize;
+const ASCII_WARM_SLOTS: usize = ASCII_COUNT * 2;
+const ASCII_SLOTS: usize = ASCII_COUNT * 4;
+
+fn ascii_shape_index(byte: u8, bold: bool, italic: bool) -> usize {
+    usize::from(byte - ASCII_START) + ((usize::from(italic) << 1) | usize::from(bold)) * ASCII_COUNT
+}
+
 #[derive(Default)]
 struct RowTextCache {
     rows: HashMap<RowTextSlot, CachedRowText>,
-    cell_shapes: HashMap<(u8, bool, bool), CellLayers>,
+    cell_shapes: Vec<Option<Arc<Buffer>>>,
     cell_context: Option<(CellMetrics, CellFont, Option<&'static str>)>,
 }
 
 impl RowTextCache {
     fn begin(&mut self) {
-        self.cell_shapes.clear();
         for row in self.rows.values_mut() {
             row.used = false;
+        }
+    }
+
+    fn ensure_cell_context(&mut self, cell_context: (CellMetrics, CellFont, Option<&'static str>)) {
+        if self.cell_context != Some(cell_context) {
+            self.cell_shapes.fill(None);
+            self.cell_shapes.resize(ASCII_SLOTS, None);
+            self.cell_context = Some(cell_context);
+        }
+    }
+
+    fn warm_ascii(
+        &mut self,
+        context: (CellMetrics, CellFont, Option<&'static str>),
+        fonts: &mut FontSystem,
+    ) {
+        self.ensure_cell_context(context);
+        let (metrics, cell_font, family) = context;
+        for bold in [false, true] {
+            for byte in ASCII_START..=b'~' {
+                let slot = &mut self.cell_shapes[ascii_shape_index(byte, bold, false)];
+                if slot.is_none() {
+                    let text = [byte];
+                    let text = std::str::from_utf8(&text).expect("ASCII byte");
+                    let [first, _] = shape_cell_layers(
+                        fonts,
+                        metrics,
+                        cell_font,
+                        family,
+                        text,
+                        metrics.width,
+                        metrics.height,
+                        (bold, false),
+                        false,
+                    );
+                    *slot = first.map(Arc::new);
+                }
+            }
         }
     }
 
@@ -568,11 +614,7 @@ impl RowTextCache {
         if !row_intersects_clip(top, metrics.height, clip) {
             return;
         }
-        let cell_context = (metrics, context.cell_font, context.family);
-        if self.cell_context != Some(cell_context) {
-            self.cell_shapes.clear();
-            self.cell_context = Some(cell_context);
-        }
+        self.ensure_cell_context((metrics, context.cell_font, context.family));
         let cell_shapes = &mut self.cell_shapes;
         let cached = self.rows.entry(slot).or_insert_with(|| CachedRowText {
             content: row.clone(),
@@ -594,6 +636,9 @@ impl RowTextCache {
         while let Some(cell) = visible.next() {
             let run = &cell.run;
             let left = origin.left + metrics.padding + f32::from(run.column) * metrics.width;
+            if left >= clip.right() {
+                break;
+            }
             let ink_width = f32::from(
                 cell_ink_right(run, visible.peek().map(|cell| &cell.run), context.columns)
                     - run.column,
@@ -667,7 +712,7 @@ fn shape_row_text(
     row: &DrawRow,
     context: RowTextContext,
     fonts: &mut FontSystem,
-    cell_shapes: &mut HashMap<(u8, bool, bool), CellLayers>,
+    cell_shapes: &mut [Option<Arc<Buffer>>],
 ) -> ShapedRow {
     let mut runs = Vec::new();
     row.append_glyph_runs(0, &mut runs);
@@ -690,13 +735,18 @@ fn shape_row_text(
         };
         let layers = if block_span(&run.text, run.columns == 1).is_some() {
             [None, None]
-        } else if let [byte @ b'!'..=b'~'] = run.text.as_bytes()
+        } else if let [byte @ ASCII_START..=b'~'] = run.text.as_bytes()
             && run.columns == 1
         {
-            cell_shapes
-                .entry((*byte, style.0, style.1))
-                .or_insert_with(shape)
-                .clone()
+            let slot = &mut cell_shapes[ascii_shape_index(*byte, style.0, style.1)];
+            [
+                Some(Arc::clone(slot.get_or_insert_with(|| {
+                    shape()[0]
+                        .take()
+                        .expect("printable ASCII shapes a text layer")
+                }))),
+                None,
+            ]
         } else {
             shape()
         };
@@ -1355,28 +1405,26 @@ fn text_clip_bounds(bounds: SceneRect) -> TextBounds {
 
 /// The parts of `area` that no rectangle covers, as horizontal bands; covers may overlap.
 pub(crate) fn uncovered(area: SceneRect, cards: &[SceneRect]) -> Vec<SceneRect> {
-    let cards = cards
-        .iter()
-        .filter_map(|card| card.intersection(area))
-        .collect::<Vec<_>>();
-    let mut edges = cards
-        .iter()
-        .flat_map(|card| [card.top, card.bottom()])
-        .chain([area.top, area.bottom()])
-        .collect::<Vec<_>>();
-    edges.sort_by(f32::total_cmp);
-    edges.dedup();
+    if !(area.left < area.right() && area.top < area.bottom()) {
+        return Vec::new();
+    }
+    let mut clipped = Vec::new();
+    let mut full_height = true;
+    for card in cards {
+        if let Some(hit) = card.intersection(area) {
+            full_height &= hit.top == area.top && hit.bottom() == area.bottom();
+            clipped.push(hit);
+        }
+    }
+    if clipped.is_empty() {
+        return vec![SceneRect::from_edges(area.edges())];
+    }
     let mut free = Vec::new();
-    for band in edges.windows(2) {
-        let (top, bottom) = (band[0], band[1]);
-        let mut spans = cards
-            .iter()
-            .filter(|card| card.top <= top && bottom <= card.bottom())
-            .map(|card| (card.left, card.right()))
-            .collect::<Vec<_>>();
+    let mut spans = Vec::new();
+    let mut sweep = |top: f32, bottom: f32, spans: &mut Vec<(f32, f32)>| {
         spans.sort_by(|left, right| left.0.total_cmp(&right.0));
         let mut left = area.left;
-        for (start, end) in spans.into_iter().chain([(area.right(), area.right())]) {
+        for (start, end) in spans.drain(..).chain([(area.right(), area.right())]) {
             if start > left {
                 free.push(SceneRect {
                     left,
@@ -1387,6 +1435,28 @@ pub(crate) fn uncovered(area: SceneRect, cards: &[SceneRect]) -> Vec<SceneRect> 
             }
             left = left.max(end);
         }
+    };
+    if full_height {
+        spans.extend(clipped.iter().map(|card| (card.left, card.right())));
+        sweep(area.top, area.bottom(), &mut spans);
+        return free;
+    }
+    let mut edges = clipped
+        .iter()
+        .flat_map(|card| [card.top, card.bottom()])
+        .chain([area.top, area.bottom()])
+        .collect::<Vec<_>>();
+    edges.sort_by(f32::total_cmp);
+    edges.dedup();
+    for band in edges.windows(2) {
+        let (top, bottom) = (band[0], band[1]);
+        spans.extend(
+            clipped
+                .iter()
+                .filter(|card| card.top <= top && bottom <= card.bottom())
+                .map(|card| (card.left, card.right())),
+        );
+        sweep(top, bottom, &mut spans);
     }
     free
 }
@@ -1521,6 +1591,8 @@ pub struct Renderer {
     pub(crate) grid_rebuilds: u64,
     #[cfg(test)]
     glyphon_prepares: u64,
+    #[cfg(test)]
+    warmed_ascii_glyphs: usize,
     #[cfg(all(test, feature = "candidate-rune"))]
     differential_image_vertices: Vec<u8>,
     #[cfg(test)]
@@ -2113,11 +2185,13 @@ impl Renderer {
         let text_renderer =
             TextRenderer::new(&mut atlas, &device, MultisampleState::default(), None);
         ensure_device_available(&device_lost)?;
-        Ok(Self {
+        let mut renderer = Self {
             #[cfg(test)]
             grid_rebuilds: 0,
             #[cfg(test)]
             glyphon_prepares: 0,
+            #[cfg(test)]
+            warmed_ascii_glyphs: 0,
             #[cfg(all(test, feature = "candidate-rune"))]
             differential_image_vertices: Vec::new(),
             #[cfg(test)]
@@ -2186,7 +2260,75 @@ impl Renderer {
             metrics,
             reading_width,
             cell_font,
-        })
+        };
+        renderer.warm_ascii_atlas();
+        Ok(renderer)
+    }
+
+    /// Pre-warm regular and bold printable ASCII shapes and atlas entries off the first visible frame.
+    fn warm_ascii_atlas(&mut self) {
+        #[cfg(test)]
+        {
+            self.warmed_ascii_glyphs = 0;
+        }
+        if self.device_lost() {
+            return;
+        }
+        self.row_text.warm_ascii(
+            (self.metrics, self.cell_font, self.fonts.family),
+            &mut self.fonts.font_system,
+        );
+        let width = (self.metrics.width.ceil() as u32 * 2).max(64);
+        let height = (self.metrics.height.ceil() as u32 * 2).max(64);
+        self.viewport
+            .update(&self.queue, Resolution { width, height });
+        let bounds = TextBounds {
+            left: 0,
+            top: 0,
+            right: width as i32,
+            bottom: height as i32,
+        };
+        let run = |this: &mut Self, count: usize, admitted: &mut usize| {
+            *admitted = 0;
+            let areas = this.row_text.cell_shapes[..count]
+                .iter()
+                .flatten()
+                .map(|buffer| TextArea {
+                    buffer,
+                    left: 0.0,
+                    top: 0.0,
+                    scale: 1.0,
+                    bounds,
+                    default_color: Color::rgb(255, 255, 255),
+                    custom_glyphs: &[],
+                });
+            this.text_renderer.prepare_with_depth_and_custom(
+                &this.device,
+                &this.queue,
+                &mut this.fonts.font_system,
+                &mut this.atlas,
+                &this.viewport,
+                areas,
+                &mut this.swash_cache,
+                |_| {
+                    *admitted += 1;
+                    0.0
+                },
+                |request| rasterize_bar_icon(request, this.eon_icon.as_deref()),
+            )
+        };
+        let (mut admitted, mut cleared) = (0, 0);
+        if run(self, ASCII_WARM_SLOTS, &mut admitted).is_err() {
+            self.atlas.trim();
+            let _ = run(self, ASCII_WARM_SLOTS, &mut admitted);
+        }
+        let _ = run(self, 0, &mut cleared);
+        self.atlas.trim();
+        let _ = admitted;
+        #[cfg(test)]
+        {
+            self.warmed_ascii_glyphs = admitted;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2370,7 +2512,8 @@ impl Renderer {
         self.config.width = size.width;
         self.config.height = size.height;
         let metrics = self.fonts.metrics(scale_factor);
-        if metrics != self.metrics {
+        let metrics_changed = metrics != self.metrics;
+        if metrics_changed {
             self.reading_width =
                 chrome::measure_reading_width(&mut self.fonts.font_system, metrics);
             self.cell_font = fitted_cell_font(
@@ -2388,6 +2531,9 @@ impl Renderer {
         self.row_text.rows.clear();
         self.pane_titles = None;
         self.reset_cursor_animation();
+        if metrics_changed {
+            self.warm_ascii_atlas();
+        }
     }
 
     pub fn reset_cursor_animation(&mut self) {
@@ -4020,7 +4166,7 @@ impl RectangleBatch {
                 }
             }
         }
-        let mut painted = Vec::new();
+        let mut painted: Vec<SceneRect> = Vec::new();
         neutral.sort_by(|a, b| b.1.total_cmp(&a.1));
         for (pieces, color) in [
             (accent, palette::DARK.accent),
@@ -4028,8 +4174,11 @@ impl RectangleBatch {
             (neutral, palette::DARK.card_outline),
         ] {
             for (rect, alpha) in pieces {
-                let pieces = uncovered(rect, &painted);
-                for piece in &pieces {
+                if rect.left < rect.right()
+                    && rect.top < rect.bottom()
+                    && painted.iter().all(|card| card.intersection(rect).is_none())
+                {
+                    let piece = SceneRect::from_edges(rect.edges());
                     self.push(
                         piece.left,
                         piece.top,
@@ -4038,8 +4187,20 @@ impl RectangleBatch {
                         color,
                         alpha,
                     );
+                    painted.push(piece);
+                    continue;
                 }
-                painted.extend(pieces);
+                for piece in uncovered(rect, &painted) {
+                    self.push(
+                        piece.left,
+                        piece.top,
+                        piece.width,
+                        piece.height,
+                        color,
+                        alpha,
+                    );
+                    painted.push(piece);
+                }
             }
         }
     }
