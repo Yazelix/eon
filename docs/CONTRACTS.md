@@ -8177,6 +8177,61 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   planned amendments below remain the later clean-port target wherever
   they differ from this delivered behavior.
   Amended on 2026-12-01 (approved by eon-desk, item 4) by `eon-grp8v`: the gate for clause 7's pane forwarding and clause 9.
+
+  Amended on 2026-12-04 (approved by chief of staff, option 2, 18:13 BRT;
+  guarantee (a) clarified 20:14 BRT) by `eon-if7rp.18`: **Structured request
+  inbox**.
+  - **Boundary:** Fleet-only, Linux-only (inside Linux-only `rota-cli`; Eon's
+    macOS build is unaffected), hidden from user `--help` (`rota --help` and
+    `eon agent --help` stay unchanged; `inbox --help` marks it
+    fleet/experimental), and excluded from clause 5's public semver surface:
+    the JSONL and CLI format may change with a `schema` version bump.
+  - **CLI paths:** `rota inbox` / `eon agent inbox` with subcommands `ask`
+    (`--bead`, `--agent`, `--kind REQUEST|BLOCKED|HANDOFF|READY|PLAN_READY`,
+    optional `--pane`, `--inbox`, `--rec`, `--created RFC3339`, `--json`,
+    `-- TEXT`), `ls` (`[--all] [--alarm [DURATION]] [--json]`, JSON array with
+    `age_seconds` and `overdue`), `answer` (`ID [--inbox FILE] [--pane NAME]
+    [--json] -- ANSWER`), `watch` (`--bead`, `--agent`, `--pane`, `--inbox`,
+    `[--cwd DIR]`, `--json`), and `watched` (`[--json]`, JSON array). Omitted
+    `ask` `--pane`/`--inbox` auto-fill only from the `watched.jsonl` record
+    matching `(bead, agent)`.
+  - **JSONL records:** Stored under `<state_dir>/inbox/requests.jsonl` and
+    `watched.jsonl` beside `state_file`. Every record carries format version
+    field `schema` (currently `1`) and rejects unknown fields and malformed
+    lines fail-closed (`<path>:<line>: malformed inbox record: ...`) without
+    overwriting the file. `requests.jsonl` fields: `schema`, `id` (monotonic
+    positive decimal string), trimmed single-line `bead`/`agent`, non-bare
+    `pane` (rejecting `^p[0-9]+$` and leading/trailing whitespace), `kind`,
+    `text`, nullable `recommendation`, UTC RFC3339 `created`, nullable UTC
+    RFC3339 `answered` (`>= created`), nullable `answer` (`answered` without
+    `answer` is invalid), and absolute UTF-8 `inbox`. `watched.jsonl` fields:
+    `schema`, `bead`, `agent`, `pane`, `inbox`, absolute UTF-8 `cwd`, and UTC
+    RFC3339 `launched`, upserted by `(bead, agent)`.
+  - **Configuration:** Optional `[inbox]` table in `agent.toml` /
+    `rota/config.toml` with `alarm_seconds` (positive integer, default `900`)
+    and `nudge_command` (optional argv array, default `[]`, no NUL, program
+    non-empty and free of placeholders, expanding `{pane}`, `{bead}`,
+    `{agent}`, `{id}`, `{inbox}`; required by `inbox answer`).
+  - **Exit codes:** `0` success (including `ls --alarm` clear); `1` I/O,
+    lock-busy, nudge failure, or malformed JSONL record; `2` invalid CLI
+    usage, input, config, missing targets or `nudge_command`, unknown or
+    already-answered ask, or conflicting pending answer/targets; `3`
+    `ls --alarm` when one or more open asks are overdue
+    (`age_seconds >= threshold`).
+  - **Guarantees:** (a) **Answer persisted before delivery:** `inbox answer`
+    durably persists the pending `answer` and delivery targets (`pane`,
+    `inbox`) in `requests.jsonl` under lock before appending `INBOX.md` or
+    running `nudge_command`; competing answers are serialized, the `INBOX.md`
+    append is at most once (deduplicated), while `nudge_command` runs at least
+    once and may run again when a retry follows a failed commit; a retry with
+    different text or targets is rejected (exit `2`), and a retry with the same
+    text and targets resumes until delivery succeeds and `answered` is
+    committed. (b) **Atomic
+    appends:** `INBOX.md` appends open the target through a checked
+    `O_NOFOLLOW | O_APPEND` descriptor (regular file owned by the current
+    user) and write one buffered record with `sync_data`, retaining
+    idempotent retry deduplication so concurrent writers never overwrite each
+    other.
 - **Consumer:** A person or local agent choosing and starting a coding-agent
   CLI, inspecting availability or tracking an attempt, with workspace effects
   governed by C10.

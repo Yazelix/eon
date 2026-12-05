@@ -46,6 +46,8 @@ pub struct Config {
     pub projects: BTreeMap<String, crate::projects::Project>,
     #[serde(default)]
     pub cleanup: crate::cleanup::Cleanup,
+    #[serde(default)]
+    pub inbox: crate::inbox::InboxConfig,
 }
 
 #[derive(Debug, Deserialize)]
@@ -414,6 +416,7 @@ impl Config {
 
     fn validate(&self, program: &str) -> Result<(), String> {
         self.slots.validate()?;
+        self.inbox.validate()?;
         crate::cleanup::validate(self)?;
         crate::projects::validate(self)?;
         if self.state_file.as_os_str().is_empty()

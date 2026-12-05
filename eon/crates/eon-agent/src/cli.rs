@@ -181,6 +181,9 @@ fn run(
         let config = load().map_err(|e| (2, e))?.config;
         return crate::cleanup::run(&config, &options);
     }
+    if args.first().is_some_and(|s| s == "inbox") {
+        return crate::inbox::cli(&args[1..], host.program, &load_admission);
+    }
     if args.first().is_some_and(|s| s == "launch") {
         let options = launch::parse(&args[1..])?;
         let result = launch::run(&options, host, &load_admission).map(|()| 0);

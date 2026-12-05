@@ -262,6 +262,17 @@ Custom popup and headless argv remain your explicit command choices too.
   longest sleep between `--wait` attempts, re-read on every attempt. Older
   builds reject the whole file when it is present: upgrade every binary that
   reads a shared config before setting it, and remove it before rolling back.
+- Optional `[inbox]` (fleet/experimental, hidden from user `--help`; EON-C40)
+  configures `rota inbox` / `eon agent inbox` (`ask`, `ls`, `answer`, `watch`,
+  `watched`; `ls` and `watched` emit JSON), storing `requests.jsonl` and
+  `watched.jsonl` (`schema = 1`) under `inbox/` beside `state_file`:
+  `alarm_seconds` (positive integer, default `900` = 15 min) sets the default
+  `inbox ls --alarm` overdue threshold (exit `3` when overdue, `0` when clear,
+  `1` on malformed/I/O error); `nudge_command` (argv array, default `[]`,
+  supporting `{pane}`, `{bead}`, `{agent}`, `{id}`, `{inbox}`) is required by
+  `inbox answer`, which persists the answer and targets before atomic
+  `O_APPEND` delivery to `INBOX.md` and nudging. Older builds reject `[inbox]`:
+  upgrade readers before setting it.
 - Optional top-level `popup_backend = "main"` pins `launch --popup` to an
   implement backend or the configured fallback. Omission keeps dynamic
   selection; explicit `--only` overrides it with its existing role restrictions.

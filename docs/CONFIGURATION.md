@@ -210,6 +210,13 @@ reject the whole file when the key is present. Upgrade every `rota` or
 supervisor's Agent popup launcher, before setting it, and remove it before
 rolling back.
 
+Optional `[inbox]` (fleet/experimental; hidden from user `--help`) configures
+`eon agent inbox` (`alarm_seconds`, positive integer, default 900; and
+`nudge_command`, optional argv array, default empty, expanding `{pane}`,
+`{bead}`, `{agent}`, `{id}`, `{inbox}` for `inbox answer`). Upgrade every
+`rota` or `eon agent` binary that reads a shared config before adding `[inbox]`,
+and remove it before rolling back.
+
 Each backend may set `account = "NAME"`, the subscription account it draws
 on; it defaults to the backend's `name`. Backends that use one account under
 different models or wrappers declare the same `account`. A backend that sets

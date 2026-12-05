@@ -69,22 +69,27 @@ pub fn read<T: serde::de::DeserializeOwned>(path: &Path, noun: &str) -> Result<O
         .map_err(|_| format!("{noun}-record-format"))
 }
 
-/// How `lockfile` opens a lockfile: an exclusive flock on NFS needs `Write` or `Create`.
+/// How `lockfile` opens a lockfile: `Write`/`Create` for flock; `Append` adds `O_APPEND`.
 pub enum Access {
     Read,
     Write,
     Create,
+    Append,
 }
 
-/// Opens this user's lockfile at `path` by `access`, never re-moding it; `None` when it is
-/// absent. `Create` also creates it and its parent. A loose mode is refused unless `loose`.
+/// Opens this user's file at `path` by `access`, never re-moding it; `None` when absent.
+/// `Create` and `Append` also create it and its parent. Loose mode is refused unless `loose`.
 pub fn lockfile(path: &Path, access: Access, loose: bool) -> io::Result<Option<File>> {
-    let create = matches!(access, Access::Create);
+    let create = matches!(access, Access::Create | Access::Append);
     if create {
         ensure_parent(path)?;
     }
     let mut options = OpenOptions::new();
-    options.read(true).write(!matches!(access, Access::Read));
+    let (write, append) = (
+        !matches!(access, Access::Read),
+        matches!(access, Access::Append),
+    );
+    options.read(true).write(write).append(append);
     open(
         path,
         options.create(create).truncate(false).mode(0o600),

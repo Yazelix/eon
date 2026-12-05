@@ -10,6 +10,7 @@ pub mod cli;
 pub mod command;
 pub mod config;
 pub mod decision;
+pub mod inbox;
 pub mod launch;
 pub mod projects;
 pub mod ps;
