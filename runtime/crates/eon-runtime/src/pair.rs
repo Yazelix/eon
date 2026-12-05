@@ -477,8 +477,8 @@ fn advance_leave(
 /// One turn of the pending leave of the pair in `session` (EON-C18): writes
 /// the leave key through the lease, with no quiet window, while fzf has not
 /// ended. A person typing or a full input queue keeps the leave for its next
-/// copy; any other failure ends it. A leave that ends without fzf ending is
-/// logged. Returns the turn's step, or none when no leave is pending.
+/// copy; any other failure ends it. A leave's end is logged. Returns the
+/// turn's step, or none when no leave is pending.
 pub(crate) fn drive_leave(
     session: &mut RunningSession,
     shown: bool,
@@ -500,7 +500,8 @@ pub(crate) fn drive_leave(
             }
         },
         LeaveStep::Expired(detail) => log.record(&format!("pair {}: {detail}", session.id)),
-        LeaveStep::Wait | LeaveStep::Done => {}
+        LeaveStep::Done => log.record(&format!("pair {}: quick search leave ended", session.id)),
+        LeaveStep::Wait => {}
     }
     Some(step)
 }
@@ -1161,6 +1162,16 @@ mod tests {
         let mut leave = Leave::Waiting;
         assert_eq!(leave.step(up, at(5)), LeaveStep::Send);
         assert_eq!(leave.step(Screen::Quick((1, 8)), at(10)), LeaveStep::Done);
+
+        // Refusal then retry before LEAVE_BOUND finishes Done even if observed late.
+        let mut leave = Leave::Waiting;
+        assert_eq!(leave.step(up, start), LeaveStep::Send);
+        assert_eq!(leave.step(up, start + RESEND), LeaveStep::Send);
+        leave.wrote();
+        assert_eq!(
+            leave.step(Screen::Files, start + LEAVE_BOUND),
+            LeaveStep::Done
+        );
     }
 
     /// A leave that never sees fzf end gives up after `LEAVE_BOUND`, having
@@ -1182,12 +1193,20 @@ mod tests {
             leave.step(up, bound - Duration::from_millis(1)),
             LeaveStep::Wait
         );
-        assert_eq!(
-            leave.step(up, bound),
-            LeaveStep::Expired(
-                "quick search did not leave within 2 s; Orbit wrote its key 4 of 8 times".into()
-            )
-        );
+        let expired = |w, a| {
+            LeaveStep::Expired(format!(
+                "quick search did not leave within 2 s; Orbit wrote its key {w} of {a} times"
+            ))
+        };
+        assert_eq!(leave.step(up, bound), expired(4, 8));
+        for (wrote, w) in [(true, 1), (false, 0)] {
+            let mut once = Leave::Waiting;
+            assert_eq!(once.step(up, start), LeaveStep::Send);
+            if wrote {
+                once.wrote();
+            }
+            assert_eq!(once.step(up, bound), expired(w, 1));
+        }
     }
 
     /// A leave asked for twice keeps its first state; one asked for while
@@ -1199,40 +1218,44 @@ mod tests {
         let path = root.join("terminal-2.quick");
         let now = Instant::now();
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
-        assert_eq!(advance_leave(&path, true, now, &log), None);
+        let step = |shown, at| advance_leave(&path, shown, at, &log);
+        assert_eq!(step(true, now), None);
         quick_search_requested(&path, INITIAL_REQUEST, Some(now)).unwrap();
         leave_requested(&path);
-        assert_eq!(advance_leave(&path, true, now, &log), Some(LeaveStep::Wait));
+        assert_eq!(step(true, now), Some(LeaveStep::Wait));
         fs::write(&path, INITIAL_REQUEST).unwrap();
-        assert_eq!(advance_leave(&path, true, now, &log), Some(LeaveStep::Send));
+        assert_eq!(step(true, now), Some(LeaveStep::Send));
         leave_requested(&path);
-        assert_eq!(advance_leave(&path, true, now, &log), Some(LeaveStep::Wait));
+        assert_eq!(step(true, now), Some(LeaveStep::Wait));
         assert!(any_pending());
-        assert_eq!(
-            advance_leave(&path, false, now, &log),
-            Some(LeaveStep::Done)
-        );
-        assert_eq!(advance_leave(&path, true, now, &log), None);
+        assert_eq!(step(false, now), Some(LeaveStep::Done));
+        assert_eq!(step(true, now), None);
         fs::remove_file(&path).unwrap();
 
         leave_requested(&path);
         quick_search_requested(&path, "1-1-1", Some(now)).unwrap();
-        assert_eq!(advance_leave(&path, true, now, &log), None);
+        assert_eq!(step(true, now), None);
         assert!(pending_marker(&path, "1-1-1").exists());
         leave_requested(&path);
-        assert_eq!(
-            advance_leave(&path, false, now, &log),
-            Some(LeaveStep::Done)
-        );
+        assert_eq!(step(false, now), Some(LeaveStep::Done));
         assert!(!pending_marker(&path, "1-1-1").exists());
         assert_eq!(quick_search_state(&path, now, &log), (false, false));
 
+        let late = now + LEAVE_BOUND + RESEND;
+        fs::write(&path, "").unwrap();
+        leave_requested(&path);
+        assert_eq!(step(true, now), Some(LeaveStep::Send));
+        assert_eq!(step(true, now + RESEND), Some(LeaveStep::Send));
+        fs::remove_file(&path).unwrap();
+        assert_eq!(step(true, late), Some(LeaveStep::Done));
+        assert_eq!(step(true, late), None);
+
         leave_requested(&path);
         retain_live(&root, &[], &log);
-        assert_eq!(advance_leave(&path, true, now, &log), None);
+        assert_eq!(step(true, now), None);
         leave_requested(&path);
         forget_leave(&path);
-        assert_eq!(advance_leave(&path, true, now, &log), None);
+        assert_eq!(step(true, now), None);
     }
 
     /// A supervisor prunes only its runtime, even with no live pairs; another

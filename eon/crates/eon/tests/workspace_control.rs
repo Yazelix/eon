@@ -3420,7 +3420,9 @@ fn managed_orbit_helper() {
                         // only), `busy-enter` (Enter only), or `input-full` or
                         // `invalid-request` (keys only) to the file
                         // EON_TEST_ORBIT_REPLY names.
-                        let reply = std::env::var_os("EON_TEST_ORBIT_REPLY")
+                        let reply_path = std::env::var_os("EON_TEST_ORBIT_REPLY");
+                        let reply = reply_path
+                            .as_deref()
                             .and_then(|path| fs::read_to_string(path).ok())
                             .unwrap_or_default();
                         if let ManagementClientMessage::Input { quiet_ms, .. } = &request
@@ -3479,7 +3481,12 @@ fn managed_orbit_helper() {
                                     input: LeaseInput::Key { .. },
                                     ..
                                 },
-                            ) => Some(ManagementServerMessage::Refused(Refusal::InputFull)),
+                            ) => {
+                                if let Some(path) = &reply_path {
+                                    let _ = fs::remove_file(path);
+                                }
+                                Some(ManagementServerMessage::Refused(Refusal::InputFull))
+                            }
                             (
                                 "invalid-request",
                                 ManagementClientMessage::Input {
@@ -3651,6 +3658,11 @@ fn managed_orbit_helper() {
                                         .unwrap()
                                         .write_all(format!("{since} {input:?}\n").as_bytes())
                                         .unwrap();
+                                }
+                                if matches!(input, LeaseInput::Key { .. })
+                                    && reply.trim() != "keep-quick"
+                                {
+                                    let _ = fs::remove_file(presentation.with_extension("quick"));
                                 }
                                 write_management(
                                     stream,
@@ -5140,6 +5152,7 @@ struct QuickSearch {
     input_log: PathBuf,
     terminal: String,
     before: usize,
+    done_before: usize,
     pending: Option<PathBuf>,
 }
 
@@ -5149,6 +5162,28 @@ fn leave_keys(input_log: &Path, terminal: &str) -> usize {
         .iter()
         .filter(|line| line.starts_with(&format!("{terminal} Key {{")))
         .count()
+}
+
+fn leave_done(terminal: &str) -> String {
+    format!("pair {terminal}: quick search leave ended")
+}
+
+// supervisor.rs tends leaves before each turn's single accept, so the second
+// reply follows a turn that started after the prior filesystem change.
+fn settle_supervisor_turns(window: &PairWindow) {
+    for _ in 0..2 {
+        wait_for_snapshot(&window.control(), "settled quick-search leave", |_| true);
+    }
+}
+
+fn wait_for_log(window: &PairWindow, message: &str, previous: usize) {
+    poll_until(message, WAIT, |_| {
+        let logs = window.logs();
+        (logs.matches(message).count() > previous)
+            .then_some(())
+            .ok_or(logs)
+    })
+    .unwrap();
 }
 
 impl QuickSearch {
@@ -5162,9 +5197,11 @@ impl QuickSearch {
         let pending = token.map(|token| artifact_path(&marker, &format!(".{token}.pending")));
         let input_log = window.root.join("input.log");
         let before = leave_keys(&input_log, terminal);
+        let done_before = window.logs().matches(&leave_done(terminal)).count();
         fs::write(&marker, token.unwrap_or_default()).unwrap();
         Self {
             before,
+            done_before,
             marker,
             input_log,
             terminal: terminal.into(),
@@ -5176,24 +5213,21 @@ impl QuickSearch {
         leave_keys(&self.input_log, &self.terminal) - self.before
     }
 
-    fn wait_for_leave(&self) {
-        poll_until("accepted quick-search leave", WAIT, |_| {
-            let leaves = self.leaves();
-            let pending = self.pending.as_ref().is_some_and(|path| path.exists());
-            (leaves != 0 && !pending)
-                .then_some(())
-                .ok_or_else(|| format!("{}: {leaves} keys, pending={pending}", self.terminal))
-        })
-        .unwrap();
+    fn finish_leave(self, window: &PairWindow) -> usize {
+        let done = leave_done(&self.terminal);
+        wait_for_log(window, &done, self.done_before);
+        let sent = self.leaves();
+        assert!(sent >= 1 && !self.marker.exists());
+        assert!(!self.pending.as_ref().is_some_and(|path| path.exists()));
+        settle_supervisor_turns(window);
+        assert_eq!(self.leaves(), sent);
+        assert_eq!(window.logs().matches(&done).count(), self.done_before + 1);
+        sent
     }
 
     fn end(self, window: &PairWindow) {
         fs::remove_file(&self.marker).unwrap();
-        // supervisor.rs tends leaves before each turn's single accept, so the
-        // second reply follows a turn that started after the unlink.
-        for _ in 0..2 {
-            wait_for_snapshot(&window.control(), "settled quick-search leave", |_| true);
-        }
+        settle_supervisor_turns(window);
     }
 }
 
@@ -5251,20 +5285,14 @@ fn hotkeys_switch_the_pair_screens_or_hide_it() {
     // its key through the lease, which stops once fzf ends.
     assert!(invoke("y-show", "files"));
     assert_eq!(moves(), [move_to(&window.launch)]);
-    quick.wait_for_leave();
-    quick.end(&window);
+    quick.finish_leave(&window);
     // On quick search, Alt+Shift+Y switches to Files and keeps the pair shown.
     let quick = QuickSearch::up(&window, "terminal-2", None);
     assert!(invoke("y-switch", "files"));
     // The pair's first copy goes in the same turn, before the reply.
     assert!(quick.leaves() >= 1, "no key with the reply");
-    quick.end(&window);
-    let leave_count = || leave_keys(&window.root.join("input.log"), "terminal-2");
-    let settled = leave_count();
-    observe_for(400, || {
-        assert_eq!(leave_count(), settled);
-        assert_eq!(dispatches(), 1);
-    });
+    quick.finish_leave(&window);
+    assert_eq!(dispatches(), 1);
     assert_eq!(moves().len(), 1, "a screen switch moved Files");
     // Quick search runs no listener.
     assert!(!window.generation().join("terminal-2.quick.sock").exists());
@@ -5306,22 +5334,15 @@ fn hotkeys_switch_the_pair_screens_or_hide_it() {
     // On Files, Alt+Z switches to quick search and keeps the pair shown.
     assert!(invoke("z-switch", "project"));
     let token = window.expect_quick_dispatch("terminal-2", id, 2);
-    observe_for(300, || assert_eq!(dispatches(), 2));
+    settle_supervisor_turns(&window);
+    assert!(window.pending_quick("terminal-2").as_deref() == Some(token.as_str()));
+    assert_eq!(dispatches(), 2);
     // That quick search is still starting: Alt+Z sent at once keeps the pair
     // shown and asks for nothing more; once quick search is up, Alt+Z hides it.
-    assert!(first_pair_shown(&window.toggle_popup(
-        "z-starting",
-        "t1",
-        "project",
-        Some("u1")
-    )));
+    let toggle = |id| first_pair_shown(&window.toggle_popup(id, "t1", "project", Some("u1")));
+    assert!(toggle("z-starting"));
     let up = QuickSearch::up(&window, "terminal-2", Some(&token));
-    assert!(!first_pair_shown(&window.toggle_popup(
-        "z-up-hide",
-        "t1",
-        "project",
-        Some("u1")
-    )));
+    assert!(!toggle("z-up-hide"));
     drop(up);
 
     // Both keys work on a pending tab; its own screen's key dismisses it. A
@@ -5329,35 +5350,24 @@ fn hotkeys_switch_the_pair_screens_or_hide_it() {
     // still starting: Alt+Shift+Y waits for it and switches to Files.
     assert!(window.eon(&["tab", "create"]).status.success());
     let pending = window.pair_launch("terminal-3");
-    let still_pending = |snapshot: &Response| match snapshot {
-        Response::Snapshot(snapshot) => {
-            snapshot.tabs[1].pending && snapshot.tabs[1].selected_popup.as_deref() == Some("u2")
+    let invoke_pending = |id, entry| match window.invoke_popup(id, entry, Some("u2")) {
+        Response::Snapshot(s) => {
+            s.tabs[1].pending && s.tabs[1].selected_popup.as_deref() == Some("u2")
         }
         response => panic!("{response:?}"),
     };
-    assert!(still_pending(&window.invoke_popup(
-        "pending-y",
-        "files",
-        Some("u2")
-    )));
-    observe_for(300, || assert_eq!(dispatches(), 2));
+    assert!(invoke_pending("pending-y", "files"));
+    settle_supervisor_turns(&window);
+    assert_eq!(leave_keys(&window.root.join("input.log"), "terminal-3"), 0);
+    assert_eq!(dispatches(), 2);
     let starting = QuickSearch::up(&window, "terminal-3", Some("initial"));
-    starting.wait_for_leave();
-    starting.end(&window);
+    starting.finish_leave(&window);
     assert_eq!(dispatches(), 2);
     // On Files, Alt+Z asks for quick search; while it starts, Alt+Z keeps
     // the pair shown and asks for nothing more; once it is up, it dismisses.
-    assert!(still_pending(&window.invoke_popup(
-        "pending-z",
-        "project",
-        Some("u2")
-    )));
+    assert!(invoke_pending("pending-z", "project"));
     let token = window.expect_quick_dispatch("terminal-3", pending.client_id(), 3);
-    assert!(still_pending(&window.invoke_popup(
-        "pending-z-starting",
-        "project",
-        Some("u2")
-    )));
+    assert!(invoke_pending("pending-z-starting", "project"));
     let up = QuickSearch::up(&window, "terminal-3", Some(&token));
     assert!(matches!(
         window.invoke_popup("pending-z-dismiss", "project", Some("u2")),
@@ -5367,7 +5377,7 @@ fn hotkeys_switch_the_pair_screens_or_hide_it() {
     ));
     up.end(&window);
     assert!(window.pending_quick("terminal-3").is_none());
-    observe_for(300, || assert_eq!(dispatches(), 3));
+    assert_eq!(dispatches(), 3);
     assert_eq!(moves().len(), moved, "Alt+Z or a pending pair moved Files");
     window.stop_generation(&mut supervisor);
 }
@@ -5393,11 +5403,10 @@ fn hiding_a_starting_quick_search_lets_the_next_key_ask_again() {
     assert!(window.eon(&["popup", "hide", "u1"]).status.success());
     assert!(invoke("y-show", "files"));
     let quick = QuickSearch::up(&window, "terminal-2", None);
-    observe_for(500, || {
-        assert!(window.pending_quick("terminal-2").is_none());
-        assert_eq!(quick.leaves(), 0);
-        assert_eq!(window.quick_dispatches().len(), 2);
-    });
+    settle_supervisor_turns(&window);
+    assert!(window.pending_quick("terminal-2").is_none());
+    assert_eq!(quick.leaves(), 0);
+    assert_eq!(window.quick_dispatches().len(), 2);
     quick.end(&window);
     window.stop_generation(&mut supervisor);
 }
@@ -5405,7 +5414,7 @@ fn hiding_a_starting_quick_search_lets_the_next_key_ask_again() {
 /// A leave writes its key through the lease until fzf ends: a person typing
 /// or a full input queue keeps it for the next copy; one Orbit refuses as
 /// invalid, as a host of an older management generation would, ends it at
-/// once with nothing written; and one fzf never answers stops after 2 s
+/// once with nothing written; and one fzf never answers stops after its bound
 /// (EON-C18).
 #[test]
 fn a_leave_retries_a_full_queue_stops_on_a_refusal_and_gives_up_after_its_bound() {
@@ -5416,8 +5425,11 @@ fn a_leave_retries_a_full_queue_stops_on_a_refusal_and_gives_up_after_its_bound(
     let mut supervisor = window.start_ready(command);
     prepare_hotkey_pair(&window);
     let reply = window.root.join("orbit-reply");
+    let input_log = window.root.join("input.log");
+    let done = leave_done("terminal-2");
+    let count = |text: &str| window.logs().matches(text).count();
+    let leaves = || leave_keys(&input_log, "terminal-2");
     let switch = |id: &str| {
-        // Files, then quick search up, then Alt+Shift+Y on it.
         assert!(matches!(
             window.invoke_popup(id, "files", Some("u1")),
             Response::Snapshot(_)
@@ -5425,68 +5437,70 @@ fn a_leave_retries_a_full_queue_stops_on_a_refusal_and_gives_up_after_its_bound(
     };
 
     // A full queue: the leave waits, and its key goes in once there is room.
+    let attempts_before = log_lines(&attempts).len();
     fs::write(&reply, "input-full").unwrap();
     let quick = QuickSearch::up(&window, "terminal-2", None);
     switch("full");
-    wait_for_lines(&attempts, 1);
-    assert_eq!(quick.leaves(), 0);
-    fs::remove_file(&reply).unwrap();
-    quick.wait_for_leave();
-    quick.end(&window);
+    assert!(!reply.exists(), "one-shot input-full did not fire");
+    assert_eq!(quick.finish_leave(&window), 1);
+    assert_eq!(log_lines(&attempts).len(), attempts_before + 2);
     window.eon(&["popup", "hide", "u1"]);
 
     let switch_and_wait = |label, message: &str| {
-        let previous = window.logs().matches(message).count();
+        let previous = count(message);
         switch(label);
-        poll_until(message, WAIT, |_| {
-            let logs = window.logs();
-            (logs.matches(message).count() > previous)
-                .then_some(())
-                .ok_or(logs)
-        })
-        .unwrap();
+        wait_for_log(&window, message, previous);
     };
 
     // Refused as invalid: nothing is written, and it is not tried again.
+    let (l0, a0, d0) = (leaves(), log_lines(&attempts).len(), count(&done));
     fs::write(&reply, "invalid-request").unwrap();
     let quick = QuickSearch::up(&window, "terminal-2", None);
     let refused = "pair terminal-2 did not take its quick search leave key";
     switch_and_wait("invalid", refused);
     fs::remove_file(&reply).unwrap();
-    observe_for(800, || assert_eq!(quick.leaves(), 0));
     quick.end(&window);
+    assert_eq!(leaves(), l0);
+    assert_eq!(log_lines(&attempts).len(), a0 + 1);
+    assert_eq!(count(&done), d0);
     window.eon(&["popup", "hide", "u1"]);
 
-    // fzf never ends: a copy every 250 ms for 2 s, then no more.
+    // fzf never ends: retries until its bound, then no more.
+    let expired = "pair terminal-2: quick search did not leave within ";
+    let (l0, d0, e0) = (leaves(), count(&done), count(expired));
+    fs::write(&reply, "keep-quick").unwrap();
     let quick = QuickSearch::up(&window, "terminal-2", None);
-    let expired = "pair terminal-2: quick search did not leave within 2 s";
     switch_and_wait("bound", expired);
     let sent = quick.leaves();
-    assert!((2..=9).contains(&sent), "{sent} copies");
-    observe_for(600, || assert_eq!(quick.leaves(), sent));
+    assert!(sent >= 2, "{sent} copies");
+    settle_supervisor_turns(&window);
+    assert_eq!((count(expired), quick.leaves()), (e0 + 1, sent));
     quick.end(&window);
+    fs::remove_file(&reply).unwrap();
+    assert_eq!((leaves() - l0, count(&done)), (sent, d0));
     window.stop_generation(&mut supervisor);
 }
 
 /// The window's first pair plays the startup Anima before its Yazi starts,
-/// so its quick search can be up more than 2 s after launch. Alt+Shift+Y
-/// meanwhile keeps the pending tab and its pair shown, then switches the pair
-/// to Files once fzf marks quick search up (EON-C18).
+/// so its quick search can be up after launch. Alt+Shift+Y meanwhile keeps the
+/// pending tab and its pair shown, then switches the pair to Files once fzf
+/// marks quick search up (EON-C18).
 #[test]
 fn alt_shift_y_during_the_startup_anima_waits_for_quick_search() {
     let (window, mut supervisor) = anima_window();
-
-    // The 3 s Anima is still playing.
-    observe_for(2300, || assert!(window.quick_dispatches().is_empty()));
     assert!(still_pending(&window.invoke_popup(
         "anima-y",
         "files",
         Some("u1")
     )));
-    observe_for(1000, || assert!(window.quick_dispatches().is_empty()));
+    settle_supervisor_turns(&window);
+    assert!(window.quick_dispatches().is_empty());
+    assert!(window.pending_quick("terminal-2").as_deref() == Some("initial"));
+    assert_eq!(leave_keys(&window.root.join("input.log"), "terminal-2"), 0);
+    finish_anima(&window);
+    assert!(window.quick_dispatches().is_empty());
     let quick = QuickSearch::up(&window, "terminal-2", Some("initial"));
-    quick.wait_for_leave();
-    quick.end(&window);
+    quick.finish_leave(&window);
     assert!(pending_pair(&window.inspect("after-anima")).is_some());
     window.stop_generation(&mut supervisor);
 }
@@ -5498,13 +5512,16 @@ fn alt_shift_y_during_the_startup_anima_waits_for_quick_search() {
 #[test]
 fn alt_z_during_the_startup_anima_keeps_the_pending_tab_on_quick_search() {
     let (window, mut supervisor) = anima_window();
-    for (id, wait) in [("anima-z-early", 300), ("anima-z-late", 2000)] {
-        observe_for(wait, || assert!(window.quick_dispatches().is_empty()));
+    for id in ["anima-z-first", "anima-z-second"] {
         assert!(
             still_pending(&window.invoke_popup(id, "project", Some("u1"))),
             "{id}"
         );
+        settle_supervisor_turns(&window);
+        assert!(window.pending_quick("terminal-2").as_deref() == Some("initial"));
+        assert!(window.quick_dispatches().is_empty());
     }
+    finish_anima(&window);
     let quick = QuickSearch::up(&window, "terminal-2", Some("initial"));
     assert!(matches!(
         window.invoke_popup("anima-z-dismiss", "project", Some("u1")),
@@ -5516,22 +5533,40 @@ fn alt_z_during_the_startup_anima_keeps_the_pending_tab_on_quick_search() {
     window.stop_generation(&mut supervisor);
 }
 
-/// A window whose first pair plays a 3 s startup Anima, once that pair started.
+/// A window whose first pair runs real `eon-files` with gated mock Anima and Yazi.
 fn anima_window() -> (PairWindow, TestProcess) {
     let window = PairWindow::new();
-    fs::write(
-        window.config.join("config.toml"),
-        "[terminal]\nfont_fallbacks = []\n\n[anima]\nenabled = true\nduration_seconds = 3\n",
-    )
-    .unwrap();
-    let supervisor = window.spawn(&[]);
-    let launch = window.pair_launch("terminal-2");
-    assert!(
-        launch.arguments.starts_with(&["--eon-anima".into()]),
-        "{:?}",
-        launch.arguments
+    let (log, end) = (window.root.join("anima.log"), window.root.join("anima-end"));
+    let (anima, yazi) = (window.root.join("anima"), window.root.join("yazi"));
+    let eon_files = window.root.join("session-bin/eon-files");
+    fs::remove_file(&eon_files).unwrap();
+    symlink(&window.binary, &eon_files).unwrap();
+    executable(
+        &anima,
+        "#!/bin/sh\nprintf 'start %s\\n' \"$*\" >> \"$EON_TEST_ANIMA_LOG\"\nwhile [ ! -e \"$EON_TEST_ANIMA_END\" ] && [ ! -e \"$EON_TEST_STOP\" ]; do sleep 0.01; done\nprintf 'end\\n' >> \"$EON_TEST_ANIMA_LOG\"\n",
     );
+    executable(
+        &yazi,
+        "#!/bin/sh\nprintf 'yazi %s %s\\n' \"$EON_FILES_START\" \"$*\" >> \"$EON_TEST_ANIMA_LOG\"\nwhile [ ! -e \"$EON_TEST_STOP\" ]; do sleep 0.01; done\n",
+    );
+    fs::write(window.config.join("config.toml"), "[bar]\nwidgets = []\n\n[terminal]\nfont_fallbacks = []\n\n[anima]\nenabled = true\nduration_seconds = 30\n").unwrap();
+    let mut command = window.command(&[]);
+    command
+        .env("EON_ANIMA", &anima)
+        .env("EON_YAZI", &yazi)
+        .env("EON_FILES_CONFIG", &window.root)
+        .env("EON_TEST_ANIMA_LOG", &log)
+        .env("EON_TEST_ANIMA_END", &end);
+    let supervisor = window.start_ready(command);
+    let line = &wait_for_lines(&log, 1)[0];
+    assert!(line.starts_with("start ") && line.contains("--duration-seconds 30"));
     (window, supervisor)
+}
+
+fn finish_anima(window: &PairWindow) {
+    fs::write(window.root.join("anima-end"), "").unwrap();
+    let lines = wait_for_lines(&window.root.join("anima.log"), 3);
+    assert!(lines[1] == "end" && lines[2].starts_with("yazi quick "));
 }
 
 /// Whether t1 is still pending with its pair `u1` shown.
