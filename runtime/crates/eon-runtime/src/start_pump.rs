@@ -126,7 +126,7 @@ impl StartPump {
 
     /// Flushes queued control replies and reports whether none remain.
     pub(super) fn replies_idle(&self) -> bool {
-        self.pending.flush_len(Instant::now()) == 0
+        self.pending.flush_len() == 0
     }
 
     /// The oldest held client, which the loop serves before any new one.
@@ -195,7 +195,7 @@ impl StartPump {
         if reply.is_some() || client.incoming.is_err() {
             control::serve_client(client, |_, _| (reply.unwrap(), false), Some(&self.pending));
         } else {
-            self.pending.flush_len(now);
+            self.pending.flush_len();
             self.held.push_back(client);
         }
     }

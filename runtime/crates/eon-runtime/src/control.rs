@@ -247,6 +247,8 @@ fn connect_control_with_timeout(
                 format!("cannot configure supervisor connection: {error}"),
             )
         })?;
+    // Darwin AF_UNIX defaults to 8 KiB; size to TURN_WRITE_BUDGET for large replies.
+    let _ = rustix::net::sockopt::set_socket_recv_buffer_size(&stream, TURN_WRITE_BUDGET);
     Ok(stream)
 }
 
@@ -793,15 +795,15 @@ struct PendingReply {
 pub(super) struct PendingReplies(Arc<Mutex<VecDeque<PendingReply>>>);
 
 impl PendingReplies {
-    pub(super) fn flush_len(&self, now: Instant) -> usize {
+    pub(super) fn flush_len(&self) -> usize {
         let mut queue = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        flush_queue(&mut queue, now);
+        flush_queue(&mut queue);
         queue.len()
     }
 
-    fn is_saturated(&self, key: &ClientKey, now: Instant) -> bool {
+    fn is_saturated(&self, key: &ClientKey) -> bool {
         let mut q = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        flush_queue(&mut q, now);
+        flush_queue(&mut q);
         let (mut bytes, mut cn, mut cb) = (0usize, 0usize, 0usize);
         for e in q.iter() {
             bytes = bytes.saturating_add(e.bytes.len());
@@ -818,6 +820,10 @@ impl PendingReplies {
     fn send(&self, mut stream: UnixStream, client: ClientKey, bytes: Vec<u8>, now: Instant) {
         if stream.set_nonblocking(true).is_err() {
             return;
+        }
+        // Darwin AF_UNIX defaults to 8 KiB (PIPSIZ); raise for replies exceeding it.
+        if bytes.len() > 8 * 1024 {
+            let _ = rustix::net::sockopt::set_socket_send_buffer_size(&stream, TURN_WRITE_BUDGET);
         }
         let deadline = now + REPLY_DEADLINE;
         if let Some(written) = write_step(&mut stream, &bytes, now, deadline)
@@ -869,7 +875,7 @@ impl PendingReplies {
                 return Ok(true);
             }
             if !queue.is_empty() {
-                flush_queue(&mut queue, Instant::now());
+                flush_queue(&mut queue);
             } else if polled == 0 {
                 return Ok(false);
             }
@@ -879,7 +885,7 @@ impl PendingReplies {
     /// Drains queued replies up to `REPLY_DEADLINE`.
     pub(super) fn drain(&self) {
         let until = Instant::now() + REPLY_DEADLINE;
-        while self.flush_len(Instant::now()) > 0 && Instant::now() < until {
+        while self.flush_len() > 0 && Instant::now() < until {
             if matches!(self.wait(None, until), Err(e) if e != rustix::io::Errno::INTR) {
                 break;
             }
@@ -887,16 +893,23 @@ impl PendingReplies {
     }
 }
 
-fn flush_queue(queue: &mut VecDeque<PendingReply>, now: Instant) {
+fn flush_queue(queue: &mut VecDeque<PendingReply>) {
+    flush_queue_with(queue, Instant::now);
+}
+
+fn flush_queue_with(queue: &mut VecDeque<PendingReply>, mut now_fn: impl FnMut() -> Instant) {
     let mut budget = TURN_WRITE_BUDGET;
-    for _ in 0..queue.len() {
-        let Some(mut reply) = (budget > 0).then(|| queue.pop_front()).flatten() else {
+    let mut blocked = VecDeque::new();
+    while budget > 0 {
+        let Some(mut reply) = queue.pop_front() else {
             break;
         };
+        let now = now_fn();
         let rest = &reply.bytes[reply.written..];
-        match write_step(&mut reply.stream, rest, now, reply.deadline) {
+        let cap = rest.len().min(budget);
+        match write_step(&mut reply.stream, &rest[..cap], now, reply.deadline) {
             Some(0) if now < reply.deadline.min(reply.progress + CLIENT_IO_TIMEOUT) => {
-                queue.push_back(reply);
+                blocked.push_back(reply);
             }
             Some(n) if n > 0 => {
                 reply.written += n;
@@ -909,6 +922,7 @@ fn flush_queue(queue: &mut VecDeque<PendingReply>, now: Instant) {
             _ => {}
         }
     }
+    queue.append(&mut blocked);
 }
 
 pub(super) struct ControlListener(pub(super) PrivateListener, pub(super) PendingReplies);
@@ -933,14 +947,14 @@ impl ControlListener {
     }
 
     pub(super) fn flush_idle(&self) -> bool {
-        self.1.flush_len(Instant::now()) == 0
+        self.1.flush_len() == 0
     }
 
     pub(super) fn accept<D: Into<Dispatched>>(
         &self,
         dispatch: impl FnOnce(Incoming, Option<(libc::pid_t, libc::uid_t)>) -> D,
     ) -> Result<Accepted, String> {
-        self.1.flush_len(Instant::now());
+        self.1.flush_len();
         match self.0.listener().accept() {
             Ok((stream, _)) => {
                 super::diagnostics::bench_trace("accept", "");
@@ -1022,9 +1036,7 @@ pub(super) fn serve_client<D: Into<Dispatched>>(
 ) -> Accepted {
     let key = client.key();
     let dispatched = match client.incoming {
-        Ok(Incoming::Request(req))
-            if pending.is_some_and(|p| p.is_saturated(&key, Instant::now())) =>
-        {
+        Ok(Incoming::Request(req)) if pending.is_some_and(|p| p.is_saturated(&key)) => {
             send_overloaded(client.stream, is_lifecycle(&req.action), Instant::now());
             return Accepted::Replied { shutdown: false };
         }
@@ -1456,6 +1468,7 @@ mod tests {
         socket_identity,
     };
     use crate::supervisor::temporary_directory;
+    use rustix::net::sockopt as so;
     use std::{
         fs,
         io::{Read, Write},
@@ -1882,7 +1895,7 @@ mod tests {
         });
         let (dl, io) = (super::REPLY_DEADLINE, super::CLIENT_IO_TIMEOUT);
         for (step, pace_ms, bounds) in [
-            (256 << 10, 15, None),
+            (1 << 20, 25, None),
             (32 << 10, 20, Some((dl, dl + Duration::from_secs(1)))),
             (512 << 10, 350, Some((io, dl - io))),
         ] {
@@ -1922,11 +1935,15 @@ mod tests {
     type Spec = (usize, usize, bool);
 
     fn seed(q: &mut Queue, (n, sz, fill): Spec, t: Instant, k: KeyFn<'_>) -> Vec<UnixStream> {
-        let dl = t + super::REPLY_DEADLINE;
+        let (dl, bud) = (t + super::REPLY_DEADLINE, super::TURN_WRITE_BUDGET);
         (0..n)
             .map(|i| {
                 let (mut stream, peer) = UnixStream::pair().unwrap();
                 stream.set_nonblocking(true).unwrap();
+                if !fill {
+                    let _ = so::set_socket_send_buffer_size(&stream, bud);
+                    let _ = so::set_socket_recv_buffer_size(&peer, bud);
+                }
                 while fill && stream.write(&[0u8; 64 * 1024]).is_ok() {}
                 q.push_back(super::PendingReply {
                     stream,
@@ -1943,6 +1960,7 @@ mod tests {
 
     #[test]
     fn a_reply_past_its_deadline_stops_even_while_the_client_takes_bytes() {
+        use super::{CLIENT_IO_TIMEOUT as DT, REPLY_WRITE_CHUNK as CH, TURN_WRITE_BUDGET as BUD};
         let now = Instant::now();
         let dl = now + super::REPLY_DEADLINE;
         for (deadline, expected) in [(now, &b""[..]), (dl, b"reply")] {
@@ -1953,16 +1971,59 @@ mod tests {
         }
         // Fake-clock stall window + round-robin TURN_WRITE_BUDGET quantum (zero sleep).
         let (mut q, unk): (Queue, KeyFn<'_>) = (Queue::new(), &|_| super::ClientKey::Unknown);
-        let _p = seed(&mut q, (1, 64, true), now, unk);
-        let dt = super::CLIENT_IO_TIMEOUT;
-        super::flush_queue(&mut q, now + dt - Duration::from_millis(1));
+        let s = |q: &mut Queue, sp| seed(q, sp, now, unk);
+        let _p = s(&mut q, (1, 64, true));
+        super::flush_queue_with(&mut q, || now + DT - Duration::from_millis(1));
         assert_eq!(q.len(), 1);
-        super::flush_queue(&mut q, now + dt);
+        super::flush_queue_with(&mut q, || now + DT);
         assert!(q.is_empty());
-        let _peers = seed(&mut q, (36, 128 << 10, false), now, unk);
-        super::flush_queue(&mut q, now);
-        assert!(q.iter().all(|r| r.written <= super::REPLY_WRITE_CHUNK));
+        let _peers = s(&mut q, (36, 128 << 10, false));
+        super::flush_queue_with(&mut q, || now);
+        assert!(q.iter().all(|r| r.written <= CH));
         assert!(q.front().unwrap().written == 0 && q.back().unwrap().written > 0);
+        // Probe realized kernel ceilings; verify inline chunk, then drain peer before SO_SNDBUF.
+        let cs = so::socket_send_buffer_size(&q[0].stream).unwrap();
+        let cr = so::socket_recv_buffer_size(&_peers[35]).unwrap();
+        let cap = cs.min(cr);
+        let d = crate::test_support::TempDir::new();
+        let c = ControlListener::bind(&d.join("eon.sock")).unwrap();
+        let mut peer = super::test_send(c.path(), None, Action::Workspace(WA::Inspect));
+        c.accept(|_, _| (CR::Workspace(super::test_history(1 << 20)), false))
+            .unwrap();
+        let g = c.1.0.lock().unwrap();
+        assert!(g[0].written > 0 && g[0].written <= CH && (cap < BUD || g[0].written == CH));
+        peer.read_exact(&mut vec![0u8; g[0].written]).unwrap();
+        assert!(so::socket_send_buffer_size(&g[0].stream).unwrap() >= cs);
+        assert!(so::socket_recv_buffer_size(&peer).unwrap() >= cr);
+        drop((g, peer));
+        assert!(c.flush_idle());
+        // Fresh [blocked, ready] queues: non-expired rotates; expired drops; ready multi-drains.
+        for (at, len) in [(now, 2), (now + DT, 1)] {
+            q.clear();
+            let _p = (s(&mut q, (1, 64, true)), s(&mut q, (1, 1 << 20, false)));
+            super::flush_queue_with(&mut q, || at);
+            assert_eq!(q.len(), len);
+            let w = q.iter().map(|r| r.written).max().unwrap();
+            let z = q.iter().filter(|r| r.written == 0).count();
+            assert!(len == 1 || (z == 1 && (w < BUD || (q[0].written, q[1].written) == (BUD, 0))));
+            assert!(w > 0 && w <= BUD && (cap < BUD || w >= 2 * CH));
+        }
+        // Mixed-size [1 B, 4 x 128 KiB]: removes completed entry and clamps final write to budget.
+        q.clear();
+        let _p = (s(&mut q, (1, 1, false)), s(&mut q, (4, 2 * CH, false)));
+        super::flush_queue_with(&mut q, || now);
+        let offs: Vec<_> = q.iter().map(|r| r.written).collect();
+        let total = 1 + offs.iter().sum::<usize>();
+        assert!(q.len() == 4 && offs.iter().all(|&w| w > 0) && total <= BUD);
+        assert!(cap < CH || (total == BUD && offs == [CH, CH, CH, CH - 1]));
+        // Mid-turn clock crossing REPLY_DEADLINE stops expired entry and refreshes progress.
+        q.clear();
+        let _p = s(&mut q, (2, 1 << 20, false));
+        let (t2, mut ticks) = (now + DT / 2, [now + DT / 4, now + DT / 2].into_iter());
+        q[0].deadline = t2;
+        super::flush_queue_with(&mut q, || ticks.next().unwrap_or(t2));
+        assert!(q.len() == 1 && q[0].deadline == dl);
+        assert!(q[0].progress == t2 && q[0].written > 0 && q[0].written < BUD);
     }
 
     fn large_snapshot(id: &str) -> Response {

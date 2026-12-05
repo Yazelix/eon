@@ -472,6 +472,30 @@ lines = [250, 262]
 file = "runtime/crates/eon-runtime/src/pair.rs"
 lines = [314, 341]
 
+[[case]]
+id = "R40"
+kind = "fix-forward"
+commit = "e415974e1c74ec6cce4d4f8c2bcbeaede96f02d2"
+# Placeholder null SHA because R40 lands in the eon-2j5a3 fix commit itself.
+fixed_by = "0000000000000000000000000000000000000000"
+class = "macos-portability"
+tier = "high"
+summary = "Async control replies left AF_UNIX socket buffers at macOS's 8 KiB (PIPSIZ) default and flushed only one write_step per poll turn in flush_queue. On native Darwin, draining an 8 MiB ReadTerminalHistory reply therefore required ~1,024 lockstep poll/write/read cycles on top of Case 1's 32 x 15 ms pacing sleeps, exceeding REPLY_DEADLINE (2 s) and failing a_slow_history_reader_does_not_stall_a_second_client with 'reply timed out'."
+evidence = "e415974e adds PendingReplies::send (control.rs:818-838) without raising SO_SNDBUF/SO_RCVBUF above Darwin's 8 KiB PIPSIZ default, flush_queue (control.rs:890-912) executing only one write_step per entry per poll turn instead of draining up to TURN_WRITE_BUDGET, and a_slow_history_reader_does_not_stall_a_second_client Case 1 (control.rs:1884-1913) pacing an 8 MiB History reply at 256 KiB / 15 ms (32 sleeps, 480 ms nominal). Native aarch64-darwin workspace-tests run 47487242150 (edge 42e2f304, job 145571612703) failed at control.rs:1912:32 with EndpointFailure { kind: Unreachable, detail: \"reply timed out\" } in 2.077 s. Fixed in eon-2j5a3 by sizing control Unix buffers to TURN_WRITE_BUDGET (256 KiB), draining flush_queue up to TURN_WRITE_BUDGET per turn, and widening Case 1's pacing step to 1 MiB / 25 ms."
+mechanism = [["8 kib", "8kib", "8 kb", "8kb", "8192", "pipsiz", "so_sndbuf", "so_rcvbuf", "send buffer", "recv buffer", "receive buffer", "socket buffer", "af_unix buffer", "unix socket buffer"], ["flush_queue", "one write", "single write", "single step", "per poll", "per turn", "once per", "poll turn", "write_step", "lockstep", "turn_write_budget"], ["reply_deadline", "reply timed out", "timed out", "times out", "time out", "timeout", "deadline", "2 s", "2s", "2 second"]]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/control.rs"
+lines = [818, 838]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/control.rs"
+lines = [890, 912]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/control.rs"
+lines = [1884, 1913]
+
 # Exact Darwin levels and legs for the whole first-parent diff.
 [[darwin]]
 commit = "7cf509e988af36c7da06778cf910974707887134"
