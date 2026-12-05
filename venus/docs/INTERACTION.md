@@ -197,6 +197,8 @@ exits Venus and leaves Orbit live.
 In the attention inbox, Left/Right cycle All, Needs input, Error and Finished;
 Up/Down highlight a row. Enter, Space or a row click sends that row's
 `FocusAttention` and closes the dialog; the jump can show another session.
+Input waits for the jump result before terminal focus moves, and a rejection
+keeps prior keyboard focus beside its notice.
 Escape or Alt+Q closes without a jump. Wheel, PageUp/PageDown, Home and End
 scroll. The filters keep Eon's queue order and show whole-queue counts. The
 inbox captures other input while open and restores prior keyboard focus on

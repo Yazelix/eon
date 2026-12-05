@@ -48,14 +48,14 @@ impl Bridge {
         (receipt.generation == app.presentation.generation
             && same(&painted.workspace, &app.workspace)
             && same(&painted.dialog, &app.dialog)
-            && painted.focus == app.workspace_focus)
-            .then(|| Stamp {
-                painted: self.painted,
-                epoch: app.presentation.epoch,
-                terminal: receipt.revision.is_some() && painted.dialog.is_none(),
-                links: app.link_scene(receipt).map(|scene| scene.revision),
-            })
-            .or_else(|| retained.filter(|stamp| stamp.epoch == app.presentation.epoch))
+            && painted.focus == app.projected_focus())
+        .then(|| Stamp {
+            painted: self.painted,
+            epoch: app.presentation.epoch,
+            terminal: receipt.revision.is_some() && painted.dialog.is_none(),
+            links: app.link_scene(receipt).map(|scene| scene.revision),
+        })
+        .or_else(|| retained.filter(|stamp| stamp.epoch == app.presentation.epoch))
     }
 
     pub(super) fn changed(&self, host: &Host) -> bool {

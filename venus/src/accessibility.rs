@@ -88,7 +88,7 @@ pub(crate) struct Snapshot {
     columns: Option<u16>,
     workspace: Option<WorkspaceScene>,
     dialog: Option<DialogScene>,
-    workspace_focus: WorkspaceFocus,
+    workspace_focus: Option<WorkspaceFocus>,
     tab_ids: HashMap<String, NodeId>,
     pane_ids: HashMap<String, NodeId>,
     pane_action_ids: [HashMap<String, NodeId>; 2],
@@ -119,7 +119,7 @@ impl Snapshot {
             columns: None,
             workspace: None,
             dialog: None,
-            workspace_focus: WorkspaceFocus::Terminal,
+            workspace_focus: Some(WorkspaceFocus::Terminal),
             tab_ids: HashMap::new(),
             pane_ids: HashMap::new(),
             pane_action_ids: Default::default(),
@@ -746,7 +746,9 @@ impl Snapshot {
             nodes.push((STATUS, status));
         }
 
-        let focus = self.workspace.as_ref().map_or(CONTENT, |workspace| {
+        let focus = if let Some((focus, workspace)) =
+            self.workspace_focus.zip(self.workspace.as_ref())
+        {
             let selected_tab = workspace
                 .tabs
                 .iter()
@@ -756,7 +758,7 @@ impl Snapshot {
             let content = visible_terminal.map_or(selected_tab, |_| CONTENT);
             let heading_fallback = if self.rune { WINDOW } else { content };
             let selected_pane = || workspace.panes.iter().find(|pane| pane.selected);
-            match self.workspace_focus {
+            match focus {
                 WorkspaceFocus::Terminal => content,
                 WorkspaceFocus::PaneAction(action) => selected_pane()
                     .and_then(|pane| self.pane_action_ids[action.index()].get(&pane.id).copied())
@@ -776,7 +778,9 @@ impl Snapshot {
                     .and_then(|row| self.sidebar_ids.get(&row.target).copied())
                     .unwrap_or(content),
             }
-        });
+        } else {
+            self.workspace_focus.map_or(WINDOW, |_| CONTENT)
+        };
         TreeUpdate {
             focus: if self.rune && nodes.iter().all(|(id, _)| *id != focus) {
                 WINDOW
@@ -849,7 +853,7 @@ impl Snapshot {
         dialog: Option<&DialogScene>,
         terminal: Option<(&Scene, SceneRect, SceneRect)>,
         link_epoch: Option<u64>,
-        focus: WorkspaceFocus,
+        focus: Option<WorkspaceFocus>,
         status: &str,
         size: PhysicalSize<u32>,
         metrics: CellMetrics,
@@ -1091,7 +1095,7 @@ impl Accessibility {
         scene: Option<&Scene>,
         workspace: Option<&WorkspaceScene>,
         dialog: Option<&DialogScene>,
-        workspace_focus: WorkspaceFocus,
+        workspace_focus: Option<WorkspaceFocus>,
         status: &str,
         scrollback_label: Option<&str>,
         scrollback_rect: Option<SceneRect>,
@@ -1485,7 +1489,7 @@ mod tests {
         );
         let mut snapshot = Snapshot::new(size);
         snapshot.set_workspace(Some(&scene));
-        snapshot.workspace_focus = WorkspaceFocus::Header(WorkspaceHeaderControl::WindowMenu);
+        snapshot.workspace_focus = Some(WorkspaceFocus::Header(WorkspaceHeaderControl::WindowMenu));
         let update = snapshot.tree();
         assert_eq!(update.focus, WINDOW_MENU);
         assert_eq!(
@@ -1617,7 +1621,7 @@ mod tests {
         let scene = workspace_scene("t1", vec![workspace_tab("t1", &["p1", "p2"], "p2")]);
         let mut snapshot = Snapshot::new(PhysicalSize::new(800, 600));
         snapshot.set_workspace(Some(&scene));
-        snapshot.workspace_focus = WorkspaceFocus::PaneAction(PaneHeaderAction::Close);
+        snapshot.workspace_focus = Some(WorkspaceFocus::PaneAction(PaneHeaderAction::Close));
         let tree = snapshot.tree();
         let close = snapshot.pane_action_ids[1]["p2"];
         let zoom = snapshot.pane_action_ids[0]["p1"];
@@ -1722,7 +1726,7 @@ mod tests {
     ) {
         let mut snapshot = lock(&accessibility.snapshot);
         snapshot.set_workspace(Some(&workspace));
-        snapshot.workspace_focus = focus;
+        snapshot.workspace_focus = Some(focus);
     }
 
     fn tree_node_id(update: &TreeUpdate, label: &str) -> NodeId {
@@ -3837,7 +3841,7 @@ mod tests {
                     None,
                     Some((scene, viewport, clip)),
                     Some(7),
-                    WorkspaceFocus::Terminal,
+                    Some(WorkspaceFocus::Terminal),
                     "",
                     snapshot.size,
                     metrics,
@@ -4299,7 +4303,7 @@ mod tests {
                 status: String::new(),
                 metrics,
                 columns: Some(columns),
-                workspace_focus: WorkspaceFocus::Panes,
+                workspace_focus: Some(WorkspaceFocus::Panes),
                 ..Snapshot::new(size)
             };
             snapshot.set_workspace(Some(&workspace));
@@ -4381,7 +4385,7 @@ mod tests {
                     None,
                     None,
                     None,
-                    WorkspaceFocus::Tabs,
+                    Some(WorkspaceFocus::Tabs),
                     "",
                     size,
                     metrics,
@@ -4442,7 +4446,7 @@ mod tests {
                     Some(AccessibilityTarget::HeadingAction { action, activate })
                 );
             }
-            snapshot.workspace_focus = WorkspaceFocus::HeadingAction(action);
+            snapshot.workspace_focus = Some(WorkspaceFocus::HeadingAction(action));
             assert_eq!(snapshot.tree().focus, id);
         }
         // A fourth column's ID names nothing while the tab has three.
@@ -4589,7 +4593,7 @@ mod tests {
                 })
             );
         }
-        focused.workspace_focus = WorkspaceFocus::HeadingAction(HeadingAction::HideSidebar);
+        focused.workspace_focus = Some(WorkspaceFocus::HeadingAction(HeadingAction::HideSidebar));
         assert_eq!(focused.tree().focus, SIDEBAR_HIDE);
         assert_eq!(
             node(&update, SIDEBAR_EMPTY_STATE).value(),
@@ -4669,7 +4673,7 @@ mod tests {
         assert_eq!(snapshot.action_target(heading, Action::Click), None);
         // The focused row is the tree's focus while the sidebar holds keyboard focus.
         assert_eq!(update.focus, CONTENT);
-        snapshot.workspace_focus = WorkspaceFocus::Sidebar;
+        snapshot.workspace_focus = Some(WorkspaceFocus::Sidebar);
         assert_eq!(snapshot.tree().focus, row);
 
         let pane = workspace.tabs[0].columns[0].panes[0].clone();
@@ -4726,7 +4730,7 @@ mod tests {
                 WorkspaceFocus::HeadingAction(HeadingAction::HideSidebar),
                 WorkspaceFocus::HeadingAction(HeadingAction::HidePopup),
             ] {
-                scoped.workspace_focus = focus;
+                scoped.workspace_focus = Some(focus);
                 assert_eq!(scoped.tree().focus, WINDOW, "{focus:?}");
             }
         }
@@ -4948,7 +4952,7 @@ mod tests {
                     activate: true,
                 })
             );
-            snapshot.workspace_focus = WorkspaceFocus::Header(control);
+            snapshot.workspace_focus = Some(WorkspaceFocus::Header(control));
             assert_eq!(snapshot.tree().focus, id);
         }
 
@@ -5364,7 +5368,7 @@ mod tests {
             },
             status: String::new(),
             columns: Some(8),
-            workspace_focus: WorkspaceFocus::Panes,
+            workspace_focus: Some(WorkspaceFocus::Panes),
             ..Snapshot::new(PhysicalSize::new(800, 600))
         };
         snapshot.set_workspace(Some(&workspace));
@@ -5577,7 +5581,7 @@ mod tests {
                 selection: None,
             },
             columns: Some(6),
-            workspace_focus: WorkspaceFocus::Panes,
+            workspace_focus: Some(WorkspaceFocus::Panes),
             ..Snapshot::new(size)
         };
         snapshot.set_workspace(Some(&workspace));
@@ -5633,7 +5637,7 @@ mod tests {
             snapshot.action_target(tab, Action::Click),
             Some(AccessibilityTarget::Tab("t1".into()))
         );
-        snapshot.workspace_focus = WorkspaceFocus::Tabs;
+        snapshot.workspace_focus = Some(WorkspaceFocus::Tabs);
         assert_eq!(snapshot.tree().focus, tab);
         state.tabs[0].pending = false;
         snapshot.size = tiny_size;
@@ -5648,7 +5652,7 @@ mod tests {
             0.0,
             |_, text| (text.into(), text.len() as f32 * 10.0),
         )));
-        snapshot.workspace_focus = WorkspaceFocus::Terminal;
+        snapshot.workspace_focus = Some(WorkspaceFocus::Terminal);
         let attaching = snapshot.tree();
         // AccessKit panics on a node that has no parent, both as the first tree and as an update.
         accesskit_consumer::Tree::new(attaching.clone(), true);
@@ -5658,7 +5662,7 @@ mod tests {
         assert_eq!(node(&attaching, PANE_PANEL).label(), Some("Files"));
         assert_eq!(attaching.focus, tab);
         assert!(node(&attaching, tab).supports_action(Action::Click));
-        snapshot.workspace_focus = WorkspaceFocus::Panes;
+        snapshot.workspace_focus = Some(WorkspaceFocus::Panes);
         assert_eq!(snapshot.action_target(CONTENT, Action::Click), None);
         snapshot.status = "popup action rejected".into();
         let failed = snapshot.tree();

@@ -1,6 +1,6 @@
 use super::*;
 use crate::application::shortcuts::{ALT_SHIFT, WORKSPACES_ENTRY};
-use eon_workspace_protocol::v51::{InvokeIntent, Pane, Tab};
+use eon_workspace_protocol::v51::{InvokeIntent, Pane, Response, Tab};
 
 #[test]
 fn sidebar_wheel_routes_only_the_visible_card() {
@@ -955,8 +955,6 @@ fn held_popup_hide_never_dismisses_a_popup_shown_in_its_place() {
 
 #[test]
 fn sidebar_rows_take_f6_focus_step_by_arrow_and_follow_their_jump() {
-    use eon_workspace_protocol::v51::{Attention, AttentionState, Column, PopupGeometry};
-
     // F6 visits the sidebar between the terminal and the tabs, only while it has rows.
     assert_eq!(
         cycle_focus(WorkspaceFocus::Terminal, true, true),
@@ -992,83 +990,9 @@ fn sidebar_rows_take_f6_focus_step_by_arrow_and_follow_their_jump() {
         WorkspaceFocus::Terminal
     );
 
-    let pane = |id: &str, attention: bool| Pane {
-        label: id.into(),
-        pinned_name: None,
-        tag: None,
-        id: id.into(),
-        session: format!("terminal-{id}"),
-        endpoint: format!("/run/{id}.sock").into_bytes(),
-        live: true,
-        attention: attention.then_some(Attention {
-            state: AttentionState::Unavailable,
-            record: None,
-        }),
-    };
-    let tab = |id: &str, panes: Vec<Pane>| Tab {
-        pending: false,
-        selected_popup: None,
-        popups: Vec::new(),
-        id: id.into(),
-        directory: format!("/work/{id}").into_bytes(),
-        selected_pane: Some(panes[0].id.clone()),
-        attention_rollup: panes
-            .iter()
-            .any(|pane| pane.attention.is_some())
-            .then_some(AttentionState::Unavailable),
-        columns: vec![Column {
-            expanded: panes[0].id.clone(),
-            panes,
-        }],
-    };
-    let mut snapshot = Snapshot {
-        focus: None,
-        released_shortcuts: Default::default(),
-        input_locked: false,
-        input_lock: crate::fixture_input_lock(),
-        generation: "g1-00000000000000000000000000000001".into(),
-        created_build: "g1-00000000000000000000000000000001".into(),
-        active_build: "g1-00000000000000000000000000000001".into(),
-        workspace: "s1".into(),
-        active_workspace: "s1".into(),
-        workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
-            id: "s1".into(),
-            persistent_id: Some("s1".into()),
-            registration_error: None,
-            name: None,
-            tab_count: 2,
-            attention: None,
-            recency: 0,
-        }],
-        active_tab: "t1".into(),
-        tabs: vec![
-            tab("t1", vec![pane("p1", false), pane("p2", true)]),
-            tab("t2", vec![pane("p3", true)]),
-        ],
-        geometry: PopupGeometry {
-            side_margin: 8.0,
-            vertical_margin: 4.0,
-        },
-        entries: Vec::new(),
-        codex_quota: None,
-        claude_quota: None,
-        google_quota: None,
-        google_quota_failure: None,
-        codex_quota_failure: None,
-        claude_quota_failure: None,
-        running: None,
-        busy: None,
-        sidebar: eon_workspace_protocol::v51::Sidebar::Open,
-        attention_queue: Vec::new(),
-    };
-    let scene = WorkspaceScene::from_snapshot(
-        &snapshot,
-        PhysicalSize::new(1400, 800),
-        CellMetrics::for_scale(1.0),
-        0.0,
-        0.0,
-        |_, text| (text.into(), text.len() as f32 * 10.0),
-    );
+    let mut rig = JumpRig::new();
+    let scene = rig.app.workspace_scene().unwrap();
+    let mut snapshot = rig.app.workspace_model.snapshot().unwrap().clone();
     // Arrows step through the rows in order and stop at either end.
     let rows = scene.sidebar_rows();
     assert_eq!(step_sidebar_row(rows, Some("p2"), true), Some("p3"));
@@ -1085,12 +1009,9 @@ fn sidebar_rows_take_f6_focus_step_by_arrow_and_follow_their_jump() {
     let hit = scene.hit_test(neutral.x as f32, neutral.y as f32);
     assert_eq!(hit, Some(WorkspaceHit::Terminal));
     let (a, b) = (point(rows[0].rect), point(rows[1].rect));
-    let arguments = crate::launch::launch_arguments(["orbit.sock".into()], None).unwrap();
-    let mut app = Application::new(arguments, EventSink::Host(Arc::new(|_| true)));
-    super::install_noop_window(&mut app);
-    app.workspace = Some(Rc::new(scene));
-    app.window_focused = true;
+    let app = &mut rig.app;
     app.cursor = neutral;
+    app.native_requests.redraw = false;
     #[cfg(feature = "candidate-rune")]
     if let NativeWindow::Rune(window) = &app.window.as_ref().unwrap().native {
         window.drawn.set(1 << rune_host::layout::OVERLAY);
@@ -1127,6 +1048,7 @@ fn sidebar_rows_take_f6_focus_step_by_arrow_and_follow_their_jump() {
         tab: "t2".into(),
         target: "p3".into(),
         ticket: 7,
+        inbox: false,
     };
     assert_eq!(focused_terminal(&snapshot), Some("p1"));
     for answer in [false, true] {
@@ -1148,6 +1070,263 @@ fn sidebar_rows_take_f6_focus_step_by_arrow_and_follow_their_jump() {
     assert_eq!(focused_terminal(&snapshot), Some("u1"));
     assert!(!attention_jump_reached(&jump, &snapshot, false));
     assert!(attention_jump_reached(&jump, &snapshot, true));
+
+    // Inbox activation waits for the jump result before moving terminal focus (VEN-C32).
+    let ticket = rig.activate(false);
+    rig.reply(ticket + 99, true);
+    rig.app.handle_workspace(WorkspaceEvent::Unavailable {
+        notice: "down".into(),
+        detail: None,
+    });
+    rig.assert_pending();
+    rig.reply(ticket, false);
+    assert!(JumpRig::saw(&rig.old));
+    assert!(rig.app.terminal_ime_allowed());
+    rig.assert_keys(KeyCode::KeyX, false);
+    let ticket = rig.activate(false);
+    let target = JumpRig::attach_to(&mut rig.app, snapshot);
+    rig.assert_pending();
+    assert!(!JumpRig::saw(&target));
+    rig.reply(ticket, true);
+    rig.assert_settled(&target);
+    let _ = rig.activate(false);
+    rig.app.focus_sidebar_row("p3".into());
+    let cancel = JumpRig::attach_to(&mut rig.app, rig.reached.clone());
+    assert!(!JumpRig::saw(&cancel));
+    assert_eq!(rig.app.workspace_focus, WorkspaceFocus::Sidebar);
+}
+
+type MsgRx = std::sync::mpsc::Receiver<ClientMessage>;
+
+struct JumpRig {
+    app: Application,
+    queued: std::sync::mpsc::Receiver<(Outgoing, Option<u64>)>,
+    old: MsgRx,
+    reached: Snapshot,
+}
+
+impl JumpRig {
+    fn new() -> Self {
+        use eon_workspace_protocol::v51::{Attention, AttentionState::Unavailable};
+        let mut base = stack_snapshot(&[&["p1", "p2"]]);
+        let mut t2 = stack_snapshot(&[&["p3"]]).tabs.remove(0);
+        t2.id = "t2".into();
+        base.tabs.push(t2);
+        for tab in &mut base.tabs {
+            tab.attention_rollup = Some(Unavailable);
+            tab.columns[0].panes.last_mut().unwrap().attention = Some(Attention {
+                state: Unavailable,
+                record: None,
+            });
+        }
+        let mut reached = base.clone();
+        reached.active_tab = "t2".into();
+        let args = crate::launch::launch_arguments(["orbit.sock".into()], None).unwrap();
+        let mut app = Application::new(args, EventSink::Host(Arc::new(|_| true)));
+        super::install_noop_window(&mut app);
+        let (ws, queued) = WorkspaceTransport::capture();
+        app.window_focused = true;
+        app.workspace_transport = Some(ws);
+        let size = PhysicalSize::new(1400, 800);
+        app.window.as_mut().unwrap().renderer.resize(size, 1.0);
+        let old = Self::attach_to(&mut app, base);
+        Self {
+            app,
+            queued,
+            old,
+            reached,
+        }
+    }
+
+    fn attach_to(app: &mut Application, snap: Snapshot) -> MsgRx {
+        let rx = Transport::capture_next();
+        app.handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snap)));
+        app.handle_transport(TransportEvent::Server(ServerMessage::Attached));
+        rx
+    }
+
+    fn activate(&mut self, sidebar: bool) -> u64 {
+        if sidebar {
+            self.app.focus_sidebar_row("p3".into());
+        } else {
+            self.app.set_attention_inbox(true);
+        }
+        let cand = self.app.presentation.candidate(None);
+        self.app.presentation.publish(cand);
+        self.old.try_iter().for_each(drop);
+        if sidebar {
+            self.app.activate_sidebar_row("p3");
+        } else {
+            self.app.activate_inbox_row("t2".into(), "p3".into());
+        }
+        let (act, ticket) = self.queued.try_recv().unwrap();
+        let want = Outgoing::Action(WorkspaceAction::FocusAttention {
+            tab: "t2".into(),
+            target: "p3".into(),
+        });
+        assert_eq!(act, want);
+        ticket.unwrap()
+    }
+
+    fn saw(rx: &MsgRx) -> bool {
+        rx.try_iter()
+            .any(|m| m == ClientMessage::Focus(session::FocusEvent::Gained))
+    }
+
+    fn assert_keys(&mut self, code: KeyCode, captured: bool) {
+        for state in [ElementState::Pressed, ElementState::Released] {
+            let key = ShortcutKey {
+                physical_key: PhysicalKey::Code(code),
+                state,
+                repeat: false,
+            };
+            assert_eq!(self.app.handle_shortcut_key(&key), captured);
+        }
+    }
+
+    fn reply(&mut self, ticket: u64, accepted: bool) {
+        self.app.handle_workspace(WorkspaceEvent::Answered {
+            ticket,
+            accepted,
+            popup: None,
+        });
+    }
+
+    fn resize(&mut self, width: u32, sidebar: bool) {
+        let ev = WindowEvent::Resized(PhysicalSize::new(width, 800));
+        self.app.handle_window_event(WindowId::dummy(), ev);
+        let shown = self.app.workspace_scene().unwrap().sidebar().is_some();
+        assert_eq!(shown, sidebar);
+    }
+
+    fn focus_chrome(&mut self, start: WorkspaceFocus) {
+        if start == WorkspaceFocus::Sidebar {
+            self.app.focus_sidebar_row("p3".into());
+        } else {
+            self.app.set_workspace_focus(start);
+        }
+    }
+
+    fn assert_pending(&mut self) {
+        assert!(!self.app.attention_inbox.open);
+        assert!(self.app.attention_jump.is_some());
+        assert!(!Self::saw(&self.old));
+        assert!(!self.app.terminal_ime_allowed());
+        self.assert_keys(KeyCode::KeyX, true);
+    }
+
+    fn assert_settled(&mut self, target: &MsgRx) {
+        assert!(self.app.attention_jump.is_none());
+        assert_eq!(self.app.workspace_focus, WorkspaceFocus::Terminal);
+        assert!(!Self::saw(&self.old));
+        assert!(Self::saw(target));
+        self.assert_keys(KeyCode::KeyX, false);
+    }
+
+    fn a11y_focus(&mut self, notice: Option<&str>) -> Option<String> {
+        use accesskit::ActivationHandler;
+        let win = self.app.window.as_mut().unwrap();
+        let (a11y, _) = win.native.accessibility().unwrap();
+        let tree = a11y.activation().request_initial_tree().unwrap();
+        assert!(tree.nodes.len() > 2);
+        assert!(notice.is_none_or(|t| tree.nodes.iter().any(|(_, n)| n.value() == Some(t))));
+        let root = tree.tree.unwrap().root;
+        tree.nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus && *id != root)
+            .and_then(|(_, n)| n.label().map(str::to_owned))
+    }
+
+    fn row_focused(&self) -> bool {
+        let scene = self.app.workspace_scene().unwrap();
+        scene.sidebar_row("p3").unwrap().focused
+    }
+}
+
+#[test]
+fn attention_jump_survives_fallback_and_dialog() {
+    for snapshot_loss in [false, true] {
+        let mut rig = JumpRig::new();
+        let _ = rig.activate(true);
+        if snapshot_loss {
+            let mut switched = rig.app.workspace_model.snapshot().unwrap().clone();
+            switched.workspace = "s2".into();
+            rig.app
+                .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(switched)));
+        } else {
+            rig.resize(500, false);
+        }
+        assert_eq!(rig.app.workspace_focus, WorkspaceFocus::Terminal);
+        rig.assert_pending();
+        let target = JumpRig::attach_to(&mut rig.app, rig.reached.clone());
+        rig.assert_settled(&target);
+    }
+    let mut rig = JumpRig::new();
+    let _ = rig.activate(false);
+    rig.app.set_shortcut_viewer(true);
+    rig.app.set_shortcut_viewer(false);
+    rig.assert_pending();
+    rig.app.set_shortcut_viewer(true);
+    let target = JumpRig::attach_to(&mut rig.app, rig.reached.clone());
+    assert!(!JumpRig::saw(&target));
+    rig.app.set_shortcut_viewer(false);
+    rig.assert_settled(&target);
+}
+
+#[test]
+fn attention_inbox_jump_projects_focus_and_preserves_chrome_on_rejection() {
+    for start in [WorkspaceFocus::Tabs, WorkspaceFocus::Sidebar] {
+        let mut rig = JumpRig::new();
+        rig.focus_chrome(start);
+        let want = rig.a11y_focus(None).unwrap();
+        let ticket = rig.activate(false);
+        rig.assert_pending();
+        rig.assert_keys(KeyCode::Enter, true);
+        assert!(rig.queued.try_recv().is_err());
+        assert!(!rig.row_focused());
+        assert_eq!(rig.a11y_focus(None), None);
+        rig.app.window.as_mut().unwrap().renderer.headless_present = false;
+        rig.app.render();
+        let notice = rig.app.render_notice.take().unwrap();
+        assert_eq!(rig.a11y_focus(Some(&notice)), None);
+        if start == WorkspaceFocus::Sidebar {
+            rig.resize(500, false);
+            rig.resize(1400, true);
+            assert!(!rig.row_focused());
+        }
+        let fail = eon_workspace_protocol::v51::Failure {
+            code: "x".into(),
+            detail: "g".into(),
+        };
+        rig.app
+            .handle_workspace(WorkspaceEvent::Response(Response::Failure(fail)));
+        rig.reply(ticket, false);
+        assert_eq!(rig.app.workspace_model.notice(), Some("Eon x: g"));
+        assert_eq!(rig.app.workspace_focus, start);
+        assert!(!JumpRig::saw(&rig.old));
+        assert_eq!(rig.row_focused(), start == WorkspaceFocus::Sidebar);
+        assert_eq!(rig.a11y_focus(None).as_deref(), Some(&*want));
+        let _ = rig.activate(false);
+        rig.focus_chrome(start);
+        assert_eq!(rig.a11y_focus(None).as_deref(), Some(&*want));
+        if start == WorkspaceFocus::Sidebar {
+            let last = rig.app.workspace_scene().unwrap();
+            assert_eq!(last.sidebar_rows().last().unwrap().target, "p3");
+            let _ = rig.activate(false);
+            rig.resize(500, false);
+            rig.resize(1400, true);
+            let repeat = ShortcutKey {
+                physical_key: PhysicalKey::Code(KeyCode::ArrowDown),
+                state: ElementState::Pressed,
+                repeat: true,
+            };
+            assert!(rig.app.handle_shortcut_key(&repeat));
+            assert!(rig.app.attention_jump.is_some());
+            assert!(!rig.row_focused());
+            let target = JumpRig::attach_to(&mut rig.app, rig.reached.clone());
+            rig.assert_settled(&target);
+        }
+    }
 }
 
 #[test]

@@ -10938,7 +10938,8 @@ mod tests {
             assert_eq!(q.tooltip.contains(want_tip), crit);
             assert!(crit || !q.tooltip.contains("Runs out"));
             let a11y = Accessibility::new(sz, false);
-            a11y.update(None, None, Some(&ws), None, tf, "", None, None, sz, m, None);
+            let f = Some(tf);
+            a11y.update(None, None, Some(&ws), None, f, "", None, None, sz, m, None);
             let tree = a11y.activation().request_initial_tree().unwrap();
             let want_lbl = Some(&*q.accessible_label);
             let (_, n) = tree

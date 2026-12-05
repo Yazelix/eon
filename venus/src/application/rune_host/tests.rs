@@ -496,11 +496,6 @@ fn a_warm_workspace_is_reused_until_native_geometry_changes() {
     present_at(&mut host, slot, receipt);
     let mut rt = rune::Runtime::new(host, view, (480.0, 600.0), rune::Env::new(true, 1.0));
     let mut link = rune::AccessibilityLink::new();
-    let has_tabs = |tree: &accesskit::TreeUpdate| {
-        tree.nodes
-            .iter()
-            .any(|(_, node)| node.label() == Some("Eon session tabs"))
-    };
     rt.frame(0.0);
     assert!(rt.state.frames.a11y.borrow().is_none());
     assert!(!has_tabs(&rt.accessibility_tree()));
@@ -3715,6 +3710,12 @@ fn ax_focus(rt: &rune::Runtime<Host>) -> Option<String> {
         .and_then(|(_, node)| node.author_id().map(str::to_owned))
 }
 
+fn has_tabs(tree: &accesskit::TreeUpdate) -> bool {
+    tree.nodes
+        .iter()
+        .any(|(_, n)| n.label() == Some("Eon session tabs"))
+}
+
 /// Every AccessKit action, to compare whole action sets.
 const ALL_ACTIONS: [accesskit::Action; 22] = {
     use accesskit::Action::*;
@@ -3859,6 +3860,48 @@ fn rune_heading_accessibility_matches_winit_and_routes_only_admitted_actions() {
     waiting.rt.state.app.set_attention_inbox(false);
     waiting.frames(4);
     assert_eq!(ax_focus(&waiting.rt), Some(close.key()));
+    let (ws, queued) = WorkspaceTransport::capture();
+    waiting.rt.state.app.workspace_transport = Some(ws);
+    let mut link = rune::AccessibilityLink::new();
+    link.activate();
+    let _ = link.service(&mut waiting.rt, "Venus");
+    let heading = WorkspaceFocus::PaneAction(PaneHeaderAction::Close);
+    let has_ring = |w: &HeadingRig| {
+        w.rt.instances
+            .iter()
+            .zip(&w.rt.marks)
+            .any(|(i, &m)| m >= headings::HEADING_MARK_BASE && i.border != [0.0; 4])
+    };
+    let painted = |w: &HeadingRig| {
+        let win = w.rt.state.app.window.as_ref().unwrap();
+        win.renderer.test_painted_focus()
+    };
+    for start in [WorkspaceFocus::Tabs, heading] {
+        waiting.rt.state.app.set_workspace_focus(start);
+        waiting.frames(4);
+        let before = ax_focus(&waiting.rt).unwrap();
+        waiting.rt.state.app.set_attention_inbox(true);
+        waiting.frames(1);
+        let app = &mut waiting.rt.state.app;
+        app.activate_inbox_row("t1".into(), "p1".into());
+        let ticket = queued.try_recv().unwrap().1.unwrap();
+        waiting.frames(2);
+        let tree = waiting.rt.accessibility_tree();
+        assert!(has_tabs(&tree));
+        assert_eq!(tree.focus, tree.tree.unwrap().root);
+        assert!(!has_ring(&waiting));
+        assert_eq!(painted(&waiting), Some(WorkspaceFocus::Terminal));
+        let rejected = WorkspaceEvent::Answered {
+            ticket,
+            accepted: false,
+            popup: None,
+        };
+        waiting.rt.state.app.handle_workspace(rejected);
+        waiting.frames(4);
+        assert_eq!(has_ring(&waiting), start == heading);
+        assert_eq!(painted(&waiting), Some(start));
+        assert_eq!(ax_focus(&waiting.rt).as_deref(), Some(&*before));
+    }
     let tree = rig.rt.accessibility_tree();
     let node = |key: &str| {
         tree.nodes

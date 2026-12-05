@@ -3347,8 +3347,9 @@ re-proved when that platform or feature is next touched.
     offset); pointer, IME, clipboard and link input while the inbox is open.
   - Updates and jumps: rows and counts updating in place while the inbox is
     open; the highlight following its entry when that entry changes position;
-    keyboard focus following a jump, since nothing was typed after one; a
-    rejected jump's VEN-C8 notice.
+    installed typing after a jump; an installed rejected jump's VEN-C8 notice
+    (unit tests and mock-runtime captures in `eon-gymjh` do not close either
+    installed observation).
   - Shortcuts and state: the footer showing the inbox's own keys while it is
     open; Orbit state staying unchanged; the inbox opening under every
     `sidebar` value (only the binding catalog is tested); the inbox not

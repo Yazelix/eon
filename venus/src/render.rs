@@ -2493,6 +2493,11 @@ impl Renderer {
             .contains(needle)
     }
 
+    #[cfg(all(test, feature = "candidate-rune"))]
+    pub(crate) fn test_painted_focus(&self) -> Option<WorkspaceFocus> {
+        self.content_key.as_ref().map(|key| key.workspace_focus)
+    }
+
     /// When a pending image entry of the last drawn frame shows its marker, which needs a redraw.
     #[must_use]
     pub fn next_marker_deadline(&self) -> Option<Instant> {

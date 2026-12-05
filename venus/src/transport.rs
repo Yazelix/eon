@@ -1732,6 +1732,20 @@ pub(crate) mod tests {
 
     use std::{fs, os::unix::net::UnixListener};
 
+    impl WorkspaceTransport {
+        pub(crate) fn capture() -> (Self, mpsc::Receiver<(Outgoing, Option<u64>)>) {
+            let (actions, rx) = mpsc::sync_channel(32);
+            let t = Self {
+                subscription: Arc::new(Subscription::new(actions.clone())),
+                actions,
+                events: Arc::default(),
+                tickets: 0.into(),
+                notify: Arc::new(|_| {}),
+            };
+            (t, rx)
+        }
+    }
+
     #[test]
     fn local_failures_name_their_owner() {
         assert_eq!(SendError::Full.to_string(), "Venus input queue is full");

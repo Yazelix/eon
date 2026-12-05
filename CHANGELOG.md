@@ -11,6 +11,10 @@ names the old key and its replacement.
 ## Unreleased
 
 - `eon edit` reuse now runs its editor RPC off the supervisor loop thread (serialized per editor), so a Neovim modal prompt no longer stalls unrelated window actions while still reporting its own timeout (`eon-gmk3d`).
+- Activating an Attention Inbox row waits for Runtime's jump result before
+  moving terminal focus, blocking early keys and IME input, clearing focus
+  outlines and accessibility focus during the wait, and keeping prior keyboard
+  focus on rejection (`eon-gymjh`).
 - Slow readers of large control replies drain asynchronously on the supervisor
   loop without stalling other clients. While a client has 16 unsent replies or
   16 MiB queued, or the supervisor holds 64 unsent replies or 64 MiB across all

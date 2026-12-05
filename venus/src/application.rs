@@ -1355,12 +1355,13 @@ impl AttentionInboxState {
     }
 }
 
-/// A jump that still needs to return keyboard focus from a sidebar row to the terminal.
+/// A jump awaiting its result before terminal focus settles (VEN-C30, VEN-C32).
 struct AttentionJump {
     tab: String,
     target: String,
     /// The transport's ticket for the jump's `FocusAttention`.
     ticket: u64,
+    inbox: bool,
 }
 
 /// FocusId must be accepted before a header action can use the new selection.
@@ -2178,7 +2179,7 @@ struct Application {
     /// The agent sidebar row that holds keyboard focus while `workspace_focus` is `Sidebar`.
     sidebar_row: Option<String>,
     sidebar_scroll: f32,
-    /// A sidebar row's jump awaiting its result, which focus follows (VEN-C30).
+    /// A sidebar or Inbox jump awaiting its result, which focus follows (VEN-C30, VEN-C32).
     attention_jump: Option<AttentionJump>,
     pending_pane: Option<PendingPaneAction>,
     /// A Stack's Close awaiting Runtime's answer, which opens its prompt (VEN-C8).
@@ -2678,6 +2679,18 @@ impl Application {
             || self.attention_inbox.open
     }
 
+    fn terminal_has_focus(&self) -> bool {
+        terminal_focused(self.window_focused, self.workspace_focus)
+            && !self.dialog_open()
+            && self.attention_jump.is_none()
+    }
+
+    fn projected_focus(&self) -> Option<WorkspaceFocus> {
+        let wait = self.attention_jump.as_ref();
+        wait.is_none_or(|jump| !jump.inbox && self.workspace_focus != WorkspaceFocus::Terminal)
+            .then_some(self.workspace_focus)
+    }
+
     /// The open dialog, using the cached Rune layout for hosted dialogs.
     fn dialog_scene(&self) -> Option<Rc<DialogScene>> {
         #[cfg(feature = "candidate-rune")]
@@ -2848,7 +2861,7 @@ impl Application {
                 state.renderer.size(),
                 state.renderer.metrics(),
                 self.attention_inbox.scroll,
-                sidebar_view(self.workspace_focus, None, self.sidebar_scroll).now,
+                sidebar_view(None, None, self.sidebar_scroll).now,
             );
             if self.attention_inbox.reveal {
                 dialog.reveal_attention();
@@ -3272,9 +3285,8 @@ impl Application {
         if !self.presentation.has_presented_geometry() {
             return;
         }
-        self.set_attention_inbox(false);
-        self.set_workspace_focus(WorkspaceFocus::Terminal);
         self.focus_attention(tab, target);
+        self.set_attention_inbox(false);
     }
 
     fn handle_attention_inbox_key(&mut self, event: &ShortcutKey) -> bool {
@@ -3344,8 +3356,7 @@ impl Application {
     fn change_dialog(&mut self, change: impl FnOnce(&mut Self)) {
         self.presentation.popup_close = None;
         self.forget_pending();
-        let was_terminal_focused =
-            terminal_focused(self.window_focused, self.workspace_focus) && !self.dialog_open();
+        let was_terminal_focused = self.terminal_has_focus();
         self.cancel_terminal_scroll();
         self.cancel_pointer_sequence();
         let inbox = self.attention_inbox.open;
@@ -3370,8 +3381,7 @@ impl Application {
         {
             self.presentation.invalidate();
         }
-        let is_terminal_focused =
-            terminal_focused(self.window_focused, self.workspace_focus) && !self.dialog_open();
+        let is_terminal_focused = self.terminal_has_focus();
         if !is_terminal_focused {
             self.paste_target = None;
         }
@@ -3878,6 +3888,7 @@ impl Application {
             self.presentation.invalidate();
             self.cancel_native_pointer_sequence(false);
         }
+        let focus = self.projected_focus();
         let (Some(state), Some(snapshot)) = (self.window.as_mut(), self.workspace_model.snapshot())
         else {
             return;
@@ -3939,7 +3950,8 @@ impl Application {
             quota_pace: Some(self.workspace_model.quota_pace()),
             workspace_picker: picker.as_deref(),
         };
-        let initial_hints = hints(&mut state.renderer, self.workspace_focus);
+        let chrome_focus = focus.unwrap_or(WorkspaceFocus::Terminal);
+        let initial_hints = hints(&mut state.renderer, chrome_focus);
         let mut scene = WorkspaceScene::from_snapshot_with_zoom(
             snapshot,
             bar,
@@ -3958,19 +3970,16 @@ impl Application {
             },
             initial_hints,
             zoom,
-            sidebar_view(
-                self.workspace_focus,
-                self.sidebar_row.as_deref(),
-                self.sidebar_scroll,
-            ),
+            sidebar_view(focus, self.sidebar_row.as_deref(), self.sidebar_scroll),
         );
         if update & ANCHOR_SIDEBAR == ANCHOR_SIDEBAR
             && let Some(previous) = previous
         {
             scene.set_sidebar_scroll(scene.sidebar_preserved_scroll(&previous));
         }
-        let focus_lost =
-            !Self::chrome_focus_retained(&scene, self.workspace_focus, self.sidebar_row.as_deref());
+        let focus_lost = focus.is_some_and(|focus| {
+            !Self::chrome_focus_retained(&scene, focus, self.sidebar_row.as_deref())
+        });
         if focus_lost {
             scene.set_hints(hints(&mut state.renderer, WorkspaceFocus::Terminal), &bar);
         }
@@ -3995,7 +4004,7 @@ impl Application {
             .map(|ms| Instant::now() + Duration::from_millis(ms));
         self.workspace = Some(Rc::new(scene));
         if focus_lost {
-            self.change_workspace_focus(WorkspaceFocus::Terminal, false);
+            self.change_workspace_focus(WorkspaceFocus::Terminal, false, false);
         }
     }
 
@@ -4015,7 +4024,8 @@ impl Application {
             self.sidebar_row = Some(target);
             self.set_workspace_focus(WorkspaceFocus::Sidebar);
         } else {
-            let changed = self.sidebar_row.as_ref() != Some(&target);
+            let changed = self.attention_jump.take_if(|jump| jump.inbox).is_some()
+                || self.sidebar_row.as_ref() != Some(&target);
             self.sidebar_row = Some(target);
             let previous = self.sidebar_scroll;
             self.reveal_sidebar_row();
@@ -4068,18 +4078,19 @@ impl Application {
         if let Some(ticket) = self.queue_workspace_ticket(WorkspaceAction::FocusAttention {
             tab: tab.clone(),
             target: target.clone(),
-        }) && self.workspace_focus == WorkspaceFocus::Sidebar
+        }) && (self.workspace_focus == WorkspaceFocus::Sidebar || self.attention_inbox.open)
         {
             self.attention_jump = Some(AttentionJump {
                 tab,
                 target,
                 ticket,
+                inbox: self.attention_inbox.open,
             });
         }
     }
 
-    /// Settles a pending row jump: on any snapshot that focuses its exact target, or on its own
-    /// answer. A rejected or lost answer leaves focus on the row, beside its notice.
+    /// Settles a pending jump: on any snapshot that focuses its exact target, or on its own
+    /// answer. A rejected answer keeps prior focus or releases terminal focus.
     fn settle_attention_jump(&mut self, answer: Option<(u64, bool)>) {
         let Some(jump) = &self.attention_jump else {
             return;
@@ -4091,10 +4102,12 @@ impl Application {
                 .snapshot()
                 .is_some_and(|snapshot| attention_jump_reached(jump, snapshot, answered.is_some()));
         if answered.is_some() || reached {
-            self.attention_jump = None;
-        }
-        if reached {
-            self.set_workspace_focus(WorkspaceFocus::Terminal);
+            if reached || self.workspace_focus == WorkspaceFocus::Terminal {
+                self.set_workspace_focus(WorkspaceFocus::Terminal);
+            } else if self.attention_jump.take().is_some_and(|jump| jump.inbox) {
+                self.workspace_update |= LAYOUT_WORKSPACE;
+                self.presentation.content_changed();
+            }
         }
     }
 
@@ -4124,20 +4137,19 @@ impl Application {
     }
 
     fn set_workspace_focus(&mut self, focus: WorkspaceFocus) {
-        self.change_workspace_focus(focus, true);
+        self.change_workspace_focus(focus, true, true);
     }
 
-    fn change_workspace_focus(&mut self, focus: WorkspaceFocus, layout: bool) {
-        if self.workspace_focus == focus {
+    fn change_workspace_focus(&mut self, focus: WorkspaceFocus, layout: bool, clear_jump: bool) {
+        let settling = clear_jump && self.projected_focus().is_none();
+        if self.workspace_focus == focus && !settling {
             return;
         }
         self.forget_pending();
-        // Focus left for somewhere other than the jump's row, so the jump no longer decides it.
-        if focus != WorkspaceFocus::Sidebar {
+        let was_focused = self.terminal_has_focus();
+        if clear_jump {
             self.attention_jump = None;
         }
-        let was_focused =
-            terminal_focused(self.window_focused, self.workspace_focus) && !self.dialog_open();
         self.cancel_terminal_scroll();
         let sidebar_scroll = self.sidebar_scroll;
         self.workspace_focus = focus;
@@ -4156,8 +4168,7 @@ impl Application {
         } else {
             self.presentation.content_changed();
         }
-        let is_focused =
-            terminal_focused(self.window_focused, self.workspace_focus) && !self.dialog_open();
+        let is_focused = self.terminal_has_focus();
         if was_focused != is_focused {
             if !is_focused {
                 self.paste_target = None;
@@ -5352,15 +5363,13 @@ impl Application {
         }
         self.close_stale_prompt(unavailable);
         if focus_lost {
-            self.set_workspace_focus(WorkspaceFocus::Terminal);
+            self.change_workspace_focus(WorkspaceFocus::Terminal, true, false);
         }
         if received_snapshot {
             self.settle_pane_action(None);
             self.settle_attention_jump(None);
             self.finish_popup_close(None);
         } else if unavailable {
-            // Workspace loss ends a pending jump with focus on its row, beside the notice.
-            self.attention_jump = None;
             self.pending_pane = None;
         }
         if view_changed || running_toggled || dialog_changed {
@@ -5600,13 +5609,14 @@ impl Application {
         let Some(PopupClose::Waiting(_, entry)) = close.take_if(waiting) else {
             return;
         };
-        *close = (!self.presentation.terminal_presented).then_some(PopupClose::Ready);
-        let focused = attached && terminal_focused(self.window_focused, self.workspace_focus);
+        self.presentation.popup_close =
+            (!self.presentation.terminal_presented).then_some(PopupClose::Ready);
+        let focused = attached && self.terminal_has_focus();
         if let Some(entry) = entry
             && let Some(snapshot) = self.workspace_model.snapshot()
             && let Some(action) = invoke_popup(snapshot, &entry, focused)
         {
-            *close = None;
+            self.presentation.popup_close = None;
             self.popup_key(action, None, true);
         }
     }
@@ -5625,7 +5635,7 @@ impl Application {
         if picker
             && let Some(mut pending) = pending
             && pending.in_scope(snapshot)
-            && terminal_focused(self.window_focused, self.workspace_focus)
+            && self.terminal_has_focus()
         {
             if pending.ticket.is_some() {
                 pending.confirm = true;
@@ -5672,8 +5682,7 @@ impl Application {
         if pending.workspace != workspace
             || pending.tab != target.tab
             || pending.instance.as_ref() == Some(&target.instance)
-            || !terminal_focused(self.window_focused, self.workspace_focus)
-            || self.dialog_open()
+            || !self.terminal_has_focus()
             || !self.workspace_model.snapshot().is_some_and(|snapshot| {
                 pending.in_scope(snapshot)
                     && active_popup(snapshot).is_some_and(|popup| {
@@ -5728,7 +5737,9 @@ impl Application {
         let focus = self.workspace_focus;
         let code = match event.physical_key {
             PhysicalKey::Code(code) => code,
-            PhysicalKey::Unidentified(_) => return focus != WorkspaceFocus::Terminal,
+            PhysicalKey::Unidentified(_) => {
+                return focus != WorkspaceFocus::Terminal || self.attention_jump.is_some();
+            }
         };
         let modifiers = self.input.modifiers();
         let fixed = native_key_shortcut(event.physical_key, modifiers, &snapshot.entries)
@@ -5770,7 +5781,7 @@ impl Application {
                     code,
                     modifiers,
                     snapshot,
-                    has_terminal && terminal_focused(self.window_focused, focus),
+                    has_terminal && self.terminal_has_focus(),
                 )
                 .or_else(|| {
                     let selected_pane = active_tab.and_then(|tab| tab.selected_pane.as_deref());
@@ -5795,22 +5806,23 @@ impl Application {
         };
         let has_panes = active_popup(snapshot).is_none()
             && active_tab.is_some_and(|tab| !tab.columns.is_empty());
+        let workspace_shortcut = returns_to_terminal
+            || !snapshot.input_locked
+                && (opens_window
+                    || quits
+                    || toggles_hints
+                    || toggles_zoom
+                    || cycles_focus
+                    || positional
+                    || closes_pane
+                    || action.is_some());
         if self.input.consumes_shortcut(
             event.physical_key,
             event.state,
             event.repeat,
-            returns_to_terminal
-                || !snapshot.input_locked
-                    && (opens_window
-                        || quits
-                        || toggles_hints
-                        || toggles_zoom
-                        || cycles_focus
-                        || positional
-                        || closes_pane
-                        || action.is_some()),
+            workspace_shortcut || self.projected_focus().is_none(),
         ) {
-            if event.state == ElementState::Pressed {
+            if event.state == ElementState::Pressed && workspace_shortcut {
                 if opens_window && !event.repeat {
                     self.open_new_window();
                 } else if quits && !event.repeat {
@@ -5869,8 +5881,10 @@ impl Application {
             }
             return true;
         }
-        if focus == WorkspaceFocus::Terminal {
-            return false;
+        match self.projected_focus() {
+            None => return true,
+            Some(WorkspaceFocus::Terminal) => return false,
+            Some(_) => {}
         }
         if event.state == ElementState::Pressed {
             let hide_sidebar = WorkspaceFocus::HeadingAction(HeadingAction::HideSidebar);
@@ -6329,10 +6343,8 @@ impl Application {
     }
 
     fn link_surface_available(&self, unshifted: bool) -> bool {
-        self.window_focused
+        self.terminal_has_focus()
             && !self.window_occluded
-            && !self.dialog_open()
-            && self.workspace_focus == WorkspaceFocus::Terminal
             && !self
                 .terminal
                 .terminal_scroll
@@ -6654,7 +6666,7 @@ impl Application {
             reporter.report(keyboard_focus_report(
                 self.window_focused,
                 self.workspace_focus,
-                self.dialog_open(),
+                self.dialog_open() || self.attention_jump.is_some(),
                 &self.workspace_model,
                 &self.terminal,
             ));
@@ -6693,7 +6705,7 @@ impl Application {
         let status = self.status_for(self.links.unshifted, candidate);
         let scrollback_label = self.scrollback_label(workspace.as_deref());
         let scrollback_rect = self.scrollback_rect(workspace.as_deref());
-        let workspace_focus = self.workspace_focus;
+        let projected_focus = self.projected_focus();
         let ime_allowed = self.terminal_ime_allowed();
         if !ime_allowed || self.input_locked() || self.window.is_none() {
             self.paste_target = None;
@@ -6759,7 +6771,7 @@ impl Application {
                 self.terminal.model.current_scene(),
                 workspace.as_deref(),
                 dialog.as_deref(),
-                workspace_focus,
+                projected_focus,
                 &status,
                 scrollback_label.as_deref(),
                 scrollback_rect,
@@ -6786,6 +6798,7 @@ impl Application {
     fn terminal_ime_allowed(&self) -> bool {
         self.terminal_text_allowed()
             && !self.dialog_open()
+            && self.attention_jump.is_none()
             && ime_allowed(
                 self.window_focused,
                 self.workspace_focus,
@@ -7450,7 +7463,7 @@ impl Application {
             owned_status.as_str()
         };
         let preedit = self.input.preedit();
-        let workspace_focus = self.workspace_focus;
+        let projected_focus = self.projected_focus();
         let link_generation = (candidate.revision.is_some()
             && self.link_surface_available(unshifted))
         .then_some(candidate.generation);
@@ -7477,7 +7490,7 @@ impl Application {
                 workspace.as_deref(),
             ),
             dialog.as_deref(),
-            workspace_focus,
+            projected_focus.unwrap_or(WorkspaceFocus::Terminal),
             status,
             self.blink_visible,
             preedit,
@@ -7565,7 +7578,7 @@ impl Application {
                         self.terminal.model.current_scene(),
                         workspace.as_deref(),
                         dialog.as_deref(),
-                        workspace_focus,
+                        projected_focus,
                         notice,
                         scrollback_label.as_deref(),
                         None,
@@ -7734,7 +7747,6 @@ impl Application {
             .window
             .as_ref()
             .is_some_and(|state| state.native.is_rune());
-        let workspace_focus = self.workspace_focus;
         let dialog_open = self.dialog_open();
         let presentation_current = self.presentation.has_presented_geometry();
         let presented_revision = self.presentation.presented_revision();
@@ -7896,10 +7908,7 @@ impl Application {
                     self.links.focus = None;
                     self.cancel_pointer_sequence();
                 }
-                let message = self.input.native_focus(
-                    focused,
-                    terminal_focused(focused, workspace_focus) && !dialog_open,
-                );
+                let message = self.input.native_focus(focused, self.terminal_has_focus());
                 self.send(message);
                 self.refresh_client_view();
             }
@@ -8570,7 +8579,7 @@ impl Application {
                 .find(|pane| pane.selected)
                 .map(|pane| pane.id.clone())
         };
-        match self.workspace_focus {
+        match self.projected_focus()? {
             WorkspaceFocus::Panes => selected().map(HeadingTarget::Pane),
             WorkspaceFocus::PaneAction(action) => {
                 selected().map(|id| HeadingTarget::PaneAction(id, action))
@@ -9220,7 +9229,7 @@ fn native_ime_message(
 }
 
 /// The rows' age clock, focused target and retained vertical scroll offset.
-fn sidebar_view(focus: WorkspaceFocus, row: Option<&str>, scroll: f32) -> SidebarView<'_> {
+fn sidebar_view(focus: Option<WorkspaceFocus>, row: Option<&str>, scroll: f32) -> SidebarView<'_> {
     SidebarView {
         scroll,
         now: SystemTime::now()
@@ -9228,7 +9237,7 @@ fn sidebar_view(focus: WorkspaceFocus, row: Option<&str>, scroll: f32) -> Sideba
             .map_or(0, |since| {
                 u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
             }),
-        focused: row.filter(|_| focus == WorkspaceFocus::Sidebar),
+        focused: row.filter(|_| focus == Some(WorkspaceFocus::Sidebar)),
     }
 }
 

@@ -318,7 +318,7 @@ struct FrameWork {
 struct PaintedView {
     workspace: Option<Rc<WorkspaceScene>>,
     dialog: Option<Rc<DialogScene>>,
-    focus: WorkspaceFocus,
+    focus: Option<WorkspaceFocus>,
     status: String,
     unshifted: bool,
     shown: Option<LinkFocus>,
@@ -1247,6 +1247,7 @@ impl Host {
         };
         let status = app.status_for(scroll.1 == 0.0, candidate);
         let scrollback = app.visible_scrollback_label(workspace.as_deref());
+        let focus = app.projected_focus();
         let held_dialog = dialog.as_deref().filter(|_| !app.rune_dialog_open());
         let scene_ns = crate::frame_elapsed(started);
         let window = app
@@ -1269,7 +1270,7 @@ impl Host {
             workspace.as_deref(),
             &columns,
             held_dialog,
-            app.workspace_focus,
+            focus.unwrap_or(WorkspaceFocus::Terminal),
             &status,
             (app.blink_visible, Some(cursor_delta)),
             app.input.preedit(),
@@ -1279,7 +1280,7 @@ impl Host {
         self.frames.view.replace(Some(PaintedView {
             workspace,
             dialog,
-            focus: app.workspace_focus,
+            focus,
             status,
             unshifted,
             shown,
@@ -1392,7 +1393,9 @@ impl Host {
                     &window.headings.borrow(),
                     family,
                     &self.app.window.as_ref()?.renderer,
-                    self.app.workspace_focus,
+                    self.app
+                        .projected_focus()
+                        .unwrap_or(WorkspaceFocus::Terminal),
                 ))
             })
             .unwrap_or_else(|| [rune::el(), rune::el()]);
