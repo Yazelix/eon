@@ -5384,6 +5384,58 @@ fn rune_headings_match_the_venus_painter_outside_their_glyphs() {
 }
 
 #[test]
+fn configure_rune_window_wires_options_and_backdrop_from_launch_values() {
+    #[derive(Default)]
+    struct Spy {
+        options: Option<WindowOptions>,
+        backdrop: Option<WindowBackdrop>,
+    }
+    impl RuneWindowBuilder for Spy {
+        fn window_options(mut self, options: WindowOptions) -> Self {
+            assert!(self.options.replace(options).is_none());
+            self
+        }
+        fn window_backdrop(mut self, backdrop: WindowBackdrop) -> Self {
+            assert!(self.backdrop.replace(backdrop).is_none());
+            self
+        }
+    }
+    let configure = |args: &[&str]| {
+        let parsed =
+            crate::launch::launch_arguments(args.iter().map(OsString::from), None).unwrap();
+        let app = Application::new(parsed, EventSink::Host(Arc::new(|_| true)));
+        let spy = configure_rune_window(Spy::default(), &app);
+        (
+            spy.options.expect("window_options called"),
+            spy.backdrop.expect("window_backdrop called"),
+        )
+    };
+
+    let (options, backdrop) = configure(&[]);
+    assert!(!options.borderless && !options.transparent && options.min_size == Some((0.0, 0.0)));
+    assert_eq!(backdrop, WindowBackdrop::None);
+
+    for opacity in ["0", "0.88", "1"] {
+        for (blur, expected) in [(false, WindowBackdrop::None), (true, WindowBackdrop::Blur)] {
+            let mut args = vec![
+                "--no-decorations",
+                "--background-opacity",
+                opacity,
+                "--workspace",
+                "eon.sock",
+            ];
+            if blur {
+                args.push("--background-blur");
+            }
+            let (options, backdrop) = configure(&args);
+            assert!(options.borderless && options.min_size == Some((0.0, 0.0)));
+            assert_eq!(options.transparent, opacity != "1");
+            assert_eq!(backdrop, expected);
+        }
+    }
+}
+
+#[test]
 fn reattach_hides_cached_terminal_from_rune_draw_and_accessibility() {
     let mut host = host(&["--workspace", "eon.sock"], "stdin-focus-v2", || {});
     host.apply_geometry(NATIVE);

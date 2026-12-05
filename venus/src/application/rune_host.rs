@@ -39,7 +39,8 @@ use NativeClipboard::{Both, Standard};
 use eon_workspace_protocol::SESSION_CLEANUP_TIMEOUT;
 use rune::{
     App, AppHandle, AppSpec, CloseResponse, Compositor, DeviceLoss, Frame, FrameEncoded,
-    FrameOutcome, FrameSkip, QuitResponse, Tx, WindowGeometry, WindowHandle,
+    FrameOutcome, FrameSkip, QuitResponse, Tx, WindowBackdrop, WindowGeometry, WindowHandle,
+    WindowOptions,
     clipboard::plain::{self, Outcome, Selection},
 };
 use std::{
@@ -2034,14 +2035,7 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
         slot_scenes: bench_tracing().then(RefCell::default),
         ..FrameHandoff::default()
     });
-    let mut app = App::new(spec)
-        .args(Vec::new())
-        .window_options(rune::WindowOptions {
-            transparent: application.background_opacity < 1.0,
-            borderless: !application.decorations,
-            min_size: Some((0.0, 0.0)),
-            ..rune::WindowOptions::default()
-        })
+    let mut app = configure_rune_window(App::new(spec).args(Vec::new()), &application)
         .srgb_blend(false)
         .attention_wait(SESSION_CLEANUP_TIMEOUT)
         .on_window_geometry(on_geometry)
@@ -2110,6 +2104,35 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
     rune::fast_exit(exit_status);
     app.try_run()?;
     failure.into_result()
+}
+
+trait RuneWindowBuilder: Sized {
+    fn window_options(self, options: WindowOptions) -> Self;
+    fn window_backdrop(self, backdrop: WindowBackdrop) -> Self;
+}
+
+impl<S: 'static> RuneWindowBuilder for App<S> {
+    fn window_options(self, options: WindowOptions) -> Self {
+        App::window_options(self, options)
+    }
+    fn window_backdrop(self, backdrop: WindowBackdrop) -> Self {
+        App::window_backdrop(self, backdrop)
+    }
+}
+
+fn configure_rune_window<B: RuneWindowBuilder>(builder: B, app: &Application) -> B {
+    builder
+        .window_options(WindowOptions {
+            transparent: app.background_opacity < 1.0,
+            borderless: !app.decorations,
+            min_size: Some((0.0, 0.0)),
+            ..WindowOptions::default()
+        })
+        .window_backdrop(if app.background_blur {
+            WindowBackdrop::Blur
+        } else {
+            WindowBackdrop::None
+        })
 }
 
 /// The failure a fast exit reports: set once, by `run`.
