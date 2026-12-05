@@ -1,4 +1,4 @@
-use super::{Policy, SECOND, Ticket, now_ns, proc_start};
+use super::{Policy, SECOND, Ticket, load_repro, now_ns, proc_start};
 use crate::config::SlotConfig;
 use std::fs;
 use std::io;
@@ -18,33 +18,34 @@ fn abs_paths(text: Option<String>) -> Vec<PathBuf> {
 }
 
 pub(super) fn policy(config: &SlotConfig) -> io::Result<Policy<'_>> {
+    policy_with(config, load_repro::read_proc_pressure)
+}
+
+pub(super) fn policy_with(
+    config: &SlotConfig,
+    read_pressure: impl FnOnce() -> io::Result<load_repro::Pressure>,
+) -> io::Result<Policy<'_>> {
     let dir = config.legacy_dir.as_deref();
     let fleet = config.quiet.fleet_state_dir.as_deref().or(dir);
     let read = |d: Option<&Path>, name| d.and_then(|d| fs::read_to_string(d.join(name)).ok());
     let number = |name| read(dir, name).and_then(|text| text.trim().parse::<u64>().ok());
-    let quiet_until = match dir
-        .or(fleet)
-        .map(|d| fs::read_to_string(d.join("quiet-until")))
-    {
-        None => 0,
-        Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => 0,
-        Some(result) => {
-            let text = result?;
-            let invalid =
-                || io::Error::new(io::ErrorKind::InvalidData, "invalid quiet-until policy");
-            if !text.trim().bytes().all(|byte| byte.is_ascii_digit()) {
-                return Err(invalid());
-            }
-            text.trim().parse().map_err(|_| invalid())?
-        }
+    let guard = match (dir, fleet) {
+        (Some(d), _) => load_repro::read_policy(d)?,
+        (None, Some(d)) => load_repro::PolicyState {
+            quiet_until: load_repro::read_epoch(&d.join("quiet-until"))?,
+            ..Default::default()
+        },
+        (None, None) => load_repro::PolicyState::default(),
     };
+    let pressure = dir.map(|_| read_pressure()).transpose()?;
     let mut priority_roots = config.quiet.priority_roots.clone();
     priority_roots.extend(abs_paths(read(fleet, "priority-roots")));
     Ok(Policy {
         config,
         extra_until: number("extra-slot-until").unwrap_or_default(),
         one_until: number("one-slot-until").unwrap_or_default(),
-        quiet_until,
+        guard,
+        pressure,
         stalled: dir.is_some_and(|dir| dir.join("slot2-stalled").exists()),
         yield_roots: abs_paths(read(dir, "yield-roots")),
         yield_ns: read(dir, "yield-max-minutes")
@@ -77,7 +78,10 @@ fn boot_time() -> io::Result<(u64, u64)> {
 }
 
 pub(super) fn tickets(dir: Option<&Path>) -> Vec<Ticket> {
-    let Some(entries) = dir.and_then(|dir| fs::read_dir(dir.join("queue")).ok()) else {
+    let Some(queue_dir) = dir.map(|dir| dir.join("queue")) else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(&queue_dir) else {
         return Vec::new();
     };
     let Ok((boot, ticks)) = boot_time() else {
@@ -124,6 +128,7 @@ pub(super) fn tickets(dir: Option<&Path>) -> Vec<Ticket> {
             fallback_reason: None,
             legacy: true,
             malformed: false,
+            deferred: queue_dir.join(format!("{name}.tb")).exists(),
             kind: None,
         });
     }

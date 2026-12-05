@@ -1,5 +1,6 @@
 pub(crate) mod delegate;
 mod legacy;
+pub(crate) mod load_repro;
 pub(crate) mod memory;
 pub mod private;
 pub(crate) mod quiet;
@@ -319,6 +320,8 @@ struct Ticket {
     legacy: bool,
     #[serde(skip_deserializing, skip_serializing_if = "is_false")]
     malformed: bool,
+    #[serde(skip)]
+    deferred: bool,
     /// How this process's route classed `fallback_reason`; never persisted.
     #[serde(skip)]
     kind: Option<Kind>,
@@ -405,7 +408,8 @@ struct Policy<'a> {
     config: &'a SlotConfig,
     extra_until: u64,
     one_until: u64,
-    quiet_until: u64,
+    guard: load_repro::PolicyState,
+    pressure: Option<load_repro::Pressure>,
     stalled: bool,
     yield_roots: Vec<PathBuf>,
     yield_ns: u64,
@@ -420,6 +424,26 @@ fn is_quiet_exempt_ticket(ticket: &Ticket, policy: &Policy<'_>) -> bool {
         || quiet::is_docs_only_check(&ticket.argv)
 }
 
+impl Policy<'_> {
+    fn admits(&self, ticket: &Ticket, seconds: u64) -> bool {
+        let class = if is_quiet_exempt_ticket(ticket, self) {
+            load_repro::Class::QuietExempt
+        } else {
+            load_repro::Class::Ordinary
+        };
+        load_repro::evaluate_admission(class, seconds, &self.guard, self.pressure.as_ref()).is_ok()
+    }
+}
+
+fn remote_ready(ranked: &[Ranked<'_>], ticket: &Ticket, policy: &Policy<'_>, now: u64) -> bool {
+    let seconds = now / SECOND;
+    policy.admits(ticket, seconds)
+        && ranked
+            .iter()
+            .find(|item| item.ticket.remote && policy.admits(item.ticket, seconds))
+            .is_some_and(|head| std::ptr::eq(head.ticket, ticket))
+}
+
 fn rank<'a>(
     tickets: impl IntoIterator<Item = &'a Ticket>,
     policy: &Policy<'_>,
@@ -427,7 +451,6 @@ fn rank<'a>(
 ) -> Vec<Ranked<'a>> {
     let config = policy.config;
     let seconds = now / SECOND;
-    let quiet = seconds < policy.quiet_until;
     let narrowed = policy.stalled || seconds < policy.one_until;
     let extra = seconds < policy.extra_until;
     let mut ranked: Vec<_> = tickets
@@ -448,7 +471,10 @@ fn rank<'a>(
             } else {
                 2
             };
-            let mut slots = if ticket.remote || (quiet && !is_quiet_exempt_ticket(ticket, policy)) {
+            let mut slots = if ticket.remote
+                || ticket.deferred
+                || (!ticket.malformed && !policy.admits(ticket, seconds))
+            {
                 Vec::new()
             } else if narrowed {
                 vec![1]
@@ -689,6 +715,7 @@ impl Slots<'_> {
                             fallback_reason: None,
                             legacy: false,
                             malformed: true,
+                            deferred: false,
                             kind: None,
                         });
                     }
@@ -951,6 +978,7 @@ fn run_queued(mut slots: Slots<'_>, options: &RunOptions<'_>) -> Result<u8, Fail
             fallback_reason: None,
             legacy: false,
             malformed: false,
+            deferred: false,
             kind: None,
         };
         ticket.set_fallback(fallback);
@@ -1024,91 +1052,71 @@ fn run_queued(mut slots: Slots<'_>, options: &RunOptions<'_>) -> Result<u8, Fail
                 .expect("rank includes the in-memory ticket");
             if ticket.remote
                 && let Some(route) = slots.route
+                && remote_ready(&ranked, &ticket, &policy, now)
             {
-                let remote_head = ranked.iter().find(|item| {
-                    item.ticket.remote
-                        && (now / SECOND >= policy.quiet_until
-                            || is_quiet_exempt_ticket(item.ticket, &policy))
-                });
-                let quiet =
-                    now / SECOND < policy.quiet_until && !is_quiet_exempt_ticket(&ticket, &policy);
-                if !quiet && remote_head.is_some_and(|head| std::ptr::eq(head.ticket, &ticket)) {
-                    let outcome = route.run_remote(
-                        &slots.request(options, limit),
-                        &mut || {
-                            pending.take();
-                            queue.take();
-                            slots.log("grant", &ticket, None, None);
-                        },
-                        &mut source,
-                    );
-                    if !matches!(outcome, Remote::Wait) {
-                        // A route that returns without `granted` must not keep the lock
-                        // the fallback below takes again.
+                let outcome = route.run_remote(
+                    &slots.request(options, limit),
+                    &mut || {
+                        pending.take();
                         queue.take();
+                        slots.log("grant", &ticket, None, None);
+                    },
+                    &mut source,
+                );
+                if !matches!(outcome, Remote::Wait) {
+                    // A route that returns without `granted` must not keep the lock
+                    // the fallback below takes again.
+                    queue.take();
+                }
+                if source.as_ref().is_some_and(Value::is_null) {
+                    // Refused whatever the outcome: a null that waited could otherwise
+                    // reach a delegate payload, where it reads back as no source.
+                    slots.log("exit", &ticket, None, Some(125));
+                    return Err((125, NULL_SOURCE.into()));
+                }
+                match outcome {
+                    Remote::Wait => (),
+                    Remote::Exit { code, memory } => {
+                        slots.log_with_memory("exit", &ticket, None, Some(code), memory.as_ref());
+                        return Ok(code);
                     }
-                    if source.as_ref().is_some_and(Value::is_null) {
-                        // Refused whatever the outcome: a null that waited could otherwise
-                        // reach a delegate payload, where it reads back as no source.
-                        slots.log("exit", &ticket, None, Some(125));
-                        return Err((125, NULL_SOURCE.into()));
+                    Remote::Failed { reason, memory } => {
+                        slots.log_with_memory("exit", &ticket, None, Some(125), memory.as_ref());
+                        return Err((125, reason));
                     }
-                    match outcome {
-                        Remote::Wait => (),
-                        Remote::Exit { code, memory } => {
-                            slots.log_with_memory(
-                                "exit",
-                                &ticket,
-                                None,
-                                Some(code),
-                                memory.as_ref(),
-                            );
-                            return Ok(code);
-                        }
-                        Remote::Failed { reason, memory } => {
-                            slots.log_with_memory(
-                                "exit",
-                                &ticket,
-                                None,
-                                Some(125),
-                                memory.as_ref(),
-                            );
+                    Remote::Local(fallback) => {
+                        drop(ranked);
+                        let reason = fallback.reason.clone();
+                        ticket.remote = false;
+                        ticket.set_fallback(Some(fallback));
+                        if let Some(source) = &source
+                            && let Err(reason) = verify(slots.route, source)
+                        {
+                            ticket.fallback_reason = Some(reason.clone());
+                            slots.log("exit", &ticket, None, Some(125));
                             return Err((125, reason));
                         }
-                        Remote::Local(fallback) => {
-                            drop(ranked);
-                            let reason = fallback.reason.clone();
-                            ticket.remote = false;
-                            ticket.set_fallback(Some(fallback));
-                            if let Some(source) = &source
-                                && let Err(reason) = verify(slots.route, source)
-                            {
-                                ticket.fallback_reason = Some(reason.clone());
-                                slots.log("exit", &ticket, None, Some(125));
-                                return Err((125, reason));
-                            }
-                            let _queue = slots
-                                .queue_lock(Access::Create)
-                                .map_err(|e| slots.failure(&ticket, e))?;
-                            // A granted remote ticket left the queue. Restore its original age.
-                            if let Some(pending) = &pending {
-                                fs::write(
-                                    &pending.path,
-                                    serde_json::to_vec(&ticket)
-                                        .map_err(|e| slots.failure(&ticket, e))?,
-                                )
-                                .map_err(|e| slots.failure(&ticket, e))?;
-                            } else {
-                                pending = Some(
-                                    slots
-                                        .enqueue(&ticket)
-                                        .map_err(|e| slots.failure(&ticket, e))?,
-                                );
-                            }
-                            slots.log("fallback", &ticket, None, None);
-                            slots.note_local(&reason);
-                            continue;
+                        let _queue = slots
+                            .queue_lock(Access::Create)
+                            .map_err(|e| slots.failure(&ticket, e))?;
+                        // A granted remote ticket left the queue. Restore its original age.
+                        if let Some(pending) = &pending {
+                            fs::write(
+                                &pending.path,
+                                serde_json::to_vec(&ticket)
+                                    .map_err(|e| slots.failure(&ticket, e))?,
+                            )
+                            .map_err(|e| slots.failure(&ticket, e))?;
+                        } else {
+                            pending = Some(
+                                slots
+                                    .enqueue(&ticket)
+                                    .map_err(|e| slots.failure(&ticket, e))?,
+                            );
                         }
+                        slots.log("fallback", &ticket, None, None);
+                        slots.note_local(&reason);
+                        continue;
                     }
                 }
             }
@@ -1448,9 +1456,16 @@ mod tests {
             fallback_reason: None,
             legacy: false,
             malformed: false,
+            deferred: false,
             kind: None,
         }
     }
+
+    const GREEN_PRESSURE: load_repro::Pressure = load_repro::Pressure {
+        mem_available_kib: load_repro::MIN_MEM_AVAILABLE_KIB,
+        io_psi_avg60: 0.0,
+        mem_psi_avg60: 0.0,
+    };
 
     #[test]
     fn yield_priority_expires_at_the_default_cap() {
@@ -1508,7 +1523,7 @@ mod tests {
         ];
         for (text, minutes) in [("2\n", 2), ("\n", 30)] {
             fs::write(&cap_file, text).unwrap();
-            let policy = legacy::policy(&config).unwrap();
+            let policy = legacy::policy_with(&config, || Ok(GREEN_PRESSURE)).unwrap();
             let cap = SECOND + minutes * 60 * SECOND;
             assert_eq!(
                 first_for_slot(&rank(&tickets, &policy, cap - 1), 1)
@@ -1543,7 +1558,7 @@ mod tests {
     fn policy_expires_at_the_epoch_second() {
         let config = SlotConfig::default();
         let mut policy = legacy::policy(&config).unwrap();
-        policy.quiet_until = 2;
+        policy.guard.quiet_until = 2;
         policy.one_until = 3;
         policy.extra_until = 4;
         let tickets = [ticket(0, "nix", "/projects/normal")];
@@ -1557,7 +1572,7 @@ mod tests {
     fn docs_only_and_landing_priority_during_quiet_and_open_admission() {
         let config = SlotConfig::default();
         let mut policy = legacy::policy(&config).unwrap();
-        policy.quiet_until = 100;
+        policy.guard.quiet_until = 100;
         policy.priority_roots.push("/work/quarry".into());
         let mut docs = ticket(2 * SECOND, "nix", "/work/eon-overseer-land-91");
         docs.argv = ["nix", "build", "--no-link", ".#checks.x86_64-linux.lint"]
@@ -1581,7 +1596,7 @@ mod tests {
         assert_eq!(slots_of(4 * SECOND), [1, 2]);
         assert!(slots_of(SECOND).is_empty());
         assert!(slots_of(3 * SECOND).is_empty());
-        policy.quiet_until = 0;
+        policy.guard.quiet_until = 0;
         let open_t = [
             ticket(SECOND, "run", "/work/eon-builder-a"),
             ticket(3 * SECOND, "run", "/work/eon-overseer-land-91"),
@@ -1592,5 +1607,107 @@ mod tests {
             .map(|r| r.ticket.queued_ns)
             .collect();
         assert_eq!(order, [4 * SECOND, 3 * SECOND, SECOND]);
+    }
+
+    #[test]
+    fn standalone_slots_without_legacy_dir_skip_fleet_host_pressure() {
+        let config = SlotConfig::default();
+        let policy = legacy::policy_with(&config, || Err(ErrorKind::NotFound.into())).unwrap();
+        assert!(policy.pressure.is_none());
+        let ordinary = ticket(SECOND, "run", "/projects/normal");
+        assert_eq!(rank([&ordinary], &policy, 2 * SECOND)[0].slots, [1, 2]);
+        let mut remote = ticket(SECOND, "run", "/projects/normal");
+        remote.remote = true;
+        let ranked = rank([&remote], &policy, 2 * SECOND);
+        assert!(remote_ready(&ranked, &remote, &policy, 2 * SECOND));
+    }
+
+    #[test]
+    fn fleet_state_dir_without_legacy_dir_imports_only_quiet_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("pressure-hold-until"), "999\n").unwrap();
+        fs::write(dir.path().join("load-hold-until"), "999\n").unwrap();
+        let mut config = SlotConfig::default();
+        config.quiet.fleet_state_dir = Some(dir.path().into());
+        let ordinary = ticket(SECOND, "run", "/projects/normal");
+        let policy = legacy::policy_with(&config, || Err(ErrorKind::NotFound.into())).unwrap();
+        assert_eq!(policy.guard, load_repro::PolicyState::default());
+        assert_eq!(rank([&ordinary], &policy, 2 * SECOND)[0].slots, [1, 2]);
+        fs::write(dir.path().join("quiet-until"), "10\n").unwrap();
+        let policy = legacy::policy_with(&config, || Err(ErrorKind::NotFound.into())).unwrap();
+        assert_eq!(policy.guard.quiet_until, 10);
+        assert_eq!(policy.guard.pressure_hold_until, 0);
+        assert_eq!(policy.guard.load_hold_until, 0);
+        assert!(rank([&ordinary], &policy, 2 * SECOND)[0].slots.is_empty());
+    }
+
+    #[test]
+    fn native_quiet_exempt_never_bypasses_live_pressure_or_host_guards() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = SlotConfig {
+            legacy_dir: Some(dir.path().into()),
+            ..SlotConfig::default()
+        };
+        let mut exempt = ticket(SECOND, "run", "/projects/normal");
+        exempt.quiet_exempt = true;
+        let mut remote_exempt = ticket(SECOND, "run", "/projects/normal");
+        remote_exempt.quiet_exempt = true;
+        remote_exempt.remote = true;
+
+        // pressure-hold-until = 0, live MemAvailable = 5 GiB -> native quiet-exempt refused.
+        let mut policy = legacy::policy_with(&config, || {
+            Ok(load_repro::Pressure {
+                mem_available_kib: 5 * 1024 * 1024,
+                ..GREEN_PRESSURE
+            })
+        })
+        .unwrap();
+        assert!(rank([&exempt], &policy, 2 * SECOND)[0].slots.is_empty());
+        let r = rank([&remote_exempt], &policy, 2 * SECOND);
+        assert!(!remote_ready(&r, &remote_exempt, &policy, 2 * SECOND));
+
+        // Green live pressure, but pressure-hold-until or load-hold-until active -> refused.
+        policy.pressure = Some(GREEN_PRESSURE);
+        policy.guard.pressure_hold_until = 10;
+        assert!(rank([&exempt], &policy, 2 * SECOND)[0].slots.is_empty());
+        policy.guard.pressure_hold_until = 0;
+        policy.guard.load_hold_until = 10;
+        assert!(rank([&exempt], &policy, 2 * SECOND)[0].slots.is_empty());
+
+        // Valid quiet-until only -> exempt admitted, ordinary held.
+        policy.guard.load_hold_until = 0;
+        policy.guard.quiet_until = 10;
+        assert_eq!(rank([&exempt], &policy, 2 * SECOND)[0].slots, [1, 2]);
+        let r = rank([&remote_exempt], &policy, 2 * SECOND);
+        assert!(remote_ready(&r, &remote_exempt, &policy, 2 * SECOND));
+
+        // Unreadable /proc fails closed for native admission when legacy_dir is set.
+        assert!(legacy::policy_with(&config, || Err(ErrorKind::PermissionDenied.into())).is_err());
+    }
+
+    #[test]
+    fn deferred_legacy_tb_ticket_does_not_block_native_waiters() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = dir.path().join("queue");
+        fs::create_dir_all(&queue).unwrap();
+        let pid = process::id();
+        let start = proc_start(pid).unwrap().unwrap();
+        let legacy_name = format!("1000.{pid}.run");
+        fs::write(queue.join(&legacy_name), format!("{start}\n")).unwrap();
+        fs::write(
+            queue.join(format!("{legacy_name}.tb")),
+            "/tmp/load-repro.lock\n",
+        )
+        .unwrap();
+
+        let legacy_tickets = legacy::tickets(Some(dir.path()));
+        assert_eq!(legacy_tickets.len(), 1);
+        assert!(legacy_tickets[0].deferred);
+        let native = ticket(2000, "run", "/projects/normal");
+        let config = SlotConfig::default();
+        let policy = legacy::policy(&config).unwrap();
+        let ranked = rank([&legacy_tickets[0], &native], &policy, 3000);
+        assert_eq!(first_for_slot(&ranked, 1).unwrap().queued_ns, 2000);
+        assert_eq!(first_for_slot(&ranked, 2).unwrap().queued_ns, 2000);
     }
 }

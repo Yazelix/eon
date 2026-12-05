@@ -481,14 +481,23 @@ Custom popup and headless argv remain your explicit command choices too.
   scheduler honors outstanding legacy tickets, and both versions share the
   locks while the old wrappers drain. The shim translates the old overrides
   to `--front` and `--quiet-exempt`.
-- Rota checks the optional `slots.legacy_dir` policies every five seconds.
+- When `slots.legacy_dir` is configured, rota checks its policies every five
+  seconds, together with live host pressure floors (`MemAvailable < 6 GiB`,
+  `io-psi > 40`, `mem-psi > 10`; unreadable `/proc` fails closed).
   `extra-slot-until` enables slot `count + 1`. `one-slot-until` or a
-  `slot2-stalled` marker narrows all classes to slot 1. `quiet-until` holds
-  new grants except for `--quiet-exempt`, which also jumps ordinary waiters.
-  The timed files contain Unix epoch seconds. A waiter under a directory in
-  `yield-roots` yields on each slot to eligible higher-priority waiters for
-  up to `yield-max-minutes` (default 30 minutes), then resumes FIFO by its
-  original arrival time.
+  `slot2-stalled` marker narrows all classes to slot 1. `pressure-hold-until`
+  and `load-hold-until` hold every new grant, including `--quiet-exempt`;
+  `quiet-until` holds new grants except `--quiet-exempt`, which also jumps
+  ordinary waiters. Legacy queue tickets carrying a sibling `.tb` deferral
+  marker do not block eligible native waiters. The timed files contain Unix
+  epoch seconds. A waiter under a directory in `yield-roots` yields on each
+  slot to eligible higher-priority waiters for up to `yield-max-minutes`
+  (default 30 minutes), then resumes FIFO by its original arrival time.
+- Fleet/experimental (hidden from user `--help`): `rota load-repro` /
+  `eon agent load-repro` provides `check` (shared EON-C43 admission and live
+  pressure evaluation for `ordinary`, `load-repro`, and `quiet-exempt`) and
+  `run` (supervising owned `nice 19` CPU spinners that pause during real quiet
+  grants or host pressure breaches and exit cleanly with the child).
 
 ### Sandboxed slot access
 

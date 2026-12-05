@@ -184,6 +184,9 @@ fn run(
     if args.first().is_some_and(|s| s == "inbox") {
         return crate::inbox::cli(&args[1..], host.program, &load_admission);
     }
+    if args.first().is_some_and(|s| s == "load-repro") {
+        return slots::load_repro::cli(&args[1..], host.program);
+    }
     if args.first().is_some_and(|s| s == "launch") {
         let options = launch::parse(&args[1..])?;
         let result = launch::run(&options, host, &load_admission).map(|()| 0);

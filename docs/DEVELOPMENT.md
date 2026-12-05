@@ -699,9 +699,21 @@ rule applies when comparing `floor`, `orbit` or idle `response` timings.
 Prepare benchmark artifacts before the window.
 
 Run Tier 1 frame invariants, `frames --mode check` and other functional checks,
-the `memory` suite and one-window memory measurements, `response --pressure`
-and other runs that generate their own load, and loaded flake and race
-reproductions at normal resource caps without a quiet-window booking.
+the `memory` suite and one-window memory measurements, and `response --pressure`
+and other runs that generate their own load at normal resource caps without a
+quiet-window booking.
+
+For loaded flake and race reproductions that need CPU load or test concurrency
+above the default 800% CPU quota and 8-thread cap, use the fleet `load-repro`
+class (`HEAVY_CLASS=load-repro`, with optional `HEAVY_LOAD_SPINNERS=<N|auto>`
+owned inside the job scope) instead of requesting a quiet window. `load-repro`
+lifts the per-job CPU quota and default test-thread caps while keeping all
+existing memory caps (`MemoryMax`, `MemorySwapMax=0`, `OOMPolicy=kill`) and
+letting other heavy jobs keep running in parallel. Its owned `nice 19` spinners
+pause automatically during a real quiet grant or when host resource pressure
+floors trip (`MemAvailable < 6 GiB`, `io-psi > 40`, or `mem-psi > 10`) and are
+reaped cleanly on exit. Do not combine `load-repro` with quiet exemption
+(`HEAVY_QUIET_EXEMPT=1`), which stays reserved strictly for granted timing runs.
 
 ### Output regression gate
 

@@ -1378,7 +1378,7 @@ mod tests {
             let pol = super::super::legacy::policy(&sc).unwrap();
             let rk = super::super::rank([&builder, &docs], &pol, t * super::super::SECOND);
             assert!(has_slot(&rk, 2));
-            if pol.quiet_until > t {
+            if pol.guard.quiet_until > t {
                 quiet_docs_ok += 1;
                 assert!(!has_slot(&rk, 1));
             } else {
@@ -1410,7 +1410,9 @@ mod tests {
             let pol = super::super::legacy::policy(&sc).unwrap();
             let rk = super::super::rank([&builder, &wta], &pol, t * super::super::SECOND);
             assert!(
-                pol.quiet_until <= t && rk[0].ticket.queued_ns == 10 && !rk[0].slots.is_empty()
+                pol.guard.quiet_until <= t
+                    && rk[0].ticket.queued_ns == 10
+                    && !rk[0].slots.is_empty()
             );
         }
         assert_eq!(gcount(), g_before);
