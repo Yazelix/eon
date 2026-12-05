@@ -87,6 +87,19 @@ pub(crate) enum SessionOperation {
     },
 }
 
+/// Prepared live-Editor reuse whose RPC runs off the supervisor loop thread.
+#[derive(Debug)]
+pub(crate) struct EditReuse {
+    pub(crate) request_id: String,
+    pub(crate) workspace: String,
+    pub(crate) tab: String,
+    pub(crate) popup: String,
+    pub(crate) endpoint: PathBuf,
+    pub(crate) file: PathBuf,
+    pub(crate) kind: super::editor::ListenerKind,
+    pub(crate) key: PopupKey,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pane {
     id: String,
@@ -992,14 +1005,8 @@ impl WorkspaceSet {
             Option<&Path>,
             bool,
         ) -> Result<super::editor::EditCommand, Failure>,
-        mut reuse: impl FnMut(
-            &Session,
-            &Path,
-            super::editor::ListenerKind,
-            &PopupKey,
-        ) -> Result<(), Failure>,
         mut operate: impl FnMut(SessionOperation) -> Result<(), String>,
-    ) -> Result<(), Failure> {
+    ) -> Result<Option<EditReuse>, Failure> {
         self.reject_duplicate(request_id)?;
         let index = self.caller_workspace(caller)?;
         let allowance = self.allowance(index);
@@ -1026,25 +1033,30 @@ impl WorkspaceSet {
                 let popup = live.ok_or_else(|| {
                     action_error("editor-unavailable", "Editor is no longer live")
                 })?;
-                let displaced = workspace.displaced_transient(target, Some(&popup.id))?;
-                let key = &workspace.definition("editor")?.shortcut;
-                reuse(&popup.session, &file, kind, key)?;
-                if let Some(displaced) = displaced {
-                    workspace.stop_popup(target, displaced, &mut operate)?;
-                }
-                workspace.tabs[target].show_popup(popup.id, false);
-                return Ok(());
+                let key = workspace.definition("editor")?.shortcut.clone();
+                return Ok(Some(EditReuse {
+                    request_id: request_id.to_owned(),
+                    workspace: workspace.id.clone(),
+                    tab: workspace.tabs[target].id.clone(),
+                    popup: popup.id,
+                    endpoint: popup.session.endpoint,
+                    file,
+                    kind,
+                    key,
+                }));
             }
             super::editor::EditCommand::Popup(command) => {
-                return workspace.open_popup(
-                    &mut self.ids,
-                    allowance,
-                    target,
-                    "editor",
-                    &mut |_, _| Ok(command.clone()),
-                    &mut operate,
-                    false,
-                );
+                return workspace
+                    .open_popup(
+                        &mut self.ids,
+                        allowance,
+                        target,
+                        "editor",
+                        &mut |_, _| Ok(command.clone()),
+                        &mut operate,
+                        false,
+                    )
+                    .map(|()| None);
             }
             super::editor::EditCommand::Pane(command) => command,
         };
@@ -1064,7 +1076,33 @@ impl WorkspaceSet {
         {
             workspace.restore(previous);
         }
-        result
+        result.map(|()| None)
+    }
+
+    pub(crate) fn finish_edit_reuse(
+        &mut self,
+        r: &EditReuse,
+        mut operate: impl FnMut(SessionOperation) -> Result<(), String>,
+    ) -> Result<(), Failure> {
+        let miss = || action_error("editor-unavailable", "Editor is no longer live");
+        let ws = self
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id == r.workspace)
+            .ok_or_else(miss)?;
+        let target = ws
+            .tabs
+            .iter()
+            .position(|t| t.id == r.tab)
+            .ok_or_else(miss)?;
+        if !ws.tabs[target].popups.iter().any(|p| p.id == r.popup) {
+            return Err(miss());
+        }
+        if let Some(displaced) = ws.displaced_transient(target, Some(&r.popup))? {
+            ws.stop_popup(target, displaced, &mut operate)?;
+        }
+        ws.tabs[target].show_popup(r.popup.clone(), false);
+        Ok(())
     }
 
     pub(crate) fn apply_action(
@@ -1845,10 +1883,7 @@ impl Workspace {
         }
         if matches!(
             action,
-            Action::CreateColumn
-                | Action::Edit { .. }
-                | Action::CreatePane { .. }
-                | Action::LaunchTab { .. }
+            Action::CreateColumn | Action::CreatePane { .. } | Action::LaunchTab { .. }
         ) {
             ids.check_pane_identity()?;
         }
@@ -1864,7 +1899,6 @@ impl Workspace {
             }
             Action::Workspace(WorkspaceAction::Move(_))
             | Action::MovePaneSideways(_)
-            | Action::Edit { .. }
             | Action::CreatePane { .. } => {
                 let tab = match &action {
                     Action::CreatePane { tab, .. } => tab.as_deref(),
@@ -8750,20 +8784,33 @@ pub(crate) mod tests {
                 let mut set = state.clone();
                 let mut observed = Effects::NONE;
                 let mut reused = false;
-                let result = set.edit(
-                    "drift",
-                    Some(&local),
-                    b"/tmp/f".to_vec(),
-                    |_, _, _, _| Ok(command()),
-                    |_, _, _, _| {
-                        reused = true;
-                        Ok(())
-                    },
-                    |operation| {
-                        record(&mut observed, &operation);
-                        Ok(())
-                    },
-                );
+                let mut rec = |op| {
+                    record(&mut observed, &op);
+                    Ok(())
+                };
+                let result = set
+                    .edit(
+                        "drift",
+                        Some(&local),
+                        b"/tmp/f".to_vec(),
+                        |_, _, _, _| Ok(command()),
+                        &mut rec,
+                    )
+                    .and_then(|reuse| match reuse {
+                        Some(reuse) => {
+                            reused = true;
+                            assert_eq!(
+                                plain
+                                    .clone()
+                                    .finish_edit_reuse(&reuse, |_| panic!())
+                                    .unwrap_err()
+                                    .code,
+                                "editor-unavailable"
+                            );
+                            set.finish_edit_reuse(&reuse, &mut rec)
+                        }
+                        None => Ok(()),
+                    });
                 applied += usize::from(result.is_ok());
                 // Opening a file in Eon's own running Editor is the same act
                 // as starting one on it (ledger, Opus nit 3).
@@ -11813,7 +11860,6 @@ pub(crate) mod tests {
                 Some(&files.session),
                 edit(),
                 |_, _, _, _| Err(action_error("edit-command", "no editor")),
-                |_, _, _, _| panic!("no reuse"),
                 |_| Err("nothing starts".into()),
             )
             .unwrap_err();
@@ -11830,7 +11876,6 @@ pub(crate) mod tests {
                         super::super::editor::ListenerKind::Neovim,
                     ))
                 },
-                |_, _, _, _| panic!("no live Editor can receive a request"),
                 |_| panic!("no terminal starts"),
             )
             .unwrap_err();
@@ -11849,7 +11894,6 @@ pub(crate) mod tests {
                         listener: None,
                     }))
                 },
-                |_, _, _, _| panic!("pane route"),
                 |operation| {
                     started.push(operation);
                     Ok(())

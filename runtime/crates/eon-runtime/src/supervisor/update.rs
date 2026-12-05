@@ -428,6 +428,10 @@ impl SupervisorState {
                 "a session registration is in progress",
             ),
             (
+                !self.edit_queues.is_empty(),
+                "an Editor edit request is in progress",
+            ),
+            (
                 !self.start_pump.is_idle(),
                 "a control client is waiting for a terminal start",
             ),

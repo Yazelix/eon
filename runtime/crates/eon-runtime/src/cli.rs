@@ -1827,9 +1827,8 @@ fn control(
         Ok(resolved) => resolved,
         Err(error) => return report_failure(&error, json),
     };
-    let generation = &resolved.generation;
     let socket = &resolved.socket;
-    let mut confirmed_connection = None;
+    let mut conn = None;
     // Every tab or pane close inspects first, even with --json or --yes, and
     // asks about its own busy or unknown terminals and a final close (EON-C10).
     if let Some(target_label) = close_target_label(&action) {
@@ -1934,8 +1933,21 @@ fn control(
                 json,
             );
         }
-        confirmed_connection = Some(stream);
+        conn = Some(stream);
     }
+    let flags = (json, list, yes);
+    send_control(&resolved, caller, action, conn, flags, write_stdout)
+}
+
+pub(crate) fn send_control(
+    resolved: &super::generation::ResolvedWorkspace,
+    caller: Option<String>,
+    action: Action,
+    confirmed: Option<std::os::unix::net::UnixStream>,
+    (json, list, yes): (bool, bool, bool),
+    write: impl FnOnce(String) -> Result<(), String>,
+) -> Result<i32, String> {
+    let (generation, socket) = (&resolved.generation, &resolved.socket);
     let editing = matches!(action, Action::Edit { .. });
     let creation = match action {
         Action::Workspace(WorkspaceAction::NewWorkspace { .. }) => Some(Creation::Workspace),
@@ -1951,30 +1963,27 @@ fn control(
     );
     let inspecting = !list
         && (explicit_inspection || matches!(action, Action::Workspace(WorkspaceAction::Inspect)));
-    // Opening Editor can stop a transient caller before the reply names its tab.
-    let edited_tab = if editing && let Some(session) = caller.as_deref().and_then(terminal_session)
-    {
+    // Opening or reusing Editor can stop a transient caller or outlive a tab switch.
+    let edited_tab = if editing {
         let before = match inspect(socket, caller.as_deref(), &resolved.label) {
             Ok(snapshot) => snapshot,
             Err(error) => return report_failure(&error, json),
         };
-        let Some(tab) = before.tabs.iter().find(|tab| {
-            tab.panes().any(|pane| pane.session == session)
-                || tab.popups.iter().any(|popup| popup.session == session)
-        }) else {
-            return report_failure(
-                &failure(
-                    "unknown-caller",
-                    format!("terminal {session} is not in window {}", resolved.label),
-                ),
-                json,
-            );
+        let tab = match caller.as_deref().and_then(terminal_session) {
+            Some(session) => match find_caller(&before, Some(session)) {
+                Some((_, tab, _, _)) => tab.to_owned(),
+                None => {
+                    let msg = format!("terminal {session} is not in window {}", resolved.label);
+                    return report_failure(&failure("unknown-caller", msg), json);
+                }
+            },
+            None => before.active_tab,
         };
-        Some(tab.id.clone())
+        Some((before.workspace, tab))
     } else {
         None
     };
-    let response = match match confirmed_connection {
+    let response = match match confirmed {
         Some(stream) => super::control::send_action_on(stream, caller.clone(), action),
         None => send_action_from(Ok(socket), caller.clone(), action),
     } {
@@ -1989,13 +1998,15 @@ fn control(
     let window = resolved.window.as_deref();
     match response {
         ControlResponse::Workspace(Response::Snapshot(snapshot)) => {
+            let target = edited_tab
+                .as_ref()
+                .filter(|(ws, _)| ws == &snapshot.workspace)
+                .map_or(snapshot.active_tab.as_str(), |(_, tab)| tab.as_str());
             let edit_popup = editing
-                && snapshot.tabs.iter().any(|tab| {
-                    let target = tab.id == edited_tab.as_deref().unwrap_or(&snapshot.active_tab);
-                    target
-                        && tab.popups.iter().any(|popup| {
-                            popup.entry == "editor"
-                                && tab.selected_popup.as_deref() == Some(&popup.id)
+                && snapshot.tabs.iter().any(|t| {
+                    t.id == target
+                        && t.popups.iter().any(|p| {
+                            p.entry == "editor" && t.selected_popup.as_deref() == Some(&p.id)
                         })
                 });
             let member = snapshot
@@ -2070,7 +2081,7 @@ fn control(
                 ),
                 None => (None, None, None),
             };
-            write_stdout(if json {
+            write(if json {
                 reply_json(
                     generation,
                     window,
@@ -2134,7 +2145,7 @@ fn control(
         }
         ControlResponse::Workspace(Response::Failure(failure)) => report_failure(&failure, json),
         ControlResponse::Workspace(Response::Ended(ended)) => {
-            write_stdout(if json {
+            write(if json {
                 json_line(&object! {
                     ended: object! { generation: &ended.generation }, generation, window,
                 })
@@ -2147,7 +2158,7 @@ fn control(
             Err("Eon supervisor returned a lifecycle result for a session action".into())
         }
         ControlResponse::Workspace(Response::Text(read)) => {
-            write_stdout(if json {
+            write(if json {
                 reply_json(generation, window, terminal_text_json(&read))
             } else {
                 format!("{}\n", read.text)
@@ -2155,7 +2166,7 @@ fn control(
             Ok(0)
         }
         ControlResponse::Workspace(Response::History(history)) => {
-            write_stdout(if json {
+            write(if json {
                 reply_json(generation, window, terminal_history_json(&history))
             } else {
                 format!("{}\n", history.text)
@@ -2168,7 +2179,7 @@ fn control(
         // `eon pane history --edit` prints nothing but its JSON (EON-C35).
         ControlResponse::Workspace(Response::Editing(editing)) => {
             if json {
-                write_stdout(reply_json(
+                write(reply_json(
                     generation,
                     window,
                     terminal_editing_json(&editing),

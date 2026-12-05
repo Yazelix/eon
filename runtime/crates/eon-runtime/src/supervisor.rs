@@ -1790,6 +1790,7 @@ fn service(
                 if state.stopping.is_none() {
                     reconcile(&mut state, inputs, config);
                 }
+                state.poll_pending_edits();
 
                 // An incomplete Stop keeps its owner for a retry, even with no
                 // tracked terminal left, such as a final close whose untracked
@@ -1883,8 +1884,15 @@ fn service(
                             .attach(stream, *subscriber, Instant::now());
                     }
                     Accepted::Deferred(stream) => {
-                        if let Some(RegistryPending::Action {
-                            stream: pending, ..
+                        if let Some(slot) = state
+                            .edit_queues
+                            .iter_mut()
+                            .find_map(|q| q.streams.iter_mut().rev().find(|s| s.is_none()))
+                        {
+                            *slot = Some(stream);
+                        } else if let Some(RegistryPending::Action {
+                            stream: pending @ None,
+                            ..
                         }) = &mut state.registry_pending
                         {
                             *pending = Some(stream);
@@ -1907,6 +1915,9 @@ fn service(
     state.subscribers.end(generation);
     // Held clients read EOF with the listener, before Venus and notices close.
     state.start_pump = StartPump::default();
+    for q in state.edit_queues.drain(..) {
+        fail_edits(q.streams, "window closed while waiting for Editor");
+    }
     drop(preflight);
     drop(update_listener);
     let ControlListener(listener, pending) = control_listener;
@@ -2036,6 +2047,7 @@ struct SupervisorState {
     /// Scrollback popups' private snapshots (EON-C10).
     scrollback: Snapshots,
     editor_sockets: Sockets,
+    edit_queues: Vec<EditorQueue>,
     pair_dispatches: pair::Dispatches,
     visits: Vec<thread::JoinHandle<()>>,
     log: Arc<DiagnosticLog>,
@@ -2138,9 +2150,85 @@ impl SupervisorState {
             notices: notification::Notices::new(settings.notices),
             scrollback,
             editor_sockets,
+            edit_queues: Vec::new(),
             pair_dispatches: pair::Dispatches::default(),
             visits: Vec::new(),
             log,
+        }
+    }
+}
+
+/// Per-editor FIFO queue running live-Editor reuse RPCs off the loop thread (eon-gmk3d).
+struct EditorQueue {
+    endpoint: PathBuf,
+    tx: std::sync::mpsc::Sender<workspace::EditReuse>,
+    rx: std::sync::mpsc::Receiver<(workspace::EditReuse, Result<(), Failure>)>,
+    streams: std::collections::VecDeque<Option<UnixStream>>,
+}
+
+#[cfg(test)]
+fn pending_edit_queue() -> EditorQueue {
+    let ((tx, _), (_, rx)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+    EditorQueue {
+        endpoint: PathBuf::new(),
+        tx,
+        rx,
+        streams: Default::default(),
+    }
+}
+
+fn enqueue_edit_reuse(
+    queues: &mut Vec<EditorQueue>,
+    reuse: workspace::EditReuse,
+) -> Result<(), Failure> {
+    let idx = match queues.iter().position(|q| q.endpoint == reuse.endpoint) {
+        Some(idx) => idx,
+        None => {
+            let (tx, jobs) = std::sync::mpsc::channel::<workspace::EditReuse>();
+            let (done, rx) = std::sync::mpsc::channel();
+            let spawn = thread::Builder::new()
+                .name("eon-editor-reuse".into())
+                .spawn(move || {
+                    while let Ok(r) = jobs.recv() {
+                        let res =
+                            editor::reuse(&r.endpoint, &r.file, &r.request_id, r.kind, &r.key);
+                        if done.send((r, res)).is_err() {
+                            break;
+                        }
+                    }
+                });
+            spawn.map_err(|e| failure("editor-unavailable", format!("Editor worker: {e}")))?;
+            let (endpoint, streams) = (reuse.endpoint.clone(), Default::default());
+            queues.push(EditorQueue {
+                endpoint,
+                tx,
+                rx,
+                streams,
+            });
+            queues.len() - 1
+        }
+    };
+    queues[idx]
+        .tx
+        .send(reuse)
+        .map_err(|_| failure("editor-unavailable", "Editor worker failed"))?;
+    queues[idx].streams.push_back(None);
+    Ok(())
+}
+
+fn fail_edits(streams: impl IntoIterator<Item = Option<UnixStream>>, detail: &str) {
+    for stream in streams.into_iter().flatten() {
+        let reply = Response::Failure(failure("editor-unavailable", detail));
+        super::control::complete(stream, ControlResponse::Workspace(reply));
+    }
+}
+
+fn hide_unshown_pairs(workspace: &WorkspaceSet, sessions: &[RunningSession], log: &DiagnosticLog) {
+    if pair::any_pending() {
+        for (session, shown) in workspace.pairs() {
+            if !shown && let Some(running) = sessions.iter().find(|item| item.id == session) {
+                pair::hide(&pair::marker(&running.endpoint), log);
+            }
         }
     }
 }
@@ -2240,6 +2328,48 @@ impl SupervisorState {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Completes finished off-loop Editor reuses and drops idle per-editor workers.
+    fn poll_pending_edits(&mut self) {
+        let mut finished = Vec::new();
+        self.edit_queues.retain_mut(|q| {
+            loop {
+                match q.rx.try_recv() {
+                    Ok((r, outcome)) => {
+                        finished.push((r, q.streams.pop_front().flatten(), outcome));
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return !q.streams.is_empty(),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        fail_edits(q.streams.drain(..), "Editor worker failed");
+                        return false;
+                    }
+                }
+            }
+        });
+        for (reuse, stream, outcome) in finished {
+            let reply = outcome
+                .and_then(|()| {
+                    if self.stopping.is_some() {
+                        return Err(failure("stop-incomplete", "window is stopping"));
+                    }
+                    let missing = || failure("editor-unavailable", "Editor is no longer live");
+                    let ws = self.workspaces.as_mut().ok_or_else(missing)?;
+                    ws.finish_edit_reuse(&reuse, |op| match op {
+                        SessionOperation::Stop(id) => {
+                            stop_owned_session(&mut self.sessions, &id, &self.log).map(|_| ())
+                        }
+                        other => unreachable!("finish_edit_reuse only stops popups: {other:?}"),
+                    })?;
+                    hide_unshown_pairs(ws, &self.sessions, &self.log);
+                    self.workspace_snapshot_in(Some(&reuse.workspace))
+                })
+                .map_or_else(Response::Failure, Response::Snapshot);
+            self.serve_subscribers(Instant::now());
+            if let Some(stream) = stream {
+                super::control::complete(stream, ControlResponse::Workspace(reply));
+            }
         }
     }
 
@@ -4194,6 +4324,13 @@ fn dispatch_as(
     state.start_pump.disarm();
     super::diagnostics::bench_trace("dispatch_end", "");
     state.serve_subscribers(Instant::now());
+    if state
+        .edit_queues
+        .iter()
+        .any(|q| q.streams.back().is_some_and(Option::is_none))
+    {
+        return Dispatched::Deferred;
+    }
     reply.into()
 }
 
@@ -4765,13 +4902,24 @@ fn dispatch_registered_request(
                 });
             let dismissal = workspace.paneless_dismissal(caller.as_deref(), &action);
             let venus = state.venus.as_ref().and_then(|venus| venus.name);
-            let component_generation = &state.component_generation;
-            let sessions = &mut state.sessions;
-            let failed_starts = &mut state.failed_starts;
-            let start_pump = &mut state.start_pump;
-            let initial_child = &mut state.initial_child;
-            let editor_sockets = &mut state.editor_sockets;
-            let log = &state.log;
+            let mut operate = |operation| {
+                mark_before_start(snapshot.as_ref(), &mut marked, operation, |operation| {
+                    apply_session_operation(
+                        inputs,
+                        config,
+                        &state.log,
+                        &state.component_generation,
+                        &mut state.sessions,
+                        &mut state.failed_starts,
+                        &mut state.start_pump,
+                        &mut state.initial_child,
+                        &mut state.editor_sockets,
+                        operation,
+                        PairStart::Later,
+                        venus,
+                    )
+                })
+            };
             let result = match (&jump, &action) {
                 (Some((target_workspace, _)), Action::FocusAttention { tab, target }) => workspace
                     .jump(
@@ -4781,94 +4929,56 @@ fn dispatch_registered_request(
                         tab,
                         target,
                     ),
-                (_, Action::Edit { file }) => workspace.edit(
-                    &request.id,
-                    caller.as_deref(),
-                    file.clone(),
-                    |directory, file, live, available| {
-                        managed_environment::prepare_edit(
-                            config,
-                            &inputs.defaults,
-                            &inputs.managed,
-                            directory,
-                            file,
-                            live,
-                            available,
-                            Some(log),
-                        )
-                    },
-                    |session, file, kind, key| {
-                        editor::reuse(&session.endpoint, file, &request.id, kind, key)
-                    },
-                    |operation| {
-                        apply_session_operation(
-                            inputs,
-                            config,
-                            log,
-                            component_generation,
-                            sessions,
-                            failed_starts,
-                            start_pump,
-                            initial_child,
-                            editor_sockets,
-                            operation,
-                            PairStart::Later,
-                            venus,
-                        )
-                    },
-                ),
+                (_, Action::Edit { file }) => workspace
+                    .edit(
+                        &request.id,
+                        caller.as_deref(),
+                        file.clone(),
+                        |directory, file, live, available| {
+                            managed_environment::prepare_edit(
+                                config,
+                                &inputs.defaults,
+                                &inputs.managed,
+                                directory,
+                                file,
+                                live,
+                                available,
+                                Some(&state.log),
+                            )
+                        },
+                        &mut operate,
+                    )
+                    .and_then(|reuse| match reuse {
+                        Some(reuse) => enqueue_edit_reuse(&mut state.edit_queues, reuse),
+                        None => Ok(()),
+                    }),
                 _ => workspace.apply_action(
                     &request.id,
                     caller.as_deref(),
                     action,
                     registration,
                     |command, directory| {
-                        let argv = managed_environment::prepare_popup_command(
+                        managed_environment::prepare_popup_command(
                             &snapshot_command(command, snapshot.as_ref()),
                             &inputs.managed,
                             directory,
                             config,
                             &inputs.defaults,
-                            Some(log),
-                        )?;
-                        Ok(argv)
+                            Some(&state.log),
+                        )
                     },
-                    |operation| {
-                        mark_before_start(snapshot.as_ref(), &mut marked, operation, |operation| {
-                            apply_session_operation(
-                                inputs,
-                                config,
-                                log,
-                                component_generation,
-                                sessions,
-                                failed_starts,
-                                start_pump,
-                                initial_child,
-                                editor_sockets,
-                                operation,
-                                PairStart::Later,
-                                venus,
-                            )
-                        })
-                    },
+                    &mut operate,
                 ),
             };
-            if pair::any_pending() {
-                for (session, shown) in workspace.pairs() {
-                    if !shown && let Some(running) = sessions.iter().find(|item| item.id == session)
-                    {
-                        pair::hide(&pair::marker(&running.endpoint), log);
-                    }
-                }
-            }
+            hide_unshown_pairs(workspace, &state.sessions, &state.log);
             if let Some(snapshot) = snapshot {
                 settle_snapshot(
                     &mut state.scrollback,
                     snapshot,
                     marked,
                     result.is_ok(),
-                    sessions,
-                    log,
+                    &state.sessions,
+                    &state.log,
                 );
             }
             if result.is_ok()
@@ -4877,9 +4987,9 @@ fn dispatch_registered_request(
                 if let Some(marker) = pair
                     && let Err(error) = pair::quick_search_settled(&marker)
                 {
-                    log.record(&error);
+                    state.log.record(&error);
                 }
-                record_visit(inputs, config, log, &directory, &mut state.visits);
+                record_visit(inputs, config, &state.log, &directory, &mut state.visits);
             }
             if result.is_ok()
                 && let Some((switch, id, session, marker)) = pair_switch
@@ -4887,22 +4997,28 @@ fn dispatch_registered_request(
                 let ya = inputs.managed.shell_bin.as_ref().map(|bin| bin.join("ya"));
                 state
                     .pair_dispatches
-                    .run(switch, ya.as_deref(), id, marker, log);
+                    .run(switch, ya.as_deref(), id, marker, &state.log);
                 // A quick search already up is left in this turn, as the
                 // picker's Enter is pressed in it; one still starting waits
                 // for later turns.
                 if switch == pair::Switch::LeaveQuickSearch
-                    && let Some(running) = sessions.iter_mut().find(|running| running.id == session)
+                    && let Some(running) = state
+                        .sessions
+                        .iter_mut()
+                        .find(|running| running.id == session)
                 {
-                    pair::drive_leave(running, true, Instant::now(), log);
+                    pair::drive_leave(running, true, Instant::now(), &state.log);
                 }
             }
             if result.is_ok()
                 && let Some(picker) = picker_confirm
-                && let Some(session) = sessions.iter_mut().find(|session| session.id == picker)
-                && let Err(error) = sessions::send_input(session, LeaseInput::Enter, 0, log)
+                && let Some(session) = state
+                    .sessions
+                    .iter_mut()
+                    .find(|session| session.id == picker)
+                && let Err(error) = sessions::send_input(session, LeaseInput::Enter, 0, &state.log)
             {
-                log.record(&format!(
+                state.log.record(&format!(
                     "session picker {picker} did not take its key: {}",
                     error.detail
                 ));
@@ -4935,31 +5051,22 @@ fn dispatch_registered_request(
             {
                 state.settle_paneless(&[tab], false);
             }
-            match result {
-                Ok(()) if ended => closed(scoped_close_response(
-                    state,
-                    runtime,
-                    generation,
-                    "popup-stop",
-                    reply_workspace.as_deref(),
-                )),
-                Ok(()) => (
-                    ControlResponse::Workspace(
-                        match state.workspace_snapshot_in(reply_workspace.as_deref()) {
-                            Ok(snapshot) => Response::Snapshot(snapshot),
-                            Err(error) => Response::Failure(error),
-                        },
-                    ),
-                    false,
-                ),
-                Err(error) => (
-                    ControlResponse::Workspace(Response::Failure(failure(
-                        error.code,
-                        error.detail,
-                    ))),
-                    false,
-                ),
-            }
+            let reply = match result {
+                Ok(()) if ended => {
+                    return closed(scoped_close_response(
+                        state,
+                        runtime,
+                        generation,
+                        "popup-stop",
+                        reply_workspace.as_deref(),
+                    ));
+                }
+                Ok(()) => state
+                    .workspace_snapshot_in(reply_workspace.as_deref())
+                    .map_or_else(Response::Failure, Response::Snapshot),
+                Err(error) => Response::Failure(error),
+            };
+            (ControlResponse::Workspace(reply), false)
         }
     }
 }
@@ -9355,6 +9462,7 @@ mod tests {
             subscribers: crate::subscriptions::Subscribers::new("g1-test"),
             scrollback: Snapshots::new(&root.join("scrollback")),
             editor_sockets: Sockets::default(),
+            edit_queues: Vec::new(),
             pair_dispatches: crate::pair::Dispatches::default(),
             visits: Vec::new(),
             log: DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon"),
@@ -9372,7 +9480,7 @@ mod tests {
         let workspace = WorkspaceSet::with_recovered_sessions(
             root.to_owned(),
             root.to_owned(),
-            None,
+            Some(root.to_owned()),
             vec![(
                 1,
                 Session {
@@ -9503,9 +9611,14 @@ mod tests {
         let mut catalog = crate::fixtures::inputs().defaults.popups;
         let mut scrollback = catalog.entries[0].clone();
         scrollback.id = "scrollback".into();
+        scrollback.shortcut = eon_workspace_protocol::v51::PopupKey::Unbound;
         scrollback.command = crate::managed_environment::PopupCommand::Scrollback;
         scrollback.keep_alive = false;
         catalog.entries.push(scrollback);
+        let mut editor = catalog.entries[1].clone();
+        editor.id = "editor".into();
+        editor.shortcut = eon_workspace_protocol::v51::PopupKey::Unbound;
+        catalog.entries.push(editor);
         catalog
     }
 
@@ -12748,5 +12861,180 @@ rows = 30
         )
         .unwrap();
         assert_eq!(reader.join().unwrap(), expected);
+    }
+
+    #[test]
+    fn hung_editor_reuse_does_not_stall_window_actions_and_serializes_same_editor() {
+        use crate::cli::send_control;
+        use crate::editor::ListenerKind::Neovim;
+        use WorkspaceAction::{FocusId, Inspect, NewWorkspace, SwitchWorkspace};
+        use eon_workspace_protocol::v51 as p;
+        use std::{io, io::Write, os::unix::net::UnixListener, sync::mpsc};
+
+        let root = TempDir::private();
+        let inputs = crate::fixtures::inputs();
+        let t5 = Duration::from_secs(5);
+        let (mut state, pane_peer, _) = leased_window(&root);
+        let mut peers = vec![pane_peer, lease_test_popup(&mut state, &root, "editor")];
+        let dir = root.as_os_str().as_encoded_bytes().to_vec();
+        let tab2 = Action::LaunchTab {
+            directory: dir,
+            focus: false,
+            argv: vec![],
+        };
+        let ws2 = Action::Workspace(NewWorkspace {
+            name: None,
+            focus: false,
+        });
+        for (id, act, n) in [("t2", tab2, 3), ("s2", ws2, 4)] {
+            let ws = state.workspaces.as_mut().unwrap();
+            ws.dispatch(id, None, act, crate::workspace::tests::prepared, |_| Ok(()))
+                .unwrap();
+            let reason = orbit_protocol::management::TerminationReason::NaturalExit;
+            let (s, peer, _) = sessions::tests::tombstoned_session(&root, n, reason);
+            state.sessions.push(s);
+            peers.push(peer);
+        }
+        let snap0 = state.workspace_snapshot().unwrap();
+        let pop = snap0.tabs[0].popups[0].id.clone();
+        let ep = &state.sessions[1].endpoint;
+        let sock = Sockets::default().prepare(ep, &[], Neovim).unwrap();
+        let listener = UnixListener::bind(sock).unwrap();
+        let ((ready_tx, ready_rx), (go_tx, go_rx)) = (mpsc::channel(), mpsc::channel());
+        let editor = std::thread::spawn(move || {
+            let accept_req = |end: &[u8]| {
+                let (mut s, _) = listener.accept().unwrap();
+                s.set_read_timeout(Some(t5)).unwrap();
+                let (mut buf, mut chunk) = (Vec::new(), [0; 512]);
+                while !buf.ends_with(end) {
+                    let n = s.read(&mut chunk).unwrap();
+                    assert!(n > 0);
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                s
+            };
+            let ok = b"\x94\x01\x01\xc0\xc3";
+            let hung = accept_req(b"/a.rs\xc0\xc0");
+            let _ = ready_tx.send(());
+            let mut first = accept_req(b"/first.rs\xc0\xc0");
+            let _ = ready_tx.send(());
+            if go_rx.recv_timeout(t5).is_err() {
+                return;
+            }
+            listener.set_nonblocking(true).unwrap();
+            assert!(listener.accept().is_err(), "second edit raced first");
+            listener.set_nonblocking(false).unwrap();
+            first.write_all(ok).unwrap();
+            let mut second = accept_req(b"/second.rs\xc0\xc0");
+            if go_rx.recv_timeout(t5).is_ok() {
+                second.write_all(ok).unwrap();
+            }
+            drop(hung);
+        });
+        let eon_sock = root.join("eon.sock");
+        let control = super::ControlListener::bind(&eon_sock).unwrap();
+        let lock = super::lock_supervisor_lifecycle(&root.join("lifecycle.lock")).unwrap();
+        let log = std::sync::Arc::clone(&state.log);
+        let client = std::thread::spawn(move || {
+            let _peers = peers;
+            let send = |id: &str, action| {
+                let mut s = UnixStream::connect(&eon_sock).unwrap();
+                let r = super::Request {
+                    id: id.into(),
+                    caller: None,
+                    action,
+                };
+                s.write_all(&p::encode_request(&r).unwrap()).unwrap();
+                s
+            };
+            let reply = |mut s: UnixStream| {
+                let mut buf = vec![0; p::HEADER_BYTES];
+                s.read_exact(&mut buf).unwrap();
+                buf.resize(p::declared_message_len(&buf).unwrap(), 0);
+                s.read_exact(&mut buf[p::HEADER_BYTES..]).unwrap();
+                p::decode_response(&buf).unwrap()
+            };
+            let snap = |r| match r {
+                super::Response::Snapshot(s) => s,
+                other => panic!("expected snapshot: {other:?}"),
+            };
+            let req = |id, action| snap(reply(send(id, action)));
+            let edit = |f: &[u8]| Action::Edit { file: f.to_vec() };
+            let toggle = || Action::InvokePopup {
+                tab: "t1".into(),
+                entry: "editor".into(),
+                expected_instance: Some(pop.clone()),
+                intent: p::InvokeIntent::Toggle,
+            };
+            let shown = |s: &p::Snapshot| s.tabs[0].selected_popup.as_deref() == Some(pop.as_str());
+            req("hide", toggle());
+            let mut edit1 = send("edit-1", edit(b"/a.rs"));
+            ready_rx.recv_timeout(t5).unwrap();
+            let started = Instant::now();
+            let toggled = req("toggle", toggle());
+            let (ms, dt) = (Duration::from_millis(100), started.elapsed());
+            assert!(dt < ms && shown(&toggled), "toggle stalled: {dt:?}");
+            edit1.set_nonblocking(true).unwrap();
+            assert!(edit1.read(&mut [0]).unwrap_err().kind() == io::ErrorKind::WouldBlock);
+            edit1.set_nonblocking(false).unwrap();
+            let super::Response::Failure(e) = reply(edit1) else {
+                panic!("expected timeout")
+            };
+            assert_eq!(e.code, "editor-unresponsive");
+            assert!(e.detail.contains("may be waiting for input"));
+            req("hide2", toggle());
+            let res = crate::generation::ResolvedWorkspace {
+                generation: ADMISSION_GENERATION.into(),
+                window: None,
+                label: "default".into(),
+                socket: eon_sock.clone(),
+            };
+            let edit2 = std::thread::spawn(move || {
+                let mut out = String::new();
+                let f = (true, false, false);
+                let act = edit(b"/first.rs");
+                let rc = send_control(&res, None, act, None, f, |s| {
+                    out = s;
+                    Ok(())
+                });
+                assert_eq!(rc.unwrap(), 0);
+                out
+            });
+            ready_rx.recv_timeout(t5).unwrap();
+            let edit3 = send("edit-3", edit(b"/second.rs"));
+            req("sync", Action::Workspace(Inspect));
+            req("sw-t2", Action::Workspace(FocusId("t2".into())));
+            go_tx.send(()).unwrap();
+            let out2 = edit2.join().unwrap();
+            let j: serde_json::Value = serde_json::from_str(&out2).unwrap();
+            let t = &j["tabs"];
+            assert!(j["session"] == "s1" && j["active_tab"] == "t2");
+            assert!(t[0]["selected_popup"] == pop.as_str() && t[1]["selected_popup"].is_null());
+            assert!(j.get("created").is_none(), "CLI reported created: {out2}");
+            req("sw-t1", Action::Workspace(FocusId("t1".into())));
+            req("hide3", toggle());
+            let workspace = p::WorkspaceTarget::Selector("s2".into());
+            req("sw-s2", Action::Workspace(SwitchWorkspace { workspace }));
+            go_tx.send(()).unwrap();
+            let r3 = snap(reply(edit3));
+            assert!(r3.workspace == "s1" && r3.active_workspace == "s2" && shown(&r3));
+        });
+        super::service(
+            &inputs,
+            &root,
+            &lock,
+            &root,
+            ADMISSION_GENERATION,
+            LaunchMode::Workspace,
+            &log,
+            state,
+            control,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        client.join().unwrap();
+        editor.join().unwrap();
     }
 }

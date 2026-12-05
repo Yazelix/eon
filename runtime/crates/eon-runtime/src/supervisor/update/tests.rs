@@ -394,6 +394,11 @@ fn export_refuses_unsettled_snapshots_and_editor_sockets() {
         },
         |window, ()| window.state.editor_sockets = Sockets::default(),
     );
+    refuses(
+        "an Editor edit request is in progress",
+        |w| w.state.edit_queues.push(super::super::pending_edit_queue()),
+        |w, ()| w.state.edit_queues.clear(),
+    );
     // A listener whose terminal is a live row is settled.
     let mut window = recovered(&[1]);
     let endpoint = window.row("terminal-1").endpoint.clone();
