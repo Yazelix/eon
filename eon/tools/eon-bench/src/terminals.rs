@@ -12,6 +12,7 @@ use crate::{
 };
 use std::{
     fs,
+    ops::ControlFlow,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -896,6 +897,66 @@ impl From<&str> for SampleFailure {
     }
 }
 
+type SampleResult<T = ()> = std::result::Result<T, SampleFailure>;
+#[derive(Default)]
+struct Startup {
+    last_check: Option<Duration>,
+    settled: Option<Duration>,
+    pending_go: Option<(u64, i64, i64)>,
+}
+fn startup_step(
+    state: &mut Startup,
+    dir: &Path,
+    now: Duration,
+    ready: bool,
+    mut sway_cmd: impl FnMut(&[&str]) -> Result<Value>,
+    wait_load: impl FnOnce() -> SampleResult<f64>,
+) -> SampleResult<ControlFlow<(u64, i64, i64), Duration>> {
+    let (target, ms) = ((ROWS as i64, COLS as i64), Duration::from_millis);
+    if let Some(native) = state.pending_go {
+        if dir.join("grid.go").exists() || dir.join("done").exists() {
+            return Ok(ControlFlow::Break(native));
+        }
+        if dir.join("go").exists() {
+            return Ok(ControlFlow::Continue(ms(10)));
+        }
+        *state = Startup::default();
+    }
+    if matches!(state.last_check, Some(t) if now.saturating_sub(t) <= ms(150)) {
+        return Ok(ControlFlow::Continue(ms(20)));
+    }
+    state.last_check = Some(now);
+    let native = window(&sway_cmd(&["-t", "get_tree", "-r"])?);
+    let read = || grid(&fs::read_to_string(dir.join("grid")).ok()?).ok();
+    let actual = read();
+    let ready = ready && dir.join("ready").exists() && actual == Some(target);
+    if let Some(win) = native.filter(|_| ready) {
+        if now.saturating_sub(*state.settled.get_or_insert(now)) >= Duration::from_secs(1) {
+            wait_load()?;
+            if read() == Some(target) {
+                child::publish(&dir.join("go"), "")?;
+                state.pending_go = Some(win);
+            } else {
+                *state = Startup::default();
+            }
+            return Ok(ControlFlow::Continue(ms(10)));
+        }
+    } else {
+        state.settled = None;
+    }
+    if let (Some((rows, cols)), Some((id, width, height))) = (actual, native)
+        && (rows, cols) != target
+    {
+        // DejaVu at 16px: use the observed grid for correction; the child is the oracle.
+        let width = (width + (COLS as i64 - cols) * 10).clamp(100, 1260);
+        let height = (height + (ROWS as i64 - rows) * 19).clamp(100, 780);
+        sway_cmd(&[&format!(
+            "[con_id={id}] resize set width {width} px height {height} px, move position center"
+        )])?;
+    }
+    Ok(ControlFlow::Continue(ms(20)))
+}
+
 fn sample(
     options: &Options,
     dir: &Path,
@@ -904,7 +965,7 @@ fn sample(
     workload: &str,
     font: &Path,
     kitten_path: &Path,
-) -> std::result::Result<(f64, u64, Value), SampleFailure> {
+) -> SampleResult<(f64, u64, Value)> {
     let deadline = Instant::now() + options.deadline;
     let mut launch = Headless::new(dir, &options.eon, WindowMode::Floating)?;
     let outcome = sample_run(
@@ -941,7 +1002,7 @@ fn sample_run(
     workload: &str,
     paths: (&Path, &Path),
     deadline: Instant,
-) -> std::result::Result<(f64, u64, Value), SampleFailure> {
+) -> SampleResult<(f64, u64, Value)> {
     let dir = launch.out.clone();
     let dir = dir.as_path();
     let (font, kitten_path) = paths;
@@ -1282,36 +1343,30 @@ fn sample_run(
     }
     let app_index = launch.processes.children.len() - 1;
     let gpu = if name == "eon" {
-        Some(
-            read(&options.settings.out.join("adapter/result.json"))?
-                .get("venus_gpu")
-                .and_then(Value::as_str)
-                .ok_or("missing preflight GPU identity")?
-                .to_owned(),
-        )
+        let value = read(&options.settings.out.join("adapter/result.json"))?
+            .get("venus_gpu")
+            .and_then(Value::as_str)
+            .ok_or("missing preflight GPU identity")?
+            .to_owned();
+        if value.starts_with("software=true ") != (options.renderer.0 == "lavapipe") {
+            return Err(format!("renderer mismatch: {value}").into());
+        }
+        Some(value)
     } else {
         None
     };
-    let mut last_resize = Instant::now() - Duration::from_secs(1);
-    let mut herdr_request: Option<usize> = None;
-    let mut herdr_issued = false;
-    let mut herdr_ready = false;
-    let mut dismissed = false;
-    let mut settled = None;
+    let (start, mut startup) = (Instant::now(), Startup::default());
+    let (mut herdr_request, mut herdr_issued, mut herdr_ready, mut dismissed) =
+        (None, false, false, false);
     let (window_id, window_width, window_height) = loop {
         suite::interrupt::check()?;
         if Instant::now() >= deadline {
             return Err("terminal never reported an 80x24 grid before deadline".into());
         }
-        if launch
-            .processes
-            .children
-            .get_mut(app_index)
-            .ok_or("missing terminal process")?
+        let status = launch.processes.children[app_index]
             .try_wait()
-            .map_err(error)?
-            .is_some()
-        {
+            .map_err(error)?;
+        if !dir.join("done").exists() && status.is_some() {
             return Err(
                 "terminal exited before the workload was ready; see terminal.log/eon.log".into(),
             );
@@ -1380,53 +1435,21 @@ fn sample_run(
                 Err(e) => fs::write(dir.join("startup-probe.log"), e).map_err(error)?,
             }
         }
-        if last_resize.elapsed() > Duration::from_millis(150) {
-            let native = window(&sway(launch, deadline, &["-t", "get_tree", "-r"])?);
-            let actual = fs::read_to_string(dir.join("grid"))
-                .ok()
-                .and_then(|s| grid(&s).ok());
-            if dir.join("ready").exists()
-                && native.is_some()
-                && actual == Some((ROWS as i64, COLS as i64))
-                && (name != "eon" || gpu.is_some())
-                && (name != "herdr-app" || herdr_ready)
-            {
-                let since = settled.get_or_insert_with(Instant::now);
-                if since.elapsed() >= Duration::from_secs(1) {
-                    break native.ok_or("native window disappeared")?;
-                }
-            } else {
-                settled = None;
-            }
-            if let Ok(actual) = fs::read_to_string(dir.join("grid"))
-                && let Ok((rows, cols)) = grid(&actual)
-                && (rows, cols) != (ROWS as i64, COLS as i64)
-                && let Some((id, width, height)) = native
-            {
-                // DejaVu at 16px: use the observed grid for correction; the child is the oracle.
-                let width = (width + (COLS as i64 - cols) * 10).clamp(100, 1260);
-                let height = (height + (ROWS as i64 - rows) * 19).clamp(100, 780);
-                sway(
-                    launch,
-                    deadline,
-                    &[&format!(
-                        "[con_id={id}] resize set width {width} px height {height} px, move position center"
-                    )],
-                )?;
-            }
-            last_resize = Instant::now();
+        match startup_step(
+            &mut startup,
+            dir,
+            start.elapsed(),
+            (name != "eon" || dismissed) && (name != "herdr-app" || herdr_ready),
+            |args| sway(launch, deadline, args),
+            || {
+                suite::wait_for_load_until("terminals", &options.settings, deadline)
+                    .map_err(SampleFailure::Environment)
+            },
+        )? {
+            ControlFlow::Break(native) => break native,
+            ControlFlow::Continue(delay) => std::thread::sleep(delay.min(remaining(deadline)?)),
         }
-        std::thread::sleep(Duration::from_millis(20).min(remaining(deadline)?));
     };
-    if name == "eon" {
-        let gpu_value = gpu.as_deref().ok_or("Venus provided no GPU identity")?;
-        if gpu_value.starts_with("software=true ") != (options.renderer.0 == "lavapipe") {
-            return Err(format!("renderer mismatch: {gpu_value}").into());
-        }
-    }
-    suite::wait_for_load_until("terminals", &options.settings, deadline)
-        .map_err(SampleFailure::Environment)?;
-    child::publish(&dir.join("go"), "")?;
     while !dir.join("done").exists() {
         suite::interrupt::check()?;
         if Instant::now() >= deadline {
@@ -1987,6 +2010,66 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(5));
         assert!(remaining(deadline).is_err());
         drop(launch);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn startup_and_child_resettle_after_setup_load_and_go_resizes() {
+        let (dir, g) = (tempdir(), (24, 80));
+        let (report, go) = (dir.join("grid"), dir.join("go"));
+        let (ms, s) = (Duration::from_millis, Duration::from_secs);
+        child::publish(&dir.join("ready"), "1").unwrap();
+        child::publish(&report, "Some((24, 80))").unwrap();
+        let (mut state, mut now, mut w, mut h) = (Startup::default(), Duration::ZERO, 856, 565);
+        let (mut loads, mut resizes, mut ack_waits, mut injected) = (0, 0, 0, false);
+        let cell = std::cell::Cell::new(Some((22, 81)));
+        let mut step = || {
+            let sway = |args: &[&str]| {
+                if args[0] == "-t" {
+                    return Value::parse(&format!(
+                        r#"{{"id":5,"app_id":"eon","rect":{{"width":{w},"height":{h}}}}}"#
+                    ));
+                }
+                let want = [(846, 603), (836, 641), (826, 679)][resizes];
+                assert!(args[0].contains(&format!("width {} px height {} px", want.0, want.1)));
+                (resizes, (w, h)) = (resizes + 1, want);
+                cell.set(Some(g));
+                Ok(Value::Null)
+            };
+            let out = startup_step(&mut state, &dir, now, now >= s(2), sway, || {
+                assert!(now >= s(3));
+                loads += 1;
+                if loads == 1 {
+                    cell.set(Some((22, 81)));
+                    child::publish(&report, "Some((22, 81))")?;
+                }
+                Ok(0.0)
+            });
+            let out = out.ok().unwrap();
+            if let ControlFlow::Continue(delay) = out {
+                assert!(!go.exists() || delay == ms(10));
+                ack_waits += u32::from(go.exists());
+                now += delay;
+                assert!(now < s(25));
+            }
+            out
+        };
+        let tick = || {
+            assert!(matches!(step(), ControlFlow::Continue(_)));
+            if go.exists() && !std::mem::replace(&mut injected, true) {
+                assert_eq!(step(), ControlFlow::Continue(ms(10)));
+                cell.set(Some((22, 81)));
+            }
+            Ok(())
+        };
+        child::wait_for_go(&dir, g, Some(&report), || cell.get(), tick).unwrap();
+        let go_grid = fs::read_to_string(dir.join("grid.go")).unwrap();
+        assert!(go_grid == "Some((24, 80))" && !dir.join("done").exists());
+        assert_eq!(step(), ControlFlow::Break((5, 826, 679)));
+        assert_eq!((loads, resizes, ack_waits), (3, 3, 3));
+        assert!(child::wait_for_go(&dir, g, None, || None, || Ok(())).is_ok());
+        fs::remove_file(&go).unwrap();
+        let err = child::wait_for_go(&dir, g, Some(&report), || Some(g), || Err("e".into()));
+        assert_eq!(err, Err("e".into()));
         fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -118,30 +118,20 @@ pub fn run(options: &Options) -> Result<u8, String> {
         }
     }
     publish(&options.dir.join("ready"), &std::process::id().to_string())?;
-    let go = options.dir.join("go");
     let start = Instant::now();
-    let mut previous = grid();
-    while !go.exists() {
-        let actual = grid();
-        if let Some(path) = &options.grid_report
-            && actual != previous
-        {
-            publish(path, &format!("{actual:?}"))?;
-        }
-        previous = actual;
-        if start.elapsed() >= GO_WAIT {
-            return Err("no go within 600s".into());
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    if let Some(path) = &options.grid_report {
-        let actual = grid();
-        publish(&path.with_extension("go"), &format!("{actual:?}"))?;
-        if actual != Some((options.rows, options.cols)) {
-            publish(&options.dir.join("done"), "1")?;
-            return Err(format!("the terminal's grid changed before go: {actual:?}"));
-        }
-    }
+    wait_for_go(
+        &options.dir,
+        (options.rows, options.cols),
+        options.grid_report.as_deref(),
+        grid,
+        || {
+            if start.elapsed() >= GO_WAIT {
+                return Err("no go within 600s".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            Ok(())
+        },
+    )?;
     let mut command = Command::new(&options.program[0]);
     command.args(&options.program[1..]);
     if let Some(path) = &options.stdout {
@@ -167,9 +157,11 @@ pub fn run(options: &Options) -> Result<u8, String> {
         .code()
         .map_or(1, |code| u8::try_from(code).unwrap_or(1));
     publish(&options.dir.join("done"), &code.to_string())?;
-    let release = options.dir.join("release");
     // Past the wait the harness is gone; exit anyway.
-    let _ = wait_until(options.release_wait, "the release", || release.exists());
+    let start = Instant::now();
+    while !options.dir.join("release").exists() && start.elapsed() < options.release_wait {
+        std::thread::sleep(Duration::from_millis(1));
+    }
     Ok(code)
 }
 
@@ -179,21 +171,44 @@ pub(crate) fn grid() -> Option<(u16, u16)> {
     Some((size.ws_row, size.ws_col))
 }
 
-fn wait_until(limit: Duration, what: &str, done: impl Fn() -> bool) -> Result<(), String> {
-    let start = Instant::now();
-    while !done() {
-        if start.elapsed() >= limit {
-            return Err(format!("no {what} within {} s", limit.as_secs()));
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    Ok(())
-}
-
 /// Writes `text` to `path` whole: aside first, then renamed into place.
 pub fn publish(path: &Path, text: &str) -> Result<(), String> {
     let aside = path.with_extension("partial");
     std::fs::write(&aside, text)
         .and_then(|()| std::fs::rename(&aside, path))
         .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+pub(crate) fn wait_for_go(
+    dir: &Path,
+    expected: (u16, u16),
+    grid_report: Option<&Path>,
+    mut sample: impl FnMut() -> Option<(u16, u16)>,
+    mut wait: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    let (go, mut published) = (dir.join("go"), Some(expected));
+    loop {
+        let ready = go.exists();
+        let actual = sample();
+        if let Some(path) = grid_report
+            && actual != published
+        {
+            publish(path, &format!("{actual:?}"))?;
+            published = actual;
+        }
+        if ready {
+            let Some(path) = grid_report else {
+                return Ok(());
+            };
+            if actual == Some(expected) {
+                return publish(&path.with_extension("go"), &format!("{actual:?}"));
+            }
+            if let Err(e) = std::fs::remove_file(&go)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(format!("{}: {e}", go.display()));
+            }
+        }
+        wait()?;
+    }
 }
