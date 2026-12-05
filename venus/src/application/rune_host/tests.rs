@@ -1698,12 +1698,17 @@ fn rune_menu_keeps_pointer_and_accessible_actions_on_the_drawn_identity() {
         PhysicalPosition::new(f64::from(r.left + 1.0), f64::from(r.top + 1.0))
     };
     DIALOG_BUILDS.with(|calls| calls.set(0));
+    dialog::VIEW_BUILDS.set(0);
+    rt.invalidate();
+    rt.frame(0.0);
+    assert_eq!(dialog::VIEW_BUILDS.get(), 0);
     let hover = WindowEvent::CursorMoved {
         device_id: DeviceId::dummy(),
         position: point(&WindowMenuAction::Quit),
     };
     rt.update(|host, tx| assert!(host.native_event(&hover, tx)));
     rt.frame(0.0);
+    assert_eq!(dialog::VIEW_BUILDS.get(), 1);
     check_focus(&rt, "window-menu-quit", &WindowMenuAction::Quit);
     assert_eq!(DIALOG_BUILDS.with(Cell::get), 0);
     assert_eq!(generation(&rt.state), before);
@@ -1733,8 +1738,10 @@ fn rune_menu_keeps_pointer_and_accessible_actions_on_the_drawn_identity() {
     let action = row.menu_action.as_ref().unwrap();
     let reveal = scene.menu_action_scroll(action);
     assert!(reveal > row.rect.height);
+    dialog::VIEW_BUILDS.set(0);
     rt.state.app.scroll_dialog(reveal - row.rect.height / 2.0);
     encode_dialog(&mut rt, &device, &queue, false);
+    assert_eq!(dialog::VIEW_BUILDS.get(), 1);
     complete_dialog(&mut rt.state);
     let key = dialog::menu_action_key(action);
     assert!(rt.accessibility_action(&key, Action::Focus, None));
@@ -1841,8 +1848,17 @@ fn a_refused_dialog_splice_keeps_the_live_grid_and_captures_the_press() {
         .activate_workspace_header(WorkspaceHeaderControl::Shortcuts);
 
     let mut rt = dialog_test_runtime(host, NATIVE.size);
+    dialog::VIEW_BUILDS.set(0);
+    rt.frame(0.0);
+    assert_eq!(dialog::VIEW_BUILDS.get(), 1);
+    assert!(rt.presented("binding-0-0").is_none());
+    rt.invalidate();
+    rt.frame(0.0);
+    assert_eq!(dialog::VIEW_BUILDS.get(), 1);
     let _link = activate_a11y(&mut rt);
     encode_dialog(&mut rt, &device, &queue, true);
+    assert_eq!(dialog::VIEW_BUILDS.get(), 2);
+    assert!(rt.presented("binding-0-0").is_some());
     let tree = rt.accessibility_tree();
     use accesskit::Role;
     let dialogs = tree.nodes.iter().filter(|(_, n)| n.role() == Role::Dialog);

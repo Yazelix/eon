@@ -1416,7 +1416,14 @@ impl Host {
                 .as_deref()
                 .filter(|_| self.app.rune_dialog_open())
                 .zip(paint.as_ref())
-                .map(|(scene, paint)| paint.view(scene))
+                .map(|(scene, paint)| {
+                    let version = (
+                        window.dialog_generation.get(),
+                        active,
+                        &self.app.window_menu.highlighted,
+                    );
+                    rune::memo("eon-dialog", version, || paint.view(scene, active))
+                })
         }))
         .children(a11y::view(self, active, &layout, scale))
     }

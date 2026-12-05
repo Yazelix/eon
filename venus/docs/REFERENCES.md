@@ -83,6 +83,10 @@ read dialog roles and descriptions from `DialogScene`. Venus confirms close
 and quit from its existing policy after a successful present.
 Stock modal dismissal and list scrolling would change the existing capture
 and scroll rules, so the preview uses only Rune's element and drawing APIs.
+`Measure::lines` reuses cached single-line unwrapped layouts before
+width-constrained Parley wrapping, non-interactive dialog accessibility labels
+gate on `Cx::a11y_active()`, and `Host::view` memoizes the dialog subtree with
+`rune::memo` keyed on dialog generation, accessibility state, and menu highlight.
 
 ## Generated chrome palettes
 

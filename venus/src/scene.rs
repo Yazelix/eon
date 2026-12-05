@@ -1872,22 +1872,29 @@ impl DialogScene {
                 heading_height
             }
         };
-        let row_extent = |row: &ShortcutRow, width: f32| {
-            let lines = measure.lines(&row.action, width).max(1) as f32;
-            row_height + ((lines - 1.0) * wrapped_line).ceil()
-        };
-        let label = |row: &ShortcutRow| {
-            if row.shortcut.is_empty() {
-                0.0
-            } else {
-                measure.width(&row.shortcut).ceil() + 1.0
-            }
-        };
+        let label_widths: Vec<f32> = groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .map(|row| {
+                if row.shortcut.is_empty() {
+                    0.0
+                } else {
+                    measure.width(&row.shortcut).ceil() + 1.0
+                }
+            })
+            .collect();
         let natural = groups
             .iter()
             .flat_map(|group| &group.rows)
             .map(|row| measure.width(&row.action).ceil() + 1.0)
             .fold(0.0, f32::max);
+        let mut extents = std::collections::HashMap::new();
+        let mut row_extent = |flat: usize, row: &ShortcutRow, width: f32| {
+            *extents.entry((flat, width.to_bits())).or_insert_with(|| {
+                let lines = measure.lines(&row.action, width).max(1) as f32;
+                row_height + ((lines - 1.0) * wrapped_line).ceil()
+            })
+        };
         // Places rows into one column per entry of `descs`, each column's descriptions as wide
         // as its entry, starting a column once the current one passes an even share of the
         // total, or where `assigned` puts each row: (group, row, column, top, extent) per row,
@@ -1898,20 +1905,23 @@ impl DialogScene {
             Vec<f32>,
             f32,
         );
-        let place = |descs: &[f32], assigned: Option<&[usize]>| -> Placement {
+        let mut place = |descs: &[f32], assigned: Option<&[usize]>| -> Placement {
             #[cfg(all(test, feature = "candidate-rune"))]
             DIALOG_PLACEMENTS.set(DIALOG_PLACEMENTS.get() + 1);
             let columns = descs.len();
-            let total = groups.iter().fold(0.0, |sum, group| {
-                sum + heading_for(group)
-                    + group
-                        .rows
-                        .iter()
-                        .map(|row| row_extent(row, descs[0]))
-                        .sum::<f32>()
-                    + group_gap
-            });
-            let share = total / columns as f32;
+            let mut share = 0.0;
+            if assigned.is_none() && columns > 1 {
+                let mut flat = 0;
+                for group in &groups {
+                    let mut rows_sum = 0.0;
+                    for row in &group.rows {
+                        rows_sum += row_extent(flat, row, descs[0]);
+                        flat += 1;
+                    }
+                    share += heading_for(group) + rows_sum + group_gap;
+                }
+                share /= columns as f32;
+            }
             let (mut rows, mut headings) = (Vec::new(), Vec::new());
             let mut labels = vec![0.0f32; columns];
             let (mut column, mut top, mut tallest) = (0, 0.0f32, 0.0f32);
@@ -1919,11 +1929,13 @@ impl DialogScene {
                 headings.push((group_index, column, top));
                 top += heading_for(group);
                 for (row_index, row) in group.rows.iter().enumerate() {
+                    let flat = rows.len();
                     let next = match assigned {
-                        Some(assigned) => assigned[rows.len()] != column,
+                        Some(assigned) => assigned[flat] != column,
                         None => {
-                            top + row_extent(row, descs[column]) > share + row_height * 0.6
-                                && column + 1 < columns
+                            column + 1 < columns
+                                && top + row_extent(flat, row, descs[column])
+                                    > share + row_height * 0.6
                         }
                     };
                     if next {
@@ -1939,8 +1951,8 @@ impl DialogScene {
                         headings.push((group_index, column, top));
                         top += heading_for(group);
                     }
-                    let extent = row_extent(row, descs[column]);
-                    labels[column] = labels[column].max(label(row));
+                    let extent = row_extent(flat, row, descs[column]);
+                    labels[column] = labels[column].max(label_widths[flat]);
                     rows.push((group_index, row_index, column, top, extent));
                     top += extent;
                 }
@@ -1956,32 +1968,35 @@ impl DialogScene {
                 + column_gap * (labels.len() as f32 - 1.0)
         };
         let room = available - chrome_height;
-        let widest_label = groups
-            .iter()
-            .flat_map(|group| &group.rows)
-            .map(label)
-            .fold(0.0, f32::max);
+        let widest_label = label_widths.iter().copied().fold(0.0, f32::max);
         let mut desc = natural.min(usable - fixed(&[widest_label])).max(1.0);
         let mut chosen = place(&[desc], None);
-        let max_columns = if shortcuts { 3 } else { 1 };
-        for columns in 2..=max_columns {
-            if chosen.3 <= room {
+        let min_desc = natural.min(metrics.font_size * 11.0);
+        for columns in 2..=if shortcuts { 3 } else { 1 } {
+            let min_fixed =
+                widest_label + label_gap * columns as f32 + column_gap * (columns as f32 - 1.0);
+            if chosen.3 <= room || ((usable - min_fixed) / columns as f32).min(natural) < min_desc {
                 break;
             }
             let mut wider = natural;
             let mut candidate = place(&vec![wider; columns], None);
             for _ in 0..2 {
-                wider = ((usable - fixed(&candidate.2)) / columns as f32).min(natural);
+                let next = ((usable - fixed(&candidate.2)) / columns as f32).min(natural);
+                if next.to_bits() == wider.to_bits() {
+                    break;
+                }
+                wider = next;
                 candidate = place(&vec![wider; columns], None);
             }
-            if wider < natural.min(metrics.font_size * 11.0) {
+            if wider < min_desc {
                 break;
             }
             (desc, chosen) = (wider, candidate);
         }
         // Bound the columns to the visible width: descriptions narrow first, then labels, and a
         // heading widens its column only into width left over, clipped beyond it.
-        let mut labels = chosen.2;
+        let chosen_desc = desc;
+        let mut labels = std::mem::take(&mut chosen.2);
         let columns = labels.len() as f32;
         let spare = usable - column_gap * (columns - 1.0) - label_gap * columns;
         let label_total = labels.iter().sum::<f32>();
@@ -2004,13 +2019,18 @@ impl DialogScene {
             leftover -= wider;
         }
         // Descriptions wrap in the columns' final width, so rows take the height they draw.
-        let assigned = chosen.0.iter().map(|row| row.2).collect::<Vec<_>>();
         let descs = widths
             .iter()
             .zip(&labels)
             .map(|(width, label)| width - label - label_gap)
             .collect::<Vec<_>>();
-        let (rows, headings, _, content_height) = place(&descs, Some(&assigned));
+        let (rows, headings, _, content_height) =
+            if descs.iter().all(|d| d.to_bits() == chosen_desc.to_bits()) {
+                chosen
+            } else {
+                let assigned = chosen.0.iter().map(|row| row.2).collect::<Vec<_>>();
+                place(&descs, Some(&assigned))
+            };
         let content_width = widths.iter().sum::<f32>() + column_gap * (widths.len() as f32 - 1.0);
         let dialog_width = match kind {
             DialogKind::AttentionInbox => metrics.font_size * 54.0,

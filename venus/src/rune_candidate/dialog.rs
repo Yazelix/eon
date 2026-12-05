@@ -27,6 +27,8 @@ pub(crate) const PAINT: u32 = 5;
 #[cfg(test)]
 thread_local! {
     static MEASURE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static WRAP_MEASURE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static VIEW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(crate) struct Paint {
@@ -40,7 +42,9 @@ pub(crate) struct Paint {
 }
 
 impl Paint {
-    pub(crate) fn view(&self, scene: &DialogScene) -> El {
+    pub(crate) fn view(&self, scene: &DialogScene, a11y_active: bool) -> El {
+        #[cfg(test)]
+        VIEW_BUILDS.set(VIEW_BUILDS.get() + 1);
         let scale = self.metrics.scale;
         let content = scene.content;
         let hidden = SceneRect {
@@ -136,30 +140,40 @@ impl Paint {
             body.push(visual);
         }
         for (group_index, group) in scene.groups.iter().enumerate() {
+            if !a11y_active && group.rows.iter().all(|row| row.menu_action.is_none()) {
+                continue;
+            }
             let heading = clip(group.heading);
             let titled = !group.title.is_empty();
             let origin = if titled { heading } else { scene.bounds };
-            let rows = group.rows.iter().enumerate().map(|(row_index, row)| {
-                let node = at(el(), clip(row.rect), origin, scale);
-                let label = scene.row_accessible_value(row);
-                if let Some(action) = &row.menu_action {
-                    let pick = action.clone();
-                    let focus = action.clone();
-                    node.key(menu_action_key(action))
-                        .role("button")
-                        .label(label)
-                        .focusable(true)
-                        .no_focus_ring()
-                        .on_press_tx(move |host: &mut Host, tx| host.menu_press(&pick, tx))
-                        .on_focus_change(move |host: &mut Host, focused, tx| {
-                            host.menu_focus(&focus, focused, tx)
-                        })
-                } else {
-                    node.key(format!("binding-{group_index}-{row_index}"))
-                        .role("label")
-                        .a11y_value(label)
-                }
-            });
+            let rows = group
+                .rows
+                .iter()
+                .enumerate()
+                .filter_map(|(row_index, row)| {
+                    if !a11y_active && row.menu_action.is_none() {
+                        return None;
+                    }
+                    let node = at(el(), clip(row.rect), origin, scale);
+                    let label = scene.row_accessible_value(row);
+                    Some(if let Some(action) = &row.menu_action {
+                        let pick = action.clone();
+                        let focus = action.clone();
+                        node.key(menu_action_key(action))
+                            .role("button")
+                            .label(label)
+                            .focusable(true)
+                            .no_focus_ring()
+                            .on_press_tx(move |host: &mut Host, tx| host.menu_press(&pick, tx))
+                            .on_focus_change(move |host: &mut Host, focused, tx| {
+                                host.menu_focus(&focus, focused, tx)
+                            })
+                    } else {
+                        node.key(format!("binding-{group_index}-{row_index}"))
+                            .role("label")
+                            .a11y_value(label)
+                    })
+                });
             if titled {
                 body.push(
                     at(el(), heading, scene.bounds, scale)
@@ -541,7 +555,14 @@ impl DialogText for Measure<'_> {
     fn lines(&self, text: &str, width: f32) -> usize {
         #[cfg(test)]
         MEASURE_CALLS.set(MEASURE_CALLS.get() + 1);
-        self.layout(text, Some(width.max(1.0))).len()
+        let width = width.max(1.0);
+        let unwrapped = self.layout(text, None);
+        if unwrapped.len() == 1 && unwrapped.full_width() <= width {
+            return 1;
+        }
+        #[cfg(test)]
+        WRAP_MEASURE_CALLS.set(WRAP_MEASURE_CALLS.get() + 1);
+        self.layout(text, Some(width)).len()
     }
 }
 
@@ -588,15 +609,36 @@ mod tests {
             rt.frame(0.0);
             let natural = rt.text.layout_rich(label, &[], style, scale, None);
             assert_eq!(font.measure(metrics).width(label), natural.full_width());
-            let layout = rt.text.layout_rich_with(
+            let opts = RichLayoutOptions::new().wrap_anywhere();
+            let layout = rt
+                .text
+                .layout_rich_with(label, &[], style, scale, Some(width), opts);
+            let m = font.measure(metrics);
+            WRAP_MEASURE_CALLS.set(0);
+            assert_eq!(m.lines(label, width), layout.len());
+            assert_eq!(WRAP_MEASURE_CALLS.get(), 1);
+            for s in [
+                "",
+                "Short",
+                "Trail  ",
+                "a\nb",
+                "e\u{301} ok",
+                "日本語",
                 label,
-                &[],
-                style,
-                scale,
-                Some(width),
-                RichLayoutOptions::new().wrap_anywhere(),
-            );
-            assert_eq!(font.measure(metrics).lines(label, width), layout.len());
+            ] {
+                let w = m.width(s).max(1.0);
+                for p in [w, (w - 0.5).max(1.0), w + 8.0] {
+                    WRAP_MEASURE_CALLS.set(0);
+                    let want = rt
+                        .text
+                        .layout_rich_with(s, &[], style, scale, Some(p), opts)
+                        .len();
+                    assert_eq!(m.lines(s, p), want, "{scale} {s:?} @ {p}");
+                    if !s.is_empty() && !s.contains('\n') && p >= w {
+                        assert_eq!(WRAP_MEASURE_CALLS.get(), 0);
+                    }
+                }
+            }
             assert!(layout.lines().flat_map(|line| line.runs()).all(|run| {
                 let face = run.font();
                 face.index == font.index && face.data.as_ref() == font.bytes.as_ref()
@@ -624,7 +666,13 @@ mod tests {
         let rows = (0..70)
             .map(|i| ShortcutRow::new("Alt+1", format!("Action {i}")))
             .collect();
-        DIALOG_PLACEMENTS.set(0);
+        let reset = || {
+            DIALOG_PLACEMENTS.set(0);
+            MEASURE_CALLS.set(0);
+            WRAP_MEASURE_CALLS.set(0);
+        };
+        let measure = font.measure(metrics);
+        reset();
         let scene = DialogScene::new(
             DialogKind::Shortcuts { locked: false },
             vec![
@@ -634,10 +682,28 @@ mod tests {
             size,
             metrics,
             0.0,
-            &font.measure(metrics),
+            &measure,
         );
-        assert!(scene.max_scroll > 0.0);
-        assert!((1..=8).contains(&DIALOG_PLACEMENTS.get()));
+        assert!(scene.max_scroll > 0.0 && DIALOG_PLACEMENTS.get() <= 4);
+        assert!(MEASURE_CALLS.get() <= 3 * 71 + 12 && WRAP_MEASURE_CALLS.get() == 0);
+        let wide = (0..66)
+            .map(|i| {
+                let d = ["Long overflowing description for tiny wrap", "Short"]
+                    [usize::from(i % 4 != 0)];
+                ShortcutRow::new("Alt+Shift+Backspace", format!("{d} {i}"))
+            })
+            .collect();
+        reset();
+        let tiny_wide = DialogScene::new(
+            DialogKind::Shortcuts { locked: false },
+            vec![ShortcutGroup::new("Workspace", wide)],
+            size,
+            metrics,
+            0.0,
+            &measure,
+        );
+        assert!(tiny_wide.max_scroll > 0.0 && DIALOG_PLACEMENTS.get() <= 2);
+        assert!(MEASURE_CALLS.get() <= 3 * 66 + 11 && (1..=17).contains(&WRAP_MEASURE_CALLS.get()));
         let paint = Paint::new(
             "dialog-frame".into(),
             (size.width, size.height),
@@ -650,12 +716,18 @@ mod tests {
         MEASURE_CALLS.set(0);
         let mut rt = rune::Runtime::new(
             (scene, paint),
-            |(scene, paint), _| grid_view().child(paint.view(scene)),
+            |(scene, paint), cx| grid_view().child(paint.view(scene, cx.a11y_active())),
             (320.0, 180.0),
             rune::Env::new(true, 1.0),
         );
         rt.track_marks = true;
         rt.window_focus(true);
+        rt.frame(0.0);
+        assert!(rt.presented("binding-0-0").is_none());
+        assert!(rt.presented("group-0").is_none());
+        let mut link = rune::AccessibilityLink::new();
+        link.activate();
+        link.service(&mut rt, "Venus");
         rt.frame(0.0);
         assert!(rt.presented("binding-0-0").is_some());
         assert!(rt.presented("binding-1-0").is_some());

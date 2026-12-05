@@ -1138,6 +1138,38 @@ fn shortcut_viewer_clamps_scroll_and_keeps_fixed_dismissal_space() {
     }
 
     let metrics = CellMetrics::for_scale(1.0);
+    struct Counting(CellText, std::cell::Cell<usize>, std::cell::Cell<usize>);
+    impl DialogText for Counting {
+        fn width(&self, text: &str) -> f32 {
+            self.1.set(self.1.get() + 1);
+            self.0.width(text)
+        }
+        fn lines(&self, text: &str, width: f32) -> usize {
+            self.2.set(self.2.get() + 1);
+            self.0.lines(text, width)
+        }
+    }
+    let count = Counting(CellText(metrics), 0.into(), 0.into());
+    let wide = vec![ShortcutGroup::new(
+        "Workspace",
+        (0..66)
+            .map(|i| ShortcutRow::new("Alt+Shift+Backspace", format!("Long action {i}")))
+            .collect(),
+    )];
+    for (w, h, overflow, lines_cap) in [(1280, 800, false, 132), (320, 180, true, 66)] {
+        count.1.set(0);
+        count.2.set(0);
+        let d = DialogScene::new(
+            DialogKind::Shortcuts { locked: false },
+            wide.clone(),
+            PhysicalSize::new(w, h),
+            metrics,
+            0.0,
+            &count,
+        );
+        assert_eq!(d.max_scroll > 0.0, overflow);
+        assert!(count.1.get() <= 145 && count.2.get() <= lines_cap);
+    }
     let tiny = DialogScene::new(
         DialogKind::Shortcuts { locked: false },
         Vec::new(),
