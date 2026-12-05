@@ -8,6 +8,7 @@
   orbitPackage,
   darwinTerminfo,
   orbitGovernance,
+  rustToolchain,
 }:
 let
   inherit (pkgs) lib;
@@ -63,7 +64,7 @@ let
         nativeBuildInputs = [
           pkgs.bun
           pkgs.clang
-          pkgs.rustc
+          rustToolchain
         ];
         BEND_NO_TELEMETRY = "1";
       }
@@ -100,6 +101,7 @@ let
       timeout ? "15s",
       inputs ? [ ],
       env ? { },
+      passthru ? { },
     }:
     lib.nameValuePair "orbit-${name}" (
       pkgs.runCommand "orbit-${name}"
@@ -113,6 +115,7 @@ let
               ]
               ++ inputs;
             ORBIT_BIN = "${orbitPackage}/bin/eon-orbit";
+            inherit passthru;
           }
           // lib.optionalAttrs (variable != null) {
             ${variable} = shellScript script;
@@ -162,6 +165,7 @@ let
     {
       name = "schema-mismatch";
       env.MISMATCHED_WORKER = mismatchedWorker;
+      passthru.mismatchedWorker = mismatchedWorker;
     }
     { name = "paste-flood"; variable = "PASTE_SHELL"; timeout = "60s"; }
     { name = "terminal-replies"; variable = "REPLY_SHELL"; timeout = "30s"; }
@@ -323,7 +327,10 @@ realPtyChecks
   # Darwin's entry is in the legacy format (magic 0432) within the legacy
   # reader's 4096 bytes, is the same file as 65/eon, and differs from the
   # Linux entry only in pairs and Linux's underline extensions (ORB-C10).
-  orbit-terminfo-darwin = pkgs.runCommand "orbit-terminfo-darwin" { nativeBuildInputs = [ pkgs.ncurses ]; } ''
+  orbit-terminfo-darwin = pkgs.runCommand "orbit-terminfo-darwin" {
+    nativeBuildInputs = [ pkgs.ncurses ];
+    passthru = { inherit darwinTerminfo; };
+  } ''
     export HOME="$TMPDIR"
     unset TERMINFO TERMINFO_DIRS
     darwin=${darwinTerminfo}/share/terminfo

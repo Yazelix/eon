@@ -43,18 +43,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31
-        with:
-          # Read-only use of the cache the cachix workflow fills, as flake.nix's nixConfig names it.
-          extra_nix_config: |
-            extra-substituters = https://eon-yazelix.cachix.org
-            extra-trusted-public-keys = eon-yazelix.cachix.org-1:kPIp7u0Gjoz0GNzmRqeaqs798vU2raSOUpK+3xi7oK0=
 
       - name: Check the tag
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
-          version=$(nix eval --raw .#packages.x86_64-linux.default.version)
+          version=$(nix eval --accept-flake-config --raw .#packages.x86_64-linux.default.version)
           if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.]+)?$ ]] \
             || [ "${BASH_REMATCH[1]}" != "$version" ]; then
             echo "::error::Tag $TAG is not v$version or v$version-<suffix>."
@@ -82,7 +77,7 @@ jobs:
 
       - name: Build the release files
         run: |
-          nix build --print-build-logs --out-link "$RUNNER_TEMP/release" .#release
+          nix build --accept-flake-config --print-build-logs --out-link "$RUNNER_TEMP/release" .#release
 
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:

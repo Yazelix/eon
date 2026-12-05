@@ -265,29 +265,21 @@ jobs:
         id: orbit_fixtures
         if: ${{ !cancelled() && matrix.check == 'workspace-tests' && steps.release_orbit.outcome == 'success' }}
         run: |
-          nix develop -c bash -euo pipefail <<'FIXTURES'
-          fixture_dir="$RUNNER_TEMP/orbit-proof-fixtures"
-          mkdir -p "$fixture_dir/src"
-          cp -R orbit/src/. "$fixture_dir/src"
-          rustc --edition 2024 orbit/tools/boundary.rs -o "$fixture_dir/generate"
-          { cat orbit/src/boundary.schema; echo 'flag 31 spare'; } > "$fixture_dir/spare.schema"
-          "$fixture_dir/generate" "$fixture_dir/spare.schema" "$fixture_dir/src"
-          (cd "$fixture_dir/src" && bun "$BEND_SOURCE_DIR/bend2/main.ts" main.bend -o "$fixture_dir/worker.c")
-          "$BEND_CLANG" -std=c11 -O2 "$fixture_dir/worker.c" -lpthread -lm -o "$fixture_dir/mismatched-worker"
-
-          # Match the package's legacy ncurses entry and hexadecimal directory alias.
-          sed 's/use=xterm-256color,/pairs#0x7fff, use=xterm-256color,/' \
-            orbit/terminfo/eon-darwin.terminfo > "$fixture_dir/eon.terminfo"
-          tic -x -o "$fixture_dir/terminfo" "$fixture_dir/eon.terminfo"
-          set -- "$fixture_dir"/terminfo/*/eon
-          test "$#" = 1 && test -f "$1"
-          mkdir -p "$CARGO_TARGET_DIR/share/terminfo/e"
-          cp "$1" "$CARGO_TARGET_DIR/share/terminfo/e/eon"
-          ln -sfn e "$CARGO_TARGET_DIR/share/terminfo/65"
+          set -euo pipefail
+          mismatched_worker=$(nix build --no-link --print-out-paths .#checks.aarch64-darwin.orbit-schema-mismatch.mismatchedWorker)
+          darwin_terminfo=$(nix build --no-link --print-out-paths .#checks.aarch64-darwin.orbit-terminfo-darwin.darwinTerminfo)
+          test -x "$mismatched_worker"
+          test -f "$darwin_terminfo/share/terminfo/e/eon" && test -L "$darwin_terminfo/share/terminfo/65"
+          mkdir -p "$CARGO_TARGET_DIR/share"
+          rm -rf "$CARGO_TARGET_DIR/share/terminfo"
+          ln -s "$darwin_terminfo/share/terminfo" "$CARGO_TARGET_DIR/share/terminfo"
+          orbit_bash=$(nix develop -c bash -euo pipefail <<'BASH'
           test "${BASH_VERSINFO[0]}" -ge 4
+          command -v bash
+          BASH
+          )
           printf 'MISMATCHED_WORKER=%s\nORBIT_BASH=%s\n' \
-            "$fixture_dir/mismatched-worker" "$(command -v bash)" >> "$GITHUB_ENV"
-          FIXTURES
+            "$mismatched_worker" "$orbit_bash" >> "$GITHUB_ENV"
 
       - name: Collect ignored Orbit real-PTY test failures
         if: ${{ !cancelled() && matrix.check == 'workspace-tests' && steps.release_orbit.outcome == 'success' && steps.orbit_fixtures.outcome == 'success' }}

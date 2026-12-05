@@ -123,11 +123,12 @@ jobs:
                 linux = f.checks.x86_64-linux;
                 mac = f.packages.aarch64-darwin.default;
               in { release = linux.default.cargoArtifacts.drvPath; test = linux.eon-tests.cargoArtifacts.drvPath;
-                   vendor = mac.eonRust.cargoDeps.drvPath; package = mac.drvPath; orbit = linux.orbit-command-line.drvPath; };
+                   macRelease = mac.cargoArtifacts.drvPath; vendor = mac.eonRust.cargoDeps.drvPath;
+                   package = mac.drvPath; orbit = linux.orbit-command-line.drvPath; };
               base = keys "base"; source = keys "source"; standalone = keys "standalone"; lock = keys "lock";
-              same = a: b: [ a.release a.test a.vendor ] == [ b.release b.test b.vendor ];
+              same = a: b: [ a.release a.test a.macRelease a.vendor ] == [ b.release b.test b.macRelease b.vendor ];
               require = condition: message: if condition then true else throw message;
             in
             assert require (same base source && base.package != source.package) "Rust source probe";
             assert require (same base standalone && base.orbit == standalone.orbit) "standalone manifest probe";
-            require (base.release != lock.release && base.test != lock.test) "root lock probe"'
+            require (base.release != lock.release && base.test != lock.test && base.macRelease != lock.macRelease) "root lock probe"'

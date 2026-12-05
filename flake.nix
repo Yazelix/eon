@@ -542,19 +542,13 @@
                 'find "$releaseDir" -mindepth 1 -maxdepth 1 ! -type d -exec cp -P -t "$tmpDir" {} +'
             '';
           });
-          # Keep Darwin's package path unchanged until native artifact-reuse proof.
           # Cargo freshness misses package-local third-party inputs; put these in workspaceCargoArtifacts:
           # pkg-config -sys libraries, undeclared build-script environment, and vendor patches.
           buildWorkspacePackage =
             args:
-            (
-              if pkgs.stdenv.isLinux then
-                rustPlatform.buildRustPackage.override { inherit cargoInstallHook; }
-              else
-                rustPlatform.buildRustPackage
-            ) (
+            (rustPlatform.buildRustPackage.override { inherit cargoInstallHook; }) (
               args
-              // lib.optionalAttrs pkgs.stdenv.isLinux {
+              // {
                 cargoArtifacts = workspaceCargoArtifacts;
                 postPatch = cargoVendorTimestamps + (args.postPatch or "");
                 nativeBuildInputs = (args.nativeBuildInputs or [ ]) ++ cargoArtifactInputs;
@@ -643,7 +637,7 @@
             doCheck = false;
           };
           orbitChecks = import ./nix/orbit-checks.nix {
-            inherit pkgs bend orbitPackage darwinTerminfo orbitGovernance;
+            inherit pkgs bend orbitPackage darwinTerminfo orbitGovernance rustToolchain;
           };
 
           venusRuntimeLibraries = [
@@ -1370,9 +1364,7 @@
               # The Rust build already fixes the executable, including its Darwin signature.
               dontStrip = true;
               dontPatchELF = true;
-              passthru = lib.optionalAttrs pkgs.stdenv.isLinux {
-                inherit (eonRust) cargoArtifacts;
-              };
+              passthru.cargoArtifacts = eonRust.cargoArtifacts;
               nativeBuildInputs = [
                 pkgs.copyDesktopItems
                 pkgs.makeWrapper
@@ -1585,9 +1577,7 @@
           withSourceReceipt = attribute: package: pkgs.runCommand package.name {
             inherit (package) version meta;
             # Landing tooling roots the release dependency cache through checks.default.
-            passthru = { inherit eonRust; } // lib.optionalAttrs pkgs.stdenv.isLinux {
-              inherit (package) cargoArtifacts;
-            };
+            passthru = { inherit eonRust; inherit (package) cargoArtifacts; };
           } ''
             test -e ${accelerandoPackageCheck package}
             ${lib.optionalString pkgs.stdenv.isLinux ''
