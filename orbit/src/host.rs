@@ -116,6 +116,9 @@ impl Reason {
         use FailureCode::{InvalidInput, Protocol, Terminal};
         let (code, detail) = match self {
             Self::VerticalBusy => (InvalidInput, "vertical interaction is already deferred"),
+            Self::PreviewSuperseded => {
+                (FailureCode::PreviewSuperseded, "scroll preview superseded")
+            }
             Self::VerticalAhead => (
                 InvalidInput,
                 match fact {
@@ -731,12 +734,29 @@ impl Host {
             return self.drain_exited().map(Some);
         }
         if let Some(client) = self.client.as_mut() {
+            // The synchronized release supersedes this frame.
+            if client.deferred_frame.is_some() && self.orbit.synchronized(self.bounds.sync_ms)? {
+                client.deferred_frame = None;
+            }
             match client.prepare_wait()? {
                 ClientState::Open => {}
                 ClientState::Request => return self.request(),
                 ClientState::Closed => return Ok(Some(Fact::Closed { full: true })),
                 ClientState::Pressured => return Ok(Some(Fact::Pressured)),
             }
+            if client.output.is_empty()
+                && let Some((revision, direction)) = client.held_preview.take()
+            {
+                return Ok(Some(Fact::PreviewVertical {
+                    revision,
+                    direction,
+                }));
+            }
+            if client.held_preview.is_none() && self.replay_frame()? {
+                return Ok(None);
+            }
+        }
+        if let Some(client) = self.client.as_mut() {
             // The resource plane, while the switch is on and it changed (ORB-C16).
             let extractor = &mut self.orbit.extractor;
             for resource in client.resources.take_delivered() {
@@ -1121,10 +1141,22 @@ impl Host {
             ClientMessage::PreviewVertical {
                 frame_revision,
                 direction,
-            } => Ok(Some(Fact::PreviewVertical {
-                revision: frame_revision,
-                direction: direction.into(),
-            })),
+            } => {
+                let direction = direction.into();
+                if client.output.preview_protected() || client.held_preview.is_some() {
+                    return Ok(client
+                        .held_preview
+                        .replace((frame_revision, direction))
+                        .map(|(revision, direction)| Fact::PreviewSuperseded {
+                            revision,
+                            direction,
+                        }));
+                }
+                Ok(Some(Fact::PreviewVertical {
+                    revision: frame_revision,
+                    direction,
+                }))
+            }
             ClientMessage::ScrollVertical {
                 frame_revision,
                 rows,
@@ -1338,6 +1370,13 @@ impl Host {
         routed: bool,
         revision: u64,
     ) -> io::Result<()> {
+        let deferred = self
+            .client
+            .as_ref()
+            .and_then(|client| client.deferred_frame);
+        if deferred == Some(revision) && !self.orbit.synchronized(self.bounds.sync_ms)? {
+            self.send_frame(revision)?;
+        }
         let direction = direction.into();
         self.send(|orbit| {
             let outcome = if routed {
@@ -1416,6 +1455,7 @@ impl Host {
             Ok((message, orbit.extractor.serial()))
         })?;
         if frame {
+            client.deferred_frame = None;
             orbit.extractor.queued();
         }
         // Deferred history reads can restore pages without changing the token.
@@ -1423,6 +1463,23 @@ impl Host {
             self.compression.postpone(Instant::now());
         }
         Ok(())
+    }
+
+    fn send_frame(&mut self, revision: u64) -> io::Result<()> {
+        self.send(|orbit| Ok(ServerMessage::Frame(Box::new(orbit.frame(revision)?))))
+    }
+
+    fn replay_frame(&mut self) -> io::Result<bool> {
+        if let Some(client) = self.client.as_ref()
+            && let Some(revision) = client.deferred_frame
+            && !client.output.preview_protected()
+            && client.output.can_push_frame(client.output_bound)
+            && !self.orbit.synchronized(self.bounds.sync_ms)?
+        {
+            self.send_frame(revision)?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Carries out Bend's `Transfer` with `start`: the lowest-numbered
@@ -1469,6 +1526,15 @@ impl Host {
     /// Carries out Bend's decisions on `fact` in order, queueing the facts
     /// they produce.
     fn carry_out(&mut self, fact: Fact, decisions: &[Decision]) -> io::Result<()> {
+        let ordinary_frame = matches!(
+            fact,
+            Fact::Output { .. }
+                | Fact::Expired
+                | Fact::Resources { .. }
+                | Fact::PtyClosed
+                | Fact::ChildExited { .. }
+                | Fact::Applied(Effect::Resize | Effect::Key)
+        );
         for &decision in decisions {
             match decision {
                 // Bend sends its bounds only before the first fact.
@@ -1476,7 +1542,14 @@ impl Host {
                 Decision::Attach => self.attach()?,
                 Decision::Frame { revision } => {
                     bench_trace("frame", revision);
-                    self.send(|orbit| Ok(ServerMessage::Frame(Box::new(orbit.frame(revision)?))))?
+                    if ordinary_frame
+                        && let Some(client) = self.client.as_mut()
+                        && (client.output.preview_protected() || client.held_preview.is_some())
+                    {
+                        client.deferred_frame = Some(revision);
+                    } else {
+                        self.send_frame(revision)?;
+                    }
                 }
                 Decision::Accepted => self.send(|_| Ok(ServerMessage::Accepted))?,
                 Decision::Clipboard => self.send_clipboard()?,
@@ -1491,7 +1564,9 @@ impl Host {
                 Decision::Reject(reason) => {
                     self.send(move |_| Ok(ServerMessage::Failure(reason.failure(fact))))?;
                     // A rejected wheel or pointer phase is answered and gone.
-                    if let Some(client) = self.client.as_mut() {
+                    if reason != Reason::PreviewSuperseded
+                        && let Some(client) = self.client.as_mut()
+                    {
                         client.wheel = None;
                         client.selection = None;
                     }
@@ -1683,8 +1758,28 @@ impl Host {
         if explicit {
             self.client = None;
         }
+        let deadline = Instant::now() + Duration::from_millis(self.bounds.finish_ms.into());
+        // A held request has no Bend turn left when the run finishes.
+        while let Some(client) = self.client.as_mut() {
+            if client.deferred_frame.is_none()
+                || self.orbit.synchronized(self.bounds.sync_ms)?
+                || client.prepare_wait()? != ClientState::Open
+            {
+                break;
+            }
+            if self.replay_frame()? || Instant::now() >= deadline {
+                break;
+            }
+            if let Some(client) = self.client.as_ref() {
+                wait_fd(
+                    client.stream.as_fd(),
+                    platform::POLLOUT,
+                    self.worker.as_deref(),
+                    Some(deadline),
+                )?;
+            }
+        }
         if let Some(mut client) = self.client.take() {
-            let deadline = Instant::now() + Duration::from_millis(self.bounds.finish_ms.into());
             while let Step::Blocked(_) = client.send_exited(status)? {
                 if Instant::now() >= deadline {
                     break;
@@ -2114,6 +2209,218 @@ mod tests {
         FirstMessage, Foreground, ManagementEvent, Selected, SelectionKind, TickState,
     };
 
+    enum PreviewReplay {
+        Wake,
+        Exit,
+        ReleasePressure,
+        ReleaseFits,
+        Retry,
+        BlockedRetry,
+        SyncResource,
+    }
+
+    fn protected_preview_replay(case: PreviewReplay) -> bool {
+        use crate::test_support::{FORK_AND_SOCKET_TEST, TestDir};
+        let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
+        let directory = TestDir::new();
+        let bounds = Bounds {
+            finish_ms: 1000,
+            peer_ms: 1000,
+            sync_ms: 1000,
+            output_bytes: 0,
+            resource_bytes: 0,
+        };
+        let serve = Serve {
+            socket: directory.0.join("s"),
+            management: None,
+            palette: None,
+            default_colors: None,
+            command: vec!["true".into()],
+        };
+        let mut host = Host::open(bounds, serve).unwrap();
+        assert!(host.orbit.child.take().unwrap().wait().unwrap().success());
+        host.pty_open = matches!(
+            case,
+            PreviewReplay::Exit | PreviewReplay::Retry | PreviewReplay::BlockedRetry
+        );
+        host.child_exited = true;
+        if matches!(case, PreviewReplay::BlockedRetry) {
+            host.orbit.extractor = crate::frame::FrameExtractor::new(false).unwrap();
+        }
+        host.orbit.terminal.resize(2, 2, 10, 18).unwrap();
+        let encode = |message| session::encode_server_message(&message).unwrap();
+        let frame = |host: &mut Host, revision| {
+            encode(ServerMessage::Frame(Box::new(
+                host.orbit.frame(revision).unwrap(),
+            )))
+        };
+        let preview = |frame_revision| {
+            encode(ServerMessage::VerticalPreview(VerticalPreview {
+                frame_revision,
+                direction: VerticalDirection::Up,
+                outcome: PreviewOutcome::TerminalRouted,
+            }))
+        };
+        let mut expected = frame(&mut host, 2);
+        let (stream, mut reader) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let replay_room = !matches!(case, PreviewReplay::ReleasePressure);
+        let mut client = Peer::test_preview_retry(stream, &expected, &preview(2));
+        if replay_room {
+            client.output_bound += orbit_protocol::MAX_FRAME_BYTES + session::HEADER_BYTES;
+        }
+        host.client = Some(client);
+        expected.extend(preview(2));
+
+        let output = Fact::Output {
+            foreground: Foreground::Other,
+            marks: false,
+        };
+        for revision in [3, 4] {
+            host.orbit.terminal.vt_write(&[b'0' + revision as u8]);
+            host.carry_out(output, &[Decision::Frame { revision }])
+                .unwrap();
+        }
+        if matches!(
+            case,
+            PreviewReplay::ReleasePressure | PreviewReplay::ReleaseFits
+        ) {
+            let revision = 4;
+            let answer = Decision::PreviewAnswer {
+                revision,
+                direction: Direction::Up,
+                routed: true,
+            };
+            host.orbit.terminal.vt_write(b"\x1b[?2026h");
+            let decisions = [Decision::Release, Decision::Frame { revision }, answer];
+            host.carry_out(Fact::Expired, &decisions).unwrap();
+            if !replay_room {
+                return matches!(host.wake().unwrap(), Some(Fact::Pressured))
+                    && reader
+                        .read(&mut [0])
+                        .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock);
+            }
+        }
+        if host.pty_open {
+            // Fill the socket before the requests so it cannot write the protected reply.
+            let mut padding = 0;
+            let mut writer = &host.client.as_ref().unwrap().stream;
+            while let Ok(written) = writer.write(&[0; 4096]) {
+                assert_ne!(written, 0);
+                padding += written as u64;
+            }
+            let mut displaced = None;
+            let rejection = [Decision::Reject(Reason::PreviewSuperseded)];
+            for (frame_revision, direction) in [
+                (1, VerticalDirection::Down),
+                (2, VerticalDirection::Down),
+                (2, VerticalDirection::Up),
+            ] {
+                let request = session::encode_client_message(&ClientMessage::PreviewVertical {
+                    frame_revision,
+                    direction,
+                })
+                .unwrap();
+                reader.write_all(&request).unwrap();
+                let client = host.client.as_mut().unwrap();
+                client.on_ready(platform::POLLIN).unwrap();
+                let replaced = displaced.replace(Fact::PreviewSuperseded {
+                    revision: frame_revision,
+                    direction: direction.into(),
+                });
+                assert_eq!(host.request().unwrap(), replaced);
+                if let Some(fact) = replaced {
+                    host.carry_out(fact, &rejection).unwrap();
+                }
+            }
+            assert!(host.client.as_ref().unwrap().output.preview_protected());
+            assert_eq!(
+                io::copy(&mut (&mut reader).take(padding), &mut io::sink()).unwrap(),
+                padding
+            );
+            for _ in 0..2 {
+                expected.extend(encode(ServerMessage::Failure(Failure {
+                    code: FailureCode::PreviewSuperseded,
+                    detail: "scroll preview superseded".into(),
+                })));
+            }
+        }
+        if !matches!(case, PreviewReplay::SyncResource) {
+            expected.extend(frame(&mut host, 4));
+        }
+        if matches!(case, PreviewReplay::ReleaseFits | PreviewReplay::Retry) {
+            expected.extend(preview(4));
+        }
+        match case {
+            PreviewReplay::Exit => {
+                host.pty_open = false;
+                host.exit(7, false).unwrap();
+                expected.extend(encode(ServerMessage::Exited { code: 7 }));
+            }
+            PreviewReplay::Retry => {
+                let fact = Fact::PreviewVertical {
+                    revision: 2,
+                    direction: Direction::Up,
+                };
+                assert_eq!(host.wake().unwrap(), Some(fact));
+                host.send_preview(Direction::Up, true, 4).unwrap();
+            }
+            PreviewReplay::BlockedRetry => {
+                let client = host.client.as_mut().unwrap();
+                client.prepare_wait().unwrap();
+                assert!(!client.output.preview_protected());
+                client.output_bound += session::MAX_COPY_BYTES;
+                let clipboard = ServerMessage::ClipboardWrite {
+                    location: ClipboardLocation::Standard,
+                    text: "x".repeat(session::MAX_COPY_BYTES),
+                };
+                while client.output.is_empty() {
+                    client.send_server(|| Ok(clipboard.clone())).unwrap();
+                }
+                assert!(client.output.can_push_frame(client.output_bound));
+                host.carry_out(output, &[Decision::Frame { revision: 5 }])
+                    .unwrap();
+                let request = session::encode_client_message(&ClientMessage::ReturnToLive).unwrap();
+                reader.write_all(&request).unwrap();
+                assert_eq!(host.wake().unwrap(), Some(Fact::ReturnToLive));
+                return host.client.as_ref().unwrap().deferred_frame == Some(5);
+            }
+            PreviewReplay::SyncResource => {
+                host.orbit.terminal.vt_write(b"\x1b[?2026h");
+                let client = host.client.as_mut().unwrap();
+                client.retire_resources(&[1]).unwrap();
+                reader.shutdown(std::net::Shutdown::Write).unwrap();
+                host.wake().unwrap();
+                expected.extend(encode(ServerMessage::ResourceRetire { resource: 1 }));
+            }
+            PreviewReplay::Wake => {
+                host.wake().unwrap();
+            }
+            _ => {}
+        }
+        let mut received = Vec::new();
+        if let Err(error) = reader.read_to_end(&mut received) {
+            assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        }
+        received == expected
+    }
+
+    #[test]
+    fn protected_preview_replays_on_wake_and_exit() {
+        use PreviewReplay::*;
+        let cases = [
+            Wake,
+            Exit,
+            ReleasePressure,
+            ReleaseFits,
+            Retry,
+            BlockedRetry,
+            SyncResource,
+        ];
+        assert_eq!(cases.map(protected_preview_replay), [true; 7]);
+    }
+
     #[cfg(target_os = "linux")]
     fn finish_compression(compression: &mut HistoryCompression, terminal: &mut Terminal<'_, '_>) {
         let mut longest = Duration::ZERO;
@@ -2309,6 +2616,10 @@ mod tests {
                 revision: u64::MAX,
                 direction: Direction::Down,
             },
+            Fact::PreviewSuperseded {
+                revision: u64::MAX,
+                direction: Direction::Down,
+            },
             Fact::Fault { pid: u32::MAX },
             Fact::Wheel(WheelInput::Empty),
             Fact::Selection {
@@ -2361,6 +2672,7 @@ mod tests {
                 | Fact::ObserverGone
                 | Fact::Expired
                 | Fact::PreviewVertical { .. }
+                | Fact::PreviewSuperseded { .. }
                 | Fact::Fault { .. }
                 | Fact::Wheel(_)
                 | Fact::Selection { .. }

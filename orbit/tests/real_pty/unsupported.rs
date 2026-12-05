@@ -18,7 +18,7 @@ fn first_message(path: &Path, data: &[u8]) -> Peer {
 /// Bad first messages end only their peer.
 fn refusals(path: &Path) {
     // An unsupported version is dropped silently.
-    for version in [14, VERSION + 1] {
+    for version in [VERSION - 1, VERSION + 1] {
         first_message(path, &with_version(&ClientMessage::Hello, version)).expect_closed();
     }
     let mut magic = encode(&ClientMessage::Hello);

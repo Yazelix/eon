@@ -10,6 +10,9 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Orbit keeps scroll preview answers through ordinary output and protects a
+  retried answer after queue pressure. Venus keeps scrolling when an older
+  preview request is superseded (`eon-preview-answer-survives-frames-u979`).
 - Transient control-socket accept errors (`ECONNABORTED`, `EMFILE`, `ENFILE`,
   `ENOBUFS`, `ENOMEM`) no longer end supervision or close the Eon window:
   disconnected clients are ignored, and resource exhaustion is logged once and

@@ -6124,7 +6124,8 @@ impl Application {
                     &message,
                     ServerMessage::ScrollOutcome(ScrollOutcome::TerminalOwned { .. })
                 );
-                let server_failure = matches!(&message, ServerMessage::Failure(_));
+                let server_failure = matches!(&message, ServerMessage::Failure(failure)
+                    if failure.code != FailureCode::PreviewSuperseded);
                 let selection_tick_pending = matches!(
                     self.terminal.pending_viewport,
                     Some(PendingViewportRequest::SelectionTick(_))

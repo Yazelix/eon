@@ -470,6 +470,8 @@ def live(
       from_client(moves, client, observer)
     case Boundary.PreviewVertical{revision, direction}:
       from_client(moves, client, observer)
+    case Boundary.PreviewSuperseded{revision, direction}:
+      from_client(moves, client, observer)
     case Boundary.ScrollVertical{revision, rows}:
       from_client(moves, client, observer)
     case Boundary.ReturnToLive{}:
@@ -666,6 +668,7 @@ type Act is Data:
   SelectionCopied{}
   # Any other failure.
   Refusal{}
+  SupersededPreview{}
   # The client attaches, its attachment ends, or a stop begins.
   Joined{}
   Departed{}
@@ -675,6 +678,8 @@ def reason_act(reason: Boundary.Reason) -> Act:
   match reason:
     case Boundary.ReasonVerticalBusy{}:
       Occupied{}
+    case Boundary.ReasonPreviewSuperseded{}:
+      SupersededPreview{}
     case Boundary.ReasonVerticalAhead{}:
       TooEarly{}
     case Boundary.ReasonScrollNoRoom{}:
@@ -1374,6 +1379,17 @@ def applied(
     case _:
       plain(acts, flags, False{}, client, waiting, route, copied, revision)
 
+def is_preview_supersession(acts: List<&2, Act>) -> Bool:
+  match acts:
+    case Con{first, rest}:
+      match first rest:
+        case SupersededPreview{} Nil{}:
+          True{}
+        case _ _:
+          False{}
+    case Nil{}:
+      False{}
+
 def by_fact(
   fact: Boundary.Fact, +flags: Boundary.Flags, acts: List<&2, Act>, future: Bool, +client: Bool,
   waiting: Pending, route: Selection.Route, copied: Bool, revision: Revision.Revision
@@ -1399,6 +1415,11 @@ def by_fact(
     case Boundary.PreviewVertical{named, direction}:
       client_only(
         client, request(PreviewPending{}, future, flags, acts, client, waiting, route, copied, revision)
+      )
+    case Boundary.PreviewSuperseded{named, direction}:
+      client_only(
+        client,
+        plain_if(is_preview_supersession(acts), Nil{}, flags, client, waiting, route, copied, revision)
       )
     case Boundary.ScrollVertical{named, rows}:
       client_only(

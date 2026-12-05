@@ -16,7 +16,7 @@ mod tests;
 /// Local-session framing discriminator.
 pub const MAGIC: &[u8; 4] = b"ORBS";
 /// The only local-session revision understood by this package.
-pub const VERSION: u16 = 15;
+pub const VERSION: u16 = 16;
 /// Fixed bytes before a message payload.
 pub const HEADER_BYTES: usize = 12;
 /// Largest payload accepted by the local-session decoder: a scroll outcome's
@@ -729,6 +729,7 @@ pub enum FailureCode {
     InvalidInput,
     Protocol,
     Terminal,
+    PreviewSuperseded,
 }
 
 /// Bounded client-visible failure detail.

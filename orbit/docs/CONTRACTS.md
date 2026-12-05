@@ -8,7 +8,7 @@ system must preserve.
 Orbit builds `libghostty-vt` and `libghostty-vt-sys` 0.2.1 from the
 upstream `Uzaaft/libghostty-rs` commit that [`CRATES.md`](CRATES.md) records. The
 native build explicitly passes `-Dcpu=baseline` by default, building Ghostty
-as pinned in [`CRATES.md`](CRATES.md), with ORBF v3 / ORBS v15. This
+as pinned in [`CRATES.md`](CRATES.md), with ORBF v3 / ORBS v16. This
 preserves the headless terminal contract checks; it does not establish
 older-CPU compatibility for a published cache artifact.
 
@@ -39,12 +39,13 @@ partial frame. The 100,000-cell bound and the 4 MiB frame budget for the
 header, rows, cells and links remain; ORBF v3's graphics block lies outside
 that budget under its own bound (ORB-C16).
 
-ORBS v7 through v15 are breaking, exact-version boundaries with no
+ORBS v7 through v16 are breaking, exact-version boundaries with no
 compatibility window or adapter. Orbit's real-PTY and lifecycle tests, Venus,
 Eon Runtime and Eon consume the canonical crate in this repository.
 ORBS v15 carries ORBF v3, including ORB-C16's graphics, and adds a direction
 to the host-selection tick (ORB-C8 and ORB-C9). ORB-C16's PTY pixel size
-rule keeps its wire representation.
+rule keeps its wire representation. ORBS v16 adds the typed failure for a
+superseded preview (ORB-C8).
 
 ## ORB-C1 — Session survival across client loss
 
@@ -180,10 +181,10 @@ rule keeps its wire representation.
     the slot free for the named process. A recycled process ID cannot match,
     because its start identity differs.
 - **Owner:** Orbit's Bend admission policy and Rust socket transport with
-  canonical `orbit-protocol` ORBS v15; the named process comes from management
+  canonical `orbit-protocol` ORBS v16; the named process comes from management
   v10 (ORB-C13), and the peer process ID and start identity come from Orbit's
   isolated Linux and Darwin peer-credential and process-start mechanics.
-- **Consumes:** Canonical ORBS v7 behavior, preserved through ORBS v15; Venus
+- **Consumes:** Canonical ORBS v7 behavior, preserved through ORBS v16; Venus
   and Eon consume it in this repository.
 - **Boundary:** Visible text over ORBS, agent observation, multiple observers,
   multiple interactive clients, remote access, and process authority are
@@ -266,7 +267,7 @@ rule keeps its wire representation.
 - **Owner:** Orbit's Bend session policy, which decides each publication and
   its revision, and its Rust host's frame extraction and socket transport, with
   canonical session and complete-frame codecs.
-- **Consumes:** Canonical ORBF v3 in ORBS v15; Venus and Eon consume it in this
+- **Consumes:** Canonical ORBF v3 in ORBS v16; Venus and Eon consume it in this
   repository.
 - **Boundary:** Native presentation quality remains Venus-owned.
 - **Proof:** the `eon-awmq.3` import commit, with the `eon-awmq.7.2` commit
@@ -366,7 +367,7 @@ rule keeps its wire representation.
 - **Owner:** Canonical platform-neutral `orbit-protocol` values, Orbit's Bend
   selection policy for the pointer route, and its Rust host's libghostty input
   encoding.
-- **Consumes:** Canonical ORBS v9 semantic input, preserved through ORBS v15,
+- **Consumes:** Canonical ORBS v9 semantic input, preserved through ORBS v16,
   and management v10 lease input; Venus and Eon consume it in this repository.
 - **Boundary:** Candidate-list IME and native input quality remain Venus-owned.
   Lease input admits only the 74 canonical keys (F1–F12, arrows, Home, End,
@@ -457,7 +458,7 @@ rule keeps its wire representation.
     no link, and the terminal keeps running.
 - **Owner:** Orbit's authoritative extraction and synchronized publication with
   canonical `orbit-protocol` values and codecs.
-- **Consumes:** Canonical ORBF v3 in ORBS v15; Venus and Eon consume it in this
+- **Consumes:** Canonical ORBF v3 in ORBS v16; Venus and Eon consume it in this
   repository.
 - **Boundary:** A frame states `kitty_graphics` true exactly when it carries
   ORB-C16's graphics state; one that does not, such as every ORBF v2 frame,
@@ -557,6 +558,21 @@ rule keeps its wire representation.
   - Preview returns up to one active viewport of canonical rows, nearest first
     in the requested direction, without mutation, and names the current
     authoritative revision whose state it inspected.
+    Once admitted to the client output queue, a preview answer is sent in order
+    or the attachment ends, unless the output queue cannot hold it within its
+    byte cap alongside a newer frame; then the newer frame can replace an
+    unstarted preview answer and the client asks again.
+    After that replacement, for a client with one outstanding preview, Orbit
+    protects the next admitted preview answer on that attachment until it is
+    written or the attachment ends. Orbit coalesces newer pending frames and
+    resumes sending them after the protected answer drains, subject to
+    synchronized output and the existing byte cap.
+    During protection Orbit can hold one newer preview before Bend decides it.
+    A later preview replaces the held request, and Bend rejects the displaced
+    request with `Failure(PreviewSuperseded)`, which clients may ignore.
+    After the interactive output queue drains, Bend decides the latest held
+    request against current authority and routing. A held request ends with
+    the attachment. Other request kinds can reach Bend while it waits.
   - Commit accepts a nonzero signed distance from -1,024 through 1,024 rows,
     resolves it against current authoritative terminal state, applies it once,
     clears active selection, advances authority once, and returns requested and
@@ -571,7 +587,7 @@ rule keeps its wire representation.
   - An explicit return-to-live action moves any retained primary viewport to
     zero in one authoritative complete frame without sending PTY input. It
     clears host selection and does not require a client-side row counter.
-  - During an active primary-screen host selection, one ORBS v15 selection
+  - During an active primary-screen host selection, one ORBS v16 selection
     tick moves at most one row in its requested direction. Up from the top
     row moves toward older retained history. Down from the bottom row moves
     toward live output. Orbit returns the signed requested and applied
@@ -584,8 +600,11 @@ rule keeps its wire representation.
 - **Important failures:**
   - Terminal-owned mouse tracking or alternate-screen mode 1007 returns
     terminal-owned without PTY input, mutation, or revision advance.
-  - Future authority, a second unresolved request, malformed or out-of-range
-    distance, and pressure fail before mutation. Lagging relative preview,
+  - A preview resolves with an answer or a failure, subject to the queue
+    replacement and attachment-end rules above. Future authority, malformed or
+    out-of-range distance, and pressure fail before mutation. Bend rejects a
+    second non-terminal-routed request that reaches its occupied synchronized
+    output slot. Lagging relative preview,
     scroll, and selection revisions resolve against current authority; future
     revisions and unrelated coordinate- or phase-bound input remain strict.
   - Return-to-live rejects terminal-owned or alternate-screen routing; under
@@ -598,13 +617,13 @@ rule keeps its wire representation.
 - **Owner:** Orbit's Bend vertical policy and its Rust host's synchronized
   output handling, with libghostty's native viewport, byte-budgeted history,
   one canonical row extractor, and bounded output queue.
-- **Consumes:** Canonical ORBF v3 in accepted ORBS v15; Venus and Eon consume
+- **Consumes:** Canonical ORBF v3 in accepted ORBS v16; Venus and Eon consume
   it in this repository.
 - **Boundary:** Arbitrary line-count guarantees, gesture cadence, velocity,
   kinetic effects, graphics, and restart persistence are excluded. Physical
   wheels retain their typed terminal-routed or one-row behavior. This does
   not accept Eonova, or any
-  ORBS v15 client on Apple Silicon (Venus or Eon); ORB-C14 covers Orbit's own
+  ORBS v16 client on Apple Silicon (Venus or Eon); ORB-C14 covers Orbit's own
   native behavior.
 - **Proof:** the `eon-awmq.3` import commit, with the `eon-awmq.7.3` commit
   for scroll position, selection clearing and granular ticks. Amended on
@@ -612,6 +631,12 @@ rule keeps its wire representation.
   delegation) by `eon-41sxd`: a successful semantic paste that emits PTY
   bytes returns primary history to the live area, while management lease
   input does not. The `eon-41sxd` commit proves it.
+  Amended on 2026-12-02 (approved by eon-desk) for protected preview delivery
+  under pressure, with proof in the `eon-preview-answer-survives-frames-u979`
+  landing commit.
+  Amended on 2026-12-04 (approved by the chief of staff and Lucca) to account
+  for superseded held previews through Bend and ORBS v16, with proof in the
+  same landing commit.
   - **Environment:** x86_64 Linux; `nix flake check -L` (`orbit-laws`,
     `orbit-boundary`, `orbit-terminfo`, every `orbit-<name>` real-PTY
     check); sandboxed `nix develop -c eon-test` (workspace and installer,
@@ -640,6 +665,11 @@ rule keeps its wire representation.
       screen, reflow, byte-budget eviction, `CSI 3 J` and reset.
     - [`upward_ticks_extend_cells_spans_and_lines_with_unicode_copy`](../src/pointer.rs)
     - [`output_queue_keeps_scroll_outcomes_and_admits_them_before_moving`](../src/socket.rs)
+    - [`output_queue_replaces_unstarted_presentations_within_its_bound`](../src/socket.rs),
+      [`protected_preview_replays_on_wake_and_exit`](../src/host.rs), and Venus's
+      [`terminal_scroll_keeps_one_preview_outstanding_across_frames`](../../venus/src/application/scroll.rs).
+    - [`superseded_preview_preserves_the_current_gesture_without_a_notice`](../../venus/src/application/tests/retry.rs)
+      checks Venus's handling of the typed failure.
     - Laws [`vertical_answers_are_accounted`](../LAWS.bend),
       [`vertical_future_requests_fail`](../LAWS.bend),
       [`vertical_routed_requests_answer_at_once`](../LAWS.bend),
@@ -660,7 +690,7 @@ rule keeps its wire representation.
 ## ORB-C9 — Authoritative bounded selection and copy
 
 - **Status:** Partially proved
-- **Consumer:** One healthy exact-version ORBS v15 attachment.
+- **Consumer:** One healthy exact-version ORBS v16 attachment.
 - **Trigger:** The client begins, updates, finishes, cancels, or copies one
   left-pointer sequence. A held host gesture may tick upward with a top-row
   surface position or downward with a bottom-row surface position. Pointer
@@ -741,9 +771,9 @@ rule keeps its wire representation.
     anchor cancels the gesture.
 - **Owner:** Orbit's Bend selection policy and its Rust host's pointer
   mechanism, with authoritative mouse modes, libghostty current-viewport
-  gesture selection, and canonical ORBS v15. Venus owns native event delivery
+  gesture selection, and canonical ORBS v16. Venus owns native event delivery
   and clipboard effects.
-- **Consumes:** Accepted ORBS v15 and ORB-C7 bounded-pressure behavior; Venus
+- **Consumes:** Accepted ORBS v16 and ORB-C7 bounded-pressure behavior; Venus
   and Eon consume it in this repository.
 - **Boundary:** Configurable word separators or click thresholds, block selection,
   cadence, semantic command-output selection, search, graphics, and restart
@@ -880,7 +910,7 @@ rule keeps its wire representation.
 ## ORB-C11 — Ordered terminal-authored clipboard writes
 
 - **Status:** Proved
-- **Consumer:** One healthy ORBS v15 attachment and its native clipboard owner.
+- **Consumer:** One healthy ORBS v16 attachment and its native clipboard owner.
 - **Trigger:** The terminal emits one clipboard write with exactly one nonempty
   UTF-8 `text/plain` representation.
 - **Result:** Orbit transports the normalized standard, selection, or primary
@@ -893,8 +923,8 @@ rule keeps its wire representation.
   client.
 - **Owner:** Orbit's Rust host, which captures and transports the writes, and
   its Bend session policy, which orders and bounds them, with libghostty
-  normalized effects and canonical ORBS v15.
-- **Consumes:** Canonical ORBS v15.
+  normalized effects and canonical ORBS v16.
+- **Consumes:** Canonical ORBS v16.
 - **Boundary:** Ordinary clipboard delivery, Wayland without data-control,
   broader compositors, and non-Linux policy remain unproved.
 - **Proof:** the `eon-awmq.3` import commit, with the `eon-awmq.7.4` commit
@@ -1687,7 +1717,7 @@ rule keeps its wire representation.
     `b2cb871254fbdac19a085188813c8dfb258b95cd`,
     `docs/graphics-protocol.rst`.
   - The graphics wire entered with ORBF v3 in ORBS v14 and is carried in
-    exact-version ORBS v15. Venus, Eon Runtime and Eon consume it in this
+    exact-version ORBS v16. Venus, Eon Runtime and Eon consume it in this
     repository.
 - **Boundary:**
   - Static images only. Orbit does not drive libghostty's animation tick, so

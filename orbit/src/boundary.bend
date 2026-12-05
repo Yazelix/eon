@@ -170,6 +170,8 @@ type Reason is Data:
   ReasonPtyFull{}
   # The client's input came after the PTY closed.
   ReasonPtyClosed{}
+  # A held preview was replaced by a newer request.
+  ReasonPreviewSuperseded{}
 
 # The flags word every fact carries; each flag's def below reads it.
 type Flags is Data:
@@ -270,6 +272,8 @@ type Fact is Data:
   # bound; `capped`, that 1,024 resources are announced and their retirements
   # not yet written; `due`, that a resource awaits retirement.
   Resources{delivered: Bool, idle: Bool, capped: Bool, due: Bool}
+  # A newer preview superseded this held request before Bend inspected it.
+  PreviewSuperseded{revision: Revision.Revision, direction: Direction}
 
 # One line from the host: a fact and the flags it carries.
 type Line is Data:
@@ -805,6 +809,18 @@ def fact_resources(args: List<&2, String>) -> Maybe<&2, Fact>:
     case _:
       None{}
 
+def fact_preview_superseded(args: List<&2, String>) -> Maybe<&2, Fact>:
+  match args:
+    case Con{a0, Con{a1, Con{a2, Nil{}}}}:
+      do Maybe<&2, Fact>:
+        revision_high : U32 <- U32.read(a0)
+        revision_low : U32 <- U32.read(a1)
+        direction_word : U32 <- U32.read(a2)
+        direction : Direction <- decode_direction(direction_word)
+        return PreviewSuperseded{Revision.Revision{revision_high, revision_low}, direction}
+    case _:
+      None{}
+
 def decode_fact(code: U32, args: List<&2, String>) -> Maybe<&2, Fact>:
   match code:
     case 0:
@@ -865,6 +881,8 @@ def decode_fact(code: U32, args: List<&2, String>) -> Maybe<&2, Fact>:
       fact_program_status(args)
     case 29:
       fact_resources(args)
+    case 30:
+      fact_preview_superseded(args)
     case _:
       None{}
 
@@ -1123,6 +1141,8 @@ def encode_reason(value: Reason) -> String:
       "22"
     case ReasonPtyClosed{}:
       "23"
+    case ReasonPreviewSuperseded{}:
+      "24"
 
 def encode_decision(decision: Decision) -> String:
   match decision:
@@ -1238,4 +1258,4 @@ def encode(decisions: Decisions()) -> String:
 # The line the worker writes before its first answer, naming the schema it
 # was generated from; the host refuses a worker that names another.
 def schema() -> String:
-  "schema f7be71d90a8ae51f\n"
+  "schema 5e028800864d0615\n"

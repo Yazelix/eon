@@ -1213,6 +1213,8 @@ def decide(
       expired(flags, session)
     case Boundary.PreviewVertical{revision, direction}:
       vertical(PreviewRequest{direction}, future, flags, session)
+    case Boundary.PreviewSuperseded{revision, direction}:
+      (session, reject(Boundary.ReasonPreviewSuperseded{}))
     case Boundary.ScrollVertical{revision, rows}:
       vertical(ScrollRequest{rows}, future, flags, session)
     case Boundary.ReturnToLive{}:

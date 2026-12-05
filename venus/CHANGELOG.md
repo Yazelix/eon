@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Venus keeps the active scroll gesture when ORBS v16 reports that a newer
+  preview superseded an older request (`eon-preview-answer-survives-frames-u979`).
+
 - Venus ships as `eon-venus`. Standalone launch uses Orbit's renamed
   default socket directory (`eon-e3zjn`).
 

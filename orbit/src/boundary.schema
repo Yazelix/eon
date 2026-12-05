@@ -274,6 +274,8 @@ fact 28 ProgramStatus foreground:Foreground
 # bound; `capped`, that 1,024 resources are announced and their retirements
 # not yet written; `due`, that a resource awaits retirement.
 fact 29 Resources delivered:bool idle:bool capped:bool due:bool
+# A newer preview superseded this held request before Bend inspected it.
+fact 30 PreviewSuperseded revision:revision direction:Direction
 
 # Why Bend rejects a request with Failure. The host owns each reason's code
 # and exact text.
@@ -329,6 +331,8 @@ enum Reason
   22 PtyFull
   # The client's input came after the PTY closed.
   23 PtyClosed
+  # A held preview was replaced by a newer request.
+  24 PreviewSuperseded
 
 # The worker's first answer, before any fact: the finish bound, the
 # pending-peer bound and the synchronized-output bound in milliseconds, the

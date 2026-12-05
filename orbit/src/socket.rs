@@ -3,7 +3,7 @@
 
 use crate::{
     Step,
-    boundary::{FirstMessage, Flags},
+    boundary::{Direction, FirstMessage, Flags},
     errno, platform,
 };
 use orbit_protocol::{
@@ -317,6 +317,7 @@ impl PendingWrite {
 enum MessageClass {
     Ordered,
     Preview,
+    ProtectedPreview,
     Frame,
     ScrollOutcome,
     Metadata,
@@ -334,18 +335,24 @@ impl MessageClass {
     }
 }
 
-/// A client's or observer's whole encoded messages, written without blocking.
-/// A newer frame or scroll outcome replaces queued
-/// frames and previews that have not started, a newer preview replaces one such
-/// preview, nothing replaces a scroll outcome, and a newer metadata replaces
-/// queued metadata that has not started. A wheel's viewport outcome counts as
-/// a frame.
+#[derive(Default, PartialEq, Eq)]
+enum PreviewRecovery {
+    #[default]
+    Idle,
+    Owed,
+    Protected,
+}
+
+/// An attachment's encoded messages, written without blocking. Frames and
+/// metadata coalesce at the tail. Under pressure a frame may reclaim an
+/// unstarted preview, then the next preview stays ordered until written.
 #[derive(Default)]
 pub(crate) struct OutputQueue {
     /// Each message with the serial of the frame extraction it carries, or 0.
     messages: VecDeque<(Vec<u8>, MessageClass, u64)>,
     offset: usize,
     bytes: usize,
+    preview_recovery: PreviewRecovery,
     /// The highest frame serial written whole (ORB-C16).
     written_serial: u64,
 }
@@ -365,15 +372,21 @@ impl OutputQueue {
         serial: u64,
         bound: usize,
     ) -> bool {
-        let (remove, removed_bytes) = self.replaceable_suffix(class);
-        if self
-            .bytes
-            .saturating_sub(removed_bytes)
-            .saturating_add(bytes.len())
-            > bound
-        {
+        let Some((remove, removed_bytes, evicted)) =
+            self.replacement_for(class, bytes.len(), bound)
+        else {
             return false;
+        };
+        if evicted {
+            self.preview_recovery = PreviewRecovery::Owed;
         }
+        let class =
+            if class == MessageClass::Preview && self.preview_recovery == PreviewRecovery::Owed {
+                self.preview_recovery = PreviewRecovery::Protected;
+                MessageClass::ProtectedPreview
+            } else {
+                class
+            };
         self.messages.truncate(self.messages.len() - remove);
         self.bytes = self.bytes - removed_bytes + bytes.len();
         self.messages.push_back((bytes, class, serial));
@@ -385,28 +398,43 @@ impl OutputQueue {
         self.written_serial
     }
 
-    fn replaceable_suffix(&self, class: MessageClass) -> (usize, usize) {
-        let replaceable = |back: MessageClass| match class {
-            MessageClass::Ordered => false,
-            MessageClass::Preview => back == MessageClass::Preview,
-            MessageClass::Frame | MessageClass::ScrollOutcome => {
-                matches!(back, MessageClass::Preview | MessageClass::Frame)
-            }
-            MessageClass::Metadata => back == MessageClass::Metadata,
-        };
+    pub(crate) fn preview_protected(&self) -> bool {
+        self.preview_recovery == PreviewRecovery::Protected
+    }
+
+    fn replacement_for(
+        &self,
+        class: MessageClass,
+        length: usize,
+        bound: usize,
+    ) -> Option<(usize, usize, bool)> {
+        let needed = self.bytes.saturating_sub(bound.checked_sub(length)?);
+        let suffix = self.replaceable_suffix(class, needed);
+        (suffix.1 >= needed).then_some(suffix)
+    }
+
+    fn replaceable_suffix(&self, class: MessageClass, needed: usize) -> (usize, usize, bool) {
+        use MessageClass::{Frame, Metadata, Preview, ScrollOutcome};
         let mut remove = 0;
         let mut removed_bytes = 0;
+        let mut evicted = false;
         for (index, (bytes, back, _)) in self.messages.iter().enumerate().rev() {
-            if !replaceable(*back) || index == 0 && self.offset != 0 {
+            if index == 0 && self.offset != 0 {
                 break;
+            }
+            match (class, *back) {
+                (Frame | ScrollOutcome, Frame) | (Metadata, Metadata) => {}
+                (Frame | ScrollOutcome, Preview)
+                    if removed_bytes < needed && !self.preview_protected() =>
+                {
+                    evicted = true;
+                }
+                _ => break,
             }
             remove += 1;
             removed_bytes += bytes.len();
-            if class == MessageClass::Preview {
-                break;
-            }
         }
-        (remove, removed_bytes)
+        (remove, removed_bytes, evicted)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -426,19 +454,23 @@ impl OutputQueue {
     /// Whether a scroll outcome of any size fits under `bound`, checked before
     /// the viewport moves so a commit is never cut by pressure.
     pub(crate) fn can_push_scroll_outcome(&self, bound: usize) -> bool {
-        self.bytes
-            .saturating_sub(self.replaceable_suffix(MessageClass::ScrollOutcome).1)
-            .saturating_add(session::MAX_PAYLOAD_BYTES + session::HEADER_BYTES)
-            <= bound
+        self.replacement_for(
+            MessageClass::ScrollOutcome,
+            session::MAX_PAYLOAD_BYTES + session::HEADER_BYTES,
+            bound,
+        )
+        .is_some()
     }
 
     /// Whether a frame of any size fits under `bound`, checked before a return
     /// to live output moves the viewport.
     pub(crate) fn can_push_frame(&self, bound: usize) -> bool {
-        self.bytes
-            .saturating_sub(self.replaceable_suffix(MessageClass::Frame).1)
-            .saturating_add(MAX_FRAME_BYTES + session::HEADER_BYTES)
-            <= bound
+        self.replacement_for(
+            MessageClass::Frame,
+            MAX_FRAME_BYTES + session::HEADER_BYTES,
+            bound,
+        )
+        .is_some()
     }
 
     /// Whether a host selection phase's answer, frame and, when it finishes,
@@ -451,7 +483,7 @@ impl OutputQueue {
             MAX_FRAME_BYTES + 2 * session::HEADER_BYTES
         };
         self.bytes
-            .saturating_sub(self.replaceable_suffix(MessageClass::Frame).1)
+            .saturating_sub(self.replaceable_suffix(MessageClass::Frame, 0).1)
             .saturating_add(required)
             <= bound
     }
@@ -464,10 +496,10 @@ impl OutputQueue {
             <= bound
     }
 
-    /// Drops the unstarted frames and previews at the end of the queue, so a
+    /// Drops the unstarted frames at the end of the queue, so a
     /// selection phase's answer and frame replace an obsolete drag backlog.
     pub(crate) fn supersede_frames(&mut self) {
-        let (remove, removed_bytes) = self.replaceable_suffix(MessageClass::Frame);
+        let (remove, removed_bytes, _) = self.replaceable_suffix(MessageClass::Frame, 0);
         self.messages.truncate(self.messages.len() - remove);
         self.bytes -= removed_bytes;
     }
@@ -475,13 +507,16 @@ impl OutputQueue {
     /// Writes until the queue empties or the peer would block; false when the
     /// peer has gone.
     fn flush(&mut self, mut write: impl FnMut(&[u8]) -> io::Result<usize>) -> io::Result<bool> {
-        while let Some((message, _, serial)) = self.messages.front() {
+        while let Some((message, class, serial)) = self.messages.front() {
             match write(&message[self.offset..]) {
                 Ok(0) => return Ok(false),
                 Ok(written) => {
                     self.offset += written;
                     self.bytes -= written;
                     if self.offset == message.len() {
+                        if *class == MessageClass::ProtectedPreview {
+                            self.preview_recovery = PreviewRecovery::Idle;
+                        }
                         self.written_serial = self.written_serial.max(*serial);
                         self.messages.pop_front();
                         self.offset = 0;
@@ -671,11 +706,12 @@ impl ResourceLane {
 
 /// Writes a client's queues until both are empty or the peer would block;
 /// false when the peer has gone. The one message partly written finishes
-/// first; otherwise the output queue goes first, so a frame waits at most for
-/// the rest of one resource message (ORB-C16).
+/// first. A deferred frame gets a host turn before another resource starts
+/// (ORB-C16).
 fn flush_lanes(
     output: &mut OutputQueue,
     resources: &mut ResourceLane,
+    frame_waits: bool,
     mut write: impl FnMut(&[u8]) -> io::Result<usize>,
 ) -> io::Result<bool> {
     loop {
@@ -683,7 +719,7 @@ fn flush_lanes(
             if !output.flush(&mut write)? {
                 return Ok(false);
             }
-            if !output.is_empty() {
+            if !output.is_empty() || frame_waits {
                 return Ok(true);
             }
         }
@@ -702,6 +738,10 @@ pub(crate) struct Peer {
     /// An attached interactive client's messages, bounded by Bend.
     pub(crate) output: OutputQueue,
     pub(crate) output_bound: usize,
+    /// The latest ordinary frame held behind a protected preview.
+    pub(crate) deferred_frame: Option<u64>,
+    /// The newest preview request received while a protected reply drains.
+    pub(crate) held_preview: Option<(u64, Direction)>,
     /// An attached interactive client's resource messages (ORB-C16).
     pub(crate) resources: ResourceLane,
     session: Session,
@@ -820,6 +860,8 @@ impl Peer {
             pending: PendingWrite::default(),
             output: OutputQueue::default(),
             output_bound: 0,
+            deferred_frame: None,
+            held_preview: None,
             resources: ResourceLane::default(),
             session: Session::default(),
             incoming: Vec::new(),
@@ -833,6 +875,23 @@ impl Peer {
 }
 
 impl Peer {
+    #[cfg(test)]
+    pub(crate) fn test_preview_retry(stream: UnixStream, frame: &[u8], preview: &[u8]) -> Self {
+        let mut peer = Self::new(stream);
+        peer.session = Session::Attached(Role::Interactive);
+        // The replay can change a few cells without reserving another frame.
+        let bound = frame.len() + preview.len() + 64;
+        peer.output_bound = bound;
+        for _ in 0..2 {
+            assert!(peer.output.push(frame.to_vec(), MessageClass::Frame, bound));
+            assert!(
+                peer.output
+                    .push(preview.to_vec(), MessageClass::Preview, bound)
+            );
+        }
+        peer
+    }
+
     fn flush(&mut self) -> io::Result<Step> {
         let Self {
             stream, pending, ..
@@ -1028,13 +1087,12 @@ impl Peer {
     /// Writes queued output and resource messages without blocking; a lost
     /// peer becomes Disconnected.
     fn flush_output(&mut self) -> io::Result<()> {
-        let Self {
-            stream,
-            output,
-            resources,
-            ..
-        } = self;
-        match flush_lanes(output, resources, |bytes| stream.write(bytes)) {
+        match flush_lanes(
+            &mut self.output,
+            &mut self.resources,
+            self.deferred_frame.is_some(),
+            |bytes| self.stream.write(bytes),
+        ) {
             Ok(true) => Ok(()),
             Ok(false) => {
                 self.session = match self.session {
@@ -1550,34 +1608,23 @@ mod tests {
     #[test]
     fn output_queue_replaces_unstarted_presentations_within_its_bound() {
         let mut queue = OutputQueue::default();
-        assert!(queue.push(vec![0; 4], MessageClass::Ordered, 16));
-        assert!(queue.push(vec![1; 4], MessageClass::Preview, 16));
-        assert!(queue.push(vec![2; 4], MessageClass::Preview, 16));
-        assert!(queue.push(vec![3; 6], MessageClass::Frame, 16));
-        assert!(queue.push(vec![4; 6], MessageClass::Frame, 16));
+        assert!(queue.push(vec![0; 4], MessageClass::Ordered, 18));
+        assert!(queue.push(vec![1; 4], MessageClass::Preview, 18));
+        assert!(queue.push(vec![2; 4], MessageClass::Preview, 18));
+        assert!(queue.push(vec![3; 4], MessageClass::Frame, 18));
+        assert!(queue.push(vec![4; 6], MessageClass::Frame, 18));
         let classes: Vec<_> = queue.messages.iter().map(|(bytes, ..)| bytes[0]).collect();
-        assert_eq!((classes, queue.bytes), (vec![0, 4], 10));
-        assert!(!queue.push(vec![5; 7], MessageClass::Ordered, 16));
-        assert_eq!(queue.bytes, 10);
+        assert_eq!((classes, queue.bytes), (vec![0, 1, 2, 4], 18));
+        assert!(!queue.push(vec![5], MessageClass::Ordered, 18));
+        assert_eq!(queue.bytes, 18);
+        assert!(queue.push(vec![6; 7], MessageClass::Frame, 18));
+        assert_eq!((queue.messages[1].0[0], queue.bytes), (1, 15));
 
-        let mut taken = Vec::new();
-        let mut room = 5;
-        assert!(
-            queue
-                .flush(|bytes| {
-                    let length = bytes.len().min(room);
-                    if length == 0 {
-                        return Err(io::ErrorKind::WouldBlock.into());
-                    }
-                    room -= length;
-                    taken.extend_from_slice(&bytes[..length]);
-                    Ok(length)
-                })
-                .unwrap()
-        );
-        assert_eq!((taken.len(), queue.offset), (5, 1));
+        let mut writes = [Ok(4), Ok(4), Ok(1), Err(io::ErrorKind::WouldBlock.into())].into_iter();
+        assert!(queue.flush(|_| writes.next().unwrap()).unwrap());
+        assert_eq!((queue.offset, queue.bytes), (1, 6));
         // A started frame stays; the newer one queues behind it.
-        assert!(queue.push(vec![6; 6], MessageClass::Frame, 16));
+        assert!(queue.push(vec![7; 6], MessageClass::Frame, 18));
         assert_eq!(queue.messages.len(), 2);
     }
 
@@ -1586,12 +1633,13 @@ mod tests {
         let mut queue = OutputQueue::default();
         assert!(queue.push(vec![1; 4], MessageClass::Preview, 64));
         assert!(queue.push(vec![2; 4], MessageClass::Frame, 64));
-        // A scroll outcome replaces unstarted presentations, and nothing replaces it.
+        // A scroll outcome coalesces frames, keeps a preview when there is room,
+        // and stays ordered once queued.
         assert!(queue.push(vec![3; 8], MessageClass::ScrollOutcome, 64));
         assert!(queue.push(vec![4; 4], MessageClass::Frame, 64));
         assert!(queue.push(vec![5; 4], MessageClass::ScrollOutcome, 64));
         let kept: Vec<_> = queue.messages.iter().map(|(bytes, ..)| bytes[0]).collect();
-        assert_eq!(kept, vec![3, 5]);
+        assert_eq!(kept, vec![1, 3, 5]);
 
         let largest = session::MAX_PAYLOAD_BYTES + session::HEADER_BYTES;
         let mut queue = OutputQueue::default();
@@ -1610,6 +1658,16 @@ mod tests {
         assert!(!queue.can_push_frame(frame + 7));
         assert!(queue.can_push_frame(frame + 8));
         assert!(!queue.can_push_scroll_outcome(frame + 8));
+
+        let mut queue = OutputQueue::default();
+        assert!(queue.push(vec![1; 5], MessageClass::Preview, 12));
+        assert!(queue.push(vec![2; 8], MessageClass::ScrollOutcome, 12));
+        assert!(queue.push(vec![3; 4], MessageClass::Preview, 12));
+        let mut writes = [Ok(8), Ok(1), Err(io::ErrorKind::WouldBlock.into())].into_iter();
+        assert!(queue.flush(|_| writes.next().unwrap()).unwrap());
+        assert!(queue.preview_protected());
+        assert!(queue.flush(|bytes| Ok(bytes.len())).unwrap());
+        assert!(!queue.preview_protected());
     }
 
     /// Under the bound the worker sends, a maximum frame whose first byte is
@@ -1682,30 +1740,43 @@ mod tests {
             session::encode_server_message(&ServerMessage::ResourceAnnounce(announce)).unwrap();
         lane.start(announce, pixels).unwrap();
         let mut written = Vec::new();
-        let mut room = announced.len() + 10;
-        let mut write = |bytes: &[u8], room: &mut usize| {
-            let length = bytes.len().min(*room);
+        let room = std::cell::Cell::new(announced.len() + 10);
+        let mut write = |bytes: &[u8]| {
+            let length = bytes.len().min(room.get());
             if length == 0 {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
-            *room -= length;
+            room.set(room.get() - length);
             written.extend_from_slice(&bytes[..length]);
             Ok(length)
         };
-        assert!(flush_lanes(&mut output, &mut lane, |bytes| write(bytes, &mut room)).unwrap());
+        assert!(flush_lanes(&mut output, &mut lane, false, &mut write).unwrap());
         let accepted = session::encode_server_message(&ServerMessage::Accepted).unwrap();
+        let preview = ServerMessage::VerticalPreview(session::VerticalPreview {
+            frame_revision: 6,
+            direction: VerticalDirection::Up,
+            outcome: session::PreviewOutcome::TerminalRouted,
+        });
+        let preview = session::encode_server_message(&preview).unwrap();
+        assert!(output.push(preview, MessageClass::ProtectedPreview, usize::MAX));
+        room.set(usize::MAX);
+        assert!(flush_lanes(&mut output, &mut lane, true, &mut write).unwrap());
+        assert!(output.is_empty() && !lane.is_empty());
         assert!(output.push_serial(accepted, MessageClass::Frame, 7, usize::MAX));
-        let mut room = usize::MAX;
-        assert!(flush_lanes(&mut output, &mut lane, |bytes| write(bytes, &mut room)).unwrap());
+        assert!(flush_lanes(&mut output, &mut lane, false, &mut write).unwrap());
         let order: Vec<_> = decode_all(&written)
             .iter()
-            .map(|message| resource_message(message).unwrap_or(('f', 0, 0)))
+            .map(|message| match message {
+                ServerMessage::VerticalPreview(_) => ('p', 0, 0),
+                _ => resource_message(message).unwrap_or(('f', 0, 0)),
+            })
             .collect();
         assert_eq!(
             order,
             [
                 ('a', 1, 0),
                 ('c', 0, 262_144),
+                ('p', 0, 0),
                 ('f', 0, 0),
                 ('c', 1, 262_144),
                 ('c', 2, 90_112),
@@ -1733,7 +1804,7 @@ mod tests {
         let mut transferring = Vec::new();
         while !lane.is_empty() {
             let mut room = 100_000;
-            flush_lanes(&mut output, &mut lane, |bytes| {
+            flush_lanes(&mut output, &mut lane, false, |bytes| {
                 let length = bytes.len().min(room);
                 if length == 0 {
                     return Err(io::ErrorKind::WouldBlock.into());
@@ -1799,7 +1870,10 @@ mod tests {
             written.extend_from_slice(&bytes[..length]);
             Ok(length)
         };
-        assert!(flush_lanes(&mut output, &mut lane, |bytes| write(bytes, &mut room)).unwrap());
+        let flushed = flush_lanes(&mut output, &mut lane, false, |bytes| {
+            write(bytes, &mut room)
+        });
+        assert!(flushed.unwrap());
         // The chunk is written, the first retirement only partly.
         assert!(lane.room());
         assert_eq!(lane.retiring(), 2);
@@ -1807,7 +1881,10 @@ mod tests {
         assert_eq!((lane.messages.len(), lane.retiring()), (1, 1));
         assert!(!lane.room());
         let mut room = usize::MAX;
-        assert!(flush_lanes(&mut output, &mut lane, |bytes| write(bytes, &mut room)).unwrap());
+        let flushed = flush_lanes(&mut output, &mut lane, false, |bytes| {
+            write(bytes, &mut room)
+        });
+        assert!(flushed.unwrap());
         assert_eq!(lane.retiring(), 0);
         let order: Vec<_> = decode_all(&written)
             .iter()
@@ -1933,8 +2010,8 @@ mod tests {
     #[test]
     fn socket_protocol_mechanics_preserve_canonical_bytes_and_bend_policy() {
         let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
-        const HELLO: [u8; 12] = [b'O', b'R', b'B', b'S', 15, 0, 1, 0, 0, 0, 0, 0];
-        const ATTACHED: [u8; 12] = [b'O', b'R', b'B', b'S', 15, 0, 129, 0, 0, 0, 0, 0];
+        const HELLO: [u8; 12] = [b'O', b'R', b'B', b'S', 16, 0, 1, 0, 0, 0, 0, 0];
+        const ATTACHED: [u8; 12] = [b'O', b'R', b'B', b'S', 16, 0, 129, 0, 0, 0, 0, 0];
 
         assert_eq!(
             session::encode_client_message(&ClientMessage::Hello).unwrap(),

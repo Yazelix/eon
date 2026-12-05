@@ -266,7 +266,7 @@ dependency gate, and Beads retain the full candidate evidence.
 
 - **Selected shape:** Private `orbit-protocol` 0.1.0 workspace library with `std` only and
   no external dependency
-- **Status:** Selected for ORBF v3 in ORBS v15. Venus, Eon Runtime and Eon
+- **Status:** Selected for ORBF v3 in ORBS v16. Venus, Eon Runtime and Eon
   consume the in-tree crate. ORBF v3 carries ORB-C16's graphics block. ORBS
   carries its resource announcements, chunks and retirements since v14 (`orb-j2i.5`) and
   bidirectional selection ticks since v15 (`eon-fojjj`). Its ORBS v9 and v10

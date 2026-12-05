@@ -981,12 +981,13 @@ impl SessionModel {
                 self.clear_orbit_notice();
             }
             ServerMessage::Failure(failure) if connecting || attached => {
-                self.clear_viewport_preview();
                 let label = match failure.code {
                     FailureCode::InvalidInput => "rejected input",
                     FailureCode::Protocol => "protocol failure",
                     FailureCode::Terminal => "terminal failure",
+                    FailureCode::PreviewSuperseded => return Ok(None),
                 };
+                self.clear_viewport_preview();
                 self.clear_orbit_notice();
                 self.notices.push(Notice::Orbit(
                     failure.code,

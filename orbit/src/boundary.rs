@@ -186,6 +186,8 @@ pub(crate) enum Reason {
     PtyFull = 22,
     /// The client's input came after the PTY closed.
     PtyClosed = 23,
+    /// A held preview was replaced by a newer request.
+    PreviewSuperseded = 24,
 }
 
 /// The flags word every fact carries.
@@ -363,6 +365,8 @@ pub(crate) enum Fact {
         capped: bool,
         due: bool,
     },
+    /// A newer preview superseded this held request before Bend inspected it.
+    PreviewSuperseded { revision: u64, direction: Direction },
 }
 
 impl Fact {
@@ -432,6 +436,12 @@ impl Fact {
                     u32::from(due)
                 )
             }
+            Self::PreviewSuperseded {
+                revision,
+                direction,
+            } => {
+                format!("30 {word} {} {}\n", halves(revision), direction as u32)
+            }
         }
     }
 }
@@ -443,7 +453,7 @@ fn halves(revision: u64) -> String {
 
 /// The line the worker writes before its first answer, naming the schema
 /// it was generated from; the host refuses a worker that names another.
-pub(crate) const SCHEMA: &str = "schema f7be71d90a8ae51f";
+pub(crate) const SCHEMA: &str = "schema 5e028800864d0615";
 
 /// The line that ends each of the worker's answers.
 pub(crate) const END: &str = "end";
@@ -685,6 +695,7 @@ impl Reason {
             21 => Self::RoleRepeated,
             22 => Self::PtyFull,
             23 => Self::PtyClosed,
+            24 => Self::PreviewSuperseded,
             _ => return None,
         })
     }

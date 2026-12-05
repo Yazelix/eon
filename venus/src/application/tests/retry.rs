@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn superseded_preview_preserves_the_current_gesture_without_a_notice() {
+    let arguments = crate::launch::launch_arguments([OsString::from("orbit.sock")], None).unwrap();
+    let mut app = Application::new(arguments, EventSink::Host(Arc::new(|_| true)));
+    app.handle_transport(TransportEvent::Server(ServerMessage::Attached));
+    let scroll = &mut app.terminal.terminal_scroll;
+    scroll.push_lines(1.0, 20.0);
+    assert!(scroll.next_request(None, 1, None, 20.0, None).is_some());
+    scroll.frame_arrived(Instant::now());
+    let retry = scroll.preview_retry_at().unwrap();
+    app.handle_transport(TransportEvent::Server(ServerMessage::Failure(
+        session::Failure {
+            code: FailureCode::PreviewSuperseded,
+            detail: "scroll preview superseded".into(),
+        },
+    )));
+    assert_eq!(app.terminal.terminal_scroll.preview_retry_at(), Some(retry));
+    assert!(app.terminal.model.notice().is_none());
+}
+
+#[test]
 fn orbit_retry_schedule_is_bounded_and_resettable() {
     let now = Instant::now();
     let mut retry = OrbitRetry::default();

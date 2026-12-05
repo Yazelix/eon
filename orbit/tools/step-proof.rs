@@ -49,8 +49,12 @@ const MODULES: [(&str, &str); 10] = [
     ("revision", "Revision"),
 ];
 
+const PREVIEW_FIELDS: &[(&str, &str)] = &[
+    ("frev", "Revision.Revision"),
+    ("fdirection", "Boundary.Direction"),
+];
 // The facts of src/boundary.schema, with names for their fields.
-const FACTS: [(&str, &[(&str, &str)]); 29] = [
+const FACTS: [(&str, &[(&str, &str)]); 30] = [
     ("Started", &[("pid", "U32")]),
     (
         "Output",
@@ -68,13 +72,7 @@ const FACTS: [(&str, &[(&str, &str)]); 29] = [
     ("Refused", &[("version", "Bool")]),
     ("ObserverGone", &[]),
     ("Expired", &[]),
-    (
-        "PreviewVertical",
-        &[
-            ("frev", "Revision.Revision"),
-            ("fdirection", "Boundary.Direction"),
-        ],
-    ),
+    ("PreviewVertical", PREVIEW_FIELDS),
     ("Fault", &[("pid", "U32")]),
     ("Wheel", &[("input", "Boundary.WheelInput")]),
     (
@@ -117,6 +115,7 @@ const FACTS: [(&str, &[(&str, &str)]); 29] = [
             ("due", "Bool"),
         ],
     ),
+    ("PreviewSuperseded", PREVIEW_FIELDS),
 ];
 const SESSION: [&str; 7] = [
     "life", "written", "observer", "explicit", "waiting", "pointer", "manage",

@@ -1,4 +1,4 @@
-//! The ORBS v15 client and server harness the real-PTY checks share, on the
+//! The ORBS v16 client and server harness the real-PTY checks share, on the
 //! canonical `orbit-protocol` codec.
 
 use rustix::process::{Pid, Signal};
@@ -537,7 +537,7 @@ impl Peer {
         }
     }
 
-    /// Reads one whole ORBS v15 message.
+    /// Reads one whole ORBS v16 message.
     pub fn receive(&mut self) -> ServerMessage {
         self.receive_within()
             .expect("timed out waiting for a message")

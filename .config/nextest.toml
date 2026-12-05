@@ -21,6 +21,7 @@ global-timeout = "25m"
 filter = '''
 package(/^eon-orbit$/) & (
     test(=host::tests::the_decision_deadline_cuts_off_only_an_incomplete_answer)
+    | test(=host::tests::protected_preview_replays_on_wake_and_exit)
     | test(=host::tests::the_worker_runtime_takes_the_hosts_options)
     | test(=host::tests::the_worker_leads_each_output_with_its_status_lifetime)
     | test(=host::tests::a_closed_pty_publishes_the_clear_of_a_presented_selection)

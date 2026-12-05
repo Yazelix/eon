@@ -171,6 +171,10 @@ fn every_server_message_round_trips() {
             code: FailureCode::InvalidInput,
             detail: "bad key".into(),
         }),
+        ServerMessage::Failure(Failure {
+            code: FailureCode::PreviewSuperseded,
+            detail: "scroll preview superseded".into(),
+        }),
         ServerMessage::CopiedText {
             location: ClipboardLocation::Selection,
             text: "first\n界e\u{301}".into(),

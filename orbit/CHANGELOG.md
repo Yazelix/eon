@@ -6,6 +6,11 @@ remain canonical in `docs/CONTRACTS.md`, dependency decisions in
 
 ## Unreleased
 
+- Orbit keeps queued scroll previews when a newer frame fits. After a pressure
+  eviction it protects the next preview and coalesces pending frames until the
+  answer drains. Exact-version ORBS v16 adds `PreviewSuperseded` for a held
+  preview replaced by a newer one (ORB-C8, `eon-preview-answer-survives-frames-u979`).
+
 - Shutdown containment and management Stop report wait errors and non-benign
   signal errors as bounded non-success instead of writing an explicit-stop
   tombstone or exiting 0, while already-gone targets (`ESRCH`) and distinct

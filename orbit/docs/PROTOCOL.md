@@ -6,7 +6,7 @@ codecs.
 
 ## Framing and validation
 
-ORBS v15 starts with a 12-byte little-endian header: `ORBS` magic, exact
+ORBS v16 starts with a 12-byte little-endian header: `ORBS` magic, exact
 revision, typed message kind, zero reserved flags, and bounded payload length.
 The incremental decoder rejects unsupported versions, wrong-role or unknown
 kinds, and impossible message declarations before payload-sized buffering. It
@@ -22,6 +22,17 @@ then checks typed values, truncation, and trailing bytes.
 - A vertical preview names an already-presented frame. Orbit returns up to one
   viewport of nearest-first rows from current state without moving the viewport
   or writing to the PTY. Finish reports the authoritative presentation revision.
+  Answers stay in queue order after admission. Only a newer frame needing room within the byte
+  cap can replace an unstarted answer. The client asks again. With one preview
+  outstanding, the next admitted answer after replacement is protected until
+  written or the attachment ends. Later pending frames coalesce and resume
+  after it drains, subject to synchronized output and the cap.
+  While a protected answer drains, one newer preview request can wait outside
+  the output queue. A later preview replaces that request and the displaced
+  request receives `Failure(PreviewSuperseded)`, which clients may ignore.
+  Bend decides the latest held request after interactive output drains.
+  Other request kinds can reach Bend while the preview waits. ORBS has no
+  per-request identifier.
 - A wheel result is either terminal-routed or an applied row count plus a newer
   complete frame. A signed viewport commit moves at most 1,024 rows and returns
   requested/applied distance, a newer frame, and a bounded row window or edge.

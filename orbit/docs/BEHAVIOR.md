@@ -577,12 +577,30 @@ or sent it nothing after the signal, made it fail.
 
 Rust queues every message to the interactive client and writes only what the
 socket takes, so a slow or stopped client never parks Bend's loop.
-A newer frame replaces queued frames and previews that have
-not started to send, and a newer preview replaces one such preview. So an
-attached client that falls behind may never receive some intermediate
-revisions: sending every frame is not a goal. What it receives stays in
-order, and while the attachment lasts and the client reads, the latest frame
-arrives. eon-bench's `attached_quick_corpora_obey_frame_invariants` checks
+Newer frames and viewport-bearing outcomes coalesce unstarted trailing frames.
+If they need more room under the byte cap, they can replace an unstarted preview
+and the client asks again. With one preview outstanding, the next admitted
+answer after replacement is protected until written or the attachment ends.
+Orbit coalesces later pending frames and resumes with the latest eligible frame
+after the answer drains, subject to synchronized output and the cap.
+While the protected answer drains, the host holds one newer preview before
+Bend evaluates it. A later preview replaces the held request and Bend rejects
+the displaced request with `Failure(PreviewSuperseded)`. After the interactive
+output queue empties, the latest held request reaches Bend. Other request kinds
+can reach Bend while it waits. An undecided held preview ends with the
+attachment, including natural exit. On a synchronized update the host drops a
+deferred frame stamp the release will supersede, so the resource lane can
+continue.
+`output_queue_replaces_unstarted_presentations_within_its_bound` and
+`output_queue_keeps_scroll_outcomes_and_admits_them_before_moving` check
+retention with room and eviction at the cap.
+`protected_preview_replays_on_wake_and_exit` checks byte order, supersession,
+the blocked retry, the synchronized resource lane, and replay at wake and
+natural exit. The parent replay and natural-exit regressions fail before their
+respective fixes.
+An attached client that falls behind can skip intermediate revisions. What it
+receives stays in order, and while the attachment lasts and the client reads,
+the latest frame arrives. eon-bench's `attached_quick_corpora_obey_frame_invariants` checks
 this on the wire against the revisions Orbit published. Bend sets
 the queue's bound at attachment to 13,094,971 bytes: one maximum
 frame, one maximum payload, two headers, and 4 KiB. A message that would pass
@@ -1345,7 +1363,11 @@ revision with authority and passes the facts, with its own slot, to the pure
 policy in
 [src/vertical.bend](../src/vertical.bend), in this order: a
 future revision fails, a terminal-routed request is answered at once, and
-otherwise one preview may wait while an update is held; a second fails. Bend
+otherwise one preview may wait while an update is held. Bend rejects a second
+non-terminal-routed request that reaches its occupied slot. The host's earlier
+hold behind a protected answer is separate. A preview replaced in that hold
+gets `Failure(PreviewSuperseded)`, which Venus consumes without resetting
+the gesture or displaying a notice. Bend
 asks the same policy after every published frame, which resolves the waiting
 preview with routing evaluated again. Bend's session holds the waiting
 preview and its direction, and Rust carries out each answer from the decision
@@ -1368,8 +1390,8 @@ and the client stays attached. Otherwise libghostty
 moves the viewport, clamped at the history edges, authority advances once, and
 one `ScrollOutcome` carries the requested and applied rows, the frame, and the
 next window in the scroll's direction. No PTY input is sent, and a host
-selection is cleared, as for every viewport move. In the client's queue a scroll outcome replaces
-frames and previews that have not started, and nothing replaces it.
+selection is cleared, as for every viewport move. A viewport scroll outcome
+uses the frame coalescing and byte-cap rules and stays ordered once queued.
 
 The real-PTY scroll check covers an upward commit and a lagging downward one,
 both history edges, a future revision, deferral during synchronized output with

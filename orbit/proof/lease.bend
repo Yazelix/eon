@@ -69836,6 +69836,28 @@ def fits_resources(
             case False{}:
               {==}
 
+def fits_preview_superseded(
+  frev: Revision.Revision, fdirection: Boundary.Direction, life: Orbit.Lifecycle, observer: Bool, waiting: Session.Waiting, pointer: Session.Pointer, written: Bool, explicit: Bool, manage: Management.Slot, tracker: Status.Tracker, revision: Revision.Revision, was: Bool, future: Bool, held: Bool, unanchored: Bool, clipboard_overflow: Bool, clipboard: Bool, routed: Bool, room: Bool, frame_room: Bool, alternate: Bool, above_live: Bool, tracking: Bool, shift: Bool, result_frame_room: Bool, outside: Bool, host_room: Bool, terminal_room: Bool, pty_full: Bool, metadata_changed: Bool, metadata_fresh: Bool
+) ->
+  {Laws.lease_check(Laws.lease(Session.State{Session.Session{life, written, observer, explicit, waiting, pointer, manage}, Session.Shown{revision, was}, tracker}), Boundary.PreviewSuperseded{frev, fdirection}, Boundary.Flags{held, routed, room, alternate, frame_room, above_live, clipboard, clipboard_overflow, tracking, shift, unanchored, result_frame_room, outside, host_room, terminal_room, pty_full, metadata_changed, metadata_fresh}, Laws.replies(Laws.decided(Session.begun(Session.fact_advanced(Boundary.PreviewSuperseded{frev, fdirection}, was, revision), held, Nil{}, tracker, Session.anchored(unanchored, Boundary.PreviewSuperseded{frev, fdirection}, Boundary.Flags{held, routed, room, alternate, frame_room, above_live, clipboard, clipboard_overflow, tracking, shift, unanchored, result_frame_room, outside, host_room, terminal_room, pty_full, metadata_changed, metadata_fresh}, future, Session.Session{life, written, observer, explicit, waiting, pointer, manage}))))) == choose(Laws.lease_check(Laws.lease(Session.State{Session.Session{life, written, observer, explicit, waiting, pointer, manage}, Session.Shown{revision, was}, tracker}), Boundary.PreviewSuperseded{frev, fdirection}, Boundary.Flags{held, routed, room, alternate, frame_room, above_live, clipboard, clipboard_overflow, tracking, shift, unanchored, result_frame_room, outside, host_room, terminal_room, pty_full, metadata_changed, metadata_fresh}, Laws.replies(Laws.decided(Session.begun(Session.fact_advanced(Boundary.PreviewSuperseded{frev, fdirection}, was, revision), held, Nil{}, tracker, Session.anchored(unanchored, Boundary.PreviewSuperseded{frev, fdirection}, Boundary.Flags{held, routed, room, alternate, frame_room, above_live, clipboard, clipboard_overflow, tracking, shift, unanchored, result_frame_room, outside, host_room, terminal_room, pty_full, metadata_changed, metadata_fresh}, future, Session.Session{life, written, observer, explicit, waiting, pointer, manage}))))), Laws.lease(Laws.after(Session.begun(Session.fact_advanced(Boundary.PreviewSuperseded{frev, fdirection}, was, revision), held, Nil{}, tracker, Session.anchored(unanchored, Boundary.PreviewSuperseded{frev, fdirection}, Boundary.Flags{held, routed, room, alternate, frame_room, above_live, clipboard, clipboard_overflow, tracking, shift, unanchored, result_frame_room, outside, host_room, terminal_room, pty_full, metadata_changed, metadata_fresh}, future, Session.Session{life, written, observer, explicit, waiting, pointer, manage}))))) : Laws.Lease}:
+  match life:
+    case Orbit.Detached{pid}:
+      match unanchored:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case Orbit.Attached{pid}:
+      match unanchored:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case Orbit.Stopping{pid}:
+      {==}
+    case Orbit.Stopped{pid}:
+      {==}
+
 # Every fact: the per-fact lemma, with the future flag step computes.
 def step_fits(state: Session.State, flags: Boundary.Flags, fact: Boundary.Fact) ->
   {Laws.lease_check(Laws.lease(state), fact, flags, Laws.replies(Laws.decided(Session.step(fact, flags, state)))) == choose(Laws.lease_check(Laws.lease(state), fact, flags, Laws.replies(Laws.decided(Session.step(fact, flags, state)))), Laws.lease(Laws.after(Session.step(fact, flags, state)))) : Laws.Lease}:
@@ -69963,4 +69985,8 @@ def step_fits(state: Session.State, flags: Boundary.Flags, fact: Boundary.Fact) 
                     case Boundary.Resources{+delivered, +idle, +capped, +due}:
                       fits_resources(
                         delivered, idle, capped, due, life, observer, waiting, pointer, written, explicit, manage, tracker, revision, was, Session.future_of(Boundary.Resources{delivered, idle, capped, due}, revision), held, unanchored, clipboard_overflow, clipboard, routed, room, frame_room, alternate, above_live, tracking, shift, result_frame_room, outside, host_room, terminal_room, pty_full, metadata_changed, metadata_fresh
+                      )
+                    case Boundary.PreviewSuperseded{+frev, +fdirection}:
+                      fits_preview_superseded(
+                        frev, fdirection, life, observer, waiting, pointer, written, explicit, manage, tracker, revision, was, Session.future_of(Boundary.PreviewSuperseded{frev, fdirection}, revision), held, unanchored, clipboard_overflow, clipboard, routed, room, frame_room, alternate, above_live, tracking, shift, result_frame_room, outside, host_room, terminal_room, pty_full, metadata_changed, metadata_fresh
                       )

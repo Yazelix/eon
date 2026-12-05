@@ -136,7 +136,7 @@ fn server_payload_limits(kind: u8) -> Result<(usize, usize)> {
     }
 }
 
-/// Encodes one client message with an ORBS v15 header.
+/// Encodes one client message with an ORBS v16 header.
 pub fn encode_client_message(message: &ClientMessage) -> Result<Vec<u8>> {
     let mut payload = Vec::new();
     let kind = match message {
@@ -425,7 +425,7 @@ pub fn decode_client_message(bytes: &[u8]) -> Result<ClientMessage> {
     Ok(message)
 }
 
-/// Encodes one server message with an ORBS v15 header.
+/// Encodes one server message with an ORBS v16 header.
 pub fn encode_server_message(message: &ServerMessage) -> Result<Vec<u8>> {
     let mut payload = Vec::new();
     let kind = match message {
@@ -1076,6 +1076,7 @@ fn failure_code_tag(code: FailureCode) -> u8 {
         FailureCode::InvalidInput => 0,
         FailureCode::Protocol => 1,
         FailureCode::Terminal => 2,
+        FailureCode::PreviewSuperseded => 3,
     }
 }
 
@@ -1104,6 +1105,7 @@ fn decode_failure_code(value: u8) -> Result<FailureCode> {
         0 => Ok(FailureCode::InvalidInput),
         1 => Ok(FailureCode::Protocol),
         2 => Ok(FailureCode::Terminal),
+        3 => Ok(FailureCode::PreviewSuperseded),
         value => Err(Error::InvalidTag {
             field: "failure code",
             value,

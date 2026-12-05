@@ -4,7 +4,7 @@ This is the canonical current state of Venus behavior, ownership, proof, and
 remaining limitations. Beads and Git retain execution history; `CHANGELOG.md`
 retains accepted user-visible chronology.
 
-`VEN-C16` owns platform scope. Venus consumes ORBF v3 / ORBS v15 through the
+`VEN-C16` owns platform scope. Venus consumes ORBF v3 / ORBS v16 through the
 in-tree `orbit-protocol` crate and canonical EONW v51 through the in-tree
 `eon-workspace-protocol` crate. A protocol version named in a contract below
 records when that behavior entered the wire; the current consumer is the
@@ -639,7 +639,7 @@ re-proved when that platform or feature is next touched.
   gesture cancellation, and clipboard effects; Orbit alone owns history,
   viewport movement, routing, cells, revisions, selection, and copied text.
 - **Consumes:** Orbit `ORB-C4`, `ORB-C5`, `ORB-C6`, `ORB-C8`, and `ORB-C9`
-  through canonical ORBF v3 / ORBS v15, with selection ticks in both
+  through canonical ORBF v3 / ORBS v16, with selection ticks in both
   directions in ORBS v15. Venus also consumes the workspace's patched winit
   0.30.13, wgpu 30.0.1, and glyphon 0.12.0.
 - **Boundary:** Client-owned history caches, bounce, device/source heuristics,
