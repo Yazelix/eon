@@ -225,8 +225,20 @@ pub fn wait_for(path: &Path) {
 }
 
 pub fn read_pid(path: &Path) -> i32 {
-    let text = fs::read_to_string(path).expect("PID file");
-    text.trim().parse().expect("a PID")
+    let deadline = Instant::now() + seconds(10.0);
+    loop {
+        if let Ok(text) = fs::read_to_string(path)
+            && text.contains('\n')
+        {
+            return text.trim().parse().expect("a PID");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{} never held a PID",
+            path.display()
+        );
+        sleep(0.01);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -820,22 +832,11 @@ pub fn children(pid: i32) -> Vec<i32> {
         .collect()
 }
 
-/// A process's command line, or an empty string once it is gone.
-pub fn command(pid: i32) -> String {
-    let listed = Command::new("ps")
-        .args(["-o", "command=", "-p"])
-        .arg(pid.to_string())
-        .output()
-        .expect("ps");
-    String::from_utf8_lossy(&listed.stdout).trim().to_string()
-}
-
-/// The server's PTY child once it is spawned: its child other than the Bend
-/// worker.
+/// The server's PTY child once it is spawned: the direct child that became its
+/// own process-group leader via `setsid`, unlike the Bend worker.
 fn pty_child(server: i32) -> Option<i32> {
     children(server).into_iter().find(|&child| {
-        let line = command(child);
-        !line.is_empty() && !line.contains("eon-orbit-worker")
+        positive_pid(child).is_some_and(|pid| rustix::process::getpgid(Some(pid)) == Ok(pid))
     })
 }
 
@@ -1044,14 +1045,10 @@ impl Server {
     /// Starts a session on a command line that binds `path`.
     pub fn open(path: PathBuf, line: &[OsString], env: &[(&str, &Path)], wait: &[&Path]) -> Self {
         let mut process = Process::spawn(line, env);
-        let mut child = None;
         for _ in 0..200 {
-            if child.is_none() {
-                child = pty_child(process.pid());
-            }
-            if let Some(child) = child
-                && path.exists()
+            if path.exists()
                 && wait.iter().all(|file| file.exists())
+                && let Some(child) = pty_child(process.pid())
             {
                 return Self {
                     path,
