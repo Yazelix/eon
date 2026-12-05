@@ -1172,9 +1172,9 @@ impl Host {
                 animate_working_badge: app.animate_working_badge,
             };
             let icon = app.eon_icon.clone();
-            host.withdraw_device();
+            rune::text::lend(&mut f.rt.text, || f.rt.state.withdraw_device());
             let geometry = root_slot(f.size, f.rt.env.scale);
-            let (previous, size, scale, fonts) = match host.app.window.take() {
+            let (previous, size, scale, fonts) = match f.rt.state.app.window.take() {
                 Some(WindowState {
                     renderer,
                     native,
@@ -1190,7 +1190,7 @@ impl Host {
                     None,
                     geometry.size(),
                     f64::from(geometry.scale()),
-                    host.fonts.take().expect("fonts at first window"),
+                    f.rt.state.fonts.take().expect("fonts at first window"),
                 ),
             };
             let mut renderer = hosted_renderer(f, (size, scale), fonts, look)?;
@@ -1213,7 +1213,9 @@ impl Host {
                     scale_factor: scale,
                 });
             } else {
-                f.rt.state.create_window(renderer, geometry);
+                rune::text::lend(&mut f.rt.text, || {
+                    f.rt.state.create_window(renderer, geometry);
+                });
             }
         }
         Ok(())
@@ -1581,7 +1583,7 @@ impl Compositor<Host> for HostCompositor {
     fn render(&mut self, f: &mut Frame<'_, Host>) {
         if let Err(error) = self.render_frame(f) {
             if f.device_loss().is_some_and(|loss| loss.is_lost()) {
-                f.rt.state.withdraw_device();
+                rune::text::lend(&mut f.rt.text, || f.rt.state.withdraw_device());
             } else {
                 f.rt.state.fail(error.to_string());
             }
@@ -1610,14 +1612,14 @@ impl HostCompositor {
         {
             self.frames.discard();
         }
-        if !f.rt.state.begin() {
+        if !rune::text::lend(&mut f.rt.text, || f.rt.state.begin()) {
             return Ok(());
         }
         if !cfg!(test) && loss.is_none() {
             return Err("Rune native frame has no device loss signal".into());
         }
         if loss.as_ref().is_some_and(DeviceLoss::is_lost) {
-            f.rt.state.withdraw_device();
+            rune::text::lend(&mut f.rt.text, || f.rt.state.withdraw_device());
             return Ok(());
         }
         Host::renderer_ready(f)?;
@@ -1631,7 +1633,8 @@ impl HostCompositor {
             return Ok(());
         }
         host.frames.work.take();
-        let candidate = host.prepare_workspace_frame(f.dt as f32)?;
+        let candidate =
+            rune::text::lend(&mut f.rt.text, || host.prepare_workspace_frame(f.dt as f32))?;
         let layout = host.rune_window().unwrap().layout.borrow().clone();
         let attachments = host.attachments(&layout);
         let mut seen = 0_u8;
@@ -1782,7 +1785,7 @@ impl HostCompositor {
         }
         // The heading controls: a new capture binds for the next frame's view; the bound one
         // attests from this frame's instances.
-        let face_problem = window.renderer.rune_face_problem();
+        let face_problem = rune::text::lend(&mut f.rt.text, || window.renderer.rune_face_problem());
         let host = &f.rt.state;
         let native = host.rune_window().unwrap();
         let captured = window_headings(host);
@@ -1800,12 +1803,13 @@ impl HostCompositor {
             .or(face_problem)
         {
             Some(problem)
-        } else if !native
-            .dialog_font
-            .borrow_mut()
-            .as_mut()
-            .is_some_and(dialog::Font::validate)
-        {
+        } else if !rune::text::lend(&mut f.rt.text, || {
+            native
+                .dialog_font
+                .borrow_mut()
+                .as_mut()
+                .is_some_and(dialog::Font::validate)
+        }) {
             Some("Rune no longer selects the admitted heading face".to_owned())
         } else {
             headings::attest(&native.headings.borrow(), &f.rt.instances, &f.rt.marks).err()
@@ -1851,7 +1855,7 @@ impl HostCompositor {
             && host.app.rune_dialog_open()
             && host.app.dialog.is_none()
             && host.raw.is_none()
-            && host.app.prepare_rune_dialog();
+            && rune::text::lend(&mut f.rt.text, || host.app.prepare_rune_dialog());
         if retry || reprepare {
             f.rt.invalidate();
         }
@@ -2005,7 +2009,10 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
     let dialog_font = application
         .workspace_socket
         .is_some()
-        .then(|| fonts.rune_dialog_font())
+        .then(|| {
+            let mut text = rune::text::TextSystem::new_local(&[], ("Inter", "ui-monospace"));
+            rune::text::lend(&mut text, || fonts.rune_dialog_font())
+        })
         .transpose()?;
     let initial = initial_window_size(
         application.columns,

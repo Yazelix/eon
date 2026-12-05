@@ -1539,8 +1539,17 @@ impl DialogKind {
 pub trait DialogText {
     /// The width of `text` on one line.
     fn width(&self, text: &str) -> f32;
+    /// A sound upper bound on `width(text)` for printable ASCII, when available.
+    fn max_ascii_width(&self, _text: &str) -> Option<f32> {
+        None
+    }
     /// The lines `text` takes wrapped to `width`, as a row draws it.
     fn lines(&self, text: &str, width: f32) -> usize;
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static EXHAUSTIVE_DIALOG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(all(test, feature = "candidate-rune"))]
@@ -1609,6 +1618,8 @@ pub struct DialogScene {
     pub max_scroll: f32,
     /// The space between a row's label column and its description.
     pub(crate) label_gap: f32,
+    /// Whether column labels were shrunk below their measured width to fit.
+    pub(crate) labels_squeezed: bool,
     /// A heading repeated where its group continues at the top of another column.
     pub(crate) continued: Vec<(usize, SceneRect)>,
 }
@@ -1872,22 +1883,72 @@ impl DialogScene {
                 heading_height
             }
         };
-        let label_widths: Vec<f32> = groups
-            .iter()
-            .flat_map(|group| &group.rows)
-            .map(|row| {
-                if row.shortcut.is_empty() {
-                    0.0
-                } else {
-                    measure.width(&row.shortcut).ceil() + 1.0
-                }
-            })
-            .collect();
-        let natural = groups
-            .iter()
-            .flat_map(|group| &group.rows)
-            .map(|row| measure.width(&row.action).ceil() + 1.0)
-            .fold(0.0, f32::max);
+        let usable = (width - side * 2.0 - padding * 2.0).max(0.0);
+        let fixed = |labels: &[f32]| {
+            labels.iter().sum::<f32>()
+                + label_gap * labels.len() as f32
+                + column_gap * (labels.len() as f32 - 1.0)
+        };
+        #[cfg(test)]
+        let prune = !EXHAUSTIVE_DIALOG.get();
+        #[cfg(not(test))]
+        let prune = true;
+        let rows_flat: Vec<&ShortcutRow> = groups.iter().flat_map(|g| &g.rows).collect();
+        let bound = |s: &str| measure.max_ascii_width(s).map(|w| w.ceil() + 1.0);
+        let measure_w = |s: &str| measure.width(s).ceil() + 1.0;
+        let mut label_widths = vec![0.0f32; rows_flat.len()];
+        let (mut widest_label, mut natural) = (0.0f32, 0.0f32);
+        let (seed_label, seed_action, one_col) = if prune && !rows_flat.is_empty() {
+            let sl = rows_flat
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| !r.shortcut.is_empty())
+                .map(|(i, r)| (i, bound(&r.shortcut).unwrap_or(0.0), r.shortcut.len()))
+                .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.2.cmp(&b.2)))
+                .map(|(i, _, _)| i);
+            let sa = rows_flat
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, r)| r.action.len())
+                .map(|(i, _)| i);
+            if let Some(i) = sl {
+                widest_label = measure_w(&rows_flat[i].shortcut);
+                label_widths[i] = widest_label;
+            }
+            natural = sa.map_or(0.0, |i| measure_w(&rows_flat[i].action));
+            let min_fixed_2 = widest_label + label_gap * 2.0 + column_gap;
+            (
+                sl,
+                sa,
+                !shortcuts || (usable - min_fixed_2) / 2.0 < natural.min(metrics.font_size * 11.0),
+            )
+        } else {
+            (None, None, false)
+        };
+        for (i, row) in rows_flat.iter().enumerate() {
+            if Some(i) == seed_label
+                || row.shortcut.is_empty()
+                || (one_col && bound(&row.shortcut).is_some_and(|ub| ub <= widest_label))
+            {
+                continue;
+            }
+            let w = measure_w(&row.shortcut);
+            label_widths[i] = w;
+            widest_label = widest_label.max(w);
+        }
+        let natural_cap = (usable - fixed(&[widest_label])).max(metrics.font_size * 11.0);
+        for (i, row) in rows_flat.iter().enumerate() {
+            if one_col && natural >= natural_cap {
+                break;
+            }
+            if Some(i) == seed_action
+                || (one_col && bound(&row.action).is_some_and(|ub| ub <= natural))
+            {
+                continue;
+            }
+            natural = natural.max(measure_w(&row.action));
+        }
+        drop(rows_flat);
         let mut extents = std::collections::HashMap::new();
         let mut row_extent = |flat: usize, row: &ShortcutRow, width: f32| {
             *extents.entry((flat, width.to_bits())).or_insert_with(|| {
@@ -1961,14 +2022,7 @@ impl DialogScene {
             }
             (rows, headings, labels, tallest)
         };
-        let usable = (width - side * 2.0 - padding * 2.0).max(0.0);
-        let fixed = |labels: &[f32]| {
-            labels.iter().sum::<f32>()
-                + label_gap * labels.len() as f32
-                + column_gap * (labels.len() as f32 - 1.0)
-        };
         let room = available - chrome_height;
-        let widest_label = label_widths.iter().copied().fold(0.0, f32::max);
         let mut desc = natural.min(usable - fixed(&[widest_label])).max(1.0);
         let mut chosen = place(&[desc], None);
         let min_desc = natural.min(metrics.font_size * 11.0);
@@ -2000,7 +2054,8 @@ impl DialogScene {
         let columns = labels.len() as f32;
         let spare = usable - column_gap * (columns - 1.0) - label_gap * columns;
         let label_total = labels.iter().sum::<f32>();
-        if label_total > spare.max(0.0) {
+        let labels_squeezed = label_total > spare.max(0.0);
+        if labels_squeezed {
             let fit = spare.max(0.0) / label_total;
             labels.iter_mut().for_each(|label| *label *= fit);
         }
@@ -2012,11 +2067,16 @@ impl DialogScene {
             .map(|label| label + label_gap + desc)
             .collect::<Vec<_>>();
         let mut leftover = usable - widths.iter().sum::<f32>() - column_gap * (columns - 1.0);
-        for &(group, column, _) in &chosen.1 {
-            let heading = measure.width(&groups[group].title) * label_ratio;
-            let wider = (heading - widths[column]).clamp(0.0, leftover.max(0.0));
-            widths[column] += wider;
-            leftover -= wider;
+        if !prune || leftover > 0.0 {
+            for &(group, column, _) in &chosen.1 {
+                let heading = measure.width(&groups[group].title) * label_ratio;
+                let wider = (heading - widths[column]).clamp(0.0, leftover.max(0.0));
+                widths[column] += wider;
+                leftover -= wider;
+                if prune && leftover <= 0.0 {
+                    break;
+                }
+            }
         }
         // Descriptions wrap in the columns' final width, so rows take the height they draw.
         let descs = widths
@@ -2032,8 +2092,10 @@ impl DialogScene {
                 place(&descs, Some(&assigned))
             };
         let content_width = widths.iter().sum::<f32>() + column_gap * (widths.len() as f32 - 1.0);
+        let max_dialog = width - side * 2.0;
         let dialog_width = match kind {
             DialogKind::AttentionInbox => metrics.font_size * 54.0,
+            _ if prune && content_width + padding * 2.0 >= max_dialog => max_dialog,
             _ => {
                 [
                     content_width,
@@ -2050,7 +2112,7 @@ impl DialogScene {
                     + padding * 2.0
             }
         }
-        .min(width - side * 2.0)
+        .min(max_dialog)
         .max(0.0);
         let dialog_height = match kind {
             DialogKind::AttentionInbox => available,
@@ -2131,6 +2193,7 @@ impl DialogScene {
             scroll,
             max_scroll,
             label_gap,
+            labels_squeezed,
             continued,
         }
     }

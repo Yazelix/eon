@@ -5413,3 +5413,46 @@ fn reattach_hides_cached_terminal_from_rune_draw_and_accessibility() {
         },
     );
 }
+
+#[test]
+fn open_dialog_device_loss_recovery_lends_rt_text_without_initializing_measurer() {
+    std::thread::spawn(|| {
+        let (host, device1, queue1) = {
+            let mut local = rune::text::TextSystem::new_local(&[], ("Inter", "ui-monospace"));
+            rune::text::lend(&mut local, || dialog_host(NATIVE))
+        };
+        assert!(!rune::text::measurer_initialized());
+        let mut rt = dialog_test_runtime(host, NATIVE.size);
+        rt.update(|host, tx| {
+            host.app
+                .activate_workspace_header(WorkspaceHeaderControl::Shortcuts);
+            host.finish(tx);
+        });
+        encode_dialog(&mut rt, &device1, &queue1, false);
+        assert!(rt.state.app.dialog.is_some() && !rune::text::measurer_initialized());
+
+        // Replacement GPU triggers Host::renderer_ready -> withdraw_device -> prepare_rune_dialog.
+        let (device2, queue2) = wgpu::Device::noop(&Default::default());
+        let format = rune::render::OFFSCREEN_FORMAT_LINEAR;
+        let mut ui = rune::render::Renderer::new(&device2, format);
+        ui.set_srgb_blend(false);
+        let target =
+            rune::render::Offscreen::with_format(&device2, NATIVE.size.0, NATIVE.size.1, format);
+        let mut compositor = HostCompositor::new(&rt.state.frames);
+        offscreen_frame(
+            (&device2, &queue2),
+            &mut ui,
+            &mut rt,
+            (NATIVE.size, &target),
+            (0.0, false),
+            |f| {
+                compositor.render(f);
+            },
+        );
+        let w = rt.state.rune_window().unwrap();
+        assert!(rt.state.app.dialog.is_some() && w.dialog_paint.borrow().is_some());
+        assert!(!rune::text::measurer_initialized());
+    })
+    .join()
+    .unwrap();
+}

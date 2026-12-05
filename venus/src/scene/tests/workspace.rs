@@ -1969,3 +1969,74 @@ fn stack_bands_label_columns_yield_whole_and_clip_scrolled_headers() {
     );
     assert_eq!(shifted.visible_terminal(), Some(visible));
 }
+
+#[test]
+fn dialog_scene_one_col_pruning_is_bit_identical_and_cuts_measures() {
+    struct AsciiBoundText(CellMetrics, std::cell::Cell<usize>);
+    impl AsciiBoundText {
+        fn raw(&self, text: &str) -> f32 {
+            let w = self.0.width;
+            text.chars()
+                .map(|c| {
+                    w * if "WM".contains(c) {
+                        1.2
+                    } else if "il ".contains(c) {
+                        0.55
+                    } else {
+                        0.85
+                    }
+                })
+                .sum()
+        }
+    }
+    impl DialogText for AsciiBoundText {
+        fn width(&self, text: &str) -> f32 {
+            self.1.set(self.1.get() + 1);
+            self.raw(text)
+        }
+        fn max_ascii_width(&self, text: &str) -> Option<f32> {
+            text.bytes()
+                .all(|b| (0x20..0x7f).contains(&b))
+                .then(|| self.raw(text) + 0.5)
+        }
+        fn lines(&self, text: &str, width: f32) -> usize {
+            wrapped_lines(text, width, |s| self.raw(s))
+        }
+    }
+    let mut rows = vec![
+        ShortcutRow::new("Alt+T", "New tab"),
+        ShortcutRow::new("Alt+W", "Close pane"),
+        ShortcutRow::new("Alt+↑", "Focus above"),
+    ];
+    for i in 0..29 {
+        let key = char::from(b'A' + (i % 26) as u8);
+        rows.push(ShortcutRow::new(
+            format!("Ctrl+Alt+Shift+{key}"),
+            format!("Fixture {i:02} — e\u{301} long desktop action and catalog description"),
+        ));
+    }
+    let groups = vec![ShortcutGroup::new("Workspace", rows)];
+    let sc = DialogKind::Shortcuts { locked: false };
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let metrics = CellMetrics::for_scale(scale);
+        let text = AsciiBoundText(metrics, std::cell::Cell::new(0));
+        for (kind, size, max_calls, squeezed) in [
+            (&sc, (320, 180), Some(10), false),
+            (&sc, (1280, 800), None, false),
+            (&sc, (140, 180), None, true),
+            (&DialogKind::WindowMenu, (640, 400), None, false),
+        ] {
+            text.1.set(0);
+            let sz = PhysicalSize::new(size.0, size.1);
+            let pruned = DialogScene::new(kind.clone(), groups.clone(), sz, metrics, 0.0, &text);
+            let calls = text.1.get();
+            EXHAUSTIVE_DIALOG.set(true);
+            let exhaustive =
+                DialogScene::new(kind.clone(), groups.clone(), sz, metrics, 0.0, &text);
+            EXHAUSTIVE_DIALOG.set(false);
+            assert_eq!(pruned, exhaustive, "scale {scale} size {size:?}");
+            assert!(max_calls.is_none_or(|cap| calls <= cap), "{scale}: {calls}");
+            assert!(!squeezed || pruned.labels_squeezed);
+        }
+    }
+}

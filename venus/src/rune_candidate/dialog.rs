@@ -1,11 +1,11 @@
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{rc::Rc, sync::Arc};
 
 use rune::{
     El, Family, TextStyle,
     color::srgb_decode,
     effect, el,
     render::{Instance, KIND_TRIANGLE},
-    text::{self, RichLayoutOptions, TextSystem},
+    text::{self, RichLayoutOptions},
 };
 
 use crate::{
@@ -57,12 +57,19 @@ impl Paint {
         if self.family.is_some() {
             let palette = Palette::builtin(PaletteMode::Dark);
             let small = style(self.family, self.metrics, true);
-            let height = if matches!(scene.kind(), DialogKind::Shortcuts { .. }) {
+            let shortcuts = matches!(scene.kind(), DialogKind::Shortcuts { .. });
+            let single_row = if shortcuts {
+                chrome_title_metrics(self.metrics).text_height.ceil()
+            } else {
+                (self.metrics.height * 1.3).round()
+            };
+            let height = if shortcuts {
                 self.metrics.height
             } else {
                 self.metrics.height * WRAPPED_LINE_ROWS
             };
             let normal = style(self.family, self.metrics, false).lh(height / scale);
+            let wrap = |e: El, on: bool| if on { e.wrap_anywhere() } else { e };
             let mut visual = at(el(), content, scene.bounds, scale)
                 .clip_rounded(0.0)
                 .a11y_hidden();
@@ -113,29 +120,25 @@ impl Paint {
                     );
                 }
                 if !row.shortcut.is_empty() {
-                    visual = visual.child(
-                        ink(
-                            &row.shortcut,
-                            key,
-                            content,
-                            scale,
-                            normal,
-                            palette.shortcut_key_text,
-                        )
-                        .wrap_anywhere(),
-                    );
-                }
-                visual = visual.child(
-                    ink(
-                        &row.action,
-                        action,
+                    let chip = ink(
+                        &row.shortcut,
+                        key,
                         content,
                         scale,
                         normal,
-                        palette.shortcut_action_text,
-                    )
-                    .wrap_anywhere(),
+                        palette.shortcut_key_text,
+                    );
+                    visual = visual.child(wrap(chip, scene.labels_squeezed));
+                }
+                let text = ink(
+                    &row.action,
+                    action,
+                    content,
+                    scale,
+                    normal,
+                    palette.shortcut_action_text,
                 );
+                visual = visual.child(wrap(text, row.rect.height > single_row + 0.5));
             }
             body.push(visual);
         }
@@ -421,7 +424,6 @@ pub(crate) struct Font {
     /// The text Rune must shape in this face alone.
     sample: String,
     pub(crate) epoch: Option<(u64, bool)>,
-    text: RefCell<TextSystem>,
 }
 
 impl Font {
@@ -449,7 +451,6 @@ impl Font {
             index,
             sample,
             epoch: None,
-            text: RefCell::new(TextSystem::new(&[], (family, "monospace"))),
         };
         font.validate()
             .then_some(font)
@@ -469,8 +470,7 @@ impl Font {
             return valid;
         }
         let style = TextStyle::new(16.0, 400.0).family(Family::Named(self.family));
-        let mut text = self.text.borrow_mut();
-        let layout = text.layout_rich(&self.sample, &[], style, 1.0, None);
+        let layout = text::with_text(|ts| ts.layout_rich(&self.sample, &[], style, 1.0, None));
         let mut runs = layout.lines().flat_map(|line| line.runs()).peekable();
         let valid = runs.peek().is_some()
             && runs.all(|run| {
@@ -482,9 +482,24 @@ impl Font {
     }
 
     pub(crate) fn measure(&self, metrics: CellMetrics) -> Measure<'_> {
+        let lh = chrome_title_metrics(metrics).line_height;
         Measure {
             font: self,
             metrics,
+            line_height: lh,
+        }
+    }
+
+    pub(crate) fn measure_dialog(&self, metrics: CellMetrics, shortcuts: bool) -> Measure<'_> {
+        let lh = if shortcuts {
+            metrics.height
+        } else {
+            metrics.height * WRAPPED_LINE_ROWS
+        };
+        Measure {
+            font: self,
+            metrics,
+            line_height: lh,
         }
     }
 
@@ -498,19 +513,26 @@ impl Font {
 pub(crate) struct Measure<'a> {
     font: &'a Font,
     metrics: CellMetrics,
+    line_height: f32,
 }
 
 impl Measure<'_> {
+    fn style(&self) -> TextStyle {
+        style(Some(self.font.family), self.metrics, false).lh(self.line_height / self.metrics.scale)
+    }
+
     fn layout(&self, text: &str, max_width: Option<f32>) -> Rc<text::parley::Layout<text::Ink>> {
         // Use the same shape key for fitted titles, natural widths, and wrapped rows.
-        self.font.text.borrow_mut().layout_rich_with(
-            text,
-            &[],
-            style(Some(self.font.family), self.metrics, false),
-            self.metrics.scale,
-            max_width,
-            RichLayoutOptions::new().wrap_anywhere(),
-        )
+        text::with_text(|ts| {
+            ts.layout_rich_with(
+                text,
+                &[],
+                self.style(),
+                self.metrics.scale,
+                max_width,
+                RichLayoutOptions::new().wrap_anywhere(),
+            )
+        })
     }
 
     pub(crate) fn fit(&self, label: &str, width: f32) -> (String, f32) {
@@ -552,17 +574,37 @@ impl DialogText for Measure<'_> {
         self.layout(text, None).full_width()
     }
 
+    fn max_ascii_width(&self, text: &str) -> Option<f32> {
+        let (style, scale) = (self.style(), self.metrics.scale);
+        text::with_text(|ts| ts.ascii_line(style, scale, true)?.max_width(text))
+    }
+
     fn lines(&self, text: &str, width: f32) -> usize {
         #[cfg(test)]
         MEASURE_CALLS.set(MEASURE_CALLS.get() + 1);
-        let width = width.max(1.0);
-        let unwrapped = self.layout(text, None);
-        if unwrapped.len() == 1 && unwrapped.full_width() <= width {
+        if text.is_empty() {
             return 1;
         }
+        let (width, style, scale) = (width.max(1.0), self.style(), self.metrics.scale);
+        let opts = RichLayoutOptions::new().wrap_anywhere();
+        let wrapped = text::with_text(|ts| {
+            let single = ts
+                .cached_layout_rich_with(text, &[], style, scale, None, opts)
+                .is_some_and(|c| c.len() == 1 && c.full_width() <= width)
+                || ts
+                    .ascii_line(style, scale, true)
+                    .and_then(|line| line.max_width(text))
+                    .is_some_and(|ub| ub <= width);
+            (!single).then(|| {
+                ts.layout_rich_with(text, &[], style, scale, Some(width), opts)
+                    .len()
+            })
+        });
         #[cfg(test)]
-        WRAP_MEASURE_CALLS.set(WRAP_MEASURE_CALLS.get() + 1);
-        self.layout(text, Some(width)).len()
+        if wrapped.is_some() {
+            WRAP_MEASURE_CALLS.set(WRAP_MEASURE_CALLS.get() + 1);
+        }
+        wrapped.unwrap_or(1)
     }
 }
 
@@ -614,6 +656,21 @@ mod tests {
                 .text
                 .layout_rich_with(label, &[], style, scale, Some(width), opts);
             let m = font.measure(metrics);
+            for ascii in ["", "Short", "Ctrl+Alt+Shift+W", "Trail  "] {
+                let (ub, w) = (m.max_ascii_width(ascii), m.width(ascii));
+                assert!(ub.unwrap() >= w, "scale={scale} {ascii:?} ub={ub:?} w={w}");
+            }
+            for non_ascii in ["a\nb", "a\x07b", "e\u{301} ok", "日本語"] {
+                assert!(m.max_ascii_width(non_ascii).is_none());
+            }
+            let non_sc = font.measure_dialog(metrics, false);
+            let non_sc_style = style.lh(metrics.height * WRAPPED_LINE_ROWS / scale);
+            let text = "Keep terminals running";
+            let non_sc_w = rune::text::lend(&mut rt.text, || non_sc.width(text));
+            let hit = rt
+                .text
+                .cached_layout_rich_with(text, &[], non_sc_style, scale, None, opts);
+            assert_eq!(Some(non_sc_w), hit.map(|l| l.full_width()));
             WRAP_MEASURE_CALLS.set(0);
             assert_eq!(m.lines(label, width), layout.len());
             assert_eq!(WRAP_MEASURE_CALLS.get(), 1);
@@ -777,5 +834,51 @@ mod tests {
                 .border[0],
             1.0
         );
+    }
+
+    #[test]
+    fn dialog_prepare_warms_rt_text_for_zero_frame_reshapes() {
+        use super::super::rune_host::grid_view;
+        use crate::{DialogKind, ShortcutGroup, ShortcutRow};
+        use winit::dpi::PhysicalSize;
+
+        let (setup, font) = test_font();
+        let (metrics, size) = (setup.metrics(1.0), PhysicalSize::new(1280, 800));
+        let rows = (0..36)
+            .map(|i| ShortcutRow::new(format!("Alt+{i}"), format!("Workspace action {i}")))
+            .collect();
+        let groups = vec![ShortcutGroup::new("Workspace", rows)];
+        let mut rt = rune::Runtime::new(
+            Option::<(DialogScene, Paint)>::None,
+            |d, cx| {
+                d.as_ref().map_or_else(grid_view, |(s, p)| {
+                    grid_view().child(p.view(s, cx.a11y_active()))
+                })
+            },
+            (1280.0, 800.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        let (scene, paint) = rune::text::lend(&mut rt.text, || {
+            let k = DialogKind::Shortcuts { locked: false };
+            let m = font.measure_dialog(metrics, true);
+            let s = DialogScene::new(k, groups, size, metrics, 0.0, &m);
+            let p = Paint::new(
+                "f".into(),
+                (1280, 800),
+                &s,
+                metrics,
+                Some(&font),
+                PanelHeading::Notch,
+                1,
+            );
+            (s, p)
+        });
+        let (shaped, rebroken) = (rt.text.shaped, rt.text.rebroken);
+        assert!(shaped > 0, "prepare must shape into rt.text");
+        rt.state = Some((scene, paint));
+        rt.invalidate();
+        rt.frame(0.016);
+        assert!(rt.text.shaped - shaped <= 4 && rt.text.rebroken == rebroken);
     }
 }

@@ -259,7 +259,7 @@
             lockFile = ./Cargo.lock;
             outputHashes."dpi-0.1.1" = "sha256-0HpWGoMnBxIqYXfeMF3QT+d1W0Tc9mxBIfm39t5vp6I=";
             outputHashes."libghostty-vt-0.2.1" = "sha256-Wl/JOS2KD/s+fiUz5W2bgXt07gLhwWO9MkPWik/9/gs=";
-            outputHashes."rune-0.0.1" = "sha256-7U234gYAehQ3etXNM7Nieq/3zPbKySD0y/Y1EyVvMeo=";
+            outputHashes."rune-0.0.1" = "sha256-T8jniagWEAa3c5erQBmwnijkpMKu88OIXoroHpIQlzk=";
           };
           candidateRuneGraphCheck = let
             winitPatch = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).patch.crates-io.winit;

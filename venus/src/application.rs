@@ -3036,8 +3036,12 @@ impl Application {
         let metrics = renderer.metrics();
         let size = renderer.size();
         bench_trace("dialog_layout_begin", "");
+        let shortcuts = !self.window_menu.open
+            && !self.attention_inbox.open
+            && self.close_prompt.is_none()
+            && self.shortcut_viewer.open;
         let scene = if valid {
-            self.dialog_scene_with(&font.measure(metrics))
+            self.dialog_scene_with(&font.measure_dialog(metrics, shortcuts))
         } else {
             self.dialog_scene_with(&CellText(metrics)).map(|scene| {
                 DialogScene::new(

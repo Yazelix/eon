@@ -433,9 +433,17 @@ dependency decision does not establish public-distribution proof.
   (eon-yp6vg.54) removes the feature.
   `gpu-recovery-proof` enables the isolated native fault-injection harness.
 - **Source:** `https://github.com/Yazelix/eon-rune` at
-  `8d3eac9aa2302f096e3e9236c9652f9ba1bac0b9` (tree
+  `59983cc2ef1ad4c13139a4f1102dd01ea2e0cf95` (tree
+  `69e74e2f84a3e54c6e2e1c745b03420208d306ca`, branch `eon-pin-91hs6`, one
+  commit on `8d3eac9aa2302f096e3e9236c9652f9ba1bac0b9`, tree
   `0540ae023901bf9370f111420e6833679ca6e25d`, protected branch
-  `eon-pin-yp6vg-73`): the fork stack of `887d7322` (`eon-pin-octk1-f2`), that
+  `eon-pin-yp6vg-73`): adds `eon-91hs6` (`rune-text` panic-safe zero-alloc
+  `lend` / `with_text` / `new_local`, unwrapped cache reuse for `nowrap`,
+  font-table-proven printable-ASCII `AsciiLine::max_width`, cached `FaceKind`
+  and `gasp`/outline fast paths in glyph emission and rasterization, and
+  invalidated fallback coverage caching, plus `rune::Runtime` lending `rt.text`
+  across user/transaction/focus callbacks) on top of the fork stack of
+  `887d7322` (`eon-pin-octk1-f2`), that
   is `a865358c` (`eon-pin-yp6vg-68-v2`) and the two eon-octk1 macOS launch
   patches, rebased linearly onto upstream `anomalyco/rune` `59471bc8e`
   (eon-yp6vg.73). Each fork patch was re-applied, folded, or dropped where an
