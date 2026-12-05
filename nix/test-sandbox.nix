@@ -41,7 +41,7 @@ let
     esac
   '';
   macos = ''
-    if [ -z "''${GHOSTTY_SOURCE_DIR:-}" ] || [ -z "''${EON_VENUS_FONT_DIRS:-}" ] || ! command -v cargo >/dev/null; then
+    if ! pkg-config --exists libghostty-vt-static 2>/dev/null || [ -z "''${EON_VENUS_FONT_DIRS:-}" ] || ! command -v cargo >/dev/null; then
       echo "eon-test: the dev shell toolchain is missing; run it as nix develop -c eon-test" >&2
       exit 1
     fi
@@ -111,7 +111,7 @@ let
       case $name in
         CARGO_* | RUST* | NIX_* | PKG_CONFIG* | CC | CXX | AR | AS | LD | NM | \
           OBJCOPY | OBJDUMP | RANLIB | READELF | SIZE | STRINGS | STRIP | \
-          GHOSTTY_* | LIBGHOSTTY_* | ZIG_* | BEND_* | EON_VENUS_FONT_DIRS | EON_VENUS_TEST_* | \
+          BEND_* | EON_VENUS_FONT_DIRS | EON_VENUS_TEST_* | \
           SDKROOT* | DEVELOPER_DIR* | MACOSX_DEPLOYMENT_TARGET* | \
           ORBIT_* | MISMATCHED_WORKER | EON_TEST_QUICK_* | \
           LANG | LC_ALL | USER | LOGNAME | SOURCE_DATE_EPOCH)
@@ -142,7 +142,7 @@ let
     name = "eon-test";
     runtimeInputs = testTools.eonTestOnly ++ testTools.common;
     text = if pkgs.stdenv.isLinux then ''
-    if [ -z "''${GHOSTTY_SOURCE_DIR:-}" ] || [ -z "''${FONTCONFIG_FILE:-}" ] || ! command -v cargo >/dev/null; then
+    if ! pkg-config --exists libghostty-vt-static 2>/dev/null || [ -z "''${FONTCONFIG_FILE:-}" ] || ! command -v cargo >/dev/null; then
       echo "eon-test: the dev shell toolchain is missing; run it as nix develop -c eon-test" >&2
       exit 1
     fi
@@ -255,7 +255,7 @@ let
       case $name in
         CARGO_* | RUST* | NIX_* | PKG_CONFIG* | CC | CXX | AR | AS | LD | NM | \
           OBJCOPY | OBJDUMP | RANLIB | READELF | SIZE | STRINGS | STRIP | \
-          GHOSTTY_* | LIBGHOSTTY_* | ZIG_* | BEND_* | FONTCONFIG_FILE | EON_VENUS_TEST_* | \
+          BEND_* | FONTCONFIG_FILE | EON_VENUS_TEST_* | \
           ORBIT_* | MISMATCHED_WORKER | EON_TEST_QUICK_* | \
           LANG | LC_ALL | USER | LOGNAME | SOURCE_DATE_EPOCH)
           environment+=(--setenv "$name" "''${entry#*=}")
