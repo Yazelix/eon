@@ -92,10 +92,7 @@ fn wide_emoji_clusters_use_the_platform_colour_face() {
             ("❤\u{fe0f}", false, false, false),
             ("A", false, false, false),
         ] {
-            let style = DrawStyle {
-                bold,
-                ..plain_style()
-            };
+            let style = (bold, false);
             let attrs = cell_text_attrs(cell_font, text, wide, style);
             let mut buffer = Buffer::new_empty(Metrics::new(cell_font.size, metrics.height));
             buffer.set_size(
@@ -233,11 +230,7 @@ fn emoji_fallback_preserves_ordinary_cell_routing() {
             &[("❤\u{fe0f}", false), ("🇯🇵", false), ("❤\u{fe0f}", true)]
         };
         for &(text, italic) in cases {
-            let style = DrawStyle {
-                bold: true,
-                italic,
-                ..plain_style()
-            };
+            let style = (true, italic);
             let mut shape = |wide| {
                 let attrs = cell_text_attrs(cell_font, text, wide, style);
                 let mut buffer = Buffer::new_empty(Metrics::new(cell_font.size, metrics.height));
@@ -348,6 +341,10 @@ fn row_text_cache_reuses_equal_rows_after_placement_changes() {
     cache.begin();
     cache.finish();
     assert!(cache.rows.is_empty(), "a missing scene cannot retain rows");
+    assert!(
+        cache.cell_shapes.is_empty(),
+        "a rebuild must clear cell shapes"
+    );
 }
 
 fn row_text_snapshot(text: &[PlacedText]) -> Vec<String> {
@@ -416,7 +413,7 @@ fn uncached_row_text(
             &run.text,
             width,
             context.metrics.height,
-            run.style,
+            (run.style.bold, run.style.italic),
             run.columns == 2,
         )
         .into_iter()
@@ -473,6 +470,9 @@ fn row_text_cache_exactly_matches_uncached_placement_after_clip_and_blink_change
         " ",
         "j",
         "B",
+        "A",
+        "A",
+        "A",
     ]
     .into_iter()
     .enumerate()
@@ -487,8 +487,9 @@ fn row_text_cache_exactly_matches_uncached_placement_after_clip_and_blink_change
             hyperlink: String::new(),
             style: DrawStyle {
                 blink: index == 11,
-                faint: index == 6,
-                italic: index == 1,
+                faint: matches!(index, 6 | 13),
+                bold: index == 14,
+                italic: matches!(index, 1 | 15),
                 ..plain_style()
             },
         });
@@ -533,6 +534,15 @@ fn row_text_cache_exactly_matches_uncached_placement_after_clip_and_blink_change
                     top,
                     clip,
                     &mut cached,
+                );
+                let shaped = &cache.rows[&slot].shaped;
+                let faint = shaped.iter().find(|cell| cell.run.column == 13).unwrap();
+                assert!(
+                    Arc::ptr_eq(
+                        shaped[0].layers[0].as_ref().unwrap(),
+                        faint.layers[0].as_ref().unwrap(),
+                    ),
+                    "faint A must reuse the earlier plain A's shape"
                 );
                 let uncached = uncached_row_text(
                     &row,
@@ -639,9 +649,10 @@ fn fully_dirty_rows_replace_shapes_and_equal_rows_reuse_them() {
     for (value, changed) in [("a", true), ("b", true), ("c", true), ("c", false)] {
         let previous = cache.rows.get(&slot).map(|row| Arc::downgrade(&row.shaped));
         if changed {
-            for cell in &mut row.cells {
+            for (index, cell) in row.cells.iter_mut().enumerate() {
                 cell.text = value.into();
                 cell.style.selected = true;
+                cell.style.foreground.r = (index * 50) as u8;
                 cell.hyperlink = format!("urn:{value}");
             }
             row.wrapped = !row.wrapped;
@@ -662,6 +673,11 @@ fn fully_dirty_rows_replace_shapes_and_equal_rows_reuse_them() {
         );
         cache.finish();
         assert_eq!(cache.rows.len(), 1);
+        assert_eq!(text.len(), 3);
+        assert!(
+            text.windows(2)
+                .all(|pair| std::ptr::eq(&*pair[0].buffer, &*pair[1].buffer))
+        );
         if let Some(previous) = previous {
             let previous = previous.upgrade();
             assert_eq!(previous.is_none(), changed);
@@ -740,6 +756,12 @@ fn assert_row_cache_transition(change: impl FnOnce(&mut DrawRow, &mut RowTextCon
         );
     }
     let before = slots.map(|slot| Arc::clone(&cache.rows[&slot].shaped));
+    let first = before[0][0].layers[0].as_ref().unwrap();
+    assert!(
+        before[1..]
+            .iter()
+            .all(|shape| Arc::ptr_eq(first, shape[0].layers[0].as_ref().unwrap()))
+    );
     change(&mut row, &mut context);
     assert!(
         row != original_row || context != original_context,
@@ -759,6 +781,15 @@ fn assert_row_cache_transition(change: impl FnOnce(&mut DrawRow, &mut RowTextCon
         &mut text,
     );
     let refreshed = Arc::clone(&cache.rows[&target].shaped);
+    if context.metrics != original_context.metrics
+        || context.cell_font != original_context.cell_font
+        || context.family != original_context.family
+    {
+        assert!(
+            !Arc::ptr_eq(first, refreshed[0].layers[0].as_ref().unwrap()),
+            "changed cell context must invalidate shared layers within a rebuild"
+        );
+    }
     assert!(
         !Arc::ptr_eq(&before[0], &refreshed),
         "changed input must invalidate the target row"

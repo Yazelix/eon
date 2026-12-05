@@ -6,7 +6,7 @@ use super::{
     CellMetrics, RectangleBatch, SceneColor, images::BandItem, preview_row_top, preview_rows,
     row_intersects_clip, shaping, valid_rect, vertex_count,
 };
-use crate::{DrawCursor, DrawRow, DrawStyle, GlyphRun, Scene, ScenePreview, SceneRect};
+use crate::{DrawCursor, DrawRow, GlyphRun, Scene, ScenePreview, SceneRect};
 use glyphon::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, Style, Weight, Wrap};
 use orbit_protocol::{CellWidth, CursorShape, Underline};
 
@@ -176,7 +176,7 @@ pub(super) fn cell_text_attrs(
     cell_font: CellFont,
     text: &str,
     wide: bool,
-    style: DrawStyle,
+    (bold, italic): (bool, bool),
 ) -> Attrs<'static> {
     let mut attrs = cell_font.attrs();
     if cell_font.family.is_none()
@@ -212,10 +212,10 @@ pub(super) fn cell_text_attrs(
         // Colour emoji faces are Regular-only, even in bold or italic cells.
         return attrs.family(Family::Name(EMOJI_FAMILY));
     }
-    if style.bold {
+    if bold {
         attrs = attrs.weight(Weight::BOLD);
     }
-    if style.italic {
+    if italic {
         attrs = attrs.style(Style::Italic);
     }
     attrs
@@ -254,7 +254,7 @@ pub(super) fn shape_cell_text(
     font_system: &mut FontSystem,
     cell_font: CellFont,
     text: &str,
-    style: DrawStyle,
+    style: (bool, bool),
     attrs: &Attrs<'static>,
 ) {
     buffer.shape_until_scroll(font_system, false);
@@ -629,7 +629,7 @@ pub(super) mod tests {
     use super::super::palette::{blend_to_contrast_pair, contrast_ratio, grey, relative_luminance};
     use super::super::*;
     use super::*;
-    use crate::{DrawCell, SceneGraphics};
+    use crate::{DrawCell, DrawStyle, SceneGraphics};
     use glyphon::fontdb;
     use orbit_protocol::Screen;
 
@@ -637,11 +637,7 @@ pub(super) mod tests {
     fn accelerando_specialty_routing_preserves_explicit_fonts_and_styles() {
         let mut fonts = FontSystem::new();
         let cell_font = fitted_cell_font(&mut fonts, CellMetrics::for_scale(1.0), None, false);
-        let style = DrawStyle {
-            bold: true,
-            italic: true,
-            ..plain_style()
-        };
+        let style = (true, true);
         for codepoint in 0x100000..=0x101fff {
             let text = char::from_u32(codepoint).unwrap().to_string();
             let attrs = cell_text_attrs(cell_font, &text, false, style);
@@ -717,15 +713,7 @@ pub(super) mod tests {
                 buffer.set_monospace_width(Some(metrics.width));
                 buffer.set_text(
                     "\u{f015}",
-                    &cell_text_attrs(
-                        cell_font,
-                        "\u{f015}",
-                        false,
-                        DrawStyle {
-                            bold: true,
-                            ..plain_style()
-                        },
-                    ),
+                    &cell_text_attrs(cell_font, "\u{f015}", false, (true, false)),
                     Shaping::Advanced,
                     None,
                 );
@@ -1667,15 +1655,7 @@ pub(super) mod tests {
         let mut observed_overhang = false;
         for symbol in ["\u{e5ff}", "\u{f015}", "\u{f15b}", "\u{f489}", "\u{f0868}"] {
             let geometry = [false, true].map(|bold| {
-                let attrs = cell_text_attrs(
-                    cell_font,
-                    symbol,
-                    false,
-                    DrawStyle {
-                        bold,
-                        ..plain_style()
-                    },
-                );
+                let attrs = cell_text_attrs(cell_font, symbol, false, (bold, false));
                 assert_eq!(attrs.weight, Weight::NORMAL);
                 let buffer =
                     grid_buffer(&mut font_system, metrics, cell_font, symbol, false, attrs);

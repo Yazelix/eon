@@ -769,8 +769,10 @@ content model.
 
 The renderer caches shaped cell layers for equal rows at the same terminal and
 row slot. Fractional scrolling rebuilds placement and clipping from those layers;
-changed rows reshape independently. Cache entries retain only visible rows and
-partial clip edges, with no terminal history. Each changed frame still prepares
+changed rows share immutable shapes for matching single-column printable ASCII
+cells within a rebuild. Each cell keeps its own placement, clip, and color.
+Cache entries retain only visible rows and partial clip edges, with no terminal
+history. Each changed frame still prepares
 the complete text-area stream and rectangle scene. Damage is derived locally
 after measurement and never becomes wire state. The implementation is smaller
 than the gate estimate; the README scorecard records the exact owned size.

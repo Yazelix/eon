@@ -458,7 +458,7 @@ impl Error for RenderError {}
 
 enum TextBuffer {
     Owned(Box<Buffer>),
-    Row { row: Arc<ShapedRow>, index: usize },
+    Shared(Arc<Buffer>),
 }
 
 impl From<Buffer> for TextBuffer {
@@ -473,7 +473,7 @@ impl std::ops::Deref for TextBuffer {
     fn deref(&self) -> &Buffer {
         match self {
             Self::Owned(buffer) => buffer,
-            Self::Row { row, index } => &row.buffers[*index].0,
+            Self::Shared(buffer) => buffer,
         }
     }
 }
@@ -482,7 +482,7 @@ impl TextBuffer {
     fn mutable(&mut self) -> &mut Buffer {
         match self {
             Self::Owned(buffer) => buffer,
-            Self::Row { .. } => unreachable!("terminal row buffers are immutable"),
+            Self::Shared(_) => unreachable!("terminal row buffers are immutable"),
         }
     }
 }
@@ -518,13 +518,11 @@ struct RowTextContext {
 
 struct ShapedCell {
     run: GlyphRun,
-    layers: std::ops::Range<usize>,
+    layers: CellLayers,
 }
 
-struct ShapedRow {
-    cells: Vec<ShapedCell>,
-    buffers: Vec<(Buffer, bool)>,
-}
+type CellLayers = [Option<Arc<Buffer>>; 2];
+type ShapedRow = Vec<ShapedCell>;
 
 struct CachedRowText {
     content: DrawRow,
@@ -536,10 +534,13 @@ struct CachedRowText {
 #[derive(Default)]
 struct RowTextCache {
     rows: HashMap<RowTextSlot, CachedRowText>,
+    cell_shapes: HashMap<(u8, bool, bool), CellLayers>,
+    cell_context: Option<(CellMetrics, CellFont, Option<&'static str>)>,
 }
 
 impl RowTextCache {
     fn begin(&mut self) {
+        self.cell_shapes.clear();
         for row in self.rows.values_mut() {
             row.used = false;
         }
@@ -567,21 +568,26 @@ impl RowTextCache {
         if !row_intersects_clip(top, metrics.height, clip) {
             return;
         }
+        let cell_context = (metrics, context.cell_font, context.family);
+        if self.cell_context != Some(cell_context) {
+            self.cell_shapes.clear();
+            self.cell_context = Some(cell_context);
+        }
+        let cell_shapes = &mut self.cell_shapes;
         let cached = self.rows.entry(slot).or_insert_with(|| CachedRowText {
             content: row.clone(),
             context,
-            shaped: Arc::new(shape_row_text(row, context, fonts)),
+            shaped: Arc::new(shape_row_text(row, context, fonts, cell_shapes)),
             used: true,
         });
         if cached.content != *row || cached.context != context {
             copy_row_key(&mut cached.content, row);
             cached.context = context;
-            cached.shaped = Arc::new(shape_row_text(row, context, fonts));
+            cached.shaped = Arc::new(shape_row_text(row, context, fonts, cell_shapes));
         }
         cached.used = true;
         let shaped = &cached.shaped;
         let mut visible = shaped
-            .cells
             .iter()
             .filter(|cell| cell.run.style.foreground_visible(blink_visible))
             .peekable();
@@ -602,13 +608,10 @@ impl RowTextCache {
                 continue;
             };
             let bounds = text_clip_bounds(bounds);
-            for index in cell.layers.clone() {
-                let box_drawing = shaped.buffers[index].1;
+            for (buffer, box_drawing) in cell.layers.iter().zip([false, true]) {
+                let Some(buffer) = buffer else { continue };
                 text.push(PlacedText {
-                    buffer: TextBuffer::Row {
-                        row: Arc::clone(shaped),
-                        index,
-                    },
+                    buffer: TextBuffer::Shared(Arc::clone(buffer)),
                     custom_glyph: None,
                     left,
                     top: top
@@ -660,17 +663,19 @@ fn copy_row_key(target: &mut DrawRow, source: &DrawRow) {
     }
 }
 
-fn shape_row_text(row: &DrawRow, context: RowTextContext, fonts: &mut FontSystem) -> ShapedRow {
+fn shape_row_text(
+    row: &DrawRow,
+    context: RowTextContext,
+    fonts: &mut FontSystem,
+    cell_shapes: &mut HashMap<(u8, bool, bool), CellLayers>,
+) -> ShapedRow {
     let mut runs = Vec::new();
     row.append_glyph_runs(0, &mut runs);
-    let mut shaped = ShapedRow {
-        cells: Vec::with_capacity(runs.len()),
-        buffers: Vec::with_capacity(runs.len()),
-    };
+    let mut shaped = Vec::with_capacity(runs.len());
     for run in runs {
-        let start = shaped.buffers.len();
-        if block_span(&run.text, run.columns == 1).is_none() {
-            for (buffer, box_drawing) in shape_cell_layers(
+        let style = (run.style.bold, run.style.italic);
+        let mut shape = || {
+            shape_cell_layers(
                 fonts,
                 context.metrics,
                 context.cell_font,
@@ -678,21 +683,24 @@ fn shape_row_text(row: &DrawRow, context: RowTextContext, fonts: &mut FontSystem
                 &run.text,
                 f32::from(run.columns) * context.metrics.width,
                 context.metrics.height,
-                run.style,
+                style,
                 run.columns == 2,
             )
-            .into_iter()
-            .zip([false, true])
-            {
-                if let Some(buffer) = buffer {
-                    shaped.buffers.push((buffer, box_drawing));
-                }
-            }
-        }
-        shaped.cells.push(ShapedCell {
-            run,
-            layers: start..shaped.buffers.len(),
-        });
+            .map(|layer| layer.map(Arc::new))
+        };
+        let layers = if block_span(&run.text, run.columns == 1).is_some() {
+            [None, None]
+        } else if let [byte @ b'!'..=b'~'] = run.text.as_bytes()
+            && run.columns == 1
+        {
+            cell_shapes
+                .entry((*byte, style.0, style.1))
+                .or_insert_with(shape)
+                .clone()
+        } else {
+            shape()
+        };
+        shaped.push(ShapedCell { run, layers });
     }
     shaped
 }
@@ -3735,7 +3743,7 @@ fn shape_cell_layers(
     text: &str,
     layout_width: f32,
     layout_height: f32,
-    style: DrawStyle,
+    style: (bool, bool),
     wide: bool,
 ) -> [Option<Buffer>; 2] {
     let segments = cell_text_segments(text);
