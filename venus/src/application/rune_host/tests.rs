@@ -265,10 +265,10 @@ fn raw_window_loss_retires_the_lane_and_quits_once() {
         };
         host.control.bind(lane.clone());
         host.app.fatal_error = error.map(str::to_owned);
-        assert!(host.native_event(&WindowEvent::Destroyed, &mut Tx::default()));
+        assert!(host.native_event(&WindowEvent::Destroyed, || Ok(()), &mut Tx::default()));
         assert!(host.closing && host.control.lane().is_none());
         assert_eq!(host.failure.get().as_deref(), error);
-        host.native_event(&WindowEvent::Destroyed, &mut Tx::default());
+        host.native_event(&WindowEvent::Destroyed, || Ok(()), &mut Tx::default());
         assert_eq!(ended.calls(), ["quit"]);
         assert_eq!(host.app.quit, QuitProgress::Idle);
         assert!(!quit_prompt_open(&host.app));
@@ -766,7 +766,7 @@ fn fatal_failure_withdraws_admission_and_releases_the_renderer() {
         .publish(host.app.presentation.candidate(Some(1)));
     host.fail("first renderer error".into());
     host.fail("later error".into());
-    host.native_event(&WindowEvent::Destroyed, &mut Tx::default());
+    host.native_event(&WindowEvent::Destroyed, || Ok(()), &mut Tx::default());
     assert_eq!(host.failure.get().as_deref(), Some("first renderer error"));
     assert!(!host.control.admitted.load(Ordering::Acquire));
     assert!(!host.app.presentation.has_presented_geometry());
@@ -1241,6 +1241,7 @@ fn native_input_keeps_touch_and_cancelled_wheel_phases() {
     let mut tx = Tx::default();
     assert!(host.native_event(
         &WindowEvent::ModifiersChanged(ModifiersState::SHIFT.into()),
+        || Ok(()),
         &mut tx
     ));
     assert_eq!(host.app.input.modifiers(), session::Modifiers::SHIFT);
@@ -1252,6 +1253,7 @@ fn native_input_keeps_touch_and_cancelled_wheel_phases() {
             force: None,
             id: 1,
         }),
+        || Ok(()),
         &mut tx,
     ));
     assert!(actions_until_marker(&mut host, &stream).is_empty());
@@ -1263,6 +1265,7 @@ fn native_input_keeps_touch_and_cancelled_wheel_phases() {
                 delta: MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, 90.0)),
                 phase,
             },
+            || Ok(()),
             &mut tx,
         ));
         assert_eq!(
@@ -1278,7 +1281,7 @@ fn native_input_keeps_touch_and_cancelled_wheel_phases() {
             ..
         }]
     ));
-    assert!(!host.native_event(&WindowEvent::Focused(false), &mut tx));
+    assert!(!host.native_event(&WindowEvent::Focused(false), || Ok(()), &mut tx));
 }
 
 #[test]
@@ -1701,7 +1704,7 @@ fn rune_menu_keeps_pointer_and_accessible_actions_on_the_drawn_identity() {
         device_id: DeviceId::dummy(),
         position: point(&WindowMenuAction::Quit),
     };
-    rt.update(|host, tx| assert!(host.native_event(&hover, tx)));
+    rt.update(|host, tx| assert!(host.native_event(&hover, || Ok(()), tx)));
     rt.frame(0.0);
     assert_eq!(dialog::VIEW_BUILDS.get(), 1);
     check_focus(&rt, "window-menu-quit", &WindowMenuAction::Quit);
@@ -5507,4 +5510,66 @@ fn open_dialog_device_loss_recovery_lends_rt_text_without_initializing_measurer(
     })
     .join()
     .unwrap();
+}
+
+#[test]
+fn eon_bar_empty_drag_reaches_rune_host_hook_and_ignores_non_bar_input() {
+    let (mut rt, device, queue) = dialog_runtime();
+    encode_dialog(&mut rt, &device, &queue, false);
+    complete_dialog(&mut rt.state);
+    let host = &mut rt.state;
+    let ws = host.app.workspace_scene().unwrap();
+    let mid = |r: SceneRect| {
+        assert!(r.width > 0.0 && r.height > 0.0);
+        PhysicalPosition::from((r.left + r.width / 2.0, r.top + r.height / 2.0))
+    };
+    let (bar_drag, bar_ctl) = (mid(ws.drag_region), mid(ws.controls[0].rect));
+    let term = mid(ws.terminal);
+    let (mut drags, mut tx, device_id) = (0usize, Tx::default(), DeviceId::dummy());
+    let mut send = |host: &mut Host, ev, res| {
+        assert!(host.native_event(
+            &ev,
+            || {
+                drags += 1;
+                res
+            },
+            &mut tx
+        ));
+        drags
+    };
+    let mv = |position| WindowEvent::CursorMoved {
+        device_id,
+        position,
+    };
+    let btn = |button, state| WindowEvent::MouseInput {
+        device_id,
+        state,
+        button,
+    };
+    let (l, r) = (MouseButton::Left, MouseButton::Right);
+    let (down, up) = (ElementState::Pressed, ElementState::Released);
+
+    assert_eq!(send(host, mv(bar_drag), Ok(())), 0);
+    assert_eq!(send(host, btn(r, down), Ok(())), 0);
+    assert_eq!(send(host, btn(l, down), Ok(())), 1);
+    assert!(matches!(host.app.header_press, Some(HeaderPress::Drag)));
+    assert_eq!(send(host, btn(l, up), Ok(())), 1);
+    assert!(host.app.header_press.is_none());
+
+    // Bar controls and terminal clicks/drags must not trigger native window drag.
+    let drag_end = (term.x + 24.0, term.y + 12.0).into();
+    for ev in [mv(bar_ctl), btn(l, down), btn(l, up)] {
+        assert_eq!(send(host, ev, Ok(())), 1);
+    }
+    for ev in [mv(term), btn(l, down), mv(drag_end), btn(l, up)] {
+        assert_eq!(send(host, ev, Ok(())), 1);
+    }
+
+    // Rejected native drags report without failing the host; withdrawn chrome refuses drag.
+    assert_eq!(send(host, mv(bar_drag), Ok(())), 1);
+    let ignored = Err(winit::error::ExternalError::Ignored);
+    assert_eq!(send(host, btn(l, down), ignored), 2);
+    assert!(!host.failed && matches!(host.app.header_press, Some(HeaderPress::Drag)));
+    host.withdraw_surface(false);
+    assert_eq!(send(host, btn(l, down), Ok(())), 2);
 }

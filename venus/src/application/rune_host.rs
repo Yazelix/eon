@@ -656,7 +656,12 @@ impl Host {
         self.app.handle_window_event(window_id(), event);
     }
 
-    fn native_event(&mut self, event: &WindowEvent, tx: &mut Tx) -> bool {
+    fn native_event(
+        &mut self,
+        event: &WindowEvent,
+        drag_window: impl FnOnce() -> std::result::Result<(), winit::error::ExternalError>,
+        tx: &mut Tx,
+    ) -> bool {
         match event {
             WindowEvent::Destroyed if !self.closing => {
                 self.closing = true;
@@ -695,6 +700,11 @@ impl Host {
                 let was_open = self.app.window_menu.open;
                 let highlighted = self.app.window_menu.highlighted.clone();
                 self.window_event(event.clone());
+                if self.rune_window().is_some_and(RuneWindow::take_drag)
+                    && let Err(error) = drag_window()
+                {
+                    report(format!("cannot drag window: {error}"));
+                }
                 if self.app.window_menu.open
                     && (!was_open || self.app.window_menu.highlighted != highlighted)
                 {
@@ -1883,7 +1893,7 @@ fn on_geometry(host: &mut Host, geometry: WindowGeometry, tx: &mut Tx) -> bool {
 fn on_window_event(host: &mut Host, window: &Window, event: &WindowEvent, tx: &mut Tx) -> bool {
     // Input goes on to Venus; `native_event` ignores the size and scale events `raw` settles.
     (host.raw(event, || window.scale_factor(), Instant::now()) && host.finish(tx))
-        || host.native_event(event, tx)
+        || host.native_event(event, || window.drag_window(), tx)
 }
 
 fn on_focus(host: &mut Host, focused: bool, tx: &mut Tx) {

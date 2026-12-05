@@ -871,8 +871,8 @@ fn heading_hit<'a>(
     }
 }
 
-/// Venus's side of the Rune window. Rune takes title and redraw only from a callback's `Tx`, so
-/// Application's requests wait here until the callback returns.
+/// Venus's side of the Rune window. Rune takes title and redraw from a callback's `Tx`, and
+/// window drag from `on_window_event`'s native window, so Application's requests wait here.
 #[cfg(any(test, feature = "candidate-rune"))]
 #[derive(Default)]
 struct RuneWindow {
@@ -888,6 +888,7 @@ struct RuneWindow {
     #[cfg(feature = "candidate-rune")]
     drawn: Cell<u8>,
     redraw: Cell<bool>,
+    drag: Cell<bool>,
     title: RefCell<Option<String>>,
     ime_area: Cell<Option<PhysicalCaretArea>>,
     #[cfg(feature = "candidate-rune")]
@@ -972,6 +973,15 @@ impl RuneWindow {
 
     fn request_redraw(&self) {
         self.redraw.set(true);
+    }
+
+    fn request_drag(&self) {
+        self.drag.set(true);
+    }
+
+    #[cfg(feature = "candidate-rune")]
+    fn take_drag(&self) -> bool {
+        self.drag.replace(false)
     }
 
     /// Venus's native-effects boundary sends only a changed title.
@@ -1190,7 +1200,10 @@ impl NativeWindow {
         match self {
             Self::Winit { window, .. } => window.drag_window(),
             #[cfg(any(test, feature = "candidate-rune"))]
-            Self::Rune(_) => Ok(()),
+            Self::Rune(window) => {
+                window.request_drag();
+                Ok(())
+            }
         }
     }
 

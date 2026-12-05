@@ -150,6 +150,7 @@ fn check_word(host: &mut Host, targets: [FrameTarget; 2], images: bool, word: &[
             ));
             host.native_event(
                 &WindowEvent::Ime(Ime::Commit("界".into())),
+                || Ok(()),
                 &mut Tx::default(),
             );
         }

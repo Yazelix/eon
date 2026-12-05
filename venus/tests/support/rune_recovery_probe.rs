@@ -54,7 +54,7 @@ pub(super) fn presented(host: &mut Host, target: FrameTarget, identity: Presenta
             let _poll = device.poll(wgpu::PollType::wait_indefinitely());
             assert!(host.loss.as_ref().unwrap().is_lost());
             let stale = WindowEvent::Ime(Ime::Commit("x".into()));
-            host.native_event(&stale, tx);
+            host.native_event(&stale, || Ok(()), tx);
             if eof {
                 let root = std::env::var_os("EON_VENUS_RECOVERY_PROOF_DIR").unwrap();
                 std::fs::write(PathBuf::from(root).join("lost"), b"lost").unwrap();
@@ -69,7 +69,7 @@ pub(super) fn presented(host: &mut Host, target: FrameTarget, identity: Presenta
         );
         if recover {
             let current = WindowEvent::Ime(Ime::Commit("R".into()));
-            host.native_event(&current, &mut Tx::default());
+            host.native_event(&current, || Ok(()), &mut Tx::default());
         }
     }
 }
