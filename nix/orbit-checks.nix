@@ -35,6 +35,16 @@ let
       bendFiles
     ];
   };
+  # Shared Bend proof runner so orbit-laws and orbit-laws-sensitivity run the
+  # exact same compiler invocation (and both inherit --verdict in eon-lxari).
+  bendProofRunner = pkgs.writeShellScript "orbit-bend-proof" ''
+    export BEND_NO_TELEMETRY=1
+    exec ${pkgs.bun}/bin/bun ${bend}/bend2/main.ts "$@"
+  '';
+  # Cap concurrent bun proof runs by platform RAM: 2 on Linux (<= 5.8 GB RSS),
+  # 1 on Darwin macos-15 (<= 2.9 GB RSS).
+  sensitivityMaxJobs = if pkgs.stdenv.isDarwin then "1" else "2";
+
   # The records orbit-governance reads: Orbit's contract and crate records,
   # and the shared tracker, whose beads may name contracts.
   governanceRecords = fileset.toSource {
@@ -347,12 +357,20 @@ realPtyChecks
     grep -Fx 'governance: ok' governance.log
     touch "$out"
   '';
-  orbit-laws = pkgs.runCommand "orbit-laws" {
-    nativeBuildInputs = [ pkgs.bun ];
-    BEND_NO_TELEMETRY = "1";
-  } ''
-    bun ${bend}/bend2/main.ts ${lawSource}/PROOF.bend | tee proof.log
+  orbit-laws = pkgs.runCommand "orbit-laws" { } ''
+    set -o pipefail
+    ${bendProofRunner} ${lawSource}/PROOF.bend | tee proof.log
     grep -Fx 'ALL PROOFS CHECK' proof.log
     touch "$out"
   '';
+  # Breaks each Orbit Bend policy module in writable scratch copies to confirm
+  # PROOF.bend rejects every semantic mutation at its expected law and sentinel.
+  orbit-laws-sensitivity =
+    pkgs.runCommandCC "orbit-laws-sensitivity" { nativeBuildInputs = [ pkgs.rustc ]; } ''
+      rustc --edition=2024 -D warnings --test ${./orbit-laws-sensitivity.rs} -o unit
+      ./unit
+      rustc --edition=2024 -D warnings ${./orbit-laws-sensitivity.rs} -o check
+      ./check ${bendProofRunner} ${lawSource} ${sensitivityMaxJobs} > "$out"
+      cat "$out"
+    '';
 }

@@ -49,8 +49,8 @@ Native input-to-visible response remains `eon-bench response`.
 ## CI
 
 Hosted workflows belong to the repository root. Pull-request checks run
-`git diff --check` and build `orbit-laws`, `orbit-boundary` and
-`orbit-terminfo-darwin` on Linux. On Apple Silicon runners,
+`git diff --check` and build `orbit-laws`, `orbit-laws-sensitivity`,
+`orbit-boundary` and `orbit-terminfo-darwin` on Linux. On Apple Silicon runners,
 [darwin-build.yml](../../.github/workflows/darwin-build.yml) builds the
 package and, on manual dispatch, runs Orbit's tests, Darwin clippy and
 real-PTY tests, and [mac-proof.yml](../../.github/workflows/mac-proof.yml) runs the

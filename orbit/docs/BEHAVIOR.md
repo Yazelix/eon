@@ -2309,6 +2309,11 @@ documents the current methods.
 
 - `orbit-laws` runs [PROOF.bend](../PROOF.bend) with the pinned Bend compiler
   and requires `ALL PROOFS CHECK`.
+- `orbit-laws-sensitivity` ([nix/orbit-laws-sensitivity.rs](../../nix/orbit-laws-sensitivity.rs))
+  applies 10 semantic mutations across all eight `orbit/src/*.bend` modules
+  plus a no-op control in writable scratch copies via the shared Bend proof
+  runner, requiring exit status 1, `SOME PROOFS FAIL`, the expected
+  `Location:` definition, and its sentinel inside `- expected :` / `- observed :`.
 - `orbit-boundary` regenerates the boundary from
   [src/boundary.schema](../src/boundary.schema) and fails while the committed
   [src/boundary.rs](../src/boundary.rs) or

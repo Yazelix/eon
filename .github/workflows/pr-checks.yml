@@ -55,6 +55,7 @@ jobs:
           .#checks.x86_64-linux.orbit-terminfo-darwin
           .#checks.x86_64-linux.orbit-boundary
           .#checks.x86_64-linux.orbit-laws
+          .#checks.x86_64-linux.orbit-laws-sensitivity
 
       - name: Flake evaluates
         if: ${{ !cancelled() && steps.nix.outcome == 'success' }}

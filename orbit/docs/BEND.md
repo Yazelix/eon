@@ -276,6 +276,15 @@ Rules for writing custom effects, learned before that move:
   a law that survives every mutation constrains nothing (here, lj8.26). Check
   that it fails because the law is broken, not because a case split stopped
   reducing.
+- `orbit-laws-sensitivity` ([nix/orbit-laws-sensitivity.rs](../../nix/orbit-laws-sensitivity.rs))
+  automates that check across all eight `orbit/src/*.bend` modules using the
+  shared `bendProofRunner`, matching each sentinel only inside `- expected :`
+  and `- observed :` lines. Checking `PROOF.bend` whole proves coupling between
+  policy modules and `LAWS.bend`'s audit/automaton predicates; human review of
+  `LAWS.bend` still owns outer wrappers (`kept`/`run`) and the four unmutated
+  `vertical_*` laws (`vertical_answers_are_accounted`,
+  `vertical_future_requests_fail`, `vertical_routed_requests_answer_at_once`,
+  `vertical_release_resolves_waiting`).
 - `--verdict` rechecks with the Lean-proven kernel. F32 is axiomatic: no law
   can say anything about floating-point results.
 
