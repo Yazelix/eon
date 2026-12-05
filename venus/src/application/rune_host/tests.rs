@@ -331,10 +331,13 @@ fn the_control_thread_presents_only_while_venus_admits_it() {
 fn native_settings_reach_rune_once_per_change() {
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
     let title = |host: &Host| host.rune_window().unwrap().take_title();
+    let cursor = |host: &Host| host.rune_window().unwrap().take_cursor();
     host.app.refresh_client_view();
     assert_eq!(title(&host).as_deref(), Some("Venus"));
+    assert_eq!(cursor(&host), Some(CursorIcon::Default));
     host.app.refresh_client_view();
     assert_eq!(title(&host), None, "an equal title reached Rune again");
+    assert_eq!(cursor(&host), None, "an equal cursor reached Rune again");
     host.app.render_notice = Some("render failed".into());
     host.app.refresh_client_view();
     assert_eq!(title(&host).as_deref(), Some("render failed"));
@@ -352,6 +355,69 @@ fn native_settings_reach_rune_once_per_change() {
         "an applied resize sends only the IME setting again"
     );
     assert_eq!(title(&host), None);
+    assert_eq!(cursor(&host), None);
+}
+
+#[test]
+fn rune_host_pointer_cursor_follows_links_chrome_and_leave() {
+    use CursorIcon::{Default as Arrow, Pointer};
+    use WindowEvent::{CursorLeft, RedrawRequested};
+    let mut h = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
+    h.apply_geometry(NATIVE);
+    on_focus(&mut h, true, &mut Tx::default());
+    let m = h.app.window.as_ref().unwrap().renderer.metrics();
+    for mut msg in grid_fixture(0, surface_size(PhysicalSize::new(960, 600), m).unwrap()) {
+        if let ServerMessage::Frame(f) = &mut msg {
+            f.rows[0].cells[0].hyperlink = "https://example.com".into();
+        }
+        h.app.terminal.model.apply(msg).unwrap();
+    }
+    let id = prepare(&mut h);
+    present(&mut h, id);
+    let send = |h: &mut Host, e| h.dispatch_window_event(&e, || 1.0, || Ok(()), &mut Tx::default());
+    let (dev, p) = (DeviceId::dummy(), m.padding + 1.0);
+    let at = |x, y| WindowEvent::CursorMoved {
+        device_id: dev,
+        position: PhysicalPosition::new(f64::from(x), f64::from(y)),
+    };
+    let mods = |s: ModifiersState| WindowEvent::ModifiersChanged(s.into());
+    let open = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    };
+    assert_eq!(send(&mut h, RedrawRequested), (false, Some(Arrow)));
+    assert_eq!(send(&mut h, at(p, p)).1, None);
+    assert_eq!(send(&mut h, mods(open)).1, Some(Pointer));
+    assert_eq!(send(&mut h, at(p, p)).1, None);
+    assert_eq!(send(&mut h, mods(open)).1, None);
+    assert_eq!(send(&mut h, mods(ModifiersState::empty())).1, Some(Arrow));
+    assert_eq!(send(&mut h, mods(open)).1, Some(Pointer));
+    assert_eq!(send(&mut h, CursorLeft { device_id: dev }).1, Some(Arrow));
+    assert_eq!(send(&mut h, at(p, p)).1, Some(Pointer));
+    on_focus(&mut h, false, &mut Tx::default());
+    assert_eq!(send(&mut h, RedrawRequested), (false, Some(Arrow)));
+    assert_eq!(send(&mut h, RedrawRequested), (false, None));
+    let snap = busy_window_snapshot(vec![]);
+    h.app.workspace_model.apply(Response::Snapshot(snap));
+    h.app.set_window_menu(true);
+    let dlg = Rc::new(h.app.measure_dialog_texts().unwrap());
+    let r = dlg.menu_rows().last().unwrap().rect;
+    let receipt = DialogReceipt {
+        generation: h.rune_window().unwrap().dialog_generation.get(),
+        bounds: dlg.bounds,
+        kind: DialogKindTag::WindowMenu,
+    };
+    h.rune_window().unwrap().dialog_receipt.set(Some(receipt));
+    h.app.dialog = Some(dlg);
+    let hit = at(r.left + 1.0, r.top + 1.0);
+    assert_eq!(send(&mut h, hit.clone()).1, Some(Pointer));
+    assert_eq!(send(&mut h, hit).1, None);
+    h.window_event(at(0.0, 0.0));
+    assert!(!h.finish(&mut Tx::default()));
+    assert_eq!(h.rune_window().unwrap().take_cursor(), Some(Arrow));
+    h.rune_window().unwrap().cursor.set(Some(Pointer));
+    assert_eq!(send(&mut h, WindowEvent::Destroyed).1, None);
 }
 
 #[test]

@@ -4243,4 +4243,18 @@ fn native_effects_reach_the_host_once_per_change() {
             }
         }
     }
+    let window = NativeWindow::Rune(Box::default());
+    let NativeWindow::Rune(rune) = &window else {
+        unreachable!()
+    };
+    use CursorIcon::*;
+    for icon in [Default, Pointer, Text, Grab, ColResize] {
+        window.set_cursor(icon);
+        assert_eq!(rune.take_cursor(), Some(icon));
+        window.set_cursor(icon);
+        assert_eq!(rune.take_cursor(), None);
+    }
+    window.set_cursor(Default);
+    window.set_cursor(ColResize);
+    assert_eq!(rune.take_cursor(), None);
 }

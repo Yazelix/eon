@@ -1546,6 +1546,22 @@ impl Host {
         }
     }
 
+    fn dispatch_window_event(
+        &mut self,
+        event: &WindowEvent,
+        scale: impl FnOnce() -> f64,
+        drag_window: impl FnOnce() -> std::result::Result<(), winit::error::ExternalError>,
+        tx: &mut Tx,
+    ) -> (bool, Option<CursorIcon>) {
+        // Input goes on to Venus; `native_event` ignores the size and scale events `raw` settles.
+        let consumed = (self.raw(event, scale, Instant::now()) && self.finish(tx))
+            || self.native_event(event, drag_window, tx);
+        let cursor = (!self.closing)
+            .then(|| self.rune_window()?.take_cursor())
+            .flatten();
+        (consumed, cursor)
+    }
+
     fn observe_mismatch(&mut self, mark: u32, detail: Option<String>) -> bool {
         let cache = &mut self.mismatches[mark as usize];
         let Some(detail) = detail else {
@@ -1891,9 +1907,12 @@ fn on_geometry(host: &mut Host, geometry: WindowGeometry, tx: &mut Tx) -> bool {
 
 /// Structural events withdraw geometry before any pending receipt can be applied.
 fn on_window_event(host: &mut Host, window: &Window, event: &WindowEvent, tx: &mut Tx) -> bool {
-    // Input goes on to Venus; `native_event` ignores the size and scale events `raw` settles.
-    (host.raw(event, || window.scale_factor(), Instant::now()) && host.finish(tx))
-        || host.native_event(event, || window.drag_window(), tx)
+    let (consumed, cursor) =
+        host.dispatch_window_event(event, || window.scale_factor(), || window.drag_window(), tx);
+    if let Some(icon) = cursor {
+        window.set_cursor(icon);
+    }
+    consumed
 }
 
 fn on_focus(host: &mut Host, focused: bool, tx: &mut Tx) {

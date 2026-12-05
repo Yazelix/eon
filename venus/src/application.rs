@@ -872,7 +872,7 @@ fn heading_hit<'a>(
 }
 
 /// Venus's side of the Rune window. Rune takes title and redraw from a callback's `Tx`, and
-/// window drag from `on_window_event`'s native window, so Application's requests wait here.
+/// window drag and cursor from `on_window_event`'s window, so Application's requests wait here.
 #[cfg(any(test, feature = "candidate-rune"))]
 #[derive(Default)]
 struct RuneWindow {
@@ -890,6 +890,8 @@ struct RuneWindow {
     redraw: Cell<bool>,
     drag: Cell<bool>,
     title: RefCell<Option<String>>,
+    cursor: Cell<Option<CursorIcon>>,
+    applied_cursor: Cell<Option<CursorIcon>>,
     ime_area: Cell<Option<PhysicalCaretArea>>,
     #[cfg(feature = "candidate-rune")]
     clipboard_writes: Cell<usize>,
@@ -993,6 +995,12 @@ impl RuneWindow {
     #[cfg(feature = "candidate-rune")]
     fn take_title(&self) -> Option<String> {
         self.title.take()
+    }
+
+    /// The pointer icon to give the window now, if it differs from the last native send.
+    fn take_cursor(&self) -> Option<CursorIcon> {
+        let icon = self.cursor.take()?;
+        (self.applied_cursor.replace(Some(icon)) != Some(icon)).then_some(icon)
     }
 }
 
@@ -1192,7 +1200,7 @@ impl NativeWindow {
         match self {
             Self::Winit { window, .. } => window.set_cursor(icon),
             #[cfg(any(test, feature = "candidate-rune"))]
-            Self::Rune(_) => {}
+            Self::Rune(window) => window.cursor.set(Some(icon)),
         }
     }
 
@@ -6666,13 +6674,21 @@ impl Application {
     }
 
     fn pointer_icon(&self, dialog_open: bool, scrollback_rect: Option<SceneRect>) -> CursorIcon {
-        if !dialog_open
-            && (self.links.focus.is_some()
+        let pointer = if dialog_open {
+            self.links.pointer_inside
+                && self.window_menu_hit_scene().is_some_and(|(dialog, _)| {
+                    dialog
+                        .menu_target_at(self.cursor.x as f32, self.cursor.y as f32)
+                        .is_some()
+                })
+        } else {
+            self.links.focus.is_some()
                 && native_pointer_shortcut(MouseButton::Left, self.input.modifiers())
                     .is_some_and(|shortcut| shortcut.action == NativeShortcutAction::OpenLink)
                 || self.links.pointer_inside
-                    && pill_takes_pointer(scrollback_rect, self.cursor, self.input.is_selecting()))
-        {
+                    && pill_takes_pointer(scrollback_rect, self.cursor, self.input.is_selecting())
+        };
+        if pointer {
             CursorIcon::Pointer
         } else {
             CursorIcon::Default
