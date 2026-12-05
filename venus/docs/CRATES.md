@@ -433,11 +433,14 @@ dependency decision does not establish public-distribution proof.
   (eon-yp6vg.54) removes the feature.
   `gpu-recovery-proof` enables the isolated native fault-injection harness.
 - **Source:** `https://github.com/Yazelix/eon-rune` at
-  `59983cc2ef1ad4c13139a4f1102dd01ea2e0cf95` (tree
+  `eb9801aa4ffd961b9068736f1772934255c05655` (tree
+  `6f2404838be2417a59c890e8966936e3e6b5f8a4`, branch `eon-pin-9ekh7-v2`, one
+  commit on `59983cc2ef1ad4c13139a4f1102dd01ea2e0cf95`, tree
   `69e74e2f84a3e54c6e2e1c745b03420208d306ca`, branch `eon-pin-91hs6`, one
   commit on `8d3eac9aa2302f096e3e9236c9652f9ba1bac0b9`, tree
   `0540ae023901bf9370f111420e6833679ca6e25d`, protected branch
-  `eon-pin-yp6vg-73`): adds `eon-91hs6` (`rune-text` panic-safe zero-alloc
+  `eon-pin-yp6vg-73`): adds `eon-9ekh7` (the macOS launch patch below) and
+  `eon-91hs6` (`rune-text` panic-safe zero-alloc
   `lend` / `with_text` / `new_local`, unwrapped cache reuse for `nowrap`,
   font-table-proven printable-ASCII `AsciiLine::max_width`, cached `FaceKind`
   and `gasp`/outline fast paths in glyph emission and rasterization, and
@@ -474,8 +477,12 @@ dependency decision does not establish public-distribution proof.
   thread, whose only call was `CGMainDisplayID`. With that thread, a rare
   launch never became active; on CI without it, none has. The mechanism is
   not known (eon-octk1).
-  Both patches are Eon's own. Each drops at the weekly rebase only if upstream
-  makes the same change.
+  `eb9801aa` drops the remaining `rune-launch-session`, `rune-launch-symbols`
+  and `rune-launch-fonts` threads, so no thread touches CoreGraphics, AppKit or
+  CoreText before `NSApplication.shared`; it checks the window server session
+  synchronously on the main thread instead (eon-9ekh7).
+  All three patches are Eon's own. Each drops at the weekly rebase only if
+  upstream makes the same change.
   The AccessKit projection supports opt-in clip viewports, read-only scroll
   metadata, and explicit selection and expansion state (eon-yp6vg.79).
   A native frame carries the per-device GPU loss signal
