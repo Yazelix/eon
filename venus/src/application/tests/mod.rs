@@ -1,5 +1,6 @@
 use super::*;
 use eon_workspace_protocol::v51::{Popup, PopupKey, Shortcut, Snapshot};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::os::unix::{fs::DirBuilderExt, net::UnixListener};
 
 pub(super) mod chrome;
@@ -220,8 +221,8 @@ impl OrbitPeer {
                 Ok((stream, _)) => {
                     // macOS inherits nonblocking mode from the listener.
                     stream.set_nonblocking(false).unwrap();
-                    stream.set_read_timeout(Some(PEER_TIMEOUT)).unwrap();
-                    stream.set_write_timeout(Some(PEER_TIMEOUT)).unwrap();
+                    Self::bound_io(&stream, stream.set_read_timeout(Some(PEER_TIMEOUT))).unwrap();
+                    Self::bound_io(&stream, stream.set_write_timeout(Some(PEER_TIMEOUT))).unwrap();
                     return stream;
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
@@ -230,6 +231,20 @@ impl OrbitPeer {
                 other => panic!("Orbit client did not connect: {other:?}"),
             }
         }
+    }
+
+    fn bound_io(stream: &UnixStream, set: io::Result<()>) -> io::Result<()> {
+        let err = match set {
+            Err(e) if e.raw_os_error() == Some(rustix::io::Errno::INVAL.raw_os_error()) => e,
+            other => return other,
+        };
+        // macOS rejects setsockopt after peer close; HUP confirms I/O will not block.
+        let mut fd = [PollFd::new(stream, PollFlags::IN)];
+        while let Err(rustix::io::Errno::INTR) = poll(&mut fd, Some(&Timespec::default())) {}
+        if fd[0].revents().contains(PollFlags::HUP) {
+            return Ok(());
+        }
+        Err(err)
     }
 
     pub(super) fn read(mut stream: &UnixStream) -> ClientMessage {
