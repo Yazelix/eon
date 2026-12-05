@@ -1792,13 +1792,7 @@ impl Renderer {
             .await
             .map_err(display_error("no compatible Venus GPU adapter"))?;
         let adapter_info = adapter.get_info();
-        crate::transport::bench_trace(
-            "gpu",
-            format_args!(
-                "software={} {adapter_info:?}",
-                adapter_info.device_type == wgpu::DeviceType::Cpu
-            ),
-        );
+        trace_gpu(&adapter_info);
         let spinners_turn = spinners_turn(adapter_info.device_type, animate_working_badge);
         let (device, queue) = adapter
             .request_device(&DeviceDescriptor {
@@ -1898,10 +1892,9 @@ impl Renderer {
         fonts: FontSetup,
         look: HostedLook,
     ) -> Result<Self, RenderError> {
-        let turn = spinners_turn(
-            device.adapter_info().device_type,
-            look.animate_working_badge,
-        );
+        let adapter_info = device.adapter_info();
+        trace_gpu(&adapter_info);
+        let turn = spinners_turn(adapter_info.device_type, look.animate_working_badge);
         let config = SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -4484,6 +4477,16 @@ impl RectangleBatch {
 
 fn nonzero(size: PhysicalSize<u32>) -> PhysicalSize<u32> {
     PhysicalSize::new(size.width.max(1), size.height.max(1))
+}
+
+fn trace_gpu(adapter_info: &wgpu::AdapterInfo) {
+    crate::transport::bench_trace(
+        "gpu",
+        format_args!(
+            "software={} {adapter_info:?}",
+            adapter_info.device_type == wgpu::DeviceType::Cpu
+        ),
+    );
 }
 
 fn device_memory_hints(device_type: wgpu::DeviceType) -> wgpu::MemoryHints {

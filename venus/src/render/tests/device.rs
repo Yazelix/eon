@@ -1033,3 +1033,17 @@ fn hidden_peer_rows_survive_a_zoom_until_sweep_images_frees_them() {
     assert_eq!(renderer.row_text.rows.len(), drawn);
     assert!(drawn > 0);
 }
+
+#[test]
+fn hosted_renderer_emits_gpu_bench_trace_row() {
+    let (renderer, rows) = crate::transport::capture_bench_trace(|| blink_test_renderer(None));
+    assert_eq!(rows, [("gpu".into(), renderer.frame_adapter())]);
+    let mut info = renderer.device.adapter_info();
+    info.backend = wgpu::Backend::Vulkan;
+    info.device_type = wgpu::DeviceType::Cpu;
+    let (_, cpu) = crate::transport::capture_bench_trace(|| trace_gpu(&info));
+    assert_eq!(cpu, [("gpu".into(), format!("software=true {info:?}"))]);
+    info.device_type = wgpu::DeviceType::DiscreteGpu;
+    let (_, gpu) = crate::transport::capture_bench_trace(|| trace_gpu(&info));
+    assert_eq!(gpu, [("gpu".into(), format!("software=false {info:?}"))]);
+}

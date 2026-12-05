@@ -1640,10 +1640,37 @@ fn protocol_loss(error: session::Error) -> TransportEvent {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static BENCH_TRACE_CAPTURE: std::cell::RefCell<Option<Vec<(String, String)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+pub(crate) fn capture_bench_trace<R>(f: impl FnOnce() -> R) -> (R, Vec<(String, String)>) {
+    type Rows = Vec<(String, String)>;
+    struct Guard<'a>(&'a mut Option<Rows>, Option<Rows>);
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            *self.0 = BENCH_TRACE_CAPTURE.replace(self.1.take());
+        }
+    }
+    let mut rows = None;
+    let guard = Guard(&mut rows, BENCH_TRACE_CAPTURE.replace(Some(Vec::new())));
+    let result = f();
+    drop(guard);
+    (result, rows.unwrap_or_default())
+}
+
 /// Opt-in benchmark diagnostics; never waits for a reader or writes the pressured disk.
 // The Runtime and Orbit copies mirror this format at their own ownership boundaries.
 #[doc(hidden)]
 pub fn bench_trace(stage: &str, detail: impl std::fmt::Display) {
+    #[cfg(test)]
+    BENCH_TRACE_CAPTURE.with_borrow_mut(|r| {
+        if let Some(r) = r {
+            r.push((stage.to_owned(), detail.to_string()));
+        }
+    });
     if !bench_tracing() {
         return;
     }
