@@ -51,19 +51,17 @@ One line per finding:
 
 ## What failure looks like in Eon
 
-Each class names where it usually hides and the past cases that showed it
-(the ids are eval cases in `eon/tools/review-tier/evals/cases.toml` or rows
-of the eon-uxgal evidence inventory).
+Each class names where it usually hides.
 
 - **Live terminals killed** (rule 4). An error from one terminal, lease or
   tab propagating with `?` until it ends the supervisor; kill or stop paths
   that reach a running Orbit host; socket or generation changes that orphan
   running windows. Ask: does this failure end one terminal or the whole
-  window? (R10, R22)
+  window?
 - **Contract drift** (rule 1). Behavior in a contract's area that the
   contract text, status or proof record does not match; contract text that
   changed without a recorded approval; Orbit contract records the
-  governance tool rejects. (R19)
+  governance tool rejects.
 - **Wire changes without a version bump.** EONW, ORBS, ORBF or ORBM
   encodings changed in place instead of under a new version.
 - **CLI parity** (rule 5). A new window action without its `eon` CLI path or
@@ -83,14 +81,14 @@ of the eon-uxgal evidence inventory).
   routing change whose dependents were not updated: a test in another crate
   that pins the old argv, derived widths sized for the old offset, a
   discovery path that assumed the old routing. Search for the other users
-  of what changed. (R02, R05, R12)
+  of what changed.
 - **False success.** An early return or fallback that reports success
-  without doing the work. (R11)
+  without doing the work.
 - **macOS portability visible in the diff.** Unix socket paths that can
   exceed 104 bytes under `/private/tmp`; temp paths compared without
   canonicalizing (`/var` is `/private/var`); goldens that include a
   platform-specific label such as a key name; accepted sockets that inherit
-  `O_NONBLOCK`. (R06, R14, R16, R18)
+  `O_NONBLOCK`.
 - **Linux-only paths.** Block additions or extensions of Linux-only paths,
   dependencies or tools unless they ship with an `aarch64-darwin` alternative
   or have Lucca's recorded approval under [Platform Discipline](docs/AGENT-RULES.md#platform-discipline).
@@ -99,16 +97,15 @@ of the eon-uxgal evidence inventory).
 - **Racy or load-bound tests.** Asserting a non-zero duration for trivial
   work; writing an executable and running it while parallel tests fork
   (`ETXTBSY`); fixed time bounds that fail under load; reading a file before
-  its writer is known to have written it. (R15, R21, R27, R28)
+  its writer is known to have written it.
 - **Gates that cannot fail.** A check whose failure path is unreachable,
-  such as `! grep` under errexit in a Nix builder. (R20)
+  such as `! grep` under errexit in a Nix builder.
 - **Release flips outside the cut.** Version or stage changes (`0.2.0`,
-  Beta) on edge before the release cut. (R01)
+  Beta) on edge before the release cut.
 - **Config forward compatibility.** A key that an older running build would
-  reject, making it refuse the whole file. (R23)
+  reject, making it refuse the whole file.
 - **New trust boundaries.** A new local listener, socket, file mode or
   launched process: who can connect or write, and what it can make Eon do.
-  (R06)
 - **Compatibility shims.** Aliases, fallbacks or polish for older builds;
   Eon keeps no legacy code.
 - **Code bloat, missed deletions, and duplicate tests.** Verify the author's
@@ -152,10 +149,10 @@ result blocks landing.
 | --- | --- | --- |
 | any code, test or script | whole-workspace `nix develop -c eon-test` on the exact tree | author |
 | Orbit or Venus crates | `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings` for the crate | author |
-| `orbit/docs/CONTRACTS.md` or another Orbit contract record | `cargo run --locked --quiet -p orbit-governance` output (R19) | author |
-| `Cargo.lock`, `nix/notices`, or new assets | `.#archive-notice-check` and `.#archive-source-check` (R08, R09) | lead at landing |
-| anything in the package | `nix build` of `.#default` and the Linux checks, including the eon-tests check (R05, F14) | lead at landing |
-| a new sandbox need (flock, bwrap, user namespaces) | the Nix check sandbox at landing, and a note on hosted runners (R07, F14) | lead at landing |
+| `orbit/docs/CONTRACTS.md` or another Orbit contract record | `cargo run --locked --quiet -p orbit-governance` output | author |
+| `Cargo.lock`, `nix/notices`, or new assets | `.#archive-notice-check` and `.#archive-source-check` | lead at landing |
+| anything in the package | `nix build` of `.#default` and the Linux checks, including the eon-tests check | lead at landing |
+| a new sandbox need (flock, bwrap, user namespaces) | the Nix check sandbox at landing, and a note on hosted runners | lead at landing |
 | any Rust code or test, or an edge change marked `darwin: ci` or `darwin: proof` | green `nix develop -c eon-darwin-clippy` on the exact candidate and merged landing trees, plus the applicable Linux checks | author and lead at landing |
 | an edge change marked `darwin: ci` or `darwin: proof` | no red native run on the reviewed candidate unless shown to be a runner failure, and no open Darwin P0 whose failing job or test covers the change (the fix-forward or revert itself may land); no landing waits for a native run to finish | lead before landing |
 | an edge change marked `darwin: ci` or `darwin: proof` | immediately dispatch the listed `darwin-build.yml` jobs, including `workspace-tests`, on the exact landed `edge` commit, with `mac-proof.yml` for `darwin: proof` | lead after landing |

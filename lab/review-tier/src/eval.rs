@@ -949,4 +949,42 @@ mod tests {
         let line = score(&repo.git, "R01", &repo.dir.join("absent.md")).unwrap();
         assert_eq!(line, format!("R01 retired {}", provenance(&cases)));
     }
+
+    #[test]
+    fn prepared_review_md_contains_no_eval_case_ids() {
+        fn eval_ids(text: &str) -> Vec<&str> {
+            text.split(|ch: char| !ch.is_ascii_alphanumeric())
+                .filter(|tok| {
+                    let b = tok.as_bytes();
+                    matches!(b.first(), Some(b'R' | b'F'))
+                        && b.len() >= 2
+                        && b[1..].iter().all(u8::is_ascii_digit)
+                })
+                .collect()
+        }
+        for case in &parse(include_str!("../evals/cases.toml")).unwrap().case {
+            assert_eq!(eval_ids(&case.id), [case.id.as_str()]);
+        }
+        assert_eq!(eval_ids("historical (R01, F14)\n"), ["R01", "F14"]);
+        let repo = Repo::new("eval-no-ids");
+        repo.write("REVIEW.md", "historical (R01, F14)\n");
+        repo.write("a.rs", "fn a() {}\n");
+        repo.commit("base");
+        repo.write("a.rs", "fn b() {}\n");
+        let commit = repo.commit("candidate");
+        let live = include_str!("../../../REVIEW.md");
+        repo.write("REVIEW.md", live);
+        repo.write(CASES, &case_text(&commit));
+        repo.write(RULINGS, "");
+        for (name, export) in [("exported", true), ("plain", false)] {
+            let out = repo.dir.join(name);
+            let brief = prepare(&repo.git, "R01", &out, export).unwrap();
+            assert!(eval_ids(&brief).is_empty(), "leaked in brief: {brief}");
+            let prepared = fs::read_to_string(out.join("REVIEW.md")).unwrap();
+            assert_eq!(prepared, live);
+            let leaked = eval_ids(&prepared);
+            assert!(leaked.is_empty(), "leaked eval ids: {leaked:?}");
+            assert!(!prepared.contains("cases.toml"));
+        }
+    }
 }

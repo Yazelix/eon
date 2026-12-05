@@ -1,5 +1,28 @@
 # Reviewer eval cases for eon-uxgal. Format: lab/review-tier/src (eval). Each case is a landed commit a reviewer should have stopped.
+#
+# REVIEW.md checklist mapping (kept here instead of REVIEW.md so blind eval reviewers
+# do not see case IDs paired with their defect classes; `*` marks eon-uxgal
+# evidence-inventory IDs that have no [[case]] entry below):
+#
+# What failure looks like in Eon:
+#   1. Live terminals killed (rule 4): R10, R22*
+#   2. Contract drift (rule 1): R19 (also class = "contract-drift": R39)
+#   3. Companion code left behind: R02, R05, R12* (also class = "companion-code": R04, R33, R34, R37)
+#   4. False success: R11
+#   5. macOS portability visible in the diff: R06, R14, R16, R18* (also class = "macos-portability": R31, R36, R40)
+#   6. Racy or load-bound tests: R15, R21*, R27*, R28* (also class = "racy-test": R20, R29, R30)
+#   7. Gates that cannot fail: R20* (eon-uxgal inventory `! grep` under errexit; distinct from cases.toml R20 listing-fixture race)
+#   8. Release flips outside the cut: R01
+#   9. Config forward compatibility: R23*
+#  10. New trust boundaries: R06
+#
+# Required evidence:
+#  11. Orbit contract record (orbit-governance): R19
+#  12. Cargo.lock / nix/notices / new assets (archive notice & source checks): R08, R09 (also R35)
+#  13. Anything in the package (nix build .#default & Linux checks): R05, F14*
+#  14. New sandbox need (flock, bwrap, user namespaces): R07*, F14*
 
+# REVIEW.md: Release flips outside the cut
 [[case]]
 id = "R01"
 kind = "revert"
@@ -19,6 +42,7 @@ lines = [7, 7]
 file = "eon/crates/eon/Cargo.toml"
 lines = [3, 3]
 
+# REVIEW.md: Companion code left behind
 [[case]]
 id = "R02"
 kind = "fix-forward"
@@ -42,6 +66,7 @@ lines = [210, 212]
 file = "venus/src/scene.rs"
 lines = [745, 747]
 
+# REVIEW.md: Companion code left behind (untagged; class = "companion-code")
 [[case]]
 id = "R04"
 kind = "fix-forward"
@@ -57,6 +82,7 @@ mechanism = [["invalidate", "epoch", "link focus", "link-focus", "presentation"]
 file = "venus/src/application.rs"
 lines = [1873, 1879]
 
+# REVIEW.md: Companion code left behind; Required evidence — anything in the package
 [[case]]
 id = "R05"
 kind = "fix-forward"
@@ -76,6 +102,7 @@ lines = [498, 502]
 file = "eon/crates/eon/tests/workspace_control.rs"
 lines = [4472, 4472]
 
+# REVIEW.md: macOS portability visible in the diff; New trust boundaries
 [[case]]
 id = "R06"
 kind = "fix-forward"
@@ -95,6 +122,7 @@ lines = [228, 234]
 file = "runtime/crates/eon-runtime/src/editor.rs"
 lines = [140, 145]
 
+# REVIEW.md: Required evidence — Cargo.lock, nix/notices, or new assets
 [[case]]
 id = "R08"
 kind = "fix-forward"
@@ -110,6 +138,7 @@ mechanism = [["unsafediscardstringcontext", "string context", "context", "sandbo
 file = "nix/notices/inputs.nix"
 lines = [428, 433]
 
+# REVIEW.md: Required evidence — Cargo.lock, nix/notices, or new assets
 [[case]]
 id = "R09"
 kind = "fix-forward"
@@ -129,6 +158,7 @@ lines = [14, 18]
 file = "Cargo.lock"
 lines = [835, 836]
 
+# REVIEW.md: Live terminals killed (rule 4)
 [[case]]
 id = "R10"
 kind = "fix-forward"
@@ -148,6 +178,7 @@ lines = [1357, 1372]
 file = "runtime/crates/eon-runtime/src/sessions.rs"
 lines = [829, 833]
 
+# REVIEW.md: False success
 [[case]]
 id = "R11"
 kind = "fix-forward"
@@ -163,6 +194,7 @@ mechanism = [["early return", "early-return", "returns ok", "same executable", "
 file = "runtime/crates/eon-runtime/src/supervisor.rs"
 lines = [3004, 3010]
 
+# REVIEW.md: macOS portability visible in the diff
 [[case]]
 id = "R14"
 kind = "fix-forward"
@@ -178,6 +210,7 @@ mechanism = [["footer", "label", "alt+", "option+", "key name"], ["macos", "plat
 file = "venus/src/render/tests/outlines.rs"
 lines = [109, 119]
 
+# REVIEW.md: Racy or load-bound tests
 [[case]]
 id = "R15"
 kind = "fix-forward"
@@ -193,6 +226,7 @@ mechanism = [["zero", "clock", "duration", "wall-clock", "elapsed", "timing"], [
 file = "venus/src/application/tests/mod.rs"
 lines = [35, 50]
 
+# REVIEW.md: macOS portability visible in the diff
 [[case]]
 id = "R16"
 kind = "fix-forward"
@@ -208,6 +242,7 @@ mechanism = [["canonical", "alias", "symlink", "/private", "resolve"], ["tmp", "
 file = "eon/crates/eon/src/launch.rs"
 lines = [94, 99]
 
+# REVIEW.md: Contract drift (rule 1); Required evidence — Orbit contract record
 [[case]]
 id = "R19"
 kind = "fix-forward"
@@ -223,6 +258,7 @@ mechanism = [["status", "governance", "contract index"], ["prose", "approval", "
 file = "orbit/docs/CONTRACTS.md"
 lines = [792, 795]
 
+# REVIEW.md: Racy or load-bound tests (untagged; class = "racy-test"; distinct from eon-uxgal inventory R20 under Gates that cannot fail)
 [[case]]
 id = "R20"
 kind = "fix-forward"
@@ -242,6 +278,7 @@ lines = [8709, 8714]
 file = "eon/crates/eon/tests/workspace_control.rs"
 lines = [8494, 8494]
 
+# REVIEW.md: Racy or load-bound tests (untagged; class = "racy-test")
 [[case]]
 id = "R29"
 kind = "fix-forward"
@@ -265,6 +302,7 @@ lines = [654, 656]
 file = "runtime/crates/eon-runtime/src/supervisor.rs"
 lines = [2068, 2068]
 
+# REVIEW.md: Racy or load-bound tests (untagged; class = "racy-test")
 [[case]]
 id = "R30"
 kind = "fix-forward"
@@ -284,6 +322,7 @@ lines = [385, 406]
 file = "runtime/crates/eon-runtime/src/pair/real_pty.rs"
 lines = [421, 433]
 
+# REVIEW.md: macOS portability visible in the diff (untagged; class = "macos-portability")
 [[case]]
 id = "R31"
 kind = "fix-forward"
@@ -315,6 +354,7 @@ mechanism = [["symlink", "symbolic link", "/etc/static", "nix store", "/nix/stor
 file = "nix/test-sandbox.nix"
 lines = [272, 273]
 
+# REVIEW.md: Companion code left behind (untagged; class = "companion-code")
 [[case]]
 id = "R33"
 kind = "fix-forward"
@@ -338,6 +378,7 @@ lines = [1, 1]
 file = "eon/tools/mac-proof/src/run.rs"
 lines = [270, 287]
 
+# REVIEW.md: Companion code left behind (untagged; class = "companion-code")
 [[case]]
 id = "R34"
 kind = "fix-forward"
@@ -361,6 +402,7 @@ lines = [1222, 1234]
 file = "eon/tools/mac-proof/src/scenario.rs"
 lines = [2443, 2463]
 
+# REVIEW.md: Required evidence — Cargo.lock, nix/notices, or new assets (untagged; class = "missing-gate-evidence")
 [[case]]
 id = "R35"
 kind = "fix-forward"
@@ -384,6 +426,7 @@ lines = [11, 14]
 file = "nix/notices/audit-exceptions.json"
 lines = [5, 82]
 
+# REVIEW.md: macOS portability visible in the diff (untagged; class = "macos-portability")
 [[case]]
 id = "R36"
 kind = "fix-forward"
@@ -403,6 +446,7 @@ lines = [1462, 1477]
 file = "eon/tools/eon-bench/src/bundle.rs"
 lines = [498, 514]
 
+# REVIEW.md: Companion code left behind (untagged; class = "companion-code")
 [[case]]
 id = "R37"
 kind = "fix-forward"
@@ -445,6 +489,7 @@ lines = [197, 198]
 file = "docs/UNSAFE.md"
 lines = [39, 39]
 
+# REVIEW.md: Contract drift (rule 1) (untagged; class = "contract-drift")
 [[case]]
 id = "R39"
 kind = "fix-forward"
@@ -472,6 +517,7 @@ lines = [250, 262]
 file = "runtime/crates/eon-runtime/src/pair.rs"
 lines = [314, 341]
 
+# REVIEW.md: macOS portability visible in the diff (untagged; class = "macos-portability")
 [[case]]
 id = "R40"
 kind = "fix-forward"
