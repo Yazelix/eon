@@ -4376,9 +4376,12 @@ mod tests {
 
     #[test]
     fn failed_endpoint_suggests_discovery_instead_of_another_launch() {
-        for kind in [EndpointFailureKind::Dead, EndpointFailureKind::Unreachable] {
-            let error = unreachable_supervisor(EndpointFailure::new(kind, "test endpoint"), "8644");
-            assert!(error.detail.contains("Eon window 8644"), "{}", error.detail);
+        for (kind, detail) in [
+            (EndpointFailureKind::Dead, "test endpoint"),
+            (EndpointFailureKind::Unreachable, "reply timed out"),
+        ] {
+            let error = unreachable_supervisor(EndpointFailure::new(kind, detail), "8644");
+            assert!(error.detail.contains("Eon window 8644") && error.detail.contains(detail));
             assert!(error.detail.contains("eon window ls"), "{}", error.detail);
             assert!(!error.detail.contains("run `eon`"), "{}", error.detail);
             assert_eq!(
@@ -4389,6 +4392,7 @@ mod tests {
                     "supervisor-unavailable"
                 }
             );
+            assert_eq!(crate::control::failure_status(&error.code), 4);
         }
     }
 

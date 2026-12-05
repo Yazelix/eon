@@ -46,6 +46,8 @@ pub(in crate::supervisor) struct PreflightState {
     last: Option<Outcome>,
     #[cfg(test)]
     child_timeout: Option<Duration>,
+    #[cfg(test)]
+    allow_commit: bool,
 }
 
 impl PreflightState {
@@ -78,11 +80,12 @@ impl PreflightState {
             pending.reply.take().unwrap().preflight(result, true);
         }
         listener.serve(log, |kind, bytes, reply| {
-            let commit = (kind == Kind::Commit
-                && cfg!(test)
-                && std::env::var_os("EON_UPDATE_TEST_COMMIT").is_some())
-            .then_some(owner)
-            .flatten();
+            let commit_enabled = cfg!(test) && std::env::var_os("EON_UPDATE_TEST_COMMIT").is_some();
+            #[cfg(test)]
+            let commit_enabled = commit_enabled || self.allow_commit;
+            let commit = (kind == Kind::Commit && commit_enabled)
+                .then_some(owner)
+                .flatten();
             if kind != Kind::Preflight && commit.is_none() {
                 reply.inspect(kind, bytes, |request| {
                     let mut inspected = state.inspected(request, runtime)?;
@@ -167,6 +170,9 @@ impl PreflightState {
             if let Some(owner) = commit {
                 let result = (|| {
                     let unsettled = |what: &'static str| refusal(id, Code::Unsettled, what.into());
+                    if !owner.control.flush_idle() {
+                        return Err(unsettled("a control reply is still being written"));
+                    }
                     let parked = super::quiesce::Quiesce::start(state).map_err(unsettled)?;
                     parked.within_deadline().map_err(unsettled)?;
                     let (command, check) = prepare(parked.state, &request)?;

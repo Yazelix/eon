@@ -21,7 +21,6 @@ use crate::{
     scrollback::Snapshots,
     session_registry::Worker,
     sessions::FailedStarts,
-    start_pump::StartPump,
     windows::runtime_window,
     workspace::WorkspaceSet,
 };
@@ -241,7 +240,7 @@ pub(super) fn import(
         &log,
     );
     let editor_sockets = Sockets::recover(&runtime, &sessions, &log);
-    let start_pump = StartPump::new(listener.try_clone_listener(), Arc::clone(&log));
+    let start_pump = listener.start_pump(Arc::clone(&log));
     let Supervisor {
         started_at_ms,
         initial_command,
@@ -418,7 +417,7 @@ impl SupervisorState {
             return Some("only a full Eon window can be updated");
         };
         let runtime = workspaces.runtime_directory().to_owned();
-        let checks: [(bool, &'static str); 9] = [
+        let checks = [
             (self.stopping.is_some(), "the window is stopping"),
             (
                 self.registry_pending.is_some()
@@ -431,6 +430,10 @@ impl SupervisorState {
             (
                 !self.start_pump.is_idle(),
                 "a control client is waiting for a terminal start",
+            ),
+            (
+                !self.start_pump.replies_idle(),
+                "a control reply is still being written",
             ),
             (
                 !self.failed_starts.is_empty(),

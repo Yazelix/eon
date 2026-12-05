@@ -12,7 +12,9 @@ use eon_workspace_protocol::v51::{
     declared_response_len, decode_lifecycle_response, decode_request, decode_response,
     encode_lifecycle_response, encode_request, encode_response,
 };
+use rustix::event::{PollFd, PollFlags};
 use std::{
+    collections::VecDeque,
     fs,
     io::{ErrorKind, Read, Write},
     os::unix::{
@@ -20,19 +22,27 @@ use std::{
         net::{UnixDatagram, UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 pub(super) use eon_workspace_protocol::{CONTROL_TIMEOUT, STOP_TIMEOUT};
 
-/// How long one client's request read or reply write may block the supervisor.
+/// How long one client's request read or reply write stall may last.
 pub(super) const CLIENT_IO_TIMEOUT: Duration = Duration::from_millis(250);
-/// How long the supervisor writes one reply in all before it drops the client.
-/// A `History` reply is up to 8 MiB, so a client that drains it slowly would
-/// otherwise hold the supervisor for as long as each write makes progress
-/// within `CLIENT_IO_TIMEOUT`. Fixed, as the 2 s bound on a terminal read's
-/// answer is: a performance budget for every pane's window actions.
+/// Overall budget to drain one reply before dropping the client; non-shutdown
+/// replies on the control listener drain incrementally in the poll loop so
+/// slow readers do not stall other clients.
 pub(super) const REPLY_DEADLINE: Duration = Duration::from_secs(2);
+/// Fixed protocol limits published in EON-C11: cap queued replies per client
+/// (`EON_TERMINAL` or peer PID) and across all clients.
+const MAX_CLIENT_REPLIES: usize = 16;
+const MAX_CLIENT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PENDING_REPLIES: usize = 64;
+const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
+/// Internal write-quantum bounds (Rule 6: fixed scheduling constants).
+const REPLY_WRITE_CHUNK: usize = 64 * 1024;
+const TURN_WRITE_BUDGET: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EndpointFailureKind {
@@ -248,6 +258,18 @@ pub(super) fn send_action_on(
     send_prepared_action(stream, prepare_action(caller, action)?, None)
 }
 
+fn is_lifecycle(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Workspace(
+            WorkspaceAction::InspectRuntime
+                | WorkspaceAction::InspectPresentation
+                | WorkspaceAction::Present { .. }
+                | WorkspaceAction::ReloadPresentation { .. }
+        )
+    )
+}
+
 fn prepare_action(
     caller: Option<String>,
     action: Action,
@@ -264,15 +286,7 @@ fn prepare_action(
     } else {
         CONTROL_TIMEOUT
     };
-    let lifecycle = matches!(
-        action,
-        Action::Workspace(
-            WorkspaceAction::InspectRuntime
-                | WorkspaceAction::InspectPresentation
-                | WorkspaceAction::Present { .. }
-                | WorkspaceAction::ReloadPresentation { .. }
-        )
-    );
+    let lifecycle = is_lifecycle(&action);
     let request = encode_request(&Request {
         id: request_id(),
         caller,
@@ -303,24 +317,40 @@ fn send_prepared_action(
 }
 
 fn read_response(
-    mut stream: UnixStream,
+    mut source: impl Source,
     lifecycle: bool,
     deadline: Instant,
 ) -> Result<ControlResponse, EndpointFailure> {
     let mut response = vec![0; HEADER_BYTES];
-    read_until(&mut stream, &mut response, deadline)?;
+    read_until(&mut source, &mut response, deadline)?;
     let length = declared_response_len(&response).map_err(protocol_endpoint_failure)?;
     response.resize(length, 0);
-    read_until(&mut stream, &mut response[HEADER_BYTES..], deadline)?;
+    let header_at = Instant::now();
+    let (mut stalled, mut last) = (false, header_at);
+    let body_dl = deadline.min(header_at + REPLY_DEADLINE);
+    read_exact_before(&mut source, &mut response[HEADER_BYTES..], body_dl, || {
+        stalled |= last.elapsed() >= CLIENT_IO_TIMEOUT;
+        last = Instant::now();
+        last
+    })
+    .map_err(|err| {
+        let k = err.kind();
+        let eof = matches!(k, ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset);
+        let late = stalled
+            || last.elapsed() >= CLIENT_IO_TIMEOUT
+            || header_at.elapsed() >= REPLY_DEADLINE - CLIENT_IO_TIMEOUT;
+        if k == ErrorKind::TimedOut || (eof && late) {
+            EndpointFailure::new(EndpointFailureKind::Unreachable, "reply timed out")
+        } else {
+            io_endpoint_failure(err, "cannot read Eon action result")
+        }
+    })?;
     if lifecycle {
-        decode_lifecycle_response(&response)
-            .map(ControlResponse::Lifecycle)
-            .map_err(protocol_endpoint_failure)
+        decode_lifecycle_response(&response).map(ControlResponse::Lifecycle)
     } else {
-        decode_response(&response)
-            .map(ControlResponse::Workspace)
-            .map_err(protocol_endpoint_failure)
+        decode_response(&response).map(ControlResponse::Workspace)
     }
+    .map_err(protocol_endpoint_failure)
 }
 
 /// What a supervisor answered the Reserved Stop.
@@ -414,28 +444,12 @@ fn write_until(
 }
 
 fn read_until(
-    stream: &mut UnixStream,
-    mut bytes: &mut [u8],
+    source: &mut impl Source,
+    bytes: &mut [u8],
     deadline: Instant,
 ) -> Result<(), EndpointFailure> {
-    while !bytes.is_empty() {
-        bound_io(stream, stream.set_read_timeout(Some(time_left(deadline)?)))
-            .map_err(|error| io_endpoint_failure(error, "cannot bound Eon action result"))?;
-        match stream.read(bytes) {
-            Ok(0) => {
-                return Err(io_endpoint_failure(
-                    std::io::ErrorKind::UnexpectedEof.into(),
-                    "cannot read Eon action result",
-                ));
-            }
-            Ok(read) => bytes = &mut bytes[read..],
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) => {
-                return Err(io_endpoint_failure(error, "cannot read Eon action result"));
-            }
-        }
-    }
-    Ok(())
+    read_exact_before(source, bytes, deadline, Instant::now)
+        .map_err(|error| io_endpoint_failure(error, "cannot read Eon action result"))
 }
 
 fn time_left(deadline: Instant) -> Result<Duration, EndpointFailure> {
@@ -759,33 +773,182 @@ impl Drop for PrivateListener {
     }
 }
 
-pub(super) struct ControlListener(pub(super) PrivateListener);
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ClientKey {
+    Caller(String),
+    Peer(libc::pid_t),
+    Unknown,
+}
+
+struct PendingReply {
+    stream: UnixStream,
+    client: ClientKey,
+    bytes: Vec<u8>,
+    written: usize,
+    progress: Instant,
+    deadline: Instant,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct PendingReplies(Arc<Mutex<VecDeque<PendingReply>>>);
+
+impl PendingReplies {
+    pub(super) fn flush_len(&self, now: Instant) -> usize {
+        let mut queue = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        flush_queue(&mut queue, now);
+        queue.len()
+    }
+
+    fn is_saturated(&self, key: &ClientKey, now: Instant) -> bool {
+        let mut q = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        flush_queue(&mut q, now);
+        let (mut bytes, mut cn, mut cb) = (0usize, 0usize, 0usize);
+        for e in q.iter() {
+            bytes = bytes.saturating_add(e.bytes.len());
+            if &e.client == key {
+                (cn, cb) = (cn + 1, cb.saturating_add(e.bytes.len()));
+            }
+        }
+        q.len() >= MAX_PENDING_REPLIES
+            || bytes >= MAX_PENDING_BYTES
+            || cn >= MAX_CLIENT_REPLIES
+            || cb >= MAX_CLIENT_BYTES
+    }
+
+    fn send(&self, mut stream: UnixStream, client: ClientKey, bytes: Vec<u8>, now: Instant) {
+        if stream.set_nonblocking(true).is_err() {
+            return;
+        }
+        let deadline = now + REPLY_DEADLINE;
+        if let Some(written) = write_step(&mut stream, &bytes, now, deadline)
+            && written < bytes.len()
+        {
+            self.0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_back(PendingReply {
+                    stream,
+                    client,
+                    bytes,
+                    written,
+                    progress: now,
+                    deadline,
+                });
+        }
+    }
+
+    /// Polls `listener` (`POLLIN`) and queued replies (`POLLOUT`) until `until`.
+    /// Returns `Ok(true)` immediately on listener readiness, else `Ok(false)`.
+    pub(super) fn wait(
+        &self,
+        listener: Option<&UnixListener>,
+        until: Instant,
+    ) -> Result<bool, rustix::io::Errno> {
+        loop {
+            let now = Instant::now();
+            let left = until.saturating_duration_since(now);
+            if left.is_zero() {
+                return Ok(false);
+            }
+            let mut queue = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if listener.is_none() && queue.is_empty() {
+                return Ok(false);
+            }
+            let wait = queue
+                .iter()
+                .map(|r| r.deadline.min(r.progress + CLIENT_IO_TIMEOUT))
+                .min()
+                .map_or(left, |t| t.saturating_duration_since(now).min(left));
+            let mut fds: Vec<_> = listener
+                .map(|l| PollFd::new(l, PollFlags::IN))
+                .into_iter()
+                .chain(queue.iter().map(|e| PollFd::new(&e.stream, PollFlags::OUT)))
+                .collect();
+            let polled = rustix::event::poll(&mut fds, Some(&poll_timeout(wait)))?;
+            if listener.is_some() && !fds[0].revents().is_empty() {
+                return Ok(true);
+            }
+            if !queue.is_empty() {
+                flush_queue(&mut queue, Instant::now());
+            } else if polled == 0 {
+                return Ok(false);
+            }
+        }
+    }
+
+    /// Drains queued replies up to `REPLY_DEADLINE`.
+    pub(super) fn drain(&self) {
+        let until = Instant::now() + REPLY_DEADLINE;
+        while self.flush_len(Instant::now()) > 0 && Instant::now() < until {
+            if matches!(self.wait(None, until), Err(e) if e != rustix::io::Errno::INTR) {
+                break;
+            }
+        }
+    }
+}
+
+fn flush_queue(queue: &mut VecDeque<PendingReply>, now: Instant) {
+    let mut budget = TURN_WRITE_BUDGET;
+    for _ in 0..queue.len() {
+        let Some(mut reply) = (budget > 0).then(|| queue.pop_front()).flatten() else {
+            break;
+        };
+        let rest = &reply.bytes[reply.written..];
+        match write_step(&mut reply.stream, rest, now, reply.deadline) {
+            Some(0) if now < reply.deadline.min(reply.progress + CLIENT_IO_TIMEOUT) => {
+                queue.push_back(reply);
+            }
+            Some(n) if n > 0 => {
+                reply.written += n;
+                reply.progress = now;
+                budget = budget.saturating_sub(n);
+                if reply.written < reply.bytes.len() {
+                    queue.push_back(reply);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) struct ControlListener(pub(super) PrivateListener, pub(super) PendingReplies);
 
 impl ControlListener {
     pub(super) fn bind(path: &Path) -> Result<Self, String> {
-        PrivateListener::bind(path, "Eon control").map(Self)
+        PrivateListener::bind(path, "Eon control").map(Self::from_private)
+    }
+
+    pub(super) fn from_private(listener: PrivateListener) -> Self {
+        Self(listener, PendingReplies::default())
     }
 
     /// Where the listener is bound.
-    // An Update's import (S4b-1, eon-t3fyd.8) is its first caller.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn path(&self) -> &Path {
         self.0.path()
     }
 
-    /// A second handle on the listening socket, for the start pump.
-    pub(super) fn try_clone_listener(&self) -> Option<UnixListener> {
-        self.0.listener().try_clone().ok()
+    pub(super) fn start_pump(&self, log: Arc<DiagnosticLog>) -> super::start_pump::StartPump {
+        let listener = self.0.listener().try_clone().ok();
+        super::start_pump::StartPump::new(listener, self.1.clone(), log)
+    }
+
+    pub(super) fn flush_idle(&self) -> bool {
+        self.1.flush_len(Instant::now()) == 0
     }
 
     pub(super) fn accept<D: Into<Dispatched>>(
         &self,
         dispatch: impl FnOnce(Incoming, Option<(libc::pid_t, libc::uid_t)>) -> D,
     ) -> Result<Accepted, String> {
+        self.1.flush_len(Instant::now());
         match self.0.listener().accept() {
             Ok((stream, _)) => {
                 super::diagnostics::bench_trace("accept", "");
-                Ok(handle_client(stream, dispatch))
+                Ok(
+                    read_client(stream).map_or(Accepted::Replied { shutdown: false }, |client| {
+                        serve_client(client, dispatch, Some(&self.1))
+                    }),
+                )
             }
             // A client that disconnected before accept ends nothing.
             Err(error) => match error.kind() {
@@ -803,52 +966,72 @@ impl ControlListener {
         }
     }
 
-    /// Waits up to `cap` for a client, returning as soon as one connects, so a
-    /// request written during an idle turn is served without waiting out the
-    /// cap. This is `poll(2)` on the listener, as the start pump waits. A
-    /// signal or a broken listener ends the wait too; the next `accept` reports
-    /// the broken listener. Any other `poll` failure is noted once and waits out
-    /// `cap`, so a failing `poll` never spins.
+    pub(super) fn serve_client<D: Into<Dispatched>>(
+        &self,
+        client: Client,
+        dispatch: impl FnOnce(Incoming, Option<(libc::pid_t, libc::uid_t)>) -> D,
+    ) -> Accepted {
+        serve_client(client, dispatch, Some(&self.1))
+    }
+
+    /// Waits up to `cap` for a client while draining queued replies, returning
+    /// as soon as a client connects, a signal arrives, or `cap` elapses.
     pub(super) fn wait_for_client(&self, cap: Duration, log: &DiagnosticLog) {
-        let mut listening = [rustix::event::PollFd::new(
-            self.0.listener(),
-            rustix::event::PollFlags::IN,
-        )];
-        let timeout = rustix::event::Timespec {
-            tv_sec: cap.as_secs() as i64,
-            tv_nsec: i64::from(cap.subsec_nanos()),
-        };
-        match rustix::event::poll(&mut listening, Some(&timeout)) {
+        let until = Instant::now() + cap;
+        match self.1.wait(Some(self.0.listener()), until) {
             Ok(_) | Err(rustix::io::Errno::INTR) => {}
             Err(error) => {
                 log.note_once(&format!("cannot poll Eon control socket: {error}"));
-                std::thread::sleep(cap);
+                super::sessions::sleep_until(until);
             }
         }
     }
 }
 
+#[cfg(test)]
 fn handle_client<D: Into<Dispatched>>(
     stream: UnixStream,
     dispatch: impl FnOnce(Incoming, Option<(libc::pid_t, libc::uid_t)>) -> D,
 ) -> Accepted {
-    match read_client(stream) {
-        Some(client) => serve_client(client, dispatch),
-        None => Accepted::Replied { shutdown: false },
+    read_client(stream).map_or(Accepted::Replied { shutdown: false }, |client| {
+        serve_client(client, dispatch, None)
+    })
+}
+
+fn send_overloaded(mut stream: UnixStream, lifecycle: bool, now: Instant) {
+    let e = failure(
+        "supervisor-unavailable",
+        "too many control replies are in flight",
+    );
+    let bytes = if lifecycle {
+        encode_lifecycle_response(&LifecycleResponse::Failure(e))
+    } else {
+        encode_response(&Response::Failure(e))
+    };
+    if let Ok(bytes) = bytes
+        && stream.set_nonblocking(true).is_ok()
+    {
+        let _ = write_step(&mut stream, &bytes, now, now + REPLY_DEADLINE);
     }
 }
 
-/// Dispatches a read client's request, or gives a request that could not be
-/// read its one reply, and finishes the client.
 pub(super) fn serve_client<D: Into<Dispatched>>(
     client: Client,
     dispatch: impl FnOnce(Incoming, Option<(libc::pid_t, libc::uid_t)>) -> D,
+    pending: Option<&PendingReplies>,
 ) -> Accepted {
+    let key = client.key();
     let dispatched = match client.incoming {
+        Ok(Incoming::Request(req))
+            if pending.is_some_and(|p| p.is_saturated(&key, Instant::now())) =>
+        {
+            send_overloaded(client.stream, is_lifecycle(&req.action), Instant::now());
+            return Accepted::Replied { shutdown: false };
+        }
         Ok(incoming) => dispatch(incoming, client.peer).into(),
         Err(unread) => unread,
     };
-    finish_client(client.stream, dispatched)
+    finish_client(client.stream, dispatched, pending.map(|p| (p, key)))
 }
 
 /// An accepted control client whose request has been read: the request, or
@@ -859,6 +1042,19 @@ pub(super) struct Client {
     pub(super) peer: Option<(libc::pid_t, libc::uid_t)>,
 }
 
+impl Client {
+    fn key(&self) -> ClientKey {
+        let caller = match &self.incoming {
+            Ok(Incoming::Request(r)) => r.caller.as_deref(),
+            _ => None,
+        };
+        caller
+            .map(|c| ClientKey::Caller(c.into()))
+            .or_else(|| self.peer.map(|(p, _)| ClientKey::Peer(p)))
+            .unwrap_or(ClientKey::Unknown)
+    }
+}
+
 /// Reads one accepted client's whole request within `CLIENT_IO_TIMEOUT` of
 /// its accept, however its bytes arrive (EON-C11); `None` when the
 /// connection cannot be configured, which leaves it unserved.
@@ -867,7 +1063,6 @@ pub(super) fn read_client(mut stream: UnixStream) -> Option<Client> {
     let peer = super::platform::peer_identity(&stream).ok();
     // Accepted sockets inherit the listener's nonblocking mode on macOS.
     stream.set_nonblocking(false).ok()?;
-    bound_io(&stream, stream.set_write_timeout(Some(CLIENT_IO_TIMEOUT))).ok()?;
     let incoming = read_incoming(&mut stream, deadline);
     Some(Client {
         stream,
@@ -878,31 +1073,36 @@ pub(super) fn read_client(mut stream: UnixStream) -> Option<Client> {
 
 /// Writes `dispatched`'s reply to a read client, or hands its connection
 /// over to a subscription or a deferred completion.
-pub(super) fn finish_client(mut stream: UnixStream, dispatched: Dispatched) -> Accepted {
+fn finish_client(
+    mut stream: UnixStream,
+    dispatched: Dispatched,
+    pending: Option<(&PendingReplies, ClientKey)>,
+) -> Accepted {
     let unrepresentable = |error: String| {
         failure(
             "unrepresentable-state",
             format!("cannot encode Eon session result: {error}"),
         )
     };
-    let (encoded, shutdown) = match dispatched {
-        Dispatched::Reply(response, shutdown) => (
-            match &response {
+    let (encoded, inline, shutdown) = match dispatched {
+        Dispatched::Reply(response, shutdown) => {
+            let encoded = match &response {
                 ControlResponse::Workspace(response) => encode_response(response),
                 ControlResponse::Lifecycle(response) => encode_lifecycle_response(response),
             }
             .or_else(|error| {
                 encode_response(&Response::Failure(unrepresentable(error.to_string())))
             })
-            .ok(),
-            shutdown,
-        ),
+            .ok();
+            (encoded, shutdown, shutdown)
+        }
         Dispatched::Stop(reply, shutdown) => (
             stop::encode_reply(&reply)
                 .or_else(|error| {
                     stop::encode_reply(&stop_failure(unrepresentable(error.to_string())))
                 })
                 .ok(),
+            true,
             shutdown,
         ),
         // The supervisor writes to a subscriber without waiting.
@@ -911,26 +1111,17 @@ pub(super) fn finish_client(mut stream: UnixStream, dispatched: Dispatched) -> A
     };
     if let Some(encoded) = encoded {
         super::diagnostics::bench_trace("reply_begin", encoded.len());
-        write_reply(&mut stream, &encoded, Instant::now() + REPLY_DEADLINE);
+        match pending {
+            Some((pending, key)) if !inline => pending.send(stream, key, encoded, Instant::now()),
+            _ => write_reply(&mut stream, &encoded, Instant::now() + REPLY_DEADLINE),
+        }
     }
     super::diagnostics::bench_trace("reply_end", "");
     Accepted::Replied { shutdown }
 }
 
-pub(super) fn complete(mut stream: UnixStream, response: ControlResponse) {
-    let encoded = match response {
-        ControlResponse::Workspace(response) => encode_response(&response),
-        ControlResponse::Lifecycle(response) => encode_lifecycle_response(&response),
-    }
-    .or_else(|error| {
-        encode_response(&Response::Failure(failure(
-            "unrepresentable-state",
-            format!("cannot encode Eon session result: {error}"),
-        )))
-    });
-    if let Ok(encoded) = encoded {
-        write_reply(&mut stream, &encoded, Instant::now() + REPLY_DEADLINE);
-    }
+pub(super) fn complete(stream: UnixStream, response: ControlResponse) {
+    finish_client(stream, Dispatched::Reply(response, false), None);
 }
 
 /// `failure` as a Reserved Stop reply.
@@ -941,54 +1132,67 @@ pub(super) fn stop_failure(failure: Failure) -> stop::Reply {
     }
 }
 
+/// One nonblocking write step of at most `REPLY_WRITE_CHUNK`. Returns
+/// `Some(n)` (`0` on `WouldBlock`) or `None` when closed or past `deadline`.
+fn write_step(
+    stream: &mut UnixStream,
+    remaining: &[u8],
+    now: Instant,
+    deadline: Instant,
+) -> Option<usize> {
+    if now >= deadline {
+        return None;
+    }
+    let chunk = &remaining[..remaining.len().min(REPLY_WRITE_CHUNK)];
+    loop {
+        match stream.write(chunk) {
+            Ok(0) => return None,
+            Ok(n) => return Some(n),
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => return Some(0),
+            Err(_) => return None,
+        }
+    }
+}
+
+fn poll_timeout(wait: Duration) -> rustix::event::Timespec {
+    let millis = if wait.is_zero() {
+        0
+    } else {
+        wait.as_millis().max(1) as i64
+    };
+    rustix::event::Timespec {
+        tv_sec: millis / 1000,
+        tv_nsec: millis % 1000 * 1_000_000,
+    }
+}
+
 /// Writes `reply` until `deadline`, and drops the client once it has accepted
-/// nothing for `CLIENT_IO_TIMEOUT`. A client that stalls or drains too slowly
-/// gets a truncated reply and a closed connection. The writes do not block: a
-/// blocking Unix socket write renews its timeout whenever the peer reads, so
-/// one write of a large reply could last as long as the peer drains it.
-pub(super) fn write_reply(stream: &mut UnixStream, mut reply: &[u8], deadline: Instant) {
+/// nothing for `CLIENT_IO_TIMEOUT`.
+pub(super) fn write_reply(stream: &mut UnixStream, reply: &[u8], deadline: Instant) {
     if stream.set_nonblocking(true).is_err() {
         return;
     }
-    let mut progress = Instant::now();
-    while !reply.is_empty() {
-        // Checked before every write, so a client that keeps taking bytes
-        // stops at the deadline too.
-        if Instant::now() >= deadline {
-            return;
-        }
-        match stream.write(reply) {
-            Ok(0) => return,
-            Ok(written) => {
-                reply = &reply[written..];
-                progress = Instant::now();
+    let (mut written, mut progress) = (0, Instant::now());
+    while written < reply.len() {
+        let now = Instant::now();
+        match write_step(stream, &reply[written..], now, deadline) {
+            None => return,
+            Some(n) if n > 0 => {
+                written += n;
+                progress = now;
                 continue;
             }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(_) => return,
+            Some(_) => {}
         }
-        // Only a write that finds no room ends a stall: the client may have
-        // read since the last poll without waking it.
-        let Some(wait) = deadline
+        let wait = deadline
             .min(progress + CLIENT_IO_TIMEOUT)
-            .checked_duration_since(Instant::now())
-            .filter(|wait| !wait.is_zero())
-        else {
+            .saturating_duration_since(Instant::now());
+        if wait.is_zero() {
             return;
-        };
-        let mut writable = [rustix::event::PollFd::new(
-            stream,
-            rustix::event::PollFlags::OUT,
-        )];
-        let millis = wait.as_millis().max(1) as i64;
-        let timeout = rustix::event::Timespec {
-            tv_sec: millis / 1000,
-            tv_nsec: millis % 1000 * 1_000_000,
-        };
-        // Poll's readiness waits for more room than a write needs, so the
-        // write is tried again however poll returns.
-        let _ = rustix::event::poll(&mut writable, Some(&timeout));
+        }
+        let mut writable = [PollFd::new(stream, PollFlags::OUT)];
+        let _ = rustix::event::poll(&mut writable, Some(&poll_timeout(wait)));
     }
 }
 
@@ -1178,7 +1382,7 @@ pub(crate) fn read_exact_before(
     source: &mut impl Source,
     buffer: &mut [u8],
     deadline: Instant,
-    now: impl Fn() -> Instant,
+    mut now: impl FnMut() -> Instant,
 ) -> std::io::Result<()> {
     let mut filled = 0;
     while filled < buffer.len() {
@@ -1200,8 +1404,57 @@ pub(crate) fn read_exact_before(
 }
 
 #[cfg(test)]
+pub(crate) fn test_history(bytes: usize) -> Response {
+    use eon_workspace_protocol::v51::{Screen, TargetId, TerminalHistory, TerminalTarget};
+    Response::History(TerminalHistory {
+        target: TerminalTarget {
+            workspace: "s1".into(),
+            tab: "t1".into(),
+            id: TargetId::Pane("p1".into()),
+            terminal: "terminal-1".into(),
+        },
+        caller: None,
+        revision: 1,
+        screen: Screen::Primary,
+        rows: 24,
+        columns: 80,
+        title: String::new(),
+        directory: Vec::new(),
+        omitted_lines: 0,
+        cut_bytes: 0,
+        text: "a".repeat(bytes),
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn test_send(socket: &Path, caller: Option<&str>, action: Action) -> UnixStream {
+    let mut s = connect_control(socket).unwrap();
+    let req = prepare_action(caller.map(str::to_owned), action).unwrap().1;
+    s.write_all(&req).unwrap();
+    s
+}
+
+#[cfg(test)]
+pub(crate) fn test_read_paced(s: &mut UnixStream, step: usize, pace_ms: u64) -> Vec<u8> {
+    let (mut got, mut buf, mut next) = (Vec::new(), [0u8; 64 * 1024], step);
+    let limit = step.min(buf.len());
+    while let Ok(n @ 1..) = s.read(&mut buf[..limit]) {
+        got.extend_from_slice(&buf[..n]);
+        if got.len() >= next {
+            std::thread::sleep(Duration::from_millis(pace_ms));
+            next = got.len() + step;
+        }
+    }
+    got
+}
+
+#[cfg(test)]
 mod tests {
-    use super::{ControlListener, remove_socket_if_identity, socket_identity};
+    use super::{
+        Accepted, Action, ControlListener, ControlResponse as CR, Dispatched, Incoming,
+        LifecycleResponse as LR, Response, WorkspaceAction as WA, remove_socket_if_identity,
+        socket_identity,
+    };
     use crate::supervisor::temporary_directory;
     use std::{
         fs,
@@ -1360,13 +1613,13 @@ mod tests {
             });
             let failure = super::send_prepared_action(stream, request(), deadline()).unwrap_err();
             server.join().unwrap();
-            let incompatible = failure.kind == super::EndpointFailureKind::Incompatible;
-            assert_eq!(
-                incompatible,
-                answer == Some(super::VERSION + 1),
-                "{}",
-                failure.detail
-            );
+            let incompatible = answer == Some(super::VERSION + 1);
+            let expected_kind = if incompatible {
+                super::EndpointFailureKind::Incompatible
+            } else {
+                super::EndpointFailureKind::Corrupt
+            };
+            assert_eq!(failure.kind, expected_kind, "{}", failure.detail);
             assert_eq!(failure.dispatched, !incompatible, "{}", failure.detail);
         }
     }
@@ -1573,101 +1826,249 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_slow_reader_holds_the_supervisor_no_longer_than_the_reply_deadline() {
-        let history = |text: String| {
-            super::Response::History(eon_workspace_protocol::v51::TerminalHistory {
-                target: eon_workspace_protocol::v51::TerminalTarget {
-                    workspace: "s1".into(),
-                    tab: "t1".into(),
-                    id: eon_workspace_protocol::v51::TargetId::Pane("p1".into()),
-                    terminal: "terminal-1".into(),
-                },
-                caller: None,
-                revision: 1,
-                screen: eon_workspace_protocol::v51::Screen::Primary,
-                rows: 24,
-                columns: 80,
-                title: String::new(),
-                directory: Vec::new(),
-                omitted_lines: 0,
-                cut_bytes: 0,
-                text,
-            })
-        };
-        let request = |id: &str| {
-            super::encode_request(&super::Request {
-                id: id.into(),
-                caller: None,
-                action: super::Action::ReadTerminalHistory {
-                    target: "p1".into(),
-                },
-            })
-            .unwrap()
-        };
-        // An 8 MiB reply, drained 32 KiB every 20 ms: whole, it would take
-        // about 5 s. Reads that close together keep the reader well inside
-        // CLIENT_IO_TIMEOUT on a loaded machine, so only the deadline stops
-        // the reply.
-        let full = history("a".repeat(8 * 1024 * 1024));
-        let size = super::encode_response(&full).unwrap().len();
-        let (stream, mut peer) = UnixStream::pair().unwrap();
-        peer.write_all(&request("slow")).unwrap();
-        let slow = thread::spawn(move || {
-            let mut received = 0;
-            let mut chunk = vec![0; 32 * 1024];
-            loop {
-                match peer.read(&mut chunk) {
-                    Ok(0) | Err(_) => return received,
-                    Ok(read) => received += read,
+    type Tx = Option<std::sync::mpsc::Sender<()>>;
+    struct Paced(UnixStream, usize, u64, usize, Tx);
+
+    impl super::Source for Paced {
+        fn read_within(&mut self, buf: &mut [u8], t: Duration) -> std::io::Result<usize> {
+            let lim = buf.len().min(self.1);
+            let n = self.0.read_within(&mut buf[..lim], t)?;
+            self.3 = self.3.saturating_sub(n);
+            if n > 0 && self.3 == 0 {
+                if let Some(tx) = self.4.take() {
+                    tx.send(()).unwrap();
                 }
-                thread::sleep(Duration::from_millis(20));
+                thread::sleep(Duration::from_millis(self.2));
+                self.3 = self.1;
+            }
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_slow_history_reader_does_not_stall_a_second_client() {
+        use eon_workspace_protocol::stop::Reply as SR;
+        let root = crate::test_support::TempDir::new();
+        let id = "g1-00000000000000000000000000000001";
+        let socket = root.join("eon.sock");
+        let control = ControlListener::bind(&socket).unwrap();
+        let log = crate::diagnostics::DiagnosticLog::open_in(Ok(root.join("logs")), id, "eonbase");
+        let full = super::test_history(8 << 20);
+        let small = Response::Failure(super::failure("ok", "fast"));
+        let (f, ss) = (full.clone(), small.clone());
+        let server = thread::spawn(move || {
+            loop {
+                let acc = control
+                    .accept(|inc, _| match inc {
+                        Incoming::Stop(g) => {
+                            let r = SR::Stopped {
+                                generation: g,
+                                terminals: vec![],
+                            };
+                            Dispatched::Stop(r, true)
+                        }
+                        Incoming::Request(r) if matches!(r.action, Action::Workspace(_)) => {
+                            (CR::Workspace(ss.clone()), false).into()
+                        }
+                        Incoming::Request(_) => (CR::Workspace(f.clone()), false).into(),
+                    })
+                    .unwrap();
+                match acc {
+                    Accepted::Replied { shutdown: true } => break,
+                    Accepted::None => control.wait_for_client(Duration::from_millis(25), &log),
+                    _ => {}
+                }
             }
         });
-        let start = Instant::now();
-        super::handle_client(stream, |_, _peer| {
-            (super::ControlResponse::Workspace(full), false)
-        });
-        let held = start.elapsed();
-        assert!(
-            held >= super::REPLY_DEADLINE && held < super::REPLY_DEADLINE + Duration::from_secs(1),
-            "{held:?}"
-        );
-        assert!(slow.join().unwrap() < size);
-        // The supervisor then serves the next client whole.
-        let small = history("next".into());
-        let expected = super::encode_response(&small).unwrap();
-        let (stream, mut peer) = UnixStream::pair().unwrap();
-        peer.write_all(&request("next")).unwrap();
-        super::handle_client(stream, |_, _peer| {
-            (super::ControlResponse::Workspace(small), false)
-        });
-        let mut received = Vec::new();
-        peer.read_to_end(&mut received).unwrap();
-        assert_eq!(received, expected);
+        let (dl, io) = (super::REPLY_DEADLINE, super::CLIENT_IO_TIMEOUT);
+        for (step, pace_ms, bounds) in [
+            (256 << 10, 15, None),
+            (32 << 10, 20, Some((dl, dl + Duration::from_secs(1)))),
+            (512 << 10, 350, Some((io, dl - io))),
+        ] {
+            let ((tx, rx), path) = (std::sync::mpsc::channel(), socket.clone());
+            let slow = thread::spawn(move || {
+                let t0 = Instant::now();
+                let act = Action::ReadTerminalHistory {
+                    target: "p1".into(),
+                };
+                let s = super::test_send(&path, None, act);
+                let src = Paced(s, step, pace_ms, step, Some(tx));
+                let res = super::read_response(src, false, t0 + Duration::from_secs(10));
+                (res, t0.elapsed())
+            });
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let t0 = Instant::now();
+            let reply = super::send_action(&socket, Action::Workspace(WA::Inspect)).unwrap();
+            assert_eq!(reply, CR::Workspace(small.clone()));
+            assert!(t0.elapsed() < Duration::from_millis(100));
+            let (res, elapsed) = slow.join().unwrap();
+            if let Some((lo, hi)) = bounds {
+                let err = res.unwrap_err();
+                assert_eq!(err.kind, super::EndpointFailureKind::Unreachable);
+                assert_eq!(err.detail, "reply timed out");
+                assert!(elapsed >= lo && elapsed < hi, "{elapsed:?}");
+            } else {
+                assert_eq!(res.unwrap(), CR::Workspace(full.clone()));
+            }
+        }
+        let ans = super::send_stop_on(super::connect_control(&socket).unwrap(), id).unwrap();
+        assert!(matches!(ans, super::StopAnswer::Reply(_)));
+        server.join().unwrap();
+    }
+
+    type Queue = std::collections::VecDeque<super::PendingReply>;
+    type KeyFn<'a> = &'a dyn Fn(usize) -> super::ClientKey;
+    type Spec = (usize, usize, bool);
+
+    fn seed(q: &mut Queue, (n, sz, fill): Spec, t: Instant, k: KeyFn<'_>) -> Vec<UnixStream> {
+        let dl = t + super::REPLY_DEADLINE;
+        (0..n)
+            .map(|i| {
+                let (mut stream, peer) = UnixStream::pair().unwrap();
+                stream.set_nonblocking(true).unwrap();
+                while fill && stream.write(&[0u8; 64 * 1024]).is_ok() {}
+                q.push_back(super::PendingReply {
+                    stream,
+                    client: k(i),
+                    bytes: vec![0; sz],
+                    written: 0,
+                    progress: t,
+                    deadline: dl,
+                });
+                peer
+            })
+            .collect()
     }
 
     #[test]
     fn a_reply_past_its_deadline_stops_even_while_the_client_takes_bytes() {
-        // The socket has room for the whole reply, so every write would
-        // succeed; the deadline alone stops it.
-        let (mut stream, mut peer) = UnixStream::pair().unwrap();
-        super::write_reply(&mut stream, b"reply", Instant::now());
-        drop(stream);
-        let mut received = Vec::new();
-        peer.read_to_end(&mut received).unwrap();
-        assert!(received.is_empty(), "{received:?}");
-        // Within its deadline the same reply arrives whole.
-        let (mut stream, mut peer) = UnixStream::pair().unwrap();
-        super::write_reply(
-            &mut stream,
-            b"reply",
-            Instant::now() + super::REPLY_DEADLINE,
-        );
-        drop(stream);
-        let mut received = Vec::new();
-        peer.read_to_end(&mut received).unwrap();
-        assert_eq!(received, b"reply");
+        let now = Instant::now();
+        let dl = now + super::REPLY_DEADLINE;
+        for (deadline, expected) in [(now, &b""[..]), (dl, b"reply")] {
+            let (mut s, mut peer) = UnixStream::pair().unwrap();
+            super::write_reply(&mut s, b"reply", deadline);
+            drop(s);
+            assert_eq!(super::test_read_paced(&mut peer, usize::MAX, 0), expected);
+        }
+        // Fake-clock stall window + round-robin TURN_WRITE_BUDGET quantum (zero sleep).
+        let (mut q, unk): (Queue, KeyFn<'_>) = (Queue::new(), &|_| super::ClientKey::Unknown);
+        let _p = seed(&mut q, (1, 64, true), now, unk);
+        let dt = super::CLIENT_IO_TIMEOUT;
+        super::flush_queue(&mut q, now + dt - Duration::from_millis(1));
+        assert_eq!(q.len(), 1);
+        super::flush_queue(&mut q, now + dt);
+        assert!(q.is_empty());
+        let _peers = seed(&mut q, (36, 128 << 10, false), now, unk);
+        super::flush_queue(&mut q, now);
+        assert!(q.iter().all(|r| r.written <= super::REPLY_WRITE_CHUNK));
+        assert!(q.front().unwrap().written == 0 && q.back().unwrap().written > 0);
+    }
+
+    fn large_snapshot(id: &str) -> Response {
+        use crate::workspace::{IdAllocator, Session, WorkspaceSet};
+        let d = std::path::PathBuf::from("/");
+        let mk = |i| Session {
+            id: format!("t{i}"),
+            endpoint: d.join(format!("{i:0>3000}")),
+        };
+        let s = (1..=32).map(|i| (i, mk(i))).collect();
+        let ids = IdAllocator::new(d.clone(), 0).unwrap();
+        let p = crate::fixtures::inputs().defaults.popups;
+        let mut snap = WorkspaceSet::registered_recovered(None, None, ids, d, None, s, p)
+            .unwrap()
+            .snapshot();
+        (snap.generation, snap.created_build, snap.active_build) =
+            (id.into(), id.into(), id.into());
+        Response::Snapshot(snap)
+    }
+
+    #[test]
+    fn pending_reply_saturation_refuses_cleanly_and_disconnects_clear() {
+        use super::ClientKey::{Caller, Peer};
+        use eon_workspace_protocol::stop::{self, Reply as SR};
+        let root = crate::test_support::TempDir::new();
+        let socket = root.join("eon.sock");
+        let c = ControlListener::bind(&socket).unwrap();
+        let dl = || Instant::now() + Duration::from_secs(5);
+        let later = Instant::now() + Duration::from_secs(10);
+        let id = "g1-00000000000000000000000000000001";
+        let small = Response::Failure(super::failure("ok", "small"));
+        let push = |caller: Option<&str>, r: Response| {
+            let p = super::test_send(&socket, caller, Action::Workspace(WA::Inspect));
+            c.accept(|_, _| (CR::Workspace(r), false)).unwrap();
+            p
+        };
+        let sc = |n, sz, k: KeyFn<'_>| seed(&mut c.1.0.lock().unwrap(), (n, sz, true), later, k);
+        let refuse = |caller| {
+            for (act, lc) in [(WA::Inspect, false), (WA::InspectRuntime, true)] {
+                let p = super::test_send(&socket, caller, Action::Workspace(act));
+                let no = |_, _| -> Dispatched { panic!("must refuse") };
+                c.accept(no).unwrap();
+                let r = super::read_response(p, lc, dl()).unwrap();
+                let ok = matches!(&r, CR::Workspace(Response::Failure(f)) | CR::Lifecycle(LR::Failure(f)) if f.code == "supervisor-unavailable");
+                assert!(ok, "{r:?}");
+            }
+        };
+        let send_stop = |reply: SR, sd| {
+            let mut sp = super::connect_control(&socket).unwrap();
+            sp.write_all(&stop::encode_request(id).unwrap()).unwrap();
+            let d = Dispatched::Stop(reply.clone(), sd);
+            assert_eq!(c.accept(|_, _| d).unwrap().shutdown(), sd);
+            let raw = super::test_read_paced(&mut sp, usize::MAX, 0);
+            assert_eq!(stop::decode_reply(&raw).unwrap(), reply);
+        };
+        // Mid-reply disconnect clears immediately without waiting for timeout.
+        let peer = push(None, super::test_history(1 << 20));
+        assert!(!c.flush_idle());
+        drop(peer);
+        assert!(c.flush_idle());
+        // Per-client caps (16 MiB bytes, 16 replies, Caller and callerless Peer): A refused, B ok.
+        let pid = Peer(std::process::id() as libc::pid_t);
+        for (n, sz, key, caller) in [
+            (2, 8 << 20, Caller("a".into()), Some("a")),
+            (super::MAX_CLIENT_REPLIES, 64, Caller("a".into()), Some("a")),
+            (super::MAX_CLIENT_REPLIES, 64, pid, None),
+        ] {
+            let stalled = sc(n, sz, &|_| key.clone());
+            refuse(caller);
+            let got = super::read_response(push(Some("b"), small.clone()), false, dl()).unwrap();
+            assert_eq!(got, CR::Workspace(small.clone()));
+            drop(stalled);
+            assert!(c.flush_idle());
+        }
+        // Mutating action whose > 64 KiB Snapshot crosses MAX_PENDING_BYTES is never refused.
+        let mut stalled = sc(8, (8 << 20) - 128, &|i| Caller(format!("g{i}")));
+        let snap = large_snapshot(id);
+        assert!(super::encode_response(&snap).unwrap().len() > super::REPLY_WRITE_CHUNK);
+        let close = Action::Workspace(WA::CloseTab { tab: "t1".into() });
+        let p = super::test_send(&socket, Some("b"), close);
+        c.accept(|_, _| {
+            stalled.extend(sc(1, 2048, &|_| Caller("g8".into())));
+            (CR::Workspace(snap.clone()), false)
+        })
+        .unwrap();
+        drop(stalled);
+        let reader = thread::spawn(move || super::read_response(p, false, dl()));
+        c.1.drain();
+        assert_eq!(reader.join().unwrap().unwrap(), CR::Workspace(snap));
+        assert!(c.flush_idle());
+        // Global ceilings (64 MiB bytes & 64 replies across distinct clients) + Stop under saturation.
+        let stopped = SR::Stopped {
+            generation: id.into(),
+            terminals: vec![],
+        };
+        for (n, sz) in [(8, 8 << 20), (super::MAX_PENDING_REPLIES, 64)] {
+            let stalled = sc(n, sz, &|i| Caller(format!("c{}", i % 8)));
+            refuse(Some("z"));
+            if n == super::MAX_PENDING_REPLIES {
+                let inc = super::stop_failure(super::failure("stop-incomplete", "busy"));
+                send_stop(inc, false);
+                send_stop(stopped.clone(), true);
+            }
+            drop(stalled);
+            assert!(c.flush_idle());
+        }
     }
 
     #[test]

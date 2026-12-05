@@ -10,6 +10,15 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Slow readers of large control replies drain asynchronously on the supervisor
+  loop without stalling other clients. While a client has 16 unsent replies or
+  16 MiB queued, or the supervisor holds 64 unsent replies or 64 MiB across all
+  clients, new requests from that client are refused before dispatch with
+  `supervisor-unavailable` (exit 4) with no effect; the Reserved Stop is always
+  served under overload, and a request is never refused after a mutating action
+  is applied. A client that reads too slowly past the reply deadline gets
+  `supervisor-unavailable` (exit 4) with the detail `reply timed out`
+  (`eon-pl20e`, EON-C11).
 - Orbit keeps scroll preview answers through ordinary output and protects a
   retried answer after queue pressure. Venus keeps scrolling when an older
   preview request is superseded (`eon-preview-answer-survives-frames-u979`).

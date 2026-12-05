@@ -804,7 +804,7 @@ fn resume(inputs: &Inputs, arguments: &[OsString]) -> io::Result<i32> {
     let lifecycle = LifecycleLock::from(File::from(lifecycle.take()?));
     let namespace =
         NamespaceLock::inherited(&root, LifecycleLock::from(File::from(namespace.take()?)));
-    let mut control = ControlListener(control.take(&control_path)?);
+    let mut control = ControlListener::from_private(control.take(&control_path)?);
     let mut update = UpdateListener(update.take(&update_path)?);
     let reply = Reply::inherited(reply.take()?.into());
     let reply = reply_live.then_some(reply);

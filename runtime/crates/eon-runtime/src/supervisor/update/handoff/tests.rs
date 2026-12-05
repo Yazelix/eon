@@ -444,8 +444,7 @@ fn source(root: &Path, inputs: &Inputs) {
     }
     state.attention = Some(attention);
     let control = ControlListener::bind(&runtime.join("eon.sock")).unwrap();
-    state.start_pump =
-        crate::start_pump::StartPump::new(control.try_clone_listener(), Arc::clone(&log));
+    state.start_pump = control.start_pump(Arc::clone(&log));
     let listener = UpdateListener::bind(&runtime, &log).unwrap();
     drop(namespace);
     let _cleanup = GenerationCleanup {

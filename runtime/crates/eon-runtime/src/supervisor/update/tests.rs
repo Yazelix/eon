@@ -261,7 +261,8 @@ fn export_refuses_a_held_client_and_failed_starts_and_pair_work() {
             let path = window.root.join("pump.sock");
             let listener = UnixListener::bind(&path).unwrap();
             listener.set_nonblocking(true).unwrap();
-            let mut pump = StartPump::new(Some(listener), Arc::clone(&window.state.log));
+            let mut pump =
+                StartPump::new(Some(listener), Default::default(), window.state.log.clone());
             let mut client = UnixStream::connect(&path).unwrap();
             client
                 .write_all(
@@ -278,6 +279,23 @@ fn export_refuses_a_held_client_and_failed_starts_and_pair_work() {
             client
         },
         |window, _client| window.state.start_pump = StartPump::default(),
+    );
+    refuses(
+        "a control reply is still being written",
+        |w| {
+            use crate::control::*;
+            let c = ControlListener::bind(&w.root.join("p.sock")).unwrap();
+            let p = test_send(c.path(), None, Action::Workspace(WorkspaceAction::Inspect));
+            c.accept(|_, _| (ControlResponse::Workspace(test_history(768 << 10)), false))
+                .unwrap();
+            w.state.start_pump = c.start_pump(Arc::clone(&w.state.log));
+            (c, p)
+        },
+        |w, (c, p)| {
+            drop(p);
+            assert!(c.flush_idle());
+            w.state.start_pump = StartPump::default();
+        },
     );
     refuses(
         "a control client is waiting for a terminal start",

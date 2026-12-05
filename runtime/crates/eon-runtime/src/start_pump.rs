@@ -10,7 +10,7 @@
 //! held, so nothing is ever answered from state that may be wrong.
 
 use super::{
-    control::{self, Client, ControlResponse, Dispatched, Incoming},
+    control::{self, Client, ControlResponse, Incoming, PendingReplies},
     diagnostics::DiagnosticLog,
 };
 use eon_workspace_protocol::v51::{
@@ -21,7 +21,6 @@ use std::{
     io,
     os::unix::net::{UnixListener, UnixStream},
     sync::Arc,
-    thread,
     time::Instant,
 };
 
@@ -85,18 +84,23 @@ pub(super) struct StartPump {
     /// A clone of the supervisor's non-blocking control listener; `None`
     /// before it exists and in unit fixtures, where waiting only sleeps.
     listener: Option<UnixListener>,
+    pending: PendingReplies,
     capture: Option<Capture>,
     held: VecDeque<Client>,
     log: Option<Arc<DiagnosticLog>>,
 }
 
 impl StartPump {
-    pub(super) fn new(listener: Option<UnixListener>, log: Arc<DiagnosticLog>) -> Self {
+    pub(super) fn new(
+        listener: Option<UnixListener>,
+        pending: PendingReplies,
+        log: Arc<DiagnosticLog>,
+    ) -> Self {
         Self {
             listener,
-            capture: None,
-            held: VecDeque::new(),
+            pending,
             log: Some(log),
+            ..Self::default()
         }
     }
 
@@ -120,6 +124,11 @@ impl StartPump {
         self.held.is_empty() && self.capture.is_none()
     }
 
+    /// Flushes queued control replies and reports whether none remain.
+    pub(super) fn replies_idle(&self) -> bool {
+        self.pending.flush_len(Instant::now()) == 0
+    }
+
     /// The oldest held client, which the loop serves before any new one.
     pub(super) fn next_held(&mut self) -> Option<Client> {
         self.held.pop_front()
@@ -129,37 +138,19 @@ impl StartPump {
     /// checks its Orbit again.
     pub(super) fn wait(&mut self, until: Instant) {
         loop {
-            let Some(left) = until
-                .checked_duration_since(Instant::now())
-                .filter(|left| !left.is_zero())
-            else {
-                return;
-            };
-            let Some(listener) = self
+            let listener = self
                 .listener
                 .as_ref()
-                .filter(|_| self.held.len() < HELD_LIMIT)
-            else {
-                thread::sleep(left);
-                return;
-            };
-            let mut readable = [rustix::event::PollFd::new(
-                listener,
-                rustix::event::PollFlags::IN,
-            )];
-            let timeout = rustix::event::Timespec {
-                tv_sec: left.as_secs() as i64,
-                tv_nsec: i64::from(left.subsec_nanos()),
-            };
-            match rustix::event::poll(&mut readable, Some(&timeout)) {
-                Ok(0) => return,
-                Ok(_) => {}
+                .filter(|_| self.held.len() < HELD_LIMIT);
+            match self.pending.wait(listener, until) {
+                Ok(false) => return super::sessions::sleep_until(until),
+                Ok(true) => {}
                 Err(rustix::io::Errno::INTR) => continue,
                 Err(error) => {
-                    self.pause(&format!("cannot poll Eon control socket: {error}"), until);
-                    return;
+                    return self.pause(&format!("cannot poll Eon control socket: {error}"), until);
                 }
             }
+            let Some(listener) = listener else { return };
             match listener.accept() {
                 Ok((stream, _)) => self.serve(stream),
                 // A client that left between connect and accept ends nothing.
@@ -171,13 +162,12 @@ impl StartPump {
                             | io::ErrorKind::ConnectionAborted
                     ) => {}
                 Err(error) => {
-                    self.pause(
+                    return self.pause(
                         &format!(
                             "cannot accept Eon control client while a terminal starts: {error}"
                         ),
                         until,
                     );
-                    return;
                 }
             }
         }
@@ -197,25 +187,16 @@ impl StartPump {
         let Some(client) = control::read_client(stream) else {
             return;
         };
+        let now = Instant::now();
         let reply = match &client.incoming {
-            // A request that could not be read gets its one reply now.
-            Err(_) => {
-                control::serve_client(client, |_, _| -> Dispatched {
-                    unreachable!("an unread request is never dispatched")
-                });
-                return;
-            }
-            Ok(Incoming::Request(request)) => self
-                .capture
-                .as_ref()
-                .and_then(|capture| capture.answer(request, Instant::now())),
-            Ok(Incoming::Stop(_)) => None,
+            Ok(Incoming::Request(req)) => self.capture.as_ref().and_then(|c| c.answer(req, now)),
+            _ => None,
         };
-        match reply {
-            Some(reply) => {
-                control::finish_client(client.stream, Dispatched::Reply(reply, false));
-            }
-            None => self.held.push_back(client),
+        if reply.is_some() || client.incoming.is_err() {
+            control::serve_client(client, |_, _| (reply.unwrap(), false), Some(&self.pending));
+        } else {
+            self.pending.flush_len(now);
+            self.held.push_back(client);
         }
     }
 }
@@ -377,5 +358,36 @@ mod tests {
             backlog += 1;
         }
         assert_eq!(backlog, 3);
+    }
+
+    #[test]
+    fn a_pending_reply_drains_during_start_pump_wait() {
+        use crate::control::*;
+        let root = TempDir::new();
+        let c = ControlListener::bind(&root.join("eon.sock")).unwrap();
+        let log = crate::diagnostics::DiagnosticLog::open_in(Ok(root.join("logs")), "g1-0", "eon");
+        let mut pump = c.start_pump(log);
+        let full = test_history(1 << 20);
+        let expected = eon_workspace_protocol::v51::encode_response(&full).unwrap();
+        let mut slow = send(&root, "slow", None, WorkspaceAction::Inspect);
+        assert!(
+            c.accept(|_, _| (ControlResponse::Workspace(full), false))
+                .is_ok()
+        );
+        assert!(!pump.replies_idle());
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let got = test_read_paced(&mut slow, 256 << 10, 10);
+            let _ = done_tx.send(());
+            got
+        });
+        let _held = send(&root, "held", None, WorkspaceAction::Inspect);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while done_rx.try_recv().is_err() && Instant::now() < deadline {
+            pump.wait(Instant::now() + Duration::from_millis(100));
+        }
+        assert_eq!(reader.join().unwrap(), expected);
+        assert!(pump.replies_idle());
+        assert_eq!(held_ids(&mut pump), ["held"]);
     }
 }

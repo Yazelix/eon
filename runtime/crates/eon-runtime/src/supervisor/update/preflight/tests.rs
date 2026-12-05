@@ -196,6 +196,11 @@ exec "$EON_TEST_EXE" --exact supervisor::update::preflight::tests::target_proces
     }
 
     fn turn(&mut self) {
+        let owner = self.update.allow_commit.then_some(super::super::Owner {
+            lifecycle: &self._lock,
+            control: &self.control,
+            inherited_attached: false,
+        });
         let log = Arc::clone(&self.state.log);
         self.update.serve(
             &self.listener,
@@ -204,7 +209,7 @@ exec "$EON_TEST_EXE" --exact supervisor::update::preflight::tests::target_proces
             &self.root,
             &self.runtime,
             &log,
-            None,
+            owner.as_ref(),
         );
     }
 
@@ -670,4 +675,31 @@ fn pipe_failures_and_early_refusal_reap_the_exact_child() {
         Ok(verdict)
     );
     drop(log);
+}
+
+#[test]
+fn commit_refuses_while_a_control_reply_is_pending_and_retries_after_drain() {
+    use crate::control::{ControlResponse as CR, test_history, test_read_paced, test_send};
+    use crate::generation::NamespaceLock;
+    use eon_workspace_protocol::v51::{Action, WorkspaceAction as WA, encode_response};
+    let mut w = Window::new();
+    w.update.allow_commit = true;
+    let big = test_history(1024 * 1024);
+    let expected = encode_response(&big).unwrap();
+    let mut peer = test_send(w.control.path(), None, Action::Workspace(WA::Inspect));
+    assert!(w.control.accept(|_, _| (CR::Workspace(big), false)).is_ok());
+    assert!(!w.control.flush_idle());
+    let commit = |w: &mut Window, id: u8| {
+        let mut s = w.send(&w.request(id).encode_commit().unwrap());
+        Refused::decode(&test_read_paced(&mut s, usize::MAX, 0), Direction::Reply).unwrap()
+    };
+    let refused = commit(&mut w, 1);
+    assert_eq!(refused.code, Code::Unsettled);
+    assert!(refused.detail.contains("control reply"));
+    let reader = thread::spawn(move || test_read_paced(&mut peer, usize::MAX, 0));
+    w.control.1.drain();
+    assert_eq!(reader.join().unwrap(), expected);
+    // NamespaceLock stops handoff::begin before exec, proving all pre-handoff gates passed.
+    let _ns = NamespaceLock::try_acquire(&w.root).unwrap().unwrap();
+    assert_eq!(commit(&mut w, 2).code, Code::Busy);
 }

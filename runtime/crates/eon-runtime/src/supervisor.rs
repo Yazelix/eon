@@ -1364,7 +1364,7 @@ fn supervise(
         None
     };
     // Clients that connect while the first terminals start are held for the loop.
-    let mut start_pump = StartPump::new(control_listener.try_clone_listener(), Arc::clone(log));
+    let mut start_pump = control_listener.start_pump(Arc::clone(log));
     drop(namespace_lock);
     let recovering = mode == LaunchMode::Workspace && !sessions.is_empty();
     let (registry, mut registry_setup_error) = match (mode == LaunchMode::Workspace)
@@ -1845,7 +1845,7 @@ fn service(
 
                 // Clients held while a terminal started go first, in arrival order.
                 let accepted = match state.start_pump.next_held() {
-                    Some(client) => Ok(super::control::serve_client(client, |request, peer| {
+                    Some(client) => Ok(control_listener.serve_client(client, |request, peer| {
                         dispatch(
                             request, &mut state, inputs, config, runtime, generation, peer,
                         )
@@ -1909,7 +1909,9 @@ fn service(
     state.start_pump = StartPump::default();
     drop(preflight);
     drop(update_listener);
-    drop(control_listener);
+    let ControlListener(listener, pending) = control_listener;
+    drop(listener);
+    pending.drain();
     if let Some(process) = state.venus.take() {
         drop(process);
     }
@@ -12716,5 +12718,35 @@ rows = 30
             }),
             "{supervisor_log}"
         );
+    }
+
+    #[test]
+    fn service_drops_control_socket_before_draining_pending_replies() {
+        use crate::control::{self, ControlListener, ControlResponse as CR};
+        let (root, g) = (TempDir::new(), ADMISSION_GENERATION);
+        let rt = root.join("g").join(g);
+        fs::create_dir_all(&rt).unwrap();
+        let sock = rt.join("eon.sock");
+        let ctrl = ControlListener::bind(&sock).unwrap();
+        let hist = control::test_history(1 << 20);
+        let expected = eon_workspace_protocol::v51::encode_response(&hist).unwrap();
+        let mut slow = control::test_send(&sock, None, Action::Workspace(WorkspaceAction::Inspect));
+        ctrl.accept(|_, _| (CR::Workspace(hist), false)).unwrap();
+        assert!(!ctrl.flush_idle());
+        let s = sock.clone();
+        let reader = std::thread::spawn(move || {
+            wait_until("socket bound", Duration::from_secs(2), || !s.exists());
+            assert!(UnixStream::connect(&s).is_err());
+            control::test_read_paced(&mut slow, 256 << 10, 10)
+        });
+        let lock = super::lock_supervisor_lifecycle(&root.join("l")).unwrap();
+        let state = admission_state(&root, None, Vec::new());
+        let (log, inputs) = (std::sync::Arc::clone(&state.log), crate::fixtures::inputs());
+        let m = LaunchMode::Workspace;
+        super::service(
+            &inputs, &root, &lock, &rt, g, m, &log, state, ctrl, None, None, None,
+        )
+        .unwrap();
+        assert_eq!(reader.join().unwrap(), expected);
     }
 }

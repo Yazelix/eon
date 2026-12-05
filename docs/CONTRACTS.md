@@ -3344,6 +3344,7 @@ popup or automatic tutorial launch.
   by `eon-rcxu5`: a session command or `eon quit` whose window speaks another
   EONW runs as that window's recorded build (Routing).
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: the `eon window attach [ID]` command name.
+  Amended on 2026-12-04 (approved by eon-chief) by `eon-pl20e`: per-client and global pending reply caps and slow-reader reply timeout.
 - **Consumer:** Eon and eonbase users launching or targeting a product generation.
 - **Trigger:** Launch current generation, inspect an older live generation,
   present a compatible existing surface, stop one window, stop a selected set of
@@ -3393,7 +3394,15 @@ popup or automatic tutorial launch.
   - Ordinary accepted `eon.sock` exchanges, including while a terminal starts,
     have a 250 ms whole-request read budget and a 2,000 ms whole-reply write
     budget. Action execution keeps its own limits. These exchanges use their
-    own I/O budgets before the Update Commit quiesce clock starts.
+    own I/O budgets before the Update Commit quiesce clock starts. While a
+    client (a calling terminal, or a callerless peer process) has 16 unsent
+    replies or 16 MiB of replies queued, or the supervisor holds 64 unsent
+    replies or 64 MiB across all clients, the supervisor refuses that client's
+    new request before dispatch with supervisor-unavailable (exit 4), and the
+    refused request has no effect. The Reserved Stop is always served under
+    overload, and a request is never refused after a mutating action is
+    applied. A client that reads its reply too slowly past the reply deadline
+    gets supervisor-unavailable (exit 4) with the detail 'reply timed out'.
   - On fresh supervisor startup, Runtime preserves standard input, output
     and error and marks other inherited descriptors close-on-exec before
     starting workers or children. If isolation fails, startup fails before
