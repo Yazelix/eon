@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Transient control-socket accept errors (`ECONNABORTED`, `EMFILE`, `ENFILE`,
+  `ENOBUFS`, `ENOMEM`) no longer end supervision or close the Eon window:
+  disconnected clients are ignored, and resource exhaustion is logged once and
+  retried after one idle wait (`eon-vuxfn`).
 - A Zoxide visit that hangs is stopped after 10 seconds and logged, so in-place
   `eon update` no longer keeps refusing (`eon-t9tgw`).
 - Orbit shutdown containment and management Stop report wait and non-benign

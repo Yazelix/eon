@@ -1865,6 +1865,14 @@ fn service(
                         tests::idle_entered();
                         control_listener.wait_for_client(idle(), log);
                     }
+                    // A readable listener wakes `wait_for_client` at once, so
+                    // back off with a sleep instead of polling.
+                    Accepted::Exhausted(detail) => {
+                        log.note_once(&detail);
+                        #[cfg(test)]
+                        tests::exhausted_turned();
+                        thread::sleep(idle());
+                    }
                     Accepted::Replied { shutdown: true } => {
                         return Ok(state.initial_status.unwrap_or(0));
                     }
@@ -5531,6 +5539,7 @@ mod tests {
         /// listener is bound and the loop owns `accept`: it signals, then waits for
         /// the release.
         static IDLE_ENTRY: std::cell::RefCell<Option<IdleEntry>> = const { std::cell::RefCell::new(None) };
+        static EXHAUSTED_TURN: std::cell::RefCell<Option<mpsc::Sender<Instant>>> = const { std::cell::RefCell::new(None) };
     }
 
     type IdleEntry = (mpsc::Sender<()>, mpsc::Receiver<()>);
@@ -5542,9 +5551,13 @@ mod tests {
         }
     }
 
+    pub(super) fn exhausted_turned() {
+        EXHAUSTED_TURN.with(|t| _ = t.borrow().as_ref().map(|tx| tx.send(Instant::now())));
+    }
+
     #[cfg(target_os = "macos")]
     use crate::platform::{test_children as children, test_program as program};
-    use rustix::process::{Pid, Signal, kill_process};
+    use rustix::process::{Pid, Resource, Signal, getrlimit, kill_process, setrlimit};
     fn focus_frame(window_focused: bool) -> Vec<u8> {
         eon_workspace_protocol::v51::encode_focus_report(
             &eon_workspace_protocol::v51::FocusReport {
@@ -5887,6 +5900,87 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(supervisor.join().unwrap().unwrap(), 1);
+    }
+
+    #[test]
+    fn soak_a_supervisor_out_of_descriptors_retries_its_accept() {
+        use super::{ControlResponse::Lifecycle, LifecycleResponse::Runtime};
+        use eon_workspace_protocol::v51::{decode_lifecycle_response as dec, encode_request};
+        use libc::{ECONNRESET, EMFILE, ENFILE, EPIPE, EPROTOTYPE};
+        use rustix::net::{AddressFamily as Af, SocketAddrUnix, SocketType as St, connect, socket};
+        use std::io::Write;
+        if std::env::var_os("EON_TEST_DESCRIPTORS").is_none() {
+            let name = "supervisor::tests::soak_a_supervisor_out_of_descriptors_retries_its_accept";
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env("EON_TEST_DESCRIPTORS", "1")
+                .output()
+                .unwrap();
+            let s = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && s.contains("1 passed"), "{out:?}");
+            return;
+        }
+        let (root, t) = (TempDir::new(), Duration::from_secs(10));
+        let (d, g) = (Duration::from_millis(20), ADMISSION_GENERATION);
+        let (rt, cfg) = (root.join("generations").join(g), root.to_path_buf());
+        prepare_runtime(&rt).unwrap();
+        let (m, sock) = (LaunchMode::Workspace, rt.join("eon.sock"));
+        let ((e, ie), (r, rl)) = (mpsc::channel(), mpsc::channel());
+        let ((tx, rx), (ptx, prx)) = (mpsc::channel(), mpsc::channel());
+        let sup = std::thread::spawn(move || {
+            let (st, peer, _) = leased_window(&cfg);
+            let lis = super::ControlListener::bind(&rt.join("eon.sock")).unwrap();
+            let lock = super::lock_supervisor_lifecycle(&cfg.join("lifecycle.lock")).unwrap();
+            ptx.send(peer).unwrap();
+            IDLE_CAP.with(|c| c.set(Some(d)));
+            IDLE_ENTRY.with(|x| *x.borrow_mut() = Some((e, rl)));
+            EXHAUSTED_TURN.with(|x| *x.borrow_mut() = Some(tx));
+            let (i, log) = (crate::fixtures::inputs(), st.log.clone());
+            super::service(&i, &cfg, &lock, &rt, g, m, &log, st, lis, None, None, None)
+        });
+        let inspect = || Action::Workspace(WorkspaceAction::InspectRuntime);
+        let is_rt = |r: &Result<super::ControlResponse, _>| matches!(r, Ok(Lifecycle(Runtime(_))));
+        ie.recv_timeout(t).unwrap();
+        drop(UnixStream::connect(&sock).unwrap());
+        r.send(()).unwrap();
+        assert!(is_rt(&crate::control::send_action(&sock, inspect())));
+        let (id, caller, action) = (super::request_id(), None, inspect());
+        let req = encode_request(&super::Request { id, caller, action }).unwrap();
+        let raw = [0; 3].map(|_| UnixStream::from(socket(Af::UNIX, St::STREAM, None).unwrap()));
+        let addr = SocketAddrUnix::new(&sock).unwrap();
+        let (mut l, c) = (getrlimit(Resource::Nofile), 256);
+        l.current = Some(u64::min(l.current.unwrap_or(c), l.maximum.unwrap_or(c)).min(c));
+        setrlimit(Resource::Nofile, l).unwrap();
+        let fillers: Vec<_> = std::iter::from_fn(|| fs::File::open("/dev/null").ok()).collect();
+        let err = fs::File::open("/dev/null").unwrap_err().raw_os_error();
+        assert!(!fillers.is_empty() && matches!(err, Some(EMFILE | ENFILE)));
+        let mac = cfg!(target_os = "macos");
+        let send = |mut s: &UnixStream| {
+            let ok = |e: std::io::Error| {
+                mac && matches!(e.raw_os_error(), Some(EPIPE | ECONNRESET | EPROTOTYPE))
+            };
+            s.set_read_timeout(Some(t)).unwrap();
+            connect(s, &addr).is_ok() && s.write_all(&req).map_or_else(ok, |()| true)
+        };
+        let clients: Vec<_> = raw.into_iter().take_while(|s| send(s)).collect();
+        let turns: Vec<_> = (0..3).map_while(|_| rx.recv_timeout(t).ok()).collect();
+        drop(fillers);
+        let ended = rx.try_recv() == Err(mpsc::TryRecvError::Disconnected) || sup.is_finished();
+        if turns.len() < 3 || clients.len() < 3 || ended {
+            panic!("turns={}, {:?}", turns.len(), ended.then(|| sup.join()));
+        }
+        assert!(turns.windows(2).all(|w| w[1] >= w[0] + d));
+        // On macOS, XNU drops queued clients on EMFILE (rdar 8554930); check a fresh client too.
+        for mut s in clients {
+            let mut buf = Vec::new();
+            let ok = s.read_to_end(&mut buf).is_ok() && matches!(dec(&buf), Ok(Runtime(_)));
+            assert!(ok || (mac && buf.is_empty()));
+        }
+        assert!(is_rt(&crate::control::send_action(&sock, inspect())));
+        drop(prx.recv_timeout(t).unwrap());
+        assert_eq!(sup.join().unwrap().unwrap(), 0);
+        let msg = "cannot accept Eon control client: ";
+        assert_eq!(read_logs(&root.join("logs")).matches(msg).count(), 1);
     }
 
     #[cfg(target_os = "linux")]

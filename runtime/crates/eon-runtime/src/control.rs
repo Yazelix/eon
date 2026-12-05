@@ -111,6 +111,8 @@ impl From<(ControlResponse, bool)> for Dispatched {
 pub(super) enum Accepted {
     /// No client was waiting.
     None,
+    /// No descriptor or buffer was available; log once and back off.
+    Exhausted(String),
     Replied {
         shutdown: bool,
     },
@@ -785,8 +787,19 @@ impl ControlListener {
                 super::diagnostics::bench_trace("accept", "");
                 Ok(handle_client(stream, dispatch))
             }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(Accepted::None),
-            Err(error) => Err(format!("cannot accept Eon control client: {error}")),
+            // A client that disconnected before accept ends nothing.
+            Err(error) => match error.kind() {
+                ErrorKind::WouldBlock | ErrorKind::ConnectionAborted => Ok(Accepted::None),
+                _ => {
+                    let detail = format!("cannot accept Eon control client: {error}");
+                    match error.raw_os_error() {
+                        Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM) => {
+                            Ok(Accepted::Exhausted(detail))
+                        }
+                        _ => Err(detail),
+                    }
+                }
+            },
         }
     }
 
