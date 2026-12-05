@@ -1302,7 +1302,7 @@ line points agents to `eon --skill`.
 | `eon anima [STYLE] [CHILD OPTIONS...]` | Run pinned Anima in the caller's terminal without starting a session; `--help` lists styles and options |
 | `eon run [--dir DIR] [--no-anima] [-- COMMAND...]` | Start a fresh window on quick search, optionally for an exact first command; `--dir` and `--no-anima` as for `eon` |
 | `eon window new [--dir DIR] [--no-anima] [--rune-preview]` | Open an independent Eon window and print its window ID; `--dir` and `--no-anima` as for `eon`. `--rune-preview` (preview) opens it on the Rune preview client on Linux and Apple Silicon macOS (Linux also installs the "Eon (Rune preview)" desktop entry); reattach and `eon window reload` keep that client, and Alt+Shift+N there opens a shipping window. A build without the preview client exits 1 |
-| `eon window ls [--json]` | List every running window, the default window first: its ID (shortest unique prefix in text), name, Eon version, start time, live terminals and whether this `eon` controls it directly. Each window this `eon` cannot stop gets a line saying why. JSON adds the full `id`, `current`, `generation`, `state`, `busy`, `attach`, `stop` and `executable` |
+| `eon window ls [--json]` | List every running window, the default window first: its ID (shortest unique prefix in text), name, Eon version, start time, live terminals (`-` when `state` is not `live`) and whether this `eon` controls it directly. Each window this `eon` cannot stop gets a line saying why. JSON adds the full `id`, `current`, `generation`, `state`, `busy`, `attach`, `stop` and `executable`, with `terminals` and `terminal_inventory` `null` when `state` is not `live` |
 | `eon window attach [ID]` | Present a window after detach (no ID: `default`), through its active controlling Eon build when needed |
 | `eon window stop ID [--json]` | Stop only the selected window's terminals; `--json` prints `[{"window": ID, "results": [...]}]` |
 | `eon window stop previous [--json]` | Attempt Stop in every running window that another Eon build started, in either namespace, the caller's window last |
@@ -1423,7 +1423,9 @@ equal the invoked build digest. eonbase remains build-derived. `eon versions`
 names the invoked build, not a lifetime.
 `eon window ls --json` and the window in `eon report` add `terminal_inventory`:
 `terminal`, `run`, `origin_build`, `management_version`, `record_generation`,
-`orbs` and `orbf`. Launch facts that are unknown after recovery are null; they
+`orbs` and `orbf`. When `state` is not `live` (`incompatible`, `unreachable`,
+or `corrupt`), both `terminals` and `terminal_inventory` are `null` (unknown,
+not empty). Launch facts that are unknown after recovery are null; they
 are not replaced with the current assembly's values. Full in-place Update
 remains planned.
 Full-Eon windows keep those build facts and their optional active launcher

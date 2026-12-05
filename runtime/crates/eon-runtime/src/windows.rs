@@ -745,11 +745,7 @@ pub(super) fn quit(inputs: &Inputs, json: bool, arguments: &[OsString]) -> Resul
                 } else {
                     format!("cannot stop: {}", terminal_text(&record.stop.reason))
                 };
-                let terminals = if record.state == "live" {
-                    record.sessions.len().to_string()
-                } else {
-                    "unknown".into()
-                };
+                let terminals = record.terminal_count("unknown");
                 detail.push_str(&format!(
                     "window {id} name={} state={} terminals={terminals}; {command}\n",
                     record.name.as_deref().map_or("-".into(), terminal_text),

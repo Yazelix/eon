@@ -19672,6 +19672,53 @@ fn quit_listing_names_the_stop_of_every_window() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn incompatible_generations_never_report_zero_terminals_in_window_or_eonbase_listings() {
+    let root = temporary_directory();
+    let (rt, st, done) = (root.join("r"), root.join("s"), root.join("done"));
+    let older = format!("g1-feed{:028x}", 41);
+    let eonbase = root.join("eonbase");
+    symlink(Path::new(env!("CARGO_BIN_EXE_eon")), &eonbase).unwrap();
+    let server = other_eonw_supervisor(&rt, &older, &done, VERSION - 1);
+    let eon = |a: &[&str], i: &[u8]| routed_eon(&rt, &st, a, None, None, i);
+    let base = |a: &[&str]| {
+        let mut c = eon_command(&eonbase);
+        c.args(a)
+            .env("EON_RUNTIME_DIR", &rt)
+            .env("EON_CONFIG_HOME", root.join("c"));
+        c.env_remove("EON_WINDOW_RUNTIME_DIR").output().unwrap()
+    };
+    let json = |o: Output| -> serde_json::Value { serde_json::from_slice(&o.stdout).unwrap() };
+    let win = eon(&["window", "ls"], b"");
+    let row = stdout(&win).lines().nth(1).unwrap();
+    assert_eq!(row.split_whitespace().nth(4), Some("-"));
+    let win_j = json(eon(&["window", "ls", "--json"], b""));
+    let gen_out = base(&["generations"]);
+    let gen_txt = stdout(&gen_out);
+    assert!(gen_txt.contains(&format!("previous {older} incompatible terminals=?\n")));
+    assert!(!gen_txt.contains("terminals=0"), "{gen_txt}");
+    let gens = json(base(&["generations", "--json"]));
+    let gs = gens["generations"].as_array().unwrap();
+    let g = gs.iter().find(|g| g["id"] == older).unwrap();
+    for v in [&win_j["windows"][0], g] {
+        assert_eq!(v["state"], "incompatible", "{v}");
+        assert!(v["terminals"].is_null() && v["terminal_inventory"].is_null());
+    }
+    let dir = rt.join("generations").join(&older);
+    let id_path = dir.join("identity");
+    fs::write(&id_path, b"corrupt").unwrap();
+    fs::set_permissions(&id_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let declined = eon(&["window", "stop", &older[3..]], b"n\n");
+    let err = String::from_utf8_lossy(&declined.stderr);
+    assert_eq!(declined.status.code(), Some(1));
+    assert!(err.contains("Its terminals are unknown. [y/N] ") && !err.contains("0 live"));
+    let stop = json(eon(&["window", "stop", &older[3..], "--json"], b""));
+    let ts = &stop[0]["results"][0]["stopped"]["terminals"];
+    assert_eq!(ts, &serde_json::json!(["terminal-1"]));
+    end_older_supervisors(&done, &[dir.join("eon.sock")], vec![server]);
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// An `eon` run against a fake window of another EONW, as `caller` when set,
 /// with `routed` as `EON_ROUTED` when set and `input` on stdin.
 fn routed_eon(

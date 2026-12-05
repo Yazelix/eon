@@ -3345,6 +3345,7 @@ popup or automatic tutorial launch.
   EONW runs as that window's recorded build (Routing).
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: the `eon window attach [ID]` command name.
   Amended on 2026-12-04 (approved by eon-chief) by `eon-pl20e`: per-client and global pending reply caps and slow-reader reply timeout.
+  Amended on 2026-12-05 (approved by eon-chief under LOCAL) by `eon-wfh4z`: unknown terminal data (`terminals=?`, `-`, JSON `null`) and Stop confirmation for non-live generations.
 - **Consumer:** Eon and eonbase users launching or targeting a product generation.
 - **Trigger:** Launch current generation, inspect an older live generation,
   present a compatible existing surface, stop one window, stop a selected set of
@@ -3511,7 +3512,11 @@ popup or automatic tutorial launch.
     human-mode `eon window stop`, `eon quit` and `eon quit --all` always ask.
     They name the window by its ID as `eon window ls` shows it: `Quit window
     ID? It runs another Eon build, so its terminals are unknown. [y/N]`, or
-    `Stop window ID? …` for `eon window stop`.
+    `Stop window ID? …` for `eon window stop`. Any other stoppable generation
+    whose terminal data is unknown (such as a `corrupt` generation with Reserved
+    Stop available) likewise always asks in human mode (`Stop <subject>? Its
+    terminals are unknown. [y/N]` or `Quit <subject>? Its terminals are unknown.
+    [y/N]`) and never claims `0 live terminals`.
 
     A supervisor of EONW 36 or older predates the Reserved Stop and answers
     it in its own EONW framing. Its Stop is `stop-unavailable`, sends nothing
@@ -3766,12 +3771,18 @@ popup or automatic tutorial launch.
     rule above, preserving work controlled by other builds. `eon window attach`
     resolves its namespace or ID under EON-C23, then
     presents only that selected generation; failure never substitutes another.
-    Discovery distinguishes current, previous, dead, incompatible, and corrupt
-    candidates. A live full-Eon candidate also reports its window name and the
-    Unix millisecond time its
+    Discovery distinguishes current, previous, dead, incompatible, unreachable,
+    and corrupt candidates. A live full-Eon candidate also reports its window
+    name and the Unix millisecond time its
     supervisor started (EON-C23); `eon window ls --json` prints them as `name`
     and `started_at`, and its busy terminals as `busy`, null for any other
-    window.
+    window. For any generation whose state is not `live` (`incompatible`,
+    `unreachable`, `corrupt`, or `dead`), live terminal data is unknown:
+    `eonbase generations` prints `terminals=?`, `eon window ls` prints `-`, and
+    `eonbase generations --json` and `eon window ls --json` emit `null` for both
+    `terminals` and `terminal_inventory`. Only a `live` generation with an
+    inspected supervisor emits a JSON array (`[]` when empty) and a numeric
+    count (`0` when empty).
   - One per-generation lifecycle lock covers listener and runtime teardown so a
     replacement cannot overlap cleanup; concurrent launch converges on one
     supervisor and terminal set.
@@ -4949,6 +4960,7 @@ popup or automatic tutorial launch.
   Amended on 2026-11-09 (approved by Lucca on 2026-11-09, relayed by
   eon-overseer) by `eon-fv1j0`: `window new` takes EON-C18's launch flags.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: current EONW for the running-window summary.
+  Amended on 2026-12-05 (approved by eon-chief under LOCAL) by `eon-wfh4z`: non-live `eon window ls` rows print `-` for live terminals and emit `null` for `terminals` and `terminal_inventory`.
 - **Consumer:** A full-Eon user on native x86_64 Linux Wayland.
 - **Trigger:** `eon window new [--dir DIR] [--no-anima]`, the desktop
   launcher's New Eon Window action, or Venus's Alt+Shift+N shortcut.
@@ -5020,14 +5032,18 @@ popup or automatic tutorial launch.
   matches before the others, then independent windows by ID. Human output
   prints one row per window: its ID as the shortest prefix of at least 4
   characters that no other listed ID shares (`default` in full), its name, Eon
-  version, local start time, live terminal count, and whether this `eon`
+  version, local start time, live terminal count (or `-` when `state` is not
+  `live`), and whether this `eon`
   presents and controls it directly (`yes`, or `no` with the reason). For
   each window this `eon` cannot stop, a line after the table says why.
   `--json` prints `{"windows":[...]}`. Each window holds `id` (the full ID),
   `short_id`, `name`, `current` (whether its active build equals this `eon`'s build),
   `generation`, `state` (`live`, `incompatible`, `unreachable` or `corrupt`),
   `compatible`, `eon_version`, `workspace_protocol`, `started_at`,
-  `terminals` (their `terminal-N` IDs), `busy`, `attach` and `stop` (each with
+  `terminals` (their `terminal-N` IDs, `[]` when `live` and empty, or `null`
+  when `state` is not `live`), `terminal_inventory` (the EON-C10 host inventory
+  array when `live`, or `null` when `state` is not `live`), `busy`, `attach`
+  and `stop` (each with
   `available` and `reason`), `executable` (the recorded `eon` it runs
   through, else null), `detail` and `component_report`. A value that is not
   known is null.

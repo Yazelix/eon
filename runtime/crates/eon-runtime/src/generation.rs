@@ -821,13 +821,19 @@ pub(super) fn generation_inventory_until(
         count,
     })
 }
+#[derive(Debug, Default)]
+struct KnownTerminals {
+    ids: Vec<String>,
+    inventory: Vec<eon_workspace_protocol::v51::TerminalInventory>,
+}
+
 #[derive(Debug)]
 pub(super) struct GenerationRecord {
     pub(super) id: String,
     pub(super) mode: Option<LaunchMode>,
     created_build: Option<String>,
     active_build: Option<String>,
-    terminal_inventory: Vec<eon_workspace_protocol::v51::TerminalInventory>,
+    terminals: Option<KnownTerminals>,
     kind: &'static str,
     pub(super) state: &'static str,
     runtime: PathBuf,
@@ -837,7 +843,6 @@ pub(super) struct GenerationRecord {
     workspace_protocol: Option<u16>,
     component_report: Option<String>,
     venus: Option<String>,
-    pub(super) sessions: Vec<String>,
     /// Its busy terminals (EON-C11), known for a live full-Eon window.
     busy: Option<BusyTerminals>,
     attach: Availability,
@@ -848,6 +853,32 @@ pub(super) struct GenerationRecord {
 }
 
 impl GenerationRecord {
+    pub(super) fn terminal_ids(&self) -> Option<&[String]> {
+        self.terminals.as_ref().map(|t| t.ids.as_slice())
+    }
+
+    pub(super) fn terminal_count(&self, unknown: &str) -> String {
+        self.terminal_ids()
+            .map_or_else(|| unknown.into(), |ids| ids.len().to_string())
+    }
+
+    fn terminal_inventory(&self) -> Option<&[eon_workspace_protocol::v51::TerminalInventory]> {
+        self.terminals.as_ref().map(|t| t.inventory.as_slice())
+    }
+
+    fn mark_corrupt(&mut self, reason: String) {
+        self.state = "corrupt";
+        self.mode = None;
+        self.terminals = None;
+        self.busy = None;
+        self.attach = Availability {
+            available: false,
+            reason: reason.clone(),
+        };
+        self.detail = reason;
+        self.launcher = None;
+    }
+
     fn running_window(&self) -> bool {
         self.state != "dead" && self.mode != Some(LaunchMode::Terminal)
     }
@@ -868,16 +899,13 @@ impl GenerationRecord {
 
     pub(super) fn caller_build(&self, caller: &str) -> Option<&str> {
         let (terminal, run) = caller.split_once('.')?;
-        if self.state == "live"
+        (self.state == "live"
             && self
-                .terminal_inventory
+                .terminal_inventory()?
                 .iter()
-                .any(|entry| entry.terminal == terminal && entry.run == run)
-        {
-            self.active_build.as_deref()
-        } else {
-            None
-        }
+                .any(|entry| entry.terminal == terminal && entry.run == run))
+        .then_some(self.active_build.as_deref())
+        .flatten()
     }
 
     /// Whether this build controls it.
@@ -1096,11 +1124,12 @@ pub(super) fn live_supervisors(
                         // No initialized workspace name to summarize yet, or eonbase.
                         "live" if record.name.is_none() => return Ok(None),
                         "live" => {
+                            entry.live_terminals =
+                                record.terminal_ids().map(|ids| ids.len() as u16);
                             entry.created_build = record.created_build;
                             entry.active_build = record.active_build;
                             entry.name = record.name;
                             entry.started_at = record.started_at;
-                            entry.live_terminals = Some(record.sessions.len() as u16);
                             entry.state = WindowState::Live;
                         }
                         "incompatible" => entry.state = WindowState::Incompatible,
@@ -1245,7 +1274,10 @@ fn inspect_generation(
                 mode: info.name.is_some().then_some(LaunchMode::Workspace),
                 created_build: Some(info.created_build),
                 active_build: Some(info.active_build),
-                terminal_inventory: info.terminal_inventory,
+                terminals: Some(KnownTerminals {
+                    ids: info.sessions,
+                    inventory: info.terminal_inventory,
+                }),
                 kind,
                 state: "live",
                 name: info.name,
@@ -1254,7 +1286,6 @@ fn inspect_generation(
                 workspace_protocol: Some(info.workspace_protocol),
                 component_report: Some(info.component_report),
                 venus: info.venus,
-                sessions: info.sessions,
                 busy: info.busy,
                 attach: info.attach,
                 stop: info.stop,
@@ -1317,14 +1348,7 @@ fn inspect_generation(
                     record.active_build.as_deref().unwrap_or(""),
                 )
             {
-                record.state = "corrupt";
-                record.mode = None;
-                record.attach = Availability {
-                    available: false,
-                    reason: "supervisor and committed identity disagree".into(),
-                };
-                record.detail = record.attach.reason.clone();
-                record.launcher = None;
+                record.mark_corrupt("supervisor and committed identity disagree".into());
             } else if record.state != "corrupt"
                 && (identity.created_build != id || identity.active_build != id)
             {
@@ -1335,14 +1359,7 @@ fn inspect_generation(
         }
         Err(error) => {
             // Stop remains independent of metadata; execution never uses a bad record.
-            record.state = "corrupt";
-            record.mode = None;
-            record.attach = Availability {
-                available: false,
-                reason: error.clone(),
-            };
-            record.detail = error;
-            record.launcher = None;
+            record.mark_corrupt(error);
         }
         Ok(None) if record.state == "live" && record.name.is_none() => {
             record.mode = Some(LaunchMode::Terminal);
@@ -1392,7 +1409,7 @@ fn failed_generation(
         mode: None,
         created_build: None,
         active_build: None,
-        terminal_inventory: Vec::new(),
+        terminals: None,
         kind,
         state,
         runtime,
@@ -1402,7 +1419,6 @@ fn failed_generation(
         workspace_protocol: error.protocol,
         component_report: None,
         venus: None,
-        sessions: Vec::new(),
         busy: None,
         attach: Availability {
             available: false,
@@ -1455,7 +1471,7 @@ fn generations_human(records: &[GenerationRecord]) -> String {
             record.kind,
             record.id.escape_debug(),
             record.state,
-            record.sessions.len()
+            record.terminal_count("?")
         ));
         output.push_str(&format!(
             "  attach={} {}\n  stop={} {}\n  {}\n",
@@ -1485,7 +1501,7 @@ fn generations_human(records: &[GenerationRecord]) -> String {
                 record.name.as_deref().unwrap_or("unknown").escape_debug()
             ));
         }
-        for session in &record.sessions {
+        for session in record.terminal_ids().unwrap_or_default() {
             output.push_str(&format!("  terminal {session}\n"));
         }
         for line in super::workspace::human_busy(record.busy.as_ref()).lines() {
@@ -1507,9 +1523,9 @@ fn generations_json(records: &[GenerationRecord]) -> String {
             started_at: record.started_at, eon_version: &record.eon_version,
             workspace_protocol: record.workspace_protocol,
             component_report: &record.component_report, executable: launcher_json(record),
-            terminals: &record.sessions, created_build: &record.created_build,
+            terminals: record.terminal_ids(), created_build: &record.created_build,
             active_build: &record.active_build,
-            terminal_inventory: json_inventory(&record.terminal_inventory),
+            terminal_inventory: record.terminal_inventory().map(json_inventory),
             busy: record.busy.as_ref().map(|busy| busy_json(&busy.terminals, busy.omitted, true)),
             attach: availability_json(&record.attach), stop: availability_json(&record.stop),
             detail: &record.detail,
@@ -1540,9 +1556,9 @@ pub(super) fn window_json(
         current: record.current(), generation: &record.id, state: record.state,
         compatible: record.compatible(), eon_version: &record.eon_version,
         workspace_protocol: record.workspace_protocol, started_at: record.started_at,
-        terminals: &record.sessions, venus: &record.venus, created_build: &record.created_build,
+        terminals: record.terminal_ids(), venus: &record.venus, created_build: &record.created_build,
         active_build: &record.active_build,
-        terminal_inventory: json_inventory(&record.terminal_inventory),
+        terminal_inventory: record.terminal_inventory().map(json_inventory),
         busy: record.busy.as_ref().map(|busy| busy_json(&busy.terminals, busy.omitted, labels)),
         attach: availability_json(&record.attach), stop: availability_json(&record.stop),
         executable: launcher_json(record), detail: &record.detail,
@@ -1565,7 +1581,6 @@ pub(super) fn window_cells(record: &GenerationRecord, current_components: &str) 
             }
         },
     );
-    let live = record.state == "live";
     let compatible = match record.state {
         _ if record.compatible() => "yes",
         "live" if record.component_report.as_deref() != Some(current_components) => {
@@ -1583,11 +1598,7 @@ pub(super) fn window_cells(record: &GenerationRecord, current_components: &str) 
             .as_deref()
             .map_or_else(|| "-".into(), terminal_text),
         record.started_at.map_or_else(|| "-".into(), local_minute),
-        if live {
-            record.sessions.len().to_string()
-        } else {
-            "-".into()
-        },
+        record.terminal_count("-"),
         compatible.into(),
     ]
 }
@@ -1936,31 +1947,33 @@ pub(super) fn stop_generation(
             );
         }
     };
-    let question = match ask {
+    let question = match (ask, record.terminal_ids()) {
         _ if json => None,
-        _ if record.state == "incompatible" => Some(unknown_terminals_question(&record, ask)),
-        Ask::Stop | Ask::StopWindow(_) => Some((
+        (_, None) => Some(unknown_terminals_question(&record, ask)),
+        (Ask::Stop | Ask::StopWindow(_), Some(sessions)) => Some((
             format!(
                 "Stop {subject} and {} live terminal{} [{}]? [y/N] ",
-                record.sessions.len(),
-                if record.sessions.len() == 1 { "" } else { "s" },
-                record.sessions.join(", ")
+                sessions.len(),
+                if sessions.len() == 1 { "" } else { "s" },
+                sessions.join(", ")
             ),
             format!("cancelled; no Stop sent for {subject}\n"),
         )),
-        Ask::Quit {
-            caller,
-            this_window,
-            window,
-        } => {
+        (
+            Ask::Quit {
+                caller,
+                this_window,
+                window,
+            },
+            Some(sessions),
+        ) => {
             // Inspect again as the caller, whose own terminal is not one to
             // ask about; a failed inspection leaves every terminal busy.
             let runtime = probe_generation_runtime_from(&control, caller.clone())
                 .ok()
                 .filter(|runtime| runtime.generation == target);
-            let (sessions, busy) = runtime.map_or((record.sessions.clone(), None), |runtime| {
-                (runtime.sessions, runtime.busy)
-            });
+            let (sessions, busy) =
+                runtime.map_or((sessions.to_vec(), None), |r| (r.sessions, r.busy));
             quit_question(&record, &sessions, busy.as_ref(), *this_window, window)
         }
     };
@@ -2042,14 +2055,18 @@ fn report_stopped(
     Ok(0)
 }
 
-/// The question and decline for a Stop of another build's generation: its
-/// terminals are unknown here, so it always asks.
+/// The question and decline for a Stop whose terminals are unknown here: it
+/// always asks.
 fn unknown_terminals_question(record: &GenerationRecord, ask: &Ask) -> (String, String) {
-    const UNKNOWN: &str = "It runs another Eon build, so its terminals are unknown. [y/N] ";
+    let unknown = if record.state == "corrupt" {
+        "Its terminals are unknown. [y/N] "
+    } else {
+        "It runs another Eon build, so its terminals are unknown. [y/N] "
+    };
     let subject = ask.subject(&record.id);
     match ask {
         Ask::Stop | Ask::StopWindow(_) => (
-            format!("Stop {subject}? {UNKNOWN}"),
+            format!("Stop {subject}? {unknown}"),
             format!("cancelled; no Stop sent for {subject}\n"),
         ),
         Ask::Quit { this_window, .. } => {
@@ -2059,7 +2076,7 @@ fn unknown_terminals_question(record: &GenerationRecord, ask: &Ask) -> (String, 
                 subject
             };
             (
-                format!("Quit {window}? {UNKNOWN}"),
+                format!("Quit {window}? {unknown}"),
                 format!("cancelled; {window} keeps running\n"),
             )
         }
@@ -2348,13 +2365,82 @@ mod tests {
         }
     }
 
+    fn private_generation_dir(base: &TempDir, id: &str) -> std::path::PathBuf {
+        let dir = generation_directory(base, id);
+        fs::create_dir_all(&dir).unwrap();
+        for p in [base.join("generations"), dir.clone()] {
+            fs::set_permissions(p, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        dir
+    }
+
+    fn bind_private_socket(path: &Path) -> UnixListener {
+        let listener = UnixListener::bind(path).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        listener
+    }
+
+    fn fixture_runtime_reply(
+        id: &str,
+        opt: ((&str, &str), Option<&str>, bool, bool, bool),
+    ) -> Vec<u8> {
+        use eon_workspace_protocol::v51::*;
+        let (builds, name, term, attach, busy) = opt;
+        let ok = Availability {
+            available: true,
+            reason: "terminal-only supervisor".into(),
+        };
+        let inv = TerminalInventory {
+            terminal: "terminal-1".into(),
+            run: "fixture-run".into(),
+            origin_build: None,
+            management_version: 8,
+            record_generation: 1,
+            orbs: None,
+            orbf: None,
+        };
+        let r = Runtime {
+            created_build: builds.0.into(),
+            active_build: builds.1.into(),
+            terminal_inventory: term.then_some(inv).into_iter().collect(),
+            venus: None,
+            generation: id.into(),
+            name: name.map(str::to_owned),
+            started_at: 123,
+            eon_version: "fixture".into(),
+            workspace_protocol: VERSION,
+            component_report: "fixture".into(),
+            sessions: term.then(|| "terminal-1".into()).into_iter().collect(),
+            attach: Availability {
+                available: attach,
+                ..ok.clone()
+            },
+            stop: ok,
+            busy: busy.then(|| BusyTerminals {
+                terminals: vec![],
+                omitted: 0,
+            }),
+        };
+        encode_lifecycle_response(&LifecycleResponse::Runtime(r)).unwrap()
+    }
+
+    fn serve_replies(listener: UnixListener, replies: &[&[u8]]) -> UnixListener {
+        use eon_workspace_protocol::v51::{HEADER_BYTES, declared_message_len};
+        use std::io::{Read, Write};
+        for reply in replies {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = vec![0; HEADER_BYTES];
+            stream.read_exact(&mut request).unwrap();
+            request.resize(declared_message_len(&request).unwrap(), 0);
+            stream.read_exact(&mut request[HEADER_BYTES..]).unwrap();
+            stream.write_all(reply).unwrap();
+        }
+        listener
+    }
+
     #[test]
     fn read_only_inventory_preserves_build_roles_and_excludes_eonbase() {
-        use eon_workspace_protocol::v51::{
-            Availability, HEADER_BYTES, LifecycleResponse, Runtime, VERSION, declared_message_len,
-            encode_lifecycle_response,
-        };
-        use std::io::{Read, Write};
+        use eon_workspace_protocol::v51::VERSION;
         let id = "g1-11111111111111111111111111111111";
         let created = "g1-22222222222222222222222222222222";
         let active = "g1-33333333333333333333333333333333";
@@ -2366,14 +2452,8 @@ mod tests {
             (Some((id, id)), false, true),
         ] {
             let base = TempDir::private();
-            let directory = generation_directory(&base, id);
-            fs::create_dir_all(&directory).unwrap();
-            for path in [base.join("generations"), directory.clone()] {
-                fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-            }
-            let socket = directory.join("eon.sock");
-            let listener = UnixListener::bind(&socket).unwrap();
-            fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+            let directory = private_generation_dir(&base, id);
+            let listener = bind_private_socket(&directory.join("eon.sock"));
             let held = lock_supervisor_lifecycle(&supervisor_lock_path(&base, id)).unwrap();
             if let Some((created, active)) = identity {
                 super::Identity {
@@ -2386,53 +2466,13 @@ mod tests {
                 .unwrap();
             }
             let server = thread::spawn(move || {
-                let available = Availability {
-                    available: true,
-                    reason: "terminal-only supervisor".into(),
-                };
-                let response = LifecycleResponse::Runtime(Runtime {
-                    created_build: identity.unwrap_or((id, id)).0.into(),
-                    active_build: identity.unwrap_or((id, id)).1.into(),
-                    terminal_inventory: terminal
-                        .then(|| eon_workspace_protocol::v51::TerminalInventory {
-                            terminal: "terminal-1".into(),
-                            run: "fixture-run".into(),
-                            origin_build: None,
-                            management_version: 8,
-                            record_generation: 1,
-                            orbs: None,
-                            orbf: None,
-                        })
-                        .into_iter()
-                        .collect(),
-                    venus: None,
-                    generation: id.into(),
-                    name: named.then(|| "peer".into()),
-                    started_at: 123,
-                    eon_version: "fixture".into(),
-                    workspace_protocol: VERSION,
-                    component_report: "fixture".into(),
-                    sessions: terminal.then(|| "terminal-1".into()).into_iter().collect(),
-                    attach: Availability {
-                        available: named || identity.is_none(),
-                        ..available.clone()
-                    },
-                    stop: available,
-                    busy: None,
-                });
-                let reply = encode_lifecycle_response(&response).unwrap();
-                let mut incompatible = reply.clone();
-                incompatible[4..6].copy_from_slice(&(VERSION - 1).to_le_bytes());
-                let replies = [&reply, &reply, &incompatible, &reply];
-                for reply in &replies[..if identity.is_none() { 4 } else { 2 }] {
-                    let (mut stream, _) = listener.accept().unwrap();
-                    let mut request = vec![0; HEADER_BYTES];
-                    stream.read_exact(&mut request).unwrap();
-                    request.resize(declared_message_len(&request).unwrap(), 0);
-                    stream.read_exact(&mut request[HEADER_BYTES..]).unwrap();
-                    stream.write_all(reply).unwrap();
-                }
-                listener
+                let b = identity.unwrap_or((id, id));
+                let a = named || identity.is_none();
+                let r = fixture_runtime_reply(id, (b, named.then_some("peer"), terminal, a, false));
+                let mut inc = r.clone();
+                inc[4..6].copy_from_slice(&(VERSION - 1).to_le_bytes());
+                let all: &[&[u8]] = &[&r, &r, &inc, &r];
+                serve_replies(listener, &all[..if identity.is_none() { 4 } else { 2 }])
             });
             let log =
                 crate::diagnostics::DiagnosticLog::open_in(Ok(base.join("logs")), "test", "test");
@@ -2496,14 +2536,9 @@ mod tests {
     fn read_only_inspection_keeps_dead_generation_residue() {
         let base = TempDir::private();
         let id = "g1-11111111111111111111111111111111";
-        let directory = generation_directory(&base, id);
-        fs::create_dir_all(&directory).unwrap();
-        for path in [base.join("generations"), directory.clone()] {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        let directory = private_generation_dir(&base, id);
         let socket = directory.join("eon.sock");
-        drop(UnixListener::bind(&socket).unwrap());
-        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        drop(bind_private_socket(&socket));
         let deadline = Instant::now() + Duration::from_secs(5);
         while UnixStream::connect(&socket).is_ok() {
             assert!(Instant::now() < deadline);
@@ -2545,21 +2580,23 @@ mod tests {
     #[test]
     fn generations_json_carries_name_and_started_at() {
         let mut record = super::dead_generation("g1", "previous", "/runtime".into(), "ended");
-        let generations = |head: &str, busy: &str| {
+        let generations = |head: &str, terms: &str, busy: &str| {
             format!(
                 "{{\"generations\":[{{\"id\":\"g1\",\"kind\":\"previous\",{head},\
                  \"eon_version\":null,\"workspace_protocol\":null,\"component_report\":null,\
-                 \"executable\":null,\"terminals\":[],\"created_build\":null,\"active_build\":null,\
-                 \"terminal_inventory\":[],\"busy\":{busy},\"attach\":{{\"available\":false,\
+                 \"executable\":null,\"terminals\":{terms},\"created_build\":null,\"active_build\":null,\
+                 \"terminal_inventory\":{terms},\"busy\":{busy},\"attach\":{{\"available\":false,\
                  \"reason\":\"ended\"}},\"stop\":{{\"available\":false,\"reason\":\"ended\"}},\
                  \"detail\":\"ended\"}}]}}\n"
             )
         };
+        let dead = r#""state":"dead","name":null,"started_at":null"#;
         assert_eq!(
             super::generations_json(std::slice::from_ref(&record)),
-            generations(r#""state":"dead","name":null,"started_at":null"#, "null")
+            generations(dead, "null", "null")
         );
         record.state = "live";
+        record.terminals = Some(Default::default());
         record.name = Some("quoted \"name\"".into());
         record.started_at = Some(123);
         record.busy = Some(BusyTerminals {
@@ -2569,12 +2606,12 @@ mod tests {
         let live = r#""state":"live","name":"quoted \"name\"","started_at":123"#;
         assert_eq!(
             super::generations_json(std::slice::from_ref(&record)),
-            generations(live, r#"{"terminals":[],"omitted":0}"#)
+            generations(live, "[]", r#"{"terminals":[],"omitted":0}"#)
         );
         record.busy = None;
         assert_eq!(
             super::generations_json(&[record]),
-            generations(live, "null")
+            generations(live, "[]", "null")
         );
     }
 
@@ -2662,8 +2699,8 @@ mod tests {
             format!(
                 "{{\"id\":\"default\",\"short_id\":\"default\",\"name\":{name},\"current\":true,\
                  \"generation\":\"g1\",\"state\":\"dead\",\"compatible\":false,\"eon_version\":null,\
-                 \"workspace_protocol\":null,\"started_at\":null,\"terminals\":[],\"venus\":null,\
-                 \"created_build\":null,\"active_build\":null,\"terminal_inventory\":[],\
+                 \"workspace_protocol\":null,\"started_at\":null,\"terminals\":null,\"venus\":null,\
+                 \"created_build\":null,\"active_build\":null,\"terminal_inventory\":null,\
                  \"busy\":{{\"terminals\":[{{\"session\":\"s1\",\"tab\":\"t1\",\"pane\":\"p3\",\
                  \"popup\":null,\"terminal\":\"terminal-3\"{busy_name}}}],\"omitted\":2}},\
                  \"attach\":{{\"available\":false,\"reason\":\"ended\"}},\"stop\":{{\"available\":false,\
@@ -2912,5 +2949,85 @@ mod tests {
         let error = bind.unwrap_err();
         assert!(error.contains("already active"), "{error}");
         assert!(busy.exists(), "a busy socket is kept");
+    }
+
+    #[test]
+    fn listing_distinguishes_unknown_and_known_terminals() {
+        use eon_workspace_protocol::v51::VERSION;
+        use std::io::ErrorKind::WouldBlock;
+        assert_eq!(
+            size_of::<Option<super::KnownTerminals>>(),
+            size_of::<super::KnownTerminals>()
+        );
+        let id = "g1-11111111111111111111111111111111";
+        let serve = |d: &Path, r: Vec<u8>| {
+            let l = bind_private_socket(&d.join("eon.sock"));
+            thread::spawn(move || drop(serve_replies(l, &[&r])))
+        };
+        let mk = |t, b| fixture_runtime_reply(id, ((id, id), Some("w"), t, true, b));
+        for case in "empty,one,incompatible,unreachable,corrupt,dead".split(',') {
+            let base = TempDir::private();
+            let dir = match case {
+                "dead" => generation_directory(&base, id),
+                _ => private_generation_dir(&base, id),
+            };
+            let (mut term_sock, mut busy_hold) = (None, None);
+            let server = match case {
+                "empty" | "one" => Some(serve(&dir, mk(case == "one", false))),
+                "incompatible" => {
+                    let tl = bind_private_socket(&dir.join("terminal-1.sock"));
+                    tl.set_nonblocking(true).unwrap();
+                    term_sock = Some(tl);
+                    let mut r = mk(true, false);
+                    r[4..6].copy_from_slice(&(VERSION - 1).to_le_bytes());
+                    Some(serve(&dir, r))
+                }
+                "unreachable" => {
+                    let s = dir.join("eon.sock");
+                    busy_hold = Some(crate::fixtures::busy_listener(&s));
+                    fs::set_permissions(&s, fs::Permissions::from_mode(0o600)).unwrap();
+                    None
+                }
+                "corrupt" => {
+                    let ip = dir.join("identity");
+                    fs::write(&ip, b"corrupt").unwrap();
+                    fs::set_permissions(&ip, fs::Permissions::from_mode(0o600)).unwrap();
+                    Some(serve(&dir, mk(true, true)))
+                }
+                _ => None,
+            };
+            let lock = supervisor_lock_path(&base, id);
+            let rec =
+                super::inspect_generation(id, "previous", dir, &lock, "fixture", true, false, None);
+            server.into_iter().for_each(|s| s.join().unwrap());
+            drop(busy_hold);
+            assert!(term_sock.is_none_or(|t| t.accept().unwrap_err().kind() == WouldBlock));
+            let (st, h, cell) = match case {
+                "empty" => ("live", "terminals=0\n", "0"),
+                "one" => ("live", "terminals=1\n", "1"),
+                _ => (case, "terminals=?\n", "-"),
+            };
+            let (jt, ji) = match case {
+                "empty" => (r#""terminals":[]"#, r#""terminal_inventory":[]"#),
+                "one" => (r#"["terminal-1"]"#, r#""terminal":"terminal-1""#),
+                _ => (r#""terminals":null"#, r#""terminal_inventory":null"#),
+            };
+            let human = super::generations_human(std::slice::from_ref(&rec));
+            let gj = super::generations_json(std::slice::from_ref(&rec));
+            let wj = super::window_json(&rec, "1111", "1111", true);
+            assert_eq!(rec.state, st, "{case}");
+            assert_eq!(super::window_cells(&rec, "fixture")[3], cell, "{case}");
+            assert!(human.contains(h), "{human}");
+            assert!(gj.contains(jt) && gj.contains(ji) && wj.contains(jt) && wj.contains(ji));
+            assert_eq!(rec.stop.available, !matches!(case, "unreachable" | "dead"));
+            let bad = human.contains("terminals=0") || human.contains("terminals=1");
+            assert!(st == "live" || !bad, "{human}");
+            assert!(case != "one" || human.contains("  terminal terminal-1\n"));
+            if case == "corrupt" {
+                assert!(gj.contains("\"busy\":null") && wj.contains("\"busy\":null"));
+                let q = super::unknown_terminals_question(&rec, &super::Ask::StopWindow("1111")).0;
+                assert!(q.contains("Its terminals are unknown. [y/N] ") && !q.contains("another"));
+            }
+        }
     }
 }

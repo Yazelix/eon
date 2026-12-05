@@ -11,8 +11,10 @@ Treat `EON_TERMINAL` as opaque. When it is set, find yourself with
 Without a calling terminal, `caller` is null.
 Inspection separates `generation` (runtime lifetime), `created_build` and
 `active_build`; their values initially match in this baseline. `eon versions`
-names the invoked build. `eon window ls --json` supplies each retained run's
-`terminal_inventory`; null origin/protocol facts after recovery stay unknown.
+names the invoked build. `eon window ls --json` supplies each live window's
+`terminals` and `terminal_inventory` (both `null` when `state` is not `live`,
+meaning unknown rather than empty); null origin/protocol facts after recovery
+stay unknown.
 An `events` end with `reason:"updating"` exits 1 and is not target completion.
 
 
@@ -292,7 +294,9 @@ be null; Codex in Eon needs `codex --no-daemon`.
 ## Windows
 
 `eon window ls --json` lists every running Eon window. `id` is the full
-window ID. `default` selects this build's running default-namespace window,
+window ID. When `state` is not `"live"` (`incompatible`, `unreachable`, or
+`corrupt`), `terminals` and `terminal_inventory` are `null` (unknown, not empty).
+`default` selects this build's running default-namespace window,
 otherwise the only running generation there, including after a profile
 refresh. Several older generations require an explicit hex ID; `default`
 names the candidates and refuses. Full generation hex IDs stay exact even

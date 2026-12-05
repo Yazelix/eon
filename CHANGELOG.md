@@ -15,6 +15,13 @@ names the old key and its replacement.
   retries) instead of ending the terminal as an unverifiable peer: Orbit holds
   that connection after `Busy` until the client hangs up, within its finish
   bound (`eon-led23`).
+- Non-live generations (`incompatible`, `unreachable`, `corrupt`, and `dead`)
+  no longer report zero terminals: `eonbase generations` prints `terminals=?`,
+  `eon window ls` prints `-`, JSON outputs (`eonbase generations --json`,
+  `eon window ls --json`, and `eon report`) emit `null` for `terminals` and
+  `terminal_inventory` instead of `[]`, and human-mode Stop for a stoppable
+  generation with unknown terminals always prompts instead of claiming
+  `0 live terminals` (EON-C11, EON-C23, `eon-wfh4z`).
 - Selection copy and history reads no longer carry unwritten cells as phantom
   leading spaces across a hard line break or scroll-region shift onto a
   wrap-continuation row, matching selection highlight (ORB-C9, `eon-fnee5`).
