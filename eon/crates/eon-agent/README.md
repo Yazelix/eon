@@ -209,9 +209,16 @@ is holding the waiter. The queue, holder records and `log.jsonl` live under
 This works on ext4. Filesystems that report different device numbers through
 the two interfaces can omit locks from the listing. Listing works with
 read-only state and exits 1 if the lock table cannot be read. Run it from the
-host PID namespace to see locks across sandboxed agents. Slot locks stay with
-the rota wrapper and close on exec. A descendant that
+host PID namespace to see locks across sandboxed agents. Slot locks stay with the rota wrapper and close on exec. A descendant that
 outlives the command cannot retain a slot lock.
+
+Fleet/experimental quiet-slot scheduling lives under `slot quiet` (Linux-only,
+hidden from user `--help`; chosen inside `eon-agent` over external Python/shell
+scripts so native `slot run` and legacy fleet helpers share one lock-safe policy).
+Duty-cycle invariants are fixed in policy (30 min minimum open gap, 50% rolling
+2-hour cap, 60 min max booking, 900 s drain timeout, 9 canonical timing kinds);
+optional `[slots.quiet]` configures absolute `fleet_state_dir`, `priority_roots`,
+and `wake_command`.
 
 ## Configuration
 

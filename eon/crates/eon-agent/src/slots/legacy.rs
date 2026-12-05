@@ -6,11 +6,26 @@ use std::path::{Path, PathBuf};
 
 const MINUTE: u64 = 60 * SECOND;
 
+fn abs_paths(text: Option<String>) -> Vec<PathBuf> {
+    text.map_or_else(Vec::new, |t| {
+        t.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .collect()
+    })
+}
+
 pub(super) fn policy(config: &SlotConfig) -> io::Result<Policy<'_>> {
     let dir = config.legacy_dir.as_deref();
-    let read = |name| dir.and_then(|dir| fs::read_to_string(dir.join(name)).ok());
-    let number = |name| read(name).and_then(|text| text.trim().parse::<u64>().ok());
-    let quiet_until = match dir.map(|dir| fs::read_to_string(dir.join("quiet-until"))) {
+    let fleet = config.quiet.fleet_state_dir.as_deref().or(dir);
+    let read = |d: Option<&Path>, name| d.and_then(|d| fs::read_to_string(d.join(name)).ok());
+    let number = |name| read(dir, name).and_then(|text| text.trim().parse::<u64>().ok());
+    let quiet_until = match dir
+        .or(fleet)
+        .map(|d| fs::read_to_string(d.join("quiet-until")))
+    {
         None => 0,
         Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => 0,
         Some(result) => {
@@ -23,21 +38,16 @@ pub(super) fn policy(config: &SlotConfig) -> io::Result<Policy<'_>> {
             text.trim().parse().map_err(|_| invalid())?
         }
     };
+    let mut priority_roots = config.quiet.priority_roots.clone();
+    priority_roots.extend(abs_paths(read(fleet, "priority-roots")));
     Ok(Policy {
         config,
         extra_until: number("extra-slot-until").unwrap_or_default(),
         one_until: number("one-slot-until").unwrap_or_default(),
         quiet_until,
         stalled: dir.is_some_and(|dir| dir.join("slot2-stalled").exists()),
-        yield_roots: read("yield-roots").map_or_else(Vec::new, |text| {
-            text.lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .collect()
-        }),
-        yield_ns: read("yield-max-minutes")
+        yield_roots: abs_paths(read(dir, "yield-roots")),
+        yield_ns: read(dir, "yield-max-minutes")
             .map_or(30, |text| {
                 let text = text.trim();
                 if text.is_empty() {
@@ -47,6 +57,8 @@ pub(super) fn policy(config: &SlotConfig) -> io::Result<Policy<'_>> {
                 }
             })
             .saturating_mul(MINUTE),
+        priority_roots,
+        current_land_wt: abs_paths(read(fleet, "current-land-wt")).into_iter().next(),
     })
 }
 

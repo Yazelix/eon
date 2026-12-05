@@ -2,6 +2,7 @@ pub(crate) mod delegate;
 mod legacy;
 pub(crate) mod memory;
 pub mod private;
+pub(crate) mod quiet;
 mod route;
 
 pub use memory::{Class, Limit};
@@ -39,6 +40,7 @@ fn token_hash(token: &str) -> String {
 pub enum Options<'a> {
     List { json: bool },
     Run(RunOptions<'a>),
+    Quiet(&'a [String]),
 }
 
 pub struct RunOptions<'a> {
@@ -60,6 +62,9 @@ pub fn parse<'a>(args: &'a [String], program: &str) -> Result<Options<'a>, Failu
     match args {
         [ls] if ls == "ls" => return Ok(Options::List { json: false }),
         [ls, json] if ls == "ls" && json == "--json" => return Ok(Options::List { json: true }),
+        [quiet_cmd, rest @ ..] if quiet_cmd == "quiet" && !rest.is_empty() => {
+            return Ok(Options::Quiet(rest));
+        }
         [run, ..] if run == "run" => (),
         _ => return Err(bad()),
     }
@@ -404,6 +409,15 @@ struct Policy<'a> {
     stalled: bool,
     yield_roots: Vec<PathBuf>,
     yield_ns: u64,
+    priority_roots: Vec<PathBuf>,
+    current_land_wt: Option<PathBuf>,
+}
+
+fn is_quiet_exempt_ticket(ticket: &Ticket, policy: &Policy<'_>) -> bool {
+    ticket.quiet_exempt
+        || ticket.malformed
+        || quiet::has_root(ticket.cwd.as_deref(), &policy.priority_roots)
+        || quiet::is_docs_only_check(&ticket.argv)
 }
 
 fn rank<'a>(
@@ -419,38 +433,38 @@ fn rank<'a>(
     let mut ranked: Vec<_> = tickets
         .into_iter()
         .map(|ticket| {
-            let priority = if ticket.front || ticket.quiet_exempt {
-                0
-            } else if now.saturating_sub(ticket.queued_ns) < policy.yield_ns
-                && ticket.cwd.as_ref().is_some_and(|cwd| {
-                    policy
-                        .yield_roots
-                        .iter()
-                        .any(|root| Path::new(cwd).starts_with(root))
-                })
+            let cwd = ticket.cwd.as_deref();
+            let priority = if ticket.front
+                || ticket.quiet_exempt
+                || quiet::has_root(cwd, &policy.priority_roots)
             {
-                2
-            } else {
+                0
+            } else if quiet::is_landing_job(cwd, &ticket.argv, policy.current_land_wt.as_deref()) {
                 1
+            } else if now.saturating_sub(ticket.queued_ns) < policy.yield_ns
+                && quiet::has_root(cwd, &policy.yield_roots)
+            {
+                3
+            } else {
+                2
             };
-            let mut slots =
-                if ticket.remote || (quiet && !(ticket.quiet_exempt || ticket.malformed)) {
-                    Vec::new()
-                } else if narrowed {
-                    vec![1]
-                } else if ticket.front || ticket.malformed {
-                    (1..=config.count).collect()
-                } else if let Some(class) = config
-                    .classes
-                    .iter()
-                    .find(|class| class.name == ticket.class)
-                {
-                    class.slots.clone()
-                } else if ticket.class == "nix" {
-                    vec![2.min(config.count)]
-                } else {
-                    (1..=config.count).collect()
-                };
+            let mut slots = if ticket.remote || (quiet && !is_quiet_exempt_ticket(ticket, policy)) {
+                Vec::new()
+            } else if narrowed {
+                vec![1]
+            } else if ticket.front || ticket.malformed {
+                (1..=config.count).collect()
+            } else if let Some(class) = config
+                .classes
+                .iter()
+                .find(|class| class.name == ticket.class)
+            {
+                class.slots.clone()
+            } else if ticket.class == "nix" {
+                vec![2.min(config.count)]
+            } else {
+                (1..=config.count).collect()
+            };
             if !narrowed
                 && extra
                 && !slots.is_empty()
@@ -806,6 +820,71 @@ impl Slots<'_> {
         }
         Ok(())
     }
+
+    fn local_holders(&self, locks: &ObservedFlocks) -> Result<Vec<(u16, Option<Holder>)>, Failure> {
+        let mut holders = Vec::new();
+        for slot in 1..=self.config.count + 1 {
+            let Some(path) = self.slot_path(slot) else {
+                continue;
+            };
+            let metadata = match fs::metadata(path) {
+                Ok(m) if m.is_file() => m,
+                Ok(_) => return Err(io_failure(format!("slot {slot} lock is not a file"))),
+                Err(e)
+                    if e.kind() == ErrorKind::NotFound
+                        && (self.config.lock_files.is_empty() || slot > self.config.count) =>
+                {
+                    continue;
+                }
+                Err(e) => return Err(io_failure(format!("cannot inspect slot {slot}: {e}"))),
+            };
+            if let Some(owner) = locks.get(&lock_id(&metadata)) {
+                let holder = owner.and_then(|pid| {
+                    let (mut h, _) = self.holder(slot).filter(|(h, _)| h.matches_process(pid))?;
+                    (h.ticket.pid, h.nesting_token_hash) = (pid, None);
+                    Some(h)
+                });
+                holders.push((slot, holder));
+            }
+        }
+        Ok(holders)
+    }
+
+    pub(super) fn observe_drain(&self) -> Result<Option<String>, String> {
+        let _q = self.queue_lock(Access::Read).map_err(|_| "queue-lock")?;
+        let locks = observed_flocks().map_err(|_| "proc-locks")?;
+        if let Some((slot, _)) = self.local_holders(&locks).map_err(|(_, e)| e)?.first() {
+            return Ok(Some(format!("held-slot-{slot}")));
+        }
+        let Some(route) = self.route else {
+            return Ok(None);
+        };
+        let l = route
+            .listing(&self.root, &|m| locks.get(&lock_id(m)).copied())
+            .map_err(|_| "route-listing-failed")?;
+        let f = &l.fields;
+        if let Some(e) = f.get("boat_error").and_then(Value::as_str) {
+            return Err(e.into());
+        }
+        let lease = f
+            .get("boat_lease_held")
+            .and_then(Value::as_bool)
+            .ok_or("lease-unavailable")?;
+        let ph = f
+            .get("boat")
+            .and_then(|b| b.get("phase"))
+            .and_then(Value::as_str);
+        match ph {
+            None | Some("stopped") if !lease && l.holders.is_empty() => Ok(None),
+            None | Some("stopped") => Ok(Some("held-capacity".into())),
+            Some("creating" | "preparing" | "running" | "stopping" | "cleanup-unknown")
+                if lease =>
+            {
+                Ok(Some("boat-active".into()))
+            }
+            Some(_) => Err("boat-phase-unresolved".into()),
+        }
+    }
 }
 
 fn command(config: &SlotConfig, options: &RunOptions<'_>, slot: u16, token: &str) -> Command {
@@ -948,9 +1027,11 @@ fn run_queued(mut slots: Slots<'_>, options: &RunOptions<'_>) -> Result<u8, Fail
             {
                 let remote_head = ranked.iter().find(|item| {
                     item.ticket.remote
-                        && (now / SECOND >= policy.quiet_until || item.ticket.quiet_exempt)
+                        && (now / SECOND >= policy.quiet_until
+                            || is_quiet_exempt_ticket(item.ticket, &policy))
                 });
-                let quiet = now / SECOND < policy.quiet_until && !ticket.quiet_exempt;
+                let quiet =
+                    now / SECOND < policy.quiet_until && !is_quiet_exempt_ticket(&ticket, &policy);
                 if !quiet && remote_head.is_some_and(|head| std::ptr::eq(head.ticket, &ticket)) {
                     let outcome = route.run_remote(
                         &slots.request(options, limit),
@@ -1159,32 +1240,7 @@ fn list(
             .map_err(io_failure)?,
         None => Listing::default(),
     };
-    let mut holders = Vec::new();
-    for slot in 1..=slots.config.count + 1 {
-        let Some(path) = slots.slot_path(slot) else {
-            continue;
-        };
-        let metadata = match fs::metadata(path) {
-            Ok(metadata) if metadata.is_file() => metadata,
-            Ok(_) => return Err(io_failure(format!("slot {slot} lock is not a file"))),
-            Err(e)
-                if e.kind() == ErrorKind::NotFound
-                    && (slots.config.lock_files.is_empty() || slot > slots.config.count) =>
-            {
-                continue;
-            }
-            Err(e) => return Err(io_failure(format!("cannot inspect slot {slot}: {e}"))),
-        };
-        if let Some(owner) = locks.get(&lock_id(&metadata)) {
-            let holder = owner.and_then(|pid| {
-                let (mut holder, _) = slots.holder(slot).filter(|(h, _)| h.matches_process(pid))?;
-                holder.ticket.pid = pid;
-                holder.nesting_token_hash = None;
-                Some(holder)
-            });
-            holders.push((slot, holder));
-        }
-    }
+    let holders = slots.local_holders(&locks)?;
     drop(queue);
     if json {
         let mut holders: Vec<_> = holders
@@ -1324,6 +1380,7 @@ pub(crate) fn run_with_config_file(
         }
         Options::Run(options) => run_queued(slots, &options),
         Options::List { json } => list(slots, json, observed_flocks, io::stdout().lock()),
+        Options::Quiet(args) => quiet::run(&slots, args),
     }
 }
 
@@ -1378,7 +1435,7 @@ mod tests {
         }
     }
 
-    fn ticket(queued_ns: u64, class: &str, cwd: &str) -> Ticket {
+    pub(super) fn ticket(queued_ns: u64, class: &str, cwd: &str) -> Ticket {
         Ticket {
             queued_ns,
             pid: 42,
@@ -1432,7 +1489,7 @@ mod tests {
         assert_eq!(first_for_slot(&ranked, 1).unwrap().queued_ns, SECOND);
         assert_eq!(
             ranked.iter().map(|item| item.priority).collect::<Vec<_>>(),
-            [2, 2]
+            [3, 3]
         );
     }
 
@@ -1494,5 +1551,46 @@ mod tests {
         assert_eq!(rank(&tickets, &policy, 2 * SECOND)[0].slots, [1]);
         assert_eq!(rank(&tickets, &policy, 3 * SECOND)[0].slots, [2, 3]);
         assert_eq!(rank(&tickets, &policy, 4 * SECOND)[0].slots, [2]);
+    }
+
+    #[test]
+    fn docs_only_and_landing_priority_during_quiet_and_open_admission() {
+        let config = SlotConfig::default();
+        let mut policy = legacy::policy(&config).unwrap();
+        policy.quiet_until = 100;
+        policy.priority_roots.push("/work/quarry".into());
+        let mut docs = ticket(2 * SECOND, "nix", "/work/eon-overseer-land-91");
+        docs.argv = ["nix", "build", "--no-link", ".#checks.x86_64-linux.lint"]
+            .map(Into::into)
+            .into();
+        let quiet_t = [
+            ticket(SECOND, "run", "/work/eon-builder-a"),
+            docs,
+            ticket(3 * SECOND, "run", "/work/eon-overseer-land-91"),
+            ticket(4 * SECOND, "run", "/work/quarry/app"),
+        ];
+        let rq = rank(&quiet_t, &policy, 50 * SECOND);
+        let slots_of = |q: u64| {
+            rq.iter()
+                .find(|r| r.ticket.queued_ns == q)
+                .unwrap()
+                .slots
+                .clone()
+        };
+        assert_eq!(slots_of(2 * SECOND), [2]);
+        assert_eq!(slots_of(4 * SECOND), [1, 2]);
+        assert!(slots_of(SECOND).is_empty());
+        assert!(slots_of(3 * SECOND).is_empty());
+        policy.quiet_until = 0;
+        let open_t = [
+            ticket(SECOND, "run", "/work/eon-builder-a"),
+            ticket(3 * SECOND, "run", "/work/eon-overseer-land-91"),
+            ticket(4 * SECOND, "run", "/work/quarry/app"),
+        ];
+        let order: Vec<_> = rank(&open_t, &policy, 50 * SECOND)
+            .iter()
+            .map(|r| r.ticket.queued_ns)
+            .collect();
+        assert_eq!(order, [4 * SECOND, 3 * SECOND, SECOND]);
     }
 }

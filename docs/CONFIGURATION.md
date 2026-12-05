@@ -637,6 +637,12 @@ An absent `quiet-until` means no quiet hold. An existing malformed or
 unreadable value refuses native listing/admission, including quiet-exempt
 admission; it never becomes an implicit zero hold. The value is an unsigned
 epoch timestamp in seconds. Quiet exemption bypasses a valid time hold only.
+For fleet/experimental quiet-slot scheduling (`eon-agent` only, hidden from user
+help), optional `[slots.quiet]` sets `fleet_state_dir`, `priority_roots`, and
+`wake_command`; the duty-cycle limits (30 min minimum open gap, 50% rolling
+2-hour cap, 60 min max booking, 900 s drain timeout, and the 9 canonical timing
+work kinds) are fixed policy invariants documented in
+`eon/crates/eon-agent/README.md`.
 
 ## Runtime identity and protocol bounds
 

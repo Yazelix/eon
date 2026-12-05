@@ -50,6 +50,27 @@ pub struct Config {
     pub inbox: crate::inbox::InboxConfig,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct QuietConfig {
+    pub fleet_state_dir: Option<PathBuf>,
+    pub priority_roots: Vec<PathBuf>,
+    pub wake_command: Option<Vec<String>>,
+}
+
+impl QuietConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        let abs = |p: &PathBuf| p.is_absolute();
+        if !self.fleet_state_dir.as_ref().is_none_or(abs)
+            || !self.priority_roots.iter().all(abs)
+            || !self.wake_command.as_ref().is_none_or(|c| command_valid(c))
+        {
+            return Err("invalid [slots.quiet] paths or wake_command".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SlotConfig {
@@ -60,6 +81,7 @@ pub struct SlotConfig {
     pub lock_files: Vec<PathBuf>,
     pub legacy_dir: Option<PathBuf>,
     pub local_runner: Vec<String>,
+    pub quiet: QuietConfig,
     /// `[slots.boat]`: the slot route's own keys, opaque to rota and read by the host's
     /// route ([`crate::slots::Route::check_config`]).
     pub boat: toml::Table,
@@ -75,6 +97,7 @@ impl Default for SlotConfig {
             lock_files: Vec::new(),
             legacy_dir: None,
             local_runner: Vec::new(),
+            quiet: QuietConfig::default(),
             boat: toml::Table::new(),
         }
     }
@@ -130,6 +153,7 @@ impl SlotConfig {
         if self.legacy_dir.as_ref().is_some_and(|p| !p.is_absolute()) {
             return Err("slots.legacy_dir must be absolute".into());
         }
+        self.quiet.validate()?;
         if !self.local_runner.is_empty() && !command_valid(&self.local_runner) {
             return Err("slots.local_runner must be a nonempty command prefix".into());
         }
@@ -1018,5 +1042,20 @@ mod tests {
                 .as_deref(),
             Some("Gemini Models")
         );
+    }
+
+    #[test]
+    fn quiet_config_validates_paths_and_wake_command() {
+        let with = |extra: &str| format!("{EXAMPLE}\n[slots.quiet]\n{extra}\n");
+        let ok = "fleet_state_dir = '/tmp/fleet'\npriority_roots = ['/tmp/work']\nwake_command = ['true', '{pane}']";
+        assert!(Config::parse(&with(ok), "rota").is_ok());
+        for bad in [
+            "fleet_state_dir = 'relative/path'",
+            "priority_roots = ['relative/path']",
+            "wake_command = []",
+            "unknown_key = 1",
+        ] {
+            assert!(Config::parse(&with(bad), "rota").is_err(), "{bad}");
+        }
     }
 }

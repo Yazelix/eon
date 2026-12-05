@@ -52,6 +52,12 @@ pub(super) fn run(
         "--",
     ]);
     command.args(&ticket.argv);
+    let policy = super::legacy::policy(slots.config).map_err(failure)?;
+    let cwd = ticket.cwd.as_deref();
+    let any_slot = ticket.front
+        || super::quiet::has_root(cwd, &policy.priority_roots)
+        || super::quiet::is_landing_job(cwd, &ticket.argv, policy.current_land_wt.as_deref());
+    let quiet_exempt = ticket.quiet_exempt || super::quiet::is_docs_only_check(&ticket.argv);
     command
         .envs(&slots.config.env)
         .env("ROTA_SLOT_QUEUED_NS", ticket.queued_ns.to_string())
@@ -59,11 +65,8 @@ pub(super) fn run(
         .env("ROTA_SLOT_RUN_KEY", ticket.run_key())
         .env(super::NESTING_TOKEN, token)
         .env("ROTA_SLOT_DELEGATE", directory.path().join("consumed.json"))
-        .env("HEAVY_ANY_SLOT", if ticket.front { "1" } else { "0" })
-        .env(
-            "HEAVY_QUIET_EXEMPT",
-            if ticket.quiet_exempt { "1" } else { "0" },
-        );
+        .env("HEAVY_ANY_SLOT", if any_slot { "1" } else { "0" })
+        .env("HEAVY_QUIET_EXEMPT", if quiet_exempt { "1" } else { "0" });
     if let Some(dir) = &slots.config.legacy_dir {
         command.env("HEAVY_DIR", dir);
     }
@@ -143,4 +146,96 @@ pub(super) fn nested() -> bool {
         record.nesting_token_hash == super::token_hash(&token)
             && matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::SlotConfig;
+    use crate::slots::route::{Listing, Placement, Remote, Request, Stage};
+    use std::{cell::RefCell, collections::HashSet, process::ExitStatus};
+
+    struct Capture(RefCell<Vec<(String, String)>>);
+
+    impl Route for Capture {
+        fn name(&self) -> &'static str {
+            "mock"
+        }
+        fn place(&self, _: &Request<'_>, _: Stage) -> Placement {
+            unreachable!()
+        }
+        fn run_remote(
+            &self,
+            _: &Request<'_>,
+            _: &mut dyn FnMut(),
+            _: &mut Option<Value>,
+        ) -> Remote {
+            unreachable!()
+        }
+        fn run_local(&self, local: Local<'_>) -> std::io::Result<ExitStatus> {
+            *self.0.borrow_mut() = local
+                .command
+                .get_envs()
+                .filter_map(|(k, v)| Some((k.to_str()?.into(), v?.to_str()?.into())))
+                .collect();
+            Ok(ExitStatus::from_raw(0))
+        }
+        fn verify(&self, _: &Value) -> Result<(), String> {
+            Ok(())
+        }
+        fn listing(
+            &self,
+            _: &Path,
+            _: &dyn Fn(&fs::Metadata) -> Option<Option<u32>>,
+        ) -> Result<Listing, String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn delegate_forwards_docs_only_landing_and_quarry_policy() {
+        let td = tempfile::tempdir().unwrap();
+        let (root, fleet) = (td.path().join("slots"), td.path().join("fleet"));
+        for d in [&root, &fleet] {
+            fs::create_dir_all(d).unwrap();
+            fs::set_permissions(d, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        fs::write(fleet.join("priority-roots"), "/work/quarry\n").unwrap();
+        let mut cfg = SlotConfig {
+            local_runner: vec!["/bin/true".into()],
+            ..SlotConfig::default()
+        };
+        cfg.quiet.fleet_state_dir = Some(fleet);
+        let slots = Slots {
+            config: &cfg,
+            config_file: None,
+            program: "rota",
+            reinvoke: &[],
+            route: None,
+            root,
+            queue: PathBuf::new(),
+            warned: HashSet::new(),
+        };
+        let lint = "nix build --no-link .#checks.x86_64-linux.lint";
+        let rt = "cargo run -p review-tier -- record check";
+        for &(cwd, cmd, want_any, want_ex) in &[
+            ("/work/builder", lint, "0", "1"),
+            ("/work/eon-overseer-land-9", lint, "1", "1"),
+            ("/work/builder", rt, "1", "0"),
+            ("/work/quarry/app", "cargo test", "1", "0"),
+            ("/work/builder", "cargo test", "0", "0"),
+        ] {
+            let route = Capture(RefCell::new(Vec::new()));
+            let mut t = super::super::tests::ticket(1, "run", cwd);
+            t.argv = cmd.split_whitespace().map(Into::into).collect();
+            assert_eq!(run(&slots, &route, &t, None).unwrap(), 0);
+            let env = route.0.borrow();
+            let get = |k| env.iter().find(|(ek, _)| ek == k).map(|(_, v)| v.as_str());
+            assert_eq!(
+                (get("HEAVY_ANY_SLOT"), get("HEAVY_QUIET_EXEMPT")),
+                (Some(want_any), Some(want_ex)),
+                "{cwd} {cmd}"
+            );
+        }
+    }
 }

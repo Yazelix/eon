@@ -43,6 +43,10 @@ name = "run"
 slots = [1, 2]
 # [slots.boat] configures Eon's Boat build route, which only `eon agent` runs; see
 # Eon's configuration reference.
+# [slots.quiet] (fleet/experimental, Linux-only) configures quiet-slot paths:
+# fleet_state_dir = "/PATH/TO/fleet-state"
+# priority_roots = []
+# wake_command = ["/PATH/TO/nudge", "{pane}"]
 
 [[backends]]
 name = "alpha"
