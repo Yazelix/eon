@@ -92,7 +92,11 @@ Mars, Mars Next, or another project by default.
   row-local `Terminal::select`, and refuses one from another terminal.
   Orbit explicitly disables formatter trimming for every plain-text read
   (visible, history and copy, through `frame::plain_text`) to preserve
-  combining marks on spaces (`eon-9rtt.9`, `eon-0nn1p.14`).
+  combining marks on spaces (`eon-9rtt.9`, `eon-0nn1p.14`), and splits
+  unwrapped reads around broken wrap chains so unwritten cells do not carry
+  past a hard break or region scroll (`eon-fnee5`, removable once upstream
+  resets `blank_cells` on blank rows with `!row.wrap_continuation` and clears
+  wrap flags on `cursorScrollRegionUp`).
   The Formatter proof records why hidden terminal state cannot form an exact
   checkpoint. Study the public read-only surface for dimensions, styled cells
   and graphemes, cursor, title, working directory, hyperlinks, images, and

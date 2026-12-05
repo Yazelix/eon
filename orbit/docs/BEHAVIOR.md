@@ -1709,8 +1709,11 @@ spaces: the formatter carries them past empty rows' breaks and writes them as
 spaces before the next text when that text's row continues the wrap, so a
 soft-wrapped row marks them, but not a wide character's spacer, which the
 formatter skips, when every row down to that text continues the wrap and that
-text's line keeps text. After a hard break libghostty also copies them past an
-erased row that the next row continues; the highlight stops at the break there.
+text's line keeps text. When an unwrapped read (`frame::plain_text`, shared by
+selection copy and `history::read`) encounters a hard break or region scroll
+before a wrap-continuation row, Orbit splits the formatter around that broken
+wrap so copy and history stop carrying unwritten cells at the same boundary as
+the highlight (`plain_text_drops_unwritten_cells_across_hard_breaks`).
 A first row that starts on a wrapped wide character's spacer marks nothing, as
 the formatter skips it. This follows kitty's per-line limit (`xlimit_for_line`)
 with VS Code's one-character line-break stub, since libghostty exposes the

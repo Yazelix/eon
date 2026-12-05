@@ -617,7 +617,94 @@ pub(crate) fn plain_text<'t>(
     unwrap: bool,
 ) -> Option<String> {
     let bytes = untrimmed(terminal, selection, unwrap)?;
+    if unwrap && bytes.windows(2).any(|w| w == b"\n ") {
+        return split_hard_break_carry(terminal, selection, bytes);
+    }
     Some(plain_lines(std::str::from_utf8(&bytes).ok()?))
+}
+
+/// Works around Ghostty's `PageFormatter` carrying unwritten cells past a hard
+/// break onto a wrap-continuation row (`eon-fnee5`). Remove once upstream
+/// resets `blank_cells` on blank rows with `!row.wrap_continuation` and clears
+/// wrap flags on region scrolls.
+fn split_hard_break_carry<'t>(
+    terminal: &'t Terminal<'static, '_>,
+    selection: Option<Selection<'t>>,
+    bytes: libghostty_vt::alloc::Bytes<'static>,
+) -> Option<String> {
+    let finish = |raw: &[u8]| Some(plain_lines(std::str::from_utf8(raw).ok()?));
+    let cols = terminal.cols().ok()?;
+    if cols == 0 || selection.is_some_and(|s| s.rectangle()) {
+        return finish(&bytes);
+    }
+    let at = |x, y| terminal.grid_ref(Point::Screen(Coordinate { x, y })).ok();
+    let row = |y| at(0, y)?.row().ok();
+    let is_cont = |y| row(y)?.is_wrap_continuation().ok();
+    let is_spacer =
+        |r: GridRef<'_>| Some(r.cell().ok()?.wide().ok()? == GhosttyCellWidth::SpacerHead);
+    let pos = |r| terminal.point_from_grid_ref(r, Space::Screen).ok()?;
+    let seg = |a, b, u| untrimmed(terminal, Some(Selection::new(terminal, a, b, false)), u);
+    let (start_ref, first_y, end_ref, wrapped) = match selection {
+        Some(sel) => {
+            let ordered = sel.to_ordered(Order::Forward).ok()?;
+            let (start_ref, mut end_ref) = (ordered.start(), ordered.end());
+            let (start, end) = (pos(start_ref)?, pos(end_ref)?);
+            if is_spacer(end_ref)?
+                && let Some(next) = at(0, end.y + 1)
+            {
+                end_ref = next;
+            }
+            let first_y = start.y + u32::from(start.x > 0 && is_spacer(start_ref)?);
+            (start_ref, first_y, end_ref, seg(start_ref, end_ref, false)?)
+        }
+        None => {
+            let total = u32::try_from(terminal.scrollbar().ok()?.total).ok()?;
+            if total == 0 {
+                return finish(&bytes);
+            }
+            let end_ref = at(cols - 1, total - 1)?;
+            (at(0, 0)?, 0, end_ref, untrimmed(terminal, None, false)?)
+        }
+    };
+    if *wrapped == *bytes {
+        drop(wrapped);
+        return finish(&bytes);
+    }
+    let (mut splits, mut prev) = (Vec::new(), None);
+    for (offset, line) in wrapped.split(|&b| b == b'\n').enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let y = first_y.checked_add(u32::try_from(offset).ok()?)?;
+        if let Some(y_prev) = prev
+            && is_cont(y)?
+        {
+            let prev_wrapped = row(y_prev)?.is_wrapped().ok()?;
+            if !(y_prev + 1..y).try_fold(prev_wrapped, |ok, m| Some(ok && is_cont(m)?))? {
+                splits.push((y_prev, y, prev_wrapped));
+            }
+        }
+        prev = Some(y);
+    }
+    if splits.is_empty() {
+        drop(wrapped);
+        return finish(&bytes);
+    }
+    let mut joined = String::with_capacity(bytes.len());
+    drop((bytes, wrapped));
+    let mut seg_start = start_ref;
+    for &(y_prev, y_after, prev_wrapped) in &splits {
+        let mut seg_end = at(cols - 1, y_prev)?;
+        if cols > 1 && is_spacer(seg_end)? {
+            seg_end = at(cols - 2, y_prev)?;
+        }
+        joined.push_str(std::str::from_utf8(&seg(seg_start, seg_end, true)?).ok()?);
+        let breaks = usize::try_from(y_after - y_prev - 1).ok()? + usize::from(!prev_wrapped);
+        joined.extend(std::iter::repeat_n('\n', breaks));
+        seg_start = at(0, y_after)?;
+    }
+    joined.push_str(std::str::from_utf8(&seg(seg_start, end_ref, true)?).ok()?);
+    Some(plain_lines(&joined))
 }
 
 /// The plain text [`plain_text`] trims, as libghostty writes it.
@@ -2053,6 +2140,16 @@ mod tests {
         let unwritten = "abcdef\x1b[8G界hijklmp\x1b[2;8H\x1b[1K";
         // A written space is trimmed, and the wide character's spacer skipped.
         let written = "abcdef \x1b[8G界hijklmp\x1b[2;8H\x1b[1K";
+        let broken = "ab\r\n123456789\x1b[2;8H\x1b[1K";
+        let broken_mark = "a \u{301}  \r\n12345678 \u{301}  \x1b[2;8H\x1b[1K";
+        let broken_lead = "ab\r\n123456789\x1b[2;8H\x1b[1K\x1b[3;1H\x1b[X\x1b[3;3H9";
+        let two_soft = "abcdef\x1b[8G界12345678901234p\x1b[2;8H\x1b[1K\x1b[3;8H\x1b[1K";
+        let two_hard = "abcdef\x1b[8G界\r\n12345678p\x1b[2;8H\x1b[1K\x1b[3;8H\x1b[1K";
+        let head_start = "abcdefg界\r\n123456789\x1b[3;8H\x1b[1K";
+        let il_shift = "abcdef\x1b[8G界12345678\x1b[2;4r\x1b[2;1H\x1b[L";
+        let scroll_adj = "ab\r\n123456789\x1b[2;4r\x1b[4;1H\n";
+        let scroll_head = "abcdef\x1b[8G界\x1b[2;4r\x1b[2;1H\x1b[L123456789\x1b[4;1H\n";
+        let scroll_gap = "x\r\nx\r\nabcdef\x1b[8G界\x1b[2;3r\x1b[3;1H\n";
         for (cols, text, from, to, expected) in [
             (10, short, (0, 0), (9, 2), &["##.", "####.", "#"][..]),
             (10, short, (9, 2), (0, 0), &["##.", "####.", "#"]),
@@ -2085,6 +2182,24 @@ mod tests {
             (8, erased, (0, 0), (7, 1), &["#######"]),
             (8, unwritten, (0, 0), (7, 2), &["######.", ".", "#"]),
             (8, written, (0, 0), (7, 2), &["######", ".", "#"]),
+            (8, broken, (0, 0), (7, 2), &["##.", ".", "#"]),
+            (8, broken, (7, 2), (0, 0), &["##.", ".", "#"]),
+            (8, broken_mark, (0, 0), (7, 2), &["##.", ".", "#"]),
+            (8, broken_lead, (0, 0), (7, 2), &["##.", ".", "..#"]),
+            (8, two_soft, (0, 0), (7, 3), &["######.", ".", ".", "#"]),
+            (8, two_hard, (0, 0), (7, 3), &["######", ".", ".", "#"]),
+            (8, head_start, (7, 0), (7, 3), &["", "#~.", ".", "#"]),
+            (8, broken, (1, 0), (7, 2), &["-#.", ".", "#"]),
+            (
+                8,
+                il_shift,
+                (0, 0),
+                (7, 3),
+                &["######.", ".", "#~######", "##"],
+            ),
+            (8, scroll_adj, (0, 0), (7, 1), &["##.", "#"]),
+            (8, scroll_head, (0, 0), (7, 1), &["######.", "#"]),
+            (8, scroll_gap, (0, 1), (7, 3), &["", "######", ".", "#~"]),
         ] {
             let mut terminal = Terminal::new(cols, 4).unwrap();
             terminal.vt_write(text.as_bytes());
@@ -2115,17 +2230,26 @@ mod tests {
                 }
             }
         }
-        // Carried cells stop at a hard break, though libghostty still copies
-        // them past an erased row the next row continues: an ORB-C9 deviation
-        // until eon-fnee5 fixes the copy.
-        let mut terminal = Terminal::new(8, 4).unwrap();
-        terminal.vt_write(b"ab\r\n123456789\x1b[2;8H\x1b[1K");
-        select(&terminal, (0, 0), (7, 2));
-        let mut extractor = FrameExtractor::new(true).unwrap();
-        let frame = extractor.frame(1, &terminal).unwrap();
-        assert_eq!(masks(&frame), ["##.", ".", "#"]);
-        assert_eq!(spelled(&frame), "ab\n\n9");
-        assert_eq!(format_selection(&terminal).unwrap(), "ab\n\n      9");
+    }
+
+    #[test]
+    fn plain_text_drops_unwritten_cells_across_hard_breaks() {
+        let mut hist = Terminal::new(8, 4).unwrap();
+        hist.vt_write(b"ab\r\n123456789\x1b[2;8H\x1b[1K");
+        assert_eq!(crate::history::read(&hist, 0).unwrap().text, "ab\n\n9");
+        let multi = &b"ab\r\n12345678c\r\n123456789\x1b[2;8H\x1b[1K\x1b[4;8H\x1b[1K"[..];
+        let end_head = &b"ab\r\n\x1b[8G\xe7\x95\x8c"[..];
+        let indent = &b"fn a()\r\n\r\n    let x = 1;"[..];
+        for (cols, rows, bytes, from, to, expected) in [
+            (8, 5, multi, (0, 0), (7, 4), "ab\n\nc\n\n9"),
+            (8, 4, end_head, (0, 0), (7, 1), "ab\n\n界"),
+            (20, 4, indent, (0, 0), (19, 2), "fn a()\n\n    let x = 1;"),
+        ] {
+            let mut terminal = Terminal::new(cols, rows).unwrap();
+            terminal.vt_write(bytes);
+            select(&terminal, from, to);
+            assert_eq!(format_selection(&terminal).unwrap(), expected);
+        }
     }
 
     /// Below the viewport, what the copy reads decides the bottom row's line

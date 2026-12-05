@@ -10,6 +10,9 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Selection copy and history reads no longer carry unwritten cells as phantom
+  leading spaces across a hard line break or scroll-region shift onto a
+  wrap-continuation row, matching selection highlight (ORB-C9, `eon-fnee5`).
 - `eon edit` reuse now runs its editor RPC off the supervisor loop thread (serialized per editor), so a Neovim modal prompt no longer stalls unrelated window actions while still reporting its own timeout (`eon-gmk3d`).
 - Activating an Attention Inbox row waits for Runtime's jump result before
   moving terminal focus, blocking early keys and IME input, clearing focus
