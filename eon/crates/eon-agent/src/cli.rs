@@ -214,6 +214,9 @@ fn run(
         return ps::run(&config, &options, host.program).map(|()| 0);
     }
     if args.first().is_some_and(|s| s == "slot") {
+        if args.get(1).is_some_and(|s| s == "quiet") && args[2..].iter().any(|s| s == "--dir") {
+            return slots::quiet::run(None, &args[2..]);
+        }
         let (loaded, rest) =
             if host.slot_config_flag && args.get(1).is_some_and(|s| s == "--config") {
                 let path = args
@@ -472,5 +475,9 @@ mod tests {
         };
         let loaded = load_config(Some(&refused), &standalone).unwrap();
         assert!(loaded.warnings.is_empty());
+        let rd = directory.path().display().to_string();
+        let a = words(&["slot", "quiet", "quarry-overlap", "1", "2", "--dir", &rd]);
+        assert_eq!(run(a.into_iter(), &host_refused), Ok(0));
+        assert!(!usage(&host_refused).contains("quarry-overlap"));
     }
 }

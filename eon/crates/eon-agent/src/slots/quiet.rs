@@ -1,21 +1,19 @@
 //! Fleet/experimental quiet-slot scheduler (Linux-only; hidden from user help).
 use super::{Slots, now_ns, private};
-use crate::config::QuietConfig;
+use crate::config::{QuietConfig, SlotConfig};
 use crate::launch::{Failure, atomic_write, io_failure};
 use crate::run::random;
 use private::Access;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::HashSet,
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::Duration,
-};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const OPEN_GAP_S: u64 = 1_800;
@@ -107,38 +105,39 @@ impl SlotRow {
         if p.len() < 5 {
             return None;
         }
-        let is_p = |x: &str| matches!(x, "P0" | "P1" | "P2");
+        let is_p = |x: &&str| matches!(*x, "P0" | "P1" | "P2");
+        let f = |want| p[5..].iter().find(|x| is_p(x) == want).copied();
         Some(Self {
             start: p[0].parse().ok()?,
             minutes: p[1].parse().ok()?,
             agent: p[2].into(),
             pane: p[3].into(),
             state: p[4].into(),
-            priority: p[5..]
-                .iter()
-                .copied()
-                .find(|&x| is_p(x))
-                .unwrap_or("P1")
-                .into(),
-            kind: p[5..]
-                .iter()
-                .copied()
-                .find(|&x| !is_p(x))
-                .unwrap_or("")
-                .into(),
+            priority: f(true).unwrap_or("P1").into(),
+            kind: f(false).unwrap_or("").into(),
         })
     }
 
+    fn queued(start: u64, minutes: u64, a: &str, p: &str, pr: &str, k: &str) -> Self {
+        let (agent, pane, state) = (a.into(), p.into(), "queued".into());
+        let (priority, kind) = (pr.into(), k.into());
+        Self {
+            start,
+            minutes,
+            agent,
+            pane,
+            state,
+            priority,
+            kind,
+        }
+    }
+
     fn format(&self) -> String {
-        let (st, m, a, pn, s) = (
-            self.start,
-            self.minutes,
-            &self.agent,
-            &self.pane,
-            &self.state,
+        let mut out = format!(
+            "{} {} {} {} {}",
+            self.start, self.minutes, self.agent, self.pane, self.state
         );
-        let mut out = format!("{st} {m} {a} {pn} {s}");
-        if matches!(s.as_str(), "queued" | "pending" | "booked") {
+        if matches!(self.state.as_str(), "queued" | "pending" | "booked") || self.priority != "P1" {
             out += &format!(" {}", self.priority);
         }
         if !self.kind.is_empty() {
@@ -168,12 +167,98 @@ struct GrantRecord {
     start: u64,
     end: u64,
     pane: String,
+    kind: String,
     hold: Option<HoldRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     notice: Option<String>,
     hold_start: Option<u64>,
     hold_end: Option<u64>,
     ended_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rebook_start: Option<u64>,
+}
+
+type Live<'a> = &'a dyn Fn(u32, Option<u64>) -> bool;
+type QInfo = (bool, u64, usize, u64, usize);
+
+fn real_now() -> u64 {
+    now_ns() / super::SECOND
+}
+
+fn live_pid(pid: u32, ps: Option<u64>) -> bool {
+    let cur = super::proc_start(pid).ok().flatten();
+    cur.is_some_and(|t| ps.is_none_or(|w| w == t))
+}
+
+pub(super) fn is_quarry_cwd(c: &SlotConfig, r: &Path, cwd: Option<&str>) -> bool {
+    let cur = std::env::current_dir().ok();
+    let wd = cwd.or_else(|| cur.as_deref().and_then(Path::to_str));
+    has_root(wd, &super::legacy::priority_roots(c, Some(r)))
+}
+
+fn append_quarry(r: &Path, ev: &str, rk: &str, p: (u32, Option<u64>, u64)) -> Result<(), String> {
+    let err = |e: io::Error| e.to_string();
+    let f = private::lockfile(&r.join("quarry-quiet-pass.jsonl"), Access::Append, false);
+    let mut f = f.map_err(err)?.ok_or("quarry-log-unavailable")?;
+    let mut v = json!({"event": ev, "run_key": rk, "pid": p.0, "ts": p.2});
+    if let Some(s) = p.1 {
+        v["proc_start"] = s.into();
+    }
+    f.write_all(format!("{v}\n").as_bytes()).map_err(err)
+}
+
+pub(super) fn record_job(c: &SlotConfig, ev: &str, h: &super::Holder) -> Result<(), String> {
+    let r = c.quiet.fleet_state_dir.as_deref();
+    let r = r.or(c.legacy_dir.as_deref());
+    if let Some(r) = r.filter(|r| is_quarry_cwd(c, r, h.ticket.cwd.as_deref())) {
+        let p = (h.ticket.pid, Some(h.process_start), real_now());
+        append_quarry(r, ev, &h.ticket.run_key(), p)?;
+    }
+    Ok(())
+}
+
+fn quarry_info(r: &Path, w: Span, now: u64, alive: Live<'_>) -> Result<QInfo, String> {
+    let err = |e: io::Error| e.to_string();
+    let f = private::lockfile(&r.join("quarry-quiet-pass.jsonl"), Access::Read, true);
+    let Some(mut f) = f.map_err(err)? else {
+        return Ok((false, 0, 0, 0, 0));
+    };
+    let mut text = String::new();
+    f.read_to_string(&mut text).map_err(err)?;
+    let (mut open, mut sp, mut live, mut unc) = (HashMap::<String, _>::new(), Vec::new(), false, 0);
+    for l in text.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(l) else {
+            continue;
+        };
+        match (v["event"].as_str(), v["run_key"].as_str(), v["ts"].as_u64()) {
+            (Some("start"), Some(rk), Some(ts)) => {
+                if let Some(pid) = v["pid"].as_u64().and_then(|n| u32::try_from(n).ok()) {
+                    let e = (pid, v["proc_start"].as_u64(), ts);
+                    let c = open.entry(rk.into()).or_insert(e);
+                    if ts < c.2 {
+                        *c = e;
+                    }
+                }
+            }
+            (Some("end"), Some(rk), Some(ts)) => {
+                if let Some((_, _, t0)) = open.remove(rk) {
+                    sp.push((t0, ts.max(t0 + 1)));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (pid, ps, t0) in open.into_values() {
+        let ok = alive(pid, ps);
+        (live, unc) = (live || ok, unc + usize::from(!ok && w.0 <= t0 && t0 < w.1));
+        sp.push((t0, if ok { now.max(t0 + 1) } else { t0 + 1 }));
+    }
+    let act = live || sp.iter().any(|&(a, b)| a <= now && now < b);
+    let jobs = sp.iter().filter(|&&(a, b)| b.min(w.1) > a.max(w.0)).count();
+    let last = sp
+        .iter()
+        .fold(0, |m, &(a, b)| m.max(b * u64::from(a < now)));
+    Ok((act, overlap(&merge_spans(&sp), w.0, w.1), jobs, last, unc))
 }
 
 fn kind_ok(k: &str) -> bool {
@@ -211,7 +296,7 @@ fn check_policy(
     spans: &[(u64, u64)],
     extra_cap: Option<Span>,
     active: Option<u64>,
-    land: bool,
+    (land, quarry): (bool, bool),
     (start, mins): (u64, u64),
     kind: &str,
     now: u64,
@@ -228,6 +313,9 @@ fn check_policy(
     }
     if land {
         return Err(("landing-waiting", None));
+    }
+    if quarry {
+        return Err(("quarry-active", None));
     }
     if now < gap {
         return Err(("open-gap", Some(gap)));
@@ -249,17 +337,15 @@ fn choose(
     rows: &[SlotRow],
     spans: &[(u64, u64)],
     active: Option<u64>,
-    land: bool,
+    (land, quarry, q_last): (bool, bool, u64),
     now: u64,
 ) -> Option<(usize, u64)> {
-    if active.is_some_and(|e| e > now) || land || now < open_gap_until(spans) {
+    if active.is_some_and(|e| e > now) || land || quarry || now < open_gap_until(spans) {
         return None;
     }
     let now_min = now - (now % 60);
     let mut ord: Vec<_> = (0..rows.len())
-        .filter(|&i| {
-            rows[i].state == "queued" || (rows[i].state == "booked" && rows[i].start <= now)
-        })
+        .filter(|&i| matches!(rows[i].state.as_str(), "queued" | "booked") && rows[i].start <= now)
         .collect();
     ord.sort_by_key(|&i| {
         let r = &rows[i];
@@ -273,6 +359,7 @@ fn choose(
     for i in ord {
         let r = &rows[i];
         let st = now_min.max(r.start);
+        let st = if st < q_last { now } else { st };
         let (end, fl) = (
             st + r.minutes * 60,
             if r.state == "booked" { r.start } else { now },
@@ -280,7 +367,8 @@ fn choose(
         let blk = rows
             .iter()
             .any(|o| o.state == "booked" && o.start > fl && end > o.start);
-        if !blk && check_policy(spans, None, None, false, (st, r.minutes), &r.kind, now).is_ok() {
+        let (z, p) = ((false, false), (st, r.minutes));
+        if !blk && check_policy(spans, None, None, z, p, &r.kind, now).is_ok() {
             return Some((i, st));
         }
     }
@@ -331,7 +419,6 @@ fn jres(c: u8, st: &str, id: &str, end: u64, rsn: &str) -> (u8, Value) {
         json!({"status": st, "id": id, "end": end, "reason": rsn}),
     )
 }
-
 fn jiss(id: &str, end: u64, new: bool) -> (u8, Value) {
     (
         0,
@@ -352,61 +439,55 @@ fn save_rows(book: &Path, rows: &[SlotRow]) -> Result<(), String> {
     atomic_write(book, body.as_bytes()).map_err(|e| e.to_string())
 }
 
+#[derive(Clone, Copy)]
 struct Ctx<'a> {
     root: &'a Path,
     cfg: &'a QuietConfig,
     now: u64,
+    alive: Live<'a>,
+    clock: Option<&'a dyn Fn() -> u64>,
 }
 
 impl Ctx<'_> {
+    fn now_at(&self) -> u64 {
+        self.clock.map_or(self.now, |f| f()).max(self.now)
+    }
+
+    fn quarry_hit(&self, r: &GrantRecord) -> Result<bool, String> {
+        let from = r.start.max(r.hold_start.unwrap_or(r.start));
+        let (act, secs, _, _, unc) = self.quarry(from, r.end)?;
+        Ok(act || secs > 0 || unc > 0)
+    }
     fn lock(&self) -> Result<File, String> {
         for rel in ["boat-state", "boat-state/slots", "boat-state/slots/queue"] {
             private::check(&self.root.join(rel), "admission")?;
         }
-        flock(
-            &self.root.join("boat-state/slots/queue/.lock"),
-            Access::Read,
-            false,
-        )
+        let p = self.root.join("boat-state/slots/queue/.lock");
+        flock(&p, Access::Read, false)
     }
 
     fn state_dir(&self) -> Result<PathBuf, String> {
-        let q = self.root.join("heavy-read-state/quiet");
-        for d in [
-            self.root.join("heavy-read-state"),
-            q.clone(),
-            q.join("grants"),
-        ] {
-            private::directory(&d, "quiet")?;
+        let dirs = [
+            "heavy-read-state",
+            "heavy-read-state/quiet",
+            "heavy-read-state/quiet/grants",
+        ];
+        for rel in dirs {
+            private::directory(&self.root.join(rel), "quiet")?;
         }
-        Ok(q)
+        Ok(self.root.join("heavy-read-state/quiet"))
     }
 
     fn expired(&self, r: &GrantRecord) -> bool {
         self.now >= r.hold_start.unwrap_or(r.start) + DRAIN_S || self.now >= r.end
     }
 
+    fn quarry(&self, s: u64, e: u64) -> Result<QInfo, String> {
+        quarry_info(self.root, (s, e), self.now, self.alive)
+    }
+
     fn read_until(&self) -> Result<u64, String> {
-        let p = self.root.join("quiet-until");
-        let Some(f) =
-            private::lockfile(&p, Access::Read, true).map_err(|_| "unsafe-quiet-policy")?
-        else {
-            return Ok(0);
-        };
-        let mut s = String::new();
-        f.take(65)
-            .read_to_string(&mut s)
-            .map_err(|e| e.to_string())?;
-        let t = s.trim();
-        if s.len() <= 64 && !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) {
-            return t.parse().map_err(|_| "invalid-quiet-policy".into());
-        }
-        Err(if s.len() > 64 {
-            "unsafe-quiet-policy"
-        } else {
-            "invalid-quiet-policy"
-        }
-        .into())
+        super::load_repro::read_epoch(&self.root.join("quiet-until")).map_err(|e| e.to_string())
     }
 
     fn write_hold(&self, hp: &Path, rec: &HoldRecord) -> Result<(), String> {
@@ -421,6 +502,13 @@ impl Ctx<'_> {
         }
         let (cur, hp) = (self.read_until()?, self.state_dir()?.join("hold.json"));
         let prev: Option<HoldRecord> = read_json(&hp)?;
+        let mk = |before, until, owner: &str, token| HoldRecord {
+            schema: 1,
+            before,
+            until,
+            owner: owner.into(),
+            token,
+        };
         if until <= cur {
             if let Some(mut p) = prev.filter(|p| p.owner != "released" && p.until == cur) {
                 if until > p.before {
@@ -432,24 +520,12 @@ impl Ctx<'_> {
                     ..p
                 });
             }
-            return Ok(HoldRecord {
-                schema: 1,
-                before: cur,
-                until: cur,
-                owner: "preserved".into(),
-                token: String::new(),
-            });
+            return Ok(mk(cur, cur, "preserved", String::new()));
         }
         let before = prev
             .filter(|p| p.owner == "released" && p.until == cur)
             .map_or(cur, |p| p.before);
-        let rec = HoldRecord {
-            schema: 1,
-            before,
-            until,
-            owner: owner.into(),
-            token: random().map_err(|e| e.1)?,
-        };
+        let rec = mk(before, until, owner, random().map_err(|e| e.1)?);
         self.write_hold(&hp, &rec)?;
         Ok(rec)
     }
@@ -497,8 +573,8 @@ impl Ctx<'_> {
         if rec.phase == "publishing" || act.phase == "publishing" {
             let mut text = String::new();
             let has = rec.phase == "issued" || {
-                self.open_inbox(&rec.agent)?
-                    .read_to_string(&mut text)
+                let mut f = self.open_inbox(&rec.agent)?;
+                f.read_to_string(&mut text)
                     .map_err(|e| format!("inbox-read: {e}"))?;
                 text.contains(&format!("[quiet-grant:{}]", rec.id))
             };
@@ -525,9 +601,7 @@ impl Ctx<'_> {
         for e in fs::read_dir(&gdir).map_err(|e| e.to_string())?.flatten() {
             if e.file_type().is_ok_and(|t| t.is_file())
                 && let Ok(Some(g)) = read_json::<GrantRecord>(&e.path())
-                && g.start == r.start
-                && g.end == end
-                && g.agent == r.agent
+                && (g.start, g.end, g.agent.as_str()) == (r.start, end, r.agent.as_str())
             {
                 return Ok(Some((e.path(), g)));
             }
@@ -539,16 +613,17 @@ impl Ctx<'_> {
         if let Some(h) = &rec.hold {
             self.restore_hold(h)?;
         }
-        (rec.phase, rec.hold_end) = (phase.into(), Some(self.now));
+        rec.phase = phase.into();
+        rec.hold_end.get_or_insert(self.now);
         if phase == "ended" {
-            rec.ended_at = Some(self.now);
+            rec.ended_at.get_or_insert(self.now);
         }
         save_json(path, rec)?;
         let ap = self.state_dir()?.join("active.json");
         if read_json::<GrantRecord>(&ap)?.is_some_and(|a| a.id == rec.id) {
             let mut a = rec.clone();
             if phase == "ended" {
-                a.end = self.now.min(rec.end);
+                a.end = rec.ended_at.unwrap_or(self.now).min(rec.end);
             }
             save_json(&ap, &a)?;
         }
@@ -562,13 +637,11 @@ impl Ctx<'_> {
         let st = self.state_dir()?;
         let active: Option<GrantRecord> = read_json(&st.join("active.json"))?;
         let (mut seen, mut out) = (HashSet::new(), Vec::new());
-        for e in fs::read_dir(st.join("grants"))
-            .map_err(|e| e.to_string())?
+        let gdir = fs::read_dir(st.join("grants")).map_err(|e| e.to_string())?;
+        for e in gdir
             .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         {
-            if !e.file_type().is_ok_and(|t| t.is_file()) {
-                continue;
-            }
             let Ok(Some(g)) = read_json::<GrantRecord>(&e.path()) else {
                 continue;
             };
@@ -613,15 +686,15 @@ impl Ctx<'_> {
         };
         tsv.lines().skip(1).any(|line| {
             let c: Vec<&str> = line.split('\t').collect();
-            c.len() >= 7
+            let open = c.len() >= 7
                 && c[4].trim().is_empty()
                 && c[5].trim().is_empty()
-                && c.get(7).is_none_or(|s| s.trim().is_empty())
-                && [c[2].trim(), c[3].trim()]
-                    .into_iter()
-                    .filter_map(ts)
-                    .max()
-                    .is_some_and(|t| self.now.saturating_sub(t) < FRESH_S)
+                && c.get(7).is_none_or(|s| s.trim().is_empty());
+            open && [c[2].trim(), c[3].trim()]
+                .into_iter()
+                .filter_map(ts)
+                .max()
+                .is_some_and(|t| self.now.saturating_sub(t) < FRESH_S)
         })
     }
 
@@ -630,12 +703,12 @@ impl Ctx<'_> {
             && pane != "none"
         {
             let a: Vec<_> = args.iter().map(|w| w.replace("{pane}", pane)).collect();
-            let _ = Command::new(cmd)
-                .args(a)
+            let mut c = Command::new(cmd);
+            c.args(a)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+                .stderr(Stdio::null());
+            let _ = c.status();
         }
     }
 
@@ -656,9 +729,15 @@ impl Ctx<'_> {
             st.join("grants").join(id)
         });
         let (key, path, end, fence) = {
-            let (_g, land) = (self.lock()?, self.landing_waiting());
+            let (_g, land, quarry) = (self.lock()?, self.landing_waiting(), self.quarry(0, 0)?.0);
             self.recover_active(&st)?;
             let active: Option<GrantRecord> = read_json(&ap)?;
+            if let Some(a) = &active {
+                let g = read_json::<GrantRecord>(&gpath(&a.id))?;
+                if a.rebook_start.or(g.and_then(|r| r.rebook_start)).is_some() {
+                    return Ok((4, json!({"status": "refused", "reason": "rebook-pending"})));
+                }
+            }
             let retry_s = active
                 .as_ref()
                 .filter(|a| a.agent == agent && a.end > self.now && a.phase == "waiting")
@@ -691,7 +770,7 @@ impl Ctx<'_> {
                     &spans,
                     prev_drain,
                     act_end,
-                    land,
+                    (land, quarry),
                     (start, minutes),
                     kind,
                     self.now,
@@ -712,10 +791,13 @@ impl Ctx<'_> {
                 }
             }
             if let Some(mut r) = cur.filter(|r| r.phase == "waiting") {
-                if land || self.expired(&r) {
+                let qhit = quarry || self.quarry_hit(&r)?;
+                if land || qhit || self.expired(&r) {
                     self.finish_grant(&path, &mut r, "expired")?;
                     return Ok(if land {
                         jres(4, "refused", &key, end, "landing-waiting")
+                    } else if qhit {
+                        jres(1, "busy", &key, end, "quarry-active")
                     } else {
                         jres(3, "expired", &key, end, "drain-expired")
                     });
@@ -730,6 +812,7 @@ impl Ctx<'_> {
                     start,
                     end,
                     pane: pane.into(),
+                    kind: kind.into(),
                     hold,
                     hold_start: Some(self.now),
                     ..Default::default()
@@ -749,8 +832,12 @@ impl Ctx<'_> {
             Err(r) => return Ok(jres(2, "unknown", &key, end, &r)),
         }
         let out = {
-            let (_g, land) = (self.lock()?, self.landing_waiting());
-            self.recover_active(&st)?;
+            let pctx = Ctx {
+                now: self.now_at(),
+                ..*self
+            };
+            let (_g, land) = (pctx.lock()?, pctx.landing_waiting());
+            pctx.recover_active(&st)?;
             let Some(mut rec): Option<GrantRecord> = read_json(&path)? else {
                 return Ok(jres(3, "expired", &key, end, "missing"));
             };
@@ -761,38 +848,38 @@ impl Ctx<'_> {
                 let c = if rec.phase == "refused" { 4 } else { 3 };
                 return Ok(jres(c, &rec.phase, &key, end, "terminal"));
             }
-            let (active, cur_f): (Option<GrantRecord>, u64) = (read_json(&ap)?, self.read_until()?);
+            let quarry = pctx.quarry_hit(&rec)?;
+            let (active, cur_f): (Option<GrantRecord>, u64) = (read_json(&ap)?, pctx.read_until()?);
             let stale = active.as_ref().is_none_or(|a| a.id != key)
-                || self.expired(&rec)
-                || self.now >= cur_f.min(end);
-            let fail = if land {
-                Some((4, "refused", "landing-waiting"))
-            } else if cur_f < fence {
-                Some((2, "unknown", "quiet-fence-changed"))
-            } else if stale {
-                Some((3, "expired", "drain-expired"))
-            } else {
-                None
-            };
-            if let Some((c, s, r)) = fail {
-                self.finish_grant(&path, &mut rec, "expired")?;
+                || pctx.expired(&rec)
+                || pctx.now >= cur_f.min(end);
+            let fail = [
+                (land, 4, "refused", "landing-waiting"),
+                (quarry, 1, "busy", "quarry-active"),
+                (cur_f < fence, 2, "unknown", "quiet-fence-changed"),
+                (stale, 3, "expired", "drain-expired"),
+            ]
+            .into_iter()
+            .find(|t| t.0);
+            if let Some((_, c, s, r)) = fail {
+                pctx.finish_grant(&path, &mut rec, "expired")?;
                 return Ok(jres(c, s, &key, end, r));
             }
-            let (st_s, until, rd) = (utc_stamp(self.now), utc_stamp(end), self.root.display());
+            let (st_s, until, rd) = (utc_stamp(pctx.now), utc_stamp(end), pctx.root.display());
             let tag = format!("[quiet-grant:{key}]");
             let notice = format!(
                 "{st_s} eon-lead: Quiet window granted: start={st_s} expiry={until}. Queue timed runs with HEAVY_QUIET_EXEMPT=1 bash {rd}/heavy.sh; write QUIET DONE to STATUS.md. {tag}"
             );
-            let mut inbox = match self.open_inbox(agent) {
+            let mut inbox = match pctx.open_inbox(agent) {
                 Ok(f) => f,
                 Err(err) => {
-                    self.finish_grant(&path, &mut rec, "refused")?;
+                    pctx.finish_grant(&path, &mut rec, "refused")?;
                     return Ok(jres(4, "refused", &key, end, &err));
                 }
             };
             let mut text = String::new();
             if let Err(e) = inbox.read_to_string(&mut text) {
-                self.finish_grant(&path, &mut rec, "refused")?;
+                pctx.finish_grant(&path, &mut rec, "refused")?;
                 return Ok(jres(4, "refused", &key, end, &format!("inbox-read: {e}")));
             }
             let already = text.contains(&tag);
@@ -802,7 +889,7 @@ impl Ctx<'_> {
                 save_json(&path, &rec)?;
                 save_json(&ap, &rec)?;
                 if let Err(e) = writeln!(inbox, "{notice}") {
-                    self.finish_grant(&path, &mut rec, "refused")?;
+                    pctx.finish_grant(&path, &mut rec, "refused")?;
                     return Ok(jres(4, "refused", &key, end, &format!("inbox-write: {e}")));
                 }
             }
@@ -815,6 +902,16 @@ impl Ctx<'_> {
             self.wake(pane);
         }
         Ok(out)
+    }
+
+    fn notify_ended(&self, agent: &str, id: &str, msg: &str) {
+        if let Ok(mut f) = self.open_inbox(agent) {
+            let (tag, mut text) = (format!("[quiet-ended:{id}]"), String::new());
+            let _ = f.read_to_string(&mut text);
+            if !text.contains(&tag) {
+                let _ = writeln!(f, "{msg} {tag}");
+            }
+        }
     }
 
     fn end_grant(&self, agent: &str, pane: Option<&str>) -> Result<bool, String> {
@@ -834,15 +931,9 @@ impl Ctx<'_> {
             }
             let issued = rec.phase == "issued";
             self.finish_grant(&path, &mut rec, "ended")?;
-            if issued && let Ok(mut f) = self.open_inbox(agent) {
-                let (tag, mut text) = (format!("[quiet-ended:{}]", rec.id), String::new());
-                let _ = f.read_to_string(&mut text);
-                if !text.contains(&tag) {
-                    let _ = writeln!(
-                        f,
-                        "Quiet window ended; heavy.sh respects remaining holds. {tag}"
-                    );
-                }
+            if issued {
+                let msg = "Quiet window ended; heavy.sh respects remaining holds.";
+                self.notify_ended(agent, &rec.id, msg);
             }
             issued.then(|| pane.unwrap_or(&rec.pane).to_string())
         };
@@ -855,33 +946,78 @@ impl Ctx<'_> {
     /// Exposes the duty-cycle breach numbers required by Acceptance #3 (meta watcher).
     fn duty_state(&self) -> Result<Value, String> {
         let (spans, active) = self.spans_and_active(None)?;
-        let (gap, land) = (open_gap_until(&spans), self.landing_waiting());
-        let roll = overlap(
-            &merge_spans(&spans),
+        let (gap, land, w0) = (
+            open_gap_until(&spans),
+            self.landing_waiting(),
             self.now.saturating_sub(WINDOW_S),
-            self.now,
         );
+        let roll = overlap(&merge_spans(&spans), w0, self.now);
+        let (q_act, q_s, q_jobs, _, _) = self.quarry(w0, self.now)?;
         let act = active.is_some_and(|a| {
             matches!(a.phase.as_str(), "issued" | "publishing") && a.end > self.now
         });
-        let blocked = if act {
-            Some("active-grant")
-        } else if land {
-            Some("landing-waiting")
-        } else if self.now < gap {
-            Some("open-gap")
-        } else if roll >= CAP_S {
-            Some("rolling-2h-cap")
-        } else {
-            None
-        };
+        let blocked = [
+            (act, "active-grant"),
+            (land, "landing-waiting"),
+            (q_act, "quarry-active"),
+            (self.now < gap, "open-gap"),
+            (roll >= CAP_S, "rolling-2h-cap"),
+        ]
+        .into_iter()
+        .find_map(|(c, r)| c.then_some(r));
         let val = json!({
             "schema": 1, "fleet_root": self.root.to_string_lossy(), "now": self.now,
             "rolling_2h_quiet_s": roll, "rolling_2h_share": roll as f64 / WINDOW_S as f64, "cap_share": 0.5,
-            "open_gap_until": gap, "in_open_gap": self.now < gap, "landing_waiting": land, "blocked_reason": blocked,
+            "open_gap_until": gap, "in_open_gap": self.now < gap, "landing_waiting": land,
+            "quarry_active": q_act, "quarry_overlap_2h_s": q_s, "quarry_overlap_2h_jobs": q_jobs,
+            "blocked_reason": blocked,
         });
         let _ = save_json(&self.state_dir()?.join("duty-state.json"), &val);
         Ok(val)
+    }
+
+    fn rebook_busy(
+        &self,
+        (st, book): (&Path, &Path),
+        act: Option<&GrantRecord>,
+        rows: &mut Vec<SlotRow>,
+    ) -> Result<Option<String>, String> {
+        let Some(a) = act else { return Ok(None) };
+        let gp = st.join("grants").join(&a.id);
+        let mut rec = read_json::<GrantRecord>(&gp)?.unwrap_or_else(|| a.clone());
+        let dur = rec.end.saturating_sub(rec.start);
+        let st_t = if let Some(s) = rec.rebook_start.or(a.rebook_start) {
+            s
+        } else {
+            let from = rec.start.max(rec.hold_start.unwrap_or(rec.start));
+            let (_, q, _, _, unc) = self.quarry(from, self.now.min(rec.end))?;
+            let ok = rec.phase == "issued" && rec.start <= self.now && dur > 0;
+            if !ok || (q.saturating_mul(2) <= dur && unc == 0) {
+                return Ok(None);
+            }
+            let s = self.now.max(rec.start + 1);
+            rec.rebook_start = Some(s);
+            save_json(&gp, &rec)?;
+            save_json(&st.join("active.json"), &rec)?;
+            s
+        };
+        let m = dur / 60;
+        let has = |r: &SlotRow| r.agent == rec.agent && r.start == st_t && r.minutes == m;
+        if !rows.iter().any(has) {
+            let src = rows
+                .iter()
+                .rev()
+                .find(|r| r.agent == rec.agent && r.start == rec.start && r.minutes * 60 == dur);
+            let (pr, sk) = src.map_or(("P1", ""), |r| (&r.priority, &r.kind));
+            let k = if rec.kind.is_empty() { sk } else { &rec.kind };
+            rows.push(SlotRow::queued(st_t, m, &rec.agent, &rec.pane, pr, k));
+            save_rows(book, rows)?;
+        }
+        rec.rebook_start = None;
+        self.finish_grant(&gp, &mut rec, "ended")?;
+        let msg = "Quiet window ended early (>50% Quarry overlap) and rebooked.";
+        self.notify_ended(&rec.agent, &rec.id, msg);
+        Ok(Some(rec.pane))
     }
 
     fn tick(
@@ -891,7 +1027,7 @@ impl Ctx<'_> {
         let _bl = flock(&self.root.join("quiet-slots.lock"), Access::Create, true)?;
         let book = self.root.join("quiet-slots.txt");
         let mut rows = read_rows(&book)?;
-        let dirty = {
+        let (dirty, wake) = {
             let (_g, st) = (self.lock()?, self.state_dir()?);
             self.recover_active(&st)?;
             let active: Option<GrantRecord> = read_json(&st.join("active.json"))?;
@@ -918,32 +1054,42 @@ impl Ctx<'_> {
                     (r.state, dirty) = (s.into(), true);
                 }
             }
-            dirty
+            let wake = self.rebook_busy((&st, &book), active.as_ref(), &mut rows)?;
+            (dirty, wake)
         };
         if dirty {
             save_rows(&book, &rows)?;
+        }
+        if let Some(p) = wake {
+            self.wake(&p);
         }
         let (spans, active) = self.spans_and_active(None)?;
         let act_end = active
             .filter(|a| a.phase == "issued" && a.end > self.now)
             .map(|a| a.end);
+        let q = self.quarry(0, 0)?;
+        let fl = (self.landing_waiting(), q.0, q.3);
         let picked = rows
             .iter()
             .position(|r| r.state == "pending")
             .map(|i| (i, rows[i].start))
-            .or_else(|| choose(&rows, &spans, act_end, self.landing_waiting(), self.now));
+            .or_else(|| choose(&rows, &spans, act_end, fl, self.now));
         if let Some((i, start)) = picked {
             if rows[i].state != "pending" {
                 (rows[i].start, rows[i].state) = (start, "pending".into());
                 save_rows(&book, &rows)?;
             }
             let r = &rows[i];
-            let (code, _) =
+            let (code, val) =
                 self.execute_grant(r.minutes, &r.agent, &r.pane, &r.kind, Some(start), drain_fn)?;
-            let next = match code {
-                0 => "granted",
-                3 => "expired",
-                4 => "refused",
+            let next = match (code, val["reason"].as_str()) {
+                (_, Some("quarry-active")) => {
+                    rows[i].start = rows[i].start.max(self.now_at()) + 1;
+                    "queued"
+                }
+                (0, _) => "granted",
+                (3, _) => "expired",
+                (4, _) => "refused",
                 _ => "",
             };
             if !next.is_empty() {
@@ -956,11 +1102,15 @@ impl Ctx<'_> {
     }
 }
 
-pub(super) fn run(slots: &Slots<'_>, args: &[String]) -> Result<u8, Failure> {
+pub(crate) fn run(slots: Option<&Slots<'_>>, args: &[String]) -> Result<u8, Failure> {
+    let (bad, err) = (|m: &str| (2, m.to_owned()), |e: String| (2, e));
     let (sub, rest) = args
         .split_first()
-        .ok_or_else(|| (2, "usage: slot quiet <subcommand>".into()))?;
-    let (mut pos, mut kind, mut prio, mut booked, mut once) = (Vec::new(), None, "P1", None, false);
+        .ok_or_else(|| bad("usage: slot quiet <subcommand>"))?;
+    let (mut pos, mut kind, mut prio, mut booked, mut once, mut json_out) =
+        (Vec::new(), None, "P1", None, false, false);
+    let (mut dir, mut key, mut pid, mut cwd, mut now_s) = (None, None, None, None, None);
+    let num = |s: &str| s.parse::<u64>().map_err(|_| bad("invalid number"));
     let mut it = rest.iter().map(String::as_str);
     while let Some(a) = it.next() {
         match a {
@@ -968,66 +1118,87 @@ pub(super) fn run(slots: &Slots<'_>, args: &[String]) -> Result<u8, Failure> {
             "--priority" => prio = it.next().unwrap_or("P1"),
             "--booked-start" => booked = it.next().and_then(|s| s.parse().ok()),
             "--once" => once = true,
-            "--json" => {}
+            "--json" => json_out = true,
+            "--dir" => dir = Some(it.next().unwrap_or("")),
+            "--run-key" => key = it.next(),
+            "--pid" => pid = Some(it.next().unwrap_or("")),
+            "--cwd" => cwd = it.next(),
+            "--now" => now_s = Some(it.next().unwrap_or("")),
+            s if s.starts_with('-') => return Err((2, format!("unknown option: {s}"))),
             _ => pos.push(a),
         }
     }
-    let sc = slots.config;
-    let root = sc
-        .quiet
-        .fleet_state_dir
-        .as_ref()
-        .or(sc.legacy_dir.as_ref())
-        .ok_or_else(|| (2, "set fleet_state_dir or legacy_dir".into()))?;
+    let def_cfg = SlotConfig::default();
+    let sc = slots.map_or(&def_cfg, |s| s.config);
+    let cfg_root = sc.quiet.fleet_state_dir.as_deref();
+    let cfg_root = cfg_root.or(sc.legacy_dir.as_deref());
+    let root = match dir {
+        Some("") => return Err(bad("missing --dir")),
+        Some(d) => Path::new(d),
+        None => cfg_root.ok_or_else(|| bad("set fleet_state_dir or legacy_dir"))?,
+    };
+    let ts = now_s.map(num).transpose()?.unwrap_or_else(real_now);
+    match (sub.as_str(), pos.as_slice(), kind) {
+        (s @ ("record-start" | "record-end"), [], None) => {
+            let rk = key
+                .filter(|k| !k.is_empty())
+                .ok_or_else(|| bad("missing --run-key"))?;
+            let p: u32 = pid.unwrap_or("").parse().map_err(|_| bad("bad --pid"))?;
+            if is_quarry_cwd(sc, root, cwd) {
+                let info = (p, super::proc_start(p).ok().flatten(), ts);
+                append_quarry(root, &s[7..], rk, info).map_err(err)?;
+            }
+            return Ok(0);
+        }
+        ("quarry-overlap", [s, e], None) => {
+            let (s, e) = (num(s)?, num(e)?);
+            if s > e {
+                return Err(bad("start > end"));
+            }
+            let (_, secs, jobs, _, unc) = quarry_info(root, (s, e), ts, &live_pid).map_err(err)?;
+            let ov = secs > 0 || unc > 0;
+            if json_out {
+                let j = json!({"overlapped": ov, "seconds": secs, "jobs": jobs, "unclosed": unc});
+                println!("{j}");
+            } else {
+                println!("overlapped={ov} seconds={secs} jobs={jobs} unclosed={unc}");
+            }
+            return Ok(u8::from(ov));
+        }
+        _ => {}
+    }
+    let bad_arg = || (2, format!("invalid slot quiet arguments: {sub}"));
+    let slots = slots.ok_or_else(bad_arg)?;
     let mut ctx = Ctx {
         root,
         cfg: &sc.quiet,
-        now: now_ns() / super::SECOND,
+        now: ts,
+        alive: &live_pid,
+        clock: now_s.is_none().then_some(&real_now as &dyn Fn() -> u64),
     };
-    let err = |e: String| (2, e);
-    let num = |s: &str| s.parse::<u64>().map_err(|_| (2, "invalid number".into()));
     match (sub.as_str(), pos.as_slice(), kind) {
         ("book", [a, p, m], Some(k)) => {
-            let mins = num(m)?;
-            let ok = valid_id(a, p)
-                && (1..=MAX_MIN).contains(&mins)
-                && matches!(prio, "P0" | "P1" | "P2")
-                && kind_ok(k);
-            if !ok {
+            let (mins, pok) = (num(m)?, matches!(prio, "P0" | "P1" | "P2"));
+            if !(valid_id(a, p) && (1..=MAX_MIN).contains(&mins) && pok && kind_ok(k)) {
                 return Err((2, "invalid booking or disallowed work kind".into()));
             }
             let _l = flock(&root.join("quiet-slots.lock"), Access::Create, true).map_err(err)?;
             let book = root.join("quiet-slots.txt");
             let mut rows = read_rows(&book).map_err(err)?;
-            rows.push(SlotRow {
-                start: ctx.now,
-                minutes: mins,
-                agent: (*a).into(),
-                pane: (*p).into(),
-                state: "queued".into(),
-                priority: prio.into(),
-                kind: k.into(),
-            });
+            rows.push(SlotRow::queued(ctx.now, mins, a, p, prio, k));
             save_rows(&book, &rows).map_err(err)?;
             println!("queued {a} ({p}) {prio} {k} {mins}m");
             Ok(0)
         }
         ("list", [], None) => {
             for r in read_rows(&root.join("quiet-slots.txt")).map_err(err)? {
-                println!(
-                    "{} {:>3}m {} ({}) {} {}",
-                    utc_stamp(r.start),
-                    r.minutes,
-                    r.agent,
-                    r.pane,
-                    r.state,
-                    r.kind
-                );
+                let (t, m, a, p) = (utc_stamp(r.start), r.minutes, r.agent, r.pane);
+                println!("{t} {m:>3}m {a} ({p}) {} {}", r.state, r.kind);
             }
             Ok(0)
         }
         ("run", [], None) => loop {
-            ctx.now = now_ns() / super::SECOND;
+            ctx.now = real_now();
             ctx.tick(|| slots.observe_drain()).map_err(err)?;
             if once {
                 return Ok(0);
@@ -1055,7 +1226,7 @@ pub(super) fn run(slots: &Slots<'_>, args: &[String]) -> Result<u8, Failure> {
             println!("{}", ctx.duty_state().map_err(err)?);
             Ok(0)
         }
-        _ => Err((2, format!("invalid slot quiet arguments: {sub}"))),
+        _ => Err(bad_arg()),
     }
 }
 
@@ -1106,7 +1277,13 @@ mod tests {
     }
 
     fn cx<'a>(root: &'a Path, cfg: &'a QuietConfig, now: u64) -> Ctx<'a> {
-        Ctx { root, cfg, now }
+        Ctx {
+            root,
+            cfg,
+            now,
+            alive: &live_pid,
+            clock: None,
+        }
     }
 
     fn mk_ticket(q: u64, class: &str, cwd: &str, cmd: &str) -> super::super::Ticket {
@@ -1189,7 +1366,7 @@ mod tests {
             (&q30, &s45[..], false, t0 + 5400, None),
             (&q30, &s45[..], false, t0 + 6300, Some((0, t0 + 6300))),
         ] {
-            assert_eq!(choose(rows, sp, None, land, t), want);
+            assert_eq!(choose(rows, sp, None, (land, false, 0), t), want);
         }
     }
 
@@ -1238,13 +1415,13 @@ mod tests {
             queue: PathBuf::new(),
             warned: HashSet::new(),
         };
-        assert!(run(&slots, &ws("book agent-a p1 30 --kind tier2-gate")).is_ok());
+        assert!(run(Some(&slots), &ws("book agent-a p1 30 --kind tier2-gate")).is_ok());
         for bad in [
             "book agent-a p1 30 --kind loaded-repro",
             "book agent-a p1 30 --kind memory-check",
             "book agent-a p1 61 --kind tier2-gate",
         ] {
-            assert!(run(&slots, &ws(bad)).is_err());
+            assert!(run(Some(&slots), &ws(bad)).is_err());
         }
         let c = |t| cx(&root, &cfg, t);
         let bad_k = c(now)
@@ -1555,5 +1732,249 @@ mod tests {
         assert!(
             spans.contains(&(t0 - 7200, t0 - 6600)) && !spans.contains(&(t0 - 7200, t0 - 4800))
         );
+    }
+
+    fn qev(r: &Path, ev: &str, k: &str, p: (u32, Option<u64>, u64)) {
+        append_quarry(r, ev, k, p).unwrap();
+    }
+    fn qspan(r: &Path, k: &str, a: u64, b: u64) {
+        qev(r, "start", k, (1, None, a));
+        qev(r, "end", k, (1, None, b));
+    }
+    fn put(r: &Path, rows: &[SlotRow]) {
+        save_rows(&r.join("quiet-slots.txt"), rows).unwrap();
+    }
+    fn inb(td: &tempfile::TempDir) -> String {
+        fs::read_to_string(td.path().join("agent-a-work/INBOX.md")).unwrap()
+    }
+
+    #[test]
+    fn rule_7_quarry_record_overlap_prevents_grant_and_aborts_phase2_race() {
+        let ((_td, root), (td2, r2)) = (setup(), setup());
+        let (cfg, t0, pid) = (QuietConfig::default(), 1_796_450_000u64, std::process::id());
+        let (c, c2) = (|t| cx(&root, &cfg, t), |t| cx(&r2, &cfg, t));
+        let ps = super::super::proc_start(pid).unwrap();
+        let ch = |r, q, t| choose(&[r], &[], None, (false, q, 0), t).is_none();
+        qev(&root, "start", "q1", (pid, ps, t0));
+        assert!(ch(row(t0, 20, "agent-a"), true, t0) && ch(row(t0 + 1, 20, "agent-a"), false, t0));
+        let (rc, v) = c(t0).ok(20, "agent-a", t0);
+        assert!(rc == 4 && v["reason"] == "quarry-active" && c(t0).ru() == 0);
+        assert!(c(t0).duty_state().unwrap()["blocked_reason"] == "quarry-active");
+        qev(&root, "end", "q1", (pid, ps, t0));
+        let q1 = c(t0 + 5).quarry(t0, t0 + 10).unwrap();
+        assert_eq!(q1, (false, 1, 1, t0 + 1, 0));
+        assert_eq!(c(t0 + 60).busy(20, "agent-a", t0 + 60).0, 1);
+        qev(&root, "start", "q2", (pid, ps, t0 + 70));
+        let (rc2, v2) = c(t0 + 80).ok(20, "agent-a", t0 + 60);
+        assert!(rc2 == 1 && v2["reason"] == "quarry-active" && c(t0 + 80).ru() == 0);
+        qev(&root, "end", "q2", (pid, ps, t0 + 90));
+        put(&r2, &[row(t0, 60, "agent-a")]);
+        c2(t0).tick(|| Ok(Some("held-slot-1".into()))).unwrap();
+        qev(&r2, "start", "w1", (pid, ps, t0));
+        c2(t0).tk();
+        let r0 = &rows_of(&r2)[0];
+        assert!(r0.state == "queued" && r0.start == t0 + 1 && c2(t0).ru() == 0);
+        qev(&r2, "end", "w1", (pid, ps, t0));
+        for step in 1..3u64 {
+            let (k, t) = (format!("race{step}"), t0 + step);
+            c2(t)
+                .tick(|| {
+                    qev(&r2, "start", &k, (pid, ps, t));
+                    Ok(None)
+                })
+                .unwrap();
+            let r0 = &rows_of(&r2)[0];
+            assert!(r0.state == "queued" && r0.start == t + 1 && c2(t).ru() == 0);
+            qev(&r2, "end", &k, (pid, ps, t));
+        }
+        assert!(!inb(&td2).contains("granted"));
+        c2(t0 + 3).tk();
+        let r2s = c2(t0 + 3603).duty_state().unwrap()["rolling_2h_quiet_s"].as_u64();
+        assert!(rows_of(&r2)[0].state == "granted" && r2s.is_some_and(|s| s <= CAP_S));
+        let qlog = r2.join("quarry-quiet-pass.jsonl");
+        fs::set_permissions(&qlog, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(append_quarry(&r2, "start", "bad", (pid, ps, t0)).is_err());
+        fs::remove_file(&qlog).unwrap();
+        std::os::unix::fs::symlink(r2.join("quiet-slots.txt"), &qlog).unwrap();
+        assert!(append_quarry(&r2, "start", "bad", (pid, ps, t0)).is_err());
+    }
+
+    #[test]
+    fn rule_7_busy_quarry_rebooks_past_half_and_preserves_quiet_slot() {
+        let ((td, root), (_td2, r2)) = (setup(), setup());
+        let (cfg, t0) = (QuietConfig::default(), 1_796_460_000u64);
+        let (c, c2) = (|t| cx(&root, &cfg, t), |t| cx(&r2, &cfg, t));
+        let ph = |r: &Path| (read_act(r).phase, rows_of(r).len());
+        let mut r0 = row(t0, 20, "agent-a");
+        r0.priority = "P0".into();
+        put(&root, &[r0]);
+        c(t0).tk();
+        qspan(&root, "q50", t0 + 100, t0 + 700);
+        c(t0 + 700).tk();
+        assert_eq!(ph(&root), ("issued".into(), 1));
+        qspan(&root, "q51", t0 + 700, t0 + 701);
+        c(t0 + 701).tk();
+        let (rs, ok) = (rows_of(&root), inb(&td).contains("[quiet-ended:"));
+        assert!(read_act(&root).phase == "ended" && c(t0 + 701).ru() == 0 && rs.len() == 2);
+        assert!(rs[1].state == "queued" && rs[1].start == t0 + 701 && rs[1].minutes == 20);
+        assert!(rs[1].priority == "P0" && rs[1].kind == "tier2-gate" && ok);
+        c(t0 + 731).tk();
+        c(t0 + 2501).tk();
+        assert!(rows_of(&root).len() == 2 && rows_of(&root)[1].state == "granted");
+        put(&r2, &[row(t0, 20, "agent-a")]);
+        c2(t0).tk();
+        qspan(&r2, "qfin", t0 + 580, t0 + 1200);
+        c2(t0 + 1170).tk();
+        assert_eq!(ph(&r2), ("issued".into(), 1));
+        c2(t0 + 1200).tk();
+        assert_eq!(ph(&r2), ("ended".into(), 2));
+        c2(t0 + 1230).tk();
+        assert_eq!(rows_of(&r2).len(), 2);
+    }
+
+    #[test]
+    fn rule_7_day_replay_zero_quarry_overlap_and_busy_rebook_and_cli() {
+        let (_td, root) = setup();
+        let (cfg, t0) = (QuietConfig::default(), 1_796_470_020u64);
+        fs::write(root.join("priority-roots"), "/work/quarry\n").unwrap();
+        let mut sc = SlotConfig::default();
+        sc.quiet.fleet_state_dir = Some(root.clone());
+        let q = [(300u64, 1140u64), (2700, 3000), (5400, 6000)];
+        let init = [row(t0, 20, "agent-a"), row(t0 + 2800, 20, "agent-b")];
+        put(&root, &init);
+        let qt = mk_ticket(1, "run", "/work/quarry/app", "cargo test");
+        let ap = root.join("heavy-read-state/quiet/active.json");
+        let (mut ids, hit) = (HashSet::new(), |s, e, t| t >= t0 + s && t < t0 + e);
+        for t in (t0..=t0 + 10_800).step_by(60) {
+            for (i, &(qs, qe)) in q.iter().enumerate() {
+                if t == t0 + qs || t == t0 + qe {
+                    let e = if t == t0 + qs { "start" } else { "end" };
+                    qev(&root, e, &format!("d{i}"), ((i + 10) as u32, None, t));
+                }
+            }
+            let al = |p: u32, _: Option<u64>| hit(q[p as usize - 10].0, q[p as usize - 10].1, t);
+            let mut ctx = cx(&root, &cfg, t);
+            ctx.alive = &al;
+            ctx.tk();
+            let pol = super::super::legacy::policy(&sc).unwrap();
+            let rk = super::super::rank([&qt], &pol, t * super::super::SECOND);
+            assert!(!rk[0].slots.is_empty());
+            if let Ok(Some(a)) = read_json::<GrantRecord>(&ap) {
+                let busy = q.iter().any(|&(s, e)| hit(s, e, t));
+                assert!(a.phase != "issued" || !ids.insert(a.id) || !busy);
+            }
+        }
+        let rs = rows_of(&root);
+        assert!(rs.len() >= 3 && rs.iter().filter(|r| r.state == "granted").count() >= 3);
+        let c_end = cx(&root, &cfg, t0 + 10_800);
+        let m = merge_spans(&c_end.spans_and_active(None).unwrap().0);
+        for t in (t0..=t0 + 10_800).step_by(60) {
+            assert!(overlap(&m, t - WINDOW_S, t) <= CAP_S);
+        }
+        let (rd, pid) = (root.display(), std::process::id());
+        let go = |s: &str| run(None, &ws(s));
+        let kw = format!("--dir {rd} --run-key k9 --pid {pid} --cwd /work/quarry/x");
+        assert_eq!(go(&format!("record-start {kw} --now 500")).unwrap(), 0);
+        assert_eq!(go(&format!("record-end {kw} --now 520")).unwrap(), 0);
+        let ov = |a, b, f| go(&format!("quarry-overlap {a} {b} --dir {rd} {f}"));
+        assert!(ov(500, 600, "--now 600 --json") == Ok(1) && ov(600, 700, "--now 700") == Ok(0));
+        assert_eq!(ov(700, 600, "").unwrap_err().0, 2);
+    }
+
+    #[test]
+    fn rule_7_pre_grant_quarry_in_now_min_has_zero_overlap_or_rebook() {
+        let ((_td, root), (_td2, r2)) = (setup(), setup());
+        let (cfg, t0) = (QuietConfig::default(), 1_796_460_000u64);
+        let (c, c2) = (|t| cx(&root, &cfg, t), |t| cx(&r2, &cfg, t));
+        qspan(&root, "qpre", t0, t0 + 40);
+        qspan(&r2, "qpre2", t0, t0 + 40);
+        put(&root, &[row(t0, 1, "agent-a")]);
+        c(t0 + 45).tk();
+        let a = read_act(&root);
+        assert!(a.phase == "issued" && a.start == t0 + 45 && a.end == t0 + 105);
+        assert_eq!(c(t0 + 45).quarry(a.start, a.end).unwrap().1, 0);
+        c(t0 + 50).tk();
+        assert!(read_act(&root).phase == "issued" && rows_of(&root).len() == 1);
+        let r41 = [row(t0 + 41, 1, "a")];
+        let ch = choose(&r41, &[], None, (false, false, t0 + 40), t0 + 45);
+        assert!(ch == Some((0, t0 + 41)) && c2(t0 + 45).ok(1, "agent-a", t0).0 == 0);
+        c2(t0 + 50).tk();
+        assert!(read_act(&r2).phase == "issued" && rows_of(&r2).is_empty());
+    }
+
+    #[test]
+    fn rule_7_dead_unclosed_quarry_retains_contamination_without_blocking_future_grants() {
+        let (_td, root) = setup();
+        let (cfg, t0, pid) = (QuietConfig::default(), 1_796_461_000u64, std::process::id());
+        let ps = super::super::proc_start(pid).unwrap();
+        let c = |t| cx(&root, &cfg, t);
+        put(&root, &[row(t0, 20, "agent-a")]);
+        c(t0).tk();
+        qev(&root, "start", "killed", (pid, ps.map(|x| x + 1), t0 + 100));
+        let (e, d, n) = (t0 + 1200, root.display(), t0 + 150);
+        assert_eq!(c(n).quarry(t0, e).unwrap(), (false, 1, 1, t0 + 101, 1));
+        let cmd = format!("quarry-overlap {t0} {e} --dir {d} --now {n} --json");
+        assert_eq!(run(None, &ws(&cmd)).unwrap(), 1);
+        c(n).tk();
+        assert!(read_act(&root).phase == "ended" && rows_of(&root).len() == 2);
+        c(t0 + 2000).tk();
+        assert_eq!(rows_of(&root)[1].state, "granted");
+    }
+
+    #[test]
+    fn rule_7_rebook_interruption_recovers_without_loss_or_duplication() {
+        let ((_td, root), (_td2, r2)) = (setup(), setup());
+        let (cfg, t0) = (QuietConfig::default(), 1_796_462_000u64);
+        let (c, c2) = (|t| cx(&root, &cfg, t), |t| cx(&r2, &cfg, t));
+        for r in [&root, &r2] {
+            put(r, &[row(t0, 20, "agent-a")]);
+            cx(r, &cfg, t0).tk();
+            qspan(r, "qb", t0 + 100, t0 + 701);
+        }
+        let (st, act) = (root.join("heavy-read-state/quiet"), read_act(&root));
+        let (mut rs, bad) = (rows_of(&root), root.join("quiet-slots.txt/x"));
+        let e = c(t0 + 701).rebook_busy((&st, &bad), Some(&act), &mut rs);
+        let (a1, n) = (read_act(&root), rows_of(&root).len());
+        assert!(e.is_err() && n == 1 && a1.phase == "issued" && a1.rebook_start == Some(t0 + 701));
+        let (rc, v) = c(t0 + 3100).ok(20, "agent-b", t0 + 3100);
+        assert!(rc == 4 && v["reason"] == "rebook-pending" && read_act(&root).id == act.id);
+        c(t0 + 3130).tk();
+        c(t0 + 3160).tk();
+        let (gp, rs) = (st.join("grants").join(&act.id), rows_of(&root));
+        let g1: GrantRecord = read_json(&gp).unwrap().unwrap();
+        assert!(g1.phase == "ended" && g1.rebook_start.is_none() && rs.len() == 2);
+        assert!(rs[1].agent == "agent-a" && rs[1].state == "granted");
+        let (mut a2, g2) = (read_act(&r2), r2.join("heavy-read-state/quiet"));
+        a2.rebook_start = Some(t0 + 701);
+        save_json(&g2.join("grants").join(&a2.id), &a2).unwrap();
+        save_json(&g2.join("active.json"), &a2).unwrap();
+        let rs2 = [rows_of(&r2)[0].clone(), row(t0 + 701, 20, "agent-a")];
+        put(&r2, &rs2);
+        c2(t0 + 731).tk();
+        let (a2, r2u) = (read_act(&r2), c2(t0 + 731).ru());
+        assert!(a2.phase == "ended" && r2u == 0 && rows_of(&r2).len() == 2);
+    }
+
+    #[test]
+    fn rule_7_phase3_revalidates_quarry_closed_during_drain() {
+        let (td, root) = setup();
+        let (cfg, t0) = (QuietConfig::default(), 1_796_463_000u64);
+        let (c, clk) = (|t| cx(&root, &cfg, t), std::cell::Cell::new(t0));
+        let now_f = || clk.get();
+        put(&root, &[row(t0, 20, "agent-a")]);
+        let mut ctx = c(t0);
+        ctx.clock = Some(&now_f);
+        ctx.tick(|| {
+            qspan(&root, "qdr", t0 + 2, t0 + 8);
+            clk.set(t0 + 10);
+            Ok(None)
+        })
+        .unwrap();
+        let (r0, g) = (&rows_of(&root)[0], inb(&td).contains("granted"));
+        assert!(r0.state == "queued" && r0.start == t0 + 11 && c(t0 + 10).ru() == 0 && !g);
+        c(t0 + 1860).tk();
+        let a = read_act(&root);
+        let q = c(t0 + 1860).quarry(a.start, a.end).unwrap().1;
+        assert!(a.phase == "issued" && a.start == t0 + 1860 && q == 0);
     }
 }

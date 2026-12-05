@@ -216,9 +216,23 @@ Fleet/experimental quiet-slot scheduling lives under `slot quiet` (Linux-only,
 hidden from user `--help`; chosen inside `eon-agent` over external Python/shell
 scripts so native `slot run` and legacy fleet helpers share one lock-safe policy).
 Duty-cycle invariants are fixed in policy (30 min minimum open gap, 50% rolling
-2-hour cap, 60 min max booking, 900 s drain timeout, 9 canonical timing kinds);
-optional `[slots.quiet]` configures absolute `fleet_state_dir`, `priority_roots`,
-and `wake_command`.
+2-hour cap, 60 min max booking, 900 s drain timeout, 9 canonical timing kinds,
+and Rule 7 Quarry protection: `record-start`/`record-end`/`quarry-overlap` via
+owner-only `quarry-quiet-pass.jsonl`, zero-overlap quiet issuance with Phase 3
+post-drain interval revalidation, and early end + single rebook past 50% Quarry
+overlap). `record-start` fails closed before execution if the Quarry log cannot
+be safely appended (unwritable, loose mode, or symlink); `record-end` surfaces
+errors on stderr without masking the command's exit status. Unclosed Quarry
+entries whose PID is no longer live do not hold future grants as active, but
+retain recorded-start contamination (`[start, start + 1)`) and report `unclosed`
+in `quarry-overlap` (and trigger a single rebook for unknown-duration
+contamination). Rebooking persists a recoverable `rebook_start` intent on the
+grant record and writes the replacement to `quiet-slots.txt` before marking the
+grant `"ended"`, so interruption between writes recovers without loss or
+duplication. Optional `[slots.quiet]` configures absolute `fleet_state_dir`,
+`priority_roots`, and `wake_command`. `load-repro check` accepts optional
+`--cwd DIR` (fleet/experimental) to pass `ordinary` runs under `priority-roots`
+through `quiet-until` only while preserving pressure/load holds.
 
 ## Configuration
 

@@ -565,7 +565,7 @@ impl Drop for Pending {
     }
 }
 
-struct Slots<'a> {
+pub(crate) struct Slots<'a> {
     config: &'a SlotConfig,
     config_file: Option<&'a Path>,
     /// The host program's name, for message lines.
@@ -1161,6 +1161,10 @@ fn run_queued(mut slots: Slots<'_>, options: &RunOptions<'_>) -> Result<u8, Fail
                     slots.failure(&holder.ticket, format!("grant slot {slot}: {e}"))
                 })?;
                 slots.log("grant", &holder.ticket, Some(slot), None);
+                quiet::record_job(slots.config, "start", &holder).map_err(|e| {
+                    let _ = fs::remove_file(&path);
+                    slots.failure(&holder.ticket, format!("quarry record-start: {e}"))
+                })?;
                 drop(pending);
                 break (holder, lock, holder_lock);
             }
@@ -1214,6 +1218,10 @@ fn run_queued(mut slots: Slots<'_>, options: &RunOptions<'_>) -> Result<u8, Fail
             Some(slot),
             Some(status.as_ref().map_or_else(|error| error.0, |code| *code)),
         );
+        if let Err(e) = quiet::record_job(slots.config, "end", &holder) {
+            let p = slots.program;
+            let _ = writeln!(io::stderr(), "{p} slot: quarry record-end: {e}");
+        }
         let removed = fs::remove_file(slots.holder_path(slot));
         drop(holder_lock);
         drop(slot_lock);
@@ -1388,7 +1396,7 @@ pub(crate) fn run_with_config_file(
         }
         Options::Run(options) => run_queued(slots, &options),
         Options::List { json } => list(slots, json, observed_flocks, io::stdout().lock()),
-        Options::Quiet(args) => quiet::run(&slots, args),
+        Options::Quiet(args) => quiet::run(Some(&slots), args),
     }
 }
 
@@ -1709,5 +1717,48 @@ mod tests {
         let ranked = rank([&legacy_tickets[0], &native], &policy, 3000);
         assert_eq!(first_for_slot(&ranked, 1).unwrap().queued_ns, 2000);
         assert_eq!(first_for_slot(&ranked, 2).unwrap().queued_ns, 2000);
+    }
+
+    #[test]
+    fn native_slot_records_quarry_lifecycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let fleet = dir.path().join("fleet");
+        fs::create_dir_all(&fleet).unwrap();
+        let (d, f) = (dir.path().display(), fleet.display());
+        let c = std::env::current_dir().unwrap();
+        let toml = format!(
+            "state_file='{d}/state/anchor'\nlog_file='{d}/log.jsonl'\n[slots.quiet]\nfleet_state_dir='{f}'\npriority_roots=['{}']\n\
+             [[backends]]\nname='b'\nroles=['implement']\nguard=['false']\nallow_unknown_quota=true\n\
+             [backends.commands]\nmedium=['false','{{prompt}}']\nhigh=['false','{{prompt}}']\n",
+            c.display()
+        );
+        let mut cfg = Config::parse(&toml, "rota").unwrap();
+        let sess = |_: std::time::Instant| Err("none".into());
+        let (host, argv) = (crate::cli::Host::rota(&sess), vec!["true".into()]);
+        let go = |c: &Config, argv: &[String]| {
+            let o = RunOptions {
+                class: Some("run"),
+                front: false,
+                quiet_exempt: false,
+                argv,
+            };
+            run_with_config_file(c, Options::Run(o), &host, None)
+        };
+        assert_eq!(go(&cfg, &argv).unwrap(), 0);
+        let qlog = fleet.join("quarry-quiet-pass.jsonl");
+        let txt = fs::read_to_string(&qlog).unwrap();
+        let p = |l| serde_json::from_str::<Value>(l).unwrap();
+        let evs: Vec<_> = txt.lines().map(p).collect();
+        assert!(evs.len() == 2 && evs[0]["event"] == "start" && evs[1]["event"] == "end");
+        assert!(evs[0]["run_key"] == evs[1]["run_key"] && evs[0]["proc_start"].as_u64().is_some());
+        let sent = dir.path().join("no-rec");
+        let mode = std::os::unix::fs::PermissionsExt::from_mode;
+        let sh = vec!["sh".into(), "-c".into(), format!(": > {}", sent.display())];
+        fs::set_permissions(&qlog, mode(0o400)).unwrap();
+        assert!(go(&cfg, &sh).unwrap_err().0 == 1 && !sent.exists());
+        cfg.slots.quiet.priority_roots = vec![PathBuf::from("/nonexistent/quarry-other")];
+        let ok = go(&cfg, &argv).unwrap() == 0;
+        assert!(ok && fs::read_to_string(&qlog).unwrap().lines().count() == 2);
+        fs::set_permissions(&qlog, mode(0o600)).unwrap();
     }
 }

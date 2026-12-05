@@ -235,7 +235,7 @@ fn supervise_loop(
 fn help(program: &str) -> String {
     format!(
         "Fleet/experimental (hidden from user help).\n\
-         Usage: {program} load-repro check --dir DIR [--class ordinary|load-repro|quiet-exempt] [--now EPOCH] [--proc-root DIR]\n       \
+         Usage: {program} load-repro check --dir DIR [--class ordinary|load-repro|quiet-exempt] [--cwd DIR] [--now EPOCH] [--proc-root DIR]\n       \
                 {program} load-repro run --dir DIR [--spinners N|auto] [--poll-ms MS] [--admitted] -- COMMAND..."
     )
 }
@@ -255,8 +255,8 @@ pub(crate) fn cli(args: &[String], program: &str) -> Result<u8, Failure> {
     let Some((sub, mut rest)) = args.split_first() else {
         return Err((2, usage));
     };
-    let (mut dir, mut class, mut now, mut proc_root) =
-        (None, Class::LoadRepro, None, PathBuf::from("/proc"));
+    let (mut dir, mut class, mut cwd, mut now, mut proc_root) =
+        (None, Class::LoadRepro, None, None, PathBuf::from("/proc"));
     let (mut spinners, mut poll_ms, mut admitted, mut argv) = (0usize, 500u64, false, &[][..]);
     while let Some((arg, tail)) = rest.split_first() {
         rest = tail;
@@ -270,6 +270,7 @@ pub(crate) fn cli(args: &[String], program: &str) -> Result<u8, Failure> {
                     _ => return Err((2, usage)),
                 }
             }
+            ("check", "--cwd") => cwd = Some(next_arg(&mut rest, &usage)?.to_owned()),
             ("check", "--now") => {
                 now = Some(
                     next_arg(&mut rest, &usage)?
@@ -315,7 +316,10 @@ pub(crate) fn cli(args: &[String], program: &str) -> Result<u8, Failure> {
     };
     if sub == "check" {
         let (ts, pol, p) = observe().map_err(|e: io::Error| (2, e.to_string()))?;
-        if let Err(reason) = evaluate_admission(class, ts, &pol, Some(&p)) {
+        let prio = class == Class::Ordinary
+            && super::quiet::is_quarry_cwd(&Default::default(), &dir, cwd.as_deref());
+        let eff = if prio { Class::QuietExempt } else { class };
+        if let Err(reason) = evaluate_admission(eff, ts, &pol, Some(&p)) {
             let _ = writeln!(io::stderr(), "{program} load-repro: held ({reason})");
             return Ok(1);
         }
@@ -522,5 +526,38 @@ mod tests {
             .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn ordinary_under_priority_root_bypasses_quiet_hold_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let (st, pr) = (dir.path().join("st"), dir.path().join("pr"));
+        fs::create_dir_all(pr.join("pressure")).unwrap();
+        fs::create_dir_all(&st).unwrap();
+        let wproc = |mem: u64| {
+            let ok = "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n";
+            fs::write(pr.join("meminfo"), format!("MemAvailable: {mem} kB\n")).unwrap();
+            fs::write(pr.join("pressure/io"), ok).unwrap();
+            fs::write(pr.join("pressure/memory"), ok).unwrap();
+        };
+        wproc(8 * 1024 * 1024);
+        fs::write(st.join("quiet-until"), "200\n").unwrap();
+        let (sd, pd) = (st.display(), pr.display());
+        let chk = |cwd: &str| {
+            let s =
+                format!("check --dir {sd} --class ordinary --cwd {cwd} --now 100 --proc-root {pd}");
+            let a: Vec<String> = s.split_whitespace().map(Into::into).collect();
+            cli(&a, "rota").unwrap()
+        };
+        assert_eq!(chk("/work/quarry/app"), 1);
+        fs::write(st.join("priority-roots"), "/work/quarry\n").unwrap();
+        assert!(chk("/work/quarry/app") == 0 && chk("/work/quarry-neighbor/app") == 1);
+        for f in ["load-hold-until", "pressure-hold-until"] {
+            fs::write(st.join(f), "200\n").unwrap();
+            assert_eq!(chk("/work/quarry/app"), 1, "{f}");
+            fs::remove_file(st.join(f)).unwrap();
+        }
+        wproc(5 * 1024 * 1024);
+        assert_eq!(chk("/work/quarry/app"), 1);
     }
 }

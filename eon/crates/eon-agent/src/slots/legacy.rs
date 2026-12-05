@@ -17,6 +17,11 @@ fn abs_paths(text: Option<String>) -> Vec<PathBuf> {
     })
 }
 
+pub(super) fn priority_roots(c: &SlotConfig, dir: Option<&Path>) -> Vec<PathBuf> {
+    let f = dir.and_then(|d| fs::read_to_string(d.join("priority-roots")).ok());
+    [c.quiet.priority_roots.clone(), abs_paths(f)].concat()
+}
+
 pub(super) fn policy(config: &SlotConfig) -> io::Result<Policy<'_>> {
     policy_with(config, load_repro::read_proc_pressure)
 }
@@ -38,8 +43,7 @@ pub(super) fn policy_with(
         (None, None) => load_repro::PolicyState::default(),
     };
     let pressure = dir.map(|_| read_pressure()).transpose()?;
-    let mut priority_roots = config.quiet.priority_roots.clone();
-    priority_roots.extend(abs_paths(read(fleet, "priority-roots")));
+    let priority_roots = priority_roots(config, fleet);
     Ok(Policy {
         config,
         extra_until: number("extra-slot-until").unwrap_or_default(),
