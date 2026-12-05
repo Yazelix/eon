@@ -60,7 +60,7 @@ render thread. Adapter identity is captured once, only on the enabled path.
 Clean shutdown queues the footer, drains and flushes it; crashes can lose buffered
 rows. Open/write errors report once on stderr and stop logging. Check for errors,
 nonzero `dropped`, and missing start/footer/rows before using a log for measurements. The
-diagnostic itself has overhead; compare enabled and disabled runs in a quiet slot.
+diagnostic itself has overhead; compare enabled and disabled runs in a pre-release quiet window (or a pinned under-load run per `docs/DEVELOPMENT.md#when-a-run-needs-a-quiet-window`).
 Relative paths resolve against Venus's working directory; an absolute path avoids
 ambiguity. Draining the writer on clean exit can delay shutdown if its filesystem
 stalls. Use local disposable storage for measurement.

@@ -62,7 +62,7 @@ only for tests.
 | File | Sites | Allowances | Why |
 | --- | --- | --- | --- |
 | `eon/tools/eon-bench/src/lib.rs` | none | mod sys | Declares the benchmark's system module. |
-| `eon/tools/eon-bench/src/sys.rs` | 6 blocks, 2 test blocks | none | Session setup before `exec`, signal handlers, `getrusage`, and the macOS load average. |
+| `eon/tools/eon-bench/src/sys.rs` | 9 blocks, 2 test blocks | none | Session setup before `exec`, signal handlers, `getrusage`, Linux `perf_event_open`, macOS `proc_listchildpids`, `proc_pid_rusage` and the macOS load average. |
 | `lab/mac-proof/src/mac.rs` | 33 blocks, 1 extern block | extern block, in fn backdrop: 2 statements, in fn configure: 4 statements, in fn configure_mirror: 6 statements, in fn displays: 1 statement, in fn modes: 3 statements, in fn virtual_display: 15 statements, in fn windows: 2 statements | The macOS proof harness: Objective-C messages to the private virtual-display classes, CoreGraphics display configuration, and libdispatch. |
 
 ## Kept by choice

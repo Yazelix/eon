@@ -28,6 +28,7 @@ mod suite;
 mod sys;
 pub mod terminals;
 mod vtebench;
+mod work;
 pub mod writer;
 
 /// Resolves the monotonic clock before anything is timed: rustix finds the

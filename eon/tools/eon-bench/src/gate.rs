@@ -16,8 +16,14 @@ mod power;
 mod preflight;
 
 type Result<T = ()> = std::result::Result<T, String>;
+const SCHEMA: u64 = 2;
 const SAMPLES: u64 = 10;
 const WARMUPS: u64 = 2;
+const DEFAULT_MAX_LOAD: f64 = 16.0;
+const WALL_REGRESSION_RATIO: f64 = 1.25;
+const WORK_FLAT_RATIO: f64 = 1.02;
+const ORBIT_WORK_BUDGET: f64 = 1.05;
+const TERMINALS_WORK_BUDGET: f64 = 1.10;
 const USAGE: &str = "usage: eon-bench gate --baseline FILE --eon PATH --source-tree HASH [--record-baseline] [--out NEW_DIR] [--orbit PATH] [--cpus LIST] [--max-load LOAD]";
 
 pub struct Options {
@@ -39,7 +45,7 @@ pub fn options(args: &[String]) -> Result<Options> {
         match flag.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "{USAGE}\n\nRuns all six corpora through Orbit detached/attached, then Eon's six\nrender-enabled completion workloads on private Sway (lavapipe, 80x24).\n10 samples after 2 warmups per cell, 10 kitten repetitions.\nUse a release bench and pass the Eon and Orbit from the declared tree. No desktop/profile access or build during timing.\n\nA valid comparison measures two complete runs. Fails if the SAME cell's p50\nAND nearest-rank p95 both exceed baseline by MORE than 25% in BOTH runs.\nIncomplete or mismatched evidence fails. This is not pixel/frame latency.\n\n--record-baseline records one complete run; FILE must not exist. Recording\nrequires --cpus; comparisons inherit its CPU set and load ceiling unless\nexplicitly supplied (they must match). Other conditions must also match.\nAC state is recorded before/after every run; missing, changed or baseline-\nmismatched Mains power invalidates timing.\nWithout --out, creates a fresh directory under ~/.cache/eon-bench/.\nExit 0: pass/recorded; 1: regression or invalid run; 2: usage.\nLinux only until a display suite and baseline exist on another platform."
+                    "{USAGE}\n\nRuns all six corpora through Orbit detached/attached, then Eon's six\nrender-enabled completion workloads on private Sway (lavapipe, 80x24).\n10 samples after 2 warmups per cell, 10 kitten repetitions.\nUse a release bench and pass the Eon and Orbit from the declared tree. No desktop/profile access or build during timing.\n\nSchema 2 requires pinned OS instruction work counters (work_instructions) on\nevery sample. A comparison runs Round 1 and stops early (PASS) when zero cells\nflag. A cell flags on wall-clock (p50 AND nearest-rank p95 > 1.25x baseline)\nor work counter (work_instructions_p50 > 1.05x Orbit or > 1.10x Terminals).\nWhen any cell flags in Round 1, Round 2 runs once to confirm; a noisy Round-1\nwall flag with flat work counter (<= 1.02x) clears if Round 2 is clean. Fails\nwhen the SAME cell confirms wall or work regression in both rounds.\nIncomplete, unpinned/mixed-PMU or mismatched evidence fails. Not pixel latency.\n\n--record-baseline records one complete run; FILE must not exist. Recording\nrequires --cpus (single hybrid PMU subset on hybrid hosts) and defaults\n--max-load to 16; comparisons inherit its CPU set and load ceiling unless\nexplicitly supplied (they must match). Other conditions must also match.\nAC state is recorded before/after every run; missing, changed or baseline-\nmismatched Mains power invalidates timing.\nWithout --out, creates a fresh directory under ~/.cache/eon-bench/.\nExit 0: pass/recorded; 1: regression or invalid run; 2: usage.\nLinux only until a display suite and baseline exist on another platform."
                 );
                 return Err(String::new());
             }
@@ -114,38 +120,111 @@ fn machine() -> Result<String> {
 }
 
 #[derive(Debug, PartialEq)]
-struct Timing {
+struct CellMetrics {
     p50: f64,
     p95: f64,
+    work_p50: f64,
+    work_p95: f64,
 }
-fn timing(v: &Value) -> Result<Timing> {
-    let number = |key| {
-        field(v, key)?
+fn cell_metrics(v: &Value) -> Result<CellMetrics> {
+    let num = |k| {
+        field(v, k)?
             .as_f64()
             .filter(|n| n.is_finite() && *n > 0.0)
-            .ok_or(format!("invalid {key}"))
+            .ok_or(format!("invalid {k}"))
     };
-    let t = Timing {
-        p50: number("p50")?,
-        p95: number("p95")?,
-    };
-    if field(v, "n")?.as_u64() != Some(SAMPLES) || t.p95 < t.p50 {
+    let (p50, p95, wp50, wp95) = (
+        num("p50")?,
+        num("p95")?,
+        num("work_instructions_p50")?,
+        num("work_instructions_p95")?,
+    );
+    if field(v, "n")?.as_u64() != Some(SAMPLES) || p95 < p50 || wp95 < wp50 {
         return Err("invalid sample count/percentiles".into());
     }
-    Ok(t)
+    Ok(CellMetrics {
+        p50,
+        p95,
+        work_p50: wp50,
+        work_p95: wp95,
+    })
 }
-fn regressed(base: &Timing, runs: [&Timing; 2]) -> bool {
-    runs.iter()
-        .all(|t| t.p50 > base.p50 * 1.25 && t.p95 > base.p95 * 1.25)
+fn flags(key: &str, base: &CellMetrics, run: &CellMetrics) -> (bool, bool, bool) {
+    let budget = if key.starts_with("orbit/") {
+        ORBIT_WORK_BUDGET
+    } else {
+        TERMINALS_WORK_BUDGET
+    };
+    (
+        run.p50 > base.p50 * WALL_REGRESSION_RATIO && run.p95 > base.p95 * WALL_REGRESSION_RATIO,
+        run.work_p50 > base.work_p50 * budget,
+        run.work_p50 <= base.work_p50 * WORK_FLAT_RATIO,
+    )
 }
-fn cells(snapshot: &Value) -> Result<BTreeMap<String, Timing>> {
+#[derive(Default)]
+struct GateOutcome {
+    runs: Vec<Value>,
+    regressions: Vec<String>,
+    work_regressions: Vec<String>,
+    noise_cleared: Vec<String>,
+}
+impl GateOutcome {
+    fn early_stop(&self) -> bool {
+        self.runs.len() == 1
+    }
+    fn failure(&self) -> Option<&'static str> {
+        match (
+            self.regressions.is_empty(),
+            self.work_regressions.is_empty(),
+        ) {
+            (true, true) => None,
+            (false, true) => Some("confirmed timing regression; see result.json"),
+            (true, false) => Some("confirmed work-counter regression; see result.json"),
+            (false, false) => Some("confirmed timing and work-counter regression; see result.json"),
+        }
+    }
+}
+fn evaluate_gate(
+    baseline: &BTreeMap<String, CellMetrics>,
+    mut run_round: impl FnMut(u64) -> Result<Value>,
+) -> Result<GateOutcome> {
+    let run1 = run_round(1)?;
+    let r1 = cells(&run1)?;
+    let mut out = GateOutcome {
+        runs: vec![run1],
+        ..Default::default()
+    };
+    if !baseline
+        .iter()
+        .any(|(k, b)| matches!(flags(k, b, &r1[k]), (true, _, _) | (_, true, _)))
+    {
+        return Ok(out);
+    }
+    let run2 = run_round(2)?;
+    let r2 = cells(&run2)?;
+    out.runs.push(run2);
+    for (k, b) in baseline {
+        let ((w1, k1, flat1), (w2, k2, _)) = (flags(k, b, &r1[k]), flags(k, b, &r2[k]));
+        if w1 && w2 {
+            out.regressions.push(k.clone());
+        }
+        if k1 && k2 {
+            out.work_regressions.push(k.clone());
+        }
+        if w1 && flat1 && !w2 && !k2 {
+            out.noise_cleared.push(k.clone());
+        }
+    }
+    Ok(out)
+}
+fn cells(snapshot: &Value) -> Result<BTreeMap<String, CellMetrics>> {
     let mut result = BTreeMap::new();
     for cell in field(snapshot, "cells")?
         .as_array()
         .ok_or("cells is not an array")?
     {
         let key = text(cell, "key")?.to_owned();
-        if result.insert(key.clone(), timing(cell)?).is_some() {
+        if result.insert(key.clone(), cell_metrics(cell)?).is_some() {
             return Err(format!("duplicate cell {key}"));
         }
     }
@@ -306,13 +385,27 @@ fn snapshot(results: &[Value], machine_id: &str) -> Result<Value> {
             {
                 return Err(format!("changed corpus {key}"));
             }
-            let times = cell.samples.iter().map(|s| s.seconds).collect::<Vec<_>>();
+            let times: Vec<_> = cell.samples.iter().map(|s| s.seconds).collect();
             let stats = Summary::of(&times).ok_or("empty cell")?;
+            let work: Vec<_> = cell
+                .samples
+                .iter()
+                .map(|s| {
+                    s.counters
+                        .iter()
+                        .find(|(k, v)| k == "work_instructions" && *v > 0)
+                        .map(|(_, v)| *v as f64)
+                })
+                .collect::<Option<_>>()
+                .ok_or_else(|| format!("missing or zero work_instructions in {suite}/{key}"))?;
+            let work_stats = Summary::of(&work).ok_or("empty cell")?;
             measured_cells.push(object([
                 ("key", format!("{suite}/{key}").into()),
                 ("n", SAMPLES.into()),
                 ("p50", stats.median.into()),
                 ("p95", stats.p95.into()),
+                ("work_instructions_p50", work_stats.median.into()),
+                ("work_instructions_p95", work_stats.p95.into()),
             ]));
         }
         conditions.push((suite.to_owned(), fixed_conditions(suite, raw)?));
@@ -329,7 +422,7 @@ fn snapshot(results: &[Value], machine_id: &str) -> Result<Value> {
         })
         .collect::<Result<Vec<_>>>()?;
     let result = object([
-        ("schema", 1u64.into()),
+        ("schema", SCHEMA.into()),
         ("tool", "eon-bench-gate".into()),
         ("machine", machine_id.into()),
         ("conditions", Value::Object(conditions)),
@@ -338,6 +431,17 @@ fn snapshot(results: &[Value], machine_id: &str) -> Result<Value> {
     ]);
     cells(&result)?;
     Ok(result)
+}
+
+fn check_baseline_schema(b: &Value) -> Result {
+    if text(b, "tool")? != "eon-bench-gate" {
+        return Err("unsupported gate baseline".into());
+    }
+    match field(b, "schema")?.as_u64() {
+        Some(SCHEMA) => Ok(()),
+        Some(1) => Err("baseline uses schema 1 (pre-work-counter format); record a schema 2 baseline with --record-baseline".into()),
+        _ => Err("unsupported gate baseline schema; record a schema 2 baseline with --record-baseline".into()),
+    }
 }
 
 pub fn run(options: &Options) -> Result {
@@ -349,9 +453,7 @@ pub fn run(options: &Options) -> Result {
         None
     } else {
         let b = read(&options.baseline)?;
-        if field(&b, "schema")?.as_u64() != Some(1) || text(&b, "tool")? != "eon-bench-gate" {
-            return Err("unsupported gate baseline".into());
-        }
+        check_baseline_schema(&b)?;
         if text(&b, "machine")? != machine()? {
             return Err(
                 "baseline belongs to another machine; record from the parent revision here first"
@@ -393,9 +495,7 @@ pub fn run(options: &Options) -> Result {
     let max_load = options.max_load.clone().map_or_else(
         || {
             if options.record {
-                Ok((environment::cpus_online() as f64 / 4.0)
-                    .max(1.0)
-                    .to_string())
+                Ok(DEFAULT_MAX_LOAD.to_string())
             } else {
                 inherited("max_load")
             }
@@ -407,6 +507,8 @@ pub fn run(options: &Options) -> Result {
         return Err("no CPUs".into());
     }
     environment::pin(&parsed_cpus)?;
+    #[cfg(target_os = "linux")]
+    crate::work::probe_self(&parsed_cpus)?;
     if environment::build()?.profile != "release" {
         return Err("timing requires a release eon-bench".into());
     }
@@ -420,9 +522,7 @@ pub fn run(options: &Options) -> Result {
         check_conditions(&current_conditions, field(b, "conditions")?)?;
     }
     let machine_id = machine()?;
-    let mut runs = Vec::new();
-
-    for round in 1..=if options.record { 1 } else { 2 } {
+    let run_round = |round: u64| -> Result<Value> {
         let (results, ac_power) = power::measure(
             Path::new("/sys/class/power_supply"),
             &options.out.join(format!("run-{round}-power.json")),
@@ -502,10 +602,10 @@ pub fn run(options: &Options) -> Result {
             current.to_pretty(),
         )
         .map_err(error)?;
-        runs.push(current);
-    }
+        Ok(current)
+    };
     if options.record {
-        let mut b = runs.remove(0);
+        let mut b = run_round(1)?;
         if let Value::Object(fields) = &mut b {
             fields.extend([
                 ("source_tree".into(), options.tree.as_str().into()),
@@ -521,34 +621,33 @@ pub fn run(options: &Options) -> Result {
         println!("baseline: {}", options.baseline.display());
         return Ok(());
     }
-    let b = cells(baseline.as_ref().unwrap())?;
-    let first = cells(&runs[0])?;
-    let second = cells(&runs[1])?;
-    let mut regressions = Vec::new();
-    for (key, base) in &b {
-        let a = first.get(key).ok_or(format!("run 1 missing {key}"))?;
-        let c = second.get(key).ok_or(format!("run 2 missing {key}"))?;
-        if regressed(base, [a, c]) {
-            regressions.push(Value::from(key.as_str()));
-        }
-    }
-    let pass = regressions.is_empty();
+    let base_cells = cells(baseline.as_ref().unwrap())?;
+    let outcome = evaluate_gate(&base_cells, run_round)?;
+    let failure = outcome.failure();
+    let pass = failure.is_none();
+    let arr = |ks: &[String]| Value::Array(ks.iter().map(|k| Value::from(k.as_str())).collect());
     let result = object([
-        ("schema", 1u64.into()),
+        ("schema", SCHEMA.into()),
         ("tool", "eon-bench-gate".into()),
         ("baseline", options.baseline.display().to_string().into()),
         ("source_tree", options.tree.as_str().into()),
         ("result", if pass { "pass" } else { "fail" }.into()),
-        ("regressions", Value::Array(regressions)),
+        ("early_stop", outcome.early_stop().into()),
+        ("rounds_run", (outcome.runs.len() as u64).into()),
+        ("regressions", arr(&outcome.regressions)),
+        ("work_regressions", arr(&outcome.work_regressions)),
+        ("noise_cleared", arr(&outcome.noise_cleared)),
         (
             "artifacts",
             Value::Array(
-                runs.iter()
+                outcome
+                    .runs
+                    .iter()
                     .map(|r| field(r, "artifacts").cloned())
                     .collect::<Result<Vec<_>>>()?,
             ),
         ),
-        ("runs", Value::Array(runs)),
+        ("runs", Value::Array(outcome.runs)),
     ]);
     fs::write(options.out.join("result.json"), result.to_pretty()).map_err(error)?;
     println!(
@@ -556,62 +655,171 @@ pub fn run(options: &Options) -> Result {
         if pass { "PASS" } else { "FAIL" },
         options.out.display()
     );
-    if pass {
-        Ok(())
-    } else {
-        Err("confirmed timing regression; see result.json".into())
-    }
+    failure.map_or(Ok(()), |m| Err(m.into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn confirmation_requires_both_statistics_in_both_runs_strictly_above_25_percent() {
-        let base = Timing { p50: 1.0, p95: 2.0 };
-        let slow = Timing {
-            p50: 1.26,
-            p95: 2.52,
-        };
-        let boundary = Timing {
-            p50: 1.25,
-            p95: 2.5,
-        };
-        let tail_only = Timing { p50: 1.0, p95: 3.0 };
-        assert!(regressed(&base, [&slow, &slow]));
-        for other in [&base, &boundary, &tail_only] {
-            assert!(!regressed(&base, [&slow, other]));
-            assert!(!regressed(&base, [other, &slow]));
+
+    fn snap(overrides: &[(&str, f64, f64, f64)]) -> Value {
+        let mut s = snapshot(
+            &[checks::fixture("orbit"), checks::fixture("terminals")],
+            "m",
+        )
+        .unwrap();
+        if let Value::Object(fs) = &mut s
+            && let Some((_, Value::Array(list))) = fs.iter_mut().find(|(k, _)| k == "cells")
+        {
+            for item in list {
+                let key = text(item, "key").unwrap().to_owned();
+                if let Some(&(_, p50x, p95x, kx)) = overrides.iter().find(|&&(k, ..)| k == key)
+                    && let Value::Object(cf) = item
+                {
+                    for (k, v) in cf.iter_mut() {
+                        let scale = match k.as_str() {
+                            "p50" => p50x,
+                            "p95" => p95x,
+                            "work_instructions_p50" | "work_instructions_p95" => kx,
+                            _ => continue,
+                        };
+                        *v = (v.as_f64().unwrap() * scale).into();
+                    }
+                }
+            }
         }
+        s
     }
+
     #[test]
-    fn baseline_rejects_missing_duplicate_or_invalid_statistics() {
+    fn evaluate_gate_enforces_early_stop_flat_rerun_and_work_budgets() {
+        let base = cells(&snap(&[])).unwrap();
+        let ok = "orbit/ascii/orbit-detached/eon-orbit";
+        let tk = "terminals/cat64/render-enabled-completion/eon";
+        for case in [
+            vec![(ok, 1.25, 1.25, 1.05), (tk, 1.25, 1.25, 1.10)],
+            vec![(ok, 1.30, 1.0, 1.0), (tk, 1.0, 1.30, 1.0)],
+        ] {
+            let mut calls = 0;
+            let out = evaluate_gate(&base, |_| {
+                calls += 1;
+                Ok(snap(&case))
+            })
+            .unwrap();
+            assert_eq!((calls, out.early_stop(), out.failure()), (1, true, None));
+        }
+        for (kx, cleared) in [(1.02, vec![ok]), (1.03, vec![])] {
+            let mut calls = 0;
+            let out = evaluate_gate(&base, |r| {
+                calls += 1;
+                Ok(if r == 1 {
+                    snap(&[(ok, 1.30, 1.30, kx)])
+                } else {
+                    snap(&[])
+                })
+            })
+            .unwrap();
+            assert_eq!((calls, out.early_stop(), out.failure()), (2, false, None));
+            assert_eq!(out.noise_cleared, cleared);
+        }
+        let out = evaluate_gate(&base, |_| Ok(snap(&[(ok, 1.30, 1.30, 1.0)]))).unwrap();
+        assert!(
+            out.regressions == vec![ok]
+                && out.work_regressions.is_empty()
+                && out.noise_cleared.is_empty()
+        );
+        assert_eq!(
+            out.failure(),
+            Some("confirmed timing regression; see result.json")
+        );
+        let out = evaluate_gate(&base, |_| {
+            Ok(snap(&[(ok, 1.0, 1.0, 1.06), (tk, 1.0, 1.0, 1.11)]))
+        })
+        .unwrap();
+        assert!(out.regressions.is_empty() && out.work_regressions == vec![ok, tk]);
+        assert_eq!(
+            out.failure(),
+            Some("confirmed work-counter regression; see result.json")
+        );
+        let out = evaluate_gate(&base, |_| Ok(snap(&[(ok, 1.30, 1.30, 1.06)]))).unwrap();
+        assert_eq!(
+            out.failure(),
+            Some("confirmed timing and work-counter regression; see result.json")
+        );
+        let out = evaluate_gate(&base, |r| {
+            Ok(if r == 1 {
+                snap(&[(ok, 1.0, 1.0, 1.06)])
+            } else {
+                snap(&[(tk, 1.0, 1.0, 1.11)])
+            })
+        })
+        .unwrap();
+        assert_eq!(out.failure(), None);
+    }
+
+    #[test]
+    fn baseline_rejects_missing_duplicate_zero_or_invalid_statistics() {
         let valid = object([
             ("n", 10u64.into()),
             ("p50", 1.0.into()),
             ("p95", 2.0.into()),
+            ("work_instructions_p50", 100.0.into()),
+            ("work_instructions_p95", 200.0.into()),
         ]);
-        assert!(timing(&valid).is_ok());
+        assert!(cell_metrics(&valid).is_ok());
         for bad in [
             "{}",
-            "{\"n\":9,\"p50\":1,\"p95\":2}",
-            "{\"n\":10,\"p50\":0,\"p95\":2}",
-            "{\"n\":10,\"p50\":2,\"p95\":1}",
-            "{\"n\":10,\"p50\":null,\"p95\":2}",
+            r#"{"n":9,"p50":1,"p95":2,"work_instructions_p50":1,"work_instructions_p95":2}"#,
+            r#"{"n":10,"p50":0,"p95":2,"work_instructions_p50":1,"work_instructions_p95":2}"#,
+            r#"{"n":10,"p50":2,"p95":1,"work_instructions_p50":1,"work_instructions_p95":2}"#,
+            r#"{"n":10,"p50":1,"p95":2}"#,
+            r#"{"n":10,"p50":1,"p95":2,"work_instructions_p50":0,"work_instructions_p95":2}"#,
+            r#"{"n":10,"p50":1,"p95":2,"work_instructions_p50":5,"work_instructions_p95":4}"#,
         ] {
-            assert!(timing(&Value::parse(bad).unwrap()).is_err());
+            assert!(cell_metrics(&Value::parse(bad).unwrap()).is_err(), "{bad}");
         }
         assert!(cells(&object([("cells", Value::Array(vec![]))])).is_err());
-        let cell = object([
-            ("key", "same".into()),
-            ("n", 10u64.into()),
-            ("p50", 1.0.into()),
-            ("p95", 2.0.into()),
-        ]);
+        let mut cell = valid;
+        if let Value::Object(f) = &mut cell {
+            f.push(("key".into(), "same".into()));
+        }
         assert!(
             cells(&object([("cells", Value::Array(vec![cell; 18]))]))
                 .unwrap_err()
                 .contains("duplicate")
         );
+        let mut runs = [checks::fixture("orbit"), checks::fixture("terminals")];
+        assert_eq!(
+            field(&snapshot(&runs, "m").unwrap(), "schema")
+                .unwrap()
+                .as_u64(),
+            Some(SCHEMA)
+        );
+        for bad in [
+            object([("work_instructions", 0u64.into())]),
+            Value::Object(vec![]),
+        ] {
+            *checks::at(&mut runs[0], &["cells", "0", "samples", "0", "counters"]) = bad;
+            assert!(
+                snapshot(&runs, "m")
+                    .unwrap_err()
+                    .contains("work_instructions")
+            );
+        }
+        let hdr = |s: u64, t: &str| {
+            check_baseline_schema(&object([("schema", s.into()), ("tool", t.into())]))
+        };
+        let err = hdr(1, "eon-bench-gate").unwrap_err();
+        assert!(
+            err.contains("schema 1") && err.contains("--record-baseline"),
+            "{err}"
+        );
+        assert!(
+            hdr(99, "eon-bench-gate")
+                .unwrap_err()
+                .contains("--record-baseline")
+        );
+        assert!(hdr(SCHEMA, "other").is_err());
+        assert!(hdr(SCHEMA, "eon-bench-gate").is_ok());
     }
 }

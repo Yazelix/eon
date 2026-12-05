@@ -472,6 +472,9 @@ fn sample_counters(detail: &Value, bytes: u64) -> Result<Vec<(String, u64)>> {
             }
         }
     }
+    if let Some(insns) = detail.get("work_instructions").and_then(Value::as_u64) {
+        counters.push(("work_instructions".into(), insns));
+    }
     Ok(counters)
 }
 
@@ -911,6 +914,7 @@ fn startup_step(
     ready: bool,
     mut sway_cmd: impl FnMut(&[&str]) -> Result<Value>,
     wait_load: impl FnOnce() -> SampleResult<f64>,
+    mut on_go: impl FnMut(),
 ) -> SampleResult<ControlFlow<(u64, i64, i64), Duration>> {
     let (target, ms) = ((ROWS as i64, COLS as i64), Duration::from_millis);
     if let Some(native) = state.pending_go {
@@ -934,6 +938,7 @@ fn startup_step(
         if now.saturating_sub(*state.settled.get_or_insert(now)) >= Duration::from_secs(1) {
             wait_load()?;
             if read() == Some(target) {
+                on_go();
                 child::publish(&dir.join("go"), "")?;
                 state.pending_go = Some(win);
             } else {
@@ -1356,6 +1361,10 @@ fn sample_run(
         None
     };
     let (start, mut startup) = (Instant::now(), Startup::default());
+    #[cfg(target_os = "linux")]
+    let app_pid = launch.processes.children[app_index].id();
+    #[cfg(target_os = "linux")]
+    let mut work_counter = None;
     let (mut herdr_request, mut herdr_issued, mut herdr_ready, mut dismissed) =
         (None, false, false, false);
     let (window_id, window_width, window_height) = loop {
@@ -1445,6 +1454,15 @@ fn sample_run(
                 suite::wait_for_load_until("terminals", &options.settings, deadline)
                     .map_err(SampleFailure::Environment)
             },
+            || {
+                #[cfg(target_os = "linux")]
+                if name == "eon" && !workload.starts_with("memory-") {
+                    work_counter = fs::read_to_string(dir.join("ready"))
+                        .ok()
+                        .and_then(|s| crate::work::tree_excluding(app_pid, s.trim().parse().ok()?))
+                        .and_then(|pids| crate::work::WorkCounter::start(&pids));
+                }
+            },
         )? {
             ControlFlow::Break(native) => break native,
             ControlFlow::Continue(delay) => std::thread::sleep(delay.min(remaining(deadline)?)),
@@ -1457,6 +1475,10 @@ fn sample_run(
         }
         std::thread::sleep(Duration::from_millis(10).min(remaining(deadline)?));
     }
+    #[cfg(target_os = "linux")]
+    let work_instructions = work_counter.and_then(crate::work::WorkCounter::finish);
+    #[cfg(not(target_os = "linux"))]
+    let work_instructions: Option<u64> = None;
     if fs::read_to_string(dir.join("done")).map_err(error)?.trim() != "0" {
         return Err("workload failed; see terminal.log/eon.log".into());
     }
@@ -1533,6 +1555,7 @@ fn sample_run(
     let detail = object([
         ("seconds", seconds.into()),
         ("input_bytes", bytes.into()),
+        ("work_instructions", work_instructions.into()),
         ("memory", memory),
         (
             "load_start",
@@ -2020,7 +2043,8 @@ mod tests {
         child::publish(&dir.join("ready"), "1").unwrap();
         child::publish(&report, "Some((24, 80))").unwrap();
         let (mut state, mut now, mut w, mut h) = (Startup::default(), Duration::ZERO, 856, 565);
-        let (mut loads, mut resizes, mut ack_waits, mut injected) = (0, 0, 0, false);
+        let (mut loads, mut resizes, mut ack_waits, mut on_go_calls, mut injected) =
+            (0, 0, 0, 0, false);
         let cell = std::cell::Cell::new(Some((22, 81)));
         let mut step = || {
             let sway = |args: &[&str]| {
@@ -2035,7 +2059,7 @@ mod tests {
                 cell.set(Some(g));
                 Ok(Value::Null)
             };
-            let out = startup_step(&mut state, &dir, now, now >= s(2), sway, || {
+            let wait = || {
                 assert!(now >= s(3));
                 loads += 1;
                 if loads == 1 {
@@ -2043,6 +2067,9 @@ mod tests {
                     child::publish(&report, "Some((22, 81))")?;
                 }
                 Ok(0.0)
+            };
+            let out = startup_step(&mut state, &dir, now, now >= s(2), sway, wait, || {
+                on_go_calls += 1;
             });
             let out = out.ok().unwrap();
             if let ControlFlow::Continue(delay) = out {
@@ -2065,7 +2092,7 @@ mod tests {
         let go_grid = fs::read_to_string(dir.join("grid.go")).unwrap();
         assert!(go_grid == "Some((24, 80))" && !dir.join("done").exists());
         assert_eq!(step(), ControlFlow::Break((5, 826, 679)));
-        assert_eq!((loads, resizes, ack_waits), (3, 3, 3));
+        assert_eq!((loads, resizes, ack_waits, on_go_calls), (3, 3, 3, 2));
         assert!(child::wait_for_go(&dir, g, None, || None, || Ok(())).is_ok());
         fs::remove_file(&go).unwrap();
         let err = child::wait_for_go(&dir, g, Some(&report), || Some(g), || Err("e".into()));

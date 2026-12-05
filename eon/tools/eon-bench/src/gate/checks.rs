@@ -1,7 +1,7 @@
 use super::*;
 use crate::result::{Build, Cell, Environment, Grid, Sample};
 
-fn fixture(suite: &str) -> Value {
+pub(super) fn fixture(suite: &str) -> Value {
     let cell = |workload: &str, layer: &str, subject: &str| {
         let corpus = crate::corpus::find(workload);
         Cell {
@@ -11,11 +11,11 @@ fn fixture(suite: &str) -> Value {
             subject_version: "test".into(),
             corpus_sha256: corpus.map_or(String::new(), |c| c.sha256.into()),
             input_bytes: corpus.map_or(0, |c| c.length),
-            samples: (1..=10)
+            samples: (1..=10u32)
                 .map(|n| Sample {
                     seconds: f64::from(n),
                     load: 0.5,
-                    counters: Vec::new(),
+                    counters: vec![("work_instructions".into(), u64::from(n) * 1_000_000)],
                 })
                 .collect(),
         }
@@ -108,7 +108,7 @@ fn fixture(suite: &str) -> Value {
     }
     raw
 }
-fn at<'a>(value: &'a mut Value, path: &[&str]) -> &'a mut Value {
+pub(super) fn at<'a>(value: &'a mut Value, path: &[&str]) -> &'a mut Value {
     let Some((key, tail)) = path.split_first() else {
         return value;
     };
@@ -127,9 +127,11 @@ fn snapshot_recomputes_complete_samples_and_keeps_candidate_artifacts() {
     let measured = cells(&result).unwrap();
     assert_eq!(measured.len(), 18);
     assert!(measured.values().all(|t| *t
-        == Timing {
+        == CellMetrics {
             p50: 5.5,
-            p95: 10.0
+            p95: 10.0,
+            work_p50: 5_500_000.0,
+            work_p95: 10_000_000.0,
         }));
     let artifacts = result.get("artifacts").unwrap().as_array().unwrap();
     assert_eq!(artifacts.len(), 2);

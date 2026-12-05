@@ -656,12 +656,18 @@ does when the client falls behind), `revision_repeats` and
 `revision_regressions` (a revision again, or one behind an earlier one: Orbit
 sends neither), `frames_after_reply`, `last_frame_after_reply_us`,
 `reply_after_last_frame_us` (from the writer's monotonic stamps) and
-`client_cpu_us`; on Linux, `host_cpu_us`, `worker_cpu_us`,
+`client_cpu_us`; `work_instructions` (retired instructions of Orbit's host and
+its Bend worker over `[go, done]` plus client quiet wait: user-space retired
+instructions via Linux `perf_event_open(2)` with `exclude_kernel | exclude_hv`
+on the matched single CPU PMU without an external `perf` binary, or task-wide
+retired instructions via macOS `proc_pid_rusage(RUSAGE_INFO_V4)`
+`ri_instructions`); on Linux, `host_cpu_us`, `worker_cpu_us`,
 `host_context_switches` and `worker_context_switches`: CPU time and voluntary
 context switches of Orbit's host and its Bend worker over the workload. The
 table adds attached minus detached time and, per attached frame or MiB,
 frames, frame size, host and worker CPU, and host context switches. Orbit is
-not instrumented: every counter comes from the wire or `/proc`, and none
+not instrumented: every counter comes from the wire, `/proc`, or OS performance
+counters (`perf_event_open` on Linux, `proc_pid_rusage` on macOS), and none
 counts Orbit's turns directly.
 
 The completion writer has no deadline on its write. A suite that runs it
@@ -691,12 +697,17 @@ counts `pty_bytes` and `pty_reads`.
 
 ### When a run needs a quiet window
 
-On a shared machine, reserve a quiet window only for wall-clock timing
-comparisons between revisions or subjects. These include Tier 2
-`eon-bench gate` and its baseline recording, terminal and multiplexer timing
-comparisons, and Venus frame measurements and logger-off controls. The same
-rule applies when comparing `floor`, `orbit` or idle `response` timings.
-Prepare benchmark artifacts before the window.
+Exclusive machine-wide quiet windows are **pre-release only** (release cuts,
+pre-release wall-clock comparisons between revisions or subjects, or an
+explicitly granted idle-GPU exception for hardware `frames` / `terminals`
+cohorts). Prepare benchmark artifacts before any quiet window.
+
+Per-landing Tier 2 `eon-bench gate` and its parent baseline recording do **not**
+book a quiet window: run them under normal load through the coordinator's
+ordinary heavy-command wrapper (`heavy.sh`) with P-core single-PMU pinning
+(e.g. `--cpus 2,4,6,8`), `--max-load 16` (the `gate --record-baseline` default),
+deterministic `work_instructions` counters, exact early stop after Round 1 when
+clean, and one confirmation rerun on any Round-1 flag.
 
 Run Tier 1 frame invariants, `frames --mode check` and other functional checks,
 the `memory` suite and one-window memory measurements, and `response --pressure`
@@ -756,31 +767,58 @@ Permanent errors and timeouts count as lost records and invalidate evidence.
 macOS defaults to a 2048-byte Unix datagram limit (`net.local.dgram.maxdgram`);
 EMSGSIZE is a permanent, counted failure even below the trace's 4096-byte cap.
 
-`gate` compares release builds on the same Linux machine. It runs the six full
-corpora through detached and attached Orbit, then `terminals --subject eon`
-(cat64 and the five kitten workloads) on private Sway with lavapipe. Each of
-its two complete runs uses ten samples after two warmups per cell, with ten
-kitten repetitions as in the recorded terminal comparison. It fails
-when the **same cell's median and nearest-rank p95 seconds both exceed the
-baseline by more than 25% in both runs**. Equality, one slow statistic or one
-slow run does not confirm a regression. A failed or incomplete suite, invalid
-sample, changed machine or different fixed conditions fails the check.
+`gate` compares release builds on the same Linux machine under normal load via
+the coordinator's ordinary heavy-command wrapper (`heavy.sh`), without booking a
+quiet window. It runs the six full corpora through detached and attached Orbit,
+then `terminals --subject eon` (cat64 and the five kitten workloads) on private
+Sway with lavapipe, using ten samples after two warmups per cell and ten kitten
+repetitions. Every sample records both elapsed seconds and deterministic
+`work_instructions` (retired user-space instructions from direct
+`perf_event_open(2)` with `inherit | exclude_kernel | exclude_hv`, requiring
+`>= 90%` PMU active duty cycle; Orbit counts host + Bend worker, Terminals
+counts the Eon application tree excluding the held workload). On hybrid Linux
+hosts, `--cpus` must be a non-empty subset of a single hybrid PMU's CPU list
+(for example `--cpus 2,4,6,8` on a 16-CPU Intel hybrid host: four distinct
+physical P-cores), verified by an untimed `perf_event_open` self-probe before
+launching suites.
+
+A comparison uses exact early stop and at most two rounds:
+
+- **Round 1 early stop:** if zero cells flag wall-clock (`p50 > 1.25x` AND
+  nearest-rank `p95 > 1.25x` baseline) or work-counter (`work_instructions_p50
+  > 1.05x` on `orbit/*`, `> 1.10x` on `terminals/*`), `gate` stops immediately
+  after Round 1 (`early_stop: true`, `rounds_run: 1`) and passes.
+- **One confirmation rerun (Round 2):** if one or more cells flag in Round 1
+  (including a noisy `> 1.25x` wall-clock spike whose `work_instructions_p50`
+  stays flat within `<= 1.02x` baseline), `gate` runs Round 2 once. A noisy
+  Round-1 wall flag with flat work counter clears into `noise_cleared` if Round
+  2 has neither a wall nor a work flag on that cell.
+- **Confirmed failure:** `gate` fails when the **same cell** confirms wall-clock
+  regression (`p50 > 1.25x` and `p95 > 1.25x` in both rounds) or work-counter
+  regression (`work_instructions_p50 > 1.05x` Orbit / `> 1.10x` Terminals in
+  both rounds). Equality, one slow statistic, different cells across rounds, or
+  a single-round spike does not confirm a regression. A failed or incomplete
+  suite, missing/zero/multiplexed `work_instructions`, invalid sample, changed
+  machine, or different fixed conditions fails the check.
+
 Each complete run records Linux Mains supplies at start and end in
 `run-N-power.json`; unavailable AC state, an endpoint change or a difference
 from the baseline invalidates timing before any regression decision. A machine
 without an observable Linux `Mains` power supply cannot pass Tier 2; record
-the missing check in the owning bead. An interrupted run retains a null end. Endpoint checks cannot detect unplugging
-and reconnecting entirely between observations.
-Rendered completion is not pixel/frame latency; GPU hardware timing is outside
-this baseline. No hosted timing job runs on shared CI machines.
+the missing check in the owning bead. An interrupted run retains a null end.
+Endpoint checks cannot detect unplugging and reconnecting entirely between
+observations. Rendered completion is not pixel/frame latency; GPU hardware
+timing is outside this baseline. No hosted timing job runs on shared CI
+machines.
 
 Build both revisions' Eon and Orbit release artifacts and the candidate's
-release bench before the quiet window. Use that bench for both runs so they
-share the same cell keys. Record the parent into a fresh baseline. Find the
+release bench first. Use that bench for both runs so they share the same cell
+keys. Record the parent into a fresh baseline (`--record-baseline` defaults
+`--max-load` to `16` and requires `--cpus` pinned to one core class). Find the
 parent Orbit executable in its package's `bin/` directory. `--source-tree`
 identifies the measured build. The receipt records the bench build separately.
-On a shared machine, record the baseline and run the gate in a
-[quiet window](#when-a-run-needs-a-quiet-window).
+Run both baseline recording and candidate comparison through `heavy.sh` under
+normal load (see [When a run needs a quiet window](#when-a-run-needs-a-quiet-window)).
 
 ```sh
 baseline_dir="${XDG_STATE_HOME:-$HOME/.local/state}/eon-bench"
@@ -788,8 +826,8 @@ mkdir -p "$baseline_dir"
 CANDIDATE_BENCH/bin/eon-bench gate --baseline "$baseline_dir/baseline-MACHINE-eon-orbit.json" \
   --record-baseline --eon PARENT_EON/bin/eon --orbit PARENT_ORBIT_EXECUTABLE \
   --source-tree PARENT_TREE \
-  --cpus 6-11 --out /absolute/fresh/baseline-evidence
-# Candidate revision: uses the baseline's affinity and load ceiling.
+  --cpus 2,4,6,8 --max-load 16 --out /absolute/fresh/baseline-evidence
+# Candidate revision: inherits the baseline's affinity and load ceiling.
 CANDIDATE_BENCH/bin/eon-bench gate --baseline "$baseline_dir/baseline-MACHINE-eon-orbit.json" \
   --eon CANDIDATE_EON/bin/eon --orbit CANDIDATE_ORBIT/bin/eon-orbit \
   --source-tree CANDIDATE_TREE \
@@ -797,22 +835,27 @@ CANDIDATE_BENCH/bin/eon-bench gate --baseline "$baseline_dir/baseline-MACHINE-eo
 ```
 
 Without `--out`, the command creates a fresh directory under
-`~/.cache/eon-bench/`. Baseline schema 1 (`eon-bench-gate`) contains the hashed
+`~/.cache/eon-bench/`. Baseline schema 2 (`eon-bench-gate`) contains the hashed
 local machine ID, fixed machine/suite/corpus/tool/font conditions, 18 cells
-with sample count/p50/p95 seconds, required `ac_power.start`/`end` maps of
-Mains supply names to online booleans, source tree and artifact identities, and the
-raw evidence location. Raw samples remain in each suite's `result.json`;
-statistics are recomputed from them. Untimed preflight checks the baseline
-destination or its cell keys, and machine/tool/adapter conditions. These
-include the Vulkan ICD and Sway identity from the isolated adapter probe.
-Comparisons retain each run's candidate build/tool artifacts and write two snapshots and a
-`result.json` with confirmed cell keys. Recording uses create-new semantics;
-keep each machine's baseline in `$XDG_STATE_HOME/eon-bench/` (default
-`~/.local/state/eon-bench/`), never in the repository. Keep benchmark numbers
-and the baseline's SHA-256 in the owning bead; explain any replacement there.
-Each machine records its own baseline. Without a baseline
-for this machine, record the parent revision first or record the missing Tier 2
-proof in the owning bead. macOS has no rendered timing baseline yet.
+with sample count, `p50`/`p95` seconds, and `work_instructions_p50`/`p95`,
+required `ac_power.start`/`end` maps of Mains supply names to online booleans,
+source tree and artifact identities, and the raw evidence location. Schema-1
+baselines are rejected with an upgrade message naming `--record-baseline`. Raw
+samples remain in each suite's `result.json`; statistics are recomputed from
+them. Untimed preflight checks the baseline destination or its cell keys, single
+hybrid PMU homogeneity and `perf_event_open` self-probe, and machine/tool/adapter
+conditions (including the Vulkan ICD and Sway identity from the isolated adapter
+probe). Comparisons retain each run's candidate build/tool artifacts and write
+one or two snapshots plus a schema-2 `result.json` recording `early_stop`,
+`rounds_run`, `regressions`, `work_regressions`, and `noise_cleared`. Recording
+uses create-new semantics; keep each machine's baseline in
+`$XDG_STATE_HOME/eon-bench/` (default `~/.local/state/eon-bench/`), never in the
+repository. Keep benchmark numbers and the baseline's SHA-256 in the owning
+bead; explain any replacement there. Each machine records its own baseline.
+Without a baseline for this machine, record the parent revision first or record
+the missing Tier 2 proof in the owning bead. macOS has no rendered timing
+baseline yet (macOS `orbit` collects `work_instructions` via
+`proc_pid_rusage(RUSAGE_INFO_V4)` when supported by hardware).
 
 ### Memory
 
@@ -1186,8 +1229,8 @@ nix run .#bench -- terminals --eon CANDIDATE/bin/eon --out NEW_DIR \
 ```
 
 The hardware cohort uses `--renderer /dev/dri/renderD128`. Use a fresh output
-directory and a [quiet window](#when-a-run-needs-a-quiet-window) for each
-timing cohort.
+directory and, for pre-release cross-terminal comparisons (or an explicitly
+granted idle-GPU cohort), a [quiet window](#when-a-run-needs-a-quiet-window).
 This compares Eon, foot, Alacritty, kitty, Ghostty and WezTerm on the shared
 headless launcher. The bench closure pins reference binaries through the
 flake's nixpkgs lock, and Herdr's official app/core binary archives by version
@@ -1245,11 +1288,14 @@ as terminal startup. Failures remain in `result.json` with no invented timing;
 required-subject failures make the command fail. The output directory must
 not exist and cannot be reused.
 
-`result.json` keeps the common schema-1 cells/statistics plus `observations`,
-`gaps`, `failures`, font identity and requested renderer. Per-run directories
-retain actual grid, native config, logs, adapter evidence, input hashes,
-load, completion reports and screenshots. `summary.tsv` is a convenience
-projection. Run lavapipe and any explicit hardware render node separately;
+`result.json` keeps the common schema-1 cells/statistics (including
+`work_instructions` for pinned Linux Eon throughput runs, counting the Eon
+application tree excluding the held workload over `[go, done]`) plus
+`observations`, `gaps`, `failures`, font identity and requested renderer.
+Per-run directories retain actual grid, native config, logs, adapter evidence,
+input hashes, load, completion reports and screenshots. `summary.tsv` is a
+convenience projection. Run lavapipe and any explicit hardware render node
+separately;
 keep their labels and actual adapter evidence with every published table.
 The suite runs the shared `headless` check once as an untimed Eon adapter
 preflight and retains `adapter/result.json` and its trace. Timed subjects do
@@ -1499,9 +1545,10 @@ BENCH/bin/eon-bench frames --eon edge=CANDIDATE/bin/eon \
 Correctness checks and captures use the coordinator's heavy wrapper. Frames
 refuses excessive load immediately and never waits while holding that slot;
 measurement/control samples must pass the gate at both recorded load boundaries.
-The shared `--load-wait` flag does not apply here. Use a
-[quiet window](#when-a-run-needs-a-quiet-window) for `--mode measure` and
-`--mode control`. After the untimed check, use `--mode measure`, omit
+The shared `--load-wait` flag does not apply here. Use a pre-release
+[quiet window](#when-a-run-needs-a-quiet-window) (or an explicitly granted
+idle-GPU exception) for `--mode measure` and `--mode control`. After the
+untimed check, use `--mode measure`, omit
 `--quick`, and keep the recorded conditions.
 `--eon`, `--revision` and `--candidate-tree` accept a second matching label to
 interleave two candidates within each cell and round in the same booking.
@@ -1550,9 +1597,9 @@ provide no frame baseline or presentation-completion proof.
 Measurement enables the bounded frame logger. Its start record identifies the
 private Venus PID and actual selected adapter; its clean-shutdown footer counts
 all successful presentations, including dropped final rows. The last presentation
-before measurement must include the fixture's selected revision. Compare matched
-`--mode control` CPU/completion observations with the logger disabled in the same
-quiet window to quantify its overhead; control supplies no frame statistics.
+before measurement must include the fixture's selected revision. Compare matched `--mode control` CPU/completion observations with the logger
+disabled in the same pre-release quiet window (or granted idle-GPU exception)
+to quantify its overhead; control supplies no frame statistics.
 Stage tracing is disabled in both modes. A clean exit, zero reported loss, one
 start/footer, and one frame row per successful presentation are required. Logger
 errors, malformed/truncated rows, missing tail rows or an incomplete cell withhold

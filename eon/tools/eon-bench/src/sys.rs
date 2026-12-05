@@ -1,9 +1,10 @@
 //! The benchmark's only unsafe code, each piece behind a safe function whose
 //! callers cannot break its preconditions: the fork-to-exec session hook, the
-//! signal record, this process's resource usage and, outside Linux, the load
-//! average. No safe API covers these; `lib.rs` allows unsafe code here alone.
+//! signal record, this process's resource usage, OS instruction counters,
+//! macOS child PIDs and, outside Linux, the load average. No safe API covers
+//! these; `lib.rs` allows unsafe code here alone.
 
-use std::process::Command;
+use std::{io, process::Command};
 
 /// Starts `command` in a new session whose controlling terminal is its
 /// stdin, which the caller has set to a PTY slave.
@@ -153,6 +154,80 @@ pub(crate) fn load_average() -> Option<f64> {
     let mut loads = [0.0; 1];
     // SAFETY: getloadavg writes at most the one value the array holds.
     (unsafe { libc::getloadavg(loads.as_mut_ptr(), 1) } == 1).then_some(loads[0])
+}
+
+/// Opens an enabled user-space retired-instructions perf counter for `tid` (Linux).
+#[cfg(target_os = "linux")]
+pub(crate) fn open_user_instructions(
+    tid: u32,
+    pmu: Option<u32>,
+) -> io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    #[repr(C)]
+    #[derive(Default)]
+    struct Attr {
+        head: [u32; 2], // PERF_TYPE_HARDWARE (0), size (64)
+        config: u64,
+        _a: [u64; 2],
+        read_format: u64,
+        flags: u64,
+        _b: [u64; 2],
+    }
+    const _: () = assert!(std::mem::size_of::<Attr>() == 64);
+    let pid = libc::pid_t::try_from(tid).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    let attr = Attr {
+        head: [0, 64],
+        config: pmu.map_or(1, |t| (u64::from(t) << 32) | 1),
+        read_format: 3,     // TOTAL_TIME_ENABLED | TOTAL_TIME_RUNNING
+        flags: 2 | 32 | 64, // inherit | exclude_kernel | exclude_hv
+        ..Default::default()
+    };
+    // SAFETY: attr is a 64-byte #[repr(C)] perf_event_attr (ABI v0); non-negative results are new CLOEXEC fds.
+    let fd = unsafe {
+        let raw = libc::syscall(
+            libc::SYS_perf_event_open,
+            &raw const attr,
+            pid,
+            -1 as libc::c_int,
+            -1 as libc::c_int,
+            8 as libc::c_ulong, // PERF_FLAG_FD_CLOEXEC
+        );
+        (raw >= 0).then(|| OwnedFd::from_raw_fd(raw as libc::c_int))
+    };
+    fd.ok_or_else(io::Error::last_os_error)
+}
+
+/// Direct child PIDs of `ppid` (macOS).
+#[cfg(target_os = "macos")]
+pub(crate) fn child_pids(ppid: u32) -> Vec<u32> {
+    let Ok(ppid) = libc::pid_t::try_from(ppid) else {
+        return Vec::new();
+    };
+    let mut pids = vec![0 as libc::pid_t; 64];
+    let size = std::mem::size_of_val(pids.as_slice()) as libc::c_int;
+    // SAFETY: proc_listchildpids writes at most `size` bytes into `pids` and returns pid count.
+    let n = unsafe { libc::proc_listchildpids(ppid, pids.as_mut_ptr().cast(), size) };
+    pids[..usize::try_from(n).unwrap_or(0).min(pids.len())]
+        .iter()
+        .filter_map(|&p| u32::try_from(p).ok().filter(|&p| p > 0))
+        .collect()
+}
+
+/// Cumulative retired instructions for `pid` via `proc_pid_rusage(RUSAGE_INFO_V4)` (macOS).
+#[cfg(target_os = "macos")]
+pub(crate) fn process_instructions(pid: u32) -> io::Result<Option<u64>> {
+    let pid = libc::pid_t::try_from(pid).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    // SAFETY: rusage_info_v4 is zero-initializable plain data filled by proc_pid_rusage.
+    let (ret, info) = unsafe {
+        let mut info = std::mem::zeroed::<libc::rusage_info_v4>();
+        (
+            libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&raw mut info).cast()),
+            info,
+        )
+    };
+    (ret == 0)
+        .then_some((info.ri_instructions > 0).then_some(info.ri_instructions))
+        .ok_or_else(io::Error::last_os_error)
 }
 
 #[cfg(test)]

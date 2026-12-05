@@ -2,18 +2,8 @@
 use super::*;
 
 fn descendants(all: &[Process], root: u32) -> Vec<Process> {
-    let mut pids = std::collections::BTreeSet::from([root]);
-    loop {
-        let before = pids.len();
-        for p in all {
-            if pids.contains(&p.parent) {
-                pids.insert(p.pid);
-            }
-        }
-        if pids.len() == before {
-            break;
-        }
-    }
+    let edges: Vec<_> = all.iter().map(|p| (p.pid, p.parent)).collect();
+    let pids = crate::work::descendant_pids(&edges, root);
     all.iter()
         .filter(|p| pids.contains(&p.pid))
         .cloned()

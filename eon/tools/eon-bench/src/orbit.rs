@@ -109,11 +109,12 @@ other_bytes, first_revision, last_revision, revision_gaps (frames whose
 revision skipped one: Orbit replaced a queued frame), revision_repeats and
 revision_regressions (a revision again, or one behind an earlier one: Orbit
 sends neither), frames_after_reply, last_frame_after_reply_us,
-reply_after_last_frame_us and client_cpu_us; on Linux, host_cpu_us,
-worker_cpu_us, host_context_switches and worker_context_switches (CPU time
-and voluntary context switches of Orbit's host and its Bend worker from the
-start of the workload until it ended and the client went quiet). Rounds run
-every workload in every mode, so they interleave.
+reply_after_last_frame_us and client_cpu_us; work_instructions (retired
+instructions of Orbit's host and its Bend worker from go until done and the
+client went quiet, from Linux perf_event_open when pinned to one PMU or macOS
+proc_pid_rusage); on Linux, host_cpu_us, worker_cpu_us, host_context_switches
+and worker_context_switches (CPU time and voluntary context switches over the
+same interval). Rounds run every workload in every mode, so they interleave.
 
 Orbit and the commands the harness runs to prepare (kitten --version, the
 vtebench scripts, the environment probes) get SIGKILL if the harness dies
@@ -750,6 +751,13 @@ fn sample(spec: &Spec) -> Result<Outcome, String> {
     let processes = procfs::Processes::find(host_pid, child_pid);
     let before = processes.as_ref().map(procfs::Processes::read);
     let client_before = reader.as_ref().and_then(|reader| reader.cpu_ns());
+    #[cfg(target_os = "linux")]
+    let work_pids = processes.as_ref().map(procfs::Processes::pids);
+    #[cfg(target_os = "macos")]
+    let work_pids = crate::work::macos_worker_pids(host_pid, child_pid);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let work_pids: Option<[u32; 2]> = None;
+    let work_counter = work_pids.and_then(|pids| crate::work::WorkCounter::start(&pids));
     publish(&dir.join("go"), "")?;
     let done = dir.join("done");
     server.wait_for(options.deadline, "end of the workload", || done.exists())?;
@@ -763,6 +771,7 @@ fn sample(spec: &Spec) -> Result<Outcome, String> {
     }
     let after = processes.as_ref().map(procfs::Processes::read);
     let client_after = reader.as_ref().and_then(|reader| reader.cpu_ns());
+    let work_instructions = work_counter.and_then(crate::work::WorkCounter::finish);
     let code: u64 = read_number(&done)?;
     let (seconds, kitten_bytes, reply_ns) = match spec.workload {
         Workload::Writer(file, _) => {
@@ -815,6 +824,9 @@ fn sample(spec: &Spec) -> Result<Outcome, String> {
     }
     if let (Some(before), Some(after)) = (before, after) {
         counters.extend(after.since(&before));
+    }
+    if let Some(insns) = work_instructions {
+        counters.push(("work_instructions".into(), insns));
     }
     Ok(Outcome {
         seconds,
@@ -1369,8 +1381,16 @@ pub(crate) mod procfs {
                 .ok()?
                 .flatten()
                 .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
-                .find(|&pid| pid != terminal_child && parent(pid) == Some(host))?;
+                .find(|&pid| {
+                    pid != terminal_child
+                        && crate::launcher::process_state(pid).map(|s| s.parent) == Some(host)
+                })?;
             Some(Self { host, worker })
+        }
+
+        #[cfg(target_os = "linux")]
+        pub fn pids(&self) -> [u32; 2] {
+            [self.host, self.worker]
         }
 
         pub fn read(&self) -> Usage {
@@ -1383,13 +1403,6 @@ pub(crate) mod procfs {
                 worker_context_switches,
             }
         }
-    }
-
-    fn parent(pid: u32) -> Option<u32> {
-        let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
-        let close = stat.iter().rposition(|&byte| byte == b')')?;
-        let fields = std::str::from_utf8(stat.get(close + 2..)?).ok()?;
-        fields.split(' ').nth(1)?.parse().ok()
     }
 
     /// The process's CPU time in nanoseconds and its voluntary context
