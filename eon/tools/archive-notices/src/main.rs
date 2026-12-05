@@ -167,6 +167,7 @@ fn run() -> Result<()> {
             generate(Path::new(input), Path::new(tree), Path::new(output))?;
         }
         [command, output] if command == "check" => check(Path::new(output))?,
+        [command, dir] if command == "check-urls" => check_urls(Path::new(dir))?,
         [command, notices, output] if command == "sources" => {
             sources::generate(Path::new(notices), Path::new(output))?;
         }
@@ -1506,6 +1507,38 @@ fn check(output: &Path) -> Result<()> {
     Ok(())
 }
 
+fn is_mutable_url(url: &str) -> bool {
+    let mut prev = "";
+    url.split_once("://")
+        .filter(|(s, _)| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"))
+        .and_then(|(_, r)| r.split(['?', '#']).next()?.split_once('/'))
+        .into_iter()
+        .flat_map(|(_, path)| path.split('/'))
+        .take_while(|s| !(s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())))
+        .any(|s| {
+            let p = std::mem::replace(&mut prev, s);
+            matches!(s, "main" | "master" | "HEAD") || (p == "refs" && s == "heads")
+        })
+}
+
+fn check_urls(dir: &Path) -> Result<()> {
+    let mut files = Vec::new();
+    tree_files(dir, &mut files)?;
+    files.retain(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("json" | "nix")));
+    if files.is_empty() {
+        return Err(format!("{}: no notice source files scanned", dir.display()).into());
+    }
+    for path in files {
+        let text = fs::read_to_string(&path)?;
+        for url in text.split(|c: char| c.is_whitespace() || "\"'<>()".contains(c)) {
+            if is_mutable_url(url) {
+                return Err(format!("{}: mutable branch URL: {url}", path.display()).into());
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2032,5 +2065,52 @@ mod tests {
         assert!(validate_native(&report, &entry, &BTreeMap::new()).is_err());
         entry.native_bindings.clear();
         assert!(validate_native(&report, &entry, &BTreeMap::new()).is_err());
+    }
+
+    #[test]
+    fn notice_sources_reject_mutable_branch_urls() {
+        let fixture = Fixture::new();
+        let dir = fixture.0.join("notices-src");
+        fs::create_dir(&dir).unwrap();
+        assert!(
+            check_urls(&dir)
+                .unwrap_err()
+                .to_string()
+                .contains("no notice source files")
+        );
+        fs::write(
+            dir.join("pinned.json"),
+            r#"[{"url":"https://raw.githubusercontent.com/org/repo/a15f505387b3d32469c4330f9de392b5ee9298ab/README.md"},{"url":"https://raw.githubusercontent.com/org/repo/a15f505387b3d32469c4330f9de392b5ee9298ab/src/main/LICENSE"},{"url":"https://main.example/o/r/v1/LICENSE?b=main#master"}]"#,
+        )
+        .unwrap();
+        check_urls(&dir).unwrap();
+        for (name, bad) in [
+            ("bad.nix", "https://git.example/o/r/main/README.md"),
+            ("bad.json", "https://git.example/o/r/master/LICENSE.md"),
+            ("bad.nix", "https://git.example/o/r/HEAD/LICENSE"),
+            (
+                "bad.json",
+                "https://git.example/o/r/refs/heads/develop/LICENSE",
+            ),
+            ("bad.nix", "https://git.example/o/r/main"),
+            ("bad.json", "https://git.example/o/r/main?raw=1"),
+            ("bad.nix", "https://git.example/o/r/main#frag"),
+            ("bad.json", "HTTPS://git.example/o/r/main/README.md"),
+        ] {
+            let file = dir.join(name);
+            let body = if name.ends_with(".json") {
+                format!(r#"{{"url":"{bad}"}}"#)
+            } else {
+                format!("url = \"{bad}\";\n")
+            };
+            fs::write(&file, body).unwrap();
+            let err = check_urls(&dir).unwrap_err().to_string();
+            assert!(
+                err.contains("mutable branch URL") && err.contains(bad),
+                "{err}"
+            );
+            fs::remove_file(&file).unwrap();
+        }
+        check_urls(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../nix/notices")).unwrap();
     }
 }

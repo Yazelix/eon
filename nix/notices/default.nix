@@ -270,6 +270,7 @@ let
     nativeBuildInputs = [ tool ];
   } ''
     archive-notices check ${notices}
+    archive-notices check-urls ${./.}
     touch "$out"
   '';
 in
