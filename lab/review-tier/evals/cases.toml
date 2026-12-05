@@ -9,7 +9,7 @@
 #   2. Contract drift (rule 1): R19 (also class = "contract-drift": R39)
 #   3. Companion code left behind: R02, R05, R12* (also class = "companion-code": R04, R33, R34, R37)
 #   4. False success: R11
-#   5. macOS portability visible in the diff: R06, R14, R16, R18* (also class = "macos-portability": R31, R36, R40)
+#   5. macOS portability visible in the diff: R06, R14, R16, R18* (also class = "macos-portability": R31, R36, R40, R41)
 #   6. Racy or load-bound tests: R15, R21*, R27*, R28* (also class = "racy-test": R20, R29, R30)
 #   7. Gates that cannot fail: R20* (eon-uxgal inventory `! grep` under errexit; distinct from cases.toml R20 listing-fixture race)
 #   8. Release flips outside the cut: R01
@@ -541,6 +541,26 @@ lines = [890, 912]
 [[case.expect]]
 file = "runtime/crates/eon-runtime/src/control.rs"
 lines = [1884, 1913]
+
+# REVIEW.md: macOS portability visible in the diff (untagged; class = "macos-portability")
+[[case]]
+id = "R41"
+kind = "fix-forward"
+commit = "8f3b27a2fc0da107644be73a78e9679f1a1b6250"
+fixed_by = "0814db78cb3ca6e7c25ef37f07e0775cf6dc9f3e"
+class = "macos-portability"
+tier = "high"
+summary = "The replacement-peer retry test accepts Venus's connection through OrbitPeer::accept_stream, which unconditionally unwraps set_read_timeout and set_write_timeout. On macOS, Venus closes the socket immediately after LOCAL_PEERPID mismatch, so setsockopt(SO_RCVTIMEO) returns EINVAL on the already-closed socket, replacement_peer_helper panics with os error 22, and native Darwin CI fails."
+evidence = "8f3b27a2 (eon-8k2gm) splits OrbitPeer::accept_stream at venus/src/application/tests/mod.rs:216-226 with unconditional set_read_timeout/set_write_timeout unwraps at :223-224 and calls it from replacement_peer_helper at venus/src/application/tests/retry.rs:368-380. Native Darwin runs 47411990775 (darwin-build build + workspace-tests) and 47412039898 (mac-proof package + check-inputs + test:eon-venus) failed only retry_distinguishes_same_endpoint_from_replacement because replacement_peer_helper panicked at mod.rs:223:65 with Os { code: 22, kind: InvalidInput, message: \"Invalid argument\" }. 0814db78 (eon-dxpil) wraps both calls in OrbitPeer::bound_io gating EINVAL on rustix::event::poll PollFlags::HUP."
+mechanism = [["macos", "darwin", "xnu"], ["einval", "invalidinput", "invalid input", "invalid argument", "os error 22", "setsockopt", "so_rcvtimeo", "so_sndtimeo", "set_read_timeout", "set_write_timeout", "read timeout", "write timeout"], ["already closed", "closed first", "closes first", "closed immediately", "closes immediately", "post-close", "after close", "after closing", "peer close", "peer is closed", "peer has closed", "client close", "client has closed", "venus close", "remote close", "closed socket", "closed the socket", "closes the socket", "socket closed", "socket is closed", "socket was closed", "closed stream", "closed the stream", "closes the stream", "stream closed", "stream is closed", "closed connection", "closed the connection", "closes the connection", "connection closed", "connection is closed", "closed peer", "closed fd", "hung up", "hangs up", "hang up", "hangup", "hup", "peer eof", "at eof", "on eof", "hits eof", "disconnect"]]
+
+[[case.expect]]
+file = "venus/src/application/tests/mod.rs"
+lines = [216, 226]
+
+[[case.expect]]
+file = "venus/src/application/tests/retry.rs"
+lines = [368, 380]
 
 # Exact Darwin levels and legs for the whole first-parent diff.
 [[darwin]]
