@@ -889,7 +889,10 @@ high = ['never-start-this', '{{prompt}}']
     }
 
     fn policy(&self, name: &str, value: &str) {
-        fs::write(self.dir.path().join("legacy").join(name), value).unwrap();
+        let legacy = self.dir.path().join("legacy");
+        let mut temp = tempfile::NamedTempFile::new_in(&legacy).unwrap();
+        temp.write_all(value.as_bytes()).unwrap();
+        temp.persist(legacy.join(name)).unwrap();
     }
 
     fn ticket_path(&self, ticket: &Value) -> PathBuf {
