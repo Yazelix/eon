@@ -515,6 +515,31 @@ fn next_ready(revents: &[i16], turn: usize) -> Option<usize> {
         .find(|&index| revents[index] != 0)
 }
 
+fn read_pty_turn<S>(
+    source: &mut S,
+    limit: usize,
+    foreground: impl Fn(&S) -> Foreground,
+    mut read_into: impl FnMut(&mut S, &mut [u8]) -> io::Result<PtyRead>,
+) -> io::Result<(Option<Foreground>, bool)> {
+    let sample = foreground(source);
+    let mut data = [0; 8192];
+    let mut output = None;
+    for _ in 0..limit {
+        if output.is_some() && foreground(source) != sample {
+            break;
+        }
+        match read_into(source, &mut data)? {
+            PtyRead::Bytes(bytes) => {
+                bench_trace("pty_read", bytes);
+                output = Some(sample);
+            }
+            PtyRead::Closed => return Ok((output, true)),
+            PtyRead::Blocked(_) => break,
+        }
+    }
+    Ok((output, false))
+}
+
 impl Host {
     /// Opens the listener and spawns the child; peers may connect at once.
     fn open(bounds: Bounds, serve: Serve) -> io::Result<Self> {
@@ -637,27 +662,9 @@ impl Host {
     fn read_pty(&mut self) -> io::Result<Option<Fact>> {
         self.orbit.start_turn();
         let turns = if self.client.is_some() { 1 } else { 64 };
-        let foreground = self.orbit.foreground();
-        let mut data = [0; 8192];
-        let mut read = false;
-        let mut closed = false;
-        for _ in 0..turns {
-            if read && self.orbit.foreground() != foreground {
-                break;
-            }
-            match self.orbit.read_into(&mut data)? {
-                PtyRead::Bytes(bytes) => {
-                    bench_trace("pty_read", bytes);
-                    read = true;
-                }
-                PtyRead::Closed => {
-                    closed = true;
-                    break;
-                }
-                PtyRead::Blocked(_) => break,
-            }
-        }
-        let output = read.then(|| Fact::Output {
+        let (foreground, closed) =
+            read_pty_turn(&mut self.orbit, turns, Orbit::foreground, Orbit::read_into)?;
+        let output = foreground.map(|foreground| Fact::Output {
             foreground,
             marks: self.orbit.status_marks(),
         });
@@ -2859,6 +2866,29 @@ mod tests {
                 Decision::Reap,
             ]
         );
+    }
+
+    #[test]
+    fn a_detached_turn_ends_before_reading_under_the_returned_foreground() {
+        let fg = |r: &usize| {
+            if *r == 0 {
+                Foreground::Other
+            } else {
+                Foreground::Child
+            }
+        };
+        let read = |r: &mut usize, _: &mut [u8]| {
+            if *r == 2 {
+                return Ok(PtyRead::Blocked(0));
+            }
+            *r += 1;
+            Ok(PtyRead::Bytes(1))
+        };
+        let mut reads = 0;
+        let first = read_pty_turn(&mut reads, 64, fg, read).unwrap();
+        assert_eq!((reads, first), (1, (Some(Foreground::Other), false)));
+        let next = read_pty_turn(&mut reads, 64, fg, read).unwrap();
+        assert_eq!((reads, next), (2, (Some(Foreground::Child), false)));
     }
 
     #[test]

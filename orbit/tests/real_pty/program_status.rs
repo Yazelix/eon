@@ -88,7 +88,7 @@ fn stop(mut server: Server, mut lease: Manager) {
 pub fn run() {
     prompt_marks_drop_in_stream_order();
     foreground_returns_drop_once();
-    detached_turns_end_at_a_return();
+    detached_reports_follow_the_foreground_return();
     background_processes_count();
     zombies_neither_count_nor_hide();
     answer_time_under_load();
@@ -467,75 +467,31 @@ fn zombies_neither_count_nor_hide() {
     stop(server, lease);
 }
 
-/// A detached turn reads up to 64 times; when the foreground returns to the
-/// child mid-turn, the turn ends there. A job's report before the return is
-/// dropped and the shell's report after it, in the same stream of output,
-/// survives, over three rounds. In each round, the foreground job writes
-/// enough zero-scroll colored wide graphemes to fill the PTY buffer and keep
-/// Orbit inside a detached `Other` turn across the job's exit, then returns
-/// foreground to the shell before the shell writes. With PTY output
-/// processing disabled (`-opost`), the shell immediately emits a CAN byte
-/// plus 9 KiB of `\r` (exceeding Orbit's 8 KiB read buffer) followed by
-/// `shell$round` and `end$round` in one builtin `printf`, so no concurrent
-/// writer can interleave and no stale `Other`-sampled read can reach
-/// `shell$round`. Without the mid-turn return break, the `Other` turn drains
-/// the remaining filler and reads `shell$round` in the same turn, where the
-/// next foreground sample drops it.
-fn detached_turns_end_at_a_return() {
-    let directory = TempDir::new();
-    let gate = Gate::new(&directory, "gate");
-    let filler = directory.join("filler");
-    let unit = format!("\r\x1b[38;5;196;48;5;21m{}\x1b[0m", "\u{1F600}".repeat(39));
-    fs::write(&filler, unit.repeat(512)).expect("filler");
+/// A detached shell's report survives the PTY-sampled foreground return.
+/// The terminal's reply confirms Orbit applied the output before the lease asks.
+fn detached_reports_follow_the_foreground_return() {
+    let dir = TempDir::new();
+    let (gate, ack) = (Gate::new(&dir, "gate"), dir.join("acknowledged"));
     let (server, mut lease) = managed(
-        &directory,
-        "stty -opost\n\
-         pad=$(printf '%9216s' '')\n\
-         pad=${pad// /$'\\r'}\n\
+        &dir,
+        "stty -icanon -echo min 1 time 0 || exit 1\n\
          set -m\n\
-         for round in 1 2 3; do\n\
-           \"$BASH\" -c 'printf \"\\033]7501;state=blocked:kind=question:id=job%s\\007\" \"$0\"\n\
-             read -r _ < \"$ORBIT_GATE\"\n\
-             cat \"$ORBIT_FILLER\"' \"$round\"\n\
-           printf '\\030%s\\033]7501;state=working:id=shell%s\\007\\033]7501;state=done:id=end%s\\007' \"$pad\" \"$round\" \"$round\"\n\
-           : > \"$ORBIT_DIR/reported$round\"\n\
-           read -r _ < \"$ORBIT_GATE\"\n\
-         done\n\
+         \"$BASH\" -c 'printf \"\\033]7501;state=done:id=done\\007\\033]7501;state=blocked:kind=question:id=job\\007\"; read -r _ < \"$ORBIT_GATE\"'\n\
+         printf '\\033]7501;state=working:id=shell\\007\\033[5n'\n\
+         IFS= read -r -N 4 reply && [[ $reply == $'\\033[0n' ]] || exit 1\n\
+         : > \"$ORBIT_ACKNOWLEDGED\"\n\
          read -r _ < \"$ORBIT_GATE\"\n",
-        &[
-            ("ORBIT_GATE", gate.path()),
-            ("ORBIT_DIR", &directory),
-            ("ORBIT_FILLER", &filler),
-        ],
+        &[("ORBIT_GATE", gate.path()), ("ORBIT_ACKNOWLEDGED", &ack)],
     );
-    for round in 1..=3 {
-        until_leads(server.child, false);
-        let job = format!("job{round}");
-        let before = until_reported(&mut lease, &job);
-        assert!(
-            before
-                .records
-                .iter()
-                .any(|record| record.id == job && record.kind == Some(ProgramKind::Question)),
-            "{before:?}"
-        );
-
-        // No request samples the foreground until the job exits and the
-        // post-return separator, `shell$round`, and `end$round` are in the PTY.
-        gate.release();
-        wait_for(&directory.join(format!("reported{round}")));
-        let after = until_reported(&mut lease, &format!("end{round}"));
-        let shell = format!("shell{round}");
-        // Every round's `done` report stays, the most recent first.
-        let ends: Vec<_> = (1..=round).rev().map(|end| format!("end{end}")).collect();
-        let mut expected: Vec<_> = ends
-            .iter()
-            .map(|end| (end.as_str(), ProgramState::Done))
-            .collect();
-        expected.push((shell.as_str(), ProgramState::Working));
-        assert_eq!(records(&after), expected, "round {round}: {after:?}");
-        gate.release();
-    }
+    let before = until_reported(&mut lease, "job");
+    assert_eq!(before.foreground, Foreground::Other);
+    assert_eq!(records(&before), [("job", ProgramState::Blocked), ("done", ProgramState::Done)]);
+    assert_eq!(before.records[0].kind, Some(ProgramKind::Question));
+    gate.release();
+    wait_for(&ack);
+    let after = status(&mut lease);
+    assert_eq!(after.foreground, Foreground::Child);
+    assert_eq!(records(&after), [("done", ProgramState::Done), ("shell", ProgramState::Working)]);
     stop(server, lease);
 }
 

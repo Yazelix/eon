@@ -1485,9 +1485,9 @@ superseded preview (ORB-C8).
     - Real-PTY check [`orbit-program-status`](../tests/real_pty/program_status.rs):
       through a management lease, the reply carries the child's window title,
       a prompt mark drops in stream order, a foreground return drops once on
-      a terminal without prompt marks, a return inside a detached turn ends
-      the turn there, requests are answered within the worker-stall
-      bound while the child floods the PTY
+      a terminal without prompt marks, reports written after the foreground
+      returns survive while pre-return active records drop, requests are
+      answered within the worker-stall bound while the child floods the PTY
       ([BEHAVIOR.md](BEHAVIOR.md#program-status) records the measured
       answer times), and the reply counts a foreground job's processes in
       their own groups after 1 s and only while a record exists, never the
@@ -1501,7 +1501,9 @@ superseded preview (ORB-C8).
       Code's and Codex's recorded reports, the reply's fill order, cuts
       and omitted creation sequences, and its cleaned and cut terminal title;
       `the_worker_leads_each_output_with_its_status_lifetime`
-      ([src/host.rs](../src/host.rs)) against the built worker
+      ([src/host.rs](../src/host.rs)) against the built worker. The detached-turn
+      test in [src/host.rs](../src/host.rs) schedules a foreground change between
+      two available reads and checks that the second read starts a new turn.
     - Protocol test `program_status_replies_keep_their_bounds` and the
       management round trip ([crates/protocol/tests/management.rs](../crates/protocol/tests/management.rs))
     - Laws `status_prompt_marks_drop`, `status_foreground_returns_drop`,
