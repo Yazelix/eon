@@ -991,3 +991,45 @@ fn startup_and_resize_warm_ascii_atlas_and_survive_icon_atlas_growth() {
     renderer.resize(PhysicalSize::new(640, 360), 1.5);
     assert_eq!(renderer.warmed_ascii_glyphs, 0);
 }
+
+#[test]
+fn hidden_peer_rows_survive_a_zoom_until_sweep_images_frees_them() {
+    let mut renderer = blink_test_renderer(None);
+    renderer.resize(PhysicalSize::new(900, 600), 1.0);
+    let workspace = blink_test_workspace(renderer.metrics());
+    let mut first = blink_test_scene();
+    let mut second = first.clone();
+    first.graphics.attachment = 1;
+    second.graphics.attachment = 2;
+    second.content[1].cells[2].text = "B".into();
+    let peer = |renderer: &Renderer| {
+        let mut rows = renderer
+            .row_text
+            .rows
+            .iter()
+            .filter(|(slot, _)| slot.attachment == 2)
+            .map(|(slot, row)| (slot.row, Arc::clone(&row.shaped)))
+            .collect::<Vec<_>>();
+        rows.sort_by_key(|(row, _)| *row);
+        rows
+    };
+    renderer.sweep_images(HashSet::from([1, 2]), HashSet::new(), &HashSet::new());
+    paint_workspace(&mut renderer, &workspace, &first, Some(&second), 1);
+    let shown = peer(&renderer);
+    assert_eq!(shown.len(), second.content.len());
+    paint_workspace(&mut renderer, &workspace, &first, None, 2);
+    let hidden = peer(&renderer);
+    assert_eq!(hidden.len(), shown.len());
+    assert!(
+        shown
+            .iter()
+            .zip(&hidden)
+            .all(|(a, b)| Arc::ptr_eq(&a.1, &b.1))
+    );
+    // Detaching every terminal frees the hidden peer without a redraw, never the drawn rows.
+    let drawn = renderer.row_text.rows.len() - hidden.len();
+    renderer.sweep_images(HashSet::new(), HashSet::new(), &HashSet::new());
+    assert!(peer(&renderer).is_empty());
+    assert_eq!(renderer.row_text.rows.len(), drawn);
+    assert!(drawn > 0);
+}

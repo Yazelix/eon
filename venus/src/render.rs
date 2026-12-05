@@ -531,6 +531,9 @@ struct CachedRowText {
     used: bool,
 }
 
+/// The hidden-retention bound of `RowTextCache::finish`, blank cells counted.
+const HIDDEN_ROWS: usize = 256;
+const HIDDEN_CELLS: usize = 8_600;
 const ASCII_START: u8 = b'!';
 const ASCII_COUNT: usize = (b'~' - ASCII_START + 1) as usize;
 const ASCII_WARM_SLOTS: usize = ASCII_COUNT * 2;
@@ -592,9 +595,38 @@ impl RowTextCache {
         }
     }
 
-    fn finish(&mut self) {
-        // Only drawn rows survive: no history margin beyond the two partial clip edges.
-        self.rows.retain(|_, row| row.used);
+    /// Drawn rows survive, and so do the live-grid rows of `live` attachments that drew none,
+    /// as a zoomed workspace's hidden panes, while they fit the hidden-retention bound
+    /// (`venus/docs/DEVELOPMENT.md`). Otherwise every hidden row goes at once.
+    fn finish(&mut self, live: &HashSet<u64>) {
+        let drawn = self
+            .rows
+            .iter()
+            .filter(|(slot, row)| row.used && slot.preview.is_none())
+            .map(|(slot, _)| slot.attachment)
+            .collect::<HashSet<_>>();
+        let hidden = |slot: &RowTextSlot, row: &CachedRowText| {
+            !row.used
+                && slot.preview.is_none()
+                && live.contains(&slot.attachment)
+                && !drawn.contains(&slot.attachment)
+        };
+        let (rows, cells) = self
+            .rows
+            .iter()
+            .filter(|(slot, row)| hidden(slot, row))
+            .fold((0, 0), |(rows, cells), (_, row)| {
+                (rows + 1, cells + row.content.cells.len())
+            });
+        let keep = rows <= HIDDEN_ROWS && cells <= HIDDEN_CELLS;
+        self.rows
+            .retain(|slot, row| row.used || keep && hidden(slot, row));
+    }
+
+    /// Frees the rows of attachments outside `live` that the last draw did not use.
+    fn sweep_hidden(&mut self, live: &HashSet<u64>) {
+        self.rows
+            .retain(|slot, row| row.used || live.contains(&slot.attachment));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2588,6 +2620,7 @@ impl Renderer {
         at_once: HashSet<u64>,
         referenced: &HashSet<ImageKey>,
     ) {
+        self.row_text.sweep_hidden(&live);
         self.images.store.sweep(live, at_once, referenced);
     }
 
@@ -3200,7 +3233,7 @@ impl Renderer {
         #[cfg(feature = "candidate-rune")]
         self.finish_part(OVERLAY, &rectangles, &mut part_start);
         self.finish_headings();
-        self.row_text.finish();
+        self.row_text.finish(self.images.store.live());
         self.cursor_vertex_boundary = cursor_vertex_boundary;
         self.upload_vertices(&rectangles.bytes);
         #[cfg(all(test, feature = "candidate-rune"))]

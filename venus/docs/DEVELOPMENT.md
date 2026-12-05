@@ -17,6 +17,23 @@ nix develop -c eon-test -p eon-venus
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
+## Hidden-terminal row retention
+
+The renderer's row text cache keeps the shaped rows of terminals that stay
+attached but draw nothing, such as the other panes of a zoomed workspace, so
+that unzooming reuses their shapes. A hidden row is a live-grid row (never a
+scroll preview) of an attachment that the latest image sweep lists as live and
+that drew no live-grid row in that frame. Hidden rows stay while all of them
+together hold at most 256 rows and at most 8,600 cells, equality allowed and
+blank and wide-spacer cells counted; past either bound every hidden row goes
+at once. Each image sweep (`Renderer::sweep_images`) frees the rows of
+attachments that are no longer live, even while redraws are withheld.
+
+The bound stays fixed rather than configured because it is a performance and
+memory budget: it covers the three 43x50 peers that return
+when a four-column workspace unzooms (150 rows, 6,450 cells), with headroom,
+while keeping hidden memory independent of session history.
+
 ## Frame timing diagnostic
 
 Set `EON_VENUS_FRAME_TIMINGS=/absolute/path/frames.jsonl` in Venus's launch

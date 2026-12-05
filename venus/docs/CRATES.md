@@ -774,8 +774,10 @@ cells across rebuilds until cell metrics or font selection change, with regular
 and bold printable ASCII pre-warmed into the shape table and glyph atlas on
 renderer startup and metric changes. Each cell keeps its own placement, clip,
 and color.
-Cache entries retain only visible rows and partial clip edges, with no terminal
-history. Each changed frame still prepares
+Cache entries retain only visible rows and partial clip edges, plus the rows of
+attached terminals hidden by a zoom within a fixed bound
+([`DEVELOPMENT.md`](DEVELOPMENT.md#hidden-terminal-row-retention)), with no
+terminal history. Each changed frame still prepares
 the complete text-area stream and rectangle scene. Damage is derived locally
 after measurement and never becomes wire state. The implementation is smaller
 than the gate estimate; the README scorecard records the exact owned size.

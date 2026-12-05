@@ -339,7 +339,7 @@ fn row_text_cache_reuses_equal_rows_after_placement_changes() {
         assert_eq!(text[0].top, top - context.cell_font.top_offset);
     }
     cache.begin();
-    cache.finish();
+    cache.finish(&HashSet::new());
     assert!(cache.rows.is_empty(), "a missing scene cannot retain rows");
     assert!(
         cache.cell_shapes[ascii_shape_index(b'A', false, false)].is_some(),
@@ -603,7 +603,7 @@ fn row_text_cache_keeps_only_visible_slots_and_separates_terminals_and_previews(
                 );
             }
         }
-        cache.finish();
+        cache.finish(&HashSet::new());
         assert!(cache.rows.len() <= 2 * (2.5_f32.ceil() as usize + 2));
     }
     cache.begin();
@@ -625,7 +625,7 @@ fn row_text_cache_keeps_only_visible_slots_and_separates_terminals_and_previews(
             &mut text,
         );
     }
-    cache.finish();
+    cache.finish(&HashSet::new());
     assert_eq!(cache.rows.len(), 3);
 }
 
@@ -671,7 +671,7 @@ fn fully_dirty_rows_replace_shapes_and_equal_rows_reuse_them() {
             clip,
             &mut text,
         );
-        cache.finish();
+        cache.finish(&HashSet::new());
         assert_eq!(cache.rows.len(), 1);
         assert_eq!(text.len(), 3);
         assert!(
@@ -981,7 +981,7 @@ fn row_text_cache_persists_ascii_shapes_across_rebuilds_until_context_changes() 
     };
     let first = place(&mut cache, &mut fonts.font_system, 0, context);
     cache.begin();
-    cache.finish();
+    cache.finish(&HashSet::new());
     assert!(Arc::ptr_eq(
         &first,
         &place(&mut cache, &mut fonts.font_system, 1, context)
@@ -1075,4 +1075,89 @@ fn wide_row_clip_break_matches_unclipped_text_and_foregrounds() {
     scene.content[0].cells.truncate(43);
     assert_eq!(clipped, rects(&scene, None));
     assert!(clipped.len() < full.len());
+}
+
+#[test]
+fn hidden_live_rows_survive_within_the_retention_bound_and_otherwise_go_as_a_batch() {
+    let mut fonts = clipping_test_fonts();
+    let context = row_text_context(&mut fonts, 34);
+    let blank = padding_scene().content.remove(0).cells.remove(0);
+    let origin = SceneRect::from_edges([0.0, 0.0, 4_000.0, 4_000.0]);
+    let live = HashSet::from([0, 1, 2, 3]);
+    let mut place = |cache: &mut RowTextCache, attachment, preview, row: usize, cells: usize| {
+        let mut content = DrawRow {
+            wrapped: false,
+            wrap_continuation: false,
+            cells: vec![blank.clone(); cells],
+        };
+        content.cells[row % cells].text = char::from(b'!' + (row % 94) as u8).to_string();
+        let slot = RowTextSlot {
+            attachment,
+            preview,
+            row,
+        };
+        cache.place(
+            slot,
+            &content,
+            context,
+            &mut fonts.font_system,
+            true,
+            origin,
+            0.0,
+            origin,
+            &mut Vec::new(),
+        );
+    };
+    // Hidden rows of three live peers, one glyph each among counted blanks: (rows, rows of 34
+    // cells with the rest of 33, kept). The bound holds at 256 rows and 8,600 cells.
+    for (rows, wide, kept) in [(256, 152, true), (257, 119, false), (256, 153, false)] {
+        let peer = |row: usize| (1 + row as u64 % 3, None, row, 33 + usize::from(row < wide));
+        let mut cache = RowTextCache::default();
+        cache.begin();
+        for (attachment, preview, row, cells) in (0..rows).map(peer) {
+            place(&mut cache, attachment, preview, row, cells);
+        }
+        // A drawn terminal's clipped row, a peer's preview and a detached terminal never count.
+        for (attachment, preview, row) in [(0, None, 0), (0, None, 1), (1, Some(true), 0)] {
+            place(&mut cache, attachment, preview, row, 34);
+        }
+        place(&mut cache, 9, None, 0, 34);
+        cache.finish(&live);
+        let shown = cache
+            .rows
+            .iter()
+            .filter(|(slot, _)| slot.preview.is_none() && (1..=3).contains(&slot.attachment))
+            .map(|(slot, row)| (*slot, Arc::clone(&row.shaped)))
+            .collect::<Vec<_>>();
+        assert_eq!(shown.len(), rows);
+        // Zoom: only terminal 0's first row is drawn.
+        cache.begin();
+        place(&mut cache, 0, None, 0, 34);
+        cache.finish(&live);
+        let mut left = cache
+            .rows
+            .keys()
+            .map(|slot| slot.attachment)
+            .collect::<Vec<_>>();
+        left.sort_unstable();
+        let mut expected = vec![0];
+        expected.extend(
+            shown
+                .iter()
+                .filter(|_| kept)
+                .map(|(slot, _)| slot.attachment),
+        );
+        expected.sort_unstable();
+        assert_eq!(left, expected, "{rows} rows, {wide} wide");
+        if kept {
+            // Returning peers reuse every shape.
+            cache.begin();
+            for (attachment, preview, row, cells) in (0..rows).map(peer) {
+                place(&mut cache, attachment, preview, row, cells);
+            }
+            for (slot, shape) in &shown {
+                assert!(Arc::ptr_eq(shape, &cache.rows[slot].shaped));
+            }
+        }
+    }
 }

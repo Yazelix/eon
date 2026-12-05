@@ -236,6 +236,10 @@ impl<T> ImageStore<T> {
         }
     }
 
+    pub(super) fn live(&self) -> &HashSet<u64> {
+        &self.live
+    }
+
     /// Forgets every resource of an attachment that is not `live`, as on detach, `Exited` or a
     /// reconnect, and every retired texture that no current frame references (VEN-C31).
     /// Pending entries of `at_once` attachments show the marker without waiting.
