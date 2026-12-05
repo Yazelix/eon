@@ -3,7 +3,7 @@ use crate::config::{Backend, Config, Level, Role};
 use crate::projects::{self, Selected};
 use crate::readings::QuotaMode;
 use crate::slots::private::Access;
-use crate::{admissions, decision, readings, wait};
+use crate::{admissions, catalog, decision, readings, wait};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -17,11 +17,14 @@ pub type Failure = (u8, String);
 pub struct Options {
     pub role: Role,
     pub level: Level,
+    pub model: Option<String>,
+    pub effort: Option<String>,
     pub only: Option<String>,
     pub dry_run: bool,
     pub json: bool,
     pub popup: bool,
     pub prompt_file: PathBuf,
+    pub cwd: Option<PathBuf>,
     pub project: Option<String>,
     pub name: Option<String>,
     pub add_dirs: Vec<PathBuf>,
@@ -34,11 +37,14 @@ pub fn parse(args: &[String]) -> Result<Options, Failure> {
     let mut options = Options {
         role: Role::Implement,
         level: Level::High,
+        model: None,
+        effort: None,
         only: None,
         dry_run: false,
         json: false,
         popup: false,
         prompt_file: PathBuf::new(),
+        cwd: None,
         project: None,
         name: None,
         add_dirs: Vec::new(),
@@ -46,20 +52,17 @@ pub fn parse(args: &[String]) -> Result<Options, Failure> {
     };
     let mut i = 0;
     let mut role_or_level = false;
+    let mut brief: Option<PathBuf> = None;
     while let Some(arg) = args.get(i) {
         match arg.as_str() {
-            "--role" | "--level" | "--only" | "--project" | "--name" | "--add-dir" | "--wait" => {
+            "--role" | "--level" | "--model" | "--effort" | "--only" | "--project" | "--name"
+            | "--add-dir" | "--wait" | "--brief" | "--cwd" => {
                 i += 1;
                 let value = args.get(i).ok_or_else(|| bad("option needs a value"))?;
                 match arg.as_str() {
                     "--role" => {
                         role_or_level = true;
-                        options.role = match value.as_str() {
-                            "implement" => Role::Implement,
-                            "review" => Role::Review,
-                            "lead" => Role::Lead,
-                            _ => return Err(bad("bad --role")),
-                        }
+                        options.role = Role::parse(value).ok_or_else(|| bad("bad --role"))?;
                     }
                     "--level" => {
                         role_or_level = true;
@@ -69,6 +72,8 @@ pub fn parse(args: &[String]) -> Result<Options, Failure> {
                             _ => return Err(bad("bad --level")),
                         }
                     }
+                    "--model" => options.model = Some(value.clone()),
+                    "--effort" => options.effort = Some(value.clone()),
                     "--project" => options.project = Some(value.clone()),
                     "--name" => {
                         if !command::valid_name(value) {
@@ -78,6 +83,13 @@ pub fn parse(args: &[String]) -> Result<Options, Failure> {
                     }
                     "--add-dir" => options.add_dirs.push(PathBuf::from(value)),
                     "--wait" => options.wait = Some(wait::parse(value)?),
+                    "--brief" => {
+                        if brief.is_some() {
+                            return Err(bad("launch takes --brief at most once"));
+                        }
+                        brief = Some(PathBuf::from(value));
+                    }
+                    "--cwd" => options.cwd = Some(PathBuf::from(value)),
                     _ => options.only = Some(value.clone()),
                 }
             }
@@ -99,19 +111,29 @@ pub fn parse(args: &[String]) -> Result<Options, Failure> {
     if options.popup {
         if args.len() != i
             || role_or_level
+            || options.model.is_some()
+            || options.effort.is_some()
+            || options.cwd.is_some()
+            || brief.is_some()
             || options.project.is_some()
             || options.name.is_some()
             || !options.add_dirs.is_empty()
             || options.wait.is_some()
         {
-            return Err(bad(
-                "--popup takes no prompt file, --role, --level, --project, --name, --add-dir or --wait",
-            ));
+            return Err(bad("--popup takes only --only and --dry-run"));
         }
-    } else if args.len() != i + 1 {
-        return Err(bad("launch needs exactly one prompt file"));
     } else {
-        options.prompt_file = PathBuf::from(&args[i]);
+        if options.model.is_some() != options.effort.is_some() {
+            return Err(bad("launch --model and --effort must be given together"));
+        }
+        match (brief, &args[i..]) {
+            (Some(file), []) => options.prompt_file = file,
+            (None, [file]) => options.prompt_file = PathBuf::from(file),
+            (Some(_), [..]) => {
+                return Err(bad("launch takes --brief or a prompt file, not both"));
+            }
+            _ => return Err(bad("launch needs exactly one prompt file")),
+        }
     }
     Ok(options)
 }
@@ -179,17 +201,6 @@ fn shell_quote(text: &str) -> String {
     } else {
         format!("'{}'", text.replace('\'', "'\\''"))
     }
-}
-
-pub fn display_command(backend: &Backend, level: Level, cwd: &str, prompt_file: &str) -> String {
-    let values = command::Values {
-        fills: &[("{cwd}", cwd)],
-        template: None,
-        add_dirs: &[],
-        overlay: &[],
-    };
-    let parts = command::expand(&backend.commands[&level], &values);
-    display(backend, &parts, prompt_file)
 }
 
 /// A shell line for dry runs: the prompt is shown as `"$(cat FILE)"`, never its content.
@@ -449,9 +460,18 @@ fn prepare(options: &Options) -> Result<Prepared, Failure> {
         }
         Some((file, prompt))
     };
-    let cwd = std::env::current_dir()
-        .and_then(fs::canonicalize)
-        .map_err(io_failure)?;
+    let cwd = match &options.cwd {
+        Some(dir) => {
+            let dir = fs::canonicalize(dir).map_err(|e| (2, format!("cannot use --cwd: {e}")))?;
+            if !dir.is_dir() {
+                return Err((2, "--cwd must be a directory".into()));
+            }
+            dir
+        }
+        None => std::env::current_dir()
+            .and_then(fs::canonicalize)
+            .map_err(io_failure)?,
+    };
     let utf8 = |path: &Path, what: &str| {
         path.to_str()
             .map(str::to_owned)
@@ -539,6 +559,12 @@ fn admit(
     host: &crate::cli::Host<'_>,
     attempt: &mut wait::Attempt,
 ) -> Result<Admission, Failure> {
+    let model_entry = match (&options.model, &options.effort) {
+        (Some(model), Some(effort)) => {
+            Some(catalog::resolve(config.catalog.as_deref(), model, effort)?)
+        }
+        _ => None,
+    };
     let cwd = &prepared.cwd;
     let project = select_project(config, options, cwd)?;
     if let Some(selected) = &project {
@@ -577,6 +603,12 @@ fn admit(
         let Some(argv) = argv_of(options, backend) else {
             return Some("no popup_command for this executable".into());
         };
+        if let Some(entry) = &model_entry {
+            let exe = command::executable(&argv);
+            if exe != entry.cli {
+                return Some(format!("runs {exe}, not {}", entry.cli));
+            }
+        }
         let overlay = match projects::overlay(project.as_ref(), options.role, &argv) {
             Ok(overlay) => overlay,
             Err(why) => return Some(why),
@@ -584,8 +616,13 @@ fn admit(
         command::unsupported(
             &argv,
             overlay,
-            !prepared.dirs.is_empty(),
-            options.name.is_some(),
+            command::Requires {
+                add_dirs: !prepared.dirs.is_empty(),
+                name: options.name.is_some(),
+                model: options.model.is_some(),
+                effort_provided: options.effort.is_some(),
+                require_effort: options.effort.is_some(),
+            },
             level_name,
         )
     });
@@ -705,9 +742,16 @@ fn start(
     let overlay =
         projects::overlay(project.as_ref(), options.role, &command).map_err(|e| (2, e))?;
     let name = options.name.as_deref().unwrap_or_default();
+    let model = options.model.as_deref().unwrap_or_default();
+    let effort = options.effort.as_deref().unwrap_or_default();
     let dirs: Vec<&str> = prepared.dirs.iter().map(String::as_str).collect();
     let values = command::Values {
-        fills: &[("{cwd}", &prepared.cwd_text), (command::NAME, name)],
+        fills: &[
+            ("{cwd}", &prepared.cwd_text),
+            (command::NAME, name),
+            (command::MODEL, model),
+            (command::EFFORT, effort),
+        ],
         template: backend.add_dir.as_deref(),
         add_dirs: &dirs,
         overlay,
@@ -792,6 +836,18 @@ mod tests {
         let lead = parse(&["--role".to_string(), "lead".into(), "task".into()]).unwrap();
         assert_eq!(lead.role, Role::Lead);
         assert!(parse(&args(&["--json", "task"])).unwrap().json);
+        let f = parse(&args(&[
+            "--role", "builder", "--model", "m1", "--effort", "high", "--cwd", "/w", "--brief", "b",
+        ]))
+        .unwrap();
+        assert_eq!(f.role, Role::Implement);
+        assert_eq!(f.model.as_deref(), Some("m1"));
+        assert_eq!(f.effort.as_deref(), Some("high"));
+        assert_eq!((f.cwd, f.prompt_file), (Some("/w".into()), "b".into()));
+        assert_eq!(
+            parse(&args(&["--role", "reviewer", "t"])).unwrap().role,
+            Role::Review
+        );
         for args in [
             vec![],
             vec!["--role"],
@@ -800,11 +856,18 @@ mod tests {
             vec!["--wat", "task"],
             vec!["one", "two"],
             vec!["--name", "-bad", "task"],
+            vec!["--model", "m1", "task"],
+            vec!["--effort", "high", "task"],
+            vec!["--brief", "a", "b"],
+            vec!["--brief", "a", "--brief", "b"],
             vec!["--popup", "--project", "p"],
             vec!["--popup", "--name", "n"],
             vec!["--popup", "--add-dir", "/x"],
             vec!["--popup", "--wait", "1m"],
             vec!["--popup", "--json"],
+            vec!["--popup", "--model", "m", "--effort", "e"],
+            vec!["--popup", "--brief", "b"],
+            vec!["--popup", "--cwd", "/w"],
             vec!["--dry-run", "--json", "task"],
             vec!["--wait", "25h", "task"],
             vec!["--wait", "soon", "task"],
@@ -851,17 +914,24 @@ mod tests {
     #[test]
     fn renders_shell_arguments_without_prompt_content() {
         let config = Config::parse(include_str!("../config.example.toml"), "rota").unwrap();
-        let command = display_command(
+        let render = |b: &Backend, cwd, prompt| {
+            let v = command::Values {
+                fills: &[("{cwd}", cwd)],
+                template: None,
+                add_dirs: &[],
+                overlay: &[],
+            };
+            display(b, &command::expand(&b.commands[&Level::High], &v), prompt)
+        };
+        let command = render(
             &config.backends[3],
-            Level::High,
             "/fictional/folder",
             "/fictional/task's file",
         );
         assert!(command.contains("'PROVIDER/MODEL#HIGH'"));
         assert!(command.contains("\"$(cat '/fictional/task'\\''s file')\""));
         assert!(
-            display_command(&config.backends[4], Level::High, ".", "task")
-                .starts_with("env -u CLAUDE_CONFIG_DIR claude")
+            render(&config.backends[4], ".", "task").starts_with("env -u CLAUDE_CONFIG_DIR claude")
         );
     }
 }

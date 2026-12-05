@@ -8030,6 +8030,36 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   floor rather than a pacing target. Lead launches are exempt. The core keeps
   these limits configurable; changing this profile is Lucca's call.
 
+  Amended on 2026-12-04 by `eon-9kowd` (approved by chief of staff via
+  eon-desk on 2026-12-04 at 16:55 BRT, with option (a) ruling on 2026-12-04
+  at 21:50 BRT): clause 10 below takes effect with `eon-9kowd`, proved by
+  `command::tests`, `config::tests`, `launch::tests`, `tests/launch.rs` and
+  `tests/run.rs` in `eon/crates/eon-agent`; that bead's commit is its
+  revision.
+
+  10. **Catalog models and role aliases** (`eon-9kowd`, fleet/experimental).
+      Optional top-level `catalog` (default unset) names an absolute
+      model-catalog TOML file (`[[model]]` with `id`, `cli` and
+      `effort_levels`; other keys ignored). `launch --model ID --effort LEVEL`
+      takes both or neither. When `--model` is supplied, a missing,
+      non-absolute, unreadable or malformed `catalog` exits 2, and an unknown
+      `id` or unsupported `effort` is a refusal (exit 69) decided before any
+      reading; without `--model`, `catalog` is not read, `launch` behaves as
+      before, and `run` behaves as before except that `run --effort` refuses
+      commands lacking `{effort}`. When `--model` is supplied, only backends
+      whose command executable matches `entry.cli` and whose command or
+      overlay contains both `{model}` and `{effort}` are eligible (untemplated
+      backends, including fallbacks, are never admitted). Without `--model`,
+      commands naming `{model}` (and for `launch`, `{effort}`) are skipped,
+      while headless `run` commands with `{effort}` keep using
+      `--effort`/`default_effort` and `run --effort` refuses commands lacking
+      `{effort}`. `launch` accepts `--brief FILE` (mutually exclusive with
+      positional `<prompt-file>`) and `--cwd DIR`. These flags are
+      fleet/experimental and hidden from user `--help`. `builder` and
+      `reviewer` alias `implement` and `review` wherever a role is given
+      (`launch --role`, `run --role` and configuration; duplicate canonical
+      and alias keys in a role-keyed configuration table exit 2).
+
   Amended on 2026-11-17, **Standalone rota distribution**
   (`eon-eon-agent-lr8sx.40`; approved by eon-lead under Lucca's delegation;
   publishing rota is a v0.2.0 beta gate, Lucca 2026-11-17). Each clause takes

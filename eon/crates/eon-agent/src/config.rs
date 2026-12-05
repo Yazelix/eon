@@ -5,13 +5,24 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
+    #[serde(alias = "builder")]
     Implement,
+    #[serde(alias = "reviewer")]
     Review,
     /// A lead launch: exempt from the quota gate, admitted only by `launch`.
     Lead,
 }
 
 impl Role {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "implement" | "builder" => Some(Self::Implement),
+            "review" | "reviewer" => Some(Self::Review),
+            "lead" => Some(Self::Lead),
+            _ => None,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Implement => "implement",
@@ -19,6 +30,35 @@ impl Role {
             Self::Lead => "lead",
         }
     }
+}
+
+/// Deserializes a role-keyed table, rejecting duplicate canonical/alias keys.
+pub(crate) fn deserialize_role_map<'de, D: serde::Deserializer<'de>, V: Deserialize<'de>>(
+    d: D,
+) -> Result<BTreeMap<Role, V>, D::Error> {
+    struct Visitor<V>(std::marker::PhantomData<V>);
+    impl<'de, V: Deserialize<'de>> serde::de::Visitor<'de> for Visitor<V> {
+        type Value = BTreeMap<Role, V>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a role-keyed table")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut m: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some((role, value)) = m.next_entry::<Role, V>()? {
+                if out.insert(role, value).is_some() {
+                    return Err(serde::de::Error::custom(format!(
+                        "duplicate role `{}`",
+                        role.name()
+                    )));
+                }
+            }
+            Ok(out)
+        }
+    }
+    d.deserialize_map(Visitor(std::marker::PhantomData))
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -35,6 +75,8 @@ pub struct Config {
     pub log_file: PathBuf,
     pub fallback: Option<String>,
     pub popup_backend: Option<String>,
+    /// Optional absolute path to a model-catalog TOML file (fleet/experimental; read only on `--model`).
+    pub catalog: Option<PathBuf>,
     /// How long `--wait` sleeps between admission attempts, at most; 1 to 3600, default 60.
     pub wait_retry_seconds: Option<u64>,
     #[serde(default)]
@@ -204,6 +246,7 @@ pub struct RunEnv {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Run {
+    #[serde(deserialize_with = "deserialize_role_map")]
     pub commands: BTreeMap<Role, Vec<String>>,
     pub stdin: Stdin,
     pub efforts: Vec<String>,
@@ -245,7 +288,7 @@ pub struct Backend {
     pub quota: Option<Reader>,
     #[serde(default)]
     pub allow_unknown_quota: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_role_map")]
     pub limits: BTreeMap<Role, Limits>,
     pub cap: Option<Cap>,
     pub trusted_settings: Option<PathBuf>,
@@ -683,6 +726,19 @@ mod tests {
     #[test]
     fn example_is_valid() {
         Config::parse(EXAMPLE, "rota").unwrap();
+        let mut s = EXAMPLE.to_string();
+        for (a, b) in [("implement", "builder"), ("review", "reviewer")] {
+            s = s.replace(&format!("\"{a}\""), &format!("\"{b}\""));
+            s = s.replace(&format!(".{a}"), &format!(".{b}"));
+            s = s.replace(&format!("\n{a} ="), &format!("\n{b} ="));
+        }
+        let c = Config::parse(&s, "rota").unwrap();
+        assert_eq!(c.backends[0].roles, [Role::Implement, Role::Review]);
+        assert!(c.backends[1].limits.contains_key(&Role::Implement));
+        assert!(c.backends[1].limits.contains_key(&Role::Review));
+        assert!(c.projects["alpha"].roles.contains_key(&Role::Implement));
+        let json = serde_json::to_string(&[Role::Implement, Role::Review]).unwrap();
+        assert_eq!(json, r#"["implement","review"]"#);
     }
 
     #[test]
@@ -802,6 +858,20 @@ mod tests {
             );
         }
         assert!(Config::parse(&format!("typo = true\n{EXAMPLE}"), "rota").is_err());
+        let dup = |text: String| {
+            let err = Config::parse(&text, "rota").unwrap_err();
+            assert!(err.contains("duplicate role"), "{err}");
+        };
+        for role in ["builder", "reviewer"] {
+            let run = "[backends.run.commands]\n";
+            dup(EXAMPLE.replacen(run, &format!("{run}{role} = ['true']\n"), 1));
+            let lim = "seven_day = 90\n";
+            dup(EXAMPLE.replacen(lim, &format!("{lim}[backends.limits.{role}]\n"), 1));
+        }
+        dup(format!("{EXAMPLE}\n[projects.alpha.roles.builder]\n"));
+        dup(format!(
+            "{EXAMPLE}\n[projects.alpha.roles.review]\n[projects.alpha.roles.reviewer]\n"
+        ));
     }
 
     #[test]

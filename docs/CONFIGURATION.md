@@ -217,6 +217,26 @@ Optional `[inbox]` (fleet/experimental; hidden from user `--help`) configures
 `rota` or `eon agent` binary that reads a shared config before adding `[inbox]`,
 and remove it before rolling back.
 
+Optional top-level `catalog` (default unset; fleet/experimental, EON-C40 clause
+10) is an absolute path to a model-catalog TOML file (`[[model]]` tables with
+`id`, `cli` and `effort_levels`; other keys ignored). It is read only when
+`--model` is supplied (fleet/experimental `launch --model ID --effort LEVEL`,
+`--brief FILE` and `--cwd DIR`, hidden from user `--help`): a missing,
+non-absolute, unreadable or malformed `catalog` exits 2 only with `--model`,
+while without `--model` it is not read, `launch` behaves as before, and `run`
+behaves as before except that `run --effort` refuses commands lacking
+`{effort}`.
+With `--model`, an unknown `id` or unsupported `effort` exits 69 before any
+quota read, and only backends whose command executable matches `entry.cli` and
+whose command or overlay contains `{model}` and `{effort}` are eligible.
+`builder` and `reviewer` alias `implement` and `review` in `--role` and
+configuration tables (serializing canonically as `implement` and `review`;
+duplicate canonical and alias keys in a role-keyed table exit 2).
+Builds before `catalog` was added reject the whole file when the key is
+present: upgrade every `rota` or `eon agent` binary that reads a shared config,
+including a running window supervisor's Agent popup launcher, before setting
+it, and remove it before rolling back.
+
 Each backend may set `account = "NAME"`, the subscription account it draws
 on; it defaults to the backend's `name`. Backends that use one account under
 different models or wrappers declare the same `account`. A backend that sets

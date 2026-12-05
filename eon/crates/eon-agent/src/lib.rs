@@ -4,6 +4,7 @@
 mod platform;
 
 pub mod admissions;
+pub mod catalog;
 mod child;
 pub mod cleanup;
 pub mod cli;

@@ -835,3 +835,24 @@ fn unsupported_backends_are_refusals_waiting_cannot_change() {
     assert!(text(&output.stderr).contains("cannot use brief file"));
     assert!(!f.dir.join("state/runs").exists());
 }
+
+#[test]
+fn run_clause_10_catalog_aliases_and_template_checks() {
+    let cfg = |role, cmd| run_table("brief", cmd).replace("review =", &format!("{role} ="));
+    let t = cfg("builder", "['true','{effort}']");
+    let f = fixture("catalog='/no.toml'", "", &t);
+    let raw = fs::read_to_string(&f.config).unwrap();
+    fs::write(&f.config, raw.replace("'true'", "'false'")).unwrap();
+    let out = rota(&f, &["--role", "builder", "--name", "t", "--timeout", "30"]);
+    assert_eq!(out.status.code(), Some(75), "{}", text(&out.stderr));
+    let base = "--role reviewer --name t --timeout 30 --only fake";
+    for (cmd, extra, needle) in [
+        ("['true']", "--effort high", "takes no --effort"),
+        ("['true','{model}']", "", "needs --model"),
+    ] {
+        let f = fixture("", "", &cfg("reviewer", cmd));
+        let full = format!("{base} {extra}");
+        let out = rota(&f, &full.split_whitespace().collect::<Vec<_>>());
+        assert!(out.status.code() == Some(69) && text(&out.stderr).contains(needle));
+    }
+}

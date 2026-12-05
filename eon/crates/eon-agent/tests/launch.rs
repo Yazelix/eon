@@ -517,3 +517,90 @@ fn interpreted_cli_cap_distinguishes_other_scripts() {
     unrelated.wait().unwrap();
     assert_eq!(count.unwrap(), 1);
 }
+
+#[test]
+fn catalog_models_aliases_and_launch_options() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = fs::canonicalize(temp.path()).unwrap();
+    let work = dir.join("work");
+    let (q_ran, cat_f, bad_f, cfg) = (dir.join("q"), dir.join("m"), dir.join("b"), dir.join("c"));
+    fs::create_dir(&work).unwrap();
+    fs::write(dir.join("brief.md"), "task\n").unwrap();
+    let m = "s=1\n[[model]]\nid='cx'\ncli='claude'\neffort_levels=['high']\nx=1\n\
+             [[model]]\nid='gx'\ncli='codex'\neffort_levels=['xhigh']\n";
+    fs::write(&cat_f, m).unwrap();
+    fs::write(&bad_f, "bad = [toml\n").unwrap();
+    let write_cfg = |cat: &str, with_tpl: bool| {
+        let (d, q) = (dir.display(), q_ran.display());
+        let tpl = if with_tpl {
+            "[[backends]]\nname='tpl'\nroles=['builder','reviewer']\nguard=['true']\n\
+             allow_unknown_quota=true\n[backends.commands]\n\
+             medium=['claude','-m','{model}','-e','{effort}','-C','{cwd}','{prompt}']\n\
+             high=['claude','-m','{model}','-e','{effort}','-C','{cwd}','{prompt}']\n"
+        } else {
+            ""
+        };
+        let body = format!(
+            "state_file='{d}/s/l'\nlog_file='{d}/s/d.jsonl'\nfallback='fb'\n{cat}\n\
+             [[backends]]\nname='plain'\nroles=['builder','reviewer']\nguard=['true']\n\
+             [backends.quota]\nparser='remaining_json'\n\
+             command=['sh','-c','touch \"$1\" && printf \"{{\\\"five_hour\\\":80}}\"','q','{q}']\n\
+             [backends.commands]\nmedium=['claude','{{prompt}}']\nhigh=['claude','{{prompt}}']\n\
+             [[backends]]\nname='codex'\nroles=['builder']\nguard=['true']\nallow_unknown_quota=true\n\
+             [backends.commands]\nmedium=['codex','-m','{{model}}','-e','{{effort}}','{{prompt}}']\n\
+             high=['codex','-m','{{model}}','-e','{{effort}}','{{prompt}}']\n{tpl}\
+             [[backends]]\nname='fb'\nroles=[]\nguard=['true']\nallow_unknown_quota=true\n\
+             [backends.commands]\nmedium=['claude','{{prompt}}']\nhigh=['claude','{{prompt}}']\n"
+        );
+        fs::write(&cfg, body).unwrap();
+    };
+    let run = |line: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rota"));
+        cmd.env("ROTA_CONFIG", &cfg).current_dir(&dir);
+        let o = cmd.args(line.split_whitespace()).output().unwrap();
+        let out = String::from_utf8(o.stdout).unwrap();
+        let err = String::from_utf8(o.stderr).unwrap();
+        (o.status.code(), out, err)
+    };
+    let miss = format!("catalog='{}/no.toml'", dir.display());
+    let bad_c = format!("catalog='{}'", bad_f.display());
+    for cat in ["", "catalog='rel.toml'", &miss, &bad_c] {
+        write_cfg(cat, true);
+        let (c, out, err) = run("launch --dry-run brief.md");
+        assert!(c == Some(0) && out.contains("pick: plain"), "{cat}: {err}");
+        let (c, _, _) = run("launch --dry-run --model cx --effort high brief.md");
+        assert_eq!(c, Some(2), "{cat}");
+    }
+    let _ = fs::remove_file(&q_ran);
+    let ok_cat = format!("catalog='{}'", cat_f.display());
+    write_cfg(&ok_cat, true);
+    for (cmd, needle) in [
+        (
+            "launch --model no --effort high --json brief.md",
+            "agent-unsupported",
+        ),
+        (
+            "launch --model cx --effort low brief.md",
+            "does not offer effort",
+        ),
+    ] {
+        let (c, out, err) = run(cmd);
+        assert!(c == Some(69) && (out + &err).contains(needle) && !q_ran.exists());
+    }
+    let w = work.display();
+    let base = "launch --dry-run --role builder --model cx --effort high";
+    let (c, out, err) = run(&format!("{base} --cwd {w} --brief brief.md"));
+    let want = format!("command: claude -m cx -e high -C {w}");
+    assert!(c == Some(0) && out.contains("pick: tpl") && out.contains(&want));
+    assert!(err.contains("takes no --model") && err.contains("runs codex, not claude"));
+    assert_eq!(
+        run("launch --dry-run --role reviewer --brief brief.md").0,
+        Some(0)
+    );
+    write_cfg(&ok_cat, false);
+    let _ = fs::remove_file(&q_ran);
+    let (c, _, err) = run("launch --dry-run --model cx --effort high --brief brief.md");
+    assert!(c == Some(69) && err.contains("takes no --model") && !q_ran.exists());
+    assert_eq!(run("launch --brief nope.md").0, Some(2));
+    assert_eq!(run("launch --cwd brief.md brief.md").0, Some(2));
+}

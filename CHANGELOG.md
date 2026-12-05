@@ -14,6 +14,12 @@ names the old key and its replacement.
   `ENOBUFS`, `ENOMEM`) no longer end supervision or close the Eon window:
   disconnected clients are ignored, and resource exhaustion is logged once and
   retried after one idle wait (`eon-vuxfn`).
+- `eon agent` gains fleet/experimental model-catalog selection (`catalog`,
+  default unset, read only with `--model`), hidden `launch` flags
+  (`--model`/`--effort`/`--brief`/`--cwd`), `{model}`/`{effort}` template
+  enforcement in `launch` and `run`, and `builder`/`reviewer` role aliases
+  (EON-C40 clause 10, `eon-9kowd`). Older `eon agent`/`rota` builds reject
+  `catalog`, so upgrade shared readers before setting it.
 - A Zoxide visit that hangs is stopped after 10 seconds and logged, so in-place
   `eon update` no longer keeps refusing (`eon-t9tgw`).
 - Orbit shutdown containment and management Stop report wait and non-benign

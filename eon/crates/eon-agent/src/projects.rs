@@ -25,7 +25,7 @@ pub struct Project {
     pub done: Option<Done>,
     /// Live work agents (implement and review) in total.
     pub max: Option<usize>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::config::deserialize_role_map")]
     pub roles: BTreeMap<Role, RoleProfile>,
     #[serde(default)]
     pub backends: BTreeMap<String, BackendProfile>,

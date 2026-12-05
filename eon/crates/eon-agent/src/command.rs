@@ -15,9 +15,11 @@ pub const ADD_DIRS: &str = "{add_dirs}";
 pub const OVERLAY: &str = "{overlay}";
 pub const DIR: &str = "{dir}";
 pub const NAME: &str = "{name}";
+pub const MODEL: &str = "{model}";
+pub const EFFORT: &str = "{effort}";
 /// Every placeholder any command fills; none may appear in a program.
-const ALL: [&str; 9] = [
-    PROMPT, ADD_DIRS, OVERLAY, DIR, NAME, "{cwd}", "{brief}", "{report}", "{effort}",
+const ALL: [&str; 10] = [
+    PROMPT, ADD_DIRS, OVERLAY, DIR, NAME, MODEL, EFFORT, "{cwd}", "{brief}", "{report}",
 ];
 
 /// Which placeholders a kind of command accepts.
@@ -164,20 +166,43 @@ pub fn executable(argv: &[String]) -> &str {
         .unwrap_or_default()
 }
 
-/// Why a command cannot take these options, or `None`: `--add-dir` needs `{add_dirs}`, and
-/// `{name}` in the command or its overlay needs `--name`.
+/// Option presence that [`unsupported`] checks against a command template and its overlay.
+#[derive(Clone, Copy, Default)]
+pub struct Requires {
+    pub add_dirs: bool,
+    pub name: bool,
+    pub model: bool,
+    pub effort_provided: bool,
+    pub require_effort: bool,
+}
+
+/// Why a command cannot take these options, or `None`: `--add-dir` needs `{add_dirs}`,
+/// `{name}` needs `--name`, `--model` and `{model}` must match, and `--effort`/`{effort}`
+/// must match the caller's contract.
 pub fn unsupported(
     argv: &[String],
     overlay: &[String],
-    add_dirs: bool,
-    name: bool,
+    req: Requires,
     what: &str,
 ) -> Option<String> {
-    if add_dirs && !argv.iter().any(|a| a == ADD_DIRS) {
+    let has = |needle: &str| argv.iter().chain(overlay).any(|a| a.contains(needle));
+    if req.add_dirs && !argv.iter().any(|a| a == ADD_DIRS) {
         return Some(format!("the {what} command takes no --add-dir"));
     }
-    if !name && argv.iter().chain(overlay).any(|a| a.contains(NAME)) {
+    if !req.name && has(NAME) {
         return Some(format!("the {what} command needs --name"));
+    }
+    if req.model && !has(MODEL) {
+        return Some(format!("the {what} command takes no --model"));
+    }
+    if !req.model && has(MODEL) {
+        return Some(format!("the {what} command needs --model"));
+    }
+    if req.require_effort && !has(EFFORT) {
+        return Some(format!("the {what} command takes no --effort"));
+    }
+    if !req.effort_provided && has(EFFORT) {
+        return Some(format!("the {what} command needs --effort"));
     }
     None
 }
@@ -298,6 +323,7 @@ mod tests {
     fn refuses_misplaced_placeholders() {
         for (argv, shape, why) in [
             (&["{prompt}"][..], LAUNCH, "program"),
+            (&["{model}", "{prompt}"], LAUNCH, "program"),
             (&["{overlay}", "{prompt}"], LAUNCH, "program"),
             (&["x"], LAUNCH, "exactly one"),
             (&["x", "{prompt}", "{prompt}"], LAUNCH, "exactly one"),
@@ -363,25 +389,42 @@ mod tests {
 
     #[test]
     fn unsupported_names_the_missing_option() {
-        let argv = args(&["c", "{add_dirs}", "{prompt}"]);
-        assert_eq!(unsupported(&argv, &[], true, false, "high"), None);
-        let plain = args(&["c", "{prompt}"]);
-        assert_eq!(
-            unsupported(&plain, &[], true, true, "high").unwrap(),
-            "the high command takes no --add-dir"
+        const ADD_DIRS: u8 = 1;
+        const NAME: u8 = 2;
+        const MODEL: u8 = 4;
+        const EFFORT: u8 = 8;
+        const REQ_EFFORT: u8 = 16;
+        const ME: u8 = MODEL | EFFORT | REQ_EFFORT;
+        let check = |cmd: &str, ov: &str, m: u8, want: Option<&str>| {
+            let r = Requires {
+                add_dirs: m & ADD_DIRS != 0,
+                name: m & NAME != 0,
+                model: m & MODEL != 0,
+                effort_provided: m & EFFORT != 0,
+                require_effort: m & REQ_EFFORT != 0,
+            };
+            let a: Vec<_> = cmd.split_whitespace().map(String::from).collect();
+            let o: Vec<_> = ov.split_whitespace().map(String::from).collect();
+            let want = want.map(|w| format!("the high command {w}"));
+            assert_eq!(unsupported(&a, &o, r, "high"), want);
+        };
+        check("c {add_dirs} {prompt}", "", ADD_DIRS, None);
+        check(
+            "c {prompt}",
+            "",
+            ADD_DIRS | NAME,
+            Some("takes no --add-dir"),
         );
-        let named = args(&["c", "-n", "{name}", "{prompt}"]);
-        assert_eq!(
-            unsupported(&named, &[], false, false, "high").unwrap(),
-            "the high command needs --name"
-        );
-        assert_eq!(unsupported(&named, &[], false, true, "high"), None);
-        // An overlay alone can need --name.
-        let overlay = args(&["--session={name}"]);
-        assert_eq!(
-            unsupported(&plain, &overlay, false, false, "high").unwrap(),
-            "the high command needs --name"
-        );
+        check("c -n {name} {prompt}", "", 0, Some("needs --name"));
+        check("c -n {name} {prompt}", "", NAME, None);
+        check("c {prompt}", "-s={name}", 0, Some("needs --name"));
+        check("c {model} {effort} {prompt}", "", ME, None);
+        check("c {model} {effort} {prompt}", "", 0, Some("needs --model"));
+        check("c {effort} {prompt}", "", 0, Some("needs --effort"));
+        check("c {effort} {prompt}", "", NAME | EFFORT, None);
+        check("c {prompt}", "", ME, Some("takes no --model"));
+        check("c {model} {prompt}", "", ME, Some("takes no --effort"));
+        check("c {prompt}", "{model} {effort}", ME, None);
     }
 
     #[test]

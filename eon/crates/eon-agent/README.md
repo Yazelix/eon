@@ -280,6 +280,19 @@ Custom popup and headless argv remain your explicit command choices too.
   `inbox answer`, which persists the answer and targets before atomic
   `O_APPEND` delivery to `INBOX.md` and nudging. Older builds reject `[inbox]`:
   upgrade readers before setting it.
+- Optional top-level `catalog` (default unset; fleet/experimental) is an
+  absolute path to a model-catalog TOML file (`[[model]]` with `id`, `cli` and
+  `effort_levels`; other keys ignored). It is read only when `launch --model`
+  is supplied (the fleet/experimental `--model`, `--effort`, `--brief` and
+  `--cwd` flags on `launch` are hidden from user `--help`): a missing,
+  non-absolute, unreadable or malformed catalog exits 2 only with `--model`,
+  and an unknown `id` or unsupported `effort` exits 69 before any quota read.
+  Without `--model`, `catalog` is not read, `launch` behaves as before, and
+  `run` behaves as before except that `run --effort` refuses commands lacking
+  `{effort}`. `builder` and `reviewer` alias `implement` and `review` wherever
+  a role is accepted (CLI and config; duplicate canonical and alias keys in a
+  role-keyed table exit 2). Older builds reject `catalog`: upgrade
+  every binary that reads a shared config before setting it.
 - Optional top-level `popup_backend = "main"` pins `launch --popup` to an
   implement backend or the configured fallback. Omission keeps dynamic
   selection; explicit `--only` overrides it with its existing role restrictions.
@@ -419,13 +432,14 @@ Custom popup and headless argv remain your explicit command choices too.
   folder to `trustedWorkspaces`, preserving other JSON keys and the file mode.
   `prepare` is an optional list of checked commands run just before exec.
 - Level commands (`[backends.commands]`) take one whole `{prompt}` argument,
-  `{cwd}` and `{name}` (from `launch --name`) inside any argument, `{add_dirs}`
-  (repeating the backend's own optional `add_dir` template once per
-  `launch --add-dir DIR`) and `{overlay}`. None may be the program. A backend
-  whose command needs `--name`, or lacks `{add_dirs}` when `--add-dir` is
-  given, is skipped with that reason, and the launch is refused (exit 69) when
-  no backend remains. `popup_command` takes none of `{prompt}`, `{name}`,
-  `{add_dirs}` or `{overlay}`.
+  `{cwd}`, `{name}` (from `launch --name`), `{model}` and `{effort}` (from
+  fleet/experimental `launch --model`/`--effort`) inside any argument,
+  `{add_dirs}` (repeating the backend's own optional `add_dir` template once
+  per `launch --add-dir DIR`) and `{overlay}`. None may be the program. A
+  backend whose command needs an option that was not given (or lacks `{model}`,
+  `{effort}` or `{add_dirs}` when given) is skipped with that reason, and the
+  launch is refused (exit 69) when no backend remains. `popup_command` takes
+  none of `{prompt}`, `{name}`, `{add_dirs}` or `{overlay}`.
 - `[projects.P]` profiles (`max`, `[projects.P.backends.B] max`,
   `[projects.P.roles.R]` with `max`, `guard` and `overlay`) apply to launches
   and runs selected with `--project P` or made in P's `repo` (any folder or

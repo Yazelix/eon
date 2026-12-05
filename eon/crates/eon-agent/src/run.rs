@@ -90,18 +90,15 @@ pub fn parse(args: &[String]) -> Result<RunOptions, Failure> {
         }
         let value = args.get(i + 1).ok_or_else(|| bad("option needs a value"))?;
         match arg.as_str() {
-            "--role" => {
-                role = match value.as_str() {
-                    "implement" => Role::Implement,
-                    "review" => Role::Review,
-                    "lead" => {
-                        return Err(bad(
-                            "run does not take --role lead: lead launches use launch",
-                        ));
-                    }
-                    _ => return Err(bad("bad --role")),
+            "--role" => match Role::parse(value) {
+                Some(Role::Lead) => {
+                    return Err(bad(
+                        "run does not take --role lead: lead launches use launch",
+                    ));
                 }
-            }
+                Some(parsed) => role = parsed,
+                None => return Err(bad("bad --role")),
+            },
             "--only" => only = Some(value.clone()),
             "--cwd" => cwd = Some(PathBuf::from(value)),
             "--brief" => brief = Some(PathBuf::from(value)),
@@ -162,7 +159,7 @@ pub fn argv(
 }
 
 /// Why `backend` cannot take this run, or `None` when it can.
-pub fn unsupported(backend: &Backend, options: &RunOptions) -> Option<String> {
+pub fn unsupported(backend: &Backend, options: &RunOptions, overlay: &[String]) -> Option<String> {
     let Some(run) = &backend.run else {
         return Some("no [backends.run] table".into());
     };
@@ -175,7 +172,18 @@ pub fn unsupported(backend: &Backend, options: &RunOptions) -> Option<String> {
     {
         return Some(format!("effort {effort} is not in efforts"));
     }
-    command::unsupported(command, &[], !options.add_dirs.is_empty(), true, role)
+    command::unsupported(
+        command,
+        overlay,
+        command::Requires {
+            add_dirs: !options.add_dirs.is_empty(),
+            name: true,
+            model: false,
+            effort_provided: true,
+            require_effort: options.effort.is_some(),
+        },
+        role,
+    )
 }
 
 pub fn scrubbed(settings: &RunEnv, key: &str) -> bool {
@@ -593,6 +601,14 @@ fn admit(
     if let Some(selected) = &project {
         attempt.line(format!("{}: {}", host.program, selected.line()));
     }
+    let overlay_of = |backend: &Backend| -> &[String] {
+        backend
+            .run
+            .as_ref()
+            .and_then(|r| r.commands.get(&options.role))
+            .and_then(|cmd| projects::overlay(project.as_ref(), options.role, cmd).ok())
+            .unwrap_or(&[])
+    };
     let indices: Vec<usize> = match &options.only {
         Some(name) => {
             let index = config
@@ -605,13 +621,24 @@ fn admit(
                         format!("--only {name} is not a configured backend"),
                     )
                 })?;
-            if let Some(reason) = unsupported(&config.backends[index], options) {
+            if let Some(reason) = unsupported(
+                &config.backends[index],
+                options,
+                overlay_of(&config.backends[index]),
+            ) {
                 return Err((wait::REFUSED, format!("{name}: {reason}")));
             }
             vec![index]
         }
         None => (0..config.backends.len())
-            .filter(|i| unsupported(&config.backends[*i], options).is_none())
+            .filter(|i| {
+                unsupported(
+                    &config.backends[*i],
+                    options,
+                    overlay_of(&config.backends[*i]),
+                )
+                .is_none()
+            })
             .collect(),
     };
     if indices.is_empty() {

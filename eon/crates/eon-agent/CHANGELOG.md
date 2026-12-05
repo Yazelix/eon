@@ -5,6 +5,21 @@ see.
 
 ## Unreleased
 
+- Fleet/experimental catalog models and role aliases (EON-C40 clause 10,
+  `eon-9kowd`): optional top-level `catalog` (default unset; absolute TOML path
+  with `[[model]]` `id`/`cli`/`effort_levels`) is read only when `launch
+  --model ID --effort LEVEL` is given (missing or bad `catalog` exits 2 only
+  with `--model`; unknown id/effort exits 69 before any quota read; candidates
+  must match `entry.cli` and template `{model}` and `{effort}`). `launch` also
+  accepts fleet/experimental `--brief FILE` and `--cwd DIR` (all four new flags
+  are hidden from user `--help`). `run` skips commands naming `{model}` without
+  `--model` and refuses `run --effort` on commands lacking `{effort}` while
+  keeping existing `{effort}` commands working. `builder` and `reviewer` alias
+  `implement` and `review` in CLI flags and configuration (duplicate canonical
+  and alias keys in role-keyed tables exit 2). Removed unused
+  `launch::display_command`. Older builds reject `catalog`: upgrade every
+  reader of a shared config before setting it.
+
 - Lockfiles, including the queue lock `slot ls` reads, that are links, FIFOs
   or another user's are refused instead of used. Slot records keep their
   checks and are now also checked on the descriptor they are read from. The
