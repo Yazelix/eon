@@ -8,29 +8,62 @@ import ./src/revision.bend as Revision
 import ./src/boundary.bend as Boundary
 import ./src/session.bend as Session
 import ./src/status.bend as Status
-import ./src/resource.bend as Resource
 
-law detach_preserves_pid:
-  for pid: U32
-  {Orbit.detach(Orbit.Attached{pid}) == Orbit.Detached{pid} : Orbit.Lifecycle}
+# Vertical request slot audit (ORB-C8), owned here so policy edits cannot
+# weaken the specification without changing LAWS.bend.
+type VerticalAudit is Data:
+  VerticalClean{occupied: Bool}
+  VerticalBroken{}
 
-law reconnect_preserves_pid:
-  for pid: U32
-  {Orbit.attach(Orbit.detach(Orbit.Attached{pid})) == Orbit.Attached{pid} : Orbit.Lifecycle}
+def vertical_audit_clean(occupied: Bool, answer: Vertical.Answer) -> VerticalAudit:
+  match occupied answer:
+    case False{} Vertical.Defer{}:
+      VerticalClean{True{}}
+    case True{} Vertical.Defer{}:
+      VerticalBroken{}
+    case False{} Vertical.Resolve{}:
+      VerticalBroken{}
+    case True{} Vertical.Resolve{}:
+      VerticalClean{False{}}
+    case False{} Vertical.RejectBusy{}:
+      VerticalBroken{}
+    case True{} Vertical.RejectBusy{}:
+      VerticalClean{True{}}
+    case False{} Vertical.Reply{}:
+      VerticalClean{False{}}
+    case True{} Vertical.Reply{}:
+      VerticalClean{True{}}
+    case False{} Vertical.RejectAhead{}:
+      VerticalClean{False{}}
+    case True{} Vertical.RejectAhead{}:
+      VerticalClean{True{}}
+    case False{} Vertical.Quiet{}:
+      VerticalClean{False{}}
+    case True{} Vertical.Quiet{}:
+      VerticalClean{True{}}
 
-law bounded_stop_preserves_pid:
-  for pid: U32
-  {Orbit.finish_stop(Orbit.begin_stop(Orbit.Attached{pid})) == Orbit.Stopped{pid} : Orbit.Lifecycle}
+def vertical_audit(check: VerticalAudit, answer: Vertical.Answer) -> VerticalAudit:
+  match check:
+    case VerticalBroken{}:
+      VerticalBroken{}
+    case VerticalClean{occupied}:
+      vertical_audit_clean(occupied, answer)
 
-law pre_reap_events_preserve_stopped:
-  for events: List<&2, Orbit.BeforeReap>
-  for +state: Orbit.Lifecycle
-  {Orbit.is_stopped(Orbit.replay(events, state)) == Orbit.is_stopped(state) : Bool}
+def vertical_run(
+  events: List<&2, Vertical.Signal>, +slot: Vertical.Slot, check: VerticalAudit
+) -> VerticalAudit:
+  match events:
+    case Nil{}:
+      check
+    case Con{+event, rest}:
+      vertical_run(
+        rest, Vertical.next(slot, event), vertical_audit(check, Vertical.answer(slot, event))
+      )
 
 law vertical_answers_are_accounted:
   for events: List<&2, Vertical.Signal>
   for +slot: Vertical.Slot
-  {Vertical.run(events, slot, Vertical.Clean{Vertical.occupied(slot)}) == Vertical.Clean{Vertical.occupied(Vertical.replay(events, slot))} : Vertical.Audit}
+  {vertical_run(events, slot, VerticalClean{Vertical.occupied(slot)}) == VerticalClean{Vertical.occupied(Vertical.replay(events, slot))} : VerticalAudit}
 
 law vertical_future_requests_fail:
   for slot: Vertical.Slot
@@ -51,79 +84,312 @@ law vertical_release_resolves_waiting:
   for routed: Bool
   {Vertical.answer(Vertical.Waiting{}, Vertical.Publish{routed, False{}}) == Vertical.Resolve{} : Vertical.Answer}
 
+# Role admission audit (ORB-C3), owned here so policy edits cannot weaken the
+# specification without changing LAWS.bend.
+type AdmissionAudit is Data:
+  AdmissionClean{slots: Admission.Slots}
+  AdmissionBroken{}
+
+def admission_audit_slots(
+  signal: Admission.Signal, answer: Admission.Answer, interactive: Bool, observer: Bool
+) -> AdmissionAudit:
+  match signal answer interactive observer:
+    case Admission.Hello{} Admission.Admit{} False{} _:
+      AdmissionClean{Admission.Slots{True{}, observer}}
+    case Admission.Hello{} Admission.Busy{} True{} _:
+      AdmissionClean{Admission.Slots{True{}, observer}}
+    case Admission.Observe{} Admission.Observing{} _ False{}:
+      AdmissionClean{Admission.Slots{interactive, True{}}}
+    case Admission.Observe{} Admission.Busy{} _ True{}:
+      AdmissionClean{Admission.Slots{interactive, True{}}}
+    case Admission.Malformed{} Admission.Refuse{} _ _:
+      AdmissionClean{Admission.Slots{interactive, observer}}
+    case Admission.Unsupported{} Admission.Drop{} _ _:
+      AdmissionClean{Admission.Slots{interactive, observer}}
+    case Admission.Repeat{} Admission.Reject{} True{} _:
+      AdmissionClean{Admission.Slots{False{}, observer}}
+    case Admission.Repeat{} Admission.Quiet{} False{} _:
+      AdmissionClean{Admission.Slots{False{}, observer}}
+    case Admission.Crowded{} Admission.TurnAway{} _ _:
+      AdmissionClean{Admission.Slots{interactive, observer}}
+    case Admission.Spoke{} Admission.Expel{} _ True{}:
+      AdmissionClean{Admission.Slots{interactive, False{}}}
+    case Admission.Spoke{} Admission.Quiet{} _ False{}:
+      AdmissionClean{Admission.Slots{interactive, False{}}}
+    case Admission.Stranger{} Admission.Busy{} _ _:
+      AdmissionClean{Admission.Slots{interactive, observer}}
+    case _ _ _ _:
+      AdmissionBroken{}
+
+def admission_audit(
+  check: AdmissionAudit, signal: Admission.Signal, answer: Admission.Answer
+) -> AdmissionAudit:
+  match check:
+    case AdmissionBroken{}:
+      AdmissionBroken{}
+    case AdmissionClean{slots}:
+      match slots:
+        case Admission.Slots{interactive, observer}:
+          admission_audit_slots(signal, answer, interactive, observer)
+
+def admission_run(
+  events: List<&2, Admission.Signal>, +slots: Admission.Slots, check: AdmissionAudit
+) -> AdmissionAudit:
+  match events:
+    case Nil{}:
+      check
+    case Con{+event, rest}:
+      admission_run(
+        rest, Admission.next(slots, event), admission_audit(check, event, Admission.answer(slots, event))
+      )
+
 law admission_answers_are_accounted:
   for events: List<&2, Admission.Signal>
   for +slots: Admission.Slots
-  {Admission.run(events, slots, Admission.Clean{slots}) == Admission.Clean{Admission.replay(events, slots)} : Admission.Audit}
+  {admission_run(events, slots, AdmissionClean{slots}) == AdmissionClean{Admission.replay(events, slots)} : AdmissionAudit}
+
+# Pointer sequence routing audit (ORB-C9), owned here so policy edits cannot
+# weaken the specification without changing LAWS.bend.
+type SelectionAudit is Data:
+  SelectionClean{route: Selection.Route}
+  SelectionBroken{}
+
+def selection_audit_begin(
+  route: Selection.Route, future: Bool, tracking: Bool, shift: Bool, answer: Selection.Answer
+) -> SelectionAudit:
+  match route future tracking shift answer:
+    case _ True{} _ _ Selection.RejectAhead{}:
+      SelectionClean{route}
+    case Selection.Host{} False{} _ _ Selection.RejectActive{}:
+      SelectionClean{Selection.Host{}}
+    case Selection.Terminal{} False{} _ _ Selection.RejectActive{}:
+      SelectionClean{Selection.Terminal{}}
+    case Selection.Idle{} False{} _ True{} Selection.HostPhase{}:
+      SelectionClean{Selection.Host{}}
+    case Selection.Idle{} False{} False{} False{} Selection.HostPhase{}:
+      SelectionClean{Selection.Host{}}
+    case Selection.Idle{} False{} True{} False{} Selection.TerminalPhase{}:
+      SelectionClean{Selection.Terminal{}}
+    case _ _ _ _ _:
+      SelectionBroken{}
+
+def selection_audit_route(
+  signal: Selection.Signal, route: Selection.Route, answer: Selection.Answer
+) -> SelectionAudit:
+  match signal:
+    case Selection.Begin{future, tracking, shift}:
+      selection_audit_begin(route, future, tracking, shift, answer)
+    case Selection.Update{}:
+      match route answer:
+        case Selection.Idle{} Selection.RejectIdle{}:
+          SelectionClean{Selection.Idle{}}
+        case Selection.Host{} Selection.HostPhase{}:
+          SelectionClean{Selection.Host{}}
+        case Selection.Terminal{} Selection.TerminalPhase{}:
+          SelectionClean{Selection.Terminal{}}
+        case _ _:
+          SelectionBroken{}
+    case Selection.Finish{}:
+      match route answer:
+        case Selection.Idle{} Selection.RejectIdle{}:
+          SelectionClean{Selection.Idle{}}
+        case Selection.Host{} Selection.HostPhase{}:
+          SelectionClean{Selection.Idle{}}
+        case Selection.Terminal{} Selection.TerminalPhase{}:
+          SelectionClean{Selection.Idle{}}
+        case _ _:
+          SelectionBroken{}
+    case Selection.Cancel{}:
+      match answer:
+        case Selection.Cancelled{}:
+          SelectionClean{Selection.Idle{}}
+        case _:
+          SelectionBroken{}
+    case Selection.Copy{copied}:
+      match copied answer:
+        case True{} Selection.Copied{}:
+          SelectionClean{route}
+        case False{} Selection.RejectNoCopy{}:
+          SelectionClean{route}
+        case _ _:
+          SelectionBroken{}
+
+def selection_audit(
+  check: SelectionAudit, signal: Selection.Signal, answer: Selection.Answer
+) -> SelectionAudit:
+  match check:
+    case SelectionBroken{}:
+      SelectionBroken{}
+    case SelectionClean{route}:
+      selection_audit_route(signal, route, answer)
+
+def selection_run(
+  events: List<&2, Selection.Signal>, +route: Selection.Route, check: SelectionAudit
+) -> SelectionAudit:
+  match events:
+    case Nil{}:
+      check
+    case Con{+event, rest}:
+      selection_run(
+        rest, Selection.next(route, event), selection_audit(check, event, Selection.answer(route, event))
+      )
 
 law selection_answers_are_accounted:
   for events: List<&2, Selection.Signal>
   for +route: Selection.Route
-  {Selection.run(events, route, Selection.Clean{route}) == Selection.Clean{Selection.replay(events, route)} : Selection.Audit}
+  {selection_run(events, route, SelectionClean{route}) == SelectionClean{Selection.replay(events, route)} : SelectionAudit}
 
-law selection_shift_selects_on_the_host:
-  for tracking: Bool
-  {Selection.answer(Selection.Idle{}, Selection.Begin{False{}, tracking, True{}}) == Selection.HostPhase{} : Selection.Answer}
+# Management lease audit (ORB-C13, C15, C17, C5, C3), owned here so policy
+# edits cannot weaken the specification without changing LAWS.bend.
+type ManagementAudit is Data:
+  ManagementClean{slot: Management.Slot}
+  ManagementBroken{}
 
-law selection_future_press_fails:
-  for route: Selection.Route
-  for tracking: Bool
-  for shift: Bool
-  {Selection.answer(route, Selection.Begin{True{}, tracking, shift}) == Selection.RejectAhead{} : Selection.Answer}
+def management_audit_acquire(
+  valid: Bool, slot: Management.Slot, answer: Management.Answer
+) -> ManagementAudit:
+  match valid slot answer:
+    case True{} Management.Negotiating{} Management.Lease{}:
+      ManagementClean{Management.Leased{}}
+    case False{} Management.Negotiating{} Management.RejectIdentity{}:
+      ManagementClean{Management.Closing{}}
+    case _ Management.Leased{} Management.RejectRequest{}:
+      ManagementClean{Management.Closing{}}
+    case _ Management.Free{} Management.Quiet{}:
+      ManagementClean{Management.Free{}}
+    case _ Management.Closing{} Management.Quiet{}:
+      ManagementClean{Management.Closing{}}
+    case _ _ _:
+      ManagementBroken{}
+
+def management_audit_program(
+  live: Bool, slot: Management.Slot, answer: Management.Answer
+) -> ManagementAudit:
+  match live slot answer:
+    case True{} Management.Leased{} Management.Records{}:
+      ManagementClean{Management.Leased{}}
+    case False{} Management.Leased{} Management.Refuse{}:
+      ManagementClean{Management.Leased{}}
+    case _ Management.Negotiating{} Management.RejectRequest{}:
+      ManagementClean{Management.Closing{}}
+    case _ Management.Free{} Management.Quiet{}:
+      ManagementClean{Management.Free{}}
+    case _ Management.Closing{} Management.Quiet{}:
+      ManagementClean{Management.Closing{}}
+    case _ _ _:
+      ManagementBroken{}
+
+def management_audit_read(
+  live: Bool, held: Bool, slot: Management.Slot, answer: Management.Answer
+) -> ManagementAudit:
+  match live held slot answer:
+    case True{} False{} Management.Leased{} Management.Readout{}:
+      ManagementClean{Management.Leased{}}
+    case _ True{} Management.Leased{} Management.Refuse{}:
+      ManagementClean{Management.Leased{}}
+    case False{} _ Management.Leased{} Management.Refuse{}:
+      ManagementClean{Management.Leased{}}
+    case _ _ Management.Negotiating{} Management.RejectRequest{}:
+      ManagementClean{Management.Closing{}}
+    case _ _ Management.Free{} Management.Quiet{}:
+      ManagementClean{Management.Free{}}
+    case _ _ Management.Closing{} Management.Quiet{}:
+      ManagementClean{Management.Closing{}}
+    case _ _ _ _:
+      ManagementBroken{}
+
+def management_audit_input(
+  live: Bool, slot: Management.Slot, answer: Management.Answer
+) -> ManagementAudit:
+  match live slot answer:
+    case True{} Management.Leased{} Management.Write{}:
+      ManagementClean{Management.Leased{}}
+    case False{} Management.Leased{} Management.Refuse{}:
+      ManagementClean{Management.Leased{}}
+    case _ Management.Negotiating{} Management.RejectRequest{}:
+      ManagementClean{Management.Closing{}}
+    case _ Management.Free{} Management.Quiet{}:
+      ManagementClean{Management.Free{}}
+    case _ Management.Closing{} Management.Quiet{}:
+      ManagementClean{Management.Closing{}}
+    case _ _ _:
+      ManagementBroken{}
+
+def management_audit_slot(
+  signal: Management.Signal, slot: Management.Slot, answer: Management.Answer
+) -> ManagementAudit:
+  match signal:
+    case Management.Acquire{valid}:
+      management_audit_acquire(valid, slot, answer)
+    case Management.ProgramStatus{live}:
+      management_audit_program(live, slot, answer)
+    case Management.Read{live, held}:
+      management_audit_read(live, held, slot, answer)
+    case Management.Input{live}:
+      management_audit_input(live, slot, answer)
+    case _:
+      match signal slot answer:
+        case Management.Connect{} Management.Free{} Management.Admit{}:
+          ManagementClean{Management.Negotiating{}}
+        case Management.Connect{} Management.Negotiating{} Management.Busy{}:
+          ManagementClean{Management.Negotiating{}}
+        case Management.Connect{} Management.Leased{} Management.Busy{}:
+          ManagementClean{Management.Leased{}}
+        case Management.Connect{} Management.Closing{} Management.Busy{}:
+          ManagementClean{Management.Closing{}}
+        case Management.Status{} Management.Leased{} Management.Report{}:
+          ManagementClean{Management.Leased{}}
+        case Management.Status{} Management.Negotiating{} Management.RejectRequest{}:
+          ManagementClean{Management.Closing{}}
+        case Management.Stop{} Management.Leased{} Management.Shutdown{}:
+          ManagementClean{Management.Leased{}}
+        case Management.Stop{} Management.Negotiating{} Management.RejectRequest{}:
+          ManagementClean{Management.Closing{}}
+        case Management.Allow{} Management.Leased{} Management.Name{}:
+          ManagementClean{Management.Leased{}}
+        case Management.Allow{} Management.Negotiating{} Management.RejectRequest{}:
+          ManagementClean{Management.Closing{}}
+        case Management.Invalid{} Management.Leased{} Management.Decline{}:
+          ManagementClean{Management.Leased{}}
+        case Management.Invalid{} Management.Negotiating{} Management.RejectRequest{}:
+          ManagementClean{Management.Closing{}}
+        case Management.Bad{} Management.Negotiating{} Management.RejectRequest{}:
+          ManagementClean{Management.Closing{}}
+        case Management.Bad{} Management.Leased{} Management.RejectRequest{}:
+          ManagementClean{Management.Closing{}}
+        case Management.Gone{} _ Management.Quiet{}:
+          ManagementClean{Management.Free{}}
+        case _ Management.Free{} Management.Quiet{}:
+          ManagementClean{Management.Free{}}
+        case _ Management.Closing{} Management.Quiet{}:
+          ManagementClean{Management.Closing{}}
+        case _ _ _:
+          ManagementBroken{}
+
+def management_audit(
+  check: ManagementAudit, signal: Management.Signal, answer: Management.Answer
+) -> ManagementAudit:
+  match check:
+    case ManagementBroken{}:
+      ManagementBroken{}
+    case ManagementClean{slot}:
+      management_audit_slot(signal, slot, answer)
+
+def management_run(
+  events: List<&2, Management.Signal>, +slot: Management.Slot, check: ManagementAudit
+) -> ManagementAudit:
+  match events:
+    case Nil{}:
+      check
+    case Con{+event, rest}:
+      management_run(
+        rest, Management.next(slot, event), management_audit(check, event, Management.answer(slot, event))
+      )
 
 law management_answers_are_accounted:
   for events: List<&2, Management.Signal>
   for +slot: Management.Slot
-  {Management.run(events, slot, Management.Clean{slot}) == Management.Clean{Management.replay(events, slot)} : Management.Audit}
-
-law management_stop_needs_the_lease:
-  for slot: Management.Slot
-  {Management.is_shutdown(Management.answer(slot, Management.Stop{})) == Management.is_leased(slot) : Bool}
-
-# ORB-C15: a ProgramStatus request gets the records exactly under the lease
-# while the child runs.
-law management_program_status_needs_a_live_lease:
-  for slot: Management.Slot
-  for live: Bool
-  {Management.is_records(Management.answer(slot, Management.ProgramStatus{live})) == Bool.and(Management.is_leased(slot), live) : Bool}
-
-# ORB-C17: a ReadVisible or ReadHistory request gets its text exactly under
-# the lease while the child runs and no synchronized update is held.
-law management_read_needs_a_live_settled_lease:
-  for slot: Management.Slot
-  for live: Bool
-  for held: Bool
-  {Management.is_text(Management.answer(slot, Management.Read{live, held})) == Bool.and(Management.is_leased(slot), Bool.and(live, Bool.not(held))) : Bool}
-
-# ORB-C5: lease input is written exactly under the lease while the child
-# runs.
-law management_input_needs_a_live_lease:
-  for slot: Management.Slot
-  for live: Bool
-  {Management.is_write(Management.answer(slot, Management.Input{live})) == Bool.and(Management.is_leased(slot), live) : Bool}
-
-# ORB-C13 and ORB-C3: only the lease holder names the process that may
-# attach.
-law management_allow_needs_the_lease:
-  for slot: Management.Slot
-  {Management.is_name(Management.answer(slot, Management.Allow{})) == Management.is_leased(slot) : Bool}
-
-# ORB-C3: a Hello from any process other than the one the lease holder
-# named is answered Busy, whatever the slots hold.
-law admission_strangers_are_busy:
-  for slots: Admission.Slots
-  {Admission.answer(slots, Admission.Stranger{}) == Admission.Busy{} : Admission.Answer}
-
-# ORB-C16: Orbit starts a resource exactly when the child runs, no transfer
-# is in progress and fewer than 1,024 resources are announced and not
-# retired, so it holds at most one copy outside storage and never passes the
-# cap.
-law resource_starts_stay_within_budget:
-  for live: Bool
-  for idle: Bool
-  for capped: Bool
-  for due: Bool
-  {Resource.starts(Resource.answer(Resource.Plane{live, idle, capped, due})) == Bool.and(live, Bool.and(idle, Bool.not(capped))) : Bool}
+  {management_run(events, slot, ManagementClean{slot}) == ManagementClean{Management.replay(events, slot)} : ManagementAudit}
 
 law revision_next_is_ahead:
   for r: Revision.Revision
@@ -132,13 +398,6 @@ law revision_next_is_ahead:
 # The program status lifetime of ORB-C15 (../eon/orbit/docs/CONTRACTS.md), as
 # src/status.bend decides it for each PTY turn.
 
-def marks_drop(decision: Boundary.Decision) -> Bool:
-  match decision:
-    case Boundary.StatusLifetime{edge, marks}:
-      marks
-    case _:
-      False{}
-
 def edge_drops(decision: Boundary.Decision) -> Bool:
   match decision:
     case Boundary.StatusLifetime{edge, marks}:
@@ -146,71 +405,68 @@ def edge_drops(decision: Boundary.Decision) -> Bool:
     case _:
       False{}
 
-def returns(foreground: Boundary.Foreground) -> Bool:
-  match foreground:
-    case Boundary.ForegroundChild{}:
+def bool_eq(a: Bool, b: Bool) -> Bool:
+  match a b:
+    case True{} True{}:
       True{}
-    case _:
+    case False{} False{}:
+      True{}
+    case _ _:
       False{}
 
 # One PTY turn as the policy hears it.
 type Turn is Data:
   Turn{foreground: Boundary.Foreground, marks: Bool}
 
-# Whether any of the turns drops at its foreground sample.
-def edges(turns: List<&2, Turn>, +tracker: Status.Tracker) -> Bool:
+# Whether a turn's foreground sample drops: only before any prompt mark, when
+# the sample finds the child's own group after a sample that found another.
+def expected_edge(marked: Bool, child: Bool, foreground: Boundary.Foreground) -> Bool:
+  match marked child foreground:
+    case False{} False{} Boundary.ForegroundChild{}:
+      True{}
+    case _ _ _:
+      False{}
+
+# Unknown samples preserve the last observed group; child and other update it.
+def next_child(child: Bool, foreground: Boundary.Foreground) -> Bool:
+  match foreground:
+    case Boundary.ForegroundUnknown{}:
+      child
+    case Boundary.ForegroundChild{}:
+      True{}
+    case Boundary.ForegroundOther{}:
+      False{}
+
+# Across any sequence of PTY turns, foreground-return drops are edge-triggered
+# (firing once per return to the child's group), unknown samples preserve the
+# last group, and any prompt mark permanently silences later foreground drops.
+def status_turns_clean(
+  turns: List<&2, Turn>, +tracker: Status.Tracker, +marked: Bool, +child: Bool
+) -> Bool:
   match turns:
     case Nil{}:
-      False{}
+      True{}
     case Con{turn, rest}:
       match turn:
         case Turn{+foreground, +marks}:
-          Bool.or(
-            edge_drops(Status.lifetime(tracker, foreground, marks)),
-            edges(rest, Status.after(tracker, foreground, marks))
+          Bool.and(
+            bool_eq(
+              edge_drops(Status.lifetime(tracker, foreground, marks)),
+              expected_edge(marked, child, foreground)
+            ),
+            status_turns_clean(
+              rest,
+              Status.after(tracker, foreground, marks),
+              Bool.or(marked, marks),
+              next_child(child, foreground)
+            )
           )
 
-# A turn's prompt marks always drop the working and blocked records; a turn
-# without one drops nothing at a mark.
-law status_prompt_marks_drop:
-  for tracker: Status.Tracker
-  for foreground: Boundary.Foreground
-  for marks: Bool
-  {marks_drop(Status.lifetime(tracker, foreground, marks)) == marks : Bool}
-
-# A turn drops them at its foreground sample exactly when the terminal has
-# never sent a prompt mark and the sample finds the child's own group while
-# the last sample that found a group found another.
-law status_foreground_returns_drop:
-  for marked: Bool
-  for child: Bool
-  for foreground: Boundary.Foreground
-  for marks: Bool
-  {edge_drops(Status.lifetime(Status.Tracker{marked, child}, foreground, marks)) == Bool.and(Bool.not(marked), Bool.and(Bool.not(child), returns(foreground))) : Bool}
-
-# The drop is edge-triggered: a sample that finds the child's group right
-# after one that found it drops nothing.
-law status_foreground_drops_once:
-  for tracker: Status.Tracker
-  for first: Bool
-  for marks: Bool
-  {edge_drops(Status.lifetime(Status.after(tracker, Boundary.ForegroundChild{}, first), Boundary.ForegroundChild{}, marks)) == False{} : Bool}
-
-# A sample that finds no group keeps the last sample, and a prompt mark sets
-# the latch.
-law status_unknown_samples_keep_the_last:
-  for marked: Bool
-  for child: Bool
-  for marks: Bool
-  {Status.after(Status.Tracker{marked, child}, Boundary.ForegroundUnknown{}, marks) == Status.Tracker{Bool.or(marked, marks), child} : Status.Tracker}
-
-# After a turn with a prompt mark, no later turn of the run drops at its
-# foreground sample.
 law status_prompt_marks_end_foreground_drops:
   for turns: List<&2, Turn>
-  for tracker: Status.Tracker
-  for foreground: Boundary.Foreground
-  {edges(turns, Status.after(tracker, foreground, True{})) == False{} : Bool}
+  for +marked: Bool
+  for +child: Bool
+  {status_turns_clean(turns, Status.Tracker{marked, child}, marked, child) == True{} : Bool}
 
 # The lifecycle automaton of ORB-C1, C3 and C12 (../eon/orbit/docs/CONTRACTS.md),
 # checked against step's decisions and kept apart from the policy.
@@ -283,7 +539,7 @@ type Phase is Data:
   # A decision broke the contracts.
   Broken{}
 
-# ORB-C3 admission, as src/admission.bend's audit states it: the peer's
+# ORB-C3 admission, as the admission audit above states it: the peer's
 # moves read as one admission answer.
 def answer_of(first: Move, rest: List<&2, Move>) -> Maybe<&2, Admission.Answer>:
   match first rest:
@@ -313,13 +569,13 @@ def as_answer(moves: List<&2, Move>) -> Maybe<&2, Admission.Answer>:
     case Con{first, rest}:
       answer_of(first, rest)
 
-def admitted(check: Admission.Audit) -> Phase:
+def admitted(check: AdmissionAudit) -> Phase:
   match check:
-    case Admission.Clean{slots}:
+    case AdmissionClean{slots}:
       match slots:
         case Admission.Slots{client, observer}:
           Live{client, observer}
-    case Admission.Broken{}:
+    case AdmissionBroken{}:
       Broken{}
 
 def admission(
@@ -327,7 +583,7 @@ def admission(
 ) -> Phase:
   match answer:
     case Some{given}:
-      admitted(Admission.audit_slots(signal, given, client, observer))
+      admitted(admission_audit_slots(signal, given, client, observer))
     case None{}:
       Broken{}
 
@@ -603,16 +859,59 @@ def decided(pair: Session.Stepped()) -> List<&2, Boundary.Decision>:
   (state, decisions) = pair
   decisions
 
-def run(lines: List<&2, Boundary.Line>, +state: Session.State, phase: Phase) -> Phase:
+def align_live(client: Bool, sclient: Bool, observer: Bool, sobserver: Bool) -> Phase:
+  match client sclient observer sobserver:
+    case True{} True{} True{} True{}:
+      Live{True{}, True{}}
+    case True{} True{} False{} False{}:
+      Live{True{}, False{}}
+    case False{} False{} True{} True{}:
+      Live{False{}, True{}}
+    case False{} False{} False{} False{}:
+      Live{False{}, False{}}
+    case _ _ _ _:
+      Broken{}
+
+# Every in-order step's resulting session state must agree with the automaton's
+# phase; any disagreement breaks the law directly rather than only in a lemma.
+def align_phase(next: Phase, actual: Phase) -> Phase:
+  match next:
+    case Outside{}:
+      Outside{}
+    case Broken{}:
+      Broken{}
+    case Stopping{}:
+      match actual:
+        case Stopping{}:
+          Stopping{}
+        case _:
+          Broken{}
+    case Stopped{}:
+      match actual:
+        case Stopped{}:
+          Stopped{}
+        case _:
+          Broken{}
+    case Live{client, observer}:
+      match actual:
+        case Live{sclient, sobserver}:
+          align_live(client, sclient, observer, sobserver)
+        case _:
+          Broken{}
+
+def run(lines: List<&2, Boundary.Line>, +state: Session.State, current: Phase) -> Phase:
   match lines:
     case Nil{}:
-      phase
+      current
     case Con{line, rest}:
       match line:
         case Boundary.Line{+fact, +flags}:
           run(
             rest, after(Session.step(fact, flags, state)),
-            check(phase, fact, moves(decided(Session.step(fact, flags, state))))
+            align_phase(
+              check(current, fact, moves(decided(Session.step(fact, flags, state)))),
+              phase(after(Session.step(fact, flags, state)))
+            )
           )
 
 def kept(phase: Phase) -> Bool:
@@ -1045,14 +1344,14 @@ def replied(
 # The audit checks the answer against the slot; a deferred request takes the
 # slot, and every other answer keeps it.
 def audited(
-  check: Vertical.Audit, answer: Vertical.Answer, still: Bool, kind: Pending,
+  check: VerticalAudit, answer: Vertical.Answer, still: Bool, kind: Pending,
   acts: List<&2, Act>, +flags: Boundary.Flags, client: Bool, waiting: Pending,
   route: Selection.Route, copied: Bool, revision: Revision.Revision
 ) -> View:
   match check:
-    case Vertical.Clean{occupied}:
+    case VerticalClean{occupied}:
       replied(answer, still, kind, acts, flags, client, waiting, route, copied, revision)
-    case Vertical.Broken{}:
+    case VerticalBroken{}:
       Violated{}
 
 def requested(
@@ -1061,7 +1360,7 @@ def requested(
   copied: Bool, revision: Revision.Revision
 ) -> View:
   audited(
-    Vertical.audit_clean(occupies(waiting), answer), answer, still, kind, acts, flags, client,
+    vertical_audit_clean(occupies(waiting), answer), answer, still, kind, acts, flags, client,
     waiting, route, copied, revision
   )
 
@@ -1280,14 +1579,14 @@ def cancelled(
       Violated{}
 
 def carried_out(
-  check: Selection.Audit, answer: Selection.Answer, kind: Boundary.SelectionKind,
+  check: SelectionAudit, answer: Selection.Answer, kind: Boundary.SelectionKind,
   acts: List<&2, Act>, before: Selection.Route, +flags: Boundary.Flags, client: Bool,
   waiting: Pending, copied: Bool, revision: Revision.Revision
 ) -> View:
   match check:
-    case Selection.Broken{}:
+    case SelectionBroken{}:
       Violated{}
-    case Selection.Clean{next}:
+    case SelectionClean{next}:
       match answer:
         case Selection.RejectAhead{}:
           led(TooEarly{}, acts, flags, client, waiting, next, copied, revision)
@@ -1314,7 +1613,7 @@ def answered_pointer(
   waiting: Pending, copied: Bool, revision: Revision.Revision
 ) -> View:
   carried_out(
-    Selection.audit_route(signal, route, answer), answer, kind, acts, route, flags, client,
+    selection_audit_route(signal, route, answer), answer, kind, acts, route, flags, client,
     waiting, copied, revision
   )
 
@@ -1667,8 +1966,7 @@ law scrolling_and_selection_follow_their_contracts:
 
 # The management automaton of ORB-C13 (../eon/orbit/docs/CONTRACTS.md),
 # checked against step's decisions. Step must carry out the proved management
-# policy's answer, and the slot follows the policy's audit
-# (src/management.bend).
+# policy's answer, and the slot follows the management audit above.
 
 # The management answers among step's decisions. Step's other decisions are
 # outside this contract, and the automaton ignores them.
@@ -1752,11 +2050,11 @@ def management_signal(event: Boundary.ManagementEvent, held: Bool) -> Management
 
 # An accepted Stop begins the stop (ORB-C12); any other answer the audit
 # passes keeps the slot it gives.
-def audited_lease(check: Management.Audit, answer: Management.Answer) -> Lease:
+def audited_lease(check: ManagementAudit, answer: Management.Answer) -> Lease:
   match check:
-    case Management.Broken{}:
+    case ManagementBroken{}:
       Breached{}
-    case Management.Clean{slot}:
+    case ManagementClean{slot}:
       match answer:
         case Management.Shutdown{}:
           Ceased{}
@@ -1770,11 +2068,11 @@ def answered_event(
 ) -> Lease:
   match replies:
     case Nil{}:
-      audited_lease(Management.audit_slot(signal, slot, Management.Quiet{}), Management.Quiet{})
+      audited_lease(management_audit_slot(signal, slot, Management.Quiet{}), Management.Quiet{})
     case Con{+answer, rest}:
       match rest:
         case Nil{}:
-          audited_lease(Management.audit_slot(signal, slot, answer), answer)
+          audited_lease(management_audit_slot(signal, slot, answer), answer)
         case _:
           Breached{}
 

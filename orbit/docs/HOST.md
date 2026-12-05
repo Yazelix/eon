@@ -192,7 +192,7 @@ in progress, its chunk payload below the bound and the child not exited
 (`idle`), whether 1,024 resources are announced and not retired, counting
 each until its retirement is written (`capped`), and whether a retirement
 is due (`due`). The host owns these counts, and Bend keeps no copy of them.
-Bend answers with the proved policy in
+Bend answers with the pure policy in
 [src/resource.bend](../src/resource.bend): one `Transfer` whose `retire`
 says, while the child runs, that a retirement is due, and whose `start`
 says, while the child runs, that the queue has room and the cap leaves
@@ -272,7 +272,7 @@ connection: a request that arrives is event `Invalid`, which Bend declines
 with `Refused(InvalidRequest)`, and the read stays held. The held request
 goes with the connection, when it is refused, at a stop and at the child's
 exit. Bend still refuses a read reported while an update is held
-(`management_read_needs_a_live_settled_lease`), so a host that broke this
+(`management_answers_are_accounted` and `management_follows_its_contract`), so a host that broke this
 order would send Busy, never partial text. Bend's `ManageRead` carries the
 revision of the snapshot, which `presented_at` stamps as it stamps a frame;
 the host extracts the active screen's live area with libghostty's plain-text
@@ -298,7 +298,7 @@ equals the peer's process ID, read from the socket's credentials
 (`SO_PEERCRED` on Linux, `LOCAL_PEERPID` on macOS), and that process's start
 identity, read then. A credential or start identity it cannot read makes the
 peer a stranger. Bend answers `Stranger` with Busy and keeps both slots
-(`admission_strangers_are_busy`); a stranger that closed before its answer
+(`admission_answers_are_accounted` and `lifecycle_follows_its_contracts`); a stranger that closed before its answer
 just goes. A run without management reports `Hello` as before, and naming
 never touches an attachment.
 

@@ -265,7 +265,9 @@ policy total.
 
 [LAWS.bend](../LAWS.bend) states, and [PROOF.bend](../PROOF.bend) proves, that over
 any list of connections, requests and departures, from any slot, the answers
-satisfy an audit kept apart from the policy: a connection is admitted only
+satisfy the management audit owned in [LAWS.bend](../LAWS.bend)
+(`management_answers_are_accounted` and `management_follows_its_contract`): a
+connection is admitted only
 into a free slot and is Busy otherwise, a lease is granted only for a valid
 identity during negotiation, Status, Stop and AttachAllow are carried out only
 under the lease, ProgramStatus and lease input are answered under the lease
@@ -274,28 +276,17 @@ answered under the lease while the child runs and no synchronized update is
 held and refused with Busy under it otherwise, a whole request that does not
 decode is declined under the lease, which stays, anything out of place is
 refused and keeps the slot until it closes, and a refused connection is
-answered nothing more; that a Stop is carried out exactly when the lease is
-held; that a ProgramStatus request gets the records exactly when the lease is
-held and the child runs (`management_program_status_needs_a_live_lease`); that
-a ReadVisible request gets the text exactly when the lease is held, the child
-runs and no update is held (`management_read_needs_a_live_settled_lease`);
-that lease input is written exactly when the lease is held and the child runs
-(`management_input_needs_a_live_lease`); and that a name is recorded exactly
-when the lease is held (`management_allow_needs_the_lease`). Four sensitivity
+answered nothing more. Four sensitivity
 checks, one that stopped the run during negotiation, one that admitted a
 second connection under the lease, one that freed the slot at a refusal and
 one that admitted a connection while a refused one closed, made the proof
 fail. So did answering ProgramStatus with the records during negotiation,
 which the [management law](#management-law) over `step` caught, and after the
-child's run under the lease, which the audit caught; with the audit changed
-to match, `management_program_status_needs_a_live_lease` caught it too. For
+child's run under the lease, which the audit caught. For
 management v4, in scratch copies of `eon-agent-parity-a9g0.15`'s tree,
 answering a read with text during a held update, writing lease input after
 the child's run and recording a name during negotiation each made the proof
-fail, through the [management law](#management-law) or the audit, and
-`management_read_needs_a_live_settled_lease`,
-`management_input_needs_a_live_lease` and `management_allow_needs_the_lease`,
-each checked alone, failed on them too. So did ending the lease at a
+fail, through the [management law](#management-law) and the audit. So did ending the lease at a
 declined request and refusing a request that does not decode under the lease
 as before, both of which the management law caught.
 
@@ -494,11 +485,15 @@ interfaces that change the tradeoff.
 
 ## Reap-gated Stop
 
-[LAWS.bend](../LAWS.bend) states that any sequence of `Attach`, `Detach`, and
-`BeginStop` events preserves whether the session is `Stopped`.
-[PROOF.bend](../PROOF.bend) proves this by checking each transition and inducting
-over the event list. Thus Bend's pre-reap policy cannot turn a live session
-into `Stopped`, even after repeated or reordered events.
+`lifecycle_follows_its_contracts` in [LAWS.bend](../LAWS.bend) owns the
+reap-gated stop proof over `Session.step` ([src/session.bend](../src/session.bend)).
+At every in-order step, `run` checks both `step`'s lifecycle decisions and
+stepwise phase agreement (`align_phase`) against `phase(after(step))`: no
+pre-reap fact in a `Live` or `Stopping` session transitions `Session.life` to
+`Stopped` or emits `Finish`, and only `Reaped` or `ExitedBeforeStop` after a
+stop begins finishes the session and reaches `Stopped`.
+[PROOF.bend](../PROOF.bend) proves this by induction over fact lists using
+[proof/step.bend](../proof/step.bend) ([Lifecycle law](#lifecycle-law)).
 
 The running paths use that policy. The run ends when the direct child exits,
 not when the PTY closes (ORB-C12): the host checks the
@@ -783,9 +778,9 @@ anything for it, the resource queue drops the copy and the messages it has
 not started writing and starts nothing more; it finishes the one it is
 writing, and Exited follows.
 
-The law `resource_starts_stay_within_budget` constrains Bend's answer to the
-plane Orbit reports; the unit tests below, not the law, cover how the host
-computes `idle`, `capped` and `due`.
+[src/resource.bend](../src/resource.bend) computes Bend's `Transfer` answer from
+the plane Orbit reports; the unit tests below cover how the host computes
+`idle`, `capped` and `due`.
 
 The socket unit tests cover the queue:
 - `a_frame_waits_only_for_the_started_resource_message`: a frame queued
@@ -918,23 +913,15 @@ Bend answers one `Transfer` that retires when one is due and starts when no
 transfer is in progress and the cap leaves room. Once the stop begins, it
 does neither. A delivered resource advances the revision as output does
 and publishes as output does, so its frame waits for a synchronized update
-to end. The law `resource_starts_stay_within_budget` in
-[LAWS.bend](../LAWS.bend) says that the answer starts a resource exactly
-when the child runs, no transfer is in progress and the cap is not reached,
-so Orbit holds at most one copy outside storage and never passes the cap
-(ORB-C16). The lifecycle law covers that `Resources` never ends the
+to end. The lifecycle law covers that `Resources` never ends the
 attachment, and the scrolling and selection law covers the delivered
 resource's advance and its frame.
 
-A sensitivity check let the policy start while a transfer was in progress,
-ignoring `idle`, in a scratch copy, and the proof failed at this law: the
-answer's `start` was `and(live, not capped)` where the law expects
-`and(live, and(idle, not capped))`. A second one
-made `step` answer `Resources` with `Detach` as well, and the lifecycle law's
-proof for `Resources` failed on an attached session, expecting the
-automaton's `Broken` where the state `step` reached is attached. As with
-the other laws, the proof covers Bend's decisions, not the truth of Rust's
-facts or their delivery.
+A sensitivity check made `step` answer `Resources` with `Detach` as well, and
+the lifecycle law's proof for `Resources` failed on an attached session,
+expecting the automaton's `Broken` where the state `step` reached is attached.
+As with the other laws, the proof covers Bend's decisions, not the truth of
+Rust's facts or their delivery.
 
 ## PTY output wake
 
@@ -1196,10 +1183,8 @@ first. A prompt mark drops the `working` and `blocked` records that exist at
 that point in the stream. On a terminal that has never sent a prompt mark, a
 sample that finds the child's own group after one that found another drops
 them before the turn's output, once per return; a sample that finds no group
-keeps the last one. The laws `status_prompt_marks_drop`,
-`status_foreground_returns_drop`, `status_foreground_drops_once`,
-`status_unknown_samples_keep_the_last` and
-`status_prompt_marks_end_foreground_drops` state this
+keeps the last one. The multi-turn law `status_prompt_marks_end_foreground_drops`
+states this across arbitrary turn sequences
 ([src/status.bend](../src/status.bend)), and `drops_apply_in_stream_order`
 checks that the host applies the drops in stream order; applying the
 foreground drop after the turn's output made it fail, and so did dropping at
@@ -1211,11 +1196,10 @@ and keeping the starting tracker, each made it fail.
 `a_pty_childs_reports_reach_the_records` runs a shell with job control in a
 real PTY: its reports and prompt mark reach the records through `Orbit`'s
 callbacks, and the samples find the shell's group, then a foreground job's,
-then the shell's again. A sensitivity check
-for each law broke the policy in a scratch copy and made its proof fail:
-ignoring marks, ignoring the latch, dropping at every sample that finds the
-child, forgetting the last sample when none is found, never setting the
-latch, and resetting the latch when another group leads.
+then the shell's again. Sensitivity checks broke the policy in a scratch copy
+and made the proof fail: ignoring the latch, dropping at every sample that
+finds the child, forgetting the last sample when none is found, never setting
+the latch, and resetting the latch when another group leads.
 
 A ProgramStatus request's fact carries a foreground sample like a turn's,
 without prompt marks, so a return to the child's group drops the `working`
@@ -1547,10 +1531,11 @@ from the socket's credentials and that process's start identity, read at the
 the name with `AttachAllow`, which replaces any earlier one, and the name ends
 with the lease. Bend answers a stranger Busy and changes neither slot
 ([src/admission.bend](../src/admission.bend)), so the named process can still
-attach. A run without management admits the first peer. The law
-`admission_strangers_are_busy` proves the Busy answer from any slots, and the
-admission audit keeps both slots; a sensitivity check that admitted a stranger
-into a free slot failed that law and the [lifecycle law](#lifecycle-law), one
+attach. A run without management admits the first peer. The admission audit in
+[LAWS.bend](../LAWS.bend) (`admission_answers_are_accounted` and
+`lifecycle_follows_its_contracts`) proves the Busy answer from any slots while
+keeping both slots; a sensitivity check that admitted a stranger
+into a free slot failed both laws, one
 that let a stranger take the slot failed the audit, and one in `step` that
 heard a stranger as a `Hello` failed the lifecycle law.
 
@@ -1577,10 +1562,12 @@ contracts and kept apart from the policy. It reads only the lifecycle
 decisions among `step`'s answers: admissions, Busy and refusals, observer
 drops, the end of an attachment (`Detach` or `Dismiss`), `Reap`, `ManageStop`
 and `Finish`. The law says that over any list of facts with their flags, from
-any session state, `step`'s decisions never break the automaton:
+any session state, `step`'s decisions never break the automaton and each
+in-order step's resulting session phase (`phase(after(step))`) agrees with the
+automaton's phase (`align_phase`):
 
-- Peers are admitted as the admission audit of
-  [src/admission.bend](../src/admission.bend) requires: one interactive client
+- Peers are admitted as the admission audit in
+  [LAWS.bend](../LAWS.bend) requires: one interactive client
   and one observer, Busy only for a taken slot or a stranger
   ([Interactive admission](#interactive-admission)), a repeated role ends the
   attachment, and an observer that speaks is expelled.
@@ -1865,8 +1852,8 @@ delivery.
 The [management lease](#management-lease) laws prove the pure policy; this one
 proves that `step`, which keeps the management slot in Bend's session, carries
 it out for ORB-C13. [LAWS.bend](../LAWS.bend) states a management automaton,
-written from the contract and kept apart from `step`, of the slot as the audit
-of [src/management.bend](../src/management.bend) keeps it. It reads only the
+written from the contract and kept apart from `step`, of the slot as the
+management audit in [LAWS.bend](../LAWS.bend) keeps it. It reads only the
 management answers among `step`'s decisions: `ManageAdmit`, `ManageBusy`,
 `ManageLease`, `ManageRejectIdentity`, `ManageReject`, `ManageStatus`,
 `ManageProgramStatus`, `ManageRefuse`, `ManageRead`, `ManageInput`,

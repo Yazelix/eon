@@ -51,20 +51,6 @@ def advance(state: Lifecycle, event: BeforeReap) -> Lifecycle:
     case BeginStop{}:
       begin_stop(state)
 
-def replay(events: List<&2, BeforeReap>, state: Lifecycle) -> Lifecycle:
-  match events:
-    case Nil{}:
-      state
-    case Con{event, rest}:
-      replay(rest, advance(state, event))
-
-def is_stopped(state: Lifecycle) -> Bool:
-  match state:
-    case Stopped{pid}:
-      True{}
-    case _:
-      False{}
-
 def finish_stop(state: Lifecycle) -> Lifecycle:
   match state:
     case Detached{pid}:

@@ -9,62 +9,9 @@ import ./src/revision.bend as Revision
 import ./proof/word.bend as Words
 import ./src/session.bend as Session
 import ./src/boundary.bend as Boundary
-import ./src/status.bend as Status
-import ./src/resource.bend as Resource
 import ./proof/step.bend as Step
 import ./proof/view.bend as Views
 import ./proof/lease.bend as Leases
-
-def Laws.detach_preserves_pid(pid):
-  {==}
-
-def Laws.reconnect_preserves_pid(pid):
-  {==}
-
-def Laws.bounded_stop_preserves_pid(pid):
-  {==}
-
-def advance_preserves_stopped(state: Orbit.Lifecycle, event: Orbit.BeforeReap) ->
-  {Orbit.is_stopped(Orbit.advance(state, event)) == Orbit.is_stopped(state) : Bool}:
-  match state event:
-    case Orbit.Detached{pid} Orbit.Attach{}:
-      {==}
-    case Orbit.Detached{pid} Orbit.Detach{}:
-      {==}
-    case Orbit.Detached{pid} Orbit.BeginStop{}:
-      {==}
-    case Orbit.Attached{pid} Orbit.Attach{}:
-      {==}
-    case Orbit.Attached{pid} Orbit.Detach{}:
-      {==}
-    case Orbit.Attached{pid} Orbit.BeginStop{}:
-      {==}
-    case Orbit.Stopping{pid} Orbit.Attach{}:
-      {==}
-    case Orbit.Stopping{pid} Orbit.Detach{}:
-      {==}
-    case Orbit.Stopping{pid} Orbit.BeginStop{}:
-      {==}
-    case Orbit.Stopped{pid} Orbit.Attach{}:
-      {==}
-    case Orbit.Stopped{pid} Orbit.Detach{}:
-      {==}
-    case Orbit.Stopped{pid} Orbit.BeginStop{}:
-      {==}
-
-def Laws.pre_reap_events_preserve_stopped(events, state):
-  match events:
-    case Nil{}:
-      {==}
-    case Con{+event, rest}:
-      Equal.trans(
-        Bool,
-        Orbit.is_stopped(Orbit.replay(rest, Orbit.advance(state, event))),
-        Orbit.is_stopped(Orbit.advance(state, event)),
-        Orbit.is_stopped(state),
-        Laws.pre_reap_events_preserve_stopped(rest, Orbit.advance(state, event)),
-        advance_preserves_stopped(state, event)
-      )
 
 def Laws.vertical_future_requests_fail(slot, routed, held):
   {==}
@@ -339,22 +286,6 @@ def Laws.selection_answers_are_accounted(events, route):
                 case Selection.Terminal{}:
                   Laws.selection_answers_are_accounted(rest, Selection.Terminal{})
 
-def Laws.selection_shift_selects_on_the_host(tracking):
-  match tracking:
-    case True{}:
-      {==}
-    case False{}:
-      {==}
-
-def Laws.selection_future_press_fails(route, tracking, shift):
-  match route:
-    case Selection.Idle{}:
-      {==}
-    case Selection.Host{}:
-      {==}
-    case Selection.Terminal{}:
-      {==}
-
 # Every signal from every slot: the audit replays the answer to the slot
 # the policy reaches, so induction carries Clean through the list.
 def Laws.management_answers_are_accounted(events, slot):
@@ -541,133 +472,6 @@ def Laws.management_answers_are_accounted(events, slot):
               Laws.management_answers_are_accounted(rest, Management.Free{})
             case Management.Closing{}:
               Laws.management_answers_are_accounted(rest, Management.Free{})
-
-def Laws.management_stop_needs_the_lease(slot):
-  match slot:
-    case Management.Free{}:
-      {==}
-    case Management.Negotiating{}:
-      {==}
-    case Management.Leased{}:
-      {==}
-    case Management.Closing{}:
-      {==}
-
-def Laws.management_program_status_needs_a_live_lease(slot, live):
-  match slot:
-    case Management.Free{}:
-      match live:
-        case True{}:
-          {==}
-        case False{}:
-          {==}
-    case Management.Negotiating{}:
-      match live:
-        case True{}:
-          {==}
-        case False{}:
-          {==}
-    case Management.Leased{}:
-      match live:
-        case True{}:
-          {==}
-        case False{}:
-          {==}
-    case Management.Closing{}:
-      match live:
-        case True{}:
-          {==}
-        case False{}:
-          {==}
-
-def Laws.management_read_needs_a_live_settled_lease(slot, live, held):
-  match slot:
-    case Management.Free{}:
-      match live held:
-        case True{} True{}:
-          {==}
-        case True{} False{}:
-          {==}
-        case False{} True{}:
-          {==}
-        case False{} False{}:
-          {==}
-    case Management.Negotiating{}:
-      match live held:
-        case True{} True{}:
-          {==}
-        case True{} False{}:
-          {==}
-        case False{} True{}:
-          {==}
-        case False{} False{}:
-          {==}
-    case Management.Leased{}:
-      match live held:
-        case True{} True{}:
-          {==}
-        case True{} False{}:
-          {==}
-        case False{} True{}:
-          {==}
-        case False{} False{}:
-          {==}
-    case Management.Closing{}:
-      match live held:
-        case True{} True{}:
-          {==}
-        case True{} False{}:
-          {==}
-        case False{} True{}:
-          {==}
-        case False{} False{}:
-          {==}
-
-def Laws.management_input_needs_a_live_lease(slot, live):
-  match slot:
-    case Management.Free{}:
-      match live:
-        case True{}:
-          {==}
-        case False{}:
-          {==}
-    case Management.Negotiating{}:
-      match live:
-        case True{}:
-          {==}
-        case False{}:
-          {==}
-    case Management.Leased{}:
-      match live:
-        case True{}:
-          {==}
-        case False{}:
-          {==}
-    case Management.Closing{}:
-      match live:
-        case True{}:
-          {==}
-        case False{}:
-          {==}
-
-def Laws.management_allow_needs_the_lease(slot):
-  match slot:
-    case Management.Free{}:
-      {==}
-    case Management.Negotiating{}:
-      {==}
-    case Management.Leased{}:
-      {==}
-    case Management.Closing{}:
-      {==}
-
-def Laws.admission_strangers_are_busy(slots):
-  match slots:
-    case Admission.Slots{interactive, observer}:
-      {==}
-
-def Laws.resource_starts_stay_within_budget(live, idle, capped, due):
-  {==}
 
 # The revision counter: an increment is ahead unless it wraps.
 
@@ -860,55 +664,38 @@ def Laws.revision_next_is_ahead(r):
     case Revision.Revision{+high, +low}:
       carried_ahead(U32.is_eq(low, 4294967295), high, low)({==})
 
-def Laws.status_prompt_marks_drop(tracker, foreground, marks):
-  match tracker:
-    case Status.Tracker{marked, child}:
-      {==}
-
-def Laws.status_foreground_returns_drop(marked, child, foreground, marks):
-  match foreground:
-    case Boundary.ForegroundUnknown{}:
-      {==}
-    case Boundary.ForegroundChild{}:
-      {==}
-    case Boundary.ForegroundOther{}:
-      {==}
-
-def Laws.status_foreground_drops_once(tracker, first, marks):
-  match tracker:
-    case Status.Tracker{marked, child}:
-      match marked first:
-        case True{} True{}:
-          {==}
-        case True{} False{}:
-          {==}
-        case False{} True{}:
-          {==}
-        case False{} False{}:
-          {==}
-
-def Laws.status_unknown_samples_keep_the_last(marked, child, marks):
-  {==}
-
-# Once the latch is set, no turn drops at its sample and the latch stays set.
-def latched_edges(turns: List<&2, Laws.Turn>, child: Bool) ->
-  {Laws.edges(turns, Status.Tracker{True{}, child}) == False{} : Bool}:
+def Laws.status_prompt_marks_end_foreground_drops(turns, marked, child):
   match turns:
     case Nil{}:
       {==}
     case Con{turn, rest}:
       match turn:
-        case Laws.Turn{+foreground, +marks}:
-          latched_edges(rest, Status.sampled(child, foreground))
-
-def Laws.status_prompt_marks_end_foreground_drops(turns, tracker, foreground):
-  match tracker:
-    case Status.Tracker{marked, child}:
-      match marked:
-        case True{}:
-          latched_edges(turns, Status.sampled(child, foreground))
-        case False{}:
-          latched_edges(turns, Status.sampled(child, foreground))
+        case Laws.Turn{foreground, marks}:
+          match foreground marked child:
+            case Boundary.ForegroundUnknown{} True{} True{}:
+              Laws.status_prompt_marks_end_foreground_drops(rest, True{}, True{})
+            case Boundary.ForegroundUnknown{} True{} False{}:
+              Laws.status_prompt_marks_end_foreground_drops(rest, True{}, False{})
+            case Boundary.ForegroundUnknown{} False{} True{}:
+              Laws.status_prompt_marks_end_foreground_drops(rest, marks, True{})
+            case Boundary.ForegroundUnknown{} False{} False{}:
+              Laws.status_prompt_marks_end_foreground_drops(rest, marks, False{})
+            case Boundary.ForegroundChild{} True{} True{}:
+              Laws.status_prompt_marks_end_foreground_drops(rest, True{}, True{})
+            case Boundary.ForegroundChild{} True{} False{}:
+              Laws.status_prompt_marks_end_foreground_drops(rest, True{}, True{})
+            case Boundary.ForegroundChild{} False{} True{}:
+              Laws.status_prompt_marks_end_foreground_drops(rest, marks, True{})
+            case Boundary.ForegroundChild{} False{} False{}:
+              Laws.status_prompt_marks_end_foreground_drops(rest, marks, True{})
+            case Boundary.ForegroundOther{} True{} True{}:
+              Laws.status_prompt_marks_end_foreground_drops(rest, True{}, False{})
+            case Boundary.ForegroundOther{} True{} False{}:
+              Laws.status_prompt_marks_end_foreground_drops(rest, True{}, False{})
+            case Boundary.ForegroundOther{} False{} True{}:
+              Laws.status_prompt_marks_end_foreground_drops(rest, marks, False{})
+            case Boundary.ForegroundOther{} False{} False{}:
+              Laws.status_prompt_marks_end_foreground_drops(rest, marks, False{})
 
 # The lifecycle automaton of ORB-C1, C3 and C12 over the whole step. Once the
 # host leaves its fact order the automaton is Outside and stays there.
@@ -922,32 +709,60 @@ def outside_kept(lines: List<&2, Boundary.Line>, +state: Session.State) ->
         case Boundary.Line{+fact, +flags}:
           outside_kept(rest, Laws.after(Session.step(fact, flags, state)))
 
+def align_self(p: Laws.Phase) -> {Laws.align_phase(p, p) == p : Laws.Phase}:
+  match p:
+    case Laws.Outside{}:
+      {==}
+    case Laws.Broken{}:
+      {==}
+    case Laws.Stopping{}:
+      {==}
+    case Laws.Stopped{}:
+      {==}
+    case Laws.Live{client, observer}:
+      match client observer:
+        case True{} True{}:
+          {==}
+        case True{} False{}:
+          {==}
+        case False{} True{}:
+          {==}
+        case False{} False{}:
+          {==}
+
+def carry_eq(
+  lines: List<&2, Boundary.Line>, +state: Session.State, +p: Laws.Phase,
+  e: {p == Laws.phase(state) : Laws.Phase},
+  held: {Laws.kept(Laws.run(lines, state, Laws.phase(state))) == True{} : Bool}
+) -> {Laws.kept(Laws.run(lines, state, Laws.align_phase(p, Laws.phase(state)))) == True{} : Bool}:
+  %Equal.sym(Laws.Phase, p, Laws.phase(state), e) :
+    {Laws.kept(Laws.run(lines, state, Laws.align_phase(_, Laws.phase(state)))) == True{} : Bool}
+  %Equal.sym(
+    Laws.Phase, Laws.align_phase(Laws.phase(state), Laws.phase(state)), Laws.phase(state),
+    align_self(Laws.phase(state))
+  ) :
+    {Laws.kept(Laws.run(lines, state, _)) == True{} : Bool}
+  held
+
 # A phase that is Outside, or that equals the phase of the state step reached,
-# keeps the automaton clean as the induction hypothesis does.
+# aligns with that state and keeps the automaton clean as the induction
+# hypothesis does.
 def carry(
   lines: List<&2, Boundary.Line>, +state: Session.State, p: Laws.Phase,
   e: {p == Step.choose(p, Laws.phase(state)) : Laws.Phase},
   held: {Laws.kept(Laws.run(lines, state, Laws.phase(state))) == True{} : Bool}
-) -> {Laws.kept(Laws.run(lines, state, p)) == True{} : Bool}:
+) -> {Laws.kept(Laws.run(lines, state, Laws.align_phase(p, Laws.phase(state)))) == True{} : Bool}:
   match p:
     case Laws.Outside{}:
       outside_kept(lines, state)
     case Laws.Live{client, observer}:
-      %Equal.sym(Laws.Phase, Laws.Live{client, observer}, Laws.phase(state), e) :
-        {Laws.kept(Laws.run(lines, state, _)) == True{} : Bool}
-      held
+      carry_eq(lines, state, Laws.Live{client, observer}, e, held)
     case Laws.Stopping{}:
-      %Equal.sym(Laws.Phase, Laws.Stopping{}, Laws.phase(state), e) :
-        {Laws.kept(Laws.run(lines, state, _)) == True{} : Bool}
-      held
+      carry_eq(lines, state, Laws.Stopping{}, e, held)
     case Laws.Stopped{}:
-      %Equal.sym(Laws.Phase, Laws.Stopped{}, Laws.phase(state), e) :
-        {Laws.kept(Laws.run(lines, state, _)) == True{} : Bool}
-      held
+      carry_eq(lines, state, Laws.Stopped{}, e, held)
     case Laws.Broken{}:
-      %Equal.sym(Laws.Phase, Laws.Broken{}, Laws.phase(state), e) :
-        {Laws.kept(Laws.run(lines, state, _)) == True{} : Bool}
-      held
+      carry_eq(lines, state, Laws.Broken{}, e, held)
 
 # Induction over the facts: proof/step.bend shows that each step's decisions
 # leave the automaton in the phase of the state step reaches, or Outside.

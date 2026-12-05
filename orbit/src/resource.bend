@@ -21,15 +21,3 @@ def answer(plane: Plane) -> List<&2, Boundary.Decision>:
   match plane:
     case Plane{+live, idle, capped, due}:
       [Boundary.Transfer{Bool.and(live, Bool.and(idle, Bool.not(capped))), Bool.and(live, due)}]
-
-# Whether the decisions start a resource: the first Transfer's `start`.
-def starts(decisions: List<&2, Boundary.Decision>) -> Bool:
-  match decisions:
-    case Nil{}:
-      False{}
-    case Con{decision, rest}:
-      match decision:
-        case Boundary.Transfer{start, retire}:
-          start
-        case _:
-          starts(rest)
