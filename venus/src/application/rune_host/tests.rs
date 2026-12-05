@@ -490,6 +490,49 @@ fn poll_sleeps_at_rest_and_wakes_for_a_redraw() {
 }
 
 #[test]
+fn idle_workspace_refreshes_do_not_request_a_rune_frame() {
+    for (focused, inbox) in [(true, false), (false, false), (true, true)] {
+        let mut host = busy_host(|| {});
+        host.app.bar_items.clear();
+        host.app.initial_scale_pending = false;
+        host.apply_geometry(NATIVE);
+        on_focus(&mut host, focused, &mut Tx::default());
+        host.app.set_attention_inbox(inbox);
+        host.finish(&mut Tx::default());
+        assert!(!host.app.window_occluded);
+
+        let (workspace, _actions) = WorkspaceTransport::capture();
+        host.app.workspace_transport = Some(workspace);
+        let snapshot = host.app.workspace_model.snapshot().unwrap().clone();
+        let mut changed = snapshot.clone();
+        changed.workspaces[0].name = Some("Updated workspace".into());
+        let mut rt = rune::Runtime::new(host, view, (960.0, 600.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        for (snapshot, redraw) in [
+            (snapshot.clone(), false),
+            (snapshot, false),
+            (changed.clone(), true),
+            (changed, false),
+        ] {
+            rt.state
+                .app
+                .workspace_transport
+                .as_ref()
+                .unwrap()
+                .queue(WorkspaceEvent::Response(Response::Snapshot(snapshot)));
+            let stale = rt.update_if(|host, tx| host.user_event(UserEvent::Workspace, tx));
+            assert_eq!(
+                stale, redraw,
+                "workspace wake with focused={focused} inbox={inbox}"
+            );
+            if stale {
+                rt.frame(0.0);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_scale_change_at_the_same_size_resizes_the_grid() {
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
     let geometry = |scale| Geometry {

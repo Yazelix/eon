@@ -1053,21 +1053,21 @@ impl Host {
         finish
     }
 
-    fn user_event(&mut self, event: UserEvent, tx: &mut Tx) {
-        if !self.begin() {
-            self.finish_live(tx);
-            return;
-        }
-        // Requests the event's own catch-up drains go to a queue of their own: put back into
-        // Application's, the drain loop that hands them out would never end.
-        let mut requested = NativeRequests::default();
-        self.app.handle_user_event(event, collect(&mut requested));
-        if !self.check_failure() {
-            while let Some(request) = requested.take() {
-                self.apply(request);
+    fn user_event(&mut self, event: UserEvent, tx: &mut Tx) -> bool {
+        // Periodic workspace refreshes only redraw when Venus requests it.
+        let force_redraw = !matches!(event, UserEvent::Workspace);
+        if self.begin() {
+            // Requests the event's own catch-up drains go to a queue of their own: put back into
+            // Application's, the drain loop that hands them out would never end.
+            let mut requested = NativeRequests::default();
+            self.app.handle_user_event(event, collect(&mut requested));
+            if !self.check_failure() {
+                while let Some(request) = requested.take() {
+                    self.apply(request);
+                }
             }
         }
-        self.finish_live(tx);
+        self.finish(tx) || force_redraw
     }
 
     /// The first frame: Venus's window, with its hosted renderer on Rune's device, then the
@@ -2017,7 +2017,7 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
         let handle = Arc::clone(&handle);
         EventSink::Host(Arc::new(move |event| match handle.get() {
             Some(handle) => {
-                handle.update(move |host: &mut Host, tx| host.user_event(event, tx));
+                handle.update_if(move |host: &mut Host, tx| host.user_event(event, tx));
                 true
             }
             None => false,

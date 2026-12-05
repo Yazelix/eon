@@ -10,6 +10,8 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Idle Rune preview windows stop drawing frames for unchanged workspace
+  refreshes (`eon-l213x`).
 - On macOS, Venus now identifies an Orbit that turns it away while another
   client negotiates and handles its `Busy` as on Linux (a workspace pane
   retries) instead of ending the terminal as an unverifiable peer: Orbit holds
