@@ -18,6 +18,9 @@ names the old key and its replacement.
   moving terminal focus, blocking early keys and IME input, clearing focus
   outlines and accessibility focus during the wait, and keeping prior keyboard
   focus on rejection (`eon-gymjh`).
+- A sidebar or Inbox jump whose reply Venus loses to a workspace event-queue
+  overflow ends as a rejection, so terminal keys and IME no longer stay blocked
+  until a manual focus change (`eon-xhbw5`).
 - Slow readers of large control replies drain asynchronously on the supervisor
   loop without stalling other clients. While a client has 16 unsent replies or
   16 MiB queued, or the supervisor holds 64 unsent replies or 64 MiB across all

@@ -1274,6 +1274,56 @@ fn attention_jump_survives_fallback_and_dialog() {
 }
 
 #[test]
+fn queue_overflow_that_drops_a_jump_reply_releases_terminal_input() {
+    use WorkspaceEvent::{Answered, PopupCloseInspected, Response as Ev};
+    use eon_workspace_protocol::v51::{Failure, WorkspaceAction as Ws};
+    let flood = |rig: &mut JumpRig, reply: &[WorkspaceEvent]| {
+        let old = rig.app.workspace_model.snapshot().unwrap().clone();
+        let ws = rig.app.workspace_transport.as_ref().unwrap();
+        reply.iter().cloned().for_each(|e| ws.queue(e));
+        (0..300).for_each(|n| ws.queue(PopupCloseInspected(n)));
+        ws.queue(Ev(Response::Snapshot(old)));
+        let events = rig.app.drain_workspace_events();
+        rig.app.apply_workspace_events(events);
+    };
+    let ans = |ticket, accepted| Answered {
+        ticket,
+        accepted,
+        popup: None,
+    };
+    for sidebar in [false, true] {
+        let mut rig = JumpRig::new();
+        let ws = rig.app.workspace_transport.as_ref().unwrap();
+        let earlier = ws.send(WorkspaceAction::Workspace(Ws::Inspect)).unwrap();
+        let _ = rig.queued.try_recv();
+        let ticket = rig.activate(sidebar);
+        if sidebar {
+            rig.resize(500, false);
+        }
+        // Empty overflow and earlier-ticket overflow both leave an in-flight jump pending.
+        flood(&mut rig, &[]);
+        assert_eq!(rig.app.workspace_model.snapshot().unwrap().active_tab, "t1");
+        rig.assert_pending();
+        flood(&mut rig, &[ans(earlier, true)]);
+        rig.assert_pending();
+        let fail = Failure {
+            code: "x".into(),
+            detail: "g".into(),
+        };
+        if sidebar {
+            flood(&mut rig, &[ans(ticket, true)]);
+        } else {
+            flood(&mut rig, &[Ev(Response::Failure(fail)), ans(ticket, false)]);
+        }
+        assert!(rig.app.attention_jump.is_none());
+        assert_eq!(rig.app.workspace_focus, WorkspaceFocus::Terminal);
+        assert!(JumpRig::saw(&rig.old));
+        assert!(rig.app.terminal_ime_allowed());
+        rig.assert_keys(KeyCode::KeyX, false);
+    }
+}
+
+#[test]
 fn attention_inbox_jump_projects_focus_and_preserves_chrome_on_rejection() {
     for start in [WorkspaceFocus::Tabs, WorkspaceFocus::Sidebar] {
         let mut rig = JumpRig::new();
@@ -1736,6 +1786,12 @@ fn quit_progress_follows_workspace_events() {
     // Its failure answer allows a retry, though every refresh now fails: the pending quit
     // decides on the snapshot Venus keeps and sends another Stop.
     quit.on_workspace(Some(&idle), &answered(5));
+    assert_eq!(quit, QuitProgress::Idle);
+    let lost = WorkspaceEvent::AnswersLostThrough;
+    quit = QuitProgress::Stopping(5);
+    assert_eq!(quit.on_workspace(Some(&idle), &lost(4)), None);
+    assert_eq!(quit, QuitProgress::Stopping(5));
+    assert_eq!(quit.on_workspace(Some(&idle), &lost(5)), None);
     assert_eq!(quit, QuitProgress::Idle);
     assert!(quit.may_stop());
     assert!(!quit.holds_key(KeyCode::Enter, session::Modifiers::empty()));

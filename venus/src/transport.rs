@@ -11,11 +11,7 @@ use std::{
     net::Shutdown,
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Condvar, Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Condvar, Mutex, OnceLock, mpsc},
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -84,6 +80,8 @@ pub enum WorkspaceEvent {
         /// The selected popup in this invocation's delivered reply, with its session.
         popup: Option<(String, workspace::PopupTarget)>,
     },
+    /// Queue overflow dropped answers up through this ticket; waiters settle as unaccepted.
+    AnswersLostThrough(u64),
     /// A helper thread did not start. The workspace keeps working without it; `detail` says
     /// what is lost and goes only to Venus's diagnostics.
     Degraded {
@@ -99,10 +97,9 @@ pub enum WorkspaceEvent {
 
 /// Bounded semantic-action handle for EONW v51.
 pub struct WorkspaceTransport {
-    actions: mpsc::SyncSender<WorkerItem>,
+    /// Serialized with the next ticket so queued actions reach the worker in ticket order.
+    actions: Mutex<(mpsc::SyncSender<WorkerItem>, u64)>,
     events: Arc<WorkspaceEventQueue>,
-    /// The next action's ticket.
-    tickets: AtomicU64,
     subscription: Arc<Subscription>,
     notify: Arc<Notify>,
 }
@@ -287,9 +284,8 @@ impl WorkspaceTransport {
             &*notify,
         );
         let transport = Self {
-            actions,
+            actions: Mutex::new((actions, 0)),
             events,
-            tickets: AtomicU64::new(0),
             subscription,
             notify,
         };
@@ -298,10 +294,12 @@ impl WorkspaceTransport {
 
     /// Queues `action` and returns the ticket its `WorkspaceEvent::Answered` carries.
     pub fn send(&self, outgoing: impl Into<Outgoing>) -> Result<u64, SendError> {
-        let ticket = self.tickets.fetch_add(1, Ordering::Relaxed);
-        self.actions
-            .try_send((outgoing.into(), Some(ticket)))
-            .map(|()| ticket)
+        let (tx, next) = &mut *self.actions.lock().expect("workspace action lock poisoned");
+        tx.try_send((outgoing.into(), Some(*next)))
+            .map(|()| {
+                *next += 1;
+                *next - 1
+            })
             .map_err(|error| match error {
                 mpsc::TrySendError::Full(_) => SendError::Full,
                 mpsc::TrySendError::Disconnected(_) => SendError::Closed,
@@ -364,11 +362,23 @@ impl WorkspaceEventQueue {
             }
             events.push_back(event);
         } else if events.len() == CAPACITY {
-            events.clear();
+            // Tickets are FIFO-ordered, so the highest lost ticket covers every dropped answer.
+            let lost = events
+                .drain(..)
+                .chain([event])
+                .filter_map(|event| match event {
+                    WorkspaceEvent::Answered { ticket, .. }
+                    | WorkspaceEvent::AnswersLostThrough(ticket) => Some(ticket),
+                    _ => None,
+                })
+                .max();
             events.push_back(WorkspaceEvent::Unavailable {
                 notice: "Eon workspace event queue exceeded its bounded capacity".into(),
                 detail: None,
             });
+            if let Some(through) = lost {
+                events.push_back(WorkspaceEvent::AnswersLostThrough(through));
+            }
         } else {
             events.push_back(event);
         }
@@ -1730,6 +1740,7 @@ pub(crate) mod tests {
         session::FocusEvent,
     };
 
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::{fs, os::unix::net::UnixListener};
 
     impl WorkspaceTransport {
@@ -1737,12 +1748,15 @@ pub(crate) mod tests {
             let (actions, rx) = mpsc::sync_channel(32);
             let t = Self {
                 subscription: Arc::new(Subscription::new(actions.clone())),
-                actions,
+                actions: Mutex::new((actions, 0)),
                 events: Arc::default(),
-                tickets: 0.into(),
                 notify: Arc::new(|_| {}),
             };
             (t, rx)
+        }
+
+        pub(crate) fn queue(&self, event: WorkspaceEvent) {
+            self.events.push(event);
         }
     }
 
@@ -3337,6 +3351,44 @@ pub(crate) mod tests {
             events.drain(),
             [WorkspaceEvent::Slow, second, WorkspaceEvent::Slow]
         );
+    }
+
+    #[test]
+    fn overflow_bounds_queue_and_tracks_highest_lost_answer() {
+        use WorkspaceEvent::{Answered, AnswersLostThrough, PopupCloseInspected, Unavailable};
+        let events = WorkspaceEventQueue::default();
+        let target = workspace::PopupTarget {
+            tab: "t1".into(),
+            instance: "p".into(),
+        };
+        let ans = |ticket| Answered {
+            ticket,
+            accepted: true,
+            popup: Some(("w".into(), target.clone())),
+        };
+        let push = |event| {
+            events.push(event);
+            assert!(events.0.lock().unwrap().len() <= 234);
+        };
+        // Incoming Answered on the overflowing push (#235) is lost (never accepted, no popup),
+        // ordered after Unavailable, and survives a second overflow (> 2 * CAPACITY).
+        (0..234).for_each(|n| push(PopupCloseInspected(n)));
+        push(ans(9));
+        (234..534).for_each(|n| push(PopupCloseInspected(n)));
+        let drained = events.drain();
+        assert!(matches!(drained[0], Unavailable { .. }));
+        assert_eq!(drained[1], AnswersLostThrough(9));
+        assert_eq!(drained[2], PopupCloseInspected(467));
+        // >= CAPACITY (500) Answered pushes stay bounded and admit a recovery Snapshot cleanly.
+        (0..500).for_each(|t| push(ans(t)));
+        let recovery = snapshot_event(&workspace_snapshot());
+        push(recovery.clone());
+        let drained = events.drain();
+        assert_eq!(drained.len(), 35);
+        assert!(matches!(drained[0], Unavailable { .. }));
+        assert_eq!(drained[1], AnswersLostThrough(467));
+        assert_eq!(drained[2], ans(468));
+        assert_eq!(drained.last(), Some(&recovery));
     }
 
     /// A transport whose subscription only `catch_up` reads, accepted while `presented` shows,

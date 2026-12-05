@@ -1453,8 +1453,11 @@ impl PendingClose {
                 let pending = slot.take()?;
                 return pending.answer.map(|scope| (scope, pending.consented));
             }
+            WorkspaceEvent::AnswersLostThrough(n) if pending.ticket <= *n => *slot = None,
             // A `Confirm` followed by anything else answered another request.
-            WorkspaceEvent::Answered { .. } | WorkspaceEvent::Response(_) => pending.answer = None,
+            WorkspaceEvent::Answered { .. }
+            | WorkspaceEvent::AnswersLostThrough(_)
+            | WorkspaceEvent::Response(_) => pending.answer = None,
             WorkspaceEvent::Unavailable { .. } | WorkspaceEvent::NoWorker { .. } => *slot = None,
             WorkspaceEvent::Slow
             | WorkspaceEvent::Degraded { .. }
@@ -1829,9 +1832,11 @@ impl QuitProgress {
             {
                 current
             }
-            WorkspaceEvent::Answered { ticket, .. } => {
+            WorkspaceEvent::Answered { ticket, .. }
+            | WorkspaceEvent::AnswersLostThrough(ticket) => {
                 // An answer that reaches here did not end the window, so quitting may retry.
-                if *self == Self::Stopping(*ticket) {
+                let lost = matches!(event, WorkspaceEvent::AnswersLostThrough(_));
+                if matches!(*self, Self::Stopping(t) if t == *ticket || (lost && t <= *ticket)) {
                     *self = Self::Idle;
                 }
                 return None;
@@ -5140,6 +5145,24 @@ impl Application {
         let quit = self
             .quit
             .on_workspace(self.workspace_model.snapshot(), &event);
+        if let WorkspaceEvent::AnswersLostThrough(through) = event {
+            self.pending_picker
+                .take_if(|p| p.ticket.is_some_and(|t| t <= through));
+            self.pending_pane.take_if(|p| p.ticket <= through);
+            let renewed = self.workspace_model.renew_notice();
+            let lost = self
+                .attention_jump
+                .as_ref()
+                .map(|j| j.ticket)
+                .filter(|&t| t <= through);
+            if let Some(ticket) = lost {
+                self.settle_attention_jump(Some((ticket, false)));
+            }
+            if lost.is_some() || renewed {
+                self.refresh_client_view();
+            }
+            return;
+        }
         if let WorkspaceEvent::Answered {
             ticket,
             accepted,
@@ -5267,6 +5290,7 @@ impl Application {
                 (changed, false)
             }
             WorkspaceEvent::Answered { .. }
+            | WorkspaceEvent::AnswersLostThrough(_)
             | WorkspaceEvent::Slow
             | WorkspaceEvent::Degraded { .. }
             | WorkspaceEvent::NoWorker { .. }
