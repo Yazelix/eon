@@ -48,7 +48,9 @@ metadata observer (for its close or a message, and for room while its queue
 holds output), the listener, a peer
 negotiating its role and its one-second deadline, and the management socket and
 connection of a managed run. A connection accepted while a peer negotiates is
-reported as fact Crowded for Bend to turn away. Timers are deadlines, not descriptors: the wait polls until the earliest
+reported as fact Crowded for Bend to turn away; the wait then watches the turned-away
+connection for its hang-up until the finish bound, so a client can still read Orbit's
+process ID, which macOS reports only while connected. Timers are deadlines, not descriptors: the wait polls until the earliest
 one, and each that has passed counts as a ready source. No wait lasts more
 than 100 ms, so the host checks the direct child at least that often. Each turn serves one
 ready source, starting after the one served last, so a source that stays
@@ -349,10 +351,10 @@ none holds session state that Bend decides from.
 
 - Resource handles: the worker and its pipes, the listener and the
   management listener, record and connection, the attached client, the
-  observer, a negotiating peer, a crowded connection, refused clients still
-  writing their last output, the PTY master and the direct child,
-  libghostty's terminal, render state and gesture, whether its clipboard
-  writes are captured, which Bend's `Capture` sets, the PTY input queue, each
+  observer, a negotiating peer, a crowded connection and the last one turned
+  away, refused clients still writing their last output, the PTY master and
+  the direct child, libghostty's terminal, render state and gesture, whether
+  its clipboard writes are captured, which Bend's `Capture` sets, the PTY input queue, each
   peer's socket, partial write and bounded output queue, the interactive
   client's resource queue with the one transfer's pixel copy (ORB-C16), and
   each management connection's buffers.

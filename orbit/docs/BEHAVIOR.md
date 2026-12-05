@@ -1506,7 +1506,13 @@ is free and gets Busy otherwise, a role repeated by the attached client ends
 that attachment with `Failure(Protocol)`, a malformed first message gets
 `Failure(Protocol)`, an unsupported version gets nothing, and a connection
 that arrives while another peer negotiates is turned away with Busy, which
-Rust writes without waiting before it closes the connection. An observer may
+Rust writes without waiting before it shuts its write side. Rust holds the
+last turned-away connection until the client hangs up, for at most the finish
+bound, and a later turn-away closes it, so the client can still read Orbit's
+process ID, which macOS reports only while connected; the unit test
+`a_turned_away_client_reads_orbits_identity_until_it_hangs_up_or_the_bound`
+checks the Busy, end of file, readable identity, hang-up and bound, and each
+fails when its part is removed. An observer may
 send nothing: once a whole header arrives from it
 Rust reports a message, and Bend answers `Failure(Protocol)` "metadata
 observers cannot send messages", or the decoder's detail for a malformed

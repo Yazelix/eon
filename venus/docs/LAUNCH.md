@@ -67,13 +67,15 @@ that peer identity on the first accepted handshake. Because identity comes from
 the connected listener process rather than socket-file metadata, metadata-only
 changes such as `chmod` do not look like replacement and there is no pathname
 TOCTOU window. If a retry connects to a different peer process, or if a pinned
-retry cannot read the connected peer's identity (for example, when the peer,
-original or replacement, sends an early `Busy` such as Orbit's
-crowded-negotiation `turn_away` and closes before `LOCAL_PEERPID` can be read
-on macOS, since macOS cannot identify the peer once Orbit closes), Venus drops
-the stream without sending `Hello`, cancels retry, and ends terminally while
-keeping the last coherent scene. When the peer's identity cannot be read, the
-notice also tells the user to reopen the session to retry.
+retry cannot read the connected peer's identity (for example, on macOS, where
+`LOCAL_PEERPID` fails once the peer closes, a peer that sends an early `Busy`
+and closes at once), Venus drops the stream without sending `Hello`, cancels
+retry, and ends terminally while keeping the last coherent scene. When the
+peer's identity cannot be read, the notice also tells the user to reopen the
+session to retry. Orbit keeps a connection it turns away during another peer's
+negotiation open after its `Busy`, write side shut, until the client hangs up
+or Orbit's finish bound passes, so on macOS too that client identifies the
+original Orbit and handles its `Busy` as on Linux.
 Visible panes keep their pin and recovery state across selected/column role
 swaps; when a supervising workspace reports a pane offline, Venus clears the
 pin so a later live attachment can pin its new Orbit process.

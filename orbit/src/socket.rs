@@ -2,7 +2,7 @@
 //! the interactive client and the metadata observer.
 
 use crate::{
-    Step,
+    Step, Timer,
     boundary::{Direction, FirstMessage, Flags},
     errno, platform,
 };
@@ -34,11 +34,38 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Answers a connection that arrived while another peer negotiates with
-/// Busy, written without waiting, and closes it.
-pub(crate) fn turn_away(mut stream: UnixStream) {
-    if let Ok(bytes) = session::encode_server_message(&ServerMessage::Busy) {
-        let _ = stream.write_all(&bytes);
+/// A connection that arrived while another peer negotiates, answered Busy
+/// without waiting and with Orbit's write side shut. Orbit holds it until the
+/// client hangs up or `bound_ms` passes, so the client can still read Orbit's
+/// process ID: macOS reports a peer's only while it is connected.
+pub(crate) struct TurnedAway {
+    pub(crate) stream: UnixStream,
+    pub(crate) deadline: Timer,
+}
+
+impl TurnedAway {
+    pub(crate) fn new(mut stream: UnixStream, bound_ms: u32) -> Self {
+        if let Ok(bytes) = session::encode_server_message(&ServerMessage::Busy) {
+            let _ = stream.write_all(&bytes);
+        }
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let mut deadline = Timer::default();
+        deadline.set(Some(bound_ms));
+        Self { stream, deadline }
+    }
+
+    /// Whether Orbit still holds the connection: its bound has not passed and
+    /// the client has not hung up. Input the client sends is discarded.
+    pub(crate) fn holds(&mut self) -> bool {
+        let mut discard = [0; 512];
+        !self.deadline.expired()
+            && match self.stream.read(&mut discard) {
+                Ok(read) => read > 0,
+                Err(error) => matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ),
+            }
     }
 }
 
@@ -1483,6 +1510,34 @@ mod tests {
             ServerMessage::ObservingMetadata
         ));
         (socket, peer)
+    }
+
+    #[test]
+    fn a_turned_away_client_reads_orbits_identity_until_it_hangs_up_or_the_bound() {
+        // A child forked meanwhile would hold the client open past its drop.
+        let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
+        let pair = || {
+            let (stream, client) = UnixStream::pair().unwrap();
+            stream.set_nonblocking(true).unwrap();
+            (stream, client)
+        };
+        // The client reads Busy then end of file, as when Orbit closed at
+        // once. Venus reads the peer's process ID before Hello, which macOS
+        // refuses once Orbit closes, and its Hello still reaches Orbit.
+        let (stream, mut client) = pair();
+        let mut held = TurnedAway::new(stream, 60_000);
+        assert_eq!(read_server_message(&mut client), ServerMessage::Busy);
+        assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
+        let pid = eon_process::peer_pid(&client);
+        assert_eq!(pid.unwrap(), std::process::id());
+        let hello = session::encode_client_message(&ClientMessage::Hello).unwrap();
+        client.write_all(&hello).unwrap();
+        assert!(held.holds() && held.holds());
+        drop(client);
+        assert!(!held.holds());
+        // A client that neither reads nor hangs up is let go at the bound.
+        let (stream, _stalled) = pair();
+        assert!(!TurnedAway::new(stream, 0).holds());
     }
 
     #[test]

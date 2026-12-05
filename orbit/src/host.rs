@@ -18,7 +18,7 @@ use crate::{
     pty::{Orbit, PtyRead, status_code},
     socket::{
         ClientEvent, ClientState, Listener, ObserverInput, ObserverSend, Peer, Refusal, Role,
-        Selection as PendingSelection, Wheel, peer_disconnected, turn_away,
+        Selection as PendingSelection, TurnedAway, Wheel, peer_disconnected,
     },
     visible,
 };
@@ -463,6 +463,9 @@ struct Host {
     /// A connection that arrived while the peer negotiates, awaiting Bend's
     /// answer.
     crowded: Option<UnixStream>,
+    /// The last connection turned away, held within the finish bound; a later
+    /// turn-away closes it.
+    turned_away: Option<TurnedAway>,
     /// The metadata observer.
     observer: Option<Peer>,
     /// The management socket and record of a managed run (ORB-C13).
@@ -505,6 +508,7 @@ enum Source {
     Listener,
     Peer,
     PeerDeadline,
+    TurnedAway,
 }
 
 /// The first ready source at or after `turn`, wrapping, so that each source
@@ -565,6 +569,7 @@ impl Host {
             peer: None,
             peer_deadline: None,
             crowded: None,
+            turned_away: None,
             observer: None,
             management,
             queued: VecDeque::new(),
@@ -892,6 +897,12 @@ impl Host {
                 self.peer_deadline.as_ref().and_then(Timer::deadline),
             ));
         }
+        // POLLIN drains client input; hang-up, error, or the finish bound ends Orbit's hold.
+        if let Some(held) = &self.turned_away {
+            let fd = Some(held.stream.as_fd());
+            sources.push((Source::TurnedAway, fd, platform::POLLIN));
+            timers.push((Source::TurnedAway, held.deadline.deadline()));
+        }
         // While a peer negotiates, a later connection is still accepted, for
         // Bend to turn away (ORB-C3).
         if self.crowded.is_none() {
@@ -976,6 +987,12 @@ impl Host {
             Source::Listener => self.accept(),
             // The next turn reads the peer or drops it once its bound passes.
             Source::Peer | Source::PeerDeadline => Ok(None),
+            Source::TurnedAway => {
+                if !self.turned_away.as_mut().is_some_and(TurnedAway::holds) {
+                    self.turned_away = None;
+                }
+                Ok(None)
+            }
         }
     }
 
@@ -1688,7 +1705,10 @@ impl Host {
                 Decision::DropObserver => self.observer = None,
                 Decision::RefuseObserver => self.refuse_observer()?,
                 Decision::Busy => self.answer_peer(Peer::reject_busy)?,
-                Decision::TurnAway => turn_away(self.crowded.take().ok_or_else(protocol)?),
+                Decision::TurnAway => {
+                    let crowded = self.crowded.take().ok_or_else(protocol)?;
+                    self.turned_away = Some(TurnedAway::new(crowded, self.bounds.finish_ms));
+                }
                 Decision::Refuse => self.answer_peer(Peer::refuse_peer)?,
                 Decision::Drop => self.peer = None,
                 Decision::Reap => {
@@ -3026,5 +3046,85 @@ mod tests {
         fin(pipe, false, Err(e), 0, Some(z), (false, saw));
         fin(p, sf_m, t, 0, Some(z), (false, m(ms, p, "")));
         fin(pipe, false, f, 0, Some(z), (false, Err(err(errno(pipe)))));
+    }
+
+    #[test]
+    fn host_holds_one_turned_away_client_until_hangup_expiry_or_replacement() {
+        use crate::test_support::{FORK_AND_SOCKET_TEST, TestDir};
+        let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
+        let directory = TestDir::new();
+        let bounds = Bounds {
+            finish_ms: 60_000,
+            peer_ms: 1000,
+            sync_ms: 1000,
+            output_bytes: 0,
+            resource_bytes: 0,
+        };
+        let serve = Serve {
+            socket: directory.0.join("s"),
+            management: None,
+            palette: None,
+            default_colors: None,
+            command: vec!["true".into()],
+        };
+        let mut host = Host::open(bounds, serve).unwrap();
+        assert!(host.orbit.child.take().unwrap().wait().unwrap().success());
+        host.pty_open = false;
+        host.child_exited = true;
+
+        let busy = session::encode_server_message(&ServerMessage::Busy).unwrap();
+        let hello =
+            session::encode_client_message(&orbit_protocol::session::ClientMessage::Hello).unwrap();
+        let turn_away = |host: &mut Host| {
+            let (stream, mut client) = UnixStream::pair().unwrap();
+            stream.set_nonblocking(true).unwrap();
+            let _ = client.set_read_timeout(Some(Duration::from_secs(1)));
+            host.crowded = Some(stream);
+            host.carry_out(Fact::Crowded, &[Decision::TurnAway])
+                .unwrap();
+            assert!(host.crowded.is_none());
+            let mut got = Vec::new();
+            client.read_to_end(&mut got).unwrap();
+            assert_eq!(got, busy);
+            client
+        };
+
+        // Decision::TurnAway holds the peer open; wake() drains client input without releasing it.
+        let mut first = turn_away(&mut host);
+        assert!(host.turned_away.is_some());
+        assert_eq!(eon_process::peer_pid(&first).unwrap(), std::process::id());
+        first.write_all(&hello).unwrap();
+        assert_eq!(host.wake().unwrap(), None);
+        let held = host.turned_away.as_ref().expect("input must not end hold");
+        assert_eq!(
+            (&held.stream).read(&mut [0; 1]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(eon_process::peer_pid(&first).unwrap(), std::process::id());
+
+        // Client hang-up releases the slot on wake.
+        drop(first);
+        assert_eq!(host.wake().unwrap(), None);
+        assert!(host.turned_away.is_none());
+
+        // A second Decision::TurnAway immediately evicts and closes the prior held connection.
+        let mut prior = turn_away(&mut host);
+        let mut second = turn_away(&mut host);
+        assert!(peer_disconnected(&prior.write_all(&hello).unwrap_err()));
+        assert_eq!(eon_process::peer_pid(&second).unwrap(), std::process::id());
+        second.write_all(&hello).unwrap();
+        assert_eq!(host.wake().unwrap(), None);
+        assert!(host.turned_away.is_some());
+        drop(second);
+        assert_eq!(host.wake().unwrap(), None);
+        assert!(host.turned_away.is_none());
+
+        // finish_ms = 0 evicts a stalled client on wake without sleeping.
+        host.bounds.finish_ms = 0;
+        let mut stalled = turn_away(&mut host);
+        assert!(host.turned_away.is_some());
+        assert_eq!(host.wake().unwrap(), None);
+        assert!(host.turned_away.is_none());
+        assert!(peer_disconnected(&stalled.write_all(&hello).unwrap_err()));
     }
 }

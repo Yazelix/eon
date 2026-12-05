@@ -933,8 +933,10 @@ type Decision is Data:
   Refuse{}
   # Closes the pending peer without an answer.
   Drop{}
-  # Writes Busy to the connection of fact Crowded without waiting,
-  # and closes it; the negotiating peer keeps its turn.
+  # Writes Busy to the connection of fact Crowded without waiting, shuts
+  # its write side and holds it until the client hangs up, for at most the
+  # finish bound; a later turn-away closes it. The negotiating peer keeps
+  # its turn.
   TurnAway{}
   # Queues Failure(Protocol) behind the observer's metadata, with "metadata
   # observers cannot send messages" or the decoder's detail, and closes the
@@ -1258,4 +1260,4 @@ def encode(decisions: Decisions()) -> String:
 # The line the worker writes before its first answer, naming the schema it
 # was generated from; the host refuses a worker that names another.
 def schema() -> String:
-  "schema 5e028800864d0615\n"
+  "schema 0cb2111e2fc47457\n"

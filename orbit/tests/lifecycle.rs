@@ -1235,6 +1235,9 @@ fn attachment_negotiation_and_races_recover_for_canonical_client() -> TestResult
     let mut second = connect_with_timeouts(&socket, deadline)?;
 
     assert_eq!(read_message(&mut second)?, ServerMessage::Busy);
+    assert_eq!(second.read(&mut [0; 1])?, 0);
+    assert_eq!(eon_process::peer_pid(&second)?, server.0.id());
+    write_message(&mut second, &ClientMessage::Hello)?;
     drop(second);
 
     drop(Client::attach(&socket)?);

@@ -10,6 +10,11 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- On macOS, Venus now identifies an Orbit that turns it away while another
+  client negotiates and handles its `Busy` as on Linux (a workspace pane
+  retries) instead of ending the terminal as an unverifiable peer: Orbit holds
+  that connection after `Busy` until the client hangs up, within its finish
+  bound (`eon-led23`).
 - Selection copy and history reads no longer carry unwritten cells as phantom
   leading spaces across a hard line break or scroll-region shift onto a
   wrap-continuation row, matching selection highlight (ORB-C9, `eon-fnee5`).
