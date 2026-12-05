@@ -1,42 +1,138 @@
 # Eon
 <!-- ATTENTION AGENTS: I love you, let's build a better world. -->
 
-*Build for Eons.*
+**The home for builders and agents.**
 
 Website: [eonterm.com](https://eonterm.com)
 
 ![Glowing violet three-fold Eon loop](assets/eon.png)
 
-Eon is an open-source ([Apache-2.0](LICENSE)) terminal for humans and agents to
-work together, with a native Linux desktop on Wayland built for running fleets
-of AI coding agents. Press Alt+Shift+D to detach a window while its terminals
-keep running, and return with `eon window attach`. Apple Silicon macOS 14+ runs
-as an early Nix [preview](#status-and-limits). SSH remote workspaces are the
-first milestone after the beta.
+Eon is an open-source ([Apache-2.0](LICENSE)) native terminal workspace for
+people working alongside AI coding agents. It runs locally on your machine,
+with no server, Eon account or built-in chat. [Orbit](orbit/README.md) keeps
+each terminal's process and state outside the window, and
+[Venus](venus/README.md) draws the workspace directly with `wgpu` on Vulkan on
+Linux Wayland. Eon is built for developers running several Claude Code, Codex
+or shell terminals across projects who want tabs, panes, pinned tools, agent
+attention and a scriptable CLI in one program.
+
+Today Eon targets **x86_64 Linux on native Wayland**, with an early Nix preview
+on **Apple Silicon macOS 14+** ([Status and limits](#status-and-limits)).
 
 ## Demo
 
 ![Animated Eon demo: four scripted Claude Code and Codex stand-ins work in two tabs, tabs mark finished agents, the Agent popup opens, and the window detaches and reattaches while they keep running](assets/demo/eon-demo.gif)
 
-## Why Eon
+*Four scripted agents across two tabs: sidebar badges update, the Agent popup opens, and the window detaches and reattaches while they finish (1280x800).*
 
-- The bar shows Codex and Claude [quota](docs/CONFIGURATION.md#agent-quota) from
-  your signed-in accounts; Google quota is opt-in and uses your signed-in `agy`.
-  On Linux, [`eon agent`](docs/USAGE.md#agent-commands) admits launches and
-  headless runs against live quota and project caps.
-- Alt+Q opens the [attention inbox](docs/USAGE.md#attention-inbox) (Alt+G jumps
-  across sessions) for agents needing input, in error or finished. Eon tracks
-  [background work](docs/USAGE.md#agent-sidebar) while processes an agent
-  started outlive its turn. [`eon pane send`](docs/USAGE.md#sending-to-a-terminal)
-  refuses input while you type.
-- Helix, Yazi, LazyGit and Nushell ship pinned together. Each tab starts in a
-  folder you pick with Zoxide or Yazi, and its Files, Git, Editor and Agent
-  popups open there.
-- [Orbit](orbit/README.md) runs each terminal's process and state outside the
-  window. Closing the window quits it; Alt+Shift+D detaches, and
-  `eon window stop` ends a detached window.
-- One emulator owns each terminal's state, and [Venus](venus/README.md) draws it
-  with `wgpu` on Vulkan on Linux Wayland.
+![Eon at 1280x800 showing three project tabs, the Agents sidebar with four agents in mixed states, quota and system chips in the Eon Bar, and Helix editing Rust](assets/demo/eon-demo-1280x800.png)
+
+*A 13-inch 1280x800 workspace: three project tabs, the Agents sidebar, quota and system chips in the Eon Bar, and Helix editing Rust.*
+
+![Eon showing two side-by-side columns running agents in parallel beside the Agents sidebar across two tabs](assets/demo/eon-demo.png)
+
+*Two side-by-side columns running parallel tasks in one tab while the Agents sidebar tracks four agents across `demo` and `docs` (1280x800).*
+
+## Eon in use
+
+### 1. Running several agents in one window
+
+Open tabs per repository with `Alt+Shift+T`, pick each folder through Zoxide or
+Yazi, and start Claude Code or Codex in panes (`Alt+M`, `Ctrl+Alt+M`) or in a
+tab's Agent popup (`Alt+Shift+L`) while editing in Helix. The
+[Agents sidebar](docs/USAGE.md#agent-sidebar) lists every reporting agent in
+tab order with its state (needs input, error, finished, working, waiting on
+background work, or idle) and how long ago it changed. Press `Alt+Q` to open
+the [attention inbox](docs/USAGE.md#attention-inbox) and filter by status, or
+press `Alt+G` to jump straight to the next waiting agent across any tab or
+session.
+
+### 2. Detaching while builds and agents keep running
+
+Press `Alt+Shift+D` to detach and hide the Eon window while its terminals stay
+alive. Because [Orbit](orbit/README.md) holds each terminal's PTY and state
+outside the window process, running shells, compilers and agents continue in
+the background. When you return, `eon window attach` brings back every tab and
+pane as you left them; `eon window ls` lists running windows and
+`eon window stop ID` stops a detached window when you are done with it.
+
+### 3. Getting alerted without agents typing over you
+
+On Linux, full Eon sends a
+[desktop notification](docs/CONFIGURATION.md#agent-attention-notifications)
+when an agent fails, needs input or finishes outside the pane or popup you are
+viewing. Unseen errors and finishes keep their badge in the sidebar and `Alt+G`
+queue until your window has focus on that terminal, while a `needs input`
+badge stays until answered. Meanwhile, agents inspecting or driving sibling
+panes through [`eon pane read`](docs/USAGE.md#reading-a-terminal) and
+[`eon pane send`](docs/USAGE.md#sending-to-a-terminal) leave your active tab
+and keyboard focus alone. By default, Orbit refuses unforced CLI paste or Enter
+while you are typing (within `[agents] send_typing_quiet_ms`, default 2000 ms).
+
+## Status and limits
+
+Eon is in alpha. v0.2.0 is planned as the first beta and requires the release
+owner's explicit go-ahead. Its signing key and Linux install route are prepared
+for that cut. Until the macOS launch or the first public announcement,
+whichever comes first, releases may change commands, configuration and
+behavior. See
+[Upgrades and compatibility](docs/DISTRIBUTION.md#upgrades-and-compatibility)
+for the policy for each release class.
+
+The **Planned** column below records intent only, with no dates or promises.
+
+| Works today | Being wired up | Planned |
+|---|---|---|
+| Native x86_64 Linux Wayland workspace (`wgpu` on Vulkan): multiple sessions per window (`Alt+Shift+S`), project tabs, up to four columns per tab, persistent Orbit terminals, `Alt+Shift+D` detach and `eon window attach`. | **Apple Silicon macOS 14+ preview (Nix-only):** full Eon runs natively including at Retina scale 2, with open proof and known gaps listed below ([EON-C7](docs/CONTRACTS.md#eon-c7--native-linux-wayland-and-apple-silicon-macos)). | **SSH remote workspaces:** a local Eon window driving terminals, editor and agents on a headless Linux server; first milestone after beta ([Remote access](docs/ARCHITECTURE.md#remote-access)). |
+| Agents sidebar, attention inbox (`Alt+Q`), `Alt+G` attention walk across sessions, background-work tracking and Linux desktop attention notices (`[attention] notify`). | **Nix-free Linux installer and signed archive:** prepared for the planned v0.2.0 beta; checked on earlier Fedora 44 and Ubuntu 26.04 VMs under Sway, pending release-asset qualification ([installer limits](docs/INSTALLER.md#limits-of-the-published-install)). | **0.x upgrade compatibility guarantee ([EON-C37](docs/CONTRACTS.md#eon-c37--upgrades-within-0x)) and in-place updates:** binds from the public announcement; today installing an update leaves existing windows on their older build rather than upgrading live supervisors in place. |
+| Pinned Helix, Yazi, LazyGit, Nushell, Starship, Zoxide and Anima, with per-tab Files, Git, Editor, Agent, Commands and Scrollback popups plus `eon tutor` lessons. | **Managed agent admission (`eon agent`, exploratory):** Linux-only CLI for admitting interactive and headless agent runs against live quota and project caps ([Agent commands](docs/USAGE.md#agent-commands), [EON-C40](docs/CONTRACTS.md#eon-c40--managed-agent-admission-and-execution)). Exploratory: commands, configuration and behavior will change. | **Worktree tabs ([EON-C42](docs/CONTRACTS.md#eon-c42--worktree-tabs)):** creating, listing and removing Git worktree tabs directly through `eon tab create --worktree` and `eon worktree`. |
+| Eon Bar with Codex and Claude [quota](docs/CONFIGURATION.md#agent-quota) chips (Google opt-in via `agy`), system chips, clock, bottom shortcut hints and `Alt+/` Shortcuts viewer. | **Desk-style agent orchestration workflows (exploratory):** multi-agent coordination on top of `eon agent`, slot scheduling and `eon events` for supervising worker fleets from one host. Exploratory: workflows and surfaces will change. | **Full macOS support and notification sounds:** closing Apple Silicon preview gaps (Finder/Dock launch, physical Retina, second display, VoiceOver, macOS notices) and Linux sound playback where compositors mute theme hints. |
+| Scriptable `eon` CLI (`eon session --json`, `eon pane read`/`send`, `eon events`, `eon keys`, `eon update --check`/`--install`, `eon window reload`, `eon import nova`) and embedded `eon --skill`. | **Rune UI host migration:** Venus is moving to Eon's Rune fork behind the non-default `eon window new --rune-preview` flag ([Architecture](docs/ARCHITECTURE.md#product-boundary)). | **Schema-aware config editing ([EON-C44](docs/CONTRACTS.md#eon-c44--configuration-schema-and-named-key-editing)) and verified tutor checks:** named-key editing through Ratconfig and optional verification for `eon tutor`. |
+| Nix installation (`main`, `edge`, and `#no-helix` from v0.2.0), plus `eonbase` standalone exact-command terminal (Nix-only). | **Full desktop and reader re-proof:** installed checks in this repository currently run on headless Sway plus a brief COSMIC launch; full COSMIC proof and bounded Orca qualification await re-proof ([EON-C8](docs/CONTRACTS.md#eon-c8--durable-tab-and-pane-workspace)). | **1.x stability promise ([EON-C28](docs/CONTRACTS.md#eon-c28--1x-stability)):** applies only once Eon reaches 1.0. |
+
+On Linux, Eon installs without Nix or through Nix. The Mac preview installs
+through Nix. Eon was proved on COSMIC and private Sway before the move to one
+repository. Here, installed checks so far run on a private headless Sway, plus
+a brief COSMIC launch check; the full desktop proofs and the bounded Orca
+[reader qualification](docs/CONTRACTS.md#eon-c8--durable-tab-and-pane-workspace)
+await re-proof. Other compositors, non-systemd hosts and proprietary NVIDIA
+drivers are unproved. Restarting the machine ends live terminals.
+
+**Linux without Nix:** earlier development archives were checked on Fedora 44
+and Ubuntu 26.04, in virtual machines with software rendering under Sway. Those
+checks do not qualify later release assets. GNOME, KDE and COSMIC sessions,
+physical GPUs and other distributions with glibc 2.39 or newer are expected to
+work, though they are not yet tested from the archive; reports welcome. The
+archive leaves out eonbase, which stays Nix-only. The installer guide lists
+[every limit](docs/INSTALLER.md#limits-of-the-published-install).
+
+**Mac (preview):** From v0.2.0, Eon runs on Apple Silicon Macs as a preview,
+installed with the same Nix command; until v0.2.0 is out, install
+`github:Yazelix/eon/edge`. It needs macOS 14 or later and was checked on macOS
+15, 26 and 27. The preview makes no stability promise and is not full support.
+Full Eon runs natively on Apple Silicon Mac minis, including at Retina scale 2.
+Known issues:
+
+- No notice appears when a detached window keeps running; `eon window ls` lists
+  it.
+- CJK text may look uneven on a non-Retina display.
+- With stock macOS fonts, stacked accent marks may not show, and a long notice
+  may be cut off at the window edge.
+- Not yet tested: a physical Retina panel, a second display, screen readers
+  such as VoiceOver, how the Dock and app switcher show Eon, Claude Code in the
+  agent popup, and window translucency beyond one rented Mac.
+
+On Linux, full Eon sends desktop notifications for agent errors, needs-input
+prompts and finishes outside the viewed pane
+([Agent attention notifications](docs/CONFIGURATION.md#agent-attention-notifications));
+COSMIC and mako currently display them without playing the requested sound, and
+macOS desktop notifications remain open.
+[EON-C7](docs/CONTRACTS.md#eon-c7--native-linux-wayland-and-apple-silicon-macos)
+has the full list of Mac gaps. Intel Macs are out of scope. Mac reports are
+welcome: [open an issue](https://github.com/Yazelix/eon/issues/new).
+
+[Report a problem](https://github.com/Yazelix/eon/issues/new?template=bug_report.yml).
+For vulnerabilities, use [private security reporting](SECURITY.md).
 
 ## Get started
 
@@ -146,6 +242,8 @@ remains.
 | Ctrl+Alt+M | New column side by side |
 | Alt+H / Alt+L | Column or tab to the left or right |
 | Alt+K / Alt+J | Previous or next pane |
+| Alt+Q | Attention inbox |
+| Alt+G | Next agent needing attention |
 | Alt+Shift+L | Agent popup |
 | Alt+Shift+J | Git popup |
 | Alt+Shift+O | Editor popup |
@@ -201,56 +299,6 @@ Silicon).
 
 Nova stays fully supported while Eon moves toward beta.
 
-## Status and limits
-
-Eon is in alpha. v0.2.0 is planned as the first beta and requires the release
-owner's explicit go-ahead. Its signing key and Linux install route are prepared
-for that cut. Until the macOS launch or the first public announcement, whichever
-comes first, releases may change commands, configuration and behavior. See
-[Upgrades and compatibility](docs/DISTRIBUTION.md#upgrades-and-compatibility)
-for the policy for each release class.
-
-On Linux it installs without Nix or through Nix. The Mac preview installs
-through Nix. It was proved on COSMIC and private Sway
-before the move to one repository. Here, installed checks so far run on a
-private headless Sway, plus a brief COSMIC launch check; the full desktop
-proofs and the bounded Orca
-[reader qualification](docs/CONTRACTS.md#eon-c8--durable-tab-and-pane-workspace)
-await re-proof. Other compositors, non-systemd hosts and proprietary NVIDIA
-drivers are unproved. Restarting the machine ends live terminals.
-
-**Linux without Nix:** earlier development archives were checked on Fedora 44
-and Ubuntu 26.04, in virtual machines with software rendering under Sway.
-Those checks do not qualify later release assets. GNOME, KDE and COSMIC
-sessions, physical GPUs and other distributions with glibc 2.39 or newer are
-expected to work but are not yet tested from the archive; reports welcome. The archive leaves out
-eonbase, which stays Nix-only. The installer guide lists
-[every limit](docs/INSTALLER.md#limits-of-the-published-install).
-
-**Mac (preview):** From v0.2.0, Eon runs on Apple Silicon Macs as a preview,
-installed with the same Nix command; until v0.2.0 is out, install
-`github:Yazelix/eon/edge`. It needs macOS 14 or later and was checked on
-macOS 15, 26 and 27. The preview makes no stability promise and is not
-full support. Full Eon runs natively on Apple Silicon Mac minis, including at
-Retina scale 2. Known issues:
-
-- No notice appears when a detached window keeps running; `eon window ls`
-  lists it.
-- CJK text may look uneven on a non-Retina display.
-- With stock macOS fonts, stacked accent marks may not show, and a long
-  notice may be cut off at the window edge.
-- Not yet tested: a physical Retina panel, a second display, screen readers
-  such as VoiceOver, how the Dock and app switcher show Eon, Claude Code in
-  the agent popup, and window translucency beyond one rented Mac.
-
-Agent-finish sounds and desktop notifications are planned, Linux first.
-[EON-C7](docs/CONTRACTS.md#eon-c7--native-linux-wayland-and-apple-silicon-macos)
-has the full list of Mac gaps. Intel Macs are out of scope. Mac reports are
-welcome: [open an issue](https://github.com/Yazelix/eon/issues/new).
-
-[Report a problem](https://github.com/Yazelix/eon/issues/new?template=bug_report.yml).
-For vulnerabilities, use [private security reporting](SECURITY.md).
-
 ## Guides
 
 - [Using Eon](docs/USAGE.md): session controls, commands, Anima, eonbase and troubleshooting.
@@ -272,3 +320,7 @@ whitespace, workflows and shell scripts, the policy checks, and an evaluation
 of the flake. They build no package and run no Rust suite, which stay on
 `edge`. Run them locally first, as [Checks](docs/DEVELOPMENT.md#checks)
 describes.
+
+---
+
+*Build for eons.*
