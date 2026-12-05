@@ -391,7 +391,10 @@ fn source(root: &Path, inputs: &Inputs) {
     state.running = Some(
         crate::running::Running::start(root.to_path_buf(), root, LIFE, Arc::clone(&log)).unwrap(),
     );
-    if update::fault("held-zoxide") {
+    if update::fault("held-zoxide")
+        || update::fault("hung-zoxide")
+        || update::fault("unkillable-zoxide")
+    {
         crate::supervisor::record_visit(
             inputs,
             root,
@@ -609,26 +612,24 @@ done
             .stderr(output);
         if let Some(fault) = fault {
             command.env("EON_UPDATE_TEST_FAULT", fault);
-            let helper = fault.strip_prefix("held-").and_then(|hold| match hold {
-                "zoxide" => Some((hold, "zoxide")),
-                "codex" => Some((hold, "codexbar")),
-                "agy-usage" => Some((hold, "agy")),
+            let helper = match fault {
+                "held-zoxide" | "unkillable-zoxide" => Some(("zoxide", "zoxide", "")),
+                "hung-zoxide" => Some(("zoxide", "zoxide", "sleep 1\n")),
+                "held-codex" => Some(("codex", "codexbar", "")),
+                "held-agy-usage" => Some(("agy-usage", "agy", "")),
                 _ => None,
-            });
-            if let Some((hold, executable)) = helper {
+            };
+            if let Some((phase, executable, delay)) = helper {
                 crate::fixtures::make_fifo(&root.join("helper-gate"));
                 let helper_bin = bin(&root, "a");
                 sessions::tests::script(
                     &helper_bin.join(executable),
                     &format!(
                         r#"#!/bin/sh
-phase={hold}
 root="$EON_TEST_HANDOFF_ROOT"
-echo "$phase" >> "$root/helper-calls"
-if [ "$phase" = {hold} ]; then
-    echo "$$" > "$root/helper-pid"
-    IFS= read -r release < "$root/helper-gate"
-fi
+{delay}echo "{phase}" >> "$root/helper-calls"
+echo "$$" > "$root/helper-pid"
+IFS= read -r release < "$root/helper-gate"
 echo '{{}}'
 "#
                     ),
@@ -682,6 +683,37 @@ echo '{{}}'
 
     fn transcript(&self) -> String {
         fs::read_to_string(self.root.join("transcript")).unwrap_or_default()
+    }
+
+    fn helper_pid(&self) -> Option<u32> {
+        fs::read_to_string(self.root.join("helper-pid"))
+            .ok()
+            .filter(|text| text.ends_with('\n'))
+            .and_then(|text| text.trim().parse().ok())
+    }
+
+    fn zoxide_timed_out(&self) -> bool {
+        fs::read_dir(self.root.join("state/eon/logs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| fs::read_to_string(entry.path()).ok())
+            .any(|text| text.contains("Zoxide visit failed: zoxide timed out"))
+    }
+
+    fn assert_updated(&self, commit: &[u8]) -> Updated {
+        Updated::decode(commit).unwrap_or_else(|_| {
+            panic!(
+                "{:?}\n{}",
+                Refused::decode(commit, eonu::Direction::Reply),
+                self.transcript()
+            )
+        })
+    }
+
+    fn refused(&self, commit: &[u8]) -> Refused {
+        Refused::decode(commit, eonu::Direction::Reply)
+            .unwrap_or_else(|error| panic!("{error}: {}", self.transcript()))
     }
 
     fn assert_running(&mut self) {
@@ -935,8 +967,7 @@ fn update_keeps_exact_resources_and_reaps_the_exiting_host() {
         .join("eon")
         .into_os_string()
         .into_vec();
-    let refusal =
-        Refused::decode(&fixture.read(fixture.commit(&same)), eonu::Direction::Reply).unwrap();
+    let refusal = fixture.refused(&fixture.read(fixture.commit(&same)));
     assert_eq!(refusal.code, Code::TargetRefused);
     assert_eq!(fixture.inspect().active_build, a.active_build);
 
@@ -981,13 +1012,7 @@ fn update_keeps_exact_resources_and_reaps_the_exiting_host() {
     });
     fs::write(fixture.root.join("release"), b"").unwrap();
     let bytes = fixture.read(reply);
-    let updated = Updated::decode(&bytes).unwrap_or_else(|_| {
-        panic!(
-            "{:?}\n{}",
-            Refused::decode(&bytes, eonu::Direction::Reply),
-            fixture.transcript()
-        )
-    });
+    let updated = fixture.assert_updated(&bytes);
     assert_eq!(updated.request, request.request);
     assert!(updated.changed);
     assert_eq!(updated.to_build, request.target_build);
@@ -1043,11 +1068,7 @@ fn update_lost_reply_preserves_the_old_venus_control_and_stderr() {
         last.detail
             .contains("target presentation admission is pending")
     );
-    let verdict = Refused::decode(
-        &fixture.read(fixture.commit(&request)),
-        eonu::Direction::Reply,
-    )
-    .unwrap();
+    let verdict = fixture.refused(&fixture.read(fixture.commit(&request)));
     assert_eq!(verdict.code, Code::StaleBuild);
     assert_eq!(fixture.inspect().last.unwrap().request, request.request);
     let venus: u32 = fs::read_to_string(fixture.root.join("venus-pid"))
@@ -1106,8 +1127,7 @@ fn update_refuses_before_or_after_exec_without_destroying_work() {
         }
         let response = fixture.read(fixture.commit(&request));
         if fault == "host-version" || fault == "exec-return" || fault == "restore" {
-            let refusal = Refused::decode(&response, eonu::Direction::Reply)
-                .unwrap_or_else(|error| panic!("{fault}: {error} {}", fixture.transcript()));
+            let refusal = fixture.refused(&response);
             let expected = if fault == "host-version" {
                 Code::HostProtocol
             } else {
@@ -1170,8 +1190,7 @@ fn update_refuses_a_foreign_inheritable_descriptor_without_changing_its_flags() 
     let a = fixture.inspect();
     let request = fixture.request(9);
     let response = fixture.read(fixture.commit(&request));
-    let refusal = Refused::decode(&response, eonu::Direction::Reply)
-        .unwrap_or_else(|error| panic!("{error}: {}", fixture.transcript()));
+    let refusal = fixture.refused(&response);
     assert!(
         refusal.detail.contains("unexpected inheritable descriptor"),
         "{refusal:?}"
@@ -1187,6 +1206,7 @@ fn update_refuses_a_foreign_inheritable_descriptor_without_changing_its_flags() 
 fn update_waits_for_owned_helpers_then_keeps_the_same_child_on_refusal() {
     for (held, calls) in [
         ("held-zoxide", "zoxide\n"),
+        ("unkillable-zoxide", "zoxide\n"),
         ("held-codex", "codex\n"),
         ("held-agy-usage", "agy-usage\n"),
     ] {
@@ -1194,23 +1214,26 @@ fn update_waits_for_owned_helpers_then_keeps_the_same_child_on_refusal() {
         let a = fixture.inspect();
         let mut helper = None;
         until("held helper identity", || {
-            helper = fs::read_to_string(fixture.root.join("helper-pid"))
-                .ok()
-                .and_then(|pid| pid.trim().parse::<u32>().ok())
+            helper = fixture
+                .helper_pid()
                 .and_then(|pid| platform::process(pid).unwrap().map(|child| (pid, child)));
             helper.is_some()
         });
         let (pid, child) = helper.unwrap();
         assert_eq!(child.parent, a.pid);
+        if held == "unkillable-zoxide" {
+            until("unkillable zoxide timed out", || {
+                fixture.root.join("helper-timed-out").exists()
+            });
+        }
         let started = Instant::now();
         let request = fixture.request(7);
         let bytes = fixture.read(fixture.commit(&request));
         let elapsed = started.elapsed();
-        let refusal = Refused::decode(&bytes, eonu::Direction::Reply)
-            .unwrap_or_else(|error| panic!("{held}: {error}: {}", fixture.transcript()));
+        let refusal = fixture.refused(&bytes);
         assert_eq!(refusal.code, Code::Unsettled, "{held}: {refusal:?}");
         assert!(
-            refusal.detail.contains(if held == "held-zoxide" {
+            refusal.detail.contains(if held.ends_with("-zoxide") {
                 "Zoxide"
             } else {
                 "quota"
@@ -1242,14 +1265,13 @@ fn update_waits_for_owned_helpers_then_keeps_the_same_child_on_refusal() {
                 .unwrap()
                 .is_none_or(|p| p.start != child.start)
         });
+        if held == "unkillable-zoxide" {
+            until("unkillable zoxide timeout logged", || {
+                fixture.zoxide_timed_out()
+            });
+        }
         let request = fixture.request(8);
-        let commit = fixture.read(fixture.commit(&request));
-        assert!(
-            Updated::decode(&commit).is_ok(),
-            "{held}: {:?}\n{}",
-            Refused::decode(&commit, eonu::Direction::Reply),
-            fixture.transcript()
-        );
+        fixture.assert_updated(&fixture.read(fixture.commit(&request)));
         assert_eq!(fixture.inspect().pid, a.pid);
         assert_eq!(
             fs::read_to_string(fixture.root.join("helper-calls")).unwrap(),
@@ -1257,6 +1279,40 @@ fn update_waits_for_owned_helpers_then_keeps_the_same_child_on_refusal() {
         );
         fixture.stop();
     }
+}
+
+#[test]
+fn update_commits_after_a_hung_zoxide_visit_times_out() {
+    let mut fixture = Fixture::start(Some("hung-zoxide"), false, false);
+    let a = fixture.inspect();
+    let mut pid = None;
+    until("hung zoxide started", || {
+        pid = fixture.helper_pid();
+        assert!(
+            pid.is_some() || !fixture.zoxide_timed_out(),
+            "timed out before ready"
+        );
+        pid.is_some()
+    });
+    let pid = pid.unwrap();
+    let child = platform::process(pid)
+        .unwrap()
+        .filter(|p| p.parent == a.pid);
+    until("hung zoxide timed out and reaped", || {
+        child.as_ref().is_none_or(|c| {
+            platform::process(pid)
+                .unwrap()
+                .is_none_or(|p| p.start != c.start)
+        }) && fixture.zoxide_timed_out()
+    });
+    let request = fixture.request(9);
+    fixture.assert_updated(&fixture.read(fixture.commit(&request)));
+    let after = fixture.inspect();
+    assert_eq!(after.active_build, request.target_build);
+    assert_eq!(after.pid, a.pid);
+    let calls = fs::read_to_string(fixture.root.join("helper-calls")).unwrap();
+    assert_eq!(calls, "zoxide\n");
+    fixture.stop();
 }
 
 #[test]
@@ -1268,8 +1324,7 @@ fn update_cannot_audit_while_an_observer_is_between_socket_and_cloexec() {
     });
     let request = fixture.request(11);
     let bytes = fixture.read(fixture.commit(&request));
-    let refusal = Refused::decode(&bytes, eonu::Direction::Reply)
-        .unwrap_or_else(|error| panic!("{error}: {}", fixture.transcript()));
+    let refusal = fixture.refused(&bytes);
     assert_eq!(refusal.code, Code::Unsettled, "{refusal:?}");
     assert!(refusal.detail.contains("pane observer"), "{refusal:?}");
     assert_eq!(fixture.inspect().active_build, a.active_build);
@@ -1361,8 +1416,7 @@ fn update_drains_a_held_lease_and_leaves_queued_clients_to_their_owner() {
     let held = send(&rename("held"));
     let bytes = fixture.read(refused);
     let elapsed = started.elapsed();
-    let refusal = Refused::decode(&bytes, eonu::Direction::Reply)
-        .unwrap_or_else(|error| panic!("{error}: {}", fixture.transcript()));
+    let refusal = fixture.refused(&bytes);
     assert_eq!(refusal.code, Code::Unsettled, "{refusal:?}");
     assert!(
         refusal.detail.contains("a terminal request is in flight"),
@@ -1389,12 +1443,7 @@ fn update_drains_a_held_lease_and_leaves_queued_clients_to_their_owner() {
     let queued = [send(&rename("queued")), send(&other)];
     drop(stopped);
     let commit = fixture.read(pending);
-    assert!(
-        Updated::decode(&commit).is_ok(),
-        "{:?}\n{}",
-        Refused::decode(&commit, eonu::Direction::Reply),
-        fixture.transcript()
-    );
+    fixture.assert_updated(&commit);
     let [compatible, incompatible] = queued;
     let renamed = snapshot(compatible);
     assert_eq!(renamed.active_build, request.target_build);

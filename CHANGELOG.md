@@ -10,6 +10,8 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- A Zoxide visit that hangs is stopped after 10 seconds and logged, so in-place
+  `eon update` no longer keeps refusing (`eon-t9tgw`).
 - Orbit shutdown containment and management Stop report wait and non-benign
   signal errors as bounded non-success without writing a false explicit-stop
   tombstone, while treating unsignalable (`EPERM`) distinct foreground groups

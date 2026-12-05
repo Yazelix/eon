@@ -3317,10 +3317,89 @@ fn pair_command(
     Ok(command)
 }
 
+/// How long one `zoxide add` helper may run after spawn before its process
+/// group is SIGKILLed.
+const ZOXIDE_VISIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[cfg(test)]
+fn zoxide_test_setup(exited: &dyn Fn() -> io::Result<bool>) -> io::Result<Duration> {
+    if crate::update::fault("held-zoxide") {
+        return Ok(Duration::from_secs(60));
+    }
+    if !(crate::update::fault("hung-zoxide") || crate::update::fault("unkillable-zoxide")) {
+        return Ok(ZOXIDE_VISIT_TIMEOUT);
+    }
+    if let Some(root) = env::var_os("EON_TEST_HANDOFF_ROOT") {
+        let marker = PathBuf::from(root).join("helper-pid");
+        while !exited()? && !fs::read_to_string(&marker).is_ok_and(|t| t.ends_with('\n')) {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    Ok(Duration::from_millis(500))
+}
+
+#[cfg(test)]
+fn suppress_visit_kill(timed_out: bool) -> bool {
+    let skip = timed_out && crate::update::fault("unkillable-zoxide");
+    if skip && let Some(root) = env::var_os("EON_TEST_HANDOFF_ROOT") {
+        let _ = fs::write(PathBuf::from(root).join("helper-timed-out"), b"");
+    }
+    skip
+}
+
+fn run_visit(zoxide: &mut Command) -> Result<(), String> {
+    use rustix::process::{self, Pid, Signal, WaitId, WaitIdOptions};
+    use std::os::unix::process::CommandExt;
+
+    let io_err = |error: io::Error| error.to_string();
+    platform::require_waitable_children().map_err(io_err)?;
+    let mut child = zoxide.process_group(0).spawn().map_err(io_err)?;
+    let pid = Pid::from_child(&child);
+    let flags = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    // WNOHANG never sleeps, so waitid never fails with EINTR.
+    let exited = || Ok::<bool, io::Error>(process::waitid(WaitId::Pid(pid), flags)?.is_some());
+    let waited = (|| -> io::Result<bool> {
+        #[cfg(test)]
+        let timeout = zoxide_test_setup(&exited)?;
+        #[cfg(not(test))]
+        let timeout = ZOXIDE_VISIT_TIMEOUT;
+        let deadline = Instant::now().checked_add(timeout);
+        let mut tick = Duration::from_millis(1);
+        while !exited()? {
+            let left = deadline.map_or(tick, |end| end.saturating_duration_since(Instant::now()));
+            if left.is_zero() {
+                return Ok(true);
+            }
+            thread::sleep(tick.min(left));
+            tick = (tick * 2).min(Duration::from_millis(20));
+        }
+        Ok(false)
+    })();
+    if let Ok(_timed_out) = waited {
+        #[cfg(test)]
+        let kill = !suppress_visit_kill(_timed_out);
+        #[cfg(not(test))]
+        let kill = true;
+        if kill {
+            let _ = process::kill_process_group(pid, Signal::KILL);
+            let _ = process::kill_process(pid, Signal::KILL);
+        }
+    }
+    // Reap unconditionally so Update Commit cannot exec with an unreaped child (EON-C11).
+    let status = child.wait().map_err(io_err)?;
+    match waited.map_err(io_err)? {
+        true => Err("zoxide timed out".into()),
+        false if status.success() => Ok(()),
+        false => Err(format!("zoxide {status}")),
+    }
+}
+
 /// A committed tab directory is a pick (EON-C17), so it adds one Zoxide visit
-/// unless `[shell] zoxide = false`. Zoxide runs and is reaped on its own worker
-/// beside the supervisor; any failure, the worker's included, is logged and
-/// changes nothing else.
+/// unless `[shell] zoxide = false`. Zoxide runs in its own process group beside
+/// the supervisor: after `ZOXIDE_VISIT_TIMEOUT` post-spawn (or on clean exit)
+/// the group is SIGKILLed and the worker reaps the child unconditionally so
+/// Update Commit never execs with an unreaped child (EON-C11); supervisor exit
+/// mid-visit still leaves an in-flight Zoxide orphaned. Failures are logged.
 fn record_visit(
     inputs: &Inputs,
     config: &Path,
@@ -3347,13 +3426,9 @@ fn record_visit(
     let started = thread::Builder::new()
         .name("eon-zoxide-visit".into())
         .spawn(move || {
-            let failure = match platform::require_waitable_children().and_then(|()| zoxide.status())
-            {
-                Ok(status) if status.success() => return,
-                Ok(status) => format!("zoxide {status}"),
-                Err(error) => error.to_string(),
-            };
-            worker.record(&format!("Zoxide visit failed: {failure}"));
+            if let Err(failure) = run_visit(&mut zoxide) {
+                worker.record(&format!("Zoxide visit failed: {failure}"));
+            }
         });
     match started {
         Ok(worker) => visits.push(worker),
