@@ -257,6 +257,7 @@ fn delegated_nesting_reuses_verified_ownership_without_second_target_wait() {
         ])
         .current_dir(f.dir.path())
         .env("CARGO_TARGET_DIR", &target)
+        .env("ROTA_TEST_PROC_ROOT", f.dir.path().join("proc"))
         .env("ROTA_CONFIG", f.dir.path().join("config.toml"));
     let result = scrub(&mut command).output().unwrap();
     assert!(result.status.success(), "{result:?}");
@@ -529,6 +530,7 @@ fn delegated_terminal_signals_stop_foreground_group_and_keep_input() {
         let mut command = Command::new("sh");
         command.args(["-c", "\"$@\" <&0 & owner=$!; echo $owner > provider/wrapper-pid; wait $owner; echo $? > provider/wrapper-status; while :; do sleep 1; done", "sh", env!("CARGO_BIN_EXE_rota-test-host"), "slot", "run", "--", "sh", "-c", "read token; test \"$token\" = start || exit 42; echo $$ > provider/command-pid; exec sleep 120"])
             .env("ROTA_CONFIG", f.dir.path().join("config.toml"))
+            .env("ROTA_TEST_PROC_ROOT", f.dir.path().join("proc"))
             .current_dir(f.dir.path()).stdin(slave.try_clone().unwrap()).stdout(slave.try_clone().unwrap()).stderr(slave);
         scrub(&mut command);
         platform::session_on_exec(&mut command, tty);
@@ -593,6 +595,14 @@ impl Fixture {
     fn configure(count: u16, legacy: bool, extra: &str) -> Self {
         let case = CASE.lock().unwrap_or_else(|error| error.into_inner());
         let dir = tempfile::tempdir().unwrap();
+        // Green host memory and pressure: with a legacy directory, admission reads them.
+        let proc = dir.path().join("proc");
+        fs::create_dir_all(proc.join("pressure")).unwrap();
+        fs::write(proc.join("meminfo"), "MemAvailable: 67108864 kB\n").unwrap();
+        let idle = "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n";
+        for name in ["pressure/io", "pressure/memory"] {
+            fs::write(proc.join(name), idle).unwrap();
+        }
         let path = dir.path().display();
         let legacy_config = if legacy {
             fs::create_dir_all(dir.path().join("legacy/queue")).unwrap();
@@ -673,7 +683,7 @@ high = ['never-start-this', '{{prompt}}']
         fs::set_permissions(&nix, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(
             fixture.dir.path().join(".gitignore"),
-            "config.toml\nstate/\nlegacy/\nfake/\nprovider/\nlocal-ran\nsecret\n",
+            "config.toml\nstate/\nlegacy/\nfake/\nprovider/\nproc/\nlocal-ran\nsecret\n",
         )
         .unwrap();
         fs::write(fixture.dir.path().join("source"), "captured\n").unwrap();
@@ -812,6 +822,7 @@ high = ['never-start-this', '{{prompt}}']
         command
             .current_dir(self.dir.path())
             .env("ROTA_CONFIG", self.dir.path().join("config.toml"))
+            .env("ROTA_TEST_PROC_ROOT", self.dir.path().join("proc"))
             .env("ROTA_SLOT_POLL_MS", "50");
         scrub(&mut command).args(args);
         command
@@ -2731,6 +2742,7 @@ fn nested_runs_reuse_a_pid_one_holder_across_namespaces() {
         Command::new("bwrap")
             .current_dir(f.dir.path())
             .env("ROTA_CONFIG", f.dir.path().join("config.toml"))
+            .env("ROTA_TEST_PROC_ROOT", f.dir.path().join("proc"))
             .env("ROTA_TEST_ROUTE", "none")
             .env_remove("ROTA_SLOT")
             .env_remove("ROTA_SLOT_TOKEN")
@@ -3595,4 +3607,41 @@ fn an_old_delegate_name_does_not_nest() {
     assert_eq!(calls.lines().count(), 2, "the inner run delegated again");
     let queued = f.events().iter().filter(|e| e["event"] == "queue").count();
     assert_eq!(queued, 2, "the inner run queued");
+}
+
+#[test]
+fn slot_admission_listing_and_delegate_read_the_injected_proc_root() {
+    let f = Fixture::new(1);
+    let meminfo = f.dir.path().join("proc/meminfo");
+    fs::write(&meminfo, "MemAvailable: 1048576 kB\n").unwrap();
+    let mut run = f.spawn(&["slot", "run", "--", "touch", "ran"]);
+    let waiter = until(|| {
+        if let Some(status) = run.0.try_wait().unwrap() {
+            panic!("slot run exited without pressure hold: {status}");
+        }
+        f.list()["waiters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|ticket| ticket["pid"] == run.pid())
+            .cloned()
+    });
+    assert_eq!(waiter["slots"], serde_json::json!([]));
+    assert!(f.list()["holders"].as_array().unwrap().is_empty());
+    assert!(f.grants().is_empty());
+    assert!(!f.dir.path().join("ran").exists());
+    let next = meminfo.with_extension("next");
+    fs::write(&next, "MemAvailable: 67108864 kB\n").unwrap();
+    fs::rename(&next, &meminfo).unwrap();
+    run.success();
+    assert!(f.dir.path().join("ran").exists());
+    fs::remove_file(&meminfo).unwrap();
+    let local = f.output(&["slot", "run", "--", "true"]);
+    assert_eq!(local.status.code(), Some(1), "{local:?}");
+    assert!(!local.stderr.is_empty(), "{local:?}");
+    let ls = f.output(&["slot", "ls", "--json"]);
+    assert!(!ls.status.success(), "{ls:?}");
+    local_runner(&f, "");
+    let delegated = f.output(&["slot", "run", "--", "true"]);
+    assert_eq!(delegated.status.code(), Some(125), "{delegated:?}");
 }

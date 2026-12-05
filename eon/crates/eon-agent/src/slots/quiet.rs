@@ -1411,6 +1411,7 @@ mod tests {
             program: "rota",
             reinvoke: &[],
             route: None,
+            proc_root: Path::new("/proc"),
             root: PathBuf::new(),
             queue: PathBuf::new(),
             warned: HashSet::new(),
@@ -1552,7 +1553,7 @@ mod tests {
             }
             fs::write(root.join("landing-timing.tsv"), &tsv).unwrap();
             cx(&root, &cfg, t).tk();
-            let pol = super::super::legacy::policy(&sc).unwrap();
+            let pol = super::super::legacy::policy(&sc, Path::new("/proc")).unwrap();
             let rk = super::super::rank([&builder, &docs], &pol, t * super::super::SECOND);
             assert!(has_slot(&rk, 2));
             if pol.guard.quiet_until > t {
@@ -1584,7 +1585,7 @@ mod tests {
         let wta = mk_ticket(10, "run", "/work/eon-overseer-land-wta9f", "cargo test");
         for t in (1_796_399_580..1_796_402_580).step_by(60) {
             cx(&root, &cfg, t).tk();
-            let pol = super::super::legacy::policy(&sc).unwrap();
+            let pol = super::super::legacy::policy(&sc, Path::new("/proc")).unwrap();
             let rk = super::super::rank([&builder, &wta], &pol, t * super::super::SECOND);
             assert!(
                 pol.guard.quiet_until <= t
@@ -1856,7 +1857,7 @@ mod tests {
             let mut ctx = cx(&root, &cfg, t);
             ctx.alive = &al;
             ctx.tk();
-            let pol = super::super::legacy::policy(&sc).unwrap();
+            let pol = super::super::legacy::policy(&sc, Path::new("/proc")).unwrap();
             let rk = super::super::rank([&qt], &pol, t * super::super::SECOND);
             assert!(!rk[0].slots.is_empty());
             if let Ok(Some(a)) = read_json::<GrantRecord>(&ap) {

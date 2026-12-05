@@ -24,6 +24,8 @@ pub struct Host<'a> {
     pub session: &'a readings::SessionReader<'a>,
     /// The remote route for `slot run` (Eon's Boat); `None` runs every command locally.
     pub route: Option<&'a dyn slots::Route>,
+    /// Where slot admission reads host memory and pressure: `/proc`, or a test stand-in.
+    pub proc_root: &'a Path,
 }
 
 impl<'a> Host<'a> {
@@ -38,6 +40,7 @@ impl<'a> Host<'a> {
             report_config_file: false,
             session,
             route: None,
+            proc_root: Path::new("/proc"),
         }
     }
 }

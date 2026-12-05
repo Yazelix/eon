@@ -124,10 +124,13 @@ fn main() -> std::process::ExitCode {
         // Boat with a 20 s patience, so lost-attach tests need not wait ten minutes.
         _ => Some(&BOAT),
     };
+    // The slot suite's host memory and pressure, so admission never waits on the build host.
+    let proc_root = std::env::var_os("ROTA_TEST_PROC_ROOT").unwrap_or_else(|| "/proc".into());
     rota::cli::main(
         std::env::args_os().skip(1),
         &rota::cli::Host {
             route,
+            proc_root: std::path::Path::new(&proc_root),
             ..rota::cli::Host::rota(&session)
         },
     )

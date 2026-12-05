@@ -22,8 +22,8 @@ pub(super) fn priority_roots(c: &SlotConfig, dir: Option<&Path>) -> Vec<PathBuf>
     [c.quiet.priority_roots.clone(), abs_paths(f)].concat()
 }
 
-pub(super) fn policy(config: &SlotConfig) -> io::Result<Policy<'_>> {
-    policy_with(config, load_repro::read_proc_pressure)
+pub(super) fn policy<'a>(config: &'a SlotConfig, proc_root: &Path) -> io::Result<Policy<'a>> {
+    policy_with(config, || load_repro::read_proc_pressure_from(proc_root))
 }
 
 pub(super) fn policy_with(

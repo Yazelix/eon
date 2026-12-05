@@ -52,7 +52,7 @@ pub(super) fn run(
         "--",
     ]);
     command.args(&ticket.argv);
-    let policy = super::legacy::policy(slots.config).map_err(failure)?;
+    let policy = super::legacy::policy(slots.config, slots.proc_root).map_err(failure)?;
     let cwd = ticket.cwd.as_deref();
     let any_slot = ticket.front
         || super::quiet::has_root(cwd, &policy.priority_roots)
@@ -212,6 +212,7 @@ mod tests {
             program: "rota",
             reinvoke: &[],
             route: None,
+            proc_root: Path::new("/proc"),
             root,
             queue: PathBuf::new(),
             warned: HashSet::new(),

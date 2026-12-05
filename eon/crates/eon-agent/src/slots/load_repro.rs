@@ -94,10 +94,6 @@ pub(super) fn read_proc_pressure_from(proc_root: &Path) -> io::Result<Pressure> 
     })
 }
 
-pub(super) fn read_proc_pressure() -> io::Result<Pressure> {
-    read_proc_pressure_from(Path::new("/proc"))
-}
-
 pub(super) fn evaluate_admission(
     class: Class,
     now: u64,
@@ -471,7 +467,7 @@ mod tests {
 
     #[test]
     fn live_proc_boundary_and_cli_fail_closed() {
-        let p = read_proc_pressure().unwrap();
+        let p = read_proc_pressure_from(Path::new("/proc")).unwrap();
         assert!(p.mem_available_kib > 0 && p.io_psi_avg60 >= 0.0 && p.mem_psi_avg60 >= 0.0);
         assert!(help("eon agent").starts_with("Fleet/experimental (hidden from user help)."));
         let dir = tempfile::tempdir().unwrap();

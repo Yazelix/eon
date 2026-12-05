@@ -574,6 +574,8 @@ pub(crate) struct Slots<'a> {
     reinvoke: &'a [&'a str],
     /// The host's remote route; `None` runs every command on a local slot.
     route: Option<&'a dyn Route>,
+    /// Where admission reads host memory and pressure.
+    proc_root: &'a Path,
     root: PathBuf,
     queue: PathBuf,
     warned: HashSet<PathBuf>,
@@ -1040,7 +1042,8 @@ fn run_queued(mut slots: Slots<'_>, options: &RunOptions<'_>) -> Result<u8, Fail
                     .map_err(|e| slots.failure(&ticket, e))?,
             );
             let now = now_ns();
-            let policy = legacy::policy(slots.config).map_err(|e| slots.failure(&ticket, e))?;
+            let policy = legacy::policy(slots.config, slots.proc_root)
+                .map_err(|e| slots.failure(&ticket, e))?;
             let tickets = slots.tickets(None);
             let competitors = tickets
                 .iter()
@@ -1246,7 +1249,7 @@ fn list(
     let queue = slots.queue_lock(Access::Read).map_err(io_failure)?;
     let locks = observe().map_err(|e| io_failure(format!("cannot read /proc/locks: {e}")))?;
     let now = now_ns();
-    let policy = legacy::policy(slots.config).map_err(io_failure)?;
+    let policy = legacy::policy(slots.config, slots.proc_root).map_err(io_failure)?;
     let tickets = slots.tickets(Some(&locks));
     let ranked = rank(&tickets, &policy, now);
     let lock_owner = |metadata: &fs::Metadata| locks.get(&lock_id(metadata)).copied();
@@ -1376,6 +1379,7 @@ pub(crate) fn run_with_config_file(
         program: host.program,
         reinvoke: host.reinvoke,
         route: host.route,
+        proc_root: host.proc_root,
         queue: root.join("queue"),
         root,
         warned: HashSet::new(),
@@ -1419,6 +1423,7 @@ mod tests {
             program: "rota",
             reinvoke: &[],
             route: None,
+            proc_root: Path::new("/proc"),
             root: directory.path().to_path_buf(),
             queue: directory.path().to_path_buf(),
             warned: HashSet::new(),
@@ -1478,7 +1483,7 @@ mod tests {
     #[test]
     fn yield_priority_expires_at_the_default_cap() {
         let config = SlotConfig::default();
-        let mut policy = legacy::policy(&config).unwrap();
+        let mut policy = legacy::policy(&config, Path::new("/proc")).unwrap();
         policy.yield_roots.push("/projects/lower".into());
         let tickets = [
             ticket(SECOND, "run", "/projects/lower/subdir"),
@@ -1502,7 +1507,7 @@ mod tests {
     #[test]
     fn yielding_waiters_keep_fifo_without_a_competitor() {
         let config = SlotConfig::default();
-        let mut policy = legacy::policy(&config).unwrap();
+        let mut policy = legacy::policy(&config, Path::new("/proc")).unwrap();
         policy.yield_roots.push("/projects/lower".into());
         let tickets = [
             ticket(2 * SECOND, "run", "/projects/lower/a"),
@@ -1551,7 +1556,7 @@ mod tests {
     #[test]
     fn quiet_exemption_jumps_older_eligible_waiter() {
         let config = SlotConfig::default();
-        let policy = legacy::policy(&config).unwrap();
+        let policy = legacy::policy(&config, Path::new("/proc")).unwrap();
         let mut tickets = [
             ticket(SECOND, "nix", "/projects/normal"),
             ticket(2 * SECOND, "nix", "/projects/normal"),
@@ -1565,7 +1570,7 @@ mod tests {
     #[test]
     fn policy_expires_at_the_epoch_second() {
         let config = SlotConfig::default();
-        let mut policy = legacy::policy(&config).unwrap();
+        let mut policy = legacy::policy(&config, Path::new("/proc")).unwrap();
         policy.guard.quiet_until = 2;
         policy.one_until = 3;
         policy.extra_until = 4;
@@ -1579,7 +1584,7 @@ mod tests {
     #[test]
     fn docs_only_and_landing_priority_during_quiet_and_open_admission() {
         let config = SlotConfig::default();
-        let mut policy = legacy::policy(&config).unwrap();
+        let mut policy = legacy::policy(&config, Path::new("/proc")).unwrap();
         policy.guard.quiet_until = 100;
         policy.priority_roots.push("/work/quarry".into());
         let mut docs = ticket(2 * SECOND, "nix", "/work/eon-overseer-land-91");
@@ -1713,7 +1718,7 @@ mod tests {
         assert!(legacy_tickets[0].deferred);
         let native = ticket(2000, "run", "/projects/normal");
         let config = SlotConfig::default();
-        let policy = legacy::policy(&config).unwrap();
+        let policy = legacy::policy(&config, Path::new("/proc")).unwrap();
         let ranked = rank([&legacy_tickets[0], &native], &policy, 3000);
         assert_eq!(first_for_slot(&ranked, 1).unwrap().queued_ns, 2000);
         assert_eq!(first_for_slot(&ranked, 2).unwrap().queued_ns, 2000);
