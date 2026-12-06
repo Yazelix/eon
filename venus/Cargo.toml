@@ -33,7 +33,7 @@ pollster = { version = "=1.0.1", default-features = false }
 # Only `accessibility`, which the chrome needs. Off: embedded-fonts (Venus registers its own),
 # dbus, hunspell and svg (unused), x11 (Linux uses Wayland), metal-backend and ogg-audio (refused),
 # tooling and frame-profile (debug builds keep tooling; frame proofs opt in).
-rune = { git = "https://github.com/Yazelix/eon-rune", rev = "eb9801aa4ffd961b9068736f1772934255c05655", default-features = false, features = ["accessibility"] }
+rune = { git = "https://github.com/Yazelix/eon-rune", rev = "870c042cf710f9c6bd6dc9e06cfa806c7f33b520", default-features = false, features = ["accessibility"] }
 serde_json = "=1.0.151"
 unicode-script = "=0.5.8"
 # `noop` serves the headless renderer tests; wgpu never uses it unless enabled. Here
@@ -57,6 +57,8 @@ wgpu = { version = "=30.0.1", default-features = false, features = ["metal"] }
 
 [dev-dependencies]
 accesskit_consumer = "=0.39.2"
+# `text::pixel_compare` reads the differential test's PNGs; Rune builds it only on request.
+rune = { git = "https://github.com/Yazelix/eon-rune", rev = "870c042cf710f9c6bd6dc9e06cfa806c7f33b520", default-features = false, features = ["text-compare"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 rustix = { version = "=1.1.4", default-features = false, features = ["net", "process", "termios"] }

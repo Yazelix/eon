@@ -128,7 +128,7 @@ for one zero-payload semantic action without a new dependency or adapter.
 - **Selected shape:** Rune ([Rune dependency](#rune-dependency)) on winit
   0.30.13 with Wayland, dynamic Wayland loading, and raw-window-handle 0.6
   only, patched to exact `Yazelix/winit-0.30` commit
-  `f49b5985ed344b4c548c1270274dc560cefb31fa` (branch `eon-rune-winit-59471bc8`)
+  `11ebb0da5f1ac58e1e27214c2ab56b5704fdf6c1` (branch `eon-rune-winit-a047e571`)
 - **Status:** Active on native Linux Wayland
 - **Owner consequence:** The Rune host owns window and event-loop lifecycle, native input and IME
   collection, compositor blur protocol selection, resize, surface recovery, socket
@@ -139,8 +139,8 @@ for one zero-payload semantic action without a new dependency or adapter.
   background-effect backport, marked-text source-transition correction,
   the Wayland precision scroll fix, and the Rune APIs below (macOS IME,
   Wayland wake and frame, macOS launch, `wayland_wm_state` and
-  `reap_closed_wayland_windows`). A winit without them breaks Venus's Rune
-  build.
+  `reap_closed_wayland_windows`, and the xkb lock, AltGraph, Hyper and
+  Meta modifiers). A winit without them breaks Venus's Rune build.
 - **Rune APIs:** `c7b36f8a` (eon-yp6vg.47, pinned by eon-yp6vg.57)
   descends from the Wayland precision scroll commit `c1dacc9d` and adds only
   opt-in APIs that Rune calls: macOS IME clauses and reconversion, Wayland
@@ -188,6 +188,29 @@ for one zero-payload semantic action without a new dependency or adapter.
   regressions; `git merge-base --is-ancestor c7b36f8a f49b5985`; and, on
   the Eon candidate tree, the native Sway tests, Tier 1 and
   `rune_recovery_native`.
+- **Backports for Rune `a047e5711b0e`:** `11ebb0da` (eon-yp6vg.94) is
+  `f49b5985` plus four commits from Rune's vendored winit, each naming its
+  Rune source. Rune reads every new API unconditionally, so a winit without
+  them does not compile it:
+  1. xkb reports Caps Lock, Num Lock, Scroll Lock and AltGraph in
+     `ModifiersState` (#3177).
+  2. xkb reports Hyper and XKB Meta apart from Super and Alt (#2852,
+     #3196).
+  3. xkb probes virtual modifiers forward for libxkbcommon older than 1.8
+     (#3414, #3435).
+  4. macOS reports whether the current event is an accepted first mouse
+     (`current_event_is_first_mouse`, #3543, #3602). `acceptsFirstMouse:`
+     is unchanged.
+
+  Venus on Wayland sees one change, from commit 2: `Meta_L` and
+  `Meta_R` report `NamedKey::Meta`, and Alt and Super come from disjoint
+  resolved masks, so Hyper or Meta on Mod3, or on Mod4 where that bit has no
+  Super mapping, no longer sets Super. Layouts that share Mod1 and Mod4 the
+  usual way keep their old modifiers.
+  Rune's other vendored-winit changes are not backported: Windows and X11
+  fixes, macOS IME and inactive-launch work, Wayland pointer warp and pinch,
+  and Wayland key repeat scoped to live focused windows. Venus calls none of
+  their APIs.
 
 ### GPU and text
 
@@ -433,75 +456,52 @@ dependency decision does not establish public-distribution proof.
   `candidate-rune` feature; `v0.1.28` and earlier have no Rune feature.
   `gpu-recovery-proof` enables the isolated native fault-injection harness.
 - **Source:** `https://github.com/Yazelix/eon-rune` at
-  `eb9801aa4ffd961b9068736f1772934255c05655` (tree
-  `6f2404838be2417a59c890e8966936e3e6b5f8a4`, branch `eon-pin-9ekh7-v2`, one
-  commit on `59983cc2ef1ad4c13139a4f1102dd01ea2e0cf95`, tree
-  `69e74e2f84a3e54c6e2e1c745b03420208d306ca`, branch `eon-pin-91hs6`, one
-  commit on `8d3eac9aa2302f096e3e9236c9652f9ba1bac0b9`, tree
-  `0540ae023901bf9370f111420e6833679ca6e25d`, protected branch
-  `eon-pin-yp6vg-73`): adds `eon-9ekh7` (the macOS launch patch below) and
-  `eon-91hs6` (`rune-text` panic-safe zero-alloc
-  `lend` / `with_text` / `new_local`, unwrapped cache reuse for `nowrap`,
-  font-table-proven printable-ASCII `AsciiLine::max_width`, cached `FaceKind`
-  and `gasp`/outline fast paths in glyph emission and rasterization, and
-  invalidated fallback coverage caching, plus `rune::Runtime` lending `rt.text`
-  across user/transaction/focus callbacks) on top of the fork stack of
-  `887d7322` (`eon-pin-octk1-f2`), that
-  is `a865358c` (`eon-pin-yp6vg-68-v2`) and the two eon-octk1 macOS launch
-  patches, rebased linearly onto upstream `anomalyco/rune` `59471bc8e`
-  (eon-yp6vg.73). Each fork patch was re-applied, folded, or dropped where an
-  upstream change covers it, checked with `git range-diff`. Upstream now
-  supplies the macOS Quit request and reply mechanism (`on_quit_request` and
-  `QuitResponse` from #2310, `QuitReason` from #2926). Venus keeps the VEN-C8
-  policy: it decides when to prompt, detach or quit. The fork's own copy of the
-  mechanism was dropped after upstream's real-AppKit `macos_quit_request`
-  harness and its 12 quit unit tests passed on a native macos-15 run of Eon's
-  pair (this Rune's parent `96d5310f` with winit `f49b5985`). Venus answers
-  `on_quit_request` with VEN-C8's close request, deferring unless it is already
-  exiting, and handles `on_reopen` by focusing a shown window through
-  `WindowHandle::focus` and leaving a hidden or minimized one to Rune's
-  default (eon-mac-launch-kz4p.59). It takes Command+Q off AppKit's Quit item
-  once AppKit runs and again after a post-running `UserEvent` → `RedrawRequested`
-  → `UserEvent` turn handoff across `AboutToWait`, after Rune's standard menus
-  settle from a Launch Services launch. `mac-proof`'s `window-lifecycle` step
-  drives Venus-level macOS Quit. Upstream also
-  owns window geometry reports (#2170) and skips present on a lost device
-  (#2401).
-  Every Wayland pipe one clipboard worker call reads shares a fixed 5 s
-  deadline, so a stalled provider ends that read with `HostFailure` instead
-  of holding later reads and writes (eon-yp6vg.68).
-  On macOS, `96d5310f` (`3f795ac2` before the rebase) makes the first window
-  inside `applicationWillFinishLaunching:` only when the task starts with the
-  default role Launch Services gives the apps it starts, a launch heuristic:
-  the timing follows the task's initial role, not how the process was started.
-  A process its parent execs (`eon-venus` from `eon window new`, and test
-  workers) starts with no role, so it
-  makes the window after AppKit finishes launching (eon-octk1); one that
-  `execve`s in place keeps whatever role it had. The early window let the
-  window server name such a process front before AppKit took the activation.
-  `RUNE_WINDOW_AFTER_LAUNCH` still keeps every launch late.
-  `8d3eac9a` (`887d7322` before the rebase) drops the `rune-launch-display`
-  thread, whose only call was `CGMainDisplayID`. With that thread, a rare
-  launch never became active; on CI without it, none has. The mechanism is
-  not known (eon-octk1).
-  `eb9801aa` drops the remaining `rune-launch-session`, `rune-launch-symbols`
-  and `rune-launch-fonts` threads, so no thread touches CoreGraphics, AppKit or
-  CoreText before `NSApplication.shared`; it checks the window server session
-  synchronously on the main thread instead (eon-9ekh7).
-  All three patches are Eon's own. Each drops at the weekly rebase only if
-  upstream makes the same change.
+  `870c042cf710f9c6bd6dc9e06cfa806c7f33b520` (tree
+  `0ab7d28bb96733741a3e028a0e25d2501a6675f2`, protected branch
+  `eon-pin-yp6vg-94`): 15 fork commits rebased linearly onto upstream
+  `anomalyco/rune` `a047e5711b0e` (eon-yp6vg.94), down from 22 on
+  `59471bc8e`. Each fork patch was re-applied, reduced or dropped where an
+  upstream change covers it. Upstream supplies the macOS Quit request and
+  reply mechanism (`on_quit_request` and `QuitResponse` from #2310,
+  `QuitReason` from #2926). Venus keeps the VEN-C8 policy: it decides when to
+  prompt, detach or quit. Venus answers `on_quit_request` with VEN-C8's close
+  request, deferring unless it is already exiting, and handles `on_reopen` by
+  focusing a shown window through `WindowHandle::focus` and leaving a hidden
+  or minimized one to Rune's default (eon-mac-launch-kz4p.59). It takes
+  Command+Q off AppKit's Quit item once AppKit runs and again after a
+  post-running `UserEvent` → `RedrawRequested` → `UserEvent` turn handoff
+  across `AboutToWait`, after Rune's standard menus settle from a Launch
+  Services launch. `mac-proof`'s `window-lifecycle` step drives Venus-level
+  macOS Quit. Upstream also owns window geometry reports (#2170), skips
+  present on a lost device (#2401), and orders the macOS launch without
+  pre-AppKit threads (#3098, #3052), which replaces the fork's three eon-octk1
+  and eon-9ekh7 launch patches. Upstream's atlas uploads keep explicit dirty
+  rows (#4083), and a Wayland window recovers from GPU loss during present
+  (#4084), which replaces eon-yp6vg.83's patch. Upstream's #2188 keeps X11
+  optional, and #3219 bounds Wayland data-control clipboard pipe reads by its
+  2 s `READ_TIMEOUT` (the window data-device fallback has a separate 1.5 s
+  pipe deadline). The fork keeps only the plain text API Venus calls,
+  `rune::clipboard::plain` (`read_text`, `write_text`), on top of it.
+  `rune-text` keeps the eon-91hs6 fast paths: panic-safe zero-alloc `lend` /
+  `with_text` / `new_local`, font-table-proven printable-ASCII
+  `AsciiLine::max_width`, the cold-glyph path and invalidated fallback
+  coverage caching, re-ported onto upstream's skrifa text stack, plus
+  `rune::Runtime` lending `rt.text` across user, transaction and focus
+  callbacks. Measuring them against upstream's own text work (#4070) is
+  owed. The fork no longer carries Linux Vulkan allocation hints: Venus sets
+  `GpuMemoryPolicy::Manual` with 16..64 MiB blocks on Linux through
+  upstream's `App::gpu_memory_policy` (#4071), the value the fork used, and
+  macOS keeps Rune's default. Layer targets follow upstream's bucket reuse
+  (#3072). Venus's tests enable Rune's `text-compare` feature for
+  `text::pixel_compare`.
   The AccessKit projection supports opt-in clip viewports, read-only scroll
   metadata, and explicit selection and expansion state (eon-yp6vg.79).
   A native frame carries the per-device GPU loss signal
   (`Frame::device_loss()`, eon-yp6vg.74).
   Views can mount native accessibility proxies while an assistive client is
   active and delegate Click and Focus through Rune (eon-yp6vg.81).
-  A Wayland window presents on the replacement GPU while a frame callback the
-  lost frame requested is still outstanding, and paints once at turn end
-  when present is admitted again (eon-yp6vg.83).
-  The turn-end recovery paint is Wayland-specific. Darwin's native Metal
-  recovery proof uses the post-landing `mac-proof` `appkit-events-recovery:rune`
-  scenario.
+  Darwin's native Metal recovery proof uses the post-landing `mac-proof`
+  `appkit-events-recovery:rune` scenario.
   `WindowHandle::request_attention` (eon-yp6vg.78) is the attention-only
   request Venus sends for Present (VEN-C14). Rune makes no focus, raise or
   restore call for it, and on Wayland the compositor decides its effect.
@@ -536,15 +536,15 @@ dependency decision does not establish public-distribution proof.
   | `sctk-adwaita` | frame corners and early settings read | not selected in the CSD-free graph |
   | `accesskit_atspi_common` | AT-SPI item roles | not applied: keep the registry release |
   | `accesskit_windows` | Windows only | not applied |
-  | `winit` | Windows taskbar and placement; macOS IME APIs (`set_ime_text`, `take_ime_clauses`, `take_ime_replacement`); Wayland finger and continuous scroll gain ×12; Wayland WM state, output filtering, monitor dedupe and closed-window reaping; macOS keys after an IME commit (#2763); Wayland text input across seat changes (#2746); macOS swipe buttons | IME APIs and the four Wayland backports applied: root winit `f49b5985` (eon-yp6vg.47/.57/.73) has them. #2763 and #2746 not applied: each changes Venus input and needs its own IME proof (eon-yp6vg.84 and eon-yp6vg.85). Swipe buttons not applied (a product decision). Taskbar and placement not applied (Windows only). Scroll gain not applied: root winit `f49b5985` lacks it. The root winit decision is eon-yp6vg.7.2's |
+  | `winit` | Windows taskbar and placement; macOS IME APIs (`set_ime_text`, `take_ime_clauses`, `take_ime_replacement`); Wayland finger and continuous scroll gain ×12; Wayland WM state, output filtering, monitor dedupe and closed-window reaping; xkb lock, AltGraph, Hyper and Meta modifiers; macOS first-mouse query; Wayland key repeat for live focused windows; macOS keys after an IME commit (#2763); Wayland text input across seat changes (#2746); macOS swipe buttons | IME APIs, the four Wayland backports, the xkb modifiers and the first-mouse query applied: root winit `11ebb0da` (eon-yp6vg.47/.57/.73/.94) has them. Key repeat not applied yet: it changes Venus input. #2763 and #2746 not applied: each changes Venus input and needs its own IME proof (eon-yp6vg.84 and eon-yp6vg.85). Swipe buttons not applied (a product decision). Taskbar and placement not applied (Windows only). Scroll gain not applied: root winit `11ebb0da` lacks it. The root winit decision is eon-yp6vg.7.2's |
   | `accesskit_macos` | `AXHeading`, a main-thread borrow panic guard, text runs past 64 KiB | not applied. A root patch would replace Darwin Venus's registry `accesskit_macos 0.27.2`. Gap for Darwin qualification (eon-yp6vg.58) |
 
   `rune-tiny-skia-path` is vendored from the same rev and carries its own
   BSD-3-Clause license.
-- **Lock:** 495 packages. Rune's source packages add the `stacker`/`psm`
+- **Lock:** 496 packages. Rune's source packages add the `stacker`/`psm`
   chain, with `ar_archive_writer`/`object` as host build dependencies. Existing shared
   package versions and checksums are preserved. The lock retains unselected
-  X11 packages through target-specific dependencies, and since `96d5310f`
+  X11 packages through target-specific dependencies, and since the eon-yp6vg.73 rebase
   Rune's Android, Windows and Emscripten ones (`accesskit_android`, wgpu's
   GLES backend with `glow` and `khronos-egl`, `windows-registry`,
   `wgpu-core-deps-emscripten`), which no Eon target selects.

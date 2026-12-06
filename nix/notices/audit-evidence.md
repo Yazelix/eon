@@ -54,6 +54,39 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Rune rebase onto upstream `a047e5711b0e` and winit `11ebb0da` pin bump (eon-yp6vg.94)
+
+For `eon-yp6vg.94` Step 2 over `9dc0afd4`, `Cargo.toml`, `venus/Cargo.toml`,
+`Cargo.lock`, `flake.nix`, and `nix/notices/inputs.nix` move the pinned
+`Yazelix/eon-rune` revision from `eb9801aa` to `870c042c`
+(`eon-pin-yp6vg-94`, tree `0ab7d28b`, the fork stack rebased onto upstream
+`a047e5711b0e`,
+`outputHashes."rune-0.0.1" = sha256-+boDmotIeZT8t51tRXnyoW7iBXDcwQqjXG+cCVyjocw=`)
+and the root winit patch from `f49b5985` to `11ebb0da`
+(`eon-rune-winit-a047e571`, four backports,
+`outputHashes."dpi-0.1.1" = sha256-tnOTBQZ4XTh//heuNx/Mq0urSuyErwHXghg491M53xc=`).
+The lock gains `jpeg-decoder 0.3.2` (from `rune-image`) and the Rune
+workspace's `rune-justify` (from `rune-text`), and drops `xkbcommon 0.9.0`
+(`rune` now uses the already-locked `xkbcommon-dl`). Existing packages gain
+these edges: `rune-image` to `png`, `rune-text` to `zeno` and
+`objc2-core-graphics` (it leaves `swash`), `rune-media` to `windows-core`,
+and `objc2-app-kit` and `objc2-foundation` to `block2 0.6.2`. No existing
+package changes version or checksum. Neither new package appears in the
+realized notice inventory. The root `LICENSE` is unchanged:
+`git diff --quiet eb9801aa 870c042c -- LICENSE` exits 0, so the `inputs.nix`
+hash `sha256-sf5pr+L2/giE78iTbatpu986MZs4KKll7hME+9amACE=` still names the
+new pin's file.
+`archive-notices propose-audit-renewal` against realized notice input
+`/nix/store/bc5rip47s9yqq0cn2x1nzr856l673bjg-eon-archive-notice-input.json`
+exited 0. Its proposal parses JSON-equal to the updated
+`audit-exceptions.json`, with identical exception identities (Eon 9 host /
+2 unselected, Orbit 6 / 1, Venus 20 / 10). It renews only the three workspace
+`graph_sha256` context digests: `2df335e1` → `d859b8a3` for Eon, `9276047a`
+→ `b14380d6` for Orbit, and `37255a6a` → `2071cf01` for Venus. The other
+producers' graphs are unchanged, and `archive-notice-check` builds
+(`/nix/store/gcizpv3rvjr2dnxnrlvlhi1d7iqw4qa1-eon-archive-notices-check`).
+This records no new license decision.
+
 ### Prebuilt Nix `libghostty-vt` via `pkg-config` (eon-yyu1a)
 
 For `eon-yyu1a` over `de38ec6a`, `orbit/Cargo.toml` enables the upstream

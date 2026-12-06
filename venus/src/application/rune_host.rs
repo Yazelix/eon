@@ -2164,6 +2164,14 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
         .on_reopen(|h, v, tx| on_reopen_with(h, v, tx, |h| h.control.focus()))
         .on_close(on_close)
         .compositor(HostCompositor::new(&frames));
+    // Vulkan blocks start at 16 MiB and grow to 64 MiB, as Eon's Rune fork did before eon-yp6vg.94:
+    // Rune's 4..16 MiB default grows them early on Intel. macOS keeps Rune's default.
+    #[cfg(target_os = "linux")]
+    {
+        app = app.gpu_memory_policy(rune::GpuMemoryPolicy::Manual {
+            block_size: (16 << 20)..(64 << 20),
+        });
+    }
     let _ = handle.set(app.handle());
     let receipt_handle = app.handle();
     app = app.on_frame_encoded({

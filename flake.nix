@@ -259,9 +259,9 @@
           };
           workspaceCargoLock = {
             lockFile = ./Cargo.lock;
-            outputHashes."dpi-0.1.1" = "sha256-0HpWGoMnBxIqYXfeMF3QT+d1W0Tc9mxBIfm39t5vp6I=";
+            outputHashes."dpi-0.1.1" = "sha256-tnOTBQZ4XTh//heuNx/Mq0urSuyErwHXghg491M53xc=";
             outputHashes."libghostty-vt-0.2.1" = "sha256-Wl/JOS2KD/s+fiUz5W2bgXt07gLhwWO9MkPWik/9/gs=";
-            outputHashes."rune-0.0.1" = "sha256-WMafBPOtnx86U38CYI2+IW8z3qqKpCT/nOsc3nvGd6U=";
+            outputHashes."rune-0.0.1" = "sha256-+boDmotIeZT8t51tRXnyoW7iBXDcwQqjXG+cCVyjocw=";
           };
           venusRuneGraphCheck = let
             winitPatch = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).patch.crates-io.winit;

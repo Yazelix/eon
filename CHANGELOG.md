@@ -10,6 +10,15 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Eon's window uses Rune rebased onto upstream `a047e5711b0e`, with Rune's
+  fixes for glyph atlas uploads and for Wayland windows losing the GPU while
+  presenting (`eon-yp6vg.94`).
+- On Linux Wayland, a data-control clipboard paste from an owner that stops
+  sending ends after 2 s, Rune's read limit, instead of 5 s (the window
+  data-device fallback uses a separate 1.5 s pipe deadline; `eon-yp6vg.94`).
+- On Linux Wayland, the Meta keys report as Meta, and Hyper or Meta on Mod3,
+  or on Mod4 where that bit has no Super mapping, no longer count as Super.
+  Layouts that keep Alt on Mod1 and Super on Mod4 are unchanged (`eon-yp6vg.94`).
 - Action needed: Eon no longer reads pre-beta configuration keys
   (`eon-57jc3.1`, EON-C10, EON-C32, EON-C37). Replace `[bar] show_version`,
   now an unknown setting, with `[bar] widgets`. Move `[workspace]` keys to
