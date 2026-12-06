@@ -2630,9 +2630,9 @@ fn window_lifecycle_body(
     let off = || mac::windows(v).is_ok_and(|w| w.0.is_empty());
     for way in ["reopen behind Finder", "reopen hidden", "reopen minimized"] {
         let away = match way {
-            "reopen hidden" => mac::ask(v, false).map(|()| true).map_err(Failure::Check)?,
+            "reopen hidden" => hide(v, end.min(Instant::now() + MINUTE / 6)).map(|()| true)?,
             "reopen minimized" => p.keys.is_ok() && minimize(v, log, end)?,
-            _ => open(log, &["-a", "Finder"]).map(|_| true)?,
+            _ => finder_focus(v, log, end.min(Instant::now() + MINUTE / 4)).map(|_| true)?,
         };
         let r_end = end.min(Instant::now() + MINUTE / 3);
         if away {
@@ -2667,20 +2667,11 @@ fn present_live(
     end: Instant,
 ) -> Outcome {
     let active = |pid| mac::is_active(pid).map_err(Failure::Check);
-    let finder = listing(log, end)?
-        .into_iter()
-        .find(|q| q.command.split_whitespace().next() == Some(FINDER));
-    let finder = finder.ok_or_else(|| Failure::Check(format!("no {FINDER} to hold focus")))?;
     let launch = owned_window(&p.runtime, id).map(|d| d.join("launch.log"));
     let launch = launch.ok_or_else(|| Failure::Check(format!("no window directory for {id}")))?;
     let seen = fs::metadata(&launch).map_or(0, |m| m.len());
     let p_end = end.min(Instant::now() + Duration::from_secs(15));
-    // macOS 14+ decides activation itself, so ask again until Finder holds focus.
-    until(p_end, || {
-        mac::activate(finder.pid).map_err(Failure::Check)?;
-        Ok((active(finder.pid)? && !active(pid)?).then_some(()))
-    })
-    .map_err(|e| failed_while("Finder never took focus from Venus", e))?;
+    let finder = finder_focus(pid, log, p_end)?;
     // Venus admits a Present only once its window has lost focus, and drops it silently before.
     until(p_end, || {
         succeed(log, &mut p.eon(&["window", "attach", id]), p_end, false)?;
@@ -2689,7 +2680,7 @@ fn present_live(
     })
     .map_err(|e| failed_while("Venus logged no attention request for the Present", e))?;
     thread::sleep(Duration::from_secs(1));
-    let (venus, holder) = (active(pid)?, active(finder.pid)?);
+    let (venus, holder) = (active(pid)?, active(finder)?);
     check(!venus && holder, || {
         format!("focus after Present: Venus {venus}, Finder {holder}")
     })?;
@@ -2701,6 +2692,59 @@ fn present_live(
 }
 
 const FINDER: &str = "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder";
+
+/// Activates this user's running Finder by `end` until it holds focus and Venus `pid` does not,
+/// and returns Finder's pid. Unlike `open -a Finder`, activation opens no Finder window that
+/// could linger into later captures. macOS 14+ decides activation itself, so this asks again.
+fn finder_focus(pid: u32, log: &mut Log, end: Instant) -> Result<u32, Failure> {
+    let active = |pid| mac::is_active(pid).map_err(Failure::Check);
+    let finder = listing(log, end)?
+        .into_iter()
+        .find(|q| q.command.split_whitespace().next() == Some(FINDER));
+    let finder = finder.ok_or_else(|| Failure::Check(format!("no {FINDER} to hold focus")))?;
+    let focused = || Ok(active(finder.pid)? && !active(pid)?);
+    let ask = || mac::activate(finder.pid);
+    let what = "Finder never took focus from Venus";
+    ask_until(what, end, focused, ask, Instant::now, thread::sleep)?;
+    Ok(finder.pid)
+}
+
+/// Hides app `pid` by `end`, as another app would. AppKit refuses a hide while activation
+/// passes between apps, as just after `open` brings Venus forward, so this asks until it is.
+fn hide(pid: u32, end: Instant) -> Outcome {
+    let hidden = || mac::is_hidden(pid).map_err(Failure::Check);
+    let ask = || mac::ask(pid, false);
+    let what = "app never hid";
+    ask_until(what, end, hidden, ask, Instant::now, thread::sleep)
+}
+
+/// Asks `ask` until `done`, by `end` on the clock `now`, pausing up to PAUSE between looks and
+/// accepting only a look that starts and ends before `end`. A refusal is asked again, and the
+/// last one joins `what` when time runs out.
+fn ask_until(
+    what: &str,
+    end: Instant,
+    mut done: impl FnMut() -> Result<bool, Failure>,
+    mut ask: impl FnMut() -> Result<(), String>,
+    now: impl Fn() -> Instant,
+    mut pause: impl FnMut(Duration),
+) -> Outcome {
+    let mut refused = None;
+    while now() < end {
+        if done()? {
+            if now() < end {
+                return Ok(());
+            }
+            break;
+        }
+        refused = ask().err().or(refused);
+        pause(PAUSE.min(end.saturating_duration_since(now())));
+    }
+    Err(Failure::Check(match refused {
+        None => what.to_owned(),
+        Some(refused) => format!("{what}: {refused}"),
+    }))
+}
 
 /// Whether the diagnostics written after the first `seen` bytes show an attention request.
 fn attention_after(diagnostics: &[u8], seen: u64) -> Option<()> {
@@ -3904,6 +3948,53 @@ mod tests {
         assert!(matches!(run(end, MINUTE, 3), (Ok(()), 4, 1)));
         let late = run(t.get() + 4 * PAUSE, 2 * PAUSE, 99);
         assert!(matches!(late, (Err(Failure::Check(m)), 5, 2) if m.contains("Input Lock")));
+    }
+
+    #[test]
+    fn ask_until_asks_again_after_refusals_until_done() {
+        // Each pause moves this clock on by its length, so the test never sleeps.
+        let t = std::cell::Cell::new(Instant::now());
+        let (mut looks, mut asks) = (0, 0);
+        let mut run = |by, hides_at, refusals, look_takes| {
+            (looks, asks) = (0, 0);
+            let hid = ask_until(
+                "app never hid",
+                by,
+                || {
+                    looks += 1;
+                    t.set(t.get() + look_takes);
+                    Ok(looks > hides_at)
+                },
+                || {
+                    asks += 1;
+                    if asks <= refusals {
+                        Err("app 7 refused".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+                || t.get(),
+                |d| t.set(t.get() + d),
+            );
+            (hid, looks, asks)
+        };
+        let refused = "app never hid: app 7 refused";
+        let zero = Duration::ZERO;
+        assert!(matches!(run(t.get() + MINUTE, 0, 99, zero), (Ok(()), 1, 0)));
+        assert!(matches!(run(t.get() + MINUTE, 3, 99, zero), (Ok(()), 4, 3)));
+        // The second pause stops at the deadline, where the third look would have seen it hidden.
+        let end = t.get() + PAUSE + PAUSE / 2;
+        let late = run(end, 2, 99, zero);
+        assert!(matches!(late, (Err(Failure::Check(m)), 2, 2) if m == refused));
+        assert_eq!(t.get(), end);
+        // A look that starts before the deadline but sees it hidden only after it does not pass.
+        let late = run(t.get() + PAUSE / 2, 0, 99, PAUSE);
+        assert!(matches!(late, (Err(Failure::Check(m)), 1, 0) if m == "app never hid"));
+        // An accepted ask after a refusal keeps that refusal for the timeout.
+        let late = run(t.get() + 2 * PAUSE, 99, 1, zero);
+        assert!(matches!(late, (Err(Failure::Check(m)), 2, 2) if m == refused));
+        let late = run(t.get() + PAUSE, 99, 0, zero);
+        assert!(matches!(late, (Err(Failure::Check(m)), 1, 1) if m == "app never hid"));
     }
 
     #[test]

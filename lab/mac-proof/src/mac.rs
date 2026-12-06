@@ -5,13 +5,13 @@
 
 #[cfg(not(target_os = "macos"))]
 pub use elsewhere::{
-    Switched, activate, ask, backdrop, displays, grants, in_mirror_set, is_active, mirror,
-    modifiers, press, repeat, switch, virtual_display, windows,
+    Switched, activate, ask, backdrop, displays, grants, in_mirror_set, is_active, is_hidden,
+    mirror, modifiers, press, repeat, switch, virtual_display, windows,
 };
 #[cfg(target_os = "macos")]
 pub use native::{
-    Switched, activate, ask, backdrop, displays, grants, in_mirror_set, is_active, mirror,
-    modifiers, press, repeat, switch, virtual_display, windows,
+    Switched, activate, ask, backdrop, displays, grants, in_mirror_set, is_active, is_hidden,
+    mirror, modifiers, press, repeat, switch, virtual_display, windows,
 };
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -395,16 +395,25 @@ mod native {
         sent.then_some(()).ok_or(format!("app {pid} refused"))
     }
 
-    /// Whether process `pid` is the active application. AppKit updates that state only as the
-    /// main run loop turns, so this turns it briefly first, and so runs on the main thread only.
-    pub fn is_active(pid: u32) -> Result<bool, String> {
-        MainThreadMarker::new().ok_or("is_active needs the main thread")?;
+    /// App `pid` with fresh state. AppKit updates that state only as the main run loop turns, so
+    /// this turns it briefly first, and so runs on the main thread only.
+    fn running(pid: u32) -> Result<Retained<NSRunningApplication>, String> {
+        MainThreadMarker::new().ok_or("app state needs the main thread")?;
         let mode = CFString::from_static_str("kCFRunLoopDefaultMode");
         CFRunLoop::run_in_mode(Some(&mode), 0.05, false);
         let pid = i32::try_from(pid).map_err(|error| format!("pid {pid}: {error}"))?;
-        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
-            .ok_or_else(|| format!("no application with pid {pid}"))?;
-        Ok(app.isActive())
+        NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .ok_or_else(|| format!("no application with pid {pid}"))
+    }
+
+    /// Whether process `pid` is the active application.
+    pub fn is_active(pid: u32) -> Result<bool, String> {
+        running(pid).map(|app| app.isActive())
+    }
+
+    /// Whether process `pid` is a hidden application.
+    pub fn is_hidden(pid: u32) -> Result<bool, String> {
+        running(pid).map(|app| app.isHidden())
     }
 
     fn post_key(pid: i32, code: u16, flags: u64, down: bool) -> Result<(), String> {
@@ -838,6 +847,10 @@ mod elsewhere {
     }
 
     pub fn is_active(_pid: u32) -> Result<bool, String> {
+        Err(MACOS.to_owned())
+    }
+
+    pub fn is_hidden(_pid: u32) -> Result<bool, String> {
         Err(MACOS.to_owned())
     }
 
