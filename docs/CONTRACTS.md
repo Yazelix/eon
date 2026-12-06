@@ -3354,6 +3354,8 @@ popup or automatic tutorial launch.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: the `eon window attach [ID]` command name.
   Amended on 2026-12-04 (approved by eon-chief) by `eon-pl20e`: per-client and global pending reply caps and slow-reader reply timeout.
   Amended on 2026-12-05 (approved by eon-chief under LOCAL) by `eon-wfh4z`: unknown terminal data (`terminals=?`, `-`, JSON `null`) and Stop confirmation for non-live generations.
+  Amended on 2026-12-06 (approved by Lucca under eon-57jc3; Chief ruling 2026-12-06 18:19 BRT) by `eon-57jc3.3`: the pre-EONW-37 Stop fallback and the recordless full-Eon lifetime fallback are removed.
+  Amended on 2026-12-06 (approved by Lucca under eon-57jc3; Chief ruling 2026-12-06 19:24 BRT) by `eon-57jc3.3`: only a committed record establishes the product of a peer of another EONW, so a recordless one is `stop-unavailable` to every Stop that does not name its ID, and a missing record refuses recovery before any surviving host is stopped.
 - **Consumer:** Eon and eonbase users launching or targeting a product generation.
 - **Trigger:** Launch current generation, inspect an older live generation,
   present a compatible existing surface, stop one window, stop a selected set of
@@ -3476,11 +3478,11 @@ popup or automatic tutorial launch.
     fresh lifetime. Multiple candidates, contradictions or uninspectable
     possibly-live residue for that build refuse. A valid record for another
     active build does not block launch solely because its EONW is incompatible.
-    An absent record uses the old build-derived layout for exclusion/preference:
-    lifetime, creation and active build equal its canonical directory name.
-    This classification is not execution authority. A present unreadable,
-    unsafe or malformed record refuses classification and never falls through
-    to a launcher link. Namespace-root trust checks still apply.
+    A lifetime without a committed record names no active build for
+    exclusion/preference. This classification is not execution authority. A
+    present unreadable, unsafe or malformed record refuses classification and
+    never falls through to a launcher link. Namespace-root trust checks still
+    apply.
 
     A namespace launch lock serializes selection, creation/publication and the
     private active-build publication boundary. New locks are acquired namespace
@@ -3510,14 +3512,17 @@ popup or automatic tutorial launch.
     presentation still requires the exact current EONW and component graph. A
     generation from a build with another EONW version is listed as
     incompatible, with the EONW version its replies carry, and this `eon` does
-    not inspect it. `eon window ls` reports its `stop` as available when that
-    version is EONW 37 or later, the first that answers the Reserved Stop, and
-    otherwise as unavailable, naming its version and how to quit it (below).
+    not inspect it. `eon window ls` reports its `stop` as available.
 
-    Every Stop of it, through `eon window stop`, `eon quit` or `eon quit
-    --all`, sends the Reserved Stop (below) after this `eon` asks any question
-    the command asks. Its live and busy terminals are unknown here, so
-    human-mode `eon window stop`, `eon quit` and `eon quit --all` always ask.
+    Only its committed record can establish its product. For one whose
+    product cannot be established, such as one without a record, `eon window
+    stop default`, `previous` and `all`, `eon quit` and `eon quit --all` send
+    no Stop and report it `stop-unavailable` with the `eon window stop ID`
+    command, which names its ID and sends the Reserved Stop. Every other Stop
+    of it, through `eon window stop`, `eon quit` or `eon quit --all`, sends
+    the Reserved Stop (below) after this `eon` asks any question the command
+    asks. Its live and busy terminals are unknown here, so human-mode `eon
+    window stop`, `eon quit` and `eon quit --all` always ask.
     They name the window by its ID as `eon window ls` shows it: `Quit window
     ID? It runs another Eon build, so its terminals are unknown. [y/N]`, or
     `Stop window ID? …` for `eon window stop`. Any other stoppable generation
@@ -3526,12 +3531,8 @@ popup or automatic tutorial launch.
     terminals are unknown. [y/N]` or `Quit <subject>? Its terminals are unknown.
     [y/N]`) and never claims `0 live terminals`.
 
-    A supervisor of EONW 36 or older predates the Reserved Stop and answers
-    it in its own EONW framing. Its Stop is `stop-unavailable`, sends nothing
-    when the listing already knows its version, names that version, and says
-    to quit it from inside its window: Alt+Shift+Q, or `eon quit` in one of
-    its terminals. A supervisor of EONW 37 or later that answers in its
-    versioned framing is `stop-failed`.
+    A supervisor that answers the Reserved Stop in its versioned framing is
+    `stop-failed`.
   - A generation records its active controlling `eon` executable as an opaque
     launch input. `eon window attach` uses
     this record as Delegation describes; commands use the same record and build
@@ -3586,10 +3587,10 @@ popup or automatic tutorial launch.
     directory before starting hosts. It precedes control-listener binding and
     session registration. The `eon` symlink is a projection of the committed
     record. Projection failure does not undo that record; missing/stale links
-    can be repaired from it only under the lifecycle lock. Record-aware reads
-    use its stored path even without the link; corruption or launcher None
-    never falls through to the link. Only an absent record uses existing
-    symlink Routing. Build and path are never combined from different sources.
+    can be repaired from it only under the lifecycle lock. Reads use its
+    stored path even without the link; an absent or corrupt record, or
+    launcher None, never falls through to the link. Build and path are never
+    combined from different sources.
 
     Compatible live G/creation/active identities must agree with the committed
     record; contradictions refuse automatic selection or execution, never mix
@@ -3599,9 +3600,9 @@ popup or automatic tutorial launch.
     launcher when needed and applying EON-C15's exact host validation under
     lifecycle ownership. The record is selection metadata, never host-management
     or signaling authority. Unknown/conflicting publication refuses recovery.
-    Missing record with surviving exact hosts continues EON-C15
-    recovery only under directory-generation==invoked-build, reports three
-    equal roles, and neither backfills identity nor guesses host launch facts.
+    Missing record with surviving hosts, pending pairs included, refuses
+    recovery before stopping any of them, and neither backfills identity nor
+    guesses host launch facts.
     Missing record with no surviving hosts may publish before fresh startup.
     eonbase writes no identity. In-place Update remains planned.
 
@@ -3680,12 +3681,10 @@ popup or automatic tutorial launch.
     `eon` runs that build's recorded `eon` as `window attach ID` in the
     generation's namespace (`EON_WINDOW_RUNTIME_DIR` set to an independent
     window's root, else unset), with `EON_ATTACH_DELEGATED` set to the
-    generation. For a record-aware default-namespace window ID is its full
-    lifetime hex; an absent record retains `default` for the old build-derived
-    layout. An independent window uses its window ID. The marker must name a
-    lifetime whose recorded active build equals the executing build (or whose
-    directory equals that build when the record is absent), and the named
-    window must hold that lifetime. Then `eon window attach ID` presents
+    generation. For a default-namespace window ID is its full lifetime hex.
+    An independent window uses its window ID. The marker must name a
+    lifetime whose recorded active build equals the executing build, and the
+    named window must hold that lifetime. Then `eon window attach ID` presents
     only that generation. Any other value, or a window that does not run it,
     is invalid (exit 2) and sends nothing: the marker narrows the named
     window and never selects another, so a delegated attach reaches only its
@@ -4969,6 +4968,7 @@ popup or automatic tutorial launch.
   eon-overseer) by `eon-fv1j0`: `window new` takes EON-C18's launch flags.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: current EONW for the running-window summary.
   Amended on 2026-12-05 (approved by eon-chief under LOCAL) by `eon-wfh4z`: non-live `eon window ls` rows print `-` for live terminals and emit `null` for `terminals` and `terminal_inventory`.
+  Amended on 2026-12-06 (approved by Lucca under eon-57jc3; Chief ruling 2026-12-06 19:24 BRT) by `eon-57jc3.3`: `default`, `previous` and `all` send no Stop to a window whose product EON-C11 cannot establish.
 - **Consumer:** A full-Eon user on native x86_64 Linux Wayland.
 - **Trigger:** `eon window new [--dir DIR] [--no-anima]`, the desktop
   launcher's New Eon Window action, or Venus's Alt+Shift+N shortcut.
@@ -5092,8 +5092,11 @@ popup or automatic tutorial launch.
   last: the window whose supervisor validates the calling terminal, whichever
   build started it. Outside Eon `default` counts as the caller's. Inside Eon,
   when no single supervisor validates the calling terminal, they refuse with
-  `unknown-caller` (exit 3) and send no Stop. `eon quit --all`
-  covers the same windows as `all` (EON-C11). Human mode asks before each
+  `unknown-caller` (exit 3) and send no Stop. `default`, `previous` and `all`
+  send no Stop to a window whose product EON-C11 cannot establish, such as
+  one of another EONW without a committed record, and report it
+  `stop-unavailable` with the `eon window stop ID` command that stops it.
+  `eon quit --all` covers the same windows as `all` (EON-C11). Human mode asks before each
   window, under EON-C11's Stop rules. Piped confirmations remain available to
   later windows, one answer per prompt. With `--json`, `eon window stop` asks
   for no confirmation and prints one JSON array holding one `{"window": ID,

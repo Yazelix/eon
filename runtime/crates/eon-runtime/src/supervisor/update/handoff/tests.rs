@@ -4,7 +4,7 @@ use super::*;
 use crate::launch_environment::WAYLAND_SOCKET;
 use crate::{
     attention::Attention,
-    control::{StopAnswer, connect_control, send_stop_on, socket_identity},
+    control::{connect_control, send_stop_on, socket_identity},
     scrollback::Snapshots,
     session_registry::Registry,
     sessions::{self, FailedStarts},
@@ -819,10 +819,7 @@ echo '{{}}'
     fn stop(&mut self) {
         let answer = send_stop_on(connect_control(&self.path("eon.sock")).unwrap(), LIFE).unwrap();
         assert!(
-            matches!(
-                answer,
-                StopAnswer::Reply(eon_workspace_protocol::stop::Reply::Stopped { .. })
-            ),
+            matches!(answer, eon_workspace_protocol::stop::Reply::Stopped { .. }),
             "{answer:?}"
         );
         self.wait();

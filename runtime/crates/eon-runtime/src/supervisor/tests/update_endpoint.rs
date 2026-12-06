@@ -91,6 +91,7 @@ impl Window {
         inputs.orbit = std::env::var_os("ORBIT_BIN")
             .expect("ORBIT_BIN names the Orbit to run")
             .into();
+        crate::generation::record_launcher(&inputs, &runtime).unwrap();
         let log = DiagnosticLog::open_in(Ok(root.join("orbit-logs")), &generation, "eon");
         let live = super::super::start_orbit(
             &inputs,
@@ -242,9 +243,7 @@ impl Window {
         );
         if !matches!(
             stopped,
-            Ok(control::StopAnswer::Reply(
-                eon_workspace_protocol::stop::Reply::Stopped { .. }
-            ))
+            Ok(eon_workspace_protocol::stop::Reply::Stopped { .. })
         ) {
             self.fail("Stop was not answered");
         }
@@ -371,13 +370,10 @@ fn a_real_window_answers_inspect_and_keeps_serving_eonw() {
     assert_eq!(window.state(), before, "refusals change nothing");
     // An unreadable identity record refuses; it is not "no launcher".
     let record = window.runtime.join("identity");
-    let kept = fs::read(&record).ok();
+    let kept = fs::read(&record).unwrap();
     fs::write(&record, b"not an identity record").unwrap();
     let refused = update::inspect(&window.runtime, Instant::now() + Duration::from_secs(10));
-    match kept {
-        Some(bytes) => fs::write(&record, bytes).unwrap(),
-        None => fs::remove_file(&record).unwrap(),
-    }
+    fs::write(&record, kept).unwrap();
     assert!(
         matches!(
             refused,

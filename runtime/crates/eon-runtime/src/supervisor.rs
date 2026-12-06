@@ -246,7 +246,7 @@ pub(super) fn launch_current(
             .transpose()?;
         let generation = match (target.as_deref(), &namespace_lock) {
             (Some(id), _) => {
-                if super::generation::active_build(&root, id)? != build {
+                if super::generation::active_build(&root, id)?.as_ref() != Some(&build) {
                     return Err(format!("lifetime {id} is not controlled by build {build}"));
                 }
                 if let Some(lock) = &namespace_lock {
@@ -1291,8 +1291,18 @@ fn supervise(
     let venus = &inputs.venus;
     let retained_identity = if mode == LaunchMode::Workspace {
         let identity = Identity::read(runtime)?;
-        if let Some(identity) = &identity {
-            identity.require_build(&build)?;
+        match &identity {
+            Some(identity) => identity.require_build(&build)?,
+            // Only a fresh lifetime publishes its record; survivors, pending
+            // pairs included, never have one inferred (EON-C11).
+            None => {
+                let deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT;
+                if !untracked_runs(runtime, mode, generation, &[], deadline)?.is_empty() {
+                    return Err(format!(
+                        "lifetime {generation} has surviving terminals but no committed identity"
+                    ));
+                }
+            }
         }
         identity
     } else {
@@ -1355,16 +1365,14 @@ fn supervise(
         log.orbit_directory().ok(),
         Instant::now() + SESSION_CLEANUP_TIMEOUT,
     )?;
-    let persisted =
-        mode == LaunchMode::Workspace && (retained_identity.is_some() || sessions.is_empty());
     let identity = match retained_identity {
         Some(identity) => identity,
-        None if mode == LaunchMode::Workspace && sessions.is_empty() => {
-            record_launcher(inputs, runtime)?
-        }
+        None if mode == LaunchMode::Workspace => record_launcher(inputs, runtime)?,
         None => Identity::initial(generation, &build, None),
     };
-    if persisted && let Err(error) = identity.project_launcher(runtime) {
+    if mode == LaunchMode::Workspace
+        && let Err(error) = identity.project_launcher(runtime)
+    {
         log.note(&error);
     }
     // Declared after the lifecycle lock and before the listener: teardown stays locked.
@@ -7255,6 +7263,7 @@ mod tests {
             script(&root.join("venus"), ADMITTED_VENUS);
             let mut inputs = crate::fixtures::inputs();
             inputs.orbit = std::env::var_os("ORBIT_BIN").unwrap().into();
+            super::record_launcher(&inputs, &runtime).unwrap();
             let log = DiagnosticLog::open_in(Ok(root.join("orbit-logs")), &generation, "eon");
             let live = super::start_orbit(
                 &inputs,
@@ -7411,7 +7420,7 @@ mod tests {
                 control::send_stop_on(UnixStream::connect(&socket).unwrap(), &generation).unwrap();
             assert!(matches!(
                 stopped,
-                control::StopAnswer::Reply(eon_workspace_protocol::stop::Reply::Stopped { .. })
+                eon_workspace_protocol::stop::Reply::Stopped { .. }
             ));
             let output = child.wait_with_output().unwrap();
             assert!(
@@ -7444,7 +7453,7 @@ mod tests {
     }
 
     #[test]
-    fn refused_venus_admission_preserves_recovered_terminals_for_later_attach() {
+    fn refused_startups_preserve_recovered_terminals_for_later_attach() {
         use crate::control;
         use rustix::process::test_kill_process;
 
@@ -7470,7 +7479,6 @@ mod tests {
         let runtime = root.join("a").join(&generation);
         prepare_runtime(&runtime).unwrap();
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
-        super::record_launcher(&inputs, &runtime).unwrap();
         let log = DiagnosticLog::open_in(Ok(root.join("orbit-logs")), &generation, "eon");
 
         let mut cleanup = ReapOnDrop(Vec::new());
@@ -7536,42 +7544,69 @@ mod tests {
                 .unwrap()
         };
 
-        // First replacement supervisor: Venus fails startup admission.
+        // A refused replacement supervisor leaves every terminal running.
+        let refuse = |refusal: &str| {
+            let output = spawn_supervisor().wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let result = fs::read_to_string(root.join("startup-result")).unwrap();
+            assert!(
+                result.contains(refusal),
+                "expected {refusal:?}, got: {result}"
+            );
+            for &(number, ref endpoint, orbit, shell_pid) in &expected {
+                assert!(
+                    test_kill_process(Pid::from_raw(orbit).unwrap()).is_ok(),
+                    "terminal-{number} Orbit PID {orbit} died on {refusal:?}"
+                );
+                assert!(
+                    test_kill_process(Pid::from_raw(shell_pid).unwrap()).is_ok(),
+                    "terminal-{number} PTY shell PID {shell_pid} died on {refusal:?}"
+                );
+                assert!(
+                    endpoint.exists(),
+                    "terminal-{number} endpoint disappeared on {refusal:?}"
+                );
+            }
+        };
+
+        // EON-C11: surviving terminals without a committed identity refuse
+        // recovery and are never backfilled, first as pending pairs that
+        // recovery would stop, then as committed panes.
+        for pending in [true, false] {
+            for (_, endpoint, ..) in &expected {
+                if pending {
+                    sessions::mark_pending_pair(endpoint).unwrap();
+                } else {
+                    sessions::settle_pending_pair(endpoint).unwrap();
+                }
+            }
+            refuse(&format!(
+                "lifetime {generation} has surviving terminals but no committed identity"
+            ));
+            assert!(
+                !runtime.join("identity").exists(),
+                "refused recordless recovery backfilled the identity (pending: {pending})"
+            );
+        }
+
+        // With the identity committed, Venus fails startup admission.
+        super::record_launcher(&inputs, &runtime).unwrap();
         script(
             &root.join("venus"),
             "#!/bin/sh\necho 'missing Wayland display' >&2\nexit 1\n",
         );
-        let output = spawn_supervisor().wait_with_output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let failure = fs::read_to_string(root.join("startup-result")).unwrap();
-        assert!(
-            failure.contains("cannot admit Eon Desktop presentation"),
-            "expected startup admission refusal, got: {failure}"
-        );
+        refuse("cannot admit Eon Desktop presentation");
         assert!(
             runtime.join("identity").exists(),
             "generation identity must survive refused admission"
         );
-        for &(number, ref endpoint, orbit, shell_pid) in &expected {
-            assert!(
-                test_kill_process(Pid::from_raw(orbit).unwrap()).is_ok(),
-                "terminal-{number} Orbit PID {orbit} died on refused admission"
-            );
-            assert!(
-                test_kill_process(Pid::from_raw(shell_pid).unwrap()).is_ok(),
-                "terminal-{number} PTY shell PID {shell_pid} died on refused admission"
-            );
-            assert!(
-                endpoint.exists(),
-                "terminal-{number} endpoint disappeared on refused admission"
-            );
-        }
 
-        // Second replacement supervisor: Venus admits and recovers the exact same PTYs and text.
+        // Venus admits, and the supervisor recovers the exact same PTYs and
+        // text: both refused starts left the terminals answering.
         script(&root.join("venus"), ADMITTED_VENUS);
         let mut child = spawn_supervisor();
         let socket = runtime.join("eon.sock");
@@ -7636,7 +7671,7 @@ mod tests {
             control::send_stop_on(UnixStream::connect(&socket).unwrap(), &generation).unwrap();
         assert!(matches!(
             stopped,
-            control::StopAnswer::Reply(eon_workspace_protocol::stop::Reply::Stopped { .. })
+            eon_workspace_protocol::stop::Reply::Stopped { .. }
         ));
         let output = child.wait_with_output().unwrap();
         assert!(
@@ -7847,7 +7882,7 @@ mod tests {
         );
         assert!(matches!(
             control::send_stop_on(UnixStream::connect(socket).unwrap(), generation).unwrap(),
-            control::StopAnswer::Reply(eon_workspace_protocol::stop::Reply::Stopped { .. })
+            eon_workspace_protocol::stop::Reply::Stopped { .. }
         ));
         assert_eq!(supervisor.join().unwrap().unwrap(), None);
         fs::write(registry_root.join(".tmp-test-release"), b"release").unwrap();
@@ -8000,7 +8035,7 @@ mod tests {
         }
         assert!(matches!(
             stop.join().unwrap().unwrap(),
-            control::StopAnswer::Reply(eon_workspace_protocol::stop::Reply::Stopped { .. })
+            eon_workspace_protocol::stop::Reply::Stopped { .. }
         ));
         assert!(state.stopping.is_some());
         fs::write(registry_root.join(".tmp-test-release"), b"release").unwrap();

@@ -20,9 +20,6 @@ pub const MAX_REPLY_BYTES: usize = HEADER_BYTES + 64 * 1024;
 /// The most terminals one Stopped reply names.
 pub const MAX_TERMINALS: usize = 256;
 
-/// The first EONW revision whose supervisors answer the Reserved Stop; a
-/// supervisor of an older revision answers it in its own framing.
-pub const FIRST_VERSION: u16 = 37;
 const MAGIC: &[u8; 4] = b"EONW";
 const RESERVED_VERSION: u16 = 0;
 const REQUEST: u8 = 1;

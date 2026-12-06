@@ -1,7 +1,7 @@
 use super::cli::Inputs;
 use super::control::{
-    CONTROL_TIMEOUT, ControlResponse, EndpointFailure, EndpointFailureKind, Error, StopAnswer,
-    connect_control, failure, probe_generation_runtime, probe_generation_runtime_from,
+    CONTROL_TIMEOUT, ControlResponse, EndpointFailure, EndpointFailureKind, Error, connect_control,
+    failure, probe_generation_runtime, probe_generation_runtime_from,
     probe_generation_runtime_until, remove_stale_socket, report_failure, send_action_from_until,
     send_stop_on, socket_identity, socket_identity_from, write_stdout,
 };
@@ -64,8 +64,6 @@ pub(super) fn generation_directory(root: &Path, generation: &str) -> PathBuf {
     root.join("generations").join(generation)
 }
 
-/// Projection of the active launcher; recordless generations use the link directly.
-const LAUNCHER: &str = "eon";
 /// Set on a delegated attach to the generation it presents, and removed from
 /// everything Eon starts.
 pub(super) use eon_workspace_protocol::launch::DELEGATION_MARKER;
@@ -83,14 +81,10 @@ struct Delegation {
 
 /// The delegated attach of `generation` in namespace `root`.
 fn delegation(root: &Path, generation: &str) -> Delegation {
-    let window = runtime_window(root).unwrap_or_else(|| DEFAULT_WINDOW.into());
-    let argument = if is_default_namespace(root)
-        && Identity::read(&generation_directory(root, generation))
-            .is_ok_and(|record| record.is_some())
-    {
+    let argument = if is_default_namespace(root) {
         generation[3..].to_owned()
     } else {
-        window
+        runtime_window(root).unwrap_or_else(|| DEFAULT_WINDOW.into())
     };
     Delegation {
         window: (!is_default_namespace(root)).then(|| root.to_owned()),
@@ -123,7 +117,8 @@ pub(super) fn delegated_generation(inputs: &Inputs) -> Result<Option<String>, Er
     let generation = value.to_str().filter(|value| valid_generation(value));
     let current = current_generation(inputs)?;
     if !generation.is_some_and(|generation| {
-        active_build(&runtime_directory("eon"), generation).is_ok_and(|build| build == current)
+        active_build(&runtime_directory("eon"), generation)
+            .is_ok_and(|build| build.as_ref() == Some(&current))
     }) {
         return Err(Error::usage(format!(
             "{DELEGATION_MARKER} does not name a lifetime controlled by this Eon's build; nothing was sent"
@@ -306,24 +301,17 @@ pub(super) fn cleanup_metadata(runtime: &Path) -> Result<(), String> {
     fs::remove_dir(runtime).map_err(|error| format!("cannot remove {}: {error}", runtime.display()))
 }
 
+/// The active `eon` that lifetime `runtime`'s committed identity records.
 fn recorded_launcher(runtime: &Path) -> Option<PathBuf> {
-    match Identity::read(runtime) {
-        Ok(Some(identity)) => return identity.active_launcher,
-        Err(error) => {
+    Identity::read(runtime)
+        .unwrap_or_else(|error| {
             eprintln!(
                 "cannot read private identity in {}: {error}",
                 runtime.display()
             );
-            return None;
-        }
-        Ok(None) => {}
-    }
-    let link = runtime.join(LAUNCHER);
-    let metadata = fs::symlink_metadata(&link).ok()?;
-    if !metadata.file_type().is_symlink() || metadata.uid() != effective_uid() {
-        return None;
-    }
-    fs::read_link(link).ok().filter(|eon| eon.is_absolute())
+            None
+        })?
+        .active_launcher
 }
 
 fn is_default_namespace(root: &Path) -> bool {
@@ -961,9 +949,10 @@ impl InventoryInspection {
     }
 }
 
-/// Every generation of the window at `root`, current first. With
-/// `remove_dead`, a dead generation's socket, launcher record and directory
-/// are removed once its lifecycle lock is free.
+/// Every generation at `root`, the one named `current` first, as eonbase
+/// names each after its build (EON-C12). With `remove_dead`, a dead
+/// generation's socket, launcher record and directory are removed once its
+/// lifecycle lock is free.
 fn discover_generations(
     inputs: &Inputs,
     root: &Path,
@@ -1019,14 +1008,6 @@ fn discover_generations_until(
             ));
         }
     }
-    for record in &mut records {
-        record.kind = if record.active_build.as_deref().unwrap_or(&record.id) == current {
-            "current"
-        } else {
-            "previous"
-        };
-    }
-    records.sort_by_key(|record| !record.current());
     Ok(records)
 }
 
@@ -1305,27 +1286,11 @@ fn inspect_generation(
             let mut record = failed_generation(id, kind, runtime.clone(), error);
             if cleanup && record.state == "incompatible" {
                 record.launcher = recorded_launcher(&runtime);
-                // Only full Eon published the launcher in the audited EONW range.
-                if matches!(&identity, Ok(None))
-                    && matches!(record.workspace_protocol, Some(19..=51))
-                    && record.launcher.is_some()
-                {
-                    record.mode = Some(LaunchMode::Workspace);
-                }
-                // From the first Reserved Stop on, every supervisor answers it,
-                // whatever its EONW, so no build is needed to stop it (EON-C11).
-                record.stop = match record.workspace_protocol {
-                    Some(version) if version < stop::FIRST_VERSION => Availability {
-                        available: false,
-                        reason: format!(
-                            "supervisor uses EONW {version}, which predates the reserved Stop; \
-                             {QUIT_FROM_INSIDE}"
-                        ),
-                    },
-                    _ => Availability {
-                        available: true,
-                        reason: "stop sends the reserved Stop".into(),
-                    },
+                // Every supervisor answers the Reserved Stop, whatever its
+                // EONW, so no build is needed to stop it (EON-C11).
+                record.stop = Availability {
+                    available: true,
+                    reason: "stop sends the reserved Stop".into(),
                 };
             }
             if remove_dead
@@ -1734,14 +1699,19 @@ pub(super) fn running_generations_until(
     remove_dead: bool,
     inspection: InventoryInspection,
 ) -> Result<Vec<GenerationRecord>, String> {
-    let mut records = discover_generations_until(
-        inputs,
-        root,
-        &current_generation(inputs)?,
-        remove_dead,
-        inspection,
-    )?;
+    let current = current_generation(inputs)?;
+    let mut records = discover_generations_until(inputs, root, &current, remove_dead, inspection)?;
     records.retain(GenerationRecord::running_window);
+    // A window's lifetime is current only when this build is its known
+    // active build; its directory name says nothing (EON-C11).
+    for record in &mut records {
+        record.kind = if record.active_build.as_ref() == Some(&current) {
+            "current"
+        } else {
+            "previous"
+        };
+    }
+    records.sort_by_key(|record| !record.current());
     Ok(records)
 }
 
@@ -1795,12 +1765,12 @@ pub(super) fn window_generation(inputs: &Inputs, id: &str, root: &Path) -> Resul
     }
 }
 
-/// A committed record classifies a lifetime; absent records retain build-derived identity.
-pub(super) fn active_build(root: &Path, generation: &str) -> Result<String, String> {
+/// The active build that a lifetime's committed record names; none before
+/// the record exists.
+pub(super) fn active_build(root: &Path, generation: &str) -> Result<Option<String>, String> {
     let runtime = generation_directory(root, generation);
     validate_private_directory(&runtime)?;
-    Ok(Identity::read(&runtime)?
-        .map_or_else(|| generation.into(), |identity| identity.active_build))
+    Ok(Identity::read(&runtime)?.map(|identity| identity.active_build))
 }
 
 fn preferred_generation<'a>(current: &str, candidates: &[(&'a str, &str)]) -> Option<&'a str> {
@@ -1824,7 +1794,8 @@ pub(super) fn preferred_window_generation<'a>(
         .iter()
         .map(|id| {
             if valid_generation(id) {
-                active_build(root, id)
+                // A lifetime without its record yet has no active build.
+                active_build(root, id).map(Option::unwrap_or_default)
             } else {
                 Ok(id.clone())
             }
@@ -2003,45 +1974,21 @@ pub(super) fn stop_generation(
         );
     }
     match send_stop_on(stream, target) {
-        Ok(StopAnswer::Reply(stop::Reply::Stopped {
+        Ok(stop::Reply::Stopped {
             generation,
             terminals,
-        })) if generation == target => report_stopped(&generation, &terminals, json, &subject),
-        Ok(StopAnswer::Reply(stop::Reply::Failure { code, detail })) => {
+        }) if generation == target => report_stopped(&generation, &terminals, json, &subject),
+        Ok(stop::Reply::Failure { code, detail }) => {
             report_failure(&Failure { code, detail }, json)
         }
-        Ok(StopAnswer::Reply(stop::Reply::Stopped { .. })) => report_failure(
+        Ok(stop::Reply::Stopped { .. }) => report_failure(
             &failure(
                 "stop-failed",
                 "supervisor returned the wrong EONW result for stop",
             ),
             json,
         ),
-        Ok(StopAnswer::Predates(version)) => report_failure(
-            &failure(
-                "stop-unavailable",
-                format!(
-                    "{subject} runs EONW {version}, which predates the reserved Stop; {}",
-                    predates_advice(ask)
-                ),
-            ),
-            json,
-        ),
         Err(error) => report_failure(&failure("stop-failed", error.detail), json),
-    }
-}
-
-/// How to end a window whose supervisor predates the Reserved Stop: from
-/// inside it, since only its own build reaches it and an older `eon` takes no
-/// `window attach ID`.
-const QUIT_FROM_INSIDE: &str =
-    "quit it from inside its window: Alt+Shift+Q, or `eon quit` in one of its terminals";
-
-/// What to do with a generation whose supervisor predates the Reserved Stop.
-fn predates_advice(ask: &Ask) -> &'static str {
-    match ask {
-        Ask::Stop => "stop it with the build that started it",
-        Ask::StopWindow(_) | Ask::Quit { .. } => QUIT_FROM_INSIDE,
     }
 }
 
@@ -2803,7 +2750,10 @@ mod tests {
             generation: generation.into(),
             arguments: ["window", "attach", id].map(str::to_owned).to_vec(),
         };
-        assert_eq!(delegation(&default, generation), expected(None, "default"));
+        assert_eq!(
+            delegation(&default, generation),
+            expected(None, &generation[3..])
+        );
         assert_eq!(
             delegation(&window, generation),
             expected(Some(&window), "0000abcd")

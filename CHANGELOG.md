@@ -37,6 +37,14 @@ names the old key and its replacement.
   `--cursor-effect-v1` and `--cursor-trail-color-v1` (use
   `--cursor-trail-color` and `--cursor-trail-duration-v1`, where `0` keeps the
   cursor static); and `eon-orbit serve` requires `--` before its command.
+- Removed support for windows of Eon 0.1.20 or older, which predate the
+  Reserved Stop. Their Stop is now `stop-failed`; quit them from inside the
+  window. Full-Eon lifetimes without a committed `identity` record (Eon 0.1.27
+  or older) are no longer selected, attached, routed through their `eon` link,
+  recovered or listed as `current`. One of another EONW stops only through
+  `eon window stop ID`: `eon window stop default`, `previous` and `all`,
+  `eon quit` and `eon quit --all` report it `stop-unavailable` and name that
+  command (EON-C11, EON-C23, `eon-57jc3.3`).
 - `eon tutor` marks a presented lesson read only after its output is delivered,
   so a closed pipe or failed write adds no read mark for the lesson being
   presented (EON-C10, `eon-t3kkz`).

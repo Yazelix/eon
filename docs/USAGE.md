@@ -469,8 +469,8 @@ way with `Quit window NAME?`; when several run, it lists each by its ID
 and name with the `eon window stop ID` command that stops it, or
 `cannot stop: REASON` when this `eon` cannot stop it, and stops nothing. The
 listing includes each window's state and live terminal count; an
-uninspectable count is `unknown`. If Quit cannot establish a peer's product, it
-refuses and shows the named Stop command or why Stop is unavailable. The
+uninspectable count is `unknown`. If Quit cannot establish a peer's product,
+as for a window of another EONW without its identity record, it refuses and shows the named Stop command or why Stop is unavailable. The
 `default` Stop alias also refuses an unidentified target. `eon quit --all`,
 `eon window stop previous` and `eon window stop all` report those refusals and
 continue with identified windows. `eon quit --all` asks for each as `eon quit` does.
@@ -484,18 +484,13 @@ A generation from a build with another EONW version is listed as incompatible;
 Stop, one message that every Eon build from 0.1.21 on answers, whether or not
 that build is still installed. In human mode they always ask first, as in
 `Quit window 3f9a? It runs another Eon build, so its terminals are
-unknown. [y/N]`, because this `eon` cannot see its terminals. A window of
-Eon 0.1.20 or older predates the Reserved Stop: `eon window ls` shows its
-Stop as unavailable, and its Stop fails with `stop-unavailable` and says to
-quit it from inside its window, with Alt+Shift+Q or `eon quit` in one of its
-terminals. Each lifetime
+unknown. [y/N]`, because this `eon` cannot see its terminals. Each lifetime
 records its active controlling build's `eon`, and `eon window ls --json` lists it as the
 `executable` of a window this `eon` cannot present. `eon window attach ID`
 presents such a window by running that build's `eon` as `window attach ID`,
-with `EON_ATTACH_DELEGATED` naming the lifetime. A record-aware window in the
-default namespace uses its full lifetime hex as ID. The marker must select that
-exact lifetime and its active build must equal the executing build; without a
-record the old build-derived directory must equal that build. Any other value
+with `EON_ATTACH_DELEGATED` naming the lifetime. A window in the default
+namespace uses its full lifetime hex as ID. The marker must select that exact
+lifetime and its active build must equal the executing build. Any other value
 exits 2 and sends nothing, and Eon never passes the marker to what it starts.
 An Eon 0.1.18 or older `eon` takes another form, which this release rejects,
 so it cannot attach a window of this release. Generations started before Eon

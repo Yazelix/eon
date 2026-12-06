@@ -62,6 +62,7 @@ fn namespace_launch_recovers_only_its_active_build_and_refuses_ambiguity() {
     // Equal roles from the existing build-derived baseline remain valid.
     let older = generation_directory(&root, C);
     prepare_runtime(&older).unwrap();
+    assert_eq!(lock.select(C).unwrap(), None, "a recordless lifetime");
     Identity::initial(C, C, None).publish(&older).unwrap();
     assert_eq!(lock.select(C).unwrap().as_deref(), Some(C));
     let second = generation_directory(&root, "g1-44444444444444444444444444444444");
@@ -269,6 +270,11 @@ fn active_publication_refuses_lifetime_creation_and_stale_record_changes() {
 fn identity_record_is_launcher_authority() {
     let (_root, runtime) = runtime();
     symlink("/decoy", runtime.join("eon")).unwrap();
+    assert_eq!(
+        recorded_launcher(&runtime),
+        None,
+        "a link without its record"
+    );
     let mut failures = Vec::new();
     for path in [
         None,

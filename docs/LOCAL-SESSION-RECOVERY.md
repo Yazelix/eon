@@ -288,11 +288,9 @@ another run merely because the old target vanished.
 ### Damaged, missing or over-capacity checkpoint
 
 Checkpoint recovery depends on the private-record writer (`eon-t3fyd.14`).
-A missing private record with surviving hosts retains approved C15 exact-run
-recovery while allocation is build-derived and the targeted directory generation
-equals the invoked build digest. Do not backfill the record or guess per-host
-provenance. That preserves existing flat recovery, not checkpoint interpretation
-or replacement. For checkpoint recovery, require the checkpoint's `active_build`
+A missing private record with surviving hosts, pending pairs included,
+refuses all recovery before stopping any host (EON-C11) and leaves the hosts
+running; do not backfill the record or guess per-host provenance. For checkpoint recovery, require the checkpoint's `active_build`
 to equal **both** the reader's build and the independently validated private
 `identity.active_build`. Any disagreement refuses with exit 1,
 `checkpoint-build-mismatch`, reporting all three build identities, and leaves
@@ -307,11 +305,11 @@ here would let one changed byte block recovery permanently. Among header
 identity checks, only the active-build mismatch above leaves the checkpoint
 untouched.
 A corrupt or ambiguous private identity refuses checkpoint recovery with exit 1,
-`checkpoint-unavailable`, without guessing. A missing one takes only the flat
-path above, under its stated build-derived preconditions. Once lifetimes allocate
-independently of build (in-place update S2b, `eon-t3fyd.3`), crash recovery admits
-the **recorded active build**, even when `created_build` differs; generation is
-a lifetime, not a build digest. This grants no cross-build takeover.
+`checkpoint-unavailable`, without guessing. A missing one refuses all
+recovery, as above. Once lifetimes allocate independently of build (in-place
+update S2b, `eon-t3fyd.3`), crash recovery admits the **recorded active build**,
+even when `created_build` differs; generation is a lifetime, not a build digest.
+This grants no cross-build takeover.
 
 When degraded recovery replaces a valid, owned checkpoint with fresh flat
 topology, create a same-directory hard link named
@@ -511,8 +509,7 @@ No new contract ID is allocated. Existing proofs keep their recorded scope.
 
 All rows are **NOT RUN**. Documentation review does not prove runtime behavior.
 Checkpoint cases require the landed and validated `eon-t3fyd.14` private
-identity writer; its absence only permits the explicitly limited legacy flat
-path above, not a checkpoint implementation or acceptance pass.
+identity writer.
 Implementation records exact revision/component/protocol versions, isolated
 installed platform, commands, artifacts and observed identities/counters.
 
@@ -531,7 +528,7 @@ installed platform, commands, artifacts and observed identities/counters.
 | R11 | Registry pending/failure/retry preserves exact IDs and old registrations; extras follow originals; failed/pending registration with a successfully written fresh checkpoint still refuses Start while existing terminals remain usable; only exact registration confirmation opens Start; lost launch-directory evidence cannot certify C42 worktree non-use |
 | R12 | Inspect/list, initial/gap/live C39 projection and exit codes agree; null stopped endpoints, distinct diagnostics, fresh STREAM and no event/input replay |
 | R13 | Shared v1 envelope review with Update owners; unknown optional section survives a rewrite unchanged; unknown required section/version refuses without touching the file; checkpoint/reader/private-record active-build disagreement refuses without preserve-and-replace; creation A / active B once lifetimes allocate independently of build (in-place update S2b, `eon-t3fyd.3`) admits reader B and refuses reader A; independent Update transition/dedup proofs remain pending and cannot be claimed by 2b proof |
-| R14 | Missing private identity retains only eligible legacy flat recovery without checkpoint read/replacement; corrupt/ambiguous private identity refuses; with a matching active build, a namespace/generation/creation-build conflict is damage (R10) and takes preserve-and-fresh with the conflicting field named, never refuse-untouched |
+| R14 | Missing private identity with surviving hosts, pending pairs included, refuses recovery, backfills nothing and leaves every host running; corrupt/ambiguous private identity refuses; with a matching active build, a namespace/generation/creation-build conflict is damage (R10) and takes preserve-and-fresh with the conflicting field named, never refuse-untouched |
 | R15 | Malformed selection rejects the checkpoint; valid selection lost during reconciliation uses deterministic fallback without input redirection; malformed encodings, lengths, presence/kind tags, ID grammars and pin/tag bounds reject; unknown optional sections survive every successful rewrite byte-for-byte |
 
 ## Reference and verification notes

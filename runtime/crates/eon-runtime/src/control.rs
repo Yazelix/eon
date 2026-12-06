@@ -355,21 +355,12 @@ fn read_response(
     .map_err(protocol_endpoint_failure)
 }
 
-/// What a supervisor answered the Reserved Stop.
-#[derive(Debug, PartialEq)]
-pub(super) enum StopAnswer {
-    Reply(stop::Reply),
-    /// A reply in the framing of this EONW version, whose supervisor
-    /// predates the Reserved Stop and stopped nothing.
-    Predates(u16),
-}
-
 /// Sends the Reserved Stop of `generation` on `stream` (EON-C11). The reply's
 /// first six bytes say whether its supervisor answered it.
 pub(super) fn send_stop_on(
     stream: UnixStream,
     generation: &str,
-) -> Result<StopAnswer, EndpointFailure> {
+) -> Result<stop::Reply, EndpointFailure> {
     send_stop_until(stream, generation, Instant::now() + STOP_TIMEOUT)
 }
 
@@ -377,7 +368,7 @@ fn send_stop_until(
     mut stream: UnixStream,
     generation: &str,
     deadline: Instant,
-) -> Result<StopAnswer, EndpointFailure> {
+) -> Result<stop::Reply, EndpointFailure> {
     let request = stop::encode_request(generation).map_err(|error| {
         EndpointFailure::new(
             EndpointFailureKind::InvalidAction,
@@ -395,9 +386,6 @@ fn send_stop_until(
     };
     match stop::version(&reply) {
         Some(_) if stop::is_reserved(&reply) => {}
-        Some(version) if version < stop::FIRST_VERSION => {
-            return Ok(StopAnswer::Predates(version));
-        }
         Some(version) => {
             return Err(EndpointFailure::new(
                 EndpointFailureKind::Corrupt,
@@ -417,9 +405,7 @@ fn send_stop_until(
     let length = stop::reply_len(&reply).map_err(invalid)?;
     reply.resize(length, 0);
     read_until(&mut stream, &mut reply[stop::HEADER_BYTES..], deadline)?;
-    stop::decode_reply(&reply)
-        .map(StopAnswer::Reply)
-        .map_err(invalid)
+    stop::decode_reply(&reply).map_err(invalid)
 }
 
 fn write_until(
@@ -482,20 +468,10 @@ fn protocol_endpoint_failure(error: ProtocolError) -> EndpointFailure {
     match error {
         ProtocolError::UnsupportedVersion { version } => EndpointFailure::incompatible(
             version,
-            if version < stop::FIRST_VERSION {
-                format!(
-                    "supervisor uses EONW {version}, this Eon uses EONW {VERSION}; it \
-                     predates the reserved Stop, so the Eon build that started it can \
-                     attach it and it is quit from inside its window"
-                )
-            } else {
-                format!(
-                    "supervisor uses EONW {version}, this Eon uses EONW {VERSION}; the \
-                     Eon build that started it can attach it, and any Eon build of EONW \
-                     {} or later can stop it",
-                    stop::FIRST_VERSION
-                )
-            },
+            format!(
+                "supervisor uses EONW {version}, this Eon uses EONW {VERSION}; the Eon \
+                 build that started it can attach it, and this Eon sends it the Reserved Stop"
+            ),
         ),
         _ => EndpointFailure::new(
             EndpointFailureKind::Corrupt,
@@ -1518,10 +1494,10 @@ mod tests {
                 if stopping {
                     assert_eq!(
                         super::send_stop_until(stream, GENERATION, deadline).unwrap(),
-                        super::StopAnswer::Reply(eon_workspace_protocol::stop::Reply::Stopped {
+                        eon_workspace_protocol::stop::Reply::Stopped {
                             generation: GENERATION.into(),
                             terminals: Vec::new(),
-                        })
+                        }
                     );
                 } else {
                     let request = super::prepare_action(
@@ -1663,11 +1639,10 @@ mod tests {
         );
     }
 
-    /// A versioned reply to the Reserved Stop names its supervisor's EONW:
-    /// below the first that answers the Reserved Stop it predates it, and
-    /// from that one on it is no Stop result.
+    /// A versioned reply to the Reserved Stop names its supervisor's EONW
+    /// and is no Stop result.
     #[test]
-    fn a_versioned_stop_reply_predates_only_below_the_first_reserved_stop() {
+    fn a_versioned_stop_reply_is_no_stop_result() {
         use eon_workspace_protocol::stop;
         const GENERATION: &str = "g1-0123456789abcdef0123456789abcdef";
         let answer = |version: u16| {
@@ -1687,11 +1662,7 @@ mod tests {
             server.join().unwrap();
             answer
         };
-        let last = stop::FIRST_VERSION - 1;
-        assert!(
-            matches!(answer(last), Ok(super::StopAnswer::Predates(version)) if version == last)
-        );
-        for version in [stop::FIRST_VERSION, super::VERSION + 1] {
+        for version in [1, super::VERSION + 1] {
             let Err(failure) = answer(version) else {
                 panic!("EONW {version} gave a Stop result");
             };
@@ -1925,8 +1896,7 @@ mod tests {
                 assert_eq!(res.unwrap(), CR::Workspace(full.clone()));
             }
         }
-        let ans = super::send_stop_on(super::connect_control(&socket).unwrap(), id).unwrap();
-        assert!(matches!(ans, super::StopAnswer::Reply(_)));
+        super::send_stop_on(super::connect_control(&socket).unwrap(), id).unwrap();
         server.join().unwrap();
     }
 

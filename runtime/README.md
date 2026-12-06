@@ -147,8 +147,8 @@ Since EONW v44, `generation`, `created_build` and `active_build` are separate in
 public snapshots and lifecycle inspection, with per-run launch inventory and
 the `updating` subscription End value. Full-Eon windows retain a private format-1 `identity`
 record binding lifetime, creation build, active build and optional launcher.
-It commits before fresh hosts start; recordless surviving hosts retain exact-run
-recovery without backfilling the record. Bare launch selects the invoked active
+It commits before fresh hosts start; surviving hosts without it refuse recovery
+and the record is never backfilled. Bare launch selects the invoked active
 build under namespace arbitration, reuses its sole validated live/recoverable
 lifetime or allocates a fresh ID, and refuses ambiguity. Caller-free control
 prefers the sole active-build match, otherwise the sole live lifetime. Explicit

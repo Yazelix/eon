@@ -85,14 +85,11 @@ impl NamespaceLock {
                 .filter(|id| valid_generation(id))
                 .ok_or_else(|| format!("invalid lifetime directory {}", runtime.display()))?;
             validate_private_directory(&runtime)?;
-            let identity = Identity::read(&runtime)?;
-            let active = identity
-                .as_ref()
-                .map_or(id, |record| record.active_build.as_str());
-            if Some(id) == exclude || active != build {
-                continue;
+            // A lifetime without its committed record has no active build.
+            let active = Identity::read(&runtime)?.map(|record| record.active_build);
+            if Some(id) != exclude && active.as_deref() == Some(build) {
+                matches.push(id.into());
             }
-            matches.push(id.into());
         }
         Ok(matches)
     }
