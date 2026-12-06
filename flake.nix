@@ -33,7 +33,8 @@
       flake = false;
     };
     # Ghostty >= 8c425a7bd needs Zig 0.17, which only this newer nixpkgs
-    # carries; it supplies Orbit's Zig and nothing else (eon-a9tr.1).
+    # carries. This pin supplies Orbit's Zig and check-time Lean 4 for
+    # the orbit-laws BendTT kernel (eon-a9tr.1, eon-lxari).
     nixpkgs-zig.url = "github:NixOS/nixpkgs/02c087f3fe673c9e317f206a627cb6b910336dbe";
     ghostty = {
       url = "github:ghostty-org/ghostty/573c4a21e02311ae87844af26b6a7a179f82858e";
@@ -638,6 +639,9 @@
           };
           orbitChecks = import ./nix/orbit-checks.nix {
             inherit pkgs bend orbitPackage darwinTerminfo orbitGovernance rustToolchain;
+            lean4 =
+              let lean4 = nixpkgs-zig.legacyPackages.${system}.lean4;
+              in assert lean4.version == "4.35.0"; lean4;
           };
 
           venusRuntimeLibraries = [

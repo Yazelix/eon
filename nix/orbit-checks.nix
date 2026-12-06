@@ -5,6 +5,7 @@
 {
   pkgs,
   bend,
+  lean4,
   orbitPackage,
   darwinTerminfo,
   orbitGovernance,
@@ -36,14 +37,29 @@ let
       bendFiles
     ];
   };
-  # Shared Bend proof runner so orbit-laws and orbit-laws-sensitivity run the
-  # exact same compiler invocation (and both inherit --verdict in eon-lxari).
-  bendProofRunner = pkgs.writeShellScript "orbit-bend-proof" ''
-    export BEND_NO_TELEMETRY=1
-    exec ${pkgs.bun}/bin/bun ${bend}/bend2/main.ts "$@"
+  bendttKernel = pkgs.runCommand "bendtt-kernel" { nativeBuildInputs = [ lean4 ]; } ''
+    cp ${bend}/bend2/bendtt.lean bendtt.lean
+    mkdir -p "$out/bin"
+    lean -c bendtt.c bendtt.lean && leanc -O3 -DNDEBUG bendtt.c -o "$out/bin/bendtt"
+    printf 'id : ∀x:<a, b> -> <a, b> = λx => x\n' > id.bendtt
+    "$out/bin/bendtt" id.bendtt > id.log
+    printf 'ALL PROOFS CHECK\n' | cmp - id.log
+    printf 'bad_eq : {.a == .b : <a, b>} = {==}\n' > bad_eq.bendtt
+    printf 'bad_dup : ∀f:(∀x:<a, b> -> <a, b>) -> ∀x:<a, b> -> <a, b> = λf => λx => (f (f x))\n' > bad_dup.bendtt
+    for case in bad_eq bad_dup; do
+      if "$out/bin/bendtt" "$case.bendtt" > "$case.log" 2>&1; then exit 1; fi
+      grep -Fx 'SOME PROOFS FAIL' "$case.log"
+    done
   '';
-  # Cap concurrent bun proof runs by platform RAM: 2 on Linux (<= 5.8 GB RSS),
-  # 1 on Darwin macos-15 (<= 2.9 GB RSS).
+  bendProofRunner = pkgs.writeShellScript "orbit-bend-proof" ''
+    export BEND_NO_TELEMETRY=1 BENDTT=${bendttKernel}/bin/bendtt
+    export PATH=${pkgs.bun}/bin
+    exec bun ${bend}/bend2/main.ts "$@"
+  '';
+  lawSplit = pkgs.runCommandCC "orbit-laws-split" { nativeBuildInputs = [ pkgs.rustc ]; } ''
+    rustc --edition=2024 -D warnings ${./orbit-laws-split.rs} -o "$out"
+  '';
+  # One proof at a time on the macos-15 runner.
   sensitivityMaxJobs = if pkgs.stdenv.isDarwin then "1" else "2";
 
   # The records orbit-governance reads: Orbit's contract and crate records,
@@ -364,10 +380,10 @@ realPtyChecks
     grep -Fx 'governance: ok' governance.log
     touch "$out"
   '';
-  orbit-laws = pkgs.runCommand "orbit-laws" { } ''
-    set -o pipefail
-    ${bendProofRunner} ${lawSource}/PROOF.bend | tee proof.log
-    grep -Fx 'ALL PROOFS CHECK' proof.log
+  orbit-laws = pkgs.runCommandCC "orbit-laws" { nativeBuildInputs = [ pkgs.rustc ]; } ''
+    rustc --edition=2024 -D warnings --test ${./orbit-laws-split.rs} -o unit
+    ./unit
+    ${lawSplit} ${lawSource} "$TMPDIR/slices" ${bendProofRunner}
     touch "$out"
   '';
   # Breaks each Orbit Bend policy module in writable scratch copies to confirm
@@ -377,7 +393,7 @@ realPtyChecks
       rustc --edition=2024 -D warnings --test ${./orbit-laws-sensitivity.rs} -o unit
       ./unit
       rustc --edition=2024 -D warnings ${./orbit-laws-sensitivity.rs} -o check
-      ./check ${bendProofRunner} ${lawSource} ${sensitivityMaxJobs} > "$out"
+      ./check ${lawSplit} ${bendProofRunner} ${lawSource} ${sensitivityMaxJobs} > "$out"
       cat "$out"
     '';
 }

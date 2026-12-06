@@ -2307,13 +2307,16 @@ documents the current methods.
 `nix flake check -L` from the repository root runs Orbit's checks, from
 [nix/orbit-checks.nix](../../nix/orbit-checks.nix), with the rest of Eon's:
 
-- `orbit-laws` runs [PROOF.bend](../PROOF.bend) with the pinned Bend compiler
-  and requires `ALL PROOFS CHECK`.
+- `orbit-laws` checks [PROOF.bend](../PROOF.bend) with `--verdict` and the
+  offline BendTT kernel. It splits the sources at declaration boundaries
+  and runs the core, step, view and lease groups in sequence. Each group
+  must exit 0 with exactly `ALL PROOFS CHECK` and empty stderr.
 - `orbit-laws-sensitivity` ([nix/orbit-laws-sensitivity.rs](../../nix/orbit-laws-sensitivity.rs))
   applies 10 semantic mutations across all eight `orbit/src/*.bend` modules
-  plus a no-op control in writable scratch copies via the shared Bend proof
-  runner, requiring exit status 1, `SOME PROOFS FAIL`, the expected
-  `Location:` definition, and its sentinel inside `- expected :` / `- observed :`.
+  across the same four groups in writable scratch copies, with a no-op
+  control. Each mutation must exit 1 with `SOME PROOFS FAIL`, the expected
+  `Location:`, and its sentinel in the mismatch. The standalone `fake_false`
+  proof must also fail with `BendTT: out of scope`.
 - `orbit-boundary` regenerates the boundary from
   [src/boundary.schema](../src/boundary.schema) and fails while the committed
   [src/boundary.rs](../src/boundary.rs) or

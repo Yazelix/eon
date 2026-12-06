@@ -1,21 +1,21 @@
 #![forbid(unsafe_code)]
 //! Mutation sensitivity gate for `orbit/LAWS.bend` and `orbit/PROOF.bend`.
-//! Usage: orbit-laws-sensitivity BEND_PROOF_RUNNER LAW_SOURCE MAX_JOBS
+//! Usage: orbit-laws-sensitivity SPLITTER BEND_PROOF_RUNNER LAW_SOURCE MAX_JOBS
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::{env, fs, io, thread, time::Instant};
+use std::{env, fs, thread, time::Instant};
 
 const NOOP_PATH: &str = "src/status.bend";
 
-// (id, rel_path, needle, replacement, expected_location, expected_sentinel)
-// Ordered longest-first (PROOF -> lease -> view -> step) for 2-worker Linux balance.
-const MUTATIONS: &[(&str, &str, &str, &str, &str, &str)] = &[
+// (id, group, rel_path, needle, replacement, expected_location, expected_sentinel)
+const MUTATIONS: &[(&str, &str, &str, &str, &str, &str, &str)] = &[
     (
         "vertical-resolves-held",
+        "core",
         "src/vertical.bend",
         "          match held:\n            case True{}:\n              Quiet{}\n            case False{}:\n              Resolve{}",
         "          match held:\n            case True{}:\n              Resolve{}\n            case False{}:\n              Resolve{}",
@@ -24,6 +24,7 @@ const MUTATIONS: &[(&str, &str, &str, &str, &str, &str)] = &[
     ),
     (
         "revision-drops-carry",
+        "core",
         "src/revision.bend",
         "def carry(wrapped: Bool, high: U32, low: U32) -> Revision:\n  match wrapped:\n    case True{}:\n      Revision{U32.inc(high), 0}",
         "def carry(wrapped: Bool, high: U32, low: U32) -> Revision:\n  match wrapped:\n    case True{}:\n      Revision{high, 0}",
@@ -32,6 +33,7 @@ const MUTATIONS: &[(&str, &str, &str, &str, &str, &str)] = &[
     ),
     (
         "status-ignores-prompt-mark",
+        "core",
         "src/status.bend",
         "def edge(tracker: Tracker, foreground: Boundary.Foreground) -> Bool:\n  match tracker:\n    case Tracker{marked, child}:\n      Bool.and(Bool.not(marked), Bool.and(Bool.not(child), is_child(foreground)))",
         "def edge(tracker: Tracker, foreground: Boundary.Foreground) -> Bool:\n  match tracker:\n    case Tracker{marked, child}:\n      Bool.and(Bool.not(child), is_child(foreground))",
@@ -40,6 +42,7 @@ const MUTATIONS: &[(&str, &str, &str, &str, &str, &str)] = &[
     ),
     (
         "management-stop-unleased",
+        "lease",
         "src/management.bend",
         "    case Stop{}:\n      match slot:\n        case Leased{}:\n          Shutdown{}\n        case Free{}:\n          Quiet{}\n        case Negotiating{}:\n          RejectRequest{}",
         "    case Stop{}:\n      match slot:\n        case Leased{}:\n          Shutdown{}\n        case Free{}:\n          Quiet{}\n        case Negotiating{}:\n          Shutdown{}",
@@ -48,6 +51,7 @@ const MUTATIONS: &[(&str, &str, &str, &str, &str, &str)] = &[
     ),
     (
         "session-stop-drops-quiet",
+        "lease",
         "src/session.bend",
         "    case Management.Shutdown{}:\n      shut_down(session)",
         "    case Management.Shutdown{}:\n      (session, Nil{})",
@@ -56,6 +60,7 @@ const MUTATIONS: &[(&str, &str, &str, &str, &str, &str)] = &[
     ),
     (
         "selection-copy-when-empty",
+        "view",
         "src/selection.bend",
         "    case Copy{copied}:\n      match copied:\n        case True{}:\n          Copied{}\n        case False{}:\n          RejectNoCopy{}",
         "    case Copy{copied}:\n      match copied:\n        case True{}:\n          Copied{}\n        case False{}:\n          Copied{}",
@@ -64,6 +69,7 @@ const MUTATIONS: &[(&str, &str, &str, &str, &str, &str)] = &[
     ),
     (
         "session-wheel-moves-held",
+        "view",
         "src/session.bend",
         "def viewport_wheel(held: Bool, room: Bool) -> Boundary.Decisions():\n  match held:\n    case True{}:\n      reject(Boundary.ReasonWheelSynchronized{})",
         "def viewport_wheel(held: Bool, room: Bool) -> Boundary.Decisions():\n  match held:\n    case True{}:\n      moved(Boundary.WheelAnswer{False{}, unstamped()})",
@@ -72,6 +78,7 @@ const MUTATIONS: &[(&str, &str, &str, &str, &str, &str)] = &[
     ),
     (
         "admission-busy-when-free",
+        "step",
         "src/admission.bend",
         "    case Hello{}:\n      match interactive:\n        case True{}:\n          Busy{}\n        case False{}:\n          Admit{}",
         "    case Hello{}:\n      match interactive:\n        case True{}:\n          Busy{}\n        case False{}:\n          Busy{}",
@@ -80,6 +87,7 @@ const MUTATIONS: &[(&str, &str, &str, &str, &str, &str)] = &[
     ),
     (
         "lifecycle-detach-sticks",
+        "step",
         "src/lifecycle.bend",
         "def detach(state: Lifecycle) -> Lifecycle:\n  match state:\n    case Detached{pid}:\n      Detached{pid}\n    case Attached{pid}:\n      Detached{pid}",
         "def detach(state: Lifecycle) -> Lifecycle:\n  match state:\n    case Detached{pid}:\n      Detached{pid}\n    case Attached{pid}:\n      Attached{pid}",
@@ -88,6 +96,7 @@ const MUTATIONS: &[(&str, &str, &str, &str, &str, &str)] = &[
     ),
     (
         "session-pty-closed-stops",
+        "step",
         "src/session.bend",
         "    case Boundary.PtyClosed{}:\n      ended(flags, session)",
         "    case Boundary.PtyClosed{}:\n      (session, [Boundary.Reap{}])",
@@ -104,7 +113,8 @@ macro_rules! check {
 
 type Res<T = ()> = Result<T, String>;
 type Loc = (&'static str, &'static str);
-type Job = (&'static str, &'static str, String, Option<Loc>);
+type Name = &'static str;
+type Job = (Name, Name, Name, String, Option<Loc>);
 
 fn worker_count(cores: usize, max_jobs: usize) -> usize {
     cores.clamp(1, max_jobs.max(1))
@@ -138,31 +148,45 @@ fn verify_mutation_output(code: Option<i32>, out: &str, err: &str, loc: &str, se
     Ok(())
 }
 
-fn copy_tree_writable(src: &Path, dst: &Path) -> io::Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let (from, to) = (entry.path(), dst.join(entry.file_name()));
-        let meta = fs::metadata(&from)?;
-        if meta.is_dir() {
-            copy_tree_writable(&from, &to)?;
-        } else if meta.is_file() {
-            fs::write(&to, fs::read(&from)?)?;
-        } else {
-            return Err(io::Error::other(format!("unsupported: {}", from.display())));
-        }
-    }
-    Ok(())
+fn fake_false(runner: &Path, base: &Path) -> Res<String> {
+    let proof = base.join("fake_false.bend");
+    fs::create_dir_all(base).map_err(|e| e.to_string())?;
+    fs::write(
+        &proof,
+        "import Base\n\ndef fake_false(~e: {True{} == False{} : Bool}) -> {True{} == False{} : Bool}:\n  e\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let t0 = Instant::now();
+    let out = Command::new(runner)
+        .arg(proof)
+        .arg("--verdict")
+        .output()
+        .map_err(|e| format!("fake_false: {e}"))?;
+    let err = String::from_utf8_lossy(&out.stderr);
+    check!(
+        out.status.code() == Some(1)
+            && out.stdout.is_empty()
+            && err.lines().any(|line| line == "SOME PROOFS FAIL")
+            && err.contains("BendTT: out of scope"),
+        "fake_false: {}\n{err}",
+        out.status
+    );
+    Ok(format!(
+        "fake_false\tstandalone\t1\tBendTT: out of scope\tSOME PROOFS FAIL\t{}",
+        t0.elapsed().as_millis()
+    ))
 }
 
 fn run_job(runner: &Path, dir: &Path, orig: &HashMap<&str, String>, job: &Job) -> Res<String> {
-    let (id, rel, content, expected) = job;
+    let (id, group, rel, content, expected) = job;
+    let dir = dir.join(group);
     let target = dir.join(rel);
     fs::write(&target, content).map_err(|e| format!("{id}: write {rel}: {e}"))?;
     let t0 = Instant::now();
-    let mut cmd = Command::new(runner);
-    cmd.arg(dir.join("PROOF.bend")).stdin(Stdio::null());
-    let out = cmd.output();
+    let out = Command::new(runner)
+        .arg(dir.join("PROOF.bend"))
+        .arg("--verdict")
+        .output();
     let ms = t0.elapsed().as_millis();
     let rest = fs::write(&target, &orig[rel]).map_err(|e| format!("{id}: restore {rel}: {e}"));
     let out = out.map_err(|e| format!("{id}: spawn {}: {e}", runner.display()))?;
@@ -173,37 +197,32 @@ fn run_job(runner: &Path, dir: &Path, orig: &HashMap<&str, String>, job: &Job) -
     let fail = |msg: &str| format!("{id}: {msg}\nstdout:\n{stdout}\nstderr:\n{stderr}");
     match expected {
         None => {
-            let ok = code == Some(0) && stdout.lines().any(|l| l.trim_end() == "ALL PROOFS CHECK");
+            let ok =
+                code == Some(0) && out.stdout == b"ALL PROOFS CHECK\n" && out.stderr.is_empty();
             check!(ok, "{}", fail(&format!("expected pass, got {code:?}")));
-            let r = verify_mutation_output(code, &stdout, &stderr, "fits_output", "Laws.Broken{}");
-            check!(
-                r.is_err(),
-                "{}",
-                fail("verify_mutation_output accepted noop")
-            );
-            Ok(format!("{id}\t0\tALL PROOFS CHECK\tnoop\t{ms}"))
+            Ok(format!("{id}\t{group}\t0\tALL PROOFS CHECK\tnoop\t{ms}"))
         }
         Some((loc, sent)) => {
             verify_mutation_output(code, &stdout, &stderr, loc, sent).map_err(|m| fail(&m))?;
-            Ok(format!("{id}\t1\t{loc}\t{sent}\t{ms}"))
+            Ok(format!("{id}\t{group}\t1\t{loc}\t{sent}\t{ms}"))
         }
     }
 }
 
-fn run(runner: &Path, law_source: &Path, max_jobs: usize) -> Res {
+fn run(splitter: &Path, runner: &Path, law_source: &Path, max_jobs: usize) -> Res {
     let t0 = Instant::now();
     let mut orig = HashMap::new();
-    for &(_, rel, ..) in MUTATIONS {
+    for &(_, _, rel, ..) in MUTATIONS {
         if !orig.contains_key(rel) {
             let s = fs::read_to_string(law_source.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
             orig.insert(rel, s);
         }
     }
     let noop = format!("{}\n# sensitivity-noop\n", orig[NOOP_PATH]);
-    let mut jobs: Vec<Job> = vec![("noop-control", NOOP_PATH, noop, None)];
-    for &(id, rel, needle, repl, loc, sent) in MUTATIONS {
+    let mut jobs: Vec<Job> = vec![("noop-control", "core", NOOP_PATH, noop, None)];
+    for &(id, group, rel, needle, repl, loc, sent) in MUTATIONS {
         let text = apply_mutation(&orig[rel], needle, repl).map_err(|e| format!("{id}: {e}"))?;
-        jobs.push((id, rel, text, Some((loc, sent))));
+        jobs.push((id, group, rel, text, Some((loc, sent))));
     }
     let cores = env::var("NIX_BUILD_CORES")
         .ok()
@@ -215,21 +234,27 @@ fn run(runner: &Path, law_source: &Path, max_jobs: usize) -> Res {
     let results = Mutex::new(vec![Ok(String::new()); jobs.len()]);
     let base = env::temp_dir().join(format!("orbit-laws-sensitivity-{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
+    let fake = fake_false(runner, &base);
     thread::scope(|scope| {
         let (next, results, orig, jobs) = (&next, &results, &orig, &jobs);
         for w in 0..workers {
             let dir = base.join(format!("w{w}"));
             scope.spawn(move || {
-                let setup = copy_tree_writable(law_source, &dir).map_err(|e| format!("copy: {e}"));
+                let setup = Command::new(splitter)
+                    .args([law_source, &dir])
+                    .stdin(Stdio::null())
+                    .status();
+                let ready = setup.as_ref().is_ok_and(|status| status.success());
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     if i >= jobs.len() {
                         break;
                     }
-                    let r = setup
-                        .as_ref()
-                        .map_err(|e| format!("{}: {e}", jobs[i].0))
-                        .and_then(|()| run_job(runner, &dir, orig, &jobs[i]));
+                    let r = if ready {
+                        run_job(runner, &dir, orig, &jobs[i])
+                    } else {
+                        Err(format!("{}: splitter: {setup:?}", jobs[i].0))
+                    };
                     results.lock().unwrap()[i] = r;
                 }
                 let _ = fs::remove_dir_all(&dir);
@@ -237,7 +262,7 @@ fn run(runner: &Path, law_source: &Path, max_jobs: usize) -> Res {
         }
     });
     let _ = fs::remove_dir_all(&base);
-    let (mut rows, mut errs) = (Vec::new(), Vec::new());
+    let (mut rows, mut errs) = (vec![fake?], Vec::new());
     for res in results.into_inner().unwrap() {
         match res {
             Ok(row) => rows.push(row),
@@ -246,7 +271,7 @@ fn run(runner: &Path, law_source: &Path, max_jobs: usize) -> Res {
     }
     check!(errs.is_empty(), "{}", errs.join("\n---\n"));
     let (body, cases, wall) = (rows.join("\n"), rows.len(), t0.elapsed().as_millis());
-    println!("id\texit_code\tlocation\tsentinel\telapsed_ms\n{body}");
+    println!("id\tgroup\texit_code\tlocation\tsentinel\telapsed_ms\n{body}");
     println!(
         "summary\tcases={cases}\tworkers={workers}\tmax_jobs={max_jobs}\ttotal_wall_ms={wall}"
     );
@@ -255,15 +280,20 @@ fn run(runner: &Path, law_source: &Path, max_jobs: usize) -> Res {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    let [runner, src, jobs] = args.as_slice() else {
-        eprintln!("usage: orbit-laws-sensitivity BEND_PROOF_RUNNER LAW_SOURCE MAX_JOBS");
+    let [splitter, runner, src, jobs] = args.as_slice() else {
+        eprintln!("usage: orbit-laws-sensitivity SPLITTER BEND_PROOF_RUNNER LAW_SOURCE MAX_JOBS");
         return ExitCode::from(2);
     };
     let Ok(max_jobs) = jobs.parse::<usize>() else {
         eprintln!("orbit-laws-sensitivity: invalid MAX_JOBS `{jobs}`");
         return ExitCode::from(2);
     };
-    match run(Path::new(runner), Path::new(src), max_jobs) {
+    match run(
+        Path::new(splitter),
+        Path::new(runner),
+        Path::new(src),
+        max_jobs,
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("orbit-laws-sensitivity FAILED:\n{err}");

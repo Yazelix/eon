@@ -219,6 +219,9 @@ dependency gate, and Beads retain the full candidate evidence.
   ships in `share/licenses/orbit/bend`. Upgrade the Bend pin only on purpose, with
   `PROOF.bend` and every real-PTY check rerun; bun and clang follow the nixpkgs pin. Exit:
   a rollback to `orbit-rust-final` removes all three.
+  Lean 4.35.0 from the locked `nixpkgs-zig` input compiles the pinned BendTT
+  source for `orbit-laws` and `orbit-laws-sensitivity` (eon-lxari). Both
+  checks use the compiled `$BENDTT` offline. Recheck Lean when the input moves.
 - **Evidence:** Language decision in `eon-awmq`; reference gate and import in `eon-awmq.3`;
   upgrade from 2.0.37 with its gate and A/B measurements in `eon-bend-2040-036p8`
 

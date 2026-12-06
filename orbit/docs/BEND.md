@@ -279,14 +279,16 @@ Rules for writing custom effects, learned before that move:
 - `orbit-laws-sensitivity` ([nix/orbit-laws-sensitivity.rs](../../nix/orbit-laws-sensitivity.rs))
   automates that check across all eight `orbit/src/*.bend` modules using the
   shared `bendProofRunner`, matching each sentinel only inside `- expected :`
-  and `- observed :` lines. Checking `PROOF.bend` whole proves coupling between
-  policy modules and `LAWS.bend`'s audit/automaton predicates; human review of
+  and `- observed :` lines. The four groups tie policy modules to
+  `LAWS.bend`'s audit and automaton predicates. Human review of
   `LAWS.bend` still owns outer wrappers (`kept`/`run`) and the four unmutated
   `vertical_*` laws (`vertical_answers_are_accounted`,
   `vertical_future_requests_fail`, `vertical_routed_requests_answer_at_once`,
   `vertical_release_resolves_waiting`).
-- `--verdict` rechecks with the Lean-proven kernel. F32 is axiomatic: no law
-  can say anything about floating-point results.
+- `--verdict` runs offline with `$BENDTT`, compiled from pinned Bend sources
+  with Lean 4.35.0. The core, step, view and lease slices cover every law
+  and preserve the source declarations byte for byte. F32 is axiomatic:
+  no law can say anything about floating-point results.
 
 ## Sources
 
