@@ -2389,7 +2389,8 @@ fn reload_focus(
     Ok(focus == Some(true))
 }
 
-const RUNE_BUSY: &str = "/bin/sh -c 'sleep 60'";
+const RUNE_BUSY: &str = "/bin/sh -c 'printf %s%s rune_ busy; sleep 60'";
+const RUNE_STARTED: &str = "rune_busy";
 
 fn window_lifecycle_body(
     p: &mut Scenario,
@@ -2576,11 +2577,17 @@ fn window_lifecycle_body(
         terms(p, log, want, false).map(drop)
     };
     locked_command_q(p, &id, pid3, log, end)?;
+    // Idle first, so a busy sample left from present_live cannot pass for this command, and then
+    // RUNE_BUSY's own output, since a silent shell reads busy once its idle reply expires.
+    shell(p, log, end)?;
     let busy = [
         "pane", "send", "--window", &id, &pane0, "--enter", "--force", "--", RUNE_BUSY,
     ];
     p.act(&busy, log, end)?;
-    shell(p, true, log, end)?;
+    until(end, || {
+        let read = p.act(&["pane", "read", "--window", &id, &pane0], log, end)?;
+        Ok(pane_busy(&p.workspace(log, end)?, &read, &pane0).then_some(()))
+    })?;
     quit(pid3).and_then(|()| quit(pid3))?;
     alive(p, log, pid3, &reattached, "two native Quits while busy")?;
     if p.keys.is_ok() {
@@ -2597,12 +2604,12 @@ fn window_lifecycle_body(
     }
     new_window(p, log, end)?;
     let pid4 = p.wait_for_window(log, end, |p, log| p.lifecycle_window(0, log, end))?;
-    shell(p, false, log, end)?;
+    shell(p, log, end)?;
     quit(pid4)?;
     ended(p, log, end, || {})?;
     let id5 = new_window(p, log, end)?;
     let pid5 = p.wait_for_window(log, end, |p, log| p.lifecycle_window(0, log, end))?;
-    let session = shell(p, false, log, end)?;
+    let session = shell(p, log, end)?;
     let gen5 = session["generation"].as_str().unwrap_or("?");
     let sock = workspace_socket(&p.runtime, &id5, &session).ok_or_else(|| {
         Failure::Check(format!("no workspace socket for {id5} generation {gen5}"))
@@ -2721,12 +2728,20 @@ fn new_window(p: &mut Scenario, log: &mut Log, end: Instant) -> Result<String, F
     Ok(id)
 }
 
-/// Waits until the targeted window's one shell is idle, or with `busy`, until it is not.
-fn shell(p: &Scenario, busy: bool, log: &mut Log, end: Instant) -> Result<Value, Failure> {
+/// Waits until the targeted window's one shell is idle.
+fn shell(p: &Scenario, log: &mut Log, end: Instant) -> Result<Value, Failure> {
     until(end, || {
         let ws = p.workspace(log, end)?;
-        Ok((idle_shell(&ws) != busy).then_some(ws))
+        Ok(idle_shell(&ws).then_some(ws))
     })
+}
+
+/// Whether `read` shows RUNE_BUSY started and the busy terminals name `pane` with its terminal.
+fn pane_busy(ws: &Value, read: &Value, pane: &str) -> bool {
+    let started = read["text"].to_string().contains(RUNE_STARTED);
+    let mut busy = ws["busy"]["terminals"].as_array().into_iter().flatten();
+    let own = panes(ws).into_iter().find(|q| started && q.id == pane);
+    own.is_some_and(|q| busy.any(|b| b["pane"] == pane && b["terminal"] == q.terminal.as_str()))
 }
 
 /// With keys, Command+Q under Input Lock on an idle shell reaches the shell. Were it still the
@@ -2737,7 +2752,7 @@ fn locked_command_q(p: &mut Scenario, id: &str, pid: u32, log: &mut Log, end: In
     if p.keys.is_err() {
         return Ok(());
     }
-    shell(p, false, log, end)?;
+    shell(p, log, end)?;
     let l_end = end.min(Instant::now() + MINUTE / 2);
     take_lock(
         l_end,
@@ -3806,15 +3821,20 @@ mod tests {
         }
     }
 
-    #[test]
-    fn workspace_socket_resolves_the_generation_socket_and_rejects_missing_ones() {
+    /// A fresh private directory, short enough for a Darwin socket path.
+    fn private_dir() -> Removed {
         use std::os::unix::fs::DirBuilderExt;
-        // A fresh private directory, short enough for a Darwin socket path.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         let (pid, nanos) = (std::process::id(), now.unwrap().subsec_nanos());
-        let rt = &PathBuf::from(format!("/tmp/ms-{pid}-{nanos:x}"));
-        fs::DirBuilder::new().mode(0o700).create(rt).unwrap();
-        let _removed = Removed(rt.clone());
+        let dir = PathBuf::from(format!("/tmp/ms-{pid}-{nanos:x}"));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        Removed(dir)
+    }
+
+    #[test]
+    fn workspace_socket_resolves_the_generation_socket_and_rejects_missing_ones() {
+        let removed = private_dir();
+        let rt = &removed.0;
         let (id, gen_id) = ("fb99dbd3", "g1-0123456789abcdef0123456789abcdef");
         let gen_dir = rt.join("w").join(id).join("generations").join(gen_id);
         fs::create_dir_all(&gen_dir).unwrap();
@@ -3944,14 +3964,14 @@ mod tests {
 
     #[test]
     fn window_lifecycle_busy_command_runs_an_external_sleep_in_nushell() {
-        let root = std::env::temp_dir().join(format!("mac-proof-busy-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
-        // The stand-in runs the script named by its argument, so the test never waits 60 seconds.
-        std::os::unix::fs::symlink("/bin/sh", root.join("sleep")).unwrap();
-        fs::write(root.join("60"), "echo busy-child\n").unwrap();
+        let root = private_dir();
+        // A stand-in that echoes its arguments, so the test never waits 60 seconds.
+        let sleep = root.0.join("sleep");
+        fs::write(&sleep, "#!/bin/sh\necho busy-child \"$@\"\n").unwrap();
+        fs::set_permissions(&sleep, fs::Permissions::from_mode(0o755)).unwrap();
         let out = eon_process::run(
             Command::new("nu")
-                .current_dir(&root)
+                .current_dir(&root.0)
                 .args([
                     "--no-config-file",
                     "-c",
@@ -3962,14 +3982,14 @@ mod tests {
                 .stderr(Stdio::piped()),
             &eon_process::Limits::new(Duration::from_secs(10), 16 * 1024),
         );
-        fs::remove_dir_all(&root).unwrap();
         let out = out.unwrap();
         assert!(
             out.status.success(),
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(out.stdout, b"busy-child\n");
+        let want = format!("{RUNE_STARTED}busy-child 60\n");
+        assert_eq!(out.stdout, want.as_bytes());
     }
 
     #[test]
@@ -4163,12 +4183,31 @@ mod tests {
         assert!(!idle_shell(&reply(json!([]), json!([]))));
         // A pane started with a command stays busy.
         let busy = json!([{"pane": "p1", "terminal": "terminal-1"}]);
-        assert!(!idle_shell(&reply(json!([pane.clone()]), busy)));
+        assert!(!idle_shell(&reply(json!([pane.clone()]), busy.clone())));
         assert!(idle_shell(&reply(json!([pane.clone()]), json!([]))));
-        // An absent busy list does not tell.
-        assert!(!idle_shell(
-            &json!({"tabs": [{"id": "t1", "panes": [pane]}]})
-        ));
+        let started = json!({"text": format!("❯ {RUNE_BUSY}\n{RUNE_STARTED}")});
+        let ws = reply(json!([pane.clone()]), busy.clone());
+        assert!(pane_busy(&ws, &started, "p1"));
+        // p1 reads busy, but RUNE_BUSY never printed: only its typed command line, or nothing.
+        let typed = json!({"text": format!("❯ {RUNE_BUSY}\n")});
+        for read in [typed, json!({"text": ""}), json!({})] {
+            assert!(!pane_busy(&ws, &read, "p1"), "{read}");
+        }
+        // Not idle, yet not p1 running its own terminal: another pane, a stale
+        // terminal, no pane, or an absent busy list, which does not tell.
+        let other = json!({"id": "p2", "terminal": "terminal-2", "endpoint": "/e"});
+        let other_busy = json!([{"pane": "p2", "terminal": "terminal-2"}]);
+        let old_busy = json!([{"pane": "p1", "terminal": "old"}]);
+        for stale in [
+            reply(json!([pane.clone(), other.clone()]), json!([])),
+            reply(json!([pane.clone(), other]), other_busy),
+            reply(json!([pane.clone()]), old_busy),
+            reply(json!([]), busy),
+            json!({"tabs": [{"id": "t1", "panes": [pane]}]}),
+        ] {
+            assert!(!idle_shell(&stale), "{stale}");
+            assert!(!pane_busy(&stale, &started, "p1"), "{stale}");
+        }
     }
 
     #[test]

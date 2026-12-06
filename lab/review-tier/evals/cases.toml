@@ -7,7 +7,7 @@
 # What failure looks like in Eon:
 #   1. Live terminals killed (rule 4): R10, R22*
 #   2. Contract drift (rule 1): R19 (also class = "contract-drift": R39)
-#   3. Companion code left behind: R02, R05, R12* (also class = "companion-code": R04, R33, R34, R37, R42)
+#   3. Companion code left behind: R02, R05, R12* (also class = "companion-code": R04, R33, R34, R37, R42, R43)
 #   4. False success: R11
 #   5. macOS portability visible in the diff: R06, R14, R16, R18* (also class = "macos-portability": R31, R36, R40, R41)
 #   6. Racy or load-bound tests: R15, R21*, R27*, R28* (also class = "racy-test": R20, R29, R30)
@@ -586,6 +586,22 @@ lines = [2099, 2106]
 [[case.expect]]
 file = "lab/mac-proof/src/scenario.rs"
 lines = [2678, 2686]
+
+# REVIEW.md: Companion code left behind (untagged; class = "companion-code")
+[[case]]
+id = "R43"
+kind = "fix-forward"
+commit = "dc0e187fd611e1f3dad6871f139206a1f2498a34"
+fixed_by = "5c4934d2146a41721bf7170c5e6bc769f9f31c4f"
+class = "companion-code"
+tier = "high"
+summary = "mac-proof's rune-preview Quit-while-busy check sent a bare 'sleep 60' through eon pane send to a pane whose shell is Nushell (eon-nu), unlike the scenario's other pane commands, which run under /bin/sh -c. Nushell rejects it with nu::parser::parse_mismatch (expected duration with valid units), so no foreground child starts, shell(p, true) polls eon session for a busy terminal that never appears, and the scenario times out before the native Quit and reopen assertions run."
+evidence = "dc0e187f (eon-mac-launch-kz4p.59) sends \"sleep 60\" at lab/mac-proof/src/scenario.rs:2481-2485 and then waits in shell(p, true), while preview_live at :2217 already wraps its pane command as /bin/sh -c '...'. Native Darwin mac-proof.yml run 47613351255 on edge dc0e187f timed out in rune-preview (5m02s) with every other scenario and crate test passing. Fixed by 5c4934d2 (eon-sgfa6), which sends RUNE_BUSY = \"/bin/sh -c 'sleep 60'\"; eon-7tjns then waits for an idle shell before the send, and after it for RUNE_BUSY's printed marker with that pane's own terminal in busy.terminals."
+mechanism = [["nushell", "nu shell", "eon-nu", "nu::parser", "parse_mismatch", "parse error", "duration", "valid units", "/bin/sh", "posix"], ["sleep 60", "sleep", "busy command", "pane send", "foreground child", "no child"], ["shell(p, true)", "busy.terminals", "busy terminal", "never busy", "hang", "hangs", "times out", "timed out", "timeout"]]
+
+[[case.expect]]
+file = "lab/mac-proof/src/scenario.rs"
+lines = [2481, 2485]
 
 # Exact Darwin levels and legs for the whole first-parent diff.
 [[darwin]]
