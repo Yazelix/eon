@@ -438,18 +438,29 @@ pub fn read(
         reading.problem = Some(problem);
         return reading;
     }
+    read_after_access(backend, cwd, mode, ledger, session, &mut reading);
+    reading
+}
+
+fn read_after_access(
+    backend: &Backend,
+    cwd: &Path,
+    mode: QuotaMode,
+    ledger: &Ledger,
+    session: &SessionReader<'_>,
+    reading: &mut Reading,
+) {
     match (&backend.quota, mode) {
         (_, QuotaMode::Skip) => reading.detail = "quota not read for a lead launch".into(),
         (None, _) => reading.detail = "quota unknown".into(),
         (Some(reader), _) => {
-            match read_quota(backend, reader, cwd, mode, ledger, session, &mut reading) {
+            match read_quota(backend, reader, cwd, mode, ledger, session, reading) {
                 Ok(()) => (),
                 Err(Hold::Access(problem)) => reading.problem = Some(problem),
                 Err(Hold::Quota(problem)) => reading.quota_problem = Some(problem),
             }
         }
     }
-    reading
 }
 
 fn read_quota(
@@ -660,7 +671,22 @@ pub fn collect(
         })
         .collect()
 }
-
+#[cfg(test)]
+pub(crate) fn check_quota_only(
+    b: &Backend,
+    cwd: &Path,
+    mode: QuotaMode,
+    ledger: &Ledger,
+    session: &SessionReader<'_>,
+) -> Reading {
+    let mut r = Reading::default();
+    if let Some(p) = static_problem(b, cwd) {
+        r.problem = Some(p);
+    } else {
+        read_after_access(b, cwd, mode, ledger, session, &mut r);
+    }
+    r
+}
 #[cfg(test)]
 mod tests {
     use super::*;

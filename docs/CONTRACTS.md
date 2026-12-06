@@ -7991,9 +7991,10 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   5. **Leads** (`.39.2`). Lead launches are exempt from the quota gate
      entirely: role `lead` reads no quota, consumes no observation and checks
      no limits; the backend's enabled state, guard, account check and caps
-     still apply. It is admitted only by `launch` in the calling terminal,
-     refused for `run` and `--pane`, and recorded in the decision log. It
-     marks lead launches by convention, not as a security boundary.
+     still apply. It is admitted only by `launch`, in the calling terminal or
+     in a pane that `launch --pane` starts, refused for `run`, and recorded in
+     the decision log. It marks lead launches by convention, not as a security
+     boundary.
   6. **Projects** (`.39.3`). `[projects.NAME]` extends the table `retire` uses.
      `launch` and `run` select it with `--project NAME`, or else by the working
      directory's repository: the main checkout of the git repository or linked
@@ -8034,15 +8035,71 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   8. **Receipts** (`.39.5`). `run` prints a JSON started receipt and then a
      finished receipt on stdout, naming the run, its log path and its exit
      code; its own exit carries the provider's status, and 124 on timeout.
-  9. **Panes** (`.39.8`, Eon host only). `eon agent launch --pane [--tab TAB]
-     --label LABEL [--json]` admits as `launch` does and, while still holding
-     the admission lock, creates an unfocused pane in the caller's tab or in
-     TAB, names it LABEL and prints its pane ID. It then waits for a working
-     attention state within a configured time; a failed check, including an
-     agent stopped at a trust prompt, exits non-zero naming the pane and the
-     reason. Folder trust is applied only where the backend's configuration
-     asks for it (`trusted_settings`), as `launch` already does; Eon never
-     answers a prompt by sending keys. A hold creates no pane.
+  9. **Panes** (`eon-4q2ww`, fleet/experimental, Eon host only, hidden from
+     user `--help`). `eon agent launch --pane --project NAME --name NAME
+     (--brief FILE | <prompt-file>) [--bead ID] [--json]`, with `launch`'s
+     other options (`--role builder|reviewer|lead|implement|review`,
+     `--model ID --effort LEVEL`, `--level medium|high`, `--cwd DIR`,
+     `--only BACKEND`, `--add-dir DIR`..., `--wait DURATION`), starts one
+     agent in a new pane. It validates `--name` (`<= 24` chars) and `--bead`
+     (when given, matching Eon's pane-tag rules), resolves the brief, `--cwd`
+     (default current directory), and each `--add-dir` against the caller,
+     canonicalizes the selected config file before reading it, and validates
+     the anchored private state directory before touching admission state. It
+     then pre-checks admission before creating any tab or pane — including
+     quota floors, configured refresh and stale `>= 30 min` re-reads, caps,
+     and decision-log recording of early `69` refusals and `75` holds
+     synchronized under the admission lock (without spending an observation,
+     recording a pick, or applying `trusted_settings`/`prepare`); a hold exits
+     75 and a refusal 69, and neither creates a pane. On pre-check admission,
+     it locates the first non-pending (`pending == false`) tab whose directory
+     canonicalizes to `[projects.NAME].repo` and runs `eon pane create --tab T
+     --json --no-focus -- <argv>`, or if none exists runs `eon tab create
+     --dir REPO --json --no-focus -- <argv>` (spawning no default shell pane),
+     leaving the active tab, selection, shown popup, and desktop focus
+     unchanged. `<argv>` is the configured `[pane].wrapper` (with `{name}`,
+     `{bead}`, `{model}`, and `{effort}` filled, empty when omitted), if any,
+     followed by `eon agent launch` with the canonical config, caller base,
+     and resolved paths and without `--pane`, `--json`, `--bead`, or `--wait`;
+     that inner launch admits (non-blocking lock) and execs as `launch` does.
+     The create call uses a timeout covering Runtime's full create lifecycle;
+     a create timeout or missing receipt without a pane ID exits 1
+     (`pane-create-indeterminate`) noting that Eon may still have created a
+     pane. The command pins `--name` as the pane's name and `--bead` (when
+     given) as its tag via `eon pane rename`, then polls `eon session --json`
+     up to `[pane].check_seconds` (2 to 3600, default 90) for
+     `attention.state == "working"`. Eon CLI failures exiting 3 or 4 are
+     forwarded verbatim, except `unknown-pane` from `pane rename` (which
+     checks the inner outcome first and otherwise maps to exit 1
+     `agent-not-working`) and any post-create failure where an inner outcome
+     handback was already written. A pane that stays open in `needs-input`,
+     `error`, or `finished`, or does not report `working` in time, stays open
+     for inspection; a pane whose command exits is removed by Eon (EON-C10);
+     both exit 1 naming the pane and state, with `--json` as
+     `{"error": {"code": "agent-not-working", "detail", "pane"}}`. If the
+     inner admission holds or refuses (reported through an owner-only,
+     no-clobber handback file, re-checked before returning any post-create
+     failure), the command closes that pane and confirms it is gone before
+     exiting 75 or 69 with `reasons` on stderr and in `--json`, so a clean
+     hold or refusal leaves no pane; if close fails and the pane cannot be
+     confirmed gone, it exits 1 (`pane-close-failed`) naming the pane, close
+     error, inner exit code, and `reasons`. Folder trust is applied only via
+     `trusted_settings`; Eon never answers a prompt by sending keys. On
+     success (`working`), when `--bead` was supplied it registers the launched
+     pane (`pane == --name`) with the request inbox (`eon-if7rp.18`, warning
+     only on registration failure), and prints the pane ID on stdout, or with
+     `--json` `{"pane", "tab", "name", "bead"}` (`"bead": null` when omitted).
+
+  Amended on 2026-12-06 by `eon-4q2ww` (clauses 5 and 9 approved by chief of
+  staff via eon-desk on 2026-12-04 with the inner-hold pane-close condition,
+  and reconciled by chief of staff on 2026-12-06 with the private
+  state-directory pre-validation, synchronized precheck refresh/logging, and
+  indeterminate create-timeout guarantees): Phase A unit, mock, and binary
+  checks in `pane::tests`, `launch::tests`, `cli::tests`, `config::tests`,
+  `command::tests` (`eon/crates/eon-agent`) and `eon/crates/eon/tests/agent.rs`
+  verify the in-repo implementation at this bead's commit; live installed
+  acceptance against a running Eon supervisor remains pending Phase B
+  post-landing cutover (not yet marked `Proven`).
 
   **Fleet profile** (Lucca, 2026-11-16 and 2026-11-17; configuration, not
   code). Claude accounts are tried in configured order, sclaude then uclaude,

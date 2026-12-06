@@ -608,3 +608,79 @@ fn boat_route_is_wired_into_eon_agent() {
         "{output:?}"
     );
 }
+
+#[test]
+fn pane_launch_wires_host_guards_shared_ledger_and_hides_help() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path();
+    let (c, ta, tb, repo) = (r.join("c"), r.join("ta"), r.join("tb"), r.join("repo"));
+    for d in [&c, &ta, &tb, &repo] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let brief = r.join("b.md");
+    fs::write(&brief, "work\n").unwrap();
+    let help = run(r, &["--help"]);
+    assert!(help.status.success() && !String::from_utf8_lossy(&help.stdout).contains("--pane"));
+
+    let (hcfg, rd, bs) = (r.join("h.toml"), r.display(), brief.to_str().unwrap());
+    let ht = format!(
+        "state_file='{rd}/s/a'\nlog_file='{rd}/s/d'\n[[backends]]\nname='g'\nroles=['implement']\nguard=['false']\nallow_unknown_quota=true\n[backends.commands]\nmedium=['true','{{prompt}}']\nhigh=['true','{{prompt}}']\n[projects.eon]\nrepo='{}'\nagents_root='{rd}'\n",
+        repo.display()
+    );
+    fs::write(&hcfg, ht).unwrap();
+    let run_in = |cwd: &Path, s: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_eon"));
+        cmd.env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", r);
+        cmd.env("EON_CONFIG_HOME", r.join("eon"))
+            .env("ROTA_CONFIG", &hcfg);
+        let out = cmd.current_dir(cwd).arg("agent").args(s.split_whitespace());
+        out.output().unwrap().status.code()
+    };
+    for (p, code) in [("eon", 75), ("missing", 69)] {
+        let s = format!("launch --pane --project {p} --name b1 --json --brief {bs}");
+        assert_eq!(run_in(&c, &s), Some(code));
+    }
+    assert_eq!(
+        fs::read_to_string(r.join("s/d")).unwrap().lines().count(),
+        2
+    );
+
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let scfg = r.join("s.toml");
+    let st = format!(
+        "state_file='rel/a'\nlog_file='rel/d'\n[[backends]]\nname='cx'\naccount='cx'\nroles=['implement']\nguard=['true']\n[backends.commands]\nmedium=['true','{{prompt}}']\nhigh=['true','{{prompt}}']\n[backends.quota]\nparser='remaining_json'\ncommand=['printf','{{\"week\":80,\"observed_at\":{ms}}}']\n[backends.limits.implement.min_remaining]\n'*'=20\n"
+    );
+    fs::write(&scfg, st).unwrap();
+    let (odir, loose) = (r.join("hb"), r.join("loose"));
+    for (d, mode) in [(&odir, 0o700), (&loose, 0o755)] {
+        fs::create_dir_all(d).unwrap();
+        fs::set_permissions(d, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let (op, lop) = (odir.join("outcome.json"), loose.join("outcome.json"));
+    let base = format!(
+        "launch --_pane-config {} --_pane-base {} --brief {bs}",
+        scfg.display(),
+        c.display()
+    );
+    assert_eq!(run_in(&ta, &base), Some(0));
+    let spent = format!("{base} --_pane-outcome {}", op.display());
+    assert_eq!(run_in(&tb, &spent), Some(75));
+    let out: serde_json::Value = serde_json::from_str(&fs::read_to_string(&op).unwrap()).unwrap();
+    assert_eq!(out["code"], 75);
+    assert_eq!(out["reasons"][0]["backend"], "cx");
+    fs::write(&op, "keep").unwrap();
+    assert_eq!(run_in(&tb, &spent), Some(75));
+    assert_eq!(fs::read_to_string(&op).unwrap(), "keep");
+    assert_eq!(
+        run_in(&tb, &format!("{base} --_pane-outcome {}", lop.display())),
+        Some(75)
+    );
+    assert!(!lop.exists() && c.join("rel/admissions.json").exists() && c.join("rel/d").exists());
+    assert!(!ta.join("rel").exists() && !tb.join("rel").exists());
+}

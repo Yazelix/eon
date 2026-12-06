@@ -237,6 +237,18 @@ present: upgrade every `rota` or `eon agent` binary that reads a shared config,
 including a running window supervisor's Agent popup launcher, before setting
 it, and remove it before rolling back.
 
+Optional `[pane]` (fleet/experimental; Eon host only, hidden from user
+`--help`, EON-C40 clause 9) configures `eon agent launch --pane`: `wrapper`
+(argv array, default empty, expanding `{name}`, `{bead}`, `{model}`, and
+`{effort}` in non-executable arguments before the inner `eon agent launch`
+command) and `check_seconds` (integer from 2 to 3600, default 90; how long the
+launch check polls `eon session --json` for `working` attention before failing
+with exit 1). Older `rota` and `eon agent` builds reject `[pane]` because
+`Config` uses `deny_unknown_fields`: stage changes with `EON_CONFIG_HOME` or
+upgrade every reader of a shared config (including live window supervisors'
+`Alt+Shift+L` popup launchers) before adding `[pane]`, and remove it before
+rolling back.
+
 Each backend may set `account = "NAME"`, the subscription account it draws
 on; it defaults to the backend's `name`. Backends that use one account under
 different models or wrappers declare the same `account`. A backend that sets

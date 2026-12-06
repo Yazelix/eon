@@ -48,6 +48,7 @@ fn main() -> ExitCode {
             session: &session,
             route: Some(&eon_boat::Boat::EON),
             proc_root: std::path::Path::new("/proc"),
+            eon: std::env::current_exe().ok(),
         };
         return rota::cli::main(arguments.into_iter().skip(2), &host);
     }

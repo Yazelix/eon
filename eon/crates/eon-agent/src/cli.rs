@@ -26,6 +26,8 @@ pub struct Host<'a> {
     pub route: Option<&'a dyn slots::Route>,
     /// Where slot admission reads host memory and pressure: `/proc`, or a test stand-in.
     pub proc_root: &'a Path,
+    /// Path to the `eon` executable for `launch --pane`; `None` for standalone `rota`.
+    pub eon: Option<PathBuf>,
 }
 
 impl<'a> Host<'a> {
@@ -41,6 +43,7 @@ impl<'a> Host<'a> {
             session,
             route: None,
             proc_root: Path::new("/proc"),
+            eon: None,
         }
     }
 }
@@ -130,20 +133,44 @@ fn parse_config(text: &str, host: &Host<'_>) -> Result<(Config, Vec<String>), St
     Ok((config, warnings))
 }
 
-fn load_config(primary: Option<&Path>, host: &Host<'_>) -> Result<Loaded, String> {
-    let path = match config_source(primary, Path::new("."))? {
-        Some(path) => path,
-        None => fallback_config_path(env::var_os)?,
-    };
-    let (config, warnings) = parse_config(
-        &fs::read_to_string(&path).map_err(|e| format!("cannot read config: {e}"))?,
-        host,
-    )?;
+fn load_file(path: &Path, host: &Host<'_>) -> Result<Loaded, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("cannot read config: {e}"))?;
+    let (config, warnings) = parse_config(&text, host)?;
     Ok(Loaded {
         config,
-        path,
+        path: path.to_owned(),
         warnings,
     })
+}
+
+fn config_path(primary: Option<&Path>) -> Result<PathBuf, String> {
+    match config_source(primary, Path::new("."))? {
+        Some(path) => Ok(path),
+        None => fallback_config_path(env::var_os),
+    }
+}
+
+fn load_config(primary: Option<&Path>, host: &Host<'_>) -> Result<Loaded, String> {
+    load_file(&config_path(primary)?, host)
+}
+
+fn load_for_launch(
+    opts: &launch::Options,
+    host: &Host<'_>,
+) -> Result<(Config, PathBuf), launch::Failure> {
+    let mut path = match &opts.pane_config {
+        Some(p) => p.clone(),
+        None => config_path(host.config.as_ref().map_err(|e| (2, e.clone()))?.as_deref())
+            .map_err(|e| (2, e))?,
+    };
+    if opts.pane {
+        path = fs::canonicalize(&path).map_err(|e| (2, format!("cannot read config: {e}")))?;
+    }
+    let mut l = load_file(&path, host).map_err(|e| (2, e))?;
+    if let Some(base) = &opts.pane_base {
+        l.config.anchor_relative_paths(base);
+    }
+    Ok((l.config, l.path))
 }
 
 fn run(
@@ -192,7 +219,8 @@ fn run(
     }
     if args.first().is_some_and(|s| s == "launch") {
         let options = launch::parse(&args[1..])?;
-        let result = launch::run(&options, host, &load_admission).map(|()| 0);
+        let load_launch = || load_for_launch(&options, host);
+        let result = launch::run(&options, host, &load_launch).map(|()| 0);
         if options.popup
             && !options.dry_run
             && std::io::stdin().is_terminal()
@@ -225,14 +253,8 @@ fn run(
                 let path = args
                     .get(2)
                     .ok_or_else(|| (2, "slot --config needs a file".into()))?;
-                let text = fs::read_to_string(path).map_err(|e| (2, e.to_string()))?;
-                let (config, warnings) = parse_config(&text, host).map_err(|e| (2, e))?;
                 (
-                    Loaded {
-                        config,
-                        path: path.into(),
-                        warnings,
-                    },
+                    load_file(Path::new(path), host).map_err(|e| (2, e))?,
                     &args[3..],
                 )
             } else {
@@ -482,5 +504,46 @@ mod tests {
         let a = words(&["slot", "quiet", "quarry-overlap", "1", "2", "--dir", &rd]);
         assert_eq!(run(a.into_iter(), &host_refused), Ok(0));
         assert!(!usage(&host_refused).contains("quarry-overlap"));
+    }
+
+    #[test]
+    fn pane_config_and_base_anchor_relative_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pri, stg, base) = (
+            dir.path().join("p"),
+            dir.path().join("s"),
+            dir.path().join("b"),
+        );
+        fs::write(&pri, "bad").unwrap();
+        fs::write(&stg, "state_file='r/s'\nlog_file='r/l'\n[[backends]]\nname='b'\nroles=['implement']\nguard=['true']\nallow_unknown_quota=true\n[backends.commands]\nmedium=['x','{prompt}']\nhigh=['x','{prompt}']\n").unwrap();
+        let sess = |_: std::time::Instant| Err("no".into());
+        let host = Host {
+            config: Ok(Some(pri)),
+            ..Host::rota(&sess)
+        };
+        let (ss, bs) = (stg.to_str().unwrap(), base.to_str().unwrap());
+        let a: Vec<String> = ["--_pane-config", ss, "--_pane-base", bs, "p"]
+            .map(Into::into)
+            .into();
+        let (cfg, path) = load_for_launch(&launch::parse(&a).unwrap(), &host).unwrap();
+        assert_eq!(
+            (path, cfg.state_file, cfg.log_file),
+            (stg.clone(), base.join("r/s"), base.join("r/l"))
+        );
+        let link = dir.path().join("link.toml");
+        std::os::unix::fs::symlink(&stg, &link).unwrap();
+        let lhost = Host {
+            config: Ok(Some(link)),
+            ..Host::rota(&sess)
+        };
+        let pa: Vec<_> = ["launch", "--pane", "--project", "p", "--name", "n", "b"]
+            .map(Into::into)
+            .into();
+        let (_, cp) = load_for_launch(&launch::parse(&pa[1..]).unwrap(), &lhost).unwrap();
+        assert_eq!(cp, fs::canonicalize(&stg).unwrap());
+        assert_eq!(
+            run(pa.into_iter().map(Into::into), &host),
+            Err((2, "launch --pane requires eon agent".into()))
+        );
     }
 }

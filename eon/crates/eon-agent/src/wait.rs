@@ -22,7 +22,7 @@ pub const DEFAULT_RETRY_SECONDS: u64 = 60;
 pub const MAX_WAIT_SECONDS: u64 = 24 * 3600;
 
 /// `--wait DURATION`: how long admission may keep retrying, and the text the person gave.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wait {
     pub limit: Duration,
     pub text: String,
@@ -90,6 +90,10 @@ impl Attempt {
             .push(serde_json::json!({ "backend": backend, "detail": detail }));
     }
 
+    pub(crate) fn reasons(&self) -> &[serde_json::Value] {
+        &self.reasons
+    }
+
     /// How long to sleep before the next attempt, from this attempt's configuration.
     pub fn retry_every(&mut self, retry: Duration) {
         self.retry = retry;
@@ -138,7 +142,7 @@ pub fn admit<T>(
     })
 }
 
-fn retry_with<T>(
+pub(crate) fn retry_with<T>(
     wait: Option<&Wait>,
     program: &str,
     now: impl Fn() -> Instant,

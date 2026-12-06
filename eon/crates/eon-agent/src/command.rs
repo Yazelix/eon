@@ -15,12 +15,18 @@ pub const ADD_DIRS: &str = "{add_dirs}";
 pub const OVERLAY: &str = "{overlay}";
 pub const DIR: &str = "{dir}";
 pub const NAME: &str = "{name}";
+pub const BEAD: &str = "{bead}";
 pub const MODEL: &str = "{model}";
 pub const EFFORT: &str = "{effort}";
 /// Every placeholder any command fills; none may appear in a program.
 const ALL: [&str; 10] = [
     PROMPT, ADD_DIRS, OVERLAY, DIR, NAME, MODEL, EFFORT, "{cwd}", "{brief}", "{report}",
 ];
+
+/// Whether `arg` contains a `[pane].wrapper` placeholder (`{name}`, `{bead}`, `{model}`, `{effort}`).
+pub fn has_pane_placeholder(arg: &str) -> bool {
+    [NAME, BEAD, MODEL, EFFORT].iter().any(|p| arg.contains(p))
+}
 
 /// Which placeholders a kind of command accepts.
 #[derive(Clone, Copy)]
@@ -218,6 +224,22 @@ pub fn valid_name(name: &str) -> bool {
 
 pub const BAD_NAME: &str =
     "bad --name (use 1-64 letters, digits, '.', '_' or '-', not starting with '.' or '-')";
+
+fn pane_label_character(c: char) -> bool {
+    !c.is_control()
+        && !matches!(c, '\u{00ad}' | '\u{0600}'..='\u{0605}' | '\u{061c}' | '\u{06dd}' | '\u{070f}' | '\u{0890}'..='\u{0891}' | '\u{08e2}' | '\u{17b4}'..='\u{17b5}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}')
+}
+
+pub fn valid_pane_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag == tag.trim()
+        && tag.len() <= 320
+        && tag.chars().count() <= 80
+        && tag.chars().all(pane_label_character)
+}
+
+pub const BAD_BEAD: &str =
+    "bad --bead (non-empty trimmed pane tag, <= 80 chars / 320 bytes, no control/invisible chars)";
 
 /// Canonical `--add-dir` directories, each required to be a directory.
 pub fn canonical_dirs(dirs: &[PathBuf]) -> Result<Vec<PathBuf>, Failure> {
@@ -435,5 +457,19 @@ mod tests {
         }
         assert_eq!(executable(&args(&["/usr/bin/codex", "exec"])), "codex");
         assert_eq!(executable(&args(&["claude"])), "claude");
+        assert!(valid_pane_tag("eon-4q2ww") && valid_pane_tag(&"é".repeat(80)));
+        for bad in [
+            "",
+            " a",
+            "a ",
+            "a\nb",
+            "a\u{200b}b",
+            "a\u{202e}b",
+            &"x".repeat(81),
+            &"🦀".repeat(81),
+        ] {
+            assert!(!valid_pane_tag(bad), "{bad:?}");
+        }
+        assert!(has_pane_placeholder("{bead}") && !has_pane_placeholder("/usr/bin/scope"));
     }
 }

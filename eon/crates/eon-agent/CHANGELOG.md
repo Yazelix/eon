@@ -5,6 +5,25 @@ see.
 
 ## Unreleased
 
+- Fleet/experimental interactive pane launch (`eon agent launch --pane`,
+  EON-C40 clauses 5 and 9, `eon-4q2ww`, Eon host only, hidden from user
+  `--help`): pre-checks admission (quota floors, refresh, stale-reading rules,
+  caps, and decision-log recording on holds and early refusals) before
+  targeting the project's first non-pending tab via unfocused `eon pane create
+  --tab TAB --no-focus --` or creating a single-pane unfocused tab via
+  `eon tab create --dir REPO --no-focus --`, forwards canonical config and
+  caller-base paths so relative `state_file`/`log_file` resolve identically
+  across tab directories, pins `--name` (`<= 24` chars) and optional `--bead`
+  tag, closes and confirms gone any pane whose inner admission holds or
+  refuses before exiting 75/69 (or exits 1 `pane-close-failed` when cleanup
+  cannot be confirmed), polls `eon session --json` within optional
+  `[pane].check_seconds` (2 to 3600, default 90; optional `[pane].wrapper`
+  prefix expanding `{name}`, `{bead}`, `{model}`, `{effort}`), and registers
+  `--bead` launches with `inbox::register_watch` (warning only on failure).
+  Leads are now admitted by `launch --pane` as well as in-terminal `launch`.
+  Older builds reject `[pane]`: stage with `EON_CONFIG_HOME` or upgrade every
+  reader of a shared config before adding it.
+
 - Fleet/experimental catalog models and role aliases (EON-C40 clause 10,
   `eon-9kowd`): optional top-level `catalog` (default unset; absolute TOML path
   with `[[model]]` `id`/`cli`/`effort_levels`) is read only when `launch

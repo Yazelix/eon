@@ -13,6 +13,7 @@ pub mod config;
 pub mod decision;
 pub mod inbox;
 pub mod launch;
+mod pane;
 pub mod projects;
 pub mod ps;
 pub mod quota;

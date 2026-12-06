@@ -45,21 +45,25 @@ No `eon rota`, rota aliases, old configuration import, or new daemon is added.
   cannot promise an exit status record: later inspection may know only that the
   exact process ended. `--json` is allowed here only with `--dry-run`; otherwise
   exit 2 before any launch. Provider output cannot be mixed with machine JSON.
-- `launch --pane` is exactly the convenience composition `eon pane create
-  --no-focus -- eon agent launch <same launch arguments without --pane and
-  --json>`, in the caller's tab under C10's non-focusing placement, empty-tab
-  and refusal rules. It retains the session's active tab,
-  selection and shown popup, with C10's first-pane exception in an empty tab.
-  There are no other placement flags. With --pane, --json formats the outer
-  C10 creation receipt and is not forwarded to the interactive child; the
-  receipt proves pane creation only, not backend admission/readiness. --dry-run
-  and --pane together are invalid (exit 2, no pane). Before forwarding, the outer
-  command canonicalizes --brief and --cwd against the caller's cwd, including
-  canonicalizing and explicitly forwarding the caller's default cwd when
-  --cwd was omitted. Relative paths therefore retain their caller meaning,
-  not the destination tab directory. Failure to resolve a supplied path is
-  reported before pane creation. This does not change the tab directory. Inner failure is the
-  explicit-command pane's failure under C10, not a reason to retry creation.
+- `launch --pane` (delivered in `eon-4q2ww`, fleet/experimental, Eon host only,
+  hidden from user `--help`; see EON-C40 clauses 5 and 9) composes rota's
+  in-process pre-check admission (`AdmitMode::Precheck` -> inner
+  `AdmitMode::Real`) with Eon's existing unfocused workspace CLI
+  (`eon session --json`, `eon pane create --tab TAB --no-focus --`,
+  `eon tab create --dir REPO --no-focus --`, `eon pane rename --tag`,
+  `eon pane close --yes --json`) bounded by `child::run`. It canonicalizes the
+  selected config before reading it, validates the anchored private state
+  directory before precheck touches admission state, forwards canonical config
+  and caller-base paths into the inner pane so relative `state_file` and
+  `log_file` resolve identically across tab directories, uses an owner-only
+  `0o700` no-clobber outcome handback (re-checked before returning any
+  post-create failure) so an inner hold or refusal closes the pane and confirms
+  it is gone before exiting 75 or 69 (or exits 1 `pane-close-failed` when
+  cleanup cannot be confirmed), reports a create timeout without a receipt as
+  exit 1 (`pane-create-indeterminate`), polls within `[pane].check_seconds`
+  (default 90) reserving `child::REAP` before each CLI call, and registers
+  `--bead` launches with the request inbox (`inbox::register_watch`) after
+  confirmed `working`.
 - CLI `launch` starts a fresh managed agent attempt. There is no `--popup`
   launch flag in this draft: Agent `auto` is its existing UI entry, using the
   same picker. An exact background popup-show command belongs to the existing

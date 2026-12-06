@@ -10,6 +10,17 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- `eon agent launch --pane` (fleet/experimental, Eon host only, hidden from
+  user `--help`; EON-C40 clauses 5 and 9, `eon-4q2ww`) launches interactive
+  builder, reviewer, and lead agents directly into an unfocused pane in the
+  project's non-pending tab (or a single-pane unfocused project tab with zero
+  stray shell pane), pre-checking admission and quota guards before creating a
+  pane, pinning `--name` (`<= 24` chars) and optional `--bead` tag, closing
+  and confirming gone any pane whose inner admission holds or refuses,
+  polling for `working` attention within `[pane].check_seconds` (2–3600,
+  default 90; optional `[pane].wrapper`), and registering `--bead` launches
+  with the request inbox. Older `eon agent`/`rota` builds reject `[pane]`, so
+  stage with `EON_CONFIG_HOME` or upgrade shared readers before adding it.
 - Idle Rune preview windows stop drawing frames for unchanged workspace
   refreshes (`eon-l213x`).
 - On macOS, the Rune preview (`eon window new --rune-preview`) treats a Dock or

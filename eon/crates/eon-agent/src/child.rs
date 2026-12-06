@@ -16,7 +16,7 @@ const MAX: usize = 1 << 20;
 const TICK: Duration = Duration::from_millis(10);
 /// How long rota waits for a process it killed to exit before giving up on it, so a process
 /// stuck in uninterruptible I/O cannot hold rota up.
-const REAP: Duration = Duration::from_secs(1);
+pub(crate) const REAP: Duration = Duration::from_secs(1);
 
 pub enum Why {
     Spawn(io::Error),

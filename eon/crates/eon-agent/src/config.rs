@@ -67,6 +67,14 @@ pub enum Level {
     Medium,
     High,
 }
+impl Level {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -90,6 +98,34 @@ pub struct Config {
     pub cleanup: crate::cleanup::Cleanup,
     #[serde(default)]
     pub inbox: crate::inbox::InboxConfig,
+    #[serde(default)]
+    pub pane: PaneConfig,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PaneConfig {
+    pub wrapper: Vec<String>,
+    pub check_seconds: u64,
+}
+impl Default for PaneConfig {
+    fn default() -> Self {
+        Self {
+            wrapper: Vec::new(),
+            check_seconds: 90,
+        }
+    }
+}
+impl PaneConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        let bad_w = !self.wrapper.is_empty()
+            && (!command_valid(&self.wrapper)
+                || crate::command::has_pane_placeholder(&self.wrapper[0]));
+        if !(2..=3600).contains(&self.check_seconds) || bad_w {
+            return Err("invalid [pane]: check_seconds 2..=3600 and valid wrapper without placeholders in program".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -484,6 +520,7 @@ impl Config {
     fn validate(&self, program: &str) -> Result<(), String> {
         self.slots.validate()?;
         self.inbox.validate()?;
+        self.pane.validate()?;
         crate::cleanup::validate(self)?;
         crate::projects::validate(self)?;
         if self.state_file.as_os_str().is_empty()
@@ -702,6 +739,15 @@ impl Config {
             self.wait_retry_seconds
                 .unwrap_or(crate::wait::DEFAULT_RETRY_SECONDS),
         )
+    }
+
+    pub(crate) fn anchor_relative_paths(&mut self, base: &Path) {
+        if !self.state_file.is_absolute() {
+            self.state_file = base.join(&self.state_file);
+        }
+        if !self.log_file.is_absolute() {
+            self.log_file = base.join(&self.log_file);
+        }
     }
 }
 
@@ -1127,5 +1173,35 @@ mod tests {
         ] {
             assert!(Config::parse(&with(bad), "rota").is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn pane_config_bounds_wrapper_anchor_and_standalone_bead_compat() {
+        let mut cfg = Config::parse(EXAMPLE, "rota").unwrap();
+        assert_eq!(
+            (cfg.pane.check_seconds, cfg.pane.wrapper.is_empty()),
+            (90, true)
+        );
+        for ok in [
+            "check_seconds=2\nwrapper=['s','{name}','{bead}']",
+            "check_seconds=3600",
+        ] {
+            Config::parse(&format!("{EXAMPLE}\n[pane]\n{ok}\n"), "rota").unwrap();
+        }
+        let bads = "check_seconds=0|check_seconds=1|check_seconds=3601|wrapper=['']|wrapper=['{bead}']|wrapper=['{name}']|wrapper=['s',\"a\\u0000b\"]|typo=1";
+        for bad in bads.split('|') {
+            assert!(
+                Config::parse(&format!("{EXAMPLE}\n[pane]\n{bad}\n"), "rota").is_err(),
+                "{bad}"
+            );
+        }
+        let st = EXAMPLE.replace("\"claude\", \"{prompt}\"", "\"{bead}\", \"{prompt}\"");
+        Config::parse(&st, "rota").unwrap();
+        (cfg.state_file, cfg.log_file) = ("r/s".into(), "/a/l".into());
+        cfg.anchor_relative_paths(Path::new("/b"));
+        assert_eq!(
+            (cfg.state_file, cfg.log_file),
+            ("/b/r/s".into(), "/a/l".into())
+        );
     }
 }
