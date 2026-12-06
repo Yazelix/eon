@@ -5,7 +5,7 @@ use std::{
     env,
     ffi::CStr,
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{Read, Seek, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -13,7 +13,7 @@ use std::{
 
 const MAX_BYTES: u64 = 16 * 1024;
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Progress {
     pub current: usize,
     pub read: [bool; 10],
@@ -77,13 +77,12 @@ impl Progress {
         match operation {
             Operation::Reset => *self = Self::default(),
             Operation::Lesson(index) => self.current = index,
-            Operation::Next => {
+            Operation::Next if self.current + 1 < LESSONS.len() => {
                 self.read[self.current] = true;
-                self.current = (self.current + 1).min(LESSONS.len() - 1);
+                self.current += 1;
             }
-            Operation::Current | Operation::List => {}
+            Operation::Current | Operation::List | Operation::Next => {}
         }
-        self.read[self.current] = true;
     }
 }
 
@@ -126,16 +125,19 @@ fn identity(root: &File) -> Result<Option<(u64, u64)>, String> {
     }
 }
 
-fn open_state(create: bool) -> Result<Option<(PathBuf, File)>, String> {
+fn open_state(at: Option<&Path>, create: bool) -> Result<Option<(PathBuf, File)>, String> {
     let absolute = |key| {
         env::var_os(key)
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
     };
-    let path = absolute("XDG_STATE_HOME")
-        .or_else(|| absolute("HOME").map(|p| p.join(".local/state")))
-        .ok_or("Tutor needs an absolute XDG_STATE_HOME or HOME")?
-        .join("eon");
+    let path = match at {
+        Some(path) => path.to_path_buf(),
+        None => absolute("XDG_STATE_HOME")
+            .or_else(|| absolute("HOME").map(|p| p.join(".local/state")))
+            .ok_or("Tutor needs an absolute XDG_STATE_HOME or HOME")?
+            .join("eon"),
+    };
     if create {
         fs::DirBuilder::new()
             .recursive(true)
@@ -157,29 +159,35 @@ fn open_state(create: bool) -> Result<Option<(PathBuf, File)>, String> {
 }
 
 pub(super) fn claim_discovery() -> bool {
-    open_state(true).ok().flatten().is_some_and(|(_, root)| {
-        // Exclusive creation of the empty versioned marker is the whole claim.
-        open_at(
-            &root,
-            c"tutor-discovery-v1.seen",
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
-        )
-        .is_ok()
-    })
+    let Ok(Some((_, root))) = open_state(None, true) else {
+        return false;
+    };
+    // Exclusive creation of the empty versioned marker is the whole claim.
+    open_at(
+        &root,
+        c"tutor-discovery-v1.seen",
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+    )
+    .is_ok()
 }
 
-pub(super) fn progress(operation: Operation) -> Result<Progress, String> {
+/// Serializes load, pre-staging, delivery, and atomic publish under one lock (`bool` = pre-stdout).
+pub(super) fn run(
+    at: Option<&Path>,
+    operation: Operation,
+    deliver: impl FnOnce(&Progress) -> std::io::Result<()>,
+) -> Result<std::io::Result<()>, (bool, String)> {
     let mutate = operation != Operation::List;
-    let Some((path, root)) = open_state(mutate)? else {
-        return Ok(Progress::default());
+    let Some((path, root)) = open_state(at, mutate).map_err(|e| (true, e))? else {
+        return Ok(deliver(&Progress::default()));
     };
     let _lock = if mutate {
         let lock = open_at(&root, c"tutor-v1.lock", OFlags::RDWR | OFlags::CREATE)
-            .map_err(|e| format!("Cannot lock tutor progress: {e}"))?;
-        private(&lock, None)?;
+            .map_err(|e| (true, format!("Cannot lock tutor progress: {e}")))?;
+        private(&lock, None).map_err(|e| (true, e))?;
         // Refuse contention rather than hang a shell.
         if lock.try_lock().is_err() {
-            return Err("Tutor progress is busy; try again".into());
+            return Err((true, "Tutor progress is busy; try again".into()));
         }
         Some(lock)
     } else {
@@ -187,38 +195,39 @@ pub(super) fn progress(operation: Operation) -> Result<Progress, String> {
     };
     let (mut progress, previous) = match open_at(&root, c"tutor-v1.json", OFlags::RDONLY) {
         Ok(file) => {
-            private(&file, None)?;
-            let metadata = file.metadata().map_err(|e| e.to_string())?;
+            private(&file, None).map_err(|e| (true, e))?;
+            let metadata = file.metadata().map_err(|e| (true, e.to_string()))?;
             let identity = (metadata.dev(), metadata.ino());
             let mut bytes = Vec::new();
             file.take(MAX_BYTES + 1)
                 .read_to_end(&mut bytes)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| (true, e.to_string()))?;
             if bytes.len() as u64 > MAX_BYTES {
-                return Err("Tutor progress exceeds its size bound".into());
+                return Err((true, "Tutor progress exceeds its size bound".into()));
             }
-            (Progress::decode(&bytes)?, Some(identity))
+            (
+                Progress::decode(&bytes).map_err(|e| (true, e))?,
+                Some(identity),
+            )
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Progress::default(), None),
-        Err(error) => return Err(format!("Cannot read tutor progress: {error}")),
+        Err(error) => return Err((true, format!("Cannot read tutor progress: {error}"))),
     };
     if !mutate {
-        return Ok(progress);
+        return Ok(deliver(&progress));
     }
     progress.apply(operation);
+    let mut delivered = progress.clone();
+    delivered.read[delivered.current] = true;
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
+        .map_err(|e| (true, e.to_string()))?
         .as_nanos();
     let name =
         std::ffi::CString::new(format!(".tutor-{}-{nonce}.tmp", std::process::id())).unwrap();
-    let mut temporary = open_at(&root, &name, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL)
-        .map_err(|e| format!("Cannot prepare tutor progress: {e}"))?;
-    let result = (|| {
-        temporary
-            .write_all(&progress.encode())
-            .map_err(|e| e.to_string())?;
-        temporary.sync_all().map_err(|e| e.to_string())?;
+    let mut tmp = open_at(&root, &name, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL)
+        .map_err(|e| (true, format!("Cannot prepare tutor progress: {e}")))?;
+    let verify = || {
         private(&root, Some(&path))?;
         let expected = root.metadata().map_err(|e| e.to_string())?;
         let actual = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
@@ -227,14 +236,33 @@ pub(super) fn progress(operation: Operation) -> Result<Progress, String> {
         {
             return Err("Tutor state changed before publication".into());
         }
+        Ok(())
+    };
+    let mut write_tmp = |state: &Progress| {
+        tmp.set_len(0)
+            .and_then(|()| tmp.rewind())
+            .and_then(|()| tmp.write_all(&state.encode()))
+            .and_then(|()| tmp.sync_all())
+            .map_err(|e| e.to_string())
+    };
+    if let Err(error) = write_tmp(&delivered).and_then(|()| verify()) {
+        let _ = rustix::fs::unlinkat(&root, &name, AtFlags::empty());
+        return Err((true, error));
+    }
+    let output = deliver(&delivered);
+    let publish = (|| {
+        if output.is_err() && progress != delivered {
+            write_tmp(&progress)?;
+        }
+        verify()?;
         rustix::fs::renameat(&root, &name, &root, c"tutor-v1.json")
             .map_err(|error| std::io::Error::from(error).to_string())?;
         root.sync_all()
             .map_err(|e| format!("Tutor progress published but directory sync failed: {e}"))
     })();
-    if result.is_err() {
+    if publish.is_err() {
         let _ = rustix::fs::unlinkat(&root, &name, AtFlags::empty());
     }
-    result?;
-    Ok(progress)
+    publish.map_err(|e| (false, e))?;
+    Ok(output)
 }

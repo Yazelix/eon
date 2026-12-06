@@ -7,7 +7,12 @@ use std::{
 };
 
 fn run(root: &Path, arguments: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_eon"))
+    command(root, arguments).output().unwrap()
+}
+
+fn command(root: &Path, arguments: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_eon"));
+    command
         .env_clear()
         .env("HOME", root)
         .env("XDG_STATE_HOME", root.join("state"))
@@ -15,9 +20,8 @@ fn run(root: &Path, arguments: &[&str]) -> Output {
         .env("EON_RUNTIME_DIR", root.join("runtime"))
         .current_dir(root)
         .arg("tutor")
-        .args(arguments)
-        .output()
-        .unwrap()
+        .args(arguments);
+    command
 }
 
 fn json(root: &Path, arguments: &[&str]) -> Value {
@@ -86,6 +90,30 @@ fn tutor_navigation_json_and_reset_preserve_other_work() {
     );
     assert!(!root.join("runtime").exists());
     assert!(!root.join("config").exists());
+}
+
+#[test]
+fn tutor_marks_a_lesson_read_only_once_its_output_is_delivered() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let closed = |args: &[&str], cur, idx| {
+        let (_, w) = std::io::pipe().unwrap();
+        assert!(command(root, args).stdout(w).status().unwrap().success());
+        let list = json(root, &["list", "--json"]);
+        assert!(list["current_lesson"] == cur && list["lessons"][idx]["read"] == false);
+        list
+    };
+    closed(&["5"], 5, 4);
+    closed(&["5", "--json"], 5, 4);
+    assert_eq!(json(root, &["--json"])["lessons"][4]["read"], true);
+    assert_eq!(json(root, &["list", "--json"])["lessons"][4]["read"], true);
+    closed(&["8"], 8, 7);
+    assert_eq!(closed(&["next"], 9, 8)["lessons"][7]["read"], true);
+    for args in [&["10"][..], &["next"], &["next", "--json"]] {
+        closed(args, 10, 9);
+    }
+    assert_eq!(json(root, &["next", "--json"])["lessons"][9]["read"], true);
+    assert_eq!(json(root, &["list", "--json"])["lessons"][9]["read"], true);
 }
 
 #[test]
@@ -205,14 +233,18 @@ fn tutor_accepts_owned_readable_directories_but_rejects_shared_writes() {
         );
     }
     let before = fs::read(directory.join("tutor-v1.json")).unwrap();
-    for mode in [0o775, 0o777] {
+    for mode in [0o500, 0o775, 0o777] {
         fs::set_permissions(&directory, fs::Permissions::from_mode(mode)).unwrap();
-        let output = run(root, &["next", "--json"]);
+        let output = run(root, &[if mode == 0o500 { "5" } else { "next" }, "--json"]);
         assert_eq!(output.status.code(), Some(1));
         let error: Value = serde_json::from_slice(&output.stdout).unwrap();
-        let message = error["error"]["message"].as_str().unwrap();
-        assert!(message.contains(directory.to_str().unwrap()), "{message}");
-        assert!(message.contains("chmod go-w"), "{message}");
+        assert!(error["schema_version"] == 1 && error["current_lesson"].is_null());
+        assert_eq!(error["error"]["code"], "progress-unavailable");
+        if mode != 0o500 {
+            let message = error["error"]["message"].as_str().unwrap();
+            assert!(message.contains(directory.to_str().unwrap()), "{message}");
+            assert!(message.contains("chmod go-w"), "{message}");
+        }
         assert_eq!(fs::read(directory.join("tutor-v1.json")).unwrap(), before);
     }
 }

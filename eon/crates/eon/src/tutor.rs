@@ -364,29 +364,32 @@ fn render(index: usize, progress: &state::Progress, keys: Option<&Value>) -> Vec
     lines
 }
 
+fn write_stdout(text: &str) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    out.write_all(text.as_bytes()).and_then(|()| out.flush())
+}
+
 pub(crate) fn run(arguments: &[OsString]) -> u8 {
     let json_output = arguments.iter().any(|a| a == "--json");
     let result = if arguments.len() == 1 && matches!(arguments[0].to_str(), Some("--help" | "-h")) {
-        Ok(HELP.to_owned())
+        Ok(write_stdout(HELP))
     } else {
         execute(arguments, json_output)
     };
     match result {
-        Ok(output) => match io::stdout().lock().write_all(output.as_bytes()) {
-            Ok(()) => 0,
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
-            Err(error) => {
-                eprintln!("eon tutor: {error}");
-                1
-            }
-        },
-        Err((status, message)) => {
-            if json_output {
+        Ok(Ok(())) => 0,
+        Ok(Err(error)) if error.kind() == io::ErrorKind::BrokenPipe => 0,
+        Ok(Err(error)) => {
+            eprintln!("eon tutor: {error}");
+            1
+        }
+        Err((status, emit_json, message)) => {
+            if json_output && emit_json {
                 let error = json!({"schema_version": 1, "error": {
                     "code": if status == 2 { "invalid-arguments" } else { "progress-unavailable" },
                     "message": message,
                 }});
-                let _ = writeln!(io::stdout().lock(), "{error}");
+                let _ = write_stdout(&format!("{error}\n"));
             } else {
                 eprintln!("eon tutor: {message}");
             }
@@ -395,56 +398,57 @@ pub(crate) fn run(arguments: &[OsString]) -> u8 {
     }
 }
 
-fn execute(arguments: &[OsString], json_output: bool) -> Result<String, (u8, String)> {
-    let operation = parse(arguments).map_err(|e| (2, e.into()))?;
-    let progress = state::progress(operation).map_err(|e| (1, e))?;
-    if operation == Operation::List && !json_output {
-        let mut lines = vec!["Eon tutor: lessons".to_owned()];
-        for (index, lesson) in LESSONS.iter().enumerate() {
-            let mark = if progress.verified[index] {
-                "verified"
-            } else if progress.read[index] {
-                "read"
-            } else {
-                "unread"
-            };
-            lines.push(format!(
-                "{} {:2} {} - {mark}",
-                if index == progress.current { ">" } else { " " },
-                index + 1,
-                lesson.title
-            ));
-        }
-        lines.push("10 is an ungraded guide.".into());
-        return Ok(format!("{}\n", lines.join("\n")));
-    }
-    let keys = keymap();
-    if !json_output {
-        let mut lines = render(progress.current, &progress, keys.as_ref());
-        if operation == Operation::Next && progress.current == 9 {
-            wrap(&mut lines, "Last lesson; select any number to revisit.");
-        }
-        return Ok(format!("{}\n", lines.join("\n")));
-    }
-    let lessons = LESSONS
-        .iter()
-        .enumerate()
-        .map(|(index, lesson)| {
-            json!({
-                "id": lesson.id, "number": index + 1, "title": lesson.title,
-                "text": render(index, &progress, keys.as_ref()), "read": progress.read[index],
-                "verified": progress.verified[index], "checkable": index != 9,
-                "blocked_reason": blocked(lesson, keys.as_ref()),
-            })
-        })
-        .collect::<Vec<_>>();
-    Ok(format!(
-        "{}\n",
-        json!({"schema_version": 1, "catalog_version": 1,
-            "current_lesson": progress.current + 1, "check_available": false,
-            "lessons": lessons, "check_result": null,
-        })
-    ))
+fn execute(args: &[OsString], json: bool) -> Result<io::Result<()>, (u8, bool, String)> {
+    let op = parse(args).map_err(|e| (2, true, e.into()))?;
+    let keys = (op != Operation::List || json).then(keymap).flatten();
+    state::run(None, op, |progress| {
+        let output = if op == Operation::List && !json {
+            let mut lines = vec!["Eon tutor: lessons".to_owned()];
+            for (index, lesson) in LESSONS.iter().enumerate() {
+                let mark = if progress.verified[index] {
+                    "verified"
+                } else if progress.read[index] {
+                    "read"
+                } else {
+                    "unread"
+                };
+                lines.push(format!(
+                    "{} {:2} {} - {mark}",
+                    if index == progress.current { ">" } else { " " },
+                    index + 1,
+                    lesson.title
+                ));
+            }
+            lines.push("10 is an ungraded guide.".into());
+            format!("{}\n", lines.join("\n"))
+        } else if !json {
+            let mut lines = render(progress.current, progress, keys.as_ref());
+            if op == Operation::Next && progress.current == 9 {
+                wrap(&mut lines, "Last lesson; select any number to revisit.");
+            }
+            format!("{}\n", lines.join("\n"))
+        } else {
+            let lessons = LESSONS
+                .iter()
+                .enumerate()
+                .map(|(index, lesson)| {
+                    json!({
+                        "id": lesson.id, "number": index + 1, "title": lesson.title,
+                        "text": render(index, progress, keys.as_ref()), "read": progress.read[index],
+                        "verified": progress.verified[index], "checkable": index != 9,
+                        "blocked_reason": blocked(lesson, keys.as_ref()),
+                    })
+                })
+                .collect::<Vec<_>>();
+            let response = json!({"schema_version": 1, "catalog_version": 1,
+                "current_lesson": progress.current + 1, "check_available": false,
+                "lessons": lessons, "check_result": null,
+            });
+            format!("{response}\n")
+        };
+        write_stdout(&output)
+    })
+    .map_err(|(before, message)| (1, before, message))
 }
 
 #[cfg(test)]
@@ -546,5 +550,37 @@ mod tests {
                 .join("\n")
                 .contains("CLI: eon tab create")
         );
+    }
+
+    #[test]
+    fn single_lock_serializes_reset_and_prevents_partial_mutation() {
+        use Operation::*;
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let chmod = |m| fs::set_permissions(dir, fs::Permissions::from_mode(m));
+        let go = |op| state::run(Some(dir), op, |_| Ok(()));
+        let disk = || fs::read(dir.join("tutor-v1.json")).unwrap();
+        let expect = |cur, read: &[&str]| {
+            let v: Value = serde_json::from_slice(&disk()).unwrap();
+            assert!(v["current_lesson"] == cur && v["read"] == json!(read));
+        };
+        assert!(go(Current).unwrap().is_ok());
+        let res = state::run(Some(dir), Lesson(4), |shown| {
+            assert_eq!((shown.current, shown.read[4]), (4, true));
+            assert!(matches!(go(Reset), Err((true, m)) if m.contains("busy")));
+            Ok(())
+        });
+        assert!(res.unwrap().is_ok());
+        expect(5, &["tabs-directory", "git"]);
+        assert!(go(Reset).unwrap().is_ok());
+        expect(1, &["tabs-directory"]);
+        let r = state::run(Some(dir), Lesson(4), |_| Err(io::Error::other("io")));
+        assert!(r.unwrap().is_err());
+        expect(5, &["tabs-directory"]);
+        let before = disk();
+        let err = state::run(Some(dir), Lesson(6), |_| chmod(0o775)).unwrap_err();
+        chmod(0o700).unwrap();
+        assert!(!err.0 && disk() == before && fs::read_dir(dir).unwrap().count() == 2);
     }
 }

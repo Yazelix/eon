@@ -10,6 +10,9 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- `eon tutor` marks a presented lesson read only after its output is delivered,
+  so a closed pipe or failed write adds no read mark for the lesson being
+  presented (EON-C10, `eon-t3kkz`).
 - Eon now omits five-hour (and other non-weekly) Claude readings returned under
   a model-scoped weekly ID (`eon-lc2m3`, EON-C27).
 - Files directory previews no longer get stuck on `Loading...` when a startup
