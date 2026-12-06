@@ -853,8 +853,18 @@ pub(super) struct GenerationRecord {
 }
 
 impl GenerationRecord {
+    /// Its terminals, known only while live (EON-C23).
+    fn known_terminals(&self) -> Option<&KnownTerminals> {
+        self.terminals.as_ref().filter(|_| self.state == "live")
+    }
+
+    /// Its busy terminals, known only while live (EON-C11).
+    fn busy(&self) -> Option<&BusyTerminals> {
+        self.busy.as_ref().filter(|_| self.state == "live")
+    }
+
     pub(super) fn terminal_ids(&self) -> Option<&[String]> {
-        self.terminals.as_ref().map(|t| t.ids.as_slice())
+        self.known_terminals().map(|t| t.ids.as_slice())
     }
 
     pub(super) fn terminal_count(&self, unknown: &str) -> String {
@@ -863,14 +873,12 @@ impl GenerationRecord {
     }
 
     fn terminal_inventory(&self) -> Option<&[eon_workspace_protocol::v51::TerminalInventory]> {
-        self.terminals.as_ref().map(|t| t.inventory.as_slice())
+        self.known_terminals().map(|t| t.inventory.as_slice())
     }
 
     fn mark_corrupt(&mut self, reason: String) {
         self.state = "corrupt";
         self.mode = None;
-        self.terminals = None;
-        self.busy = None;
         self.attach = Availability {
             available: false,
             reason: reason.clone(),
@@ -899,13 +907,11 @@ impl GenerationRecord {
 
     pub(super) fn caller_build(&self, caller: &str) -> Option<&str> {
         let (terminal, run) = caller.split_once('.')?;
-        (self.state == "live"
-            && self
-                .terminal_inventory()?
-                .iter()
-                .any(|entry| entry.terminal == terminal && entry.run == run))
-        .then_some(self.active_build.as_deref())
-        .flatten()
+        self.terminal_inventory()?
+            .iter()
+            .any(|entry| entry.terminal == terminal && entry.run == run)
+            .then_some(self.active_build.as_deref())
+            .flatten()
     }
 
     /// Whether this build controls it.
@@ -1504,7 +1510,7 @@ fn generations_human(records: &[GenerationRecord]) -> String {
         for session in record.terminal_ids().unwrap_or_default() {
             output.push_str(&format!("  terminal {session}\n"));
         }
-        for line in super::workspace::human_busy(record.busy.as_ref()).lines() {
+        for line in super::workspace::human_busy(record.busy()).lines() {
             output.push_str(&format!("  {line}\n"));
         }
         if let Some(report) = &record.component_report {
@@ -1526,7 +1532,7 @@ fn generations_json(records: &[GenerationRecord]) -> String {
             terminals: record.terminal_ids(), created_build: &record.created_build,
             active_build: &record.active_build,
             terminal_inventory: record.terminal_inventory().map(json_inventory),
-            busy: record.busy.as_ref().map(|busy| busy_json(&busy.terminals, busy.omitted, true)),
+            busy: record.busy().map(|busy| busy_json(&busy.terminals, busy.omitted, true)),
             attach: availability_json(&record.attach), stop: availability_json(&record.stop),
             detail: &record.detail,
         }).collect::<Vec<_>>(),
@@ -1559,7 +1565,7 @@ pub(super) fn window_json(
         terminals: record.terminal_ids(), venus: &record.venus, created_build: &record.created_build,
         active_build: &record.active_build,
         terminal_inventory: record.terminal_inventory().map(json_inventory),
-        busy: record.busy.as_ref().map(|busy| busy_json(&busy.terminals, busy.omitted, labels)),
+        busy: record.busy().map(|busy| busy_json(&busy.terminals, busy.omitted, labels)),
         attach: availability_json(&record.attach), stop: availability_json(&record.stop),
         executable: launcher_json(record), detail: &record.detail,
         component_report: &record.component_report,
@@ -2678,11 +2684,43 @@ mod tests {
         );
     }
 
+    // EON-C23 and EON-C11: whatever a row held, only a live one reports
+    // terminals and busy terminals.
+    #[test]
+    fn only_live_rows_report_terminals_and_busy() {
+        let mut record = super::dead_generation("g1", "current", "/runtime".into(), "ended");
+        record.terminals = Some(Default::default());
+        record.busy = Some(BusyTerminals {
+            terminals: Vec::new(),
+            omitted: 1,
+        });
+        for state in ["live", "incompatible", "unreachable", "corrupt", "dead"] {
+            record.state = state;
+            let (terms, busy) = match state {
+                "live" => ("[]", r#"{"terminals":[],"omitted":1}"#),
+                _ => ("null", "null"),
+            };
+            let human = super::generations_human(std::slice::from_ref(&record));
+            let shown = human.contains("  busy omitted=1\n");
+            assert_eq!(shown, state == "live", "{human}");
+            for json in [
+                super::generations_json(std::slice::from_ref(&record)),
+                super::window_json(&record, "1111", "1111", true),
+            ] {
+                assert!(json.contains(&format!(r#""terminals":{terms},"#)), "{json}");
+                assert!(json.contains(&format!(r#""terminal_inventory":{terms},"#)));
+                assert!(json.contains(&format!(r#""busy":{busy},"#)), "{json}");
+                assert_eq!(json.contains("[]"), state == "live", "{json}");
+            }
+        }
+    }
+
     #[test]
     fn window_json_leaves_out_labels_only_when_asked() {
         use eon_workspace_protocol::v51::{BusyTerminal, TargetId, TerminalTarget};
         let mut record = super::dead_generation("g1", "current", "/runtime".into(), "ended");
         record.name = Some("client-acme-window".into());
+        record.state = "live";
         record.busy = Some(BusyTerminals {
             terminals: vec![BusyTerminal {
                 target: TerminalTarget {
@@ -2698,7 +2736,7 @@ mod tests {
         let window = |name: &str, busy_name: &str| {
             format!(
                 "{{\"id\":\"default\",\"short_id\":\"default\",\"name\":{name},\"current\":true,\
-                 \"generation\":\"g1\",\"state\":\"dead\",\"compatible\":false,\"eon_version\":null,\
+                 \"generation\":\"g1\",\"state\":\"live\",\"compatible\":false,\"eon_version\":null,\
                  \"workspace_protocol\":null,\"started_at\":null,\"terminals\":null,\"venus\":null,\
                  \"created_build\":null,\"active_build\":null,\"terminal_inventory\":null,\
                  \"busy\":{{\"terminals\":[{{\"session\":\"s1\",\"tab\":\"t1\",\"pane\":\"p3\",\
@@ -2965,7 +3003,7 @@ mod tests {
             thread::spawn(move || drop(serve_replies(l, &[&r])))
         };
         let mk = |t, b| fixture_runtime_reply(id, ((id, id), Some("w"), t, true, b));
-        for case in "empty,one,incompatible,unreachable,corrupt,dead".split(',') {
+        for case in "empty,one,incompatible,unreachable,corrupt,mismatch,dead".split(',') {
             let base = TempDir::private();
             let dir = match case {
                 "dead" => generation_directory(&base, id),
@@ -2994,6 +3032,13 @@ mod tests {
                     fs::set_permissions(&ip, fs::Permissions::from_mode(0o600)).unwrap();
                     Some(serve(&dir, mk(true, true)))
                 }
+                "mismatch" => {
+                    let other = "g1-22222222222222222222222222222222";
+                    super::Identity::initial(id, other, None)
+                        .publish(&dir)
+                        .unwrap();
+                    Some(serve(&dir, mk(true, true)))
+                }
                 _ => None,
             };
             let lock = supervisor_lock_path(&base, id);
@@ -3005,6 +3050,7 @@ mod tests {
             let (st, h, cell) = match case {
                 "empty" => ("live", "terminals=0\n", "0"),
                 "one" => ("live", "terminals=1\n", "1"),
+                "mismatch" => ("corrupt", "terminals=?\n", "-"),
                 _ => (case, "terminals=?\n", "-"),
             };
             let (jt, ji) = match case {
@@ -3023,7 +3069,7 @@ mod tests {
             let bad = human.contains("terminals=0") || human.contains("terminals=1");
             assert!(st == "live" || !bad, "{human}");
             assert!(case != "one" || human.contains("  terminal terminal-1\n"));
-            if case == "corrupt" {
+            if matches!(case, "corrupt" | "mismatch") {
                 assert!(gj.contains("\"busy\":null") && wj.contains("\"busy\":null"));
                 let q = super::unknown_terminals_question(&rec, &super::Ask::StopWindow("1111")).0;
                 assert!(q.contains("Its terminals are unknown. [y/N] ") && !q.contains("another"));
