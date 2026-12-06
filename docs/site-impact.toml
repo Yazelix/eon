@@ -1,0 +1,274 @@
+# Which eonterm.com pages an Eon change can make stale.
+#
+# The landing check reads this map. Changed paths and touched contract
+# clauses resolve to tags. Every eon-site page or page part whose `covers`
+# list shares a tag is flagged, and the handoff answers each one with
+# `updated in eon-site <sha>` or `checked, still accurate`.
+#
+# Globs use fnmatch, where `*` also crosses `/`. As in CODEOWNERS, a path or
+# clause takes the tags of the last rule it matches, so general rules come
+# first and narrower rules after them. An empty list marks something no site
+# page describes. A changed path or clause that matches no rule resolves to
+# the catch-all tag, so the map gets extended instead of silently skipping it.
+# Contract files resolve per clause: the heading enclosing each changed line
+# names the clause. Tag only what a page states, so a flag stays worth reading.
+
+catch_all = "unmapped"
+
+# The tag vocabulary. Site pages may only use these names in `covers`.
+# No rule maps to `reports`, so dated reports are never flagged or tracked as stale.
+[tags]
+install = "Installing, updating and packaging Eon: the flake, Nix builds, installer, release channels and binary cache"
+platform = "Supported systems: Linux on Wayland, Apple Silicon macOS, graphics and application identity"
+components = "The component graph and the third-party projects Eon builds on, with their licenses"
+cli = "The eon command line and its JSON output"
+config = "config.toml keys and their defaults"
+workspace = "Windows, sessions, tabs, panes, the Eon Bar and the directory picker"
+shortcuts = "Keybindings, the Shortcuts viewer, hints and eon tutor"
+tools = "Popups and bundled tools: managed shells, Helix, Yazi, LazyGit and Anima"
+agents = "Coding agents in Eon: the Agent popup, sidebar, attention, quota and agent admission"
+lifecycle = "Detach and attach, terminal survival, generations, recovery and stopping work"
+appearance = "Typography, palette, opacity, blur and window decorations"
+orbit = "Orbit, the persistent terminal host"
+venus = "Venus, the native graphical client"
+rune = "Rune, the native UI framework that hosts Venus's window"
+runtime = "Eon Runtime, the workspace supervisor"
+protocols = "Wire protocols and formats between Eon's processes"
+security = "Trust boundaries, the security model and the unsafe Rust policy"
+verification = "Proofs, tests, contracts and continuous integration"
+perf = "Benchmarks and performance measurement"
+fleet = "How the agent fleet plans, builds and reviews Eon"
+reports = "Weekly Eon fleet reports and blog report listings"
+
+[paths]
+# Subsystems and product crates first, narrower rules below
+"runtime/*" = ["runtime"]
+"runtime/crates/eon-runtime/src/cli*" = ["runtime", "cli"]
+"runtime/crates/eon-workspace-protocol/*" = ["protocols"]
+"runtime/crates/eon-workspace-protocol/src/shortcuts.rs" = ["protocols", "shortcuts"]
+"runtime/crates/eon-runtime/src/managed_environment.rs" = ["runtime", "config"]
+"runtime/crates/eon-runtime/src/attention*" = ["runtime", "agents"]
+"runtime/crates/eon-runtime/src/quota*" = ["runtime", "agents"]
+"runtime/crates/eon-runtime/src/workspace*" = ["runtime", "workspace"]
+"runtime/crates/eon-runtime/src/supervisor*" = ["runtime", "lifecycle"]
+"runtime/crates/eon-runtime/src/generation*" = ["runtime", "lifecycle"]
+"runtime/crates/eon-runtime/src/sessions*" = ["runtime", "lifecycle"]
+"runtime/crates/eon-runtime/src/running*" = ["runtime", "lifecycle"]
+"runtime/crates/eon-runtime/src/session_registry*" = ["runtime", "lifecycle"]
+"orbit/*" = ["orbit"]
+"orbit/crates/protocol/*" = ["orbit", "protocols"]
+"orbit/docs/PROTOCOL.md" = ["orbit", "protocols"]
+"orbit/src/boundary.schema" = ["orbit", "protocols"]
+"orbit/LAWS.bend" = ["orbit", "verification"]
+"orbit/PROOF.bend" = ["orbit", "verification"]
+"orbit/proof/*" = ["orbit", "verification"]
+"venus/*" = ["venus"]
+"venus/*rune*" = ["venus", "rune"]
+"venus/src/accessibility.rs" = ["venus", "platform"]
+"venus/src/render/palette.rs" = ["appearance"]
+"venus/src/application.rs" = ["venus", "shortcuts"]
+"venus/src/application/shortcuts.rs" = ["venus", "shortcuts"]
+"eon/crates/eon/*" = ["cli"]
+"eon/crates/eon/src/doctor.rs" = ["cli", "install", "platform"]
+"eon/crates/eon/src/launch.rs" = ["lifecycle"]
+"eon/crates/eon/src/platform.rs" = ["platform"]
+"eon/crates/eon/src/product.rs" = ["cli", "config"]
+"eon/crates/eon/src/tutor*" = ["shortcuts"]
+"eon/crates/eon/src/update*" = ["install"]
+"eon/crates/eon-agent/*" = ["agents"]
+"eon/crates/eon-boat/*" = ["fleet"]
+"eon/crates/eon-manifest/*" = ["components"]
+"eon/crates/eon-process/*" = ["lifecycle"]
+"eon/crates/eon-test-support/*" = ["verification"]
+"eon/skills/*" = ["agents", "cli"]
+"eon/tools/archive-notices/*" = ["components"]
+"eon/tools/eon-bench/*" = ["perf"]
+"eon/tools/fake-curl/*" = []
+
+# Packaging, distribution and the component graph
+"flake.nix" = ["components", "install"]
+"flake.lock" = ["components"]
+"Cargo.toml" = ["components"]
+"Cargo.lock" = ["components"]
+"*/Cargo.toml" = ["components"]
+"*/Cargo.lock" = ["components"]
+"venus/Cargo.toml" = ["components", "rune"]
+"components/*" = ["components"]
+"LICENSE" = ["components"]
+"*/LICENSE" = ["components"]
+"*/NOTICE" = ["components"]
+"licenses/*" = ["components"]
+"THIRD_PARTY_NOTICES.md" = ["components"]
+"*/THIRD_PARTY_NOTICES.md" = ["components"]
+"nix/notices/*" = ["components"]
+"installer/*" = ["install"]
+"launcher/*" = ["install"]
+"relink/*" = ["install"]
+"nix/installer.nix" = ["install"]
+"nix/release.nix" = ["install"]
+"nix/linux-bundle.nix" = ["install", "platform"]
+"nix/macos-app.nix" = ["install", "platform"]
+"nix/bundle-relink.nix" = ["install"]
+"nix/eon-launch-wrapper.nix" = ["install", "lifecycle"]
+"nix/pin-latest-release-check.*" = ["install"]
+"nix/update-launch-environment-check.*" = ["install"]
+"nix/no-helix-closure.nix" = ["components", "tools"]
+"nix/shell-environment.nix" = ["tools"]
+"nix/managed-*" = ["tools"]
+"nix/quick-search-guard.lua" = ["tools", "workspace"]
+"nix/yazi-preview-folder-lock.patch" = ["tools"]
+"nix/accelerando-check.nix" = ["tools"]
+"nix/ncurses-termios-speed.h" = ["platform"]
+
+# Checks and continuous integration. Workflows and the mac proof harness run
+# checks that no page states, except the release and binary cache workflows.
+".config/nextest.toml" = []
+".github/*" = []
+".github/workflows/release.yml" = ["install"]
+".github/workflows/cachix*" = ["install"]
+"lab/mac-proof/*" = []
+"nix/lint-check.nix" = []
+"nix/test-*" = []
+"nix/cargo-nextest-stress-exit.patch" = []
+"nix/fake-curl.nix" = []
+"nix/orbit-*" = ["orbit", "verification"]
+"nix/unsafe-policy-check.*" = ["security"]
+"nix/bench-terminals.nix" = ["perf"]
+
+# Agent fleet rules and lab tools
+"AGENTS.md" = ["fleet"]
+"*/AGENTS.md" = ["fleet"]
+"REVIEW.md" = ["fleet"]
+".agent-protocols*" = ["fleet"]
+"docs/AGENT-PROTOCOLS.md" = ["fleet"]
+"docs/AGENT-RULES.md" = ["fleet"]
+"lab/Cargo.*" = ["fleet"]
+"lab/review-tier/*" = ["fleet"]
+"lab/agent-bench/*" = ["fleet"]
+"lab/agent-jail/*" = ["fleet"]
+
+# Product documentation
+"README.md" = ["install"]
+"SECURITY.md" = ["security"]
+"docs/ARCHITECTURE.md" = ["runtime", "orbit", "venus", "protocols"]
+"docs/AGENT-ADMISSION.md" = ["agents"]
+"docs/BENCH.md" = ["perf"]
+"docs/benchmarks/*" = ["perf"]
+"docs/CONFIGURATION.md" = ["config"]
+"docs/DEVELOPMENT.md" = ["perf", "verification"]
+"docs/DISTRIBUTION.md" = ["install", "components"]
+"docs/INSTALLER.md" = ["install"]
+"docs/MANUAL-BUNDLE.md" = ["install"]
+"docs/LOCAL-SESSION-RECOVERY.md" = ["lifecycle", "runtime"]
+"docs/REMOTE-WORKSPACES.md" = ["runtime", "lifecycle"]
+"docs/SECURITY-MODEL.md" = ["security"]
+"docs/UNSAFE.md" = ["security"]
+"docs/USAGE.md" = ["workspace", "cli", "shortcuts"]
+"docs/VISUAL-REFERENCES.md" = ["appearance"]
+"docs/owner-guide/01-*" = ["orbit", "lifecycle"]
+"docs/owner-guide/02-*" = ["venus", "rune"]
+"docs/owner-guide/03-*" = ["runtime", "lifecycle"]
+"docs/owner-guide/04-*" = ["workspace", "runtime"]
+"docs/owner-guide/05-*" = ["protocols"]
+"docs/owner-guide/06-*" = ["agents"]
+"docs/owner-guide/07-*" = ["agents"]
+"docs/owner-guide/08-*" = ["install", "lifecycle"]
+"docs/owner-guide/09-*" = ["security"]
+"docs/owner-guide/10-*" = ["install", "verification"]
+
+# Last: what no site page describes. Tests change with the behavior they
+# check, and that behavior's own paths carry its tags.
+"*/tests/*" = []
+"*/fixtures*" = []
+".beads/*" = []
+"CHANGELOG.md" = []
+"CHANGELOG_DECISIONS.md" = []
+"*/CHANGELOG.md" = []
+"CODE_OF_CONDUCT.md" = []
+".gitattributes" = []
+".gitignore" = []
+"assets/*" = []
+"demo/*" = []
+"docs/REFERENCES.md" = []
+"docs/owner-guide/README.md" = []
+"docs/owner-guide/answers.md" = []
+"docs/owner-guide/examples/*" = []
+"docs/site-impact.toml" = []
+# Contract records resolve per clause through [clauses]
+"docs/CONTRACTS.md" = []
+"*/docs/CONTRACTS.md" = []
+
+[clauses]
+"EON-C1" = ["components", "lifecycle"]
+"EON-C2" = ["components"]
+"EON-C3" = ["install", "components"]
+"EON-C4" = ["runtime"]
+"EON-C5" = ["install", "lifecycle"]
+"EON-C6" = ["install", "components"]
+"EON-C7" = ["platform"]
+"EON-C8" = ["workspace"]
+"EON-C9" = ["tools"]
+"EON-C10" = ["cli"]
+"EON-C11" = ["lifecycle", "runtime"]
+"EON-C12" = ["lifecycle"]
+"EON-C13" = ["appearance", "config"]
+"EON-C14" = ["appearance", "config"]
+"EON-C15" = ["lifecycle"]
+"EON-C16" = ["platform"]
+"EON-C17" = ["workspace"]
+"EON-C18" = ["workspace"]
+"EON-C19" = ["appearance", "config"]
+"EON-C20" = ["shortcuts"]
+"EON-C21" = ["workspace"]
+"EON-C22" = ["agents"]
+"EON-C23" = ["workspace", "lifecycle"]
+"EON-C24" = ["shortcuts"]
+"EON-C25" = ["workspace"]
+"EON-C26" = ["agents"]
+"EON-C27" = ["agents"]
+"EON-C28" = ["install"]
+"EON-C29" = ["workspace"]
+"EON-C30" = ["workspace"]
+"EON-C31" = ["agents"]
+"EON-C32" = ["workspace", "config"]
+"EON-C33" = ["workspace"]
+"EON-C35" = ["cli", "agents"]
+"EON-C36" = ["cli", "agents"]
+"EON-C37" = ["install"]
+"EON-C38" = ["workspace", "runtime"]
+"EON-C39" = ["cli"]
+"EON-C40" = ["agents", "security"]
+"EON-C41" = ["install", "security"]
+"EON-C42" = ["workspace"]
+"EON-C43" = ["agents"]
+"EON-C44" = ["config", "cli"]
+"ORB-C*" = ["orbit"]
+"ORB-C1" = ["orbit", "lifecycle"]
+"ORB-C12" = ["orbit", "lifecycle"]
+"ORB-C13" = ["orbit", "lifecycle"]
+"ORB-C14" = ["orbit", "platform"]
+"ORB-C17" = ["orbit", "cli", "agents"]
+"VEN-C*" = ["venus"]
+"VEN-C6" = ["venus", "platform"]
+"VEN-C8" = ["venus", "workspace"]
+"VEN-C9" = ["venus", "appearance"]
+"VEN-C11" = ["venus", "appearance"]
+"VEN-C14" = ["venus", "lifecycle"]
+"VEN-C15" = ["venus", "appearance"]
+"VEN-C16" = ["venus", "platform"]
+"VEN-C17" = ["venus", "platform"]
+"VEN-C18" = ["venus", "tools", "workspace"]
+"VEN-C19" = ["venus", "appearance"]
+"VEN-C20" = ["venus", "shortcuts"]
+"VEN-C21" = ["venus", "workspace"]
+"VEN-C22" = ["venus", "agents"]
+"VEN-C23" = ["venus", "shortcuts", "workspace"]
+"VEN-C24" = ["venus", "shortcuts"]
+"VEN-C25" = ["venus", "workspace"]
+"VEN-C26" = ["venus", "agents"]
+"VEN-C27" = ["venus", "workspace"]
+"VEN-C28" = ["venus", "workspace"]
+"VEN-C29" = ["venus", "workspace"]
+"VEN-C30" = ["venus", "agents"]
+"VEN-C31" = ["venus", "workspace"]
+"VEN-C32" = ["venus", "agents"]

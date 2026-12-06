@@ -71,6 +71,10 @@ Each class names where it usually hides.
   documented default, and without a recorded reason in its bead.
 - **Small screens** (rule 11). A visible surface without a 1280×800 capture,
   or a layout that only fits the larger size.
+- **Stale site pages.** An eonterm.com page or part that the site-impact
+  check flags through `docs/site-impact.toml` and the handoff leaves
+  unanswered: each needs `updated in eon-site <sha>` or
+  `checked, still accurate`.
 - **Desktop focus** (rule 9). Code that activates windows or takes focus
   where a background or non-activating surface would do.
 - **Tier rules lowered** (always a blocker). A change to `review-tier`'s
