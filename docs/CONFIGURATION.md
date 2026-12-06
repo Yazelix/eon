@@ -1218,8 +1218,10 @@ heading only. Keyboard title focus colours the title's span of the continuous
 pane edge; hover fills a rounded title pill. Button focus uses its accent pill
 outline. Compact and frameless titles retain their focus pill.
 Popup tabs keep their outline with pane frames off; Stack and Agents labels show
-plain then, and the Stack band stays reserved. On a light terminal background a
-Stack label darkens only as far as 4.5:1 contrast needs. Dialog tabs stay inside
+plain then, and the Stack band stays reserved. A Stack label uses the light
+primary role on a light card, reading at 4.5:1 over both desktop extremes (or
+the terminal's nominal colour when no fill-free ink clears both), and takes an
+opaque bar fill only when a compact framed title crosses the frame edge. Dialog tabs stay inside
 their existing dismissal bounds and use the dialog's opaque background; other
 tabs inherit their terminal background colour and opacity.
 

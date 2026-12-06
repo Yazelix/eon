@@ -42,6 +42,7 @@ const OPENCODE_LIGHT_ID: u16 = 8;
 const ANTIGRAVITY_MARK_ID: u16 = 9;
 const GENERIC_AGENT_ID: u16 = 10;
 const GENERIC_AGENT_OUTLINE_ID: u16 = 11;
+const MARK_OUTLINE_OFFSET: u16 = 16;
 const ALPHA_MASK_SIZE: usize = 104;
 /// The sides an Eon icon image may have, in pixels.
 const EON_ICON_SIDES: std::ops::RangeInclusive<usize> = 16..=512;
@@ -250,35 +251,50 @@ pub(crate) fn scroll_thumb(
     }
 }
 
-/// A Stack label's colour on its column's terminal background `fill`: primary text, blended
-/// toward black only as far as 4.5:1 needs when that background is itself light. Like the
-/// terminal's own text, it is judged against the terminal's colour, not the translucent result:
-/// what shows through depends on the desktop, and assuming a bright one would darken labels on a
-/// dark terminal over a dark desktop.
-fn stack_label_color(fill: SceneColor) -> SceneColor {
-    blend_to_contrast(palette::DARK.primary_text, fill, 4.5)
+type PaletteRole = fn(&palette::Palette) -> SceneColor;
+
+/// Resolve a palette text role on `backing` (light roles across both desktop extremes on light cards).
+fn card_text_ink(backing: Backing, role: PaletteRole) -> SceneColor {
+    let light = contrast_extreme(backing.nominal()) == grey(0);
+    let seed = role(backing.palette());
+    let adapted = light.then(|| adapt_outside(seed, backing, 4.5)).flatten();
+    adapted.unwrap_or_else(|| blend_to_contrast(seed, backing.nominal(), 4.5))
+}
+
+/// Card heading ink (`Agents`, popup) and whether it needs an opaque bar backing.
+fn card_heading_ink(backing: Backing, crosses_frame: bool) -> (SceneColor, bool) {
+    let primary = palette::DARK.primary_text;
+    let adapted = if !crosses_frame && contrast_extreme(backing.nominal()) == grey(0) {
+        adapt_outside(backing.palette().primary_text, backing, 4.5)
+    } else {
+        backing.title_ink(primary, 4.5, crosses_frame)
+    };
+    (adapted.unwrap_or(primary), adapted.is_none())
 }
 
 /// A pane title's ink and pill fill, hovered or not.
 fn pane_title_ink(
-    color: SceneColor,
+    role: PaletteRole,
     hovered: bool,
     bottom_edge: bool,
     backing: Backing,
-    background: SceneColor,
 ) -> (SceneColor, Option<SceneColor>) {
+    let dark = role(&palette::DARK);
     if hovered {
         let fill = palette::DARK.chrome_highlight;
-        return (blend_to_contrast(color, fill, 4.5), Some(fill));
+        return (blend_to_contrast(dark, fill, 4.5), Some(fill));
     }
-    if let Some(ink) = backing.title_ink(color, 4.5, bottom_edge) {
+    if !bottom_edge && contrast_extreme(backing.nominal()) == grey(0) {
+        return (card_text_ink(backing, role), None);
+    }
+    if let Some(ink) = backing.title_ink(dark, 4.5, bottom_edge) {
         (ink, None)
     } else if bottom_edge {
         // The bottom title spans the card and the opaque frame.
         let bar = palette::DARK.bar_background;
-        (blend_to_contrast(color, bar, 4.5), Some(bar))
+        (blend_to_contrast(dark, bar, 4.5), Some(bar))
     } else {
-        (blend_to_contrast(color, background, 4.5), None)
+        (blend_to_contrast(dark, backing.nominal(), 4.5), None)
     }
 }
 
@@ -291,20 +307,16 @@ fn pane_id_color(
     if !live {
         return name;
     }
+    let light = contrast_extreme(surfaces[0]) == grey(0);
+    let roles = Backing::Surface(surfaces[0]).palette();
     let dim = if selected {
-        palette::DARK.secondary_text
+        roles.secondary_text
     } else {
-        palette::DARK.pane_id
+        roles.pane_id
     };
-    if surfaces
-        .into_iter()
-        .all(|fill| contrast_ratio(dim, fill) >= 4.5)
-        && contrast_ratio(dim, palette::DARK.bar_background) >= 4.5
-    {
-        dim
-    } else {
-        name
-    }
+    let ok = surfaces.into_iter().all(|f| contrast_ratio(dim, f) >= 4.5)
+        && (light || contrast_ratio(dim, palette::DARK.bar_background) >= 4.5);
+    if ok { dim } else { name }
 }
 
 fn color_label_identity(buffer: &mut Buffer, fonts: &mut FontSystem, id: &str, color: SceneColor) {
@@ -798,6 +810,30 @@ pub(super) fn rasterize_bar_icon(
     request: RasterizeCustomGlyphRequest,
     eon_icon: Option<&[u8]>,
 ) -> Option<RasterizedCustomGlyph> {
+    if let Some(id) = request.id.checked_sub(MARK_OUTLINE_OFFSET) {
+        product_mark_raster(id, 22, 22)?;
+        let pad = usize::from(request.width.min(request.height).saturating_sub(2) / 32 + 1);
+        let (w, h) = (usize::from(request.width), usize::from(request.height));
+        let (iw, ih) = (w.checked_sub(pad * 2)?, h.checked_sub(pad * 2)?);
+        let mut req = request;
+        (req.id, req.width, req.height) = (id, iw as u16, ih as u16);
+        let inner = rasterize_bar_icon(req, None)?;
+        let mut data = vec![0; w * h];
+        for (i, out) in data.iter_mut().enumerate() {
+            let (x, y) = (i % w, i / w);
+            for sy in y.saturating_sub(pad * 2)..=y.min(ih - 1) {
+                for sx in x.saturating_sub(pad * 2)..=x.min(iw - 1) {
+                    let d = (x as f32 - (sx + pad) as f32).hypot(y as f32 - (sy + pad) as f32);
+                    let a = f32::from(inner.data[(sy * iw + sx) * 4 + 3]);
+                    *out = (*out).max((a * (pad as f32 + 1.0 - d).clamp(0.0, 1.0)).round() as u8);
+                }
+            }
+        }
+        return Some(RasterizedCustomGlyph {
+            data,
+            content_type: ContentType::Mask,
+        });
+    }
     let (source, channels, content_type): (&[u8], usize, _) = match request.id {
         OPENAI_BLOSSOM_ID => (OPENAI_BLOSSOM_ALPHA, 1, ContentType::Mask),
         CLAUDE_SPLAT_ID => (CLAUDE_SPLAT_ALPHA, 1, ContentType::Mask),
@@ -1079,25 +1115,14 @@ fn push_attention_row_surface(
     }
     let backing = fill.map_or(surface, Backing::Surface);
     spinners.push_badge(row.glyph, backing, rectangles);
-    let light = fill.is_none() && contrast_extreme(background) == grey(0);
-    let roles = if light {
-        backing.palette()
-    } else {
-        &palette::DARK
-    };
-    let (title, detail) = if row.current {
-        (roles.primary_text, roles.primary_text)
+    let (title, detail): (PaletteRole, PaletteRole) = if row.current {
+        (|p| p.primary_text, |p| p.primary_text)
     } else if row.glyph.dimmed {
-        (roles.secondary_text, roles.tertiary_text)
+        (|p| p.secondary_text, |p| p.tertiary_text)
     } else {
-        (roles.primary_text, roles.secondary_text)
+        (|p| p.primary_text, |p| p.secondary_text)
     };
-    let ink = |color| {
-        if light && let Some(ink) = adapt_outside(color, backing, 4.5) {
-            return ink;
-        }
-        blend_to_contrast(color, backing.nominal(), 4.5)
-    };
+    let ink = |r| card_text_ink(backing, r);
     (ink(title), ink(detail), backing)
 }
 
@@ -2643,15 +2668,8 @@ impl Renderer {
             let stroke = physical_outline_width(self.border_width, self.metrics.scale);
             let tab = title_tabs.last().and_then(Option::as_ref);
             let hide = workspace.heading_action(crate::HeadingAction::HideSidebar);
-            let bar = palette::DARK.bar_background;
             // A compact framed title crosses from the opaque frame into the card.
-            let crosses_frame = self.pane_frames && tab.is_none();
-            let adapted = if !crosses_frame && contrast_extreme(background) == grey(0) {
-                adapt_outside(backing.palette().primary_text, backing, 4.5)
-            } else {
-                backing.title_ink(primary, 4.5, crosses_frame)
-            };
-            let title_color = adapted.unwrap_or(primary);
+            let (title_color, pill) = card_heading_ink(backing, self.pane_frames && tab.is_none());
             let gap = if let Some(tab) = tab {
                 self.build_frame_title(&tab.title, row, area, title_color, stroke)
             } else {
@@ -2661,9 +2679,7 @@ impl Renderer {
                 });
                 self.build_border_title(SIDEBAR_TITLE, row, area, width, title_color)
             };
-            if adapted.is_none() && gap.width > padding {
-                rectangles.push_rounded(gap, tokens::inner_radius(self.metrics), bar);
-            }
+            self.push_heading_pill(rectangles, gap, pill);
             // Without its notch the button sits in a gap in the top edge.
             let button_gap = hide
                 .filter(|_| tab.is_none_or(|tab| tab.action.is_none()))
@@ -2716,14 +2732,14 @@ impl Renderer {
                     width,
                     width,
                     list.height,
-                    blend_to_contrast(palette::DARK.secondary_text, background, 4.5),
+                    card_text_ink(backing, |p| p.secondary_text),
                     DrawStyleKind::Status(Wrap::WordOrGlyph),
                     sidebar,
                 );
             }
             rectangles.clip = Some(list);
-            let heading_name = blend_to_contrast(primary, background, 4.5);
-            let heading_number = blend_to_contrast(palette::DARK.pane_id, background, 4.5);
+            let heading_name = card_text_ink(backing, |p| p.primary_text);
+            let heading_number = card_text_ink(backing, |p| p.pane_id);
             for heading in &workspace.sidebar_headings {
                 let first = self.text.len();
                 self.push_sidebar_line(
@@ -3129,7 +3145,7 @@ impl Renderer {
             let stroke = physical_outline_width(self.border_width, self.metrics.scale);
             let card =
                 workspace.card_fill(workspace.chrome, self.metrics, self.card_stroke_width());
-            let (primary, bar) = (palette::DARK.primary_text, palette::DARK.bar_background);
+            let primary = palette::DARK.primary_text;
             let background = super::backdrop(backgrounds.first().copied());
             let mut clip = workspace.chrome;
             let mut gaps = Vec::new();
@@ -3144,7 +3160,8 @@ impl Renderer {
                 .map(|tab| tab.with_heading(self.panel_heading));
                 let backing = self.card_backing(background);
                 // Like the Agents heading, a compact framed title also crosses the opaque frame.
-                let adapted = backing.title_ink(primary, 4.5, self.pane_frames && tab.is_none());
+                let (title_color, pill) =
+                    card_heading_ink(backing, self.pane_frames && tab.is_none());
                 let title = if let Some(tab) = tab {
                     rectangles.push_title_tab_outline(
                         card,
@@ -3170,16 +3187,9 @@ impl Renderer {
                     title
                 };
                 let first = self.text.len();
-                let gap = self.build_frame_title(
-                    &title,
-                    row,
-                    workspace.chrome,
-                    adapted.unwrap_or(primary),
-                    stroke,
-                );
-                if adapted.is_none() && gap.width > self.metrics.padding {
-                    rectangles.push_rounded(gap, tokens::inner_radius(self.metrics), bar);
-                }
+                let gap =
+                    self.build_frame_title(&title, row, workspace.chrome, title_color, stroke);
+                self.push_heading_pill(rectangles, gap, pill);
                 self.capture_title(first, "popup");
                 self.push_heading_button(
                     workspace,
@@ -3262,19 +3272,19 @@ impl Renderer {
                     - scrollback_width)
                     .max(0.0)
                     .floor();
-                let color = if current {
-                    palette::DARK.primary_text
+                let role: PaletteRole = if current {
+                    |p| p.primary_text
                 } else if !pane.live {
-                    palette::DARK.dead_pane_text
+                    |p| p.dead_pane_text
                 } else {
-                    palette::DARK.secondary_text
+                    |p| p.secondary_text
                 };
+                let color = role(&palette::DARK);
                 let bottom_edge = self.pane_frames && index + 1 == panes.len() && !pane.selected;
                 // A hosted build captures the title at rest; Rune draws its hover.
                 let hovered =
                     self.headings.is_none() && self.header.hovers(WorkspaceFocus::Panes, &pane.id);
-                let title_ink =
-                    |hovered| pane_title_ink(color, hovered, bottom_edge, backing, background);
+                let title_ink = |hovered| pane_title_ink(role, hovered, bottom_edge, backing);
                 let (title_color, pill_fill) = title_ink(hovered);
                 let title_surfaces = pill_fill.map_or(surfaces, |fill| [fill; 2]);
                 let row = if bottom_edge {
@@ -3414,7 +3424,6 @@ impl Renderer {
             {
                 let mut stack = crate::contour::stack_outline(workspace, first, fill);
                 let stroke = physical_outline_width(self.border_width, self.metrics.scale);
-                let color = stack_label_color(background);
                 let row = SceneRect {
                     height: chrome_title_metrics(self.metrics).text_height,
                     ..card
@@ -3422,6 +3431,8 @@ impl Renderer {
                 let close = crate::HeadingAction::CloseStack(stack_index);
                 let target = workspace.heading_action(close);
                 let tab = title_tabs.get(column_index).and_then(Option::as_ref);
+                let compact = self.pane_frames && tab.is_none();
+                let (color, pill) = pane_title_ink(|p| p.primary_text, false, compact, backing);
                 let first_text = self.text.len();
                 let gap = if let Some(tab) = tab {
                     rectangles.push_title_tab_outline(
@@ -3442,6 +3453,7 @@ impl Renderer {
                     });
                     self.build_border_title(stack_label, row, card, width.max(0.0), color)
                 };
+                self.push_heading_pill(rectangles, gap, pill.is_some());
                 self.capture_title(first_text, &format!("stack:{stack_index}"));
                 // Without its notch the button sits in a gap in the top edge.
                 let button_gap = target
@@ -3917,6 +3929,13 @@ impl Renderer {
         });
     }
 
+    fn push_heading_pill(&self, rects: &mut RectangleBatch, gap: SceneRect, pill: bool) {
+        if pill && gap.width > self.metrics.padding {
+            let bar = palette::DARK.bar_background;
+            rects.push_rounded(gap, tokens::inner_radius(self.metrics), bar);
+        }
+    }
+
     /// Pane and sidebar titles share shaping, placement and their measured border gap.
     pub(super) fn build_border_title(
         &mut self,
@@ -4105,8 +4124,41 @@ fn opencode_mark_id(background: SceneColor) -> u16 {
     }
 }
 
-/// Product images retain their own colours; OpenCode alone adapts to the row's resolved backing;
-/// the generic agent mask follows the row's contrast-adapted, stale-aware neutral palette.
+/// Conditional silhouette halo for a product mark below WCAG 3:1 non-text contrast.
+fn mark_halo_color(id: u16, backing: Backing) -> Option<SceneColor> {
+    static LUM: std::sync::LazyLock<[Option<f64>; 6]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|i| {
+            let raw = product_mark_raster(CLAUDE_CODE_ID + i as u16, 22, 22)?;
+            let (mut lum, mut wt) = (0.0, 0.0);
+            for &[r, g, b, a] in raw.as_chunks::<4>().0 {
+                let a = u16::from(a);
+                if a > 0 {
+                    let u = |c| ((u16::from(c) * 255 + a / 2) / a).min(255) as u8;
+                    let [r, g, b] = [r, g, b].map(u);
+                    lum += relative_luminance(SceneColor { r, g, b }) * f64::from(a);
+                    wt += f64::from(a);
+                }
+            }
+            Some(if wt > 0.0 { lum / wt } else { 0.0 })
+        })
+    });
+    let mark = (*LUM.get(usize::from(id.checked_sub(CLAUDE_CODE_ID)?))?)?;
+    let cr = |l: f64| (mark.max(l) + 0.05) / (mark.min(l) + 0.05);
+    let seed = grey(if cr(0.0) >= cr(1.0) { 0 } else { 255 });
+    let nom = backing.nominal();
+    let [a, b] = if contrast_extreme(nom) == grey(0) {
+        backing.surfaces()
+    } else {
+        [nom; 2]
+    };
+    let [lo, hi] = [relative_luminance(a), relative_luminance(b)];
+    let ok = |&c: &SceneColor| contrast_ratio(c, a).min(contrast_ratio(c, b)) >= 3.0;
+    let pick = [seed, grey(255 - seed.r)].into_iter().find(ok);
+    (cr(mark.clamp(lo.min(hi), lo.max(hi))) < 3.0).then(|| pick.unwrap_or(seed))
+}
+
+/// Product images keep their colours with a conditional silhouette halo below 3:1;
+/// OpenCode adapts its variant; the generic mask follows the neutral palette.
 fn attention_row_icon(
     row: &crate::SidebarRow,
     clip: SceneRect,
@@ -4120,7 +4172,13 @@ fn attention_row_icon(
                 AppMark::OpenCode => opencode_mark_id(backing.nominal()),
                 AppMark::Antigravity => ANTIGRAVITY_MARK_ID,
             };
-            [bar_icon(id, grey(255), r, Some(clip)), None]
+            let halo = mark_halo_color(id, backing).and_then(|c| {
+                let p = ((r.width.min(r.height) as u16) / 30 + 1) as f32;
+                let [l, t, right, bottom] = r.edges();
+                let rect = SceneRect::from_edges([l - p, t - p, right + p, bottom + p]);
+                bar_icon(id + MARK_OUTLINE_OFFSET, c, rect, Some(clip))
+            });
+            [halo, bar_icon(id, grey(255), r, Some(clip))]
         }
         Some((AppIcon::Generic, r)) => {
             let (ink, out) = generic_icon_style(backing, row.current, row.glyph.dimmed);
@@ -5266,22 +5324,21 @@ mod tests {
 
     #[test]
     fn stack_labels_keep_primary_text_unless_a_light_background_needs_contrast() {
-        // Dark terminals keep primary text at any `background_opacity`: the label is judged
-        // against the terminal's own colour, so a black terminal at 0.5, or the default at 0.3,
-        // over a dark desktop never darkens it.
+        let dark = palette::DARK.primary_text;
+        let stack = |b, compact| pane_title_ink(|p| p.primary_text, false, compact, b);
         for fill in [palette::DARK.terminal_fallback, grey(0), grey(40)] {
-            assert_eq!(stack_label_color(fill), palette::DARK.primary_text);
+            assert_eq!(stack(Backing::card(fill, 0.8, true), false), (dark, None));
         }
-        // Light ones darken the label just enough to read at 4.5:1.
-        for fill in [grey(255), grey(244), grey(170)] {
-            let color = stack_label_color(fill);
-            assert_ne!(color, palette::DARK.primary_text);
-            assert!(contrast_ratio(color, fill) >= 4.5, "{fill:?}");
-            assert!(
-                contrast_ratio(color, fill) < 4.7,
-                "{fill:?} darkens no further than needed"
-            );
+        let light = Backing::Surface(grey(255)).palette().primary_text;
+        for fill in [grey(255), rgb(Color::rgb(239, 241, 245)), grey(170)] {
+            let b = Backing::card(fill, 0.8, true);
+            let (ink, pill) = stack(b, false);
+            assert!(pill.is_none() && b.surfaces().iter().all(|&s| contrast_ratio(ink, s) >= 4.5));
+            assert!(fill == grey(170) || ink == light);
+            assert_eq!(stack(b, true), (dark, Some(palette::DARK.bar_background)));
         }
+        let (ink, pill) = stack(Backing::card(grey(118), 0.8, true), false);
+        assert!(pill.is_none() && contrast_ratio(ink, grey(118)) >= 4.5);
     }
 
     fn title_contrast_renderer(size: PhysicalSize<u32>) -> Renderer {
@@ -5371,6 +5428,23 @@ mod tests {
                     assert_eq!(ink, palette::DARK.primary_text);
                 } else {
                     assert_eq!(ink, Backing::Surface(light).palette().primary_text);
+                }
+                if opacity == 0.8 {
+                    let g = &workspace.sidebar_headings[0];
+                    let gt = renderer.text.iter().find(|t| t.top == g.rect.top).unwrap();
+                    let run = gt.buffer.layout_runs().next().unwrap();
+                    let name = rgb(gt.color);
+                    let num = rgb(run.glyphs[0].color_opt.unwrap_or(gt.color));
+                    assert_ne!(num, name);
+                    if sidebar_fill == light {
+                        for f in card_surfaces(light, opacity, true) {
+                            assert!(
+                                contrast_ratio(name, f) >= 4.5 && contrast_ratio(num, f) >= 4.5
+                            );
+                        }
+                    } else {
+                        assert!(name == palette::DARK.primary_text && num == palette::DARK.pane_id);
+                    }
                 }
                 // The popup card title adapts to the popup terminal's background (eon-zcvbh).
                 let popup = renderer.text.iter().find(|text| {
@@ -5475,6 +5549,110 @@ mod tests {
                 }
             }
         }
+        let b = Backing::card(light, 0.8, true);
+        let focus = pane_title_ink(|p| p.primary_text, false, false, b).0;
+        let idle = pane_title_ink(|p| p.secondary_text, false, false, b).0;
+        let dead = pane_title_ink(|p| p.dead_pane_text, false, false, b).0;
+        assert!(contrast_ratio(focus, light) > contrast_ratio(idle, light) && dead.r > dead.b + 30);
+        for s in b.surfaces() {
+            assert!(contrast_ratio(dead, s) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn product_mark_conditional_halo_guards_low_contrast_surfaces() {
+        use AppMark::{Antigravity, ClaudeCode, Codex, OpenCode};
+        let sz = PhysicalSize::new(1280, 800);
+        let mut r = chrome_renderer((sz.width, sz.height), 1.0);
+        let m = r.metrics();
+        let fit = |_: crate::scene::HeaderText<'_>, t: &str| (t.into(), t.len() as f32 * m.width);
+        let ws = WorkspaceScene::from_snapshot(&popup_sidebar_snapshot(), sz, m, 0.0, 0.0, fit);
+        let (base, surf) = (ws.sidebar_row("p1").unwrap(), Backing::Surface);
+        let card = |c| Backing::card(c, 0.8, true);
+        let slot = base.icon.unwrap().1;
+        let [dark, latte, white] = [palette::DARK.terminal_fallback, grey(240), grey(255)];
+        for (mark, s, hov, want) in [
+            (Codex, surf(dark), false, false),
+            (Codex, card(dark), false, false),
+            (Codex, surf(latte), true, false),
+            (Codex, surf(latte), false, true),
+            (Codex, surf(white), false, true),
+            (Codex, card(white), false, true),
+            (Codex, surf(grey(90)), false, true),
+            (ClaudeCode, surf(white), false, false),
+            (ClaudeCode, surf(latte), false, true),
+            (OpenCode, surf(latte), false, false),
+            (OpenCode, card(white), false, false),
+            (Antigravity, surf(white), false, false),
+            (Antigravity, card(white), false, true),
+            (ClaudeCode, card(grey(40)), false, false),
+            (Antigravity, card(grey(40)), false, false),
+        ] {
+            let mut row = base.clone();
+            row.icon = Some((AppIcon::Mark(mark), slot));
+            r.text.clear();
+            let mut b = RectangleBatch::new(sz.width, sz.height);
+            r.push_attention_row(&row, ws.sidebar_list, hov, s, &mut b);
+            let gs: Vec<_> = r.text.iter().filter(|t| t.custom_glyph.is_some()).collect();
+            assert_eq!(gs.len(), 1 + usize::from(want), "{mark:?} {s:?} {hov}");
+            let icon = gs.last().unwrap();
+            assert!(icon.color == Color::rgb(255, 255, 255) && icon.left == slot.left);
+            if want {
+                let hg = gs[0].custom_glyph.unwrap();
+                let px = rasterize_bar_icon(icon_req(hg.id, hg.width as u16), None).unwrap();
+                assert!(
+                    hg.width > slot.width && hg.width <= slot.width + 4.0 && px.data.contains(&255)
+                );
+                assert_eq!((px.content_type, px.data[0]), (ContentType::Mask, 0));
+                for f in s.surfaces() {
+                    assert!(contrast_ratio(rgb(gs[0].color), f) >= 3.0);
+                }
+            }
+        }
+        // The halo is pure black or white, the mark's own contrasting side when that reaches 3:1
+        // (never a mid-grey near the mark); dark cards judge their nominal colour.
+        let halo = |id, b| mark_halo_color(id, b).map(|c| c.r);
+        let mid =
+            [surf(grey(90)), card(grey(90)), card(grey(125))].map(|b| halo(CODEX_SYMBOL_ID, b));
+        assert_eq!(
+            (mid, halo(OPENCODE_LIGHT_ID, surf(grey(90)))),
+            ([Some(0); 3], Some(255))
+        );
+        assert_eq!(halo(CLAUDE_CODE_ID, surf(grey(75))), Some(255));
+        let low = Backing::card(rgb(Color::rgb(239, 241, 245)), 0.05, true);
+        assert_eq!(halo(CLAUDE_CODE_ID, low), Some(0));
+        for id in [CLAUDE_CODE_ID, ANTIGRAVITY_MARK_ID] {
+            assert_eq!(halo(id, card(rgb(Color::rgb(30, 30, 46)))), None);
+        }
+    }
+
+    #[test]
+    fn empty_sidebar_hint_reads_on_light_and_dark_cards() {
+        let (size, focus) = (PhysicalSize::new(1280, 800), WorkspaceFocus::Terminal);
+        let mut r = title_contrast_renderer(size);
+        r.pane_frames = true;
+        let mut snapshot = popup_sidebar_snapshot();
+        snapshot.tabs[0].columns[0].panes[0].attention = None;
+        snapshot.tabs[0].popups[0].attention = None;
+        let m = r.metrics();
+        let fit = |_: crate::scene::HeaderText<'_>, t: &str| (t.into(), t.len() as f32 * m.width);
+        let ws = WorkspaceScene::from_snapshot(&snapshot, size, m, 0.0, 0.0, fit);
+        let t = (r.workspace_title_tabs(&ws), r.workspace_pane_tabs(&ws));
+        assert!(t.0[0].is_some());
+        let dark = palette::DARK.terminal_fallback;
+        let latte = rgb(Color::rgb(239, 241, 245));
+        for fill in [dark, grey(255), latte, grey(118)] {
+            r.text.clear();
+            let mut b = RectangleBatch::new(size.width, size.height);
+            r.build_workspace(&ws, focus, &mut b, &[fill; 2], &t.0, &t.1);
+            let seen = card_surfaces(fill, if fill.r > 200 { 0.8 } else { 1.0 }, true);
+            let ok = |c| seen.iter().all(|&s| contrast_ratio(rgb(c), s) >= 4.5);
+            let hint = (r.text.iter()).find(|t| t.buffer.lines[0].text().starts_with("No agent"));
+            let stack = (r.text.iter()).find(|t| t.buffer.lines[0].text() == "Stack");
+            let stack = stack.expect("painted Stack heading");
+            assert!(ok(hint.unwrap().color) && ok(stack.color));
+            assert_eq!(paint_at(&b, (stack.left + 8.0, stack.top + 8.0)), None);
+        }
     }
 
     #[test]
@@ -5499,19 +5677,16 @@ mod tests {
             ) >= 4.5
         );
         assert_eq!(pane_id_color(name, true, true, surfaces(0.3)), name);
+        let warm = rgb(Color::rgb(230, 220, 200));
         assert_eq!(
-            pane_id_color(
-                name,
-                true,
-                true,
-                [SceneColor {
-                    r: 230,
-                    g: 220,
-                    b: 200
-                }; 2]
-            ),
-            name
+            pane_id_color(name, true, true, [warm; 2]),
+            Backing::Surface(warm).palette().secondary_text
         );
+        assert_eq!(pane_id_color(name, true, true, [grey(140); 2]), name);
+        let s = card_surfaces(warm, 0.8, true);
+        let id = pane_id_color(name, false, true, s);
+        assert_eq!(id, Backing::Surface(warm).palette().pane_id);
+        assert!(s.iter().all(|&f| contrast_ratio(id, f) >= 4.5));
         let mut fonts = test_sans();
         let mut buffer = Buffer::new(&mut fonts, Metrics::new(16.0, 18.0));
         buffer.set_size(Some(600.0), Some(40.0));
@@ -6584,7 +6759,7 @@ mod tests {
         };
         let mut failures = Vec::new();
         let mut check = |stage, model: &mut crate::WorkspaceModel, background| {
-            let ink = blend_to_contrast(palette::DARK.primary_text, background, 4.5);
+            let ink = card_text_ink(Backing::Surface(background), |p| p.primary_text);
             let expected = (grey(90), background, Color::rgb(ink.r, ink.g, ink.b));
             let actual = render(model);
             if actual != expected {
@@ -7982,7 +8157,7 @@ mod tests {
                     let mark = renderer
                         .text
                         .iter()
-                        .find(|text| text.custom_glyph.is_some())
+                        .rfind(|text| text.custom_glyph.is_some())
                         .expect("Antigravity row emits its custom mark");
                     let glyph = mark.custom_glyph.as_ref().unwrap();
                     assert_eq!(
@@ -9722,11 +9897,12 @@ mod tests {
                             source(text) == heading.label && text.top >= workspace.header.bottom()
                         })
                         .expect("painted sidebar heading");
+                    let backing = renderer.card_backing(background);
                     identity(
                         text,
                         &(index + 1).to_string(),
-                        blend_to_contrast(palette::DARK.pane_id, background, 4.5),
-                        blend_to_contrast(palette::DARK.primary_text, background, 4.5),
+                        card_text_ink(backing, |p| p.pane_id),
+                        card_text_ink(backing, |p| p.primary_text),
                     );
                 }
                 let hints = workspace.hints.as_ref().unwrap();

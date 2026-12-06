@@ -503,8 +503,10 @@ heading only. Keyboard title focus colours the title's span of the continuous
 pane edge; hover fills a rounded title pill. Button focus uses its accent pill
 outline. Compact and frameless titles retain their focus pill.
 Popup tabs keep their outline with pane frames off; Stack and Agents labels show
-plain then, and the Stack band stays reserved. On a light terminal background a
-Stack label darkens only as far as 4.5:1 contrast needs. Dialog tabs stay inside
+plain then, and the Stack band stays reserved. A Stack label uses the light
+primary role on a light card, reading at 4.5:1 over both desktop extremes (or
+the terminal's nominal colour when no fill-free ink clears both), and takes an
+opaque bar fill only when a compact framed title crosses the frame edge. Dialog tabs stay inside
 their existing dismissal bounds and use the dialog's opaque background; other
 tabs inherit their terminal background colour and opacity.
 
@@ -594,14 +596,21 @@ request, and the window still opens.
 The Agents heading uses the light primary role when it sits wholly on a light
 card. It and the popup title adapt to terminal colour and opacity, with an
 opaque bar fill when ink cannot stay legible across the translucent card or
-the compact framed title's edge. The empty-sidebar hint adapts to the
-sidebar's nominal terminal colour.
+the compact framed title's edge. Tab-group labels and the empty-sidebar hint
+take the light palette's roles on a light card and read at 4.5:1 over both
+desktop extremes, falling back to the terminal's nominal colour when no ink
+clears both; on a dark card they keep the dark roles against the terminal's
+nominal colour.
 
 Sidebar and attention inbox rows identify Claude Code with Anthropic's standalone
 Clawd symbol, Codex with a colour vector of Codex's symbol, OpenCode
 (`app: "opencode"`) with its official transparent mark, and exact Antigravity
 (`app: "antigravity"`) with Google Antigravity's official full-colour icon
-(`Icon`), unaltered and without an app tile.
+(`Icon`), unaltered and without an app tile. When a mark falls below 3:1
+against its row (Codex on a light card, for example), a thin silhouette halo
+in black or white sits behind it, preferring the side that contrasts with the
+mark when it meets 3:1 against the row; a dark card judges this against its
+nominal colour, as card text does.
 The complete canvases scale proportionally inside the row icon slot; Claude Code,
 Codex, and Antigravity retain their supplied colours and transparency and are
 never tinted. OpenCode alone selects the vendor's light or dark variant whose
