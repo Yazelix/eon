@@ -317,16 +317,6 @@
                   exit failed
                 }
               ' venus-rune-graph
-              cargo tree --locked --offline --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget} \
-                -p ${workspacePackages.venus} --edges normal,build --depth 1 \
-                --prefix none --format '{p}' > venus-direct-dependencies
-              awk '
-                $1 ~ /^(wl-clipboard-rs|arboard|accesskit_winit)$/ {
-                  print "venus-rune-graph: forbidden direct dependency " $1 > "/dev/stderr"
-                  failed = 1
-                }
-                END { exit failed }
-              ' venus-direct-dependencies
               touch "$out"
             '';
           };

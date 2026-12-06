@@ -293,11 +293,12 @@ adapters apply.
 
 ### Native text clipboard
 
-- **Selected shape:** Rune's plain-text clipboard (`rune::clipboard::plain`,
-  [Rune dependency](#rune-dependency)). Venus takes neither wl-clipboard-rs
-  nor arboard directly. The earlier winit host, which releases through
-  `v0.1.29` ship, used wl-clipboard-rs 0.9.3 on Linux and target-only arboard
-  3.6.1 on macOS, both with default features disabled
+- **Selected shape:** Venus's own clipboard worker
+  (`venus/src/application/clipboard.rs`) over wl-clipboard-rs 0.9.3 on Linux
+  and target-only arboard 3.6.1 on macOS, both with default features disabled,
+  as on the earlier winit host. Both packages were already locked behind Rune,
+  so the direct edges add no resolved package. Venus does not call Rune's
+  clipboard (eon-yk31b.4)
 - **Status:** Active on native Linux Wayland. Implemented on unsupported Apple
   Silicon macOS, with a partial native proof in this repository on the earlier
   host (`VEN-C16`)
@@ -306,6 +307,10 @@ adapters apply.
   Wayland data-control or the general macOS pasteboard. All macOS destinations collapse to
   that one pasteboard. Orbit owns paste encoding and terminal text. Native unavailability
   remains a visible bounded failure; there is no X11 or macOS primary-selection fallback.
+  One lazily started worker thread runs reads and writes in submission order, so the UI
+  thread never waits on the clipboard. A Wayland read takes only a plain-text type, reads at
+  most the limit plus one byte, and gives up after 5 s, so a stalled provider costs that
+  read, not later writes.
 
 The ORBF v2 / ORBS v11 advance keeps one direct package with no transitive, native, build,
 feature, or Nix change. Orbit's canonical codec owns bounded metadata values,
@@ -480,8 +485,9 @@ dependency decision does not establish public-distribution proof.
   (#4084), which replaces eon-yp6vg.83's patch. Upstream's #2188 keeps X11
   optional, and #3219 bounds Wayland data-control clipboard pipe reads by its
   2 s `READ_TIMEOUT` (the window data-device fallback has a separate 1.5 s
-  pipe deadline). The fork keeps only the plain text API Venus calls,
-  `rune::clipboard::plain` (`read_text`, `write_text`), on top of it.
+  pipe deadline). Venus no longer calls Rune's plain-text clipboard
+  (`eon-yk31b.4.1`; `eon-yk31b.4.3` drops `rune::clipboard::plain` from the
+  fork).
   `rune-text` keeps the eon-91hs6 fast paths: panic-safe zero-alloc `lend` /
   `with_text` / `new_local`, font-table-proven printable-ASCII
   `AsciiLine::max_width`, the cold-glyph path and invalidated fallback
@@ -602,8 +608,7 @@ dependency decision does not establish public-distribution proof.
   platform. It rejects X11 packages and features, `accesskit_winit`, Linux
   arboard, the Rune defaults that enable unused subsystems, and Adwaita CSD.
   It requires one identity each for Rune, winit and dpi, with winit and dpi
-  from Eon's root winit pin, and rejects `wl-clipboard-rs` and `arboard` as
-  direct Venus dependencies. On Linux `eon-venus` requires `WAYLAND_DISPLAY`
+  from Eon's root winit pin. On Linux `eon-venus` requires `WAYLAND_DISPLAY`
   or `WAYLAND_SOCKET`.
   Related work:
   - eon-yp6vg.58 owns the `accesskit_macos` gap.
@@ -611,9 +616,9 @@ dependency decision does not establish public-distribution proof.
     policy. Venus keeps root winit's unscaled Wayland finger and continuous
     axis deltas, as the earlier winit host did. Rune's vendored winit
     applies a 12× gain to those sources.
-  - Venus's Rune host binds native events, caret and plain clipboard
-    directly. It caps queued clipboard effects so an outstanding native
-    paste cannot grow the worker queue indefinitely.
+  - Venus's Rune host binds native events and caret directly. It caps queued
+    effects on Venus's [clipboard worker](#native-text-clipboard) so an
+    outstanding native paste cannot grow the worker queue indefinitely.
 - **Version policy:** the pin moves only by a reviewed fork commit on a
   protected branch. Each move updates the `rev` in both manifests and the
   Nix hash, and repeats the lock alignment and the checks above.
@@ -715,8 +720,8 @@ the public API only gains those APIs, and the Kotoeri commit methods
 ## Native clipboard decision
 
 This decision selected the earlier winit host's clipboard. Venus's Rune host
-uses Rune's plain-text clipboard instead, and `venus-rune-graph` rejects
-wl-clipboard-rs and arboard as direct Venus dependencies.
+uses the same two packages through Venus's own clipboard worker
+([Native text clipboard](#native-text-clipboard)).
 
 wl-clipboard-rs 0.9.3 owns the operation the Rust standard library does not
 provide: read and host native plain-text clipboard values through Wayland

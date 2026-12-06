@@ -55,16 +55,16 @@ loop turn once the retry is due, even with an outstanding frame callback.
 [Lost-frame accounting](https://github.com/Yazelix/eon-rune/blob/3bff644993496050357eb7f8a7985bf80811244b/crates/rune/src/window/host/render.rs#L511-L535)
 and [Wayland turn-end paint](https://github.com/Yazelix/eon-rune/blob/3bff644993496050357eb7f8a7985bf80811244b/crates/rune/src/window/host/any_host.rs#L128-L146).
 
-## Rune clipboard read deadline
+## Clipboard read deadline
 
-Rune's clipboard worker serves reads and writes in order, so a Wayland
+Venus's clipboard worker serves reads and writes in order, so a Wayland
 provider that opens a transfer and stops sending would hold later writes.
-Rune bounds every pipe one worker call reads by one deadline and reports
-`HostFailure`, which Venus shows as its existing unavailable-text notice.
-[Read deadline](https://github.com/Yazelix/eon-rune/blob/8d3eac9aa2302f096e3e9236c9652f9ba1bac0b9/crates/rune/src/clipboard/wayland.rs#L29-L65).
-
-Rune's worker returns the read result to Venus's event loop for target
-admission and semantic paste.
+Like Rune's
+[read deadline](https://github.com/Yazelix/eon-rune/blob/8d3eac9aa2302f096e3e9236c9652f9ba1bac0b9/crates/rune/src/clipboard/wayland.rs#L29-L65),
+which Venus no longer calls, Venus bounds the pipe one read takes by one
+deadline and reports it as its existing unavailable-text notice. The worker
+returns the read result to Venus's event loop for target admission and
+semantic paste.
 
 ## Rune list dialogs
 
@@ -627,9 +627,9 @@ Exact winit 0.30.13 line and pixel wheel events support cell-normalized bounded
 native accumulation. AccessKit text runs and text positions, at the exact
 release in `docs/CRATES.md`, support selection derived from the accepted
 scene. On the earlier winit host (releases through `v0.1.29`), exact
-wl-clipboard-rs 0.9.3 supplied the isolated native Wayland text effect. Rune's
-clipboard worker supplies it on `edge`
-([Rune clipboard read deadline](#rune-clipboard-read-deadline),
+wl-clipboard-rs 0.9.3 supplied the isolated native Wayland text effect, and
+Venus's clipboard worker supplies it through the same package on `edge`
+([Clipboard read deadline](#clipboard-read-deadline),
 [Native text clipboard](CRATES.md#native-text-clipboard)).
 
 ## Required for exact ORBS v4 consumption
@@ -700,8 +700,8 @@ message unchanged and keeps no terminal paste policy.
 
 Exact winit 0.30.13 supplies logical Ctrl+Shift+V and `NamedKey::Paste`. On the
 earlier winit host, exact wl-clipboard-rs 0.9.3 returned ordinary Wayland
-clipboard bytes for a selected text MIME; Rune's clipboard worker returns them
-on `edge`. Venus bounds and UTF-8-validates them; empty or non-text content stays
+clipboard bytes for a selected text MIME; on `edge` Venus's clipboard worker
+returns them through the same package. Venus bounds and UTF-8-validates them; empty or non-text content stays
 visible. Mars `21109e3ebc24b63da11bae644dfb9bab28ce0e18` confirms the same Linux
 shortcuts. Venus reuses no Mars binding, clipboard, or terminal code.
 

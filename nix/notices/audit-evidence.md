@@ -54,6 +54,24 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Venus-owned plain-text clipboard (`eon-yk31b.4.1`)
+
+For `eon-yk31b.4.1` over `022cc14b`, `venus/Cargo.toml` adds direct platform
+dependencies on the already-locked clipboard crates `wl-clipboard-rs =0.9.3`
+(`cfg(target_os = "linux")`, `default-features = false`) and `arboard =3.6.1`
+(`cfg(target_os = "macos")`, `default-features = false`) so Venus owns its
+native plain-text clipboard worker directly instead of calling Rune's fork
+patch `#4`. `Cargo.lock` adds only those two direct edges under `eon-venus`;
+no crate version, revision, checksum, feature set, or license changes.
+`archive-notices propose-audit-renewal` against realized notice input
+`/nix/store/czhl96y33cp1dibidnvhixjd1gcp2qbf-eon-archive-notice-input.json`
+exited 0. Its proposal parses JSON-equal to the updated
+`audit-exceptions.json`, with identical exception identities across every
+producer (Eon 9 host / 2 unselected, Orbit 6 / 1, Venus 20 / 10). It renews
+only the three workspace `graph_sha256` context digests: `d859b8a3` →
+`8c40589b` for Eon, `b14380d6` → `422c3065` for Orbit, and `2071cf01` →
+`303ffbf3` for Venus. This records no new license decision.
+
 ### Rune rebase onto upstream `a047e5711b0e` and winit `11ebb0da` pin bump (eon-yp6vg.94)
 
 For `eon-yp6vg.94` Step 2 over `9dc0afd4`, `Cargo.toml`, `venus/Cargo.toml`,

@@ -1800,6 +1800,23 @@ fn paste_requires_current_focus_attachment_and_device() {
 }
 
 #[test]
+fn clipboard_read_outcomes_map_to_bounded_paste_results() {
+    assert_eq!(
+        paste_result(Outcome::Text("x".into())),
+        Ok(ClientMessage::Paste(b"x".to_vec()))
+    );
+    for (outcome, error) in [
+        (Outcome::Empty, CLIPBOARD_EMPTY.to_owned()),
+        (Outcome::NonText, CLIPBOARD_EMPTY.to_owned()),
+        (Outcome::TooLarge, clipboard_paste_limit()),
+        (Outcome::InvalidUtf8, CLIPBOARD_INVALID_UTF8.to_owned()),
+        (Outcome::Unavailable, CLIPBOARD_UNAVAILABLE.to_owned()),
+    ] {
+        assert_eq!(paste_result(outcome), Err(error));
+    }
+}
+
+#[test]
 fn a_clipboard_completion_follows_the_originating_column() {
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
     host.app

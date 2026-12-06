@@ -1,5 +1,6 @@
 //! Venus native hosting and presentation through Rune.
 
+use super::clipboard::{self, Outcome, Selection};
 use super::*;
 use crate::render::{RenderTimings, slot_scene};
 use crate::rune_candidate::{
@@ -15,7 +16,6 @@ use rune::{
     App, AppHandle, AppSpec, CloseResponse, Compositor, DeviceLoss, Frame, FrameEncoded,
     FrameOutcome, FrameSkip, QuitResponse, Tx, WindowBackdrop, WindowGeometry, WindowHandle,
     WindowOptions,
-    clipboard::plain::{self, Outcome, Selection},
 };
 use std::{
     cell::Cell,
@@ -51,7 +51,7 @@ pub(super) fn read_clipboard(events: EventSink) {
     let complete = move |outcome| {
         events.send(UserEvent::PasteRead(paste_result(outcome)));
     };
-    plain::read_text(Selection::Regular, session::MAX_PASTE_BYTES, complete);
+    clipboard::read_text(Selection::Regular, session::MAX_PASTE_BYTES, complete);
 }
 
 fn paste_result(outcome: Outcome) -> PasteResult {
@@ -62,7 +62,7 @@ fn paste_result(outcome: Outcome) -> PasteResult {
         Outcome::Empty | Outcome::NonText => Err(CLIPBOARD_EMPTY.into()),
         Outcome::TooLarge => Err(clipboard_paste_limit()),
         Outcome::InvalidUtf8 => Err(CLIPBOARD_INVALID_UTF8.into()),
-        _ => Err(CLIPBOARD_UNAVAILABLE.into()),
+        Outcome::Unavailable | Outcome::Written => Err(CLIPBOARD_UNAVAILABLE.into()),
     }
 }
 
@@ -95,7 +95,7 @@ impl RuneWindow {
         if !self.reserve_clipboard_write() {
             return false;
         }
-        plain::write_text(Selection::Regular, uri, move |outcome| {
+        clipboard::write_text(Selection::Regular, uri, move |outcome| {
             events.send(UserEvent::LinkCopied(
                 request,
                 serial,
@@ -130,7 +130,7 @@ impl RuneWindow {
         // completes the first before it can successfully write the second.
         let regular = (target == Both).then(|| {
             let (send, receive) = std::sync::mpsc::sync_channel(1);
-            plain::write_text(Selection::Regular, text.clone(), move |outcome| {
+            clipboard::write_text(Selection::Regular, text.clone(), move |outcome| {
                 let _ = send.try_send(outcome == Outcome::Written);
             });
             receive
@@ -140,7 +140,7 @@ impl RuneWindow {
         } else {
             Selection::Primary
         };
-        plain::write_text(selection, text, move |outcome| {
+        clipboard::write_text(selection, text, move |outcome| {
             completed(
                 outcome == Outcome::Written
                     && regular.is_none_or(|result| result.try_recv() == Ok(true)),
