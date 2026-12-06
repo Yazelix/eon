@@ -7,7 +7,7 @@ use crate::application::tests::{
 use crate::rune_candidate::fixture_messages;
 use crate::rune_candidate::offscreen_frame;
 use crate::rune_candidate::rune_host::grid_view;
-use eon_workspace_protocol::v51::Response;
+use eon_workspace_protocol::v51::{Response, Snapshot};
 use std::{ffi::OsString, os::unix::fs::PermissionsExt, sync::mpsc};
 use winit::{
     event::{DeviceId, Touch, TouchPhase},
@@ -31,6 +31,10 @@ impl Recorder {
 impl Lane for Recorder {
     fn request_attention(&self) {
         self.push("attention");
+    }
+
+    fn focus(&self) {
+        self.push("focus");
     }
 
     fn close(&self) {
@@ -213,12 +217,148 @@ fn a_second_close_request_quits_again_and_a_coalesced_mapping_fails() {
     }));
 }
 
+fn as_close(response: QuitResponse) -> CloseResponse {
+    match response {
+        QuitResponse::Defer => CloseResponse::Defer,
+        QuitResponse::Quit => CloseResponse::Close,
+    }
+}
+
+fn snapshot_event(snapshot: Snapshot) -> WorkspaceEvent {
+    WorkspaceEvent::Response(Response::Snapshot(snapshot))
+}
+
+/// VEN-C8 through native macOS Quit: the close request's policy, and Quit (a yes to AppKit) only
+/// for a Venus that is exiting anyway.
 #[test]
-fn macos_quit_defers_to_the_same_close_policy() {
-    let mut host = busy_host(|| {});
+fn macos_quit_follows_the_close_policy_and_quits_only_an_exiting_venus() {
     let mut tx = Tx::default();
+    // Busy: the prompt asks, a repeat keeps it, Escape cancels, a Stop in flight holds.
+    assert!(second_quit_is_kept(|host, tx| as_close(on_quit_request(
+        host, tx
+    ))));
+    let mut host = busy_host(|| panic!("a busy window quit"));
+    for _ in 0..2 {
+        assert_eq!(on_quit_request(&mut host, &mut tx), QuitResponse::Defer);
+        assert!(quit_prompt_open(&host.app));
+    }
+    // Idle: the next snapshot decides, and a repeat meanwhile waits for it too.
+    let mut idle = busy_window_snapshot(b"p1.sock".to_vec());
+    idle.busy.as_mut().unwrap().terminals.clear();
+    let mut host = busy_host(|| panic!("an idle window quit before its Stop"));
+    host.app.handle_workspace(snapshot_event(idle));
+    for _ in 0..2 {
+        assert_eq!(on_quit_request(&mut host, &mut tx), QuitResponse::Defer);
+        assert_eq!(host.app.quit, QuitProgress::Pending);
+    }
+    // A failed Stop leaves the window, and the next Quit detaches and ends Venus.
+    let ended = Recorder::default();
+    let mut host = busy_host({
+        let ended = ended.clone();
+        move || ended.push("quit")
+    });
+    host.app.quit = QuitProgress::Stopping(1);
+    host.app
+        .handle_workspace(WorkspaceEvent::Response(Response::Failure(
+            eon_workspace_protocol::v51::Failure {
+                code: "stop-incomplete".into(),
+                detail: "window cleanup is incomplete".into(),
+            },
+        )));
+    host.app.handle_workspace(WorkspaceEvent::Answered {
+        ticket: 1,
+        accepted: false,
+        popup: None,
+    });
+    assert!(host.app.window.is_some() && host.app.workspace_model.unavailable());
+    assert!(host.app.quit == QuitProgress::Idle && ended.calls().is_empty());
+    assert_eq!(on_quit_request(&mut host, &mut tx), QuitResponse::Quit);
+    assert_eq!(ended.calls(), ["quit"]);
+    // Standalone Orbit, a workspace without a running window, and either before the first
+    // frame, detach; so does a Quit for a window that is closing or whose renderer failed.
+    let standalone = [&["orbit.sock"][..], &["--workspace", "eon.sock"]];
+    for (arguments, framed) in standalone.into_iter().flat_map(|a| [(a, false), (a, true)]) {
+        let ended = Recorder::default();
+        let quit = {
+            let ended = ended.clone();
+            move || ended.push("quit")
+        };
+        let mut host = match framed {
+            true => self::host(arguments, "stdin-ready-focus-v2", quit),
+            false => host_before_window(arguments, "stdin-ready-focus-v2", quit),
+        };
+        assert_eq!(on_quit_request(&mut host, &mut tx), QuitResponse::Quit);
+        assert_eq!(ended.calls(), ["quit"], "{arguments:?} framed {framed}");
+    }
+    for closing in [true, false] {
+        let mut host = busy_host(|| {});
+        (host.closing, host.failed) = (closing, !closing);
+        assert_eq!(on_quit_request(&mut host, &mut tx), QuitResponse::Quit);
+        assert!(!quit_prompt_open(&host.app));
+    }
+    // A busy workspace admitted at startup asks before its first frame.
+    let mut host = host_before_window(&["--workspace", "eon.sock"], "stdin-ready-focus-v2", || {
+        panic!("a busy window quit before its first frame")
+    });
+    host.app
+        .handle_workspace(snapshot_event(busy_window_snapshot(b"p1.sock".to_vec())));
     assert_eq!(on_quit_request(&mut host, &mut tx), QuitResponse::Defer);
     assert!(quit_prompt_open(&host.app));
+}
+
+/// A native reopen focuses a shown window on its lane and leaves a hidden or minimized one to
+/// Rune's default; an exiting window takes neither. Present never focuses (VEN-C14).
+#[test]
+fn reopen_focuses_a_shown_window_and_leaves_the_rest_to_rune() {
+    let mut tx = Tx::default();
+    // (shown, the host's state, Rune's default skipped); only a shown live window is focused.
+    type Setup = fn(&mut Host);
+    let cases: [(bool, Setup, bool); 5] = [
+        (true, |_| {}, false),
+        (false, |_| {}, false),
+        (true, |host| host.closing = true, true),
+        (true, |host| host.failed = true, true),
+        (true, |host| host.control.exit(), true),
+    ];
+    for (has_visible, state, handled) in cases {
+        let calls = if has_visible && !handled {
+            vec!["focus"]
+        } else {
+            vec![]
+        };
+        let recorder = Recorder::default();
+        let control = new_control(&recorder);
+        control.bind(recorder.clone());
+        let mut host = busy_host(|| {});
+        state(&mut host);
+        let reopen = on_reopen_with(&mut host, has_visible, &mut tx, |_| control.focus());
+        assert_eq!((reopen, recorder.calls()), (handled, calls));
+        assert!(!quit_prompt_open(&host.app) && host.app.quit == QuitProgress::Idle);
+    }
+    let recorder = Recorder::default();
+    let control = new_control(&recorder);
+    control.bind(recorder.clone());
+    control.admit(true);
+    assert!(control.control(UserEvent::Present));
+    control.exit();
+    control.focus();
+    assert_eq!(recorder.calls(), ["attention", "close"]);
+}
+
+#[test]
+fn command_q_release_waits_for_post_running_turn_boundary_then_stops() {
+    let standalone = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
+    assert!(!standalone.step_command_q("poll", |op| panic!("standalone {op}")));
+    let (ws, log) = (busy_host(|| {}), Recorder::default());
+    let step = |ev: &str, r| ws.step_command_q(ev, |op| (log.push(op), r).1);
+    assert_eq!([step("poll", false), step("poll", false)], [true, true]);
+    assert!((0..6).all(|_| !step("poll", true)) && !step("redraw", true));
+    assert_eq!(log.calls(), ["run", "run", "run", "rel", "sync"]);
+    let quiet = |es: [&str; 4]| es.map(|e| step(e, true)) == [false; 4];
+    assert!(step("sync", true) && quiet(["poll", "redraw", "poll", "redraw"]));
+    assert_eq!(log.calls(), ["run", "run", "run", "rel", "sync", "sync"]);
+    assert!(quiet(["sync", "poll", "redraw", "sync"]));
+    assert_eq!(log.calls()[5..], ["sync", "rel"]);
 }
 
 #[test]

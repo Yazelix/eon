@@ -12,6 +12,10 @@ names the old key and its replacement.
 
 - Idle Rune preview windows stop drawing frames for unchanged workspace
   refreshes (`eon-l213x`).
+- On macOS, the Rune preview (`eon window new --rune-preview`) treats a Dock or
+  application-menu Quit as the window's close request, asking first while a
+  command runs, and a Dock click or `open` while it runs brings back its
+  existing window (VEN-C8, `eon-mac-launch-kz4p.59`).
 - On macOS, Venus now identifies an Orbit that turns it away while another
   client negotiates and handles its `Busy` as on Linux (a workspace pane
   retries) instead of ending the terminal as an unverifiable peer: Orbit holds

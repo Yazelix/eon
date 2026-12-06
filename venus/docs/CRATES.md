@@ -456,8 +456,15 @@ dependency decision does not establish public-distribution proof.
   policy: it decides when to prompt, detach or quit. The fork's own copy of the
   mechanism was dropped after upstream's real-AppKit `macos_quit_request`
   harness and its 12 quit unit tests passed on a native macos-15 run of Eon's
-  pair (this Rune's parent `96d5310f` with winit `f49b5985`). No Venus-level
-  macOS Quit run covers the Rune preview yet. Upstream also
+  pair (this Rune's parent `96d5310f` with winit `f49b5985`). Venus answers
+  `on_quit_request` with VEN-C8's close request, deferring unless it is already
+  exiting, and handles `on_reopen` by focusing a shown window through
+  `WindowHandle::focus` and leaving a hidden or minimized one to Rune's
+  default (eon-mac-launch-kz4p.59). It takes Command+Q off AppKit's Quit item
+  once AppKit runs and again after a post-running `UserEvent` → `RedrawRequested`
+  → `UserEvent` turn handoff across `AboutToWait`, after Rune's standard menus
+  settle from a Launch Services launch. No Venus-level macOS Quit run covers the Rune
+  preview yet. Upstream also
   owns window geometry reports (#2170) and skips present on a lost device
   (#2401).
   Every Wayland pipe one clipboard worker call reads shares a fixed 5 s

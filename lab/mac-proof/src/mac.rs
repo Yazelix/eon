@@ -5,13 +5,13 @@
 
 #[cfg(not(target_os = "macos"))]
 pub use elsewhere::{
-    Switched, activate, backdrop, displays, grants, in_mirror_set, is_active, mirror, modifiers,
-    press, repeat, switch, virtual_display, windows,
+    Switched, activate, ask, backdrop, displays, grants, in_mirror_set, is_active, mirror,
+    modifiers, press, repeat, switch, virtual_display, windows,
 };
 #[cfg(target_os = "macos")]
 pub use native::{
-    Switched, activate, backdrop, displays, grants, in_mirror_set, is_active, mirror, modifiers,
-    press, repeat, switch, virtual_display, windows,
+    Switched, activate, ask, backdrop, displays, grants, in_mirror_set, is_active, mirror,
+    modifiers, press, repeat, switch, virtual_display, windows,
 };
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -384,6 +384,15 @@ mod native {
         activate_pid(pid)?;
         thread::sleep(Duration::from_millis(500));
         Ok(())
+    }
+
+    /// Asks app `pid`, as another app would, to quit (`kAEQuitApplication`) or else to hide.
+    pub fn ask(pid: u32, quit: bool) -> Result<(), String> {
+        let pid = i32::try_from(pid).map_err(|error| format!("pid {pid}: {error}"))?;
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .ok_or_else(|| format!("no application with pid {pid}"))?;
+        let sent = if quit { app.terminate() } else { app.hide() };
+        sent.then_some(()).ok_or(format!("app {pid} refused"))
     }
 
     /// Whether process `pid` is the active application. AppKit updates that state only as the
@@ -829,6 +838,10 @@ mod elsewhere {
     }
 
     pub fn is_active(_pid: u32) -> Result<bool, String> {
+        Err(MACOS.to_owned())
+    }
+
+    pub fn ask(_pid: u32, _quit: bool) -> Result<(), String> {
         Err(MACOS.to_owned())
     }
 

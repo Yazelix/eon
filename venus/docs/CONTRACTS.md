@@ -747,6 +747,9 @@ re-proved when that platform or feature is next touched.
   `eon-mpnuk` clarified prompt confirmation on 2026-11-28 (delegated Eon Desk).
   `eon-yp6vg.15` extended the first-present Enter rule to peer-window Quit and
   retired the Rune deferral on 2026-11-28 (Option A, delegated Eon Desk).
+  Amended on 2026-12-05 by `eon-mac-launch-kz4p.59`, in text Lucca approved
+  on 2026-11-07 ("i agree"): macOS native application Quit requests follow the
+  window close request; Linux is unchanged.
 - **Consumer:** One Venus surface controlled by an Eon workspace.
 - **Trigger:** Outside visible `VEN-C18` popup presentation, Eon supplies
   durable topology, a workspace action changes tab, pane, focus, order,
@@ -1053,7 +1056,10 @@ re-proved when that platform or feature is next touched.
     Option+Shift+Q; a popup on one of the two keys takes only that key, and
     the row reads "Quit: close the window, stop its terminals (<key>
     overridden by <popup label>)". Venus takes the key off winit's default app
-    menu, whose Quit item stays and still exits Venus. A standalone Orbit
+    menu, whose Quit item stays. On macOS, native application Quit requests,
+    including the Dock and application menu, follow the same Eon window close
+    request as Command+Q. They do not bypass busy-terminal confirmation or
+    failed-Stop handling. A standalone Orbit
     session keeps AppKit's quit, which exits Venus and leaves Orbit live.
     While the snapshot's `busy` lists a terminal, or is absent, Venus first
     shows the EON-C8 quit prompt, which shares the final-close prompt's owner,
@@ -1291,6 +1297,14 @@ re-proved when that platform or feature is next touched.
   announcement of a workspace failure notice.
   Re-proof of VEN-C8 on the beta candidate is pending under eon-igae.7.5;
   its separately recorded Mac and reader gaps remain open.
+  Native Quit and reopen (`eon-mac-launch-kz4p.59`), on the Rune host only
+  (`venus-rune-candidate`; the winit host retires in `eon-yp6vg.54`): Rune host
+  unit tests drive `on_quit_request` through busy, repeated, cancelled,
+  idle-pending, in-flight-Stop, failed-Stop, standalone and pre-window
+  requests, and `on_reopen` and the lane's focus. The mac-proof `rune-preview`
+  step's native Quit, locked Command+Q and `open` reopen checks have not run
+  yet. Dock routing through Eon.app is `eon-mac-launch-kz4p.65` and `.66`; a
+  real Dock click, tracking-menu Quit and logout are `eon-mac-launch-kz4p.67`.
 
 ## VEN-C9 — Optional native decorations
 

@@ -11,7 +11,8 @@
 //!   re-admits it;
 //! - `on_focus`, `on_visibility` are `Focused` and `Occluded`;
 //! - a native close request (and macOS Quit) is `CloseRequested`: Venus decides (detach, or quit
-//!   with consent) and Rune always defers, so no native callback stops Orbit or exits by itself;
+//!   with consent) and Rune defers, so no native callback stops Orbit or exits by itself;
+//! - `on_reopen` (macOS Dock click or `open`) focuses a shown window, else Rune restores it;
 //! - `on_close` records orderly teardown; raw `Destroyed` retires the lane and exits the app;
 //! - `AppSpec::poll`, which runs at every frame and wake, ends the turn as `about_to_wait` does,
 //!   and asks a wake only for the next deadline, so Venus sleeps at rest;
@@ -172,12 +173,17 @@ pub(super) fn clipboard_written(
 pub(super) trait Lane: Send + Sync + 'static {
     /// An attention request with no direct focus or unminimize, as Present must (VEN-C14).
     fn request_attention(&self);
+    fn focus(&self);
     fn close(&self);
 }
 
 impl Lane for WindowHandle {
     fn request_attention(&self) {
         WindowHandle::request_attention(self);
+    }
+
+    fn focus(&self) {
+        WindowHandle::focus(self);
     }
 
     fn close(&self) {
@@ -261,6 +267,12 @@ impl<L: Lane> Control<L> {
         if self.lane().as_ref().map(L::request_attention).is_some() {
             report("Present: attention requested");
         }
+    }
+
+    /// Focuses the window on its lane, unless its close is already queued there.
+    pub(super) fn focus(&self) {
+        let lane = self.lane();
+        (!self.exiting.load(Ordering::Acquire)).then(|| lane.as_ref().map(L::focus));
     }
 
     /// Closes the session window on its lane, after every Present sent before it. Before the
@@ -361,6 +373,8 @@ struct FrameHandoff {
     adapter: RefCell<Option<String>>,
     timings: RefCell<FrameTimings>,
     trace: RefCell<Option<BenchTrace>>,
+    #[cfg(any(target_os = "macos", test))]
+    command_q: Cell<u8>,
 }
 
 impl FrameHandoff {
@@ -520,6 +534,24 @@ impl Host {
             closing: false,
             storms: Storms::default(),
         }
+    }
+
+    /// Command+Q release across `AboutToWait` (`standard_macos::settle()`, VEN-C8): 0..=4.
+    #[cfg(any(target_os = "macos", test))]
+    fn step_command_q(&self, ev: &str, mut op: impl FnMut(&'static str) -> bool) -> bool {
+        let next = match (self.frames.command_q.get(), ev) {
+            _ if self.app.workspace_socket.is_none() => return false,
+            (0, "poll") if !op("run") => return true,
+            (0, "poll") => 1,
+            (1, "sync") => 2,
+            (2, "redraw") => 3,
+            (3, "sync") => 4,
+            _ => return false,
+        };
+        matches!(next, 1 | 4).then(|| op("rel"));
+        self.frames.command_q.set(next);
+        matches!(next, 1 | 3).then(|| op("sync"));
+        next == 2
     }
 
     fn rune_window(&self) -> Option<&RuneWindow> {
@@ -1907,6 +1939,8 @@ fn on_geometry(host: &mut Host, geometry: WindowGeometry, tx: &mut Tx) -> bool {
 
 /// Structural events withdraw geometry before any pending receipt can be applied.
 fn on_window_event(host: &mut Host, window: &Window, event: &WindowEvent, tx: &mut Tx) -> bool {
+    #[cfg(target_os = "macos")]
+    matches!(event, WindowEvent::RedrawRequested).then(|| macos_command_q(host, "redraw"));
     let (consumed, cursor) =
         host.dispatch_window_event(event, || window.scale_factor(), || window.drag_window(), tx);
     if let Some(icon) = cursor {
@@ -1944,19 +1978,44 @@ fn on_visibility(host: &mut Host, visible: bool, tx: &mut Tx) {
     host.finish_live(tx);
 }
 
-/// A compositor close request (or macOS Quit) is Venus's to decide under VEN-C8; Rune keeps the
-/// window until Venus exits through its lane.
+/// A compositor close request (or macOS Quit, before the first frame too) is Venus's to decide
+/// under VEN-C8; Rune keeps the window until Venus exits through its lane.
 fn on_close_request(host: &mut Host, tx: &mut Tx) -> CloseResponse {
-    if host.begin() {
-        host.window_event(WindowEvent::CloseRequested);
+    if !host.closing && host.begin() {
+        if host.app.window.is_some() {
+            host.window_event(WindowEvent::CloseRequested);
+        } else {
+            host.app.request_close();
+        }
     }
     host.finish_live(tx);
     CloseResponse::Defer
 }
 
+/// Yes only for a Venus already exiting, so a logout is not refused for a window that ends.
 fn on_quit_request(host: &mut Host, tx: &mut Tx) -> QuitResponse {
     on_close_request(host, tx);
-    QuitResponse::Defer
+    let exit = host.closing || host.failed || host.control.exiting.load(Ordering::Acquire);
+    [QuitResponse::Defer, QuitResponse::Quit][usize::from(exit)]
+}
+
+/// A shown window takes `focus`, and Rune's default restores a hidden one; an exiting one neither.
+fn on_reopen_with(host: &mut Host, shown: bool, tx: &mut Tx, focus: impl FnOnce(&Host)) -> bool {
+    let live = !host.closing && host.begin();
+    (live && shown).then(|| focus(host));
+    host.finish_live(tx);
+    !live
+}
+
+#[cfg(target_os = "macos")]
+fn macos_command_q(host: &Host, ev: &str) -> bool {
+    let run = |m| objc2_app_kit::NSApplication::sharedApplication(m).isRunning();
+    let sync = || host.handle.update_if(|h, _| macos_command_q(h, "sync"));
+    host.step_command_q(ev, |op| match op {
+        "run" => objc2::MainThreadMarker::new().is_some_and(run),
+        "rel" => (super::release_command_q(), false).1,
+        _ => (sync(), false).1,
+    })
 }
 
 /// Rune is already closing the window. Record teardown without requesting another close.
@@ -1981,6 +2040,8 @@ fn poll(host: &mut Host, _clock: f64, tx: &mut Tx) -> bool {
         return true;
     }
     host.admit_present();
+    #[cfg(target_os = "macos")]
+    macos_command_q(host, "poll").then(|| tx.wake_after(Duration::ZERO));
     let deadline = host.app.end_turn();
     let headings = host.refresh_headings();
     host.finish_with_deadline(tx, deadline) || headings
@@ -2073,6 +2134,7 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
         .on_visibility(on_visibility)
         .on_close_request(on_close_request)
         .on_quit_request(on_quit_request)
+        .on_reopen(|h, v, tx| on_reopen_with(h, v, tx, |h| h.control.focus()))
         .on_close(on_close)
         .compositor(HostCompositor::new(&frames));
     let _ = handle.set(app.handle());

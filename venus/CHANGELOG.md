@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- VEN-C8: On macOS, native application Quit requests (Dock, application menu)
+  follow the window close request as Command+Q does, and a reopen raises the
+  existing window, on the Rune host (approved by Lucca 2026-11-07,
+  `eon-mac-launch-kz4p.59`).
+
 - Venus keeps the active scroll gesture when ORBS v16 reports that a newer
   preview superseded an older request (`eon-preview-answer-survives-frames-u979`).
 

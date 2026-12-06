@@ -15,7 +15,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Write},
-    os::unix::net::UnixStream,
+    os::unix::{fs::PermissionsExt, net::UnixStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc,
@@ -109,7 +109,7 @@ const STEPS: &[Spec] = &[
                  command, and typing hx starts Helix. No terminal environment or \
                  shell-startup marker supplies the tools. This supplies run arguments; \
                  no-argument Finder/Dock launch and a click while Eon runs remain unproved \
-                 (eon-mac-launch-kz4p.59 native reopen/Quit; .60 dispatcher and bundled Venus)",
+                 (eon-mac-launch-kz4p.65/.66 dispatcher, bundled Venus and Dock proof)",
         window: false,
         timeout: Duration::from_secs(5 * 60),
         body: app_bundle,
@@ -122,9 +122,11 @@ const STEPS: &[Spec] = &[
                  and captures a scale-1 PNG and capture-geometry.json. Captures are left for Yu \
                  without Screen Recording or on System Events -1743 (resize_error). The run \
                  checks hosted focus before reload and terminal liveness through kill, attach \
-                 and reload, requests attention on Present while Finder keeps focus, and stops cleanly",
+                 and reload, and requests attention on Present while Finder keeps focus. Native Quit keeps \
+                 a busy window (keys: Escape cancels, Return confirms over Shortcuts, locked Command+Q \
+                 reaches the shell), ends an idle one, and `open` of a bundle brings Venus back",
         window: false,
-        timeout: Duration::from_secs(3 * 60),
+        timeout: Duration::from_secs(5 * 60),
         body: rune_preview,
     },
     Spec {
@@ -2467,13 +2469,74 @@ fn rune_preview_body(
     log.line(&format!("mac-proof: preview pids {pid1}->{pid2}->{pid3}"));
     terms(p, log, &reattached, false)?;
     present_live(p, &id, pid3, &pane0, log, end)?;
-    p.processes(log, end)?;
-    let sr = p.act(&["window", "stop", &id], log, end)?;
-    check_stop_reply(&sr, &format!("eon window stop {id}"))?;
-    let settled = end.min(Instant::now() + Duration::from_secs(15));
-    let _ = until(settled, || {
-        Ok(p.survivors(log, settled)?.is_empty().then_some(()))
-    });
+    // Native Quit (eon-mac-launch-kz4p.59): Command+Q's close request, through AppKit.
+    let quit = |pid| mac::ask(pid, true).map_err(Failure::Check);
+    let alive = |p: &mut Scenario, log: &mut Log, pid, want: &BTreeSet<String>, after: &str| {
+        thread::sleep(Duration::from_secs(2));
+        let now = p.preview(0, log, end)?;
+        check(now == Some(pid), || format!("{after}: {now:?}"))?;
+        terms(p, log, want, false).map(drop)
+    };
+    locked_command_q(p, &id, pid3, log, end)?;
+    let busy = [
+        "pane", "send", "--window", &id, &pane0, "--enter", "--force", "--", "sleep 60",
+    ];
+    p.act(&busy, log, end)?;
+    shell(p, true, log, end)?;
+    quit(pid3).and_then(|()| quit(pid3))?;
+    alive(p, log, pid3, &reattached, "two native Quits while busy")?;
+    if p.keys.is_ok() {
+        mac::press(pid3, &[(ESCAPE.code, 0), (RETURN.code, 0)]).map_err(Failure::Check)?;
+        alive(p, log, pid3, &reattached, "Escape and Return")?;
+        mac::press(pid3, &[(SHORTCUTS.code, SHORTCUTS.flags)]).map_err(Failure::Check)?;
+        thread::sleep(Duration::from_secs(1));
+        quit(pid3)?;
+        ended(p, log, end, || drop(mac::press(pid3, &[(RETURN.code, 0)])))?;
+    } else {
+        let sr = p.act(&["window", "stop", &id], log, end)?;
+        check_stop_reply(&sr, &format!("eon window stop {id}"))?;
+        ended(p, log, end, || {})?;
+    }
+    new_preview(p, log, end)?;
+    let pid4 = p.wait_for_window(log, end, |p, log| p.preview(0, log, end))?;
+    shell(p, false, log, end)?;
+    quit(pid4)?;
+    ended(p, log, end, || {})?;
+    let id5 = new_preview(p, log, end)?;
+    let pid5 = p.wait_for_window(log, end, |p, log| p.preview(0, log, end))?;
+    shell(p, false, log, end)?;
+    let mut kill = Command::new("kill");
+    succeed(log, kill.args(["-KILL", &pid5.to_string()]), end, false)?;
+    until(end, || Ok(p.preview(0, log, end)?.is_none().then_some(())))?;
+    let sock = owned_window(&p.runtime, &id5).map(|d| d.join("eon.sock"));
+    let (venus, sock) = (reload["venus"].as_str().zip(sock))
+        .ok_or_else(|| Failure::Check(format!("no venus or socket: {reload}")))?;
+    let app = reopen_bundle(&p.root, Path::new(venus), &sock, std::process::id());
+    let app = app.map_err(failed)?.display().to_string();
+    let open = |log: &mut Log, a: &[&str]| succeed(log, Command::new("open").args(a), end, false);
+    open(log, &[&app])?;
+    let v = p.wait_for_window(log, end, |p, log| p.preview(0, log, end))?;
+    let before5 = p.terminals(log, end)?;
+    locked_command_q(p, &id5, v, log, end)?;
+    let back = || mac::is_active(v) == Ok(true) && mac::windows(v).is_ok_and(|w| !w.0.is_empty());
+    let off = || mac::windows(v).is_ok_and(|w| w.0.is_empty());
+    for way in ["reopen behind Finder", "reopen hidden", "reopen minimized"] {
+        let away = match way {
+            "reopen hidden" => mac::ask(v, false).map(|()| true).map_err(Failure::Check)?,
+            "reopen minimized" => p.keys.is_ok() && minimize(v, log, end)?,
+            _ => open(log, &["-a", "Finder"]).map(|_| true)?,
+        };
+        let r_end = end.min(Instant::now() + MINUTE / 3);
+        if away {
+            let gone = || (way == "reopen behind Finder" && !back()) || off();
+            until(r_end, || Ok(gone().then_some(()))).map_err(|e| failed_while(way, e))?;
+            open(log, &[&app])?;
+            until(r_end, || Ok(back().then_some(()))).map_err(|e| failed_while(way, e))?;
+            alive(p, log, v, &before5, way)?;
+        }
+    }
+    quit(v)?;
+    ended(p, log, end, || drop(mac::ask(v, true)))?;
     if collect {
         let adapter = read_receipts(frames.map(File::open), [pid1, pid2, pid3])?;
         log.line(&format!("mac-proof: Rune adapter for {pid3}: {adapter}"));
@@ -2545,6 +2608,90 @@ fn failed_while(what: &str, e: Failure) -> Failure {
         Failure::Timeout => Failure::Check(what.to_owned()),
         e => e,
     }
+}
+
+/// A new Rune preview window in the work directory, which the scenario then targets.
+fn new_preview(p: &mut Scenario, log: &mut Log, end: Instant) -> Result<String, Failure> {
+    let mut new = p.eon(&["window", "new", "--no-anima", "--rune-preview"]);
+    let out = succeed(log, new.arg("--dir").arg(p.work()), end, true)?;
+    let id = String::from_utf8_lossy(&out).trim().to_owned();
+    let ok = owned_window(&p.runtime, &id).is_some();
+    check(ok, || format!("bad window id {id:?}"))?;
+    p.window = Some(id.clone());
+    Ok(id)
+}
+
+/// Waits until the targeted window's one shell is idle, or with `busy`, until it is not.
+fn shell(p: &Scenario, busy: bool, log: &mut Log, end: Instant) -> Result<Value, Failure> {
+    until(end, || {
+        let ws = p.workspace(log, end)?;
+        Ok((idle_shell(&ws) != busy).then_some(ws))
+    })
+}
+
+/// With keys, Command+Q under Input Lock on an idle shell reaches the shell. Were it still the
+/// Quit item's key, AppKit's Quit would stop the window (VEN-C8 asks no idle window).
+fn locked_command_q(p: &mut Scenario, id: &str, pid: u32, log: &mut Log, end: Instant) -> Outcome {
+    if p.keys.is_err() {
+        return Ok(());
+    }
+    shell(p, false, log, end)?;
+    p.act(&["--window", id, "lock"], log, end)?;
+    mac::press(pid, &[(QUIT.code, QUIT.flags)]).map_err(Failure::Check)?;
+    thread::sleep(Duration::from_secs(3));
+    let now = p.preview(0, log, end)?;
+    check(now == Some(pid), || format!("locked Command+Q: {now:?}"))?;
+    p.act(&["--window", id, "unlock"], log, end).map(drop)
+}
+
+/// Waits up to a minute for the scenario's processes to end, running `again` between looks.
+fn ended(p: &mut Scenario, log: &mut Log, end: Instant, mut again: impl FnMut()) -> Outcome {
+    let wait = end.min(Instant::now() + MINUTE);
+    until(wait, || {
+        if p.survivors(log, wait)?.is_empty() {
+            return Ok(Some(()));
+        }
+        thread::sleep(Duration::from_secs(1));
+        again();
+        Ok(None)
+    })
+    .map_err(|e| failed_while("Venus or its window outlived Quit", e))
+}
+
+/// Minimizes `pid`'s window through System Events: false when Apple events are denied (-1743).
+fn minimize(pid: u32, log: &mut Log, end: Instant) -> Result<bool, Failure> {
+    let s = format!(
+        "tell application \"System Events\" to set value of attribute \"AXMinimized\" of \
+         window 1 of (first process whose unix id is {pid}) to true"
+    );
+    let pos = log.text().map_or(0, |s| s.len());
+    let osa = execute(log, Command::new("osascript").args(["-e", &s]), end, false)?;
+    let denied = is_apple_events_denied(log.text().unwrap_or_default().get(pos..).unwrap_or(""));
+    check(osa.0.success() || denied, || {
+        format!("osascript minimize exited {}", osa.0)
+    })?;
+    Ok(!denied)
+}
+
+/// `dir/RuneReopen.app`, a bundle whose executable runs `venus` on `workspace`, so LaunchServices
+/// opens that Venus and sends it `open`'s reopen.
+fn reopen_bundle(dir: &Path, venus: &Path, workspace: &Path, id: u32) -> io::Result<PathBuf> {
+    let app = dir.join("RuneReopen.app");
+    let exe = app.join("Contents/MacOS/venus-rune-candidate");
+    fs::create_dir_all(app.join("Contents/MacOS"))?;
+    let q = |p: &Path| quote(&p.display().to_string());
+    let (v, w) = (q(venus), q(workspace));
+    let sh = format!("#!/bin/sh\nexec {v} --workspace {w} \"$@\"\n");
+    fs::write(&exe, sh)?;
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o755))?;
+    let plist = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n\
+         <key>CFBundleExecutable</key><string>venus-rune-candidate</string>\n\
+         <key>CFBundleIdentifier</key><string>org.yazelix.eon.test.reopen.{id}</string>\n\
+         <key>CFBundlePackageType</key><string>APPL</string>\n</dict></plist>\n"
+    );
+    fs::write(app.join("Contents/Info.plist"), plist)?;
+    Ok(app)
 }
 
 fn rune_preview(scenario: &mut Scenario, log: &mut Log, end: Instant) -> Outcome {
@@ -3485,6 +3632,32 @@ pub(crate) fn stop(scenario: &mut Scenario, log: &mut Log, deadline: Instant) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reopen_bundle_runs_the_exact_venus_on_the_window_s_socket() {
+        let root = std::env::temp_dir().join(format!("mac-proof-reopen-{}", std::process::id()));
+        let odd = root.join("eon test's");
+        fs::create_dir_all(&odd).unwrap();
+        let (venus, sock) = (odd.join("venus-rune-candidate"), odd.join("eon.sock"));
+        fs::write(&venus, "#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\"\n").unwrap();
+        fs::set_permissions(&venus, fs::Permissions::from_mode(0o755)).unwrap();
+        let app = reopen_bundle(&root, &venus, &sock, 42).unwrap();
+        let plist = fs::read_to_string(app.join("Contents/Info.plist")).unwrap();
+        for key in [
+            "<key>CFBundleExecutable</key><string>venus-rune-candidate</string>",
+            "<key>CFBundleIdentifier</key><string>org.yazelix.eon.test.reopen.42</string>",
+            "<key>CFBundlePackageType</key><string>APPL</string>",
+        ] {
+            assert!(plist.contains(key), "{key} in {plist}");
+        }
+        let exe = app.join("Contents/MacOS/venus-rune-candidate");
+        assert_ne!(fs::metadata(&exe).unwrap().permissions().mode() & 0o100, 0);
+        let out = Command::new(&exe).arg("--x").output().unwrap();
+        let (venus, sock) = (venus.display(), sock.display());
+        let want = format!("{venus}\n--workspace\n{sock}\n--x\n");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want);
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn edit_requires_the_file_in_the_selected_editor_and_preserves_panes() {
