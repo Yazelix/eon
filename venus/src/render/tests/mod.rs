@@ -5,52 +5,11 @@ use crate::{DrawCell, DrawRow, SceneGraphics};
 use orbit_protocol::{CellWidth, Screen};
 
 mod device;
-mod hosted_state;
 mod outlines;
 mod padding;
-#[cfg(feature = "candidate-rune")]
 mod rune_candidate;
 mod shaping;
 mod text_clip;
-
-#[test]
-fn winit_receipts_follow_visible_columns_and_keep_the_submitted_size() {
-    let mut workspace = fractional_card_workspace(1.0, 0.0);
-    let viewport = workspace.header_viewport;
-    let clipped = SceneRect {
-        top: viewport.bottom(),
-        ..viewport
-    };
-    workspace.other_columns = (1..=3)
-        .map(|index| WorkspaceColumn {
-            index,
-            terminal: if index == 3 { clipped } else { viewport },
-            chrome: viewport,
-            panes: vec![],
-            stack_label: None,
-            stack_close: None,
-        })
-        .collect();
-    let mut scene = padding_scene();
-    scene.graphics.attachment = 9;
-    scene.revision = 17;
-    let stale = Scene {
-        columns: 2,
-        revision: 16,
-        ..scene.clone()
-    };
-    let metrics = CellMetrics::for_scale(1.0);
-    for (peer, detail) in [(None, "column-2 none"), (Some(&stale), "column-2 9 16 2 2")] {
-        let columns = [Some(&scene), peer, Some(&scene)];
-        let rows = winit_column_scenes(&workspace, &columns, |column| {
-            let (card, terminal) = (column.chrome, column.terminal);
-            terminal_paint_clip(&workspace, card, terminal, metrics, false, 0.0).is_some()
-        })
-        .map(|(column, scene)| slot_scene(Some(column.index), scene))
-        .collect::<Vec<_>>();
-        assert_eq!(rows, ["column-1 9 17 3 2", detail, "column-3 none"]);
-    }
-}
 
 #[test]
 fn frame_timings_v2_owns_adapter_capture_and_final_presentation_count() {
@@ -150,12 +109,8 @@ fn frame_timings_append_successful_presents_and_flush_on_drop() {
     std::fs::write(&path, "existing\n").unwrap();
     {
         let mut log = FrameTimings::new(Some(&path));
-        for outcome in [
-            PresentOutcome::Deferred,
-            PresentOutcome::Occluded,
-            PresentOutcome::Recovered,
-            PresentOutcome::Presented(None),
-        ] {
+        {
+            let outcome = PresentOutcome::Presented(None);
             log.record(outcome, Some(7), Some(50), 3, || {
                 panic!("non-presentation adapter capture")
             });

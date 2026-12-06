@@ -37,7 +37,7 @@ let
   withoutFeatures = versions: forbidden_features: reason: { inherit versions forbidden_features reason; };
 in {
   entries = lib.mapAttrsToList noticeEntry catalogue;
-  bindings = lib.genAttrs [ "nushell" "atuin" "yazi" "helix" "venus-rune-preview" ] forHost // {
+  bindings = lib.genAttrs [ "nushell" "atuin" "yazi" "helix" "venus" ] forHost // {
     nushell = forHost "nushell" ++ [
       { name = "libz-sys"; version = "1.1.25"; notice = pkgs.zlib.name; }
     ];

@@ -5,8 +5,7 @@ use crate::contour::{
 };
 use crate::{
     Color as SceneColor, DialogScene, DrawRow, DrawStyle, GlyphRun, ImageKey, ImageResource, Scene,
-    ScenePlacement, ScenePreview, SceneRect, WorkspaceFocus, WorkspaceScene,
-    scene::{WorkspaceColumn, tokens},
+    ScenePlacement, ScenePreview, SceneRect, WorkspaceFocus, WorkspaceScene, scene::tokens,
 };
 use glyphon::{
     Attrs, Buffer, Cache, Color, ColorMode, CustomGlyph, Family, FontSystem, Metrics, Resolution,
@@ -34,25 +33,25 @@ use std::{
     time::Instant,
 };
 use wgpu::{
-    BlendState, BufferDescriptor, BufferUsages, ColorTargetState, ColorWrites,
-    CommandEncoderDescriptor, CompositeAlphaMode, CurrentSurfaceTexture, DeviceDescriptor,
-    DeviceLostReason, Error as WgpuError, FragmentState, Instance, InstanceDescriptor, LoadOp,
-    MultisampleState, Operations, PipelineCompilationOptions, PipelineLayoutDescriptor,
-    PresentMode, PrimitiveState, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, RequestAdapterOptions, ShaderModuleDescriptor, ShaderSource, StoreOp,
-    Surface, SurfaceConfiguration, TextureViewDescriptor, VertexAttribute, VertexBufferLayout,
-    VertexFormat, VertexState, VertexStepMode,
+    BlendState, BufferDescriptor, BufferUsages, ColorTargetState, ColorWrites, CompositeAlphaMode,
+    FragmentState, MultisampleState, PipelineCompilationOptions, PipelineLayoutDescriptor,
+    PresentMode, PrimitiveState, RenderPipelineDescriptor, ShaderModuleDescriptor, ShaderSource,
+    SurfaceConfiguration, VertexAttribute, VertexBufferLayout, VertexFormat, VertexState,
+    VertexStepMode,
 };
-use winit::{dpi::PhysicalSize, event_loop::ActiveEventLoop, window::Window};
+#[cfg(test)]
+use wgpu::{
+    CommandEncoderDescriptor, DeviceDescriptor, DeviceLostReason, Error as WgpuError, LoadOp,
+    Operations, RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureViewDescriptor,
+};
+use winit::dpi::PhysicalSize;
 
 mod cells;
 mod chrome;
-#[cfg(feature = "candidate-rune")]
 pub(crate) use chrome::scroll_thumb;
 mod cursor_trail;
 mod fonts;
 pub(crate) mod headings;
-#[cfg(feature = "candidate-rune")]
 mod hosted_backdrop;
 mod images;
 mod palette;
@@ -239,9 +238,6 @@ impl CellMetrics {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PresentOutcome {
     Presented(Option<RenderTimings>),
-    Deferred,
-    Occluded,
-    Recovered,
 }
 
 // The host appends its presentation timestamp or frame sequence to this payload.
@@ -254,19 +250,6 @@ pub(crate) fn slot_scene(column: Option<usize>, scene: Option<&Scene>) -> String
         "{slot} {} {} {} {}",
         scene.graphics.attachment, scene.revision, scene.columns, scene.rows
     )
-}
-
-fn winit_column_scenes<'a>(
-    workspace: &'a WorkspaceScene,
-    columns: &'a [Option<&Scene>],
-    painted: impl Fn(&WorkspaceColumn) -> bool + 'a,
-) -> impl Iterator<Item = (&'a WorkspaceColumn, Option<&'a Scene>)> {
-    let scenes = columns.iter().copied().chain(std::iter::repeat(None));
-    workspace
-        .other_columns
-        .iter()
-        .zip(scenes)
-        .map(move |(column, scene)| (column, scene.filter(|_| painted(column))))
 }
 
 /// Opt-in host elapsed times; these do not measure GPU completion or display latency.
@@ -1556,14 +1539,7 @@ struct TerminalLayer {
     last_cursor_frame: Option<Instant>,
 }
 
-struct WindowedTarget {
-    instance: Instance,
-    surface: Surface<'static>,
-    window: Arc<Window>,
-}
-
-/// The look a hosted renderer draws with: the values a host does not configure. A host's
-/// matched parent passes the same values to `Renderer::new`, so the two cannot drift apart.
+/// The look a hosted renderer draws with.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HostedLook {
     pub(crate) background_opacity: f32,
@@ -1591,10 +1567,8 @@ pub(crate) const HOSTED_LOOK: HostedLook = HostedLook {
     animate_working_badge: false,
 };
 
-#[cfg(feature = "candidate-rune")]
 use crate::application::rune_host::layout::{BACKDROP, FIRST_PEER, OVERLAY, PARTS, SELECTED};
 
-#[cfg(feature = "candidate-rune")]
 #[derive(Clone, Copy, Default)]
 struct BatchPosition {
     vertex: u32,
@@ -1602,7 +1576,6 @@ struct BatchPosition {
     text: usize,
 }
 
-#[cfg(feature = "candidate-rune")]
 #[derive(Default)]
 struct PaintPart {
     start: BatchPosition,
@@ -1610,7 +1583,6 @@ struct PaintPart {
     dynamic: std::ops::Range<u32>,
 }
 
-#[cfg(feature = "candidate-rune")]
 struct HostedPaint {
     parts: [PaintPart; PARTS],
     text: [TextRenderer; PARTS - 1],
@@ -1625,13 +1597,12 @@ pub struct Renderer {
     glyphon_prepares: u64,
     #[cfg(test)]
     warmed_ascii_glyphs: usize,
-    #[cfg(all(test, feature = "candidate-rune"))]
+    #[cfg(test)]
     differential_image_vertices: Vec<u8>,
     #[cfg(test)]
     pub(crate) last_dynamic_cursor_bytes: Vec<u8>,
     #[cfg(test)]
     pub(crate) headless_present: bool,
-    windowed: Option<WindowedTarget>,
     device: wgpu::Device,
     device_lost: Arc<AtomicBool>,
     queue: wgpu::Queue,
@@ -1645,9 +1616,7 @@ pub struct Renderer {
     dynamic_vertex_capacity: u64,
     dynamic_vertex_count: u32,
     /// The Rune candidate's hosted slot background (see `hosted_backdrop.rs`).
-    #[cfg(feature = "candidate-rune")]
     hosted_backdrop: Option<(wgpu::Buffer, u32)>,
-    #[cfg(feature = "candidate-rune")]
     hosted_paint: Option<Box<HostedPaint>>,
     images: Images,
     fonts: FontSetup,
@@ -1760,107 +1729,6 @@ impl Renderer {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn new(
-        window: Arc<Window>,
-        event_loop: &ActiveEventLoop,
-        background_opacity: f32,
-        padding_color: PaddingColor,
-        cursor_tail: Option<(SceneColor, f32)>,
-        pane_frames: bool,
-        panel_heading: PanelHeading,
-        detect_local_hosts: bool,
-        focus_color: SceneColor,
-        border_width: u8,
-        focus_border_width: u8,
-        animate_working_badge: bool,
-        eon_icon: Option<Arc<[u8]>>,
-        fonts: FontSetup,
-    ) -> Result<Self, RenderError> {
-        let size = nonzero(window.inner_size());
-        let instance = Instance::new(InstanceDescriptor::new_with_display_handle(Box::new(
-            event_loop.owned_display_handle(),
-        )));
-        let surface = instance
-            .create_surface(Arc::clone(&window))
-            .map_err(display_error("cannot create the Venus GPU surface"))?;
-        let adapter = instance
-            .request_adapter(&RequestAdapterOptions {
-                compatible_surface: Some(&surface),
-                ..Default::default()
-            })
-            .await
-            .map_err(display_error("no compatible Venus GPU adapter"))?;
-        let adapter_info = adapter.get_info();
-        trace_gpu(&adapter_info);
-        let spinners_turn = spinners_turn(adapter_info.device_type, animate_working_badge);
-        let (device, queue) = adapter
-            .request_device(&DeviceDescriptor {
-                memory_hints: device_memory_hints(adapter_info.device_type),
-                ..Default::default()
-            })
-            .await
-            .map_err(display_error("cannot create the Venus GPU device"))?;
-        let device_lost = Arc::new(AtomicBool::new(false));
-        let loss_state = Arc::clone(&device_lost);
-        let redraw_window = Arc::clone(&window);
-        device.set_device_lost_callback(move |reason, _| {
-            if record_device_loss(&loss_state, reason) {
-                redraw_window.request_redraw();
-            }
-        });
-        let loss_state = Arc::clone(&device_lost);
-        device.on_uncaptured_error(Arc::new(move |error| {
-            handle_uncaptured_gpu_error(&loss_state, error);
-        }));
-        let mut config = surface
-            .get_default_config(&adapter, size.width, size.height)
-            .ok_or_else(|| RenderError("the GPU surface has no supported format".into()))?;
-        let capabilities = surface.get_capabilities(&adapter);
-        if let Some(format) = capabilities
-            .formats
-            .iter()
-            .copied()
-            .find(wgpu::TextureFormat::is_srgb)
-        {
-            config.format = format;
-        }
-        config.present_mode = PresentMode::Fifo;
-        config.alpha_mode = surface_alpha_mode(
-            background_opacity,
-            adapter_info.backend,
-            &capabilities.alpha_modes,
-        )?;
-        ensure_device_available(&device_lost)?;
-        surface.configure(&device, &config);
-        ensure_device_available(&device_lost)?;
-
-        Self::assemble(
-            Some(WindowedTarget {
-                instance,
-                surface,
-                window: Arc::clone(&window),
-            }),
-            device,
-            device_lost,
-            queue,
-            config,
-            window.scale_factor(),
-            spinners_turn,
-            background_opacity,
-            padding_color,
-            cursor_tail,
-            pane_frames,
-            panel_heading,
-            detect_local_hosts,
-            focus_color,
-            border_width,
-            focus_border_width,
-            eon_icon,
-            fonts,
-        )
-    }
-
     /// Uses a host's device, queue and format without creating a window or surface.
     /// The host sets the pass viewport to the slot, submits and presents, and owns
     /// device-loss handling and callbacks; this renderer does not replace them.
@@ -1881,6 +1749,17 @@ impl Renderer {
             fonts,
             HOSTED_LOOK,
         )
+    }
+
+    fn workspace_for_paint<'a>(
+        &self,
+        scene: Option<&Scene>,
+        workspace: Option<&'a WorkspaceScene>,
+        columns: &[Option<&Scene>],
+    ) -> Option<Cow<'a, WorkspaceScene>> {
+        workspace
+            .filter(|workspace| self.pane_frames || workspace.popup_label().is_some())
+            .map(|workspace| workspace_paint(workspace, scene, columns, self.metrics))
     }
 
     pub(crate) fn hosted_with_look(
@@ -1907,7 +1786,6 @@ impl Renderer {
             view_formats: Vec::new(),
         };
         Self::assemble(
-            None,
             device,
             Arc::new(AtomicBool::new(false)),
             queue,
@@ -1938,7 +1816,6 @@ impl Renderer {
         status: &str,
         preedit: &str,
     ) -> Result<(), RenderError> {
-        #[cfg(feature = "candidate-rune")]
         self.prepare_hosted_backdrop(scene.background);
         self.prepare_frame(
             Some(scene),
@@ -1956,7 +1833,6 @@ impl Renderer {
         .map(|_| ())
     }
 
-    #[cfg(feature = "candidate-rune")]
     pub(crate) fn enable_workspace_slots(&mut self, icon: Option<Arc<[u8]>>) {
         self.eon_icon = icon;
         self.hosted_paint = Some(Box::new(HostedPaint {
@@ -1974,7 +1850,6 @@ impl Renderer {
         self.content_key = None;
     }
 
-    #[cfg(feature = "candidate-rune")]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_workspace_slots(
         &mut self,
@@ -1997,7 +1872,6 @@ impl Renderer {
             self.content_key = None;
         }
         if workspace.is_none() {
-            #[cfg(feature = "candidate-rune")]
             self.prepare_hosted_backdrop(backdrop(scene.map(|scene| scene.background)));
         } else {
             self.clear_standalone_backdrop();
@@ -2025,7 +1899,6 @@ impl Renderer {
         allocated: SceneRect,
         viewport: SceneRect,
     ) -> Option<(SceneRect, Option<CardFill>)> {
-        #[cfg(feature = "candidate-rune")]
         if let Some(paint) = &self.hosted_paint {
             return paint.clips
                 [_peer.map_or(SELECTED as usize, |offset| FIRST_PEER as usize + offset)];
@@ -2033,7 +1906,6 @@ impl Renderer {
         self.workspace_terminal_clip(workspace, allocated, viewport)
     }
 
-    #[cfg(feature = "candidate-rune")]
     fn finish_part(&mut self, mark: u32, rectangles: &RectangleBatch, start: &mut BatchPosition) {
         if let Some(paint) = &mut self.hosted_paint {
             let end = BatchPosition {
@@ -2047,7 +1919,6 @@ impl Renderer {
         }
     }
 
-    #[cfg(feature = "candidate-rune")]
     pub(crate) fn draw_workspace_part(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -2060,7 +1931,6 @@ impl Renderer {
         let index = mark as usize;
         let part = &paint.parts[index];
         if mark == BACKDROP {
-            #[cfg(feature = "candidate-rune")]
             self.draw_hosted_backdrop(pass);
         }
         let dynamic = (part.dynamic.start < part.dynamic.end).then_some(if mark == SELECTED {
@@ -2087,7 +1957,6 @@ impl Renderer {
 
     /// Draws the prepared terminal into the host's current viewport.
     pub fn draw_hosted(&self, pass: &mut wgpu::RenderPass<'_>) -> Result<(), RenderError> {
-        #[cfg(feature = "candidate-rune")]
         self.draw_hosted_backdrop(pass);
         self.draw_into(pass)
     }
@@ -2100,7 +1969,6 @@ impl Renderer {
 
     #[allow(clippy::too_many_arguments)]
     fn assemble(
-        windowed: Option<WindowedTarget>,
         device: wgpu::Device,
         device_lost: Arc<AtomicBool>,
         queue: wgpu::Queue,
@@ -2217,13 +2085,12 @@ impl Renderer {
             glyphon_prepares: 0,
             #[cfg(test)]
             warmed_ascii_glyphs: 0,
-            #[cfg(all(test, feature = "candidate-rune"))]
+            #[cfg(test)]
             differential_image_vertices: Vec::new(),
             #[cfg(test)]
             last_dynamic_cursor_bytes: Vec::new(),
             #[cfg(test)]
             headless_present: false,
-            windowed,
             device,
             device_lost,
             queue,
@@ -2236,9 +2103,7 @@ impl Renderer {
             dynamic_vertices,
             dynamic_vertex_capacity: vertex_capacity,
             dynamic_vertex_count: 0,
-            #[cfg(feature = "candidate-rune")]
             hosted_backdrop: None,
-            #[cfg(feature = "candidate-rune")]
             hosted_paint: None,
             images,
             fonts,
@@ -2442,7 +2307,6 @@ impl Renderer {
                 |request| rasterize_bar_icon(request, self.eon_icon.as_deref()),
             )
         };
-        #[cfg(feature = "candidate-rune")]
         if let Some(paint) = &mut self.hosted_paint {
             for (renderer, part) in std::iter::once(&mut self.text_renderer)
                 .chain(&mut paint.text)
@@ -2509,17 +2373,15 @@ impl Renderer {
         self.device_lost.load(Ordering::Acquire)
     }
 
-    #[cfg(feature = "candidate-rune")]
     pub(crate) fn withdraw_hosted_device(&self) -> bool {
         !self.device_lost.swap(true, Ordering::AcqRel)
     }
 
-    #[cfg(feature = "candidate-rune")]
     pub(crate) fn into_fonts(self) -> FontSetup {
         self.fonts
     }
 
-    #[cfg(all(test, feature = "candidate-rune"))]
+    #[cfg(test)]
     pub(crate) fn restore_hosted_device_for_test(&self) {
         self.device_lost.store(false, Ordering::Release);
     }
@@ -2548,9 +2410,6 @@ impl Renderer {
                 self.fonts.configured,
             );
             self.metrics = metrics;
-        }
-        if let Some(target) = &self.windowed {
-            target.surface.configure(&self.device, &self.config);
         }
         self.content_key = None;
         self.row_text.rows.clear();
@@ -2634,12 +2493,12 @@ impl Renderer {
         self.images.store.resident()
     }
 
-    #[cfg(all(test, feature = "candidate-rune"))]
+    #[cfg(test)]
     pub(crate) fn set_test_image_budget(&mut self, bytes: u64) {
         self.images.store.set_test_budget(bytes);
     }
 
-    #[cfg(all(test, feature = "candidate-rune"))]
+    #[cfg(test)]
     pub(crate) fn test_image_marker(&mut self, graphics: &crate::scene::SceneGraphics) -> bool {
         matches!(
             self.images.store.derive(&[Some(graphics)], Instant::now())[0].as_slice(),
@@ -2647,7 +2506,7 @@ impl Renderer {
         )
     }
 
-    #[cfg(all(test, feature = "candidate-rune"))]
+    #[cfg(test)]
     pub(crate) fn test_text_placement(&self, ink: orbit_protocol::Rgb) -> Option<(f32, i32)> {
         let color = Color::rgba(ink.r, ink.g, ink.b, 255);
         self.text
@@ -2665,7 +2524,7 @@ impl Renderer {
             .contains(needle)
     }
 
-    #[cfg(all(test, feature = "candidate-rune"))]
+    #[cfg(test)]
     pub(crate) fn test_painted_focus(&self) -> Option<WorkspaceFocus> {
         self.content_key.as_ref().map(|key| key.workspace_focus)
     }
@@ -2677,6 +2536,7 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     pub fn render(
         &mut self,
         scene: Option<&Scene>,
@@ -2692,10 +2552,9 @@ impl Renderer {
         generation: u64,
     ) -> Result<PresentOutcome, RenderError> {
         ensure_device_available(&self.device_lost)?;
-        let started = crate::transport::frame_time();
         let paint = self.workspace_for_paint(scene, workspace, columns);
         let workspace = paint.as_deref().or(workspace);
-        let (content_changed, rebuild_ns, prepare_ns) = self.prepare_frame(
+        self.prepare_frame(
             scene,
             scroll_preview,
             scroll_offset,
@@ -2708,167 +2567,12 @@ impl Renderer {
             preedit,
             generation,
         )?;
-        #[cfg(test)]
-        if self.headless_present {
-            return Ok(PresentOutcome::Presented(None));
+        if !self.headless_present {
+            return Err(RenderError(
+                "a hosted Venus renderer has no presentation surface".into(),
+            ));
         }
-        let target = self.windowed.as_mut().ok_or_else(|| {
-            RenderError("a hosted Venus renderer has no presentation surface".into())
-        })?;
-        crate::transport::bench_trace("texture_begin", "");
-        let acquire_started = crate::transport::frame_time();
-        let current_texture = target.surface.get_current_texture();
-        let acquire_ns = crate::transport::frame_elapsed(acquire_started);
-        crate::transport::bench_trace("texture_end", "");
-        ensure_device_available(&self.device_lost)?;
-        let frame = match current_texture {
-            CurrentSurfaceTexture::Success(frame) => frame,
-            CurrentSurfaceTexture::Timeout => {
-                target.window.request_redraw();
-                return Ok(PresentOutcome::Deferred);
-            }
-            CurrentSurfaceTexture::Occluded => {
-                self.reset_cursor_animation();
-                return Ok(PresentOutcome::Occluded);
-            }
-            CurrentSurfaceTexture::Outdated => {
-                target.surface.configure(&self.device, &self.config);
-                ensure_device_available(&self.device_lost)?;
-                self.reset_cursor_animation();
-                return Ok(PresentOutcome::Recovered);
-            }
-            CurrentSurfaceTexture::Suboptimal(frame) => {
-                drop(frame);
-                target.surface.configure(&self.device, &self.config);
-                ensure_device_available(&self.device_lost)?;
-                self.reset_cursor_animation();
-                return Ok(PresentOutcome::Recovered);
-            }
-            CurrentSurfaceTexture::Lost => {
-                ensure_device_available(&self.device_lost)?;
-                target.surface = target
-                    .instance
-                    .create_surface(Arc::clone(&target.window))
-                    .map_err(display_error("cannot recover the Venus GPU surface"))?;
-                target.surface.configure(&self.device, &self.config);
-                ensure_device_available(&self.device_lost)?;
-                self.reset_cursor_animation();
-                return Ok(PresentOutcome::Recovered);
-            }
-            CurrentSurfaceTexture::Validation => {
-                return Err(RenderError("the GPU rejected the Venus surface".into()));
-            }
-        };
-        let view = frame.texture.create_view(&TextureViewDescriptor::default());
-        let mut encoder = self
-            .device
-            .create_command_encoder(&CommandEncoderDescriptor {
-                label: Some("venus frame encoder"),
-            });
-        {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("venus frame"),
-                color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Clear(self.clear),
-                        store: StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            self.draw_into(&mut pass)?;
-        }
-        crate::transport::bench_trace("submit", "");
-        let render_ns = crate::transport::frame_elapsed(started).saturating_sub(acquire_ns);
-        let submit_started = crate::transport::frame_time();
-        self.queue.submit(Some(encoder.finish()));
-        ensure_device_available(&self.device_lost)?;
-        if let Some(target) = &self.windowed {
-            target.window.pre_present_notify();
-        }
-        self.queue.present(frame);
-        ensure_device_available(&self.device_lost)?;
-        let present_ns = crate::transport::frame_time();
-        let submit_ns = present_ns
-            .zip(submit_started)
-            .map_or(0, |(end, start)| end.saturating_sub(start));
-        self.atlas.trim();
-        self.terminal.presented_scrollback_rect = self.terminal.scrollback_rect;
-        if crate::transport::bench_tracing() {
-            use crate::transport::bench_trace;
-            let trace_scene = |column, scene| {
-                let row = slot_scene(column, scene);
-                bench_trace("slot_scene", format_args!("{row} {present_ns:?}"));
-            };
-            let target = |name: &str, rect: SceneRect| {
-                let (x, y, w, h) = (rect.left, rect.top, rect.width, rect.height);
-                bench_trace("target", format_args!("{name} {x} {y} {w} {h}"));
-            };
-            let painted =
-                |work, card, rect| self.workspace_terminal_clip(work, card, rect).is_some();
-            let selected =
-                scene.filter(|_| workspace.is_none_or(|w| painted(w, w.chrome, w.terminal)));
-            trace_scene(None, selected);
-            if let Some(workspace) = workspace {
-                target("terminal", workspace.terminal);
-                crate::transport::bench_trace(
-                    "grid",
-                    format_args!(
-                        "{} {} {}",
-                        self.metrics.width, self.metrics.height, self.metrics.padding
-                    ),
-                );
-                for tab in &workspace.tabs {
-                    target(&format!("tab-{}", tab.id), tab.rect);
-                }
-                for pane in &workspace.panes {
-                    target(&format!("pane-{}", pane.id), pane.rect);
-                }
-                for (column, scene) in winit_column_scenes(workspace, columns, |column| {
-                    painted(workspace, column.chrome, column.terminal)
-                }) {
-                    target(&format!("column-{}", column.index), column.terminal);
-                    trace_scene(Some(column.index), scene);
-                }
-                for control in &workspace.controls {
-                    target(&format!("control-{:?}", control.kind), control.rect);
-                }
-            }
-            if let Some(dialog) = dialog {
-                target("dialog", dialog.bounds);
-                for chip in &dialog.filters {
-                    target(&format!("filter-{:?}", chip.filter), chip.rect);
-                }
-            }
-        }
-        Ok(PresentOutcome::Presented(present_ns.map(|present_ns| {
-            RenderTimings {
-                present_ns,
-                render_ns,
-                rebuild_ns,
-                prepare_ns,
-                acquire_ns,
-                submit_ns,
-                full_rebuild: content_changed,
-            }
-        })))
-    }
-
-    fn workspace_for_paint<'a>(
-        &self,
-        scene: Option<&Scene>,
-        workspace: Option<&'a WorkspaceScene>,
-        columns: &[Option<&Scene>],
-    ) -> Option<Cow<'a, WorkspaceScene>> {
-        workspace
-            .filter(|workspace| self.pane_frames || workspace.popup_label().is_some())
-            .map(|workspace| workspace_paint(workspace, scene, columns, self.metrics))
+        Ok(PresentOutcome::Presented(None))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2996,9 +2700,7 @@ impl Renderer {
         });
         let mut rectangles = RectangleBatch::new(self.config.width, self.config.height);
         let mut cursor_vertex_boundary = 0;
-        #[cfg(feature = "candidate-rune")]
         let mut part_start = BatchPosition::default();
-        #[cfg(feature = "candidate-rune")]
         if let Some(paint) = &mut self.hosted_paint {
             paint.parts = Default::default();
         }
@@ -3064,7 +2766,6 @@ impl Renderer {
                 &title_tabs,
                 &pane_tabs,
             );
-            #[cfg(feature = "candidate-rune")]
             self.finish_part(BACKDROP, &rectangles, &mut part_start);
             for (text_slot, ((column, scene), band)) in workspace
                 .other_columns
@@ -3101,7 +2802,6 @@ impl Renderer {
                     self.metrics,
                     column.terminal,
                 );
-                #[cfg(feature = "candidate-rune")]
                 self.finish_part(FIRST_PEER + text_slot as u32, &rectangles, &mut part_start);
                 rectangles.clip = None;
                 rectangles.card_clip = None;
@@ -3136,7 +2836,6 @@ impl Renderer {
                 rectangles.clip = None;
                 rectangles.card_clip = None;
             }
-            #[cfg(feature = "candidate-rune")]
             self.finish_part(SELECTED, &rectangles, &mut part_start);
             if !status.is_empty() {
                 self.build_notice(status, &mut rectangles, Some(workspace));
@@ -3169,7 +2868,6 @@ impl Renderer {
                 self.padding_color,
                 (scroll_preview, scroll_offset),
             );
-            #[cfg(feature = "candidate-rune")]
             self.finish_part(BACKDROP, &rectangles, &mut part_start);
             let clip = scene_grid(scene, viewport, self.metrics);
             rectangles.clip = Some(clip);
@@ -3188,7 +2886,6 @@ impl Renderer {
             self.build_preedit(scene, preedit, &mut rectangles, origin, clip);
             self.build_hyperlink(scene, &mut rectangles, origin);
             rectangles.clip = None;
-            #[cfg(feature = "candidate-rune")]
             self.finish_part(SELECTED, &rectangles, &mut part_start);
             if !status.is_empty() {
                 self.build_notice(status, &mut rectangles, None);
@@ -3223,13 +2920,12 @@ impl Renderer {
         if let Some(dialog) = dialog {
             self.build_dialog(dialog, &mut rectangles);
         }
-        #[cfg(feature = "candidate-rune")]
         self.finish_part(OVERLAY, &rectangles, &mut part_start);
         self.finish_headings();
         self.row_text.finish(self.images.store.live());
         self.cursor_vertex_boundary = cursor_vertex_boundary;
         self.upload_vertices(&rectangles.bytes);
-        #[cfg(all(test, feature = "candidate-rune"))]
+        #[cfg(test)]
         self.differential_image_vertices
             .clone_from(&rectangles.image_bytes);
         self.images.prepare(
@@ -3252,7 +2948,6 @@ impl Renderer {
         (blink_visible, cursor_delta): (bool, Option<f32>),
     ) -> RectangleBatch {
         let mut rectangles = RectangleBatch::new(self.config.width, self.config.height);
-        #[cfg(feature = "candidate-rune")]
         if let Some(paint) = &mut self.hosted_paint {
             for part in &mut paint.parts {
                 part.dynamic = 0..0;
@@ -3275,7 +2970,6 @@ impl Renderer {
                         .unwrap_or(terminal),
                 );
                 rectangles.card_clip = card_clip;
-                #[cfg(feature = "candidate-rune")]
                 let start = vertex_count(&rectangles.bytes);
                 build_scene_cursor(
                     &mut rectangles,
@@ -3284,14 +2978,12 @@ impl Renderer {
                     self.metrics,
                     column.terminal,
                 );
-                #[cfg(feature = "candidate-rune")]
                 if let Some(paint) = &mut self.hosted_paint {
                     paint.parts[FIRST_PEER as usize + offset].dynamic =
                         start..vertex_count(&rectangles.bytes);
                 }
             }
         }
-        #[cfg(feature = "candidate-rune")]
         let start = vertex_count(&rectangles.bytes);
         let target = if let Some(workspace) = workspace {
             self.grid_paint_clip(None, workspace, workspace.chrome, workspace.terminal)
@@ -3361,7 +3053,6 @@ impl Renderer {
         } else {
             self.reset_cursor_animation();
         }
-        #[cfg(feature = "candidate-rune")]
         if let Some(paint) = &mut self.hosted_paint {
             paint.parts[SELECTED as usize].dynamic = start..vertex_count(&rectangles.bytes);
         }
@@ -3407,9 +3098,7 @@ impl Renderer {
         };
         // A hosted build snaps the pill, which Rune draws where the outline's gap is (eon-yp6vg.12
         // G3).
-        if self.windowed.is_none() {
-            rect = rect.snapped();
-        }
+        rect = rect.snapped();
         if rect.intersection(clip) != Some(rect)
             || cursor.is_some_and(|cursor| cursor.intersection(rect).is_some())
         {
@@ -4489,36 +4178,6 @@ fn trace_gpu(adapter_info: &wgpu::AdapterInfo) {
     );
 }
 
-fn device_memory_hints(device_type: wgpu::DeviceType) -> wgpu::MemoryHints {
-    // Intel saved 180 MiB; lavapipe input timing did not pass the comparison gate.
-    if device_type == wgpu::DeviceType::Cpu {
-        wgpu::MemoryHints::Performance
-    } else {
-        wgpu::MemoryHints::MemoryUsage
-    }
-}
-
-fn surface_alpha_mode(
-    background_opacity: f32,
-    backend: wgpu::Backend,
-    supported: &[CompositeAlphaMode],
-) -> Result<CompositeAlphaMode, RenderError> {
-    if background_opacity == 1.0 {
-        Ok(CompositeAlphaMode::Auto)
-    } else if supported.contains(&CompositeAlphaMode::PreMultiplied) {
-        Ok(CompositeAlphaMode::PreMultiplied)
-    } else if backend == wgpu::Backend::Metal
-        && supported.contains(&CompositeAlphaMode::PostMultiplied)
-    {
-        // Core Animation composites non-opaque CAMetalLayer contents as premultiplied, as Venus renders.
-        Ok(CompositeAlphaMode::PostMultiplied)
-    } else {
-        Err(RenderError(
-            "the GPU surface does not support premultiplied transparency".into(),
-        ))
-    }
-}
-
 fn clear_color(color: SceneColor, background_opacity: f32, srgb_target: bool) -> wgpu::Color {
     let channel = |value| {
         let linear = if srgb_target {
@@ -4543,6 +4202,7 @@ where
     move |error| RenderError(format!("{context}: {error}"))
 }
 
+#[cfg(test)]
 fn record_device_loss(device_lost: &AtomicBool, reason: DeviceLostReason) -> bool {
     if reason == DeviceLostReason::Destroyed {
         return false;
@@ -4559,6 +4219,7 @@ fn ensure_device_available(device_lost: &AtomicBool) -> Result<(), RenderError> 
     }
 }
 
+#[cfg(test)]
 fn handle_uncaptured_gpu_error(device_lost: &AtomicBool, error: WgpuError) {
     assert!(device_lost.load(Ordering::Acquire), "wgpu error: {error}\n");
 }

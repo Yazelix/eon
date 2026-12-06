@@ -35,8 +35,6 @@ const EON_PROCESSES: &[&str] = &[
     "eon-orbit-worker",
     "eon-venus",
     ".eon-venus-wrapped",
-    "venus-rune-candidate",
-    ".venus-rune-candidate-wrapped",
 ];
 
 pub struct Options {
@@ -53,6 +51,7 @@ pub struct ScenarioOptions {
     pub evidence: PathBuf,
     pub limit: Duration,
     pub dry_run: bool,
+    pub launch_only: bool,
 }
 
 pub struct Report {
@@ -242,6 +241,8 @@ pub fn scenario(options: ScenarioOptions) -> Result<bool, String> {
         scenario::Environment::Private,
         false,
     );
+    scenario.launch_only = options.launch_only;
+    runner.require_all = options.launch_only;
     scenario::steps(&mut runner, &mut scenario, &[])
         .map_err(|error| format!("evidence: {error}"))?;
     runner
@@ -299,7 +300,7 @@ fn steps(runner: &mut Runner, context: &mut Context, personal_mac: bool) -> std:
     Ok(())
 }
 
-fn wrapper_export(path: &Path, var: &str) -> Option<String> {
+pub(super) fn wrapper_export(path: &Path, var: &str) -> Option<String> {
     let prefix = format!("export {var}=");
     fs::read_to_string(path).ok()?.lines().find_map(|line| {
         let raw = line.trim().strip_prefix(&prefix)?;
@@ -365,9 +366,7 @@ fn failure_msg(e: Failure) -> String {
 }
 
 fn is_appkit_process(name: &str) -> bool {
-    is_eon_process(name)
-        || matches!(name, "venus-rune-candidate" | "mac-proof")
-        || name.starts_with("mac_proof-")
+    is_eon_process(name) || name == "mac-proof" || name.starts_with("mac_proof-")
 }
 
 /// Unix listener held open for one step; dropping it (or SIGKILL) signals EOF to detached peers.
@@ -444,11 +443,11 @@ fn run_appkit_step(
     ctx: &mut Context,
     log: &mut Log,
     deadline: Instant,
-    (idx, group, fixtures, host, rune): (usize, &str, &str, &str, bool),
+    (idx, group, fixtures): (usize, &str, &str),
 ) -> Outcome {
     let fail = |m: &'static str| move |e: std::io::Error| Failure::Check(format!("{m}: {e}"));
     let (orbit_bin, font_dirs) = resolve_appkit_env(ctx, log, deadline)?;
-    let out = ctx.evidence.join(format!("appkit-events/{group}-{host}"));
+    let out = ctx.evidence.join(format!("appkit-events/{group}-rune"));
     let exe = std::env::current_exe().map_err(fail("exe"))?;
     let (exe, orbit) = (exe.to_string_lossy(), orbit_bin.to_string_lossy());
     let mut args: Vec<&str> = "develop --command cargo test --locked -p eon-venus"
@@ -463,10 +462,7 @@ fn run_appkit_step(
             "rune_recovery_native",
         ]);
     } else {
-        if rune {
-            args.extend(["--features", "candidate-rune"]);
-        }
-        args.extend(["--test", "appkit_event_driver", "--", "--host", host]);
+        args.extend(["--test", "appkit_event_driver", "--"]);
         args.extend(["--orbit", &orbit, "--mac-proof", &exe, "--only", fixtures]);
         args.extend(["--deadline", "180"]);
     }
@@ -505,7 +501,7 @@ fn run_appkit_step(
     let r: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|e| Failure::Check(format!("parse result.json: {e}")))?;
     check(r["result"] == "pass", || {
-        format!("appkit-events {group}:{host} result {}", r["result"])
+        format!("appkit-events {group}:rune result {}", r["result"])
     })
 }
 
@@ -524,31 +520,23 @@ fn appkit_events(
         ("cgevent", "held-repeat,modifier-storm", true),
         ("recovery", "", false),
     ];
-    let mut idx = 0usize;
-    for (group, fixtures, needs_keys) in groups {
-        for (host, rune) in [("venus", false), ("rune", true)] {
-            if group == "recovery" && !rune {
-                continue;
-            }
-            let (step_idx, name) = (idx, format!("appkit-events-{group}:{host}"));
-            idx += 1;
-            runner.step(
-                context,
-                &name,
-                25 * MINUTE,
-                &["package", "session"],
-                false,
-                |ctx, log, dl| {
-                    if let Err(r) = gui_avail {
-                        return Err(Failure::Unavailable(format!("needs GUI login: {r}")));
-                    }
-                    if needs_keys && let Err(r) = keys_avail {
-                        return Err(Failure::Unavailable(format!("needs Accessibility: {r}")));
-                    }
-                    run_appkit_step(ctx, log, dl, (step_idx, group, fixtures, host, rune))
-                },
-            )?;
-        }
+    for (idx, (group, fixtures, needs_keys)) in groups.into_iter().enumerate() {
+        runner.step(
+            context,
+            &format!("appkit-events-{group}:rune"),
+            25 * MINUTE,
+            &["package", "session"],
+            false,
+            |ctx, log, dl| {
+                if let Err(r) = gui_avail {
+                    return Err(Failure::Unavailable(format!("needs GUI login: {r}")));
+                }
+                if needs_keys && let Err(r) = keys_avail {
+                    return Err(Failure::Unavailable(format!("needs Accessibility: {r}")));
+                }
+                run_appkit_step(ctx, log, dl, (idx, group, fixtures))
+            },
+        )?;
     }
     Ok(())
 }
@@ -1702,13 +1690,13 @@ esac
             let s: serde_json::Value = serde_json::from_slice(&raw).unwrap();
             let steps = s["steps"].as_array().unwrap();
             let st = |n| steps.iter().find(|x| x["name"] == n).unwrap();
-            assert_eq!(st("appkit-events-ime:venus")["status"], ime);
             assert_eq!(st("appkit-events-ime:rune")["status"], ime);
-            assert_eq!(st("appkit-events-cgevent:venus")["status"], cg);
+            assert_eq!(st("appkit-events-cgevent:rune")["status"], cg);
             assert_eq!(st("appkit-events-cgevent:rune")["for_yu"], idx == 1);
         }
         let calls = fs::read_to_string(root.join("calls")).unwrap();
-        let needle = "develop --command cargo test --locked -p eon-venus --features candidate-rune --test appkit_event_driver";
+        let needle =
+            "develop --command cargo test --locked -p eon-venus --test appkit_event_driver";
         assert!(calls.contains(needle));
         let dirs = fs::read_to_string(root.join("font-dirs")).unwrap();
         assert_eq!(dirs.trim(), "/nix/store/a-fonts:/nix/store/b-fonts");

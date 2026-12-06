@@ -262,20 +262,20 @@
             outputHashes."libghostty-vt-0.2.1" = "sha256-Wl/JOS2KD/s+fiUz5W2bgXt07gLhwWO9MkPWik/9/gs=";
             outputHashes."rune-0.0.1" = "sha256-WMafBPOtnx86U38CYI2+IW8z3qqKpCT/nOsc3nvGd6U=";
           };
-          candidateRuneGraphCheck = let
+          venusRuneGraphCheck = let
             winitPatch = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).patch.crates-io.winit;
             winitSource = "${winitPatch.git}?rev=${winitPatch.rev}#${builtins.substring 0 8 winitPatch.rev}";
           in pkgs.stdenvNoCC.mkDerivation {
-            name = "eon-candidate-rune-graph";
+            name = "eon-venus-rune-graph";
             src = crateSource;
             cargoDeps = rustPlatform.importCargoLock workspaceCargoLock;
             nativeBuildInputs = [ rustToolchain rustPlatform.cargoSetupHook ];
             dontBuild = true;
             installPhase = ''
               if ! cargo tree --locked --offline --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget} \
-                -p ${workspacePackages.venus} --features candidate-rune --edges normal,build \
-                --prefix none --format '{p}|{f}|' > candidate-rune-graph; then
-                echo "candidate-rune: could not resolve the locked dependency graph" >&2
+                -p ${workspacePackages.venus} --edges normal,build \
+                --prefix none --format '{p}|{f}|' > venus-rune-graph; then
+                echo "venus-rune-graph: could not resolve the locked dependency graph" >&2
                 exit 1
               fi
               awk -F '[|]' -v linux=${lib.boolToString pkgs.stdenv.isLinux} \
@@ -283,39 +283,49 @@
                 {
                   split($1, identity, " ")
                   package = identity[1]
-                  present[package] = 1
-                  if (package ~ /^(x11|x11-dl|x11rb|x11rb-protocol|as-raw-xcb-connection|xcb|xkbcommon-x11|sctk-adwaita)$/ ||
+                  if (package ~ /^(x11|x11-dl|x11rb|x11rb-protocol|as-raw-xcb-connection|xcb|xkbcommon-x11|sctk-adwaita|accesskit_winit)$/ ||
                       (linux == "true" && package == "arboard")) {
-                    print "candidate-rune: forbidden dependency " package > "/dev/stderr"
+                    print "venus-rune-graph: forbidden dependency " package > "/dev/stderr"
                     failed = 1
                   }
                   if ((package == "winit" || package == "dpi") && !seen[$1]++) {
                     sources[package]++
                     if (index($1, "(" winitSource ")") == 0) {
-                      print "candidate-rune: expected root-patched " package ", found " $1 > "/dev/stderr"
+                      print "venus-rune-graph: expected root-patched " package ", found " $1 > "/dev/stderr"
                       failed = 1
                     }
                   }
+                  if (package == "rune" && !seen[$1]++) sources[package]++
                   if (package ~ /^rune(-|$)/ || package == "winit") {
                     excludedDefaults = package ~ /^rune(-(gpu|image|media|spell|text))?$/
                     count = split($2, features, ",")
                     for (i = 1; i <= count; i++) {
                       if (features[i] == "x11" || (excludedDefaults && features[i] == "default") ||
                           (package == "winit" && features[i] ~ /^wayland-csd-adwaita/)) {
-                        print "candidate-rune: forbidden feature " package "/" features[i] > "/dev/stderr"
+                        print "venus-rune-graph: forbidden feature " package "/" features[i] > "/dev/stderr"
                         failed = 1
                       }
                     }
                   }
                 }
                 END {
-                  if (!present["rune"] || sources["winit"] != 1 || sources["dpi"] != 1) {
-                    print "candidate-rune: expected Rune and exactly one winit and dpi identity" > "/dev/stderr"
+                  if (sources["rune"] != 1 || sources["winit"] != 1 || sources["dpi"] != 1) {
+                    print "venus-rune-graph: expected one identity each for Rune, winit and dpi" > "/dev/stderr"
                     failed = 1
                   }
                   exit failed
                 }
-              ' candidate-rune-graph
+              ' venus-rune-graph
+              cargo tree --locked --offline --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget} \
+                -p ${workspacePackages.venus} --edges normal,build --depth 1 \
+                --prefix none --format '{p}' > venus-direct-dependencies
+              awk '
+                $1 ~ /^(wl-clipboard-rs|arboard|accesskit_winit)$/ {
+                  print "venus-rune-graph: forbidden direct dependency " $1 > "/dev/stderr"
+                  failed = 1
+                }
+                END { exit failed }
+              ' venus-direct-dependencies
               touch "$out"
             '';
           };
@@ -689,6 +699,7 @@
           # DejaVu Sans the host also has.
           venusTestEnvironment = {
             EON_VENUS_TEST_SANS_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf";
+            EON_VENUS_TEST_FONT_COLLECTION = "${pkgs.noto-fonts-cjk-sans}/share/fonts/opentype/noto-cjk/NotoSansCJK-VF.otf.ttc";
           };
           venusEnvironment = {
             set = venusFontEnvironment;
@@ -742,37 +753,6 @@
                 ln -s ${lib.concatStringsSep " " venusFonts} "$HOME/Library/Fonts/"
               '';
             });
-          # The Rune candidate behind `eon window new --rune-preview` (eon-yp6vg.7.4, eon-yp6vg.71),
-          # with shipping Venus's libraries and fonts; eon-yp6vg.54 removes it. Shipping Venus keeps
-          # the feature off.
-          venusRunePreviewPackage = buildWorkspacePackage {
-            pname = "venus-rune-preview";
-            inherit (venusIdentity) version;
-            inherit (venusPackage) src;
-            cargoLock = workspaceCargoLock;
-            cargoBuildFlags = [
-              "--package"
-              workspacePackages.venus
-              "--bin"
-              "venus-rune-candidate"
-            ];
-            buildFeatures = [ "candidate-rune" ];
-            # The candidate's tests run on their own proof routes, not in this package build.
-            doCheck = false;
-            nativeBuildInputs = [
-              pkgs.makeWrapper
-              pkgs.pkg-config
-            ];
-            buildInputs = venusBuildInputs;
-            postInstall = ''
-              install -Dm444 ${./venus/LICENSE} "$out/share/licenses/venus-rune-preview/LICENSE"
-              install -Dm444 ${./venus/THIRD_PARTY_NOTICES.md} "$out/share/licenses/venus-rune-preview/THIRD_PARTY_NOTICES.md"
-            '';
-            postFixup = ''
-              wrapProgram "$out/bin/venus-rune-candidate" ${wrapperArgs venusEnvironment}
-            '';
-          };
-
           yaziPackage =
             assert yazi.rev == yaziIdentity.revision;
             assert lib.assertMsg (yaziCargo.workspace.package.version == yaziIdentity.version)
@@ -867,14 +847,6 @@
           });
           # Linux desktop entry for the preview client (eon-yp6vg.7.4). No StartupWMClass: windows
           # of both clients share one app ID, so shells keep grouping them under eon.desktop.
-          runePreviewDesktopItem = pkgs.makeDesktopItem (desktopEntry // {
-            name = "eon-rune-preview";
-            desktopName = "Eon (Rune preview)";
-            comment = "Open the Rune preview client in a new Eon window";
-            exec = "eon window new --rune-preview";
-          });
-
-          # The real fzf, Yazi, Zoxide and Files configuration that Eon Runtime's quick
           # search tests compose under a real Orbit (EON-C18): the Linux eon-tests check and
           # Darwin's eonRust check set them, and eon-test passes the dev shell's through.
           quickSearchTestEnvironment = {
@@ -1300,7 +1272,7 @@
                 export TMPDIR="$eonTestBuildTmpdir"
               '';
               # Runtime tests paste printed commands into Eon's Nushell.
-              nativeCheckInputs = [ nushellPackage pkgs.cargo-nextest candidateRuneGraphCheck ];
+              nativeCheckInputs = [ nushellPackage pkgs.cargo-nextest venusRuneGraphCheck ];
             }));
           eonHelix =
             assert helix.rev == helixIdentity.revision;
@@ -1335,7 +1307,6 @@
               EON_FILES_CONFIG = "${filesPopupConfig}";
               EON_YA = "${yaziPackage}/bin/ya";
               EON_LAZYGIT = "${lazygitPackage}/bin/lazygit";
-              EON_VENUS_RUNE_PREVIEW = "${venusRunePreviewPackage}/bin/venus-rune-candidate";
             };
             terminfo = "${orbitPackage}/share/terminfo";
           };
@@ -1373,7 +1344,7 @@
                 pkgs.copyDesktopItems
                 pkgs.makeWrapper
               ];
-              desktopItems = [ desktopItem ] ++ lib.optional pkgs.stdenv.isLinux runePreviewDesktopItem;
+              desktopItems = [ desktopItem ];
               installPhase = ''
                 runHook preInstall
                 install -Dm755 ${eonRust}/bin/eon "$out/bin/eon"
@@ -1441,9 +1412,6 @@
               postFixup = ''
                 substituteInPlace "$out/share/applications/eon.desktop" \
                   --replace-fail 'Exec=eon' "Exec=$out/bin/eon"
-              '' + lib.optionalString pkgs.stdenv.isLinux ''
-                substituteInPlace "$out/share/applications/eon-rune-preview.desktop" \
-                  --replace-fail 'Exec=eon' "Exec=$out/bin/eon"
               '' + eonWrapperFragment tools;
             };
           eonPackage = composeEon "eon" eonHelix;
@@ -1495,7 +1463,7 @@
             # eon-test does not set this, so it fails there when bwrap cannot start (eon-w5udv).
             ROTA_TEST_ALLOW_NO_BWRAP = "1";
             nativeCheckInputs = [
-              candidateRuneGraphCheck
+              venusRuneGraphCheck
               nushellPackage # Runtime command round-trips.
               pkgs.jq # Test inventory in preCheck.
             ] ++ testTools.common;
@@ -1540,28 +1508,16 @@
                 ${venusPackage}/bin/eon-venus || fail "Venus does not use the checked fonts"
               ${package}/libexec/eon/bin/anima --help | grep -qxE '[[:space:]]*accelerando' \
                 || fail "anima --help lists no accelerando style"
-              preview=$(sed -n "s/^export EON_VENUS_RUNE_PREVIEW='\(.*\)'$/\1/p" ${package}/bin/eon)
-              test "$preview" = ${venusRunePreviewPackage}/bin/venus-rune-candidate && test -x "$preview" \
-                || fail "eon does not launch the checked Rune preview"
-              # The preview's wrapper sets exactly shipping Venus's environment.
-              cmp <(grep -v '^exec ' ${venusPackage}/bin/eon-venus) <(grep -v '^exec ' "$preview") \
-                || fail "the Rune preview does not use Venus's libraries and fonts"
             '' + lib.optionalString pkgs.stdenv.isLinux ''
-              # Each entry is its desktop item with only Exec pointed at this eon.
-              for entry in ${desktopItem} ${runePreviewDesktopItem}; do
-                for file in "$entry"/share/applications/*.desktop; do
-                  sed 's|Exec=eon|Exec=${package}/bin/eon|g' "$file" \
-                    | cmp - ${package}/share/applications/"''${file##*/}" \
-                    || fail "''${file##*/} is not its desktop item"
-                done
+              # The installed desktop item points at this eon.
+              for file in ${desktopItem}/share/applications/*.desktop; do
+                sed 's|Exec=eon|Exec=${package}/bin/eon|g' "$file" \
+                  | cmp - ${package}/share/applications/"''${file##*/}" \
+                  || fail "''${file##*/} is not its desktop item"
               done
+              test ! -e ${package}/share/applications/eon-rune-preview.desktop || fail "preview desktop entry remains"
               grep -qxF 'Name=Open Eon' ${package}/share/applications/eon.desktop \
                 || fail "eon.desktop is not the Open Eon entry"
-              grep -qxF 'Name=Eon (Rune preview)' ${package}/share/applications/eon-rune-preview.desktop \
-                || fail "eon-rune-preview.desktop is not the Rune preview entry"
-              grep -qxF 'Exec=${package}/bin/eon window new --rune-preview' \
-                ${package}/share/applications/eon-rune-preview.desktop \
-                || fail "eon-rune-preview.desktop does not open the Rune preview"
             '' + lib.optionalString pkgs.stdenv.isDarwin ''
               test "$(cat ${package}/Applications/Eon.app/Contents/Resources/eon-command)" \
                 = ${package}/bin/eon || fail "Eon.app does not launch the checked eon"
@@ -1655,6 +1611,10 @@
           eonbaseClosureCheck = pkgs.runCommand "eonbase-closure-check" { } ''
             test -x ${coinstalledProducts}/bin/eon
             test -x ${coinstalledProducts}/bin/eonbase
+            for product in ${eonPackage}/bin/eon ${eonbasePackage}/bin/eonbase; do
+              grep -qxF "export EON_VENUS='${venusPackage}/bin/eon-venus'" "$product"
+              if grep -q '^export EON_VENUS_RUNE_PREVIEW=' "$product"; then exit 1; fi
+            done
             for required in ${orbitPackage} ${venusPackage}; do
               ${pkgs.gnugrep}/bin/grep -Fx "$required" ${eonbaseClosure}/store-paths
             done
@@ -1664,8 +1624,7 @@
               ${animaPackage} \
               ${nushellPackage} ${bashPackage} \
               ${starshipPackage} ${zoxidePackage} ${atuinPackage} ${carapacePackage} \
-              ${fzfPackage} ${helixPackage} ${yaziPackage} ${lazygitPackage} \
-              ${venusRunePreviewPackage}; do
+              ${fzfPackage} ${helixPackage} ${yaziPackage} ${lazygitPackage}; do
               if ${pkgs.gnugrep}/bin/grep -Fx "$forbidden" ${eonbaseClosure}/store-paths; then
                 exit 1
               elif test $? != 1; then
@@ -1819,7 +1778,6 @@
               hostRuntime = true;
             }) [
               "${venusPackage}/bin/eon-venus"
-              "${venusRunePreviewPackage}/bin/venus-rune-candidate"
             ] ++ [
               {
                 program = "${codexbarPackage}/bin/CodexBarCLI";
@@ -1841,7 +1799,7 @@
             zig rustToolchain system githubSource codexbarIdentity
             animaIdentity helixIdentity venusFonts venusBuildInputs venusRuntimeLibraries
             venusFontsConf filesPopupConfig eonRust eonPackage orbitPackage venusPackage
-            venusRunePreviewPackage installerPackage
+            installerPackage
             animaPackage nushellPackage bashPackage starshipPackage zoxidePackage fzfPackage
             atuinPackage carapacePackage helixPackage yaziPackage lazygitPackage codexbarPackage;
             nixpkgsSource = nixpkgs;
@@ -1923,12 +1881,6 @@
               done
               clippy=(cargo clippy --locked --target ${darwinRustTarget} --all-targets)
               warnings=(-- -D warnings)
-              if (( $# == 0 )); then
-                # The workspace pass keeps its received compiler environment.
-                "''${clippy[@]}" --workspace "''${warnings[@]}"
-                workspace=()
-                set -- -p ${workspacePackages.venus} --features candidate-rune
-              fi
               ${lib.optionalString (crossTools != null) ''
                 : "''${CC_aarch64_apple_darwin:=${crossTools.cc}}"
                 : "''${AR_aarch64_apple_darwin:=${crossTools.ar}}"
@@ -1950,12 +1902,10 @@
               test "$status" = "$1" && cmp - "$out"
             }
             invocation() { printf '%s\0' "$1" "$2" clippy --locked --target aarch64-apple-darwin --all-targets "''${@:3}" -- -D warnings; }
-            invocation unset unset --workspace > ./--workspace
             for variant in "${darwinClippy tools}/bin/eon-darwin-clippy ${tools.cc} ${tools.ar}" "${darwinClippy null}/bin/eon-darwin-clippy unset unset"; do
               read -r gate cc ar <<< "$variant"
-              invocation "$cc" "$ar" -p eon-venus --features candidate-rune | cat ./--workspace - > candidate-rune
-              check 0 "$gate" < candidate-rune
-              for phase in --workspace candidate-rune; do check 17 env FAIL="$phase" "$gate" < "$phase"; done
+              invocation "$cc" "$ar" --workspace | check 0 "$gate"
+              invocation "$cc" "$ar" --workspace | check 17 env FAIL=--workspace "$gate"
               check 2 "$gate" -- </dev/null
               invocation cc "$ar" --manifest-path lab/Cargo.toml | check 0 env CC_aarch64_apple_darwin=cc "$gate" --manifest-path lab/Cargo.toml
             done
@@ -1976,6 +1926,7 @@
             no-helix = requireProductVersion eonNoHelixProduct;
             eonbase = eonbasePackage;
             bench = benchPackage;
+            mac-proof = macProof;
             helix-grammar-sources = helix.packages.${system}.grammar-sources;
           } // lib.optionalAttrs pkgs.stdenv.isLinux rec {
             bench-wayland = let
@@ -2066,7 +2017,7 @@
           };
           checks.${system} = {
             default = if pkgs.stdenv.isLinux then eonProduct else eonPackage;
-            candidate-rune-graph = candidateRuneGraphCheck;
+            venus-rune-graph = venusRuneGraphCheck;
             source-receipt = eonProduct;
             macos-app = macosApp;
             accelerando = accelerandoPackageCheck eonPackage;

@@ -83,7 +83,6 @@ pub struct FontSetup {
     pub(super) family: Option<&'static str>,
     pub(super) configured: bool,
     /// Faces registered with Rune for heading glyphs, by Venus's face, with their family.
-    #[cfg(feature = "candidate-rune")]
     rune_faces:
         std::collections::HashMap<fontdb::ID, Result<crate::rune_candidate::dialog::Font, String>>,
 }
@@ -232,7 +231,6 @@ impl FontSetup {
             },
             family,
             configured: settings != &FontSettings::default(),
-            #[cfg(feature = "candidate-rune")]
             rune_faces: Default::default(),
         })
     }
@@ -242,7 +240,6 @@ impl FontSetup {
         self.logical.scaled(scale)
     }
 
-    #[cfg(feature = "candidate-rune")]
     pub(crate) fn rune_dialog_font(
         &mut self,
     ) -> Result<crate::rune_candidate::dialog::Font, RenderError> {
@@ -275,7 +272,6 @@ impl FontSetup {
     /// Registers with Rune the face Venus's layout chose for a heading glyph, admitted only
     /// once Rune shapes `sample` in that face (bytes and collection index) alone, and names its
     /// family there (eon-yp6vg.12).
-    #[cfg(feature = "candidate-rune")]
     pub(crate) fn rune_face(
         &mut self,
         id: fontdb::ID,
@@ -302,7 +298,7 @@ impl FontSetup {
             .map_err(Clone::clone)
     }
 
-    #[cfg(all(test, feature = "candidate-rune"))]
+    #[cfg(test)]
     pub(crate) fn reject_rune_faces_for_test(&mut self) {
         for font in self.rune_faces.values_mut().flatten() {
             font.reject_face_for_test();
@@ -310,7 +306,6 @@ impl FontSetup {
     }
 
     /// Why Rune no longer shapes an admitted heading face as admitted, if it does not.
-    #[cfg(feature = "candidate-rune")]
     pub(crate) fn rune_face_problem(&mut self) -> Option<String> {
         self.rune_faces.values_mut().find_map(|font| {
             let font = font.as_mut().ok()?;
@@ -407,20 +402,18 @@ mod tests {
 
     /// A collection face is admitted by its index: Rune shapes the glyph in that very face, and
     /// a face Rune stops selecting is reported.
-    #[cfg(feature = "candidate-rune")]
     #[test]
     fn rune_admits_a_heading_face_only_where_it_shapes_in_that_face() {
         let mut fonts = FontSetup::with_directories(&FontSettings::default(), None).unwrap();
-        let face = |fonts: &FontSetup, admit: &dyn Fn(&fontdb::FaceInfo) -> bool| {
-            fonts
-                .font_system
-                .db()
-                .faces()
-                .find(|face| admit(face))
-                .map(|face| face.id)
-        };
-        let collection = face(&fonts, &|face| face.index > 0)
-            .expect("the accepted font environment supplies a font collection");
+        let path = std::env::var_os("EON_VENUS_TEST_FONT_COLLECTION")
+            .expect("run in nix develop with the packaged font collection fixture");
+        let source = fontdb::Source::Binary(std::sync::Arc::new(std::fs::read(path).unwrap()));
+        let db = fonts.font_system.db_mut();
+        let collection = db
+            .load_font_source(source)
+            .into_iter()
+            .find(|id| db.face(*id).is_some_and(|face| face.index > 0))
+            .expect("the font collection has a nonzero face index");
         let family = fonts.rune_face(collection, "A").unwrap();
         assert_eq!(fonts.rune_face(collection, "A"), Ok(family));
         assert_eq!(fonts.rune_face_problem(), None);

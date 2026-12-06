@@ -203,9 +203,6 @@ pub(super) struct LaunchOptions {
     pub(super) directory: Option<PathBuf>,
     /// `--no-anima`: skip the startup Anima.
     pub(super) no_anima: bool,
-    /// `eon window new --rune-preview`: present with the Rune preview client (eon-yp6vg.7.4,
-    /// removed by eon-yp6vg.54).
-    pub(super) rune_preview: bool,
 }
 
 /// Full Eon's application ID and decorations: every full-Eon launch passes
@@ -1154,17 +1151,6 @@ pub(super) fn prepare_configuration(path: &Path) -> Result<(), String> {
         .map_err(|error| format!("cannot create {}: {error}", path.display()))
 }
 
-/// The client the window of generation directory `runtime` presents with when no
-/// reload chose one (`Inputs::window_venus`), and whether it is the Rune preview
-/// client, which always needs startup admission (eon-yp6vg.7.4).
-fn own_venus<'a>(inputs: &'a Inputs, runtime: &Path) -> Result<(&'a Path, bool), String> {
-    let root = runtime.parent().and_then(Path::parent).unwrap_or(runtime);
-    Ok((
-        inputs.window_venus(root)?,
-        super::windows::rune_preview(root),
-    ))
-}
-
 pub(super) fn runtime_directory(product: &str) -> PathBuf {
     if product == "eon"
         && let Some(root) = nonempty_environment_path("EON_WINDOW_RUNTIME_DIR")
@@ -1263,7 +1249,7 @@ fn supervise(
     crate::fixtures::assert_not_update_validator("supervisor launch resources");
     let build = current_generation(inputs)?;
     // Before any terminal starts, so a refusal ends nothing.
-    let (venus, preview) = own_venus(inputs, runtime)?;
+    let venus = &inputs.venus;
     let retained_identity = if mode == LaunchMode::Workspace {
         let identity = Identity::read(runtime)?;
         if let Some(identity) = &identity {
@@ -1349,7 +1335,7 @@ fn supervise(
             attention.recover(session.run_id());
         }
     }
-    let scrollback = Snapshots::adopt(
+    let mut scrollback = Snapshots::adopt(
         runtime,
         sessions.iter().map(|session| session.id.as_str()),
         log,
@@ -1480,7 +1466,7 @@ fn supervise(
         }
         command
     };
-    let admitted = if sessions.is_empty() || terminal.requires_startup_admission() || preview {
+    let admitted = {
         let snapshot = if mode == LaunchMode::Workspace {
             let workspaces = if sessions.is_empty() && !recovered_pair {
                 WorkspaceSet::registered_pending(
@@ -1549,19 +1535,32 @@ fn supervise(
         } else {
             None
         };
-        Some(
-            PresentationProcess::start(
-                initial_venus(),
-                true,
-                snapshot,
-                PRESENTATION_ADMISSION_TIMEOUT,
-                &mut sessions,
-                log,
-            )
-            .map_err(&startup_error)?,
-        )
-    } else {
-        None
+        let presentation = PresentationProcess::start(
+            initial_venus(),
+            true,
+            snapshot,
+            PRESENTATION_ADMISSION_TIMEOUT,
+            &mut sessions,
+            log,
+        );
+        match presentation {
+            Ok(venus) => Some(venus),
+            Err(mut error) => {
+                if let Err(cleanup) = stop_managed_sessions(&mut sessions, SESSION_CLEANUP_TIMEOUT)
+                {
+                    error.push_str(&format!("; cannot roll back terminals: {cleanup}"));
+                }
+                retain_popup_files(
+                    &mut scrollback,
+                    &mut editor_sockets,
+                    &sessions,
+                    Instant::now(),
+                    log,
+                );
+                scrollback.remove_empty_root();
+                return Err(startup_error(error));
+            }
+        }
     };
     let mut initial_child = if sessions.is_empty() {
         child.to_vec()
@@ -1701,49 +1700,7 @@ fn supervise(
         inputs,
         false,
     );
-    let presentation = if startup_failed {
-        drop(admitted);
-        drop(display);
-        Ok(None)
-    } else {
-        match admitted {
-            Some(venus) => Ok(Some(venus)),
-            None => PresentationProcess::start(
-                initial_venus(),
-                false,
-                None,
-                PRESENTATION_ADMISSION_TIMEOUT,
-                &mut state.sessions,
-                log,
-            )
-            .map(Some),
-        }
-    };
-    state.venus = match presentation {
-        Ok(venus) => venus,
-        Err(error) => {
-            let session_cleanup =
-                stop_managed_sessions(&mut state.sessions, SESSION_CLEANUP_TIMEOUT);
-            // A recovered Scrollback editor that stopped leaves no snapshot.
-            state.retain_popup_files(Instant::now());
-            state.scrollback.remove_empty_root();
-            state.failed_starts.reap(log);
-            let mut errors = vec![error];
-            if let Err(cleanup) = session_cleanup {
-                errors.push(format!("cannot roll back terminals: {cleanup}"));
-            }
-            let error = startup_error(errors.join("; "));
-            if state.failed_starts.is_empty() {
-                drop(update_listener);
-                drop(control_listener);
-                return Err(error);
-            }
-            log.note(&error);
-            state.stopping = Some(StopReason::BootstrapFailure);
-            state.initial_status = Some(1);
-            None
-        }
-    };
+    state.venus = admitted.filter(|_| !startup_failed);
     // Terminals started after an admitted Venus spawned.
     state.name_presentation(true, None);
 
@@ -1933,6 +1890,25 @@ fn service(
     state.retain_popup_files(Instant::now());
     state.scrollback.remove_empty_root();
     status
+}
+
+fn retain_popup_files(
+    scrollback: &mut Snapshots,
+    editor_sockets: &mut Sockets,
+    sessions: &[RunningSession],
+    now: Instant,
+    log: &DiagnosticLog,
+) {
+    scrollback.retain(
+        |terminal, uncertain| {
+            sessions
+                .iter()
+                .any(|session| session.id == terminal && !session.is_finished())
+                || uncertain.is_some_and(sessions::launch_record_remains)
+        },
+        log,
+    );
+    editor_sockets.retain(sessions, now, log);
 }
 
 fn await_initial_registration(
@@ -2558,17 +2534,13 @@ impl SupervisorState {
 
     /// Removes private popup files after their terminals end (EON-C10).
     fn retain_popup_files(&mut self, now: Instant) {
-        let sessions = &self.sessions;
-        self.scrollback.retain(
-            |terminal, uncertain| {
-                sessions
-                    .iter()
-                    .any(|session| session.id == terminal && !session.is_finished())
-                    || uncertain.is_some_and(sessions::launch_record_remains)
-            },
+        retain_popup_files(
+            &mut self.scrollback,
+            &mut self.editor_sockets,
+            &self.sessions,
+            now,
             &self.log,
         );
-        self.editor_sockets.retain(sessions, now, &self.log);
     }
 
     fn reap_visits(&mut self) {
@@ -4028,14 +4000,7 @@ fn reload_presentation(
     let mut rollback = venus_process_command(inputs, &previous, config, LaunchMode::Workspace);
     rollback.args(&accepted.arguments);
     // Both launch paths use flags resolved by this supervisor.
-    let (own, preview) =
-        own_venus(inputs, runtime).map_err(|detail| failure("reload-refused", detail))?;
-    if preview && target.file_name() != own.file_name() {
-        return Err(failure(
-            "reload-refused",
-            "this Rune preview window reloads only its Rune preview client; nothing replaced",
-        ));
-    }
+    let own = inputs.venus.as_path();
     let fallback = (previous != own).then(|| {
         let mut command = venus_process_command(inputs, own, config, LaunchMode::Workspace);
         command.args(&accepted.arguments);
@@ -4604,8 +4569,7 @@ fn dispatch_registered_request(
                     Some(&state.log),
                 )?;
                 let bar = window_bar(mode, config, inputs, Some(&state.log))?;
-                let (own, preview) = own_venus(inputs, runtime)?;
-                let venus = state.venus_path.as_deref().unwrap_or(own);
+                let venus = state.venus_path.as_deref().unwrap_or(&inputs.venus);
                 let command = venus_command(
                     inputs,
                     venus,
@@ -4634,7 +4598,7 @@ fn dispatch_registered_request(
                 state.venus = Some(
                     PresentationProcess::start(
                         command,
-                        terminal.requires_startup_admission() || preview,
+                        true,
                         state.workspace_snapshot(),
                         PRESENTATION_ADMISSION_TIMEOUT,
                         &mut state.sessions,
@@ -5676,6 +5640,8 @@ mod tests {
         )
         .unwrap()
     }
+
+    const ADMITTED_VENUS: &str = "#!/bin/sh\nprintf ready-v1\nexec cat >/dev/null\n";
 
     #[cfg(target_os = "linux")]
     fn ready_focus() -> String {
@@ -7242,7 +7208,7 @@ mod tests {
             if case == "permissions" {
                 fs::set_permissions(&registry_root, fs::Permissions::from_mode(0o755)).unwrap();
             }
-            script(&root.join("venus"), "#!/bin/sh\nexec cat >/dev/null\n");
+            script(&root.join("venus"), ADMITTED_VENUS);
             let mut inputs = crate::fixtures::inputs();
             inputs.orbit = std::env::var_os("ORBIT_BIN").unwrap().into();
             let log = DiagnosticLog::open_in(Ok(root.join("orbit-logs")), &generation, "eon");
@@ -10495,7 +10461,7 @@ mod tests {
         let root = TempDir::private();
         let mut inputs = crate::fixtures::inputs();
         inputs.venus = root.join("fake-venus");
-        script(&inputs.venus, "#!/bin/sh\nexec cat >/dev/null\n");
+        script(&inputs.venus, ADMITTED_VENUS);
         let (first, mut peer1, _) = sessions::tests::tombstoned_session(&root, 1, NaturalExit);
         let (second, mut peer2, _) = sessions::tests::tombstoned_session(&root, 2, NaturalExit);
         let s1 = Session {
@@ -11945,7 +11911,7 @@ rows = 30
             let terminal =
                 crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
                     .unwrap();
-            assert!(terminal.requires_startup_admission());
+
             for mode in [LaunchMode::Workspace, LaunchMode::Terminal] {
                 let command = venus_command(
                     &inputs,
@@ -12004,7 +11970,6 @@ rows = 30
                     args.windows(2)
                         .any(|pair| pair == ["--cursor-trail-duration-v1", expected])
                 );
-                assert!(!terminal.requires_startup_admission());
             }
         }
 
@@ -12012,7 +11977,7 @@ rows = 30
         let terminal =
             crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
                 .unwrap();
-        assert!(!terminal.requires_startup_admission());
+
         assert!(
             venus_command(
                 &inputs,
@@ -12198,7 +12163,6 @@ rows = 30
                     value.filter(|_| mode == LaunchMode::Workspace)
                 );
             }
-            assert_eq!(terminal.requires_startup_admission(), value.is_some());
         }
         // Like cursor-trail colors, invalid strings must reach Venus's parser through
         // startup admission, before the runtime creates any fresh terminal.
@@ -12211,10 +12175,6 @@ rows = 30
             let terminal =
                 crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
                     .unwrap();
-            assert!(
-                terminal.requires_startup_admission(),
-                "{value} bypasses Venus validation"
-            );
             let command = venus_command(
                 &inputs,
                 &inputs.venus,

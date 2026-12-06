@@ -169,7 +169,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if env::var_os("EON_VENUS_RECOVERY_PROOF_WORKER").is_some() {
-        return eon_venus::run_rune_candidate();
+        return eon_venus::run_venus();
     }
     let root = std::path::PathBuf::from(root);
     #[cfg(target_os = "linux")]

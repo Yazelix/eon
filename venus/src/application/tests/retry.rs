@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn superseded_preview_preserves_the_current_gesture_without_a_notice() {
     let arguments = crate::launch::launch_arguments([OsString::from("orbit.sock")], None).unwrap();
-    let mut app = Application::new(arguments, EventSink::Host(Arc::new(|_| true)));
+    let mut app = Application::new(arguments, EventSink(Arc::new(|_| true)));
     app.handle_transport(TransportEvent::Server(ServerMessage::Attached));
     let scroll = &mut app.terminal.terminal_scroll;
     scroll.push_lines(1.0, 20.0);
@@ -47,7 +47,7 @@ fn test_app(args: &[&str], admission: Option<&str>) -> Application {
         admission.map(OsString::from),
     )
     .unwrap();
-    Application::new(args, EventSink::Host(Arc::new(|_| true)))
+    Application::new(args, EventSink(Arc::new(|_| true)))
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn attachment_revision_collision_waits_for_the_new_generation() {
 }
 
 #[test]
-fn reattach_hides_cached_terminal_from_winit_draw_and_accessibility() {
+fn reattach_hides_cached_terminal_from_venus_draw_and_accessibility() {
     use accesskit::ActivationHandler;
     let mut app = test_app(&["--workspace", "eon.sock"], Some("stdin-focus-v2"));
     install_noop_window(&mut app);
@@ -289,7 +289,14 @@ fn reattach_hides_cached_terminal_from_winit_draw_and_accessibility() {
         |app, _| {
             app.render();
             assert_eq!(app.render_notice, None);
-            let (a11y, _) = app.window.as_mut().unwrap().native.accessibility().unwrap();
+            let a11y = app
+                .window
+                .as_ref()
+                .unwrap()
+                .native
+                .accessibility
+                .as_ref()
+                .unwrap();
             a11y.activation().request_initial_tree().unwrap()
         },
     );
@@ -310,7 +317,7 @@ fn waking_app(
     let (tx, wakes) = std::sync::mpsc::channel();
     let mode = sup.then(|| OsString::from("stdin-focus-v2"));
     let args = crate::launch::launch_arguments([sock.into()], mode).unwrap();
-    let sink = EventSink::Host(Arc::new(move |_| tx.send(()).is_ok() || true));
+    let sink = EventSink(Arc::new(move |_| tx.send(()).is_ok() || true));
     (Application::new(args, sink), wakes)
 }
 

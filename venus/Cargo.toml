@@ -3,23 +3,9 @@ name = "eon-venus"
 version = "0.1.0"
 edition = "2024"
 publish = false
-# The private Rune candidate binary must not make a bare `cargo run` ambiguous.
-default-run = "eon-venus"
-
 [[bin]]
 name = "eon-venus"
 path = "src/main.rs"
-
-# Private Rune host candidate entry (eon-yp6vg.7.7); see docs/DEVELOPMENT.md.
-[[bin]]
-name = "venus-rune-candidate"
-path = "src/bin/venus-rune-candidate.rs"
-required-features = ["candidate-rune"]
-
-[[test]]
-name = "rune_candidate"
-path = "tests/rune_candidate.rs"
-required-features = ["candidate-rune"]
 
 [[test]]
 name = "appkit_event_driver"
@@ -33,15 +19,11 @@ harness = false
 required-features = ["gpu-recovery-proof"]
 
 [features]
-# Private Rune host candidate (eon-yp6vg.7). Shipping builds omit this feature.
-# The single switch (eon-yp6vg.54) removes it. See docs/CRATES.md, Rune candidate dependency.
-candidate-rune = ["dep:rune"]
-# Isolated destructive GPU probe for the candidate; retire with the .54 switch.
-gpu-recovery-proof = ["candidate-rune"]
+# Opt-in destructive GPU recovery worker for native proof.
+gpu-recovery-proof = []
 
 [dependencies]
 accesskit = "=0.25.2"
-accesskit_winit = { version = "=0.34.2", default-features = false, features = ["rwh_06"] }
 eon-process = { path = "../eon/crates/eon-process" }
 eon-workspace-protocol = { path = "../runtime/crates/eon-workspace-protocol" }
 glyphon = "=0.12.0"
@@ -51,7 +33,7 @@ pollster = { version = "=1.0.1", default-features = false }
 # Only `accessibility`, which the chrome needs. Off: embedded-fonts (Venus registers its own),
 # dbus, hunspell and svg (unused), x11 (Linux uses Wayland), metal-backend and ogg-audio (refused),
 # tooling and frame-profile (debug builds keep tooling; frame proofs opt in).
-rune = { git = "https://github.com/Yazelix/eon-rune", rev = "eb9801aa4ffd961b9068736f1772934255c05655", default-features = false, features = ["accessibility"], optional = true }
+rune = { git = "https://github.com/Yazelix/eon-rune", rev = "eb9801aa4ffd961b9068736f1772934255c05655", default-features = false, features = ["accessibility"] }
 serde_json = "=1.0.151"
 unicode-script = "=0.5.8"
 # `noop` serves the headless renderer tests; wgpu never uses it unless enabled. Here
@@ -63,13 +45,10 @@ winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] 
 rustix = { version = "=1.1.4", default-features = false, features = ["event", "fs", "param", "std", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-accesskit_winit = { version = "=0.34.2", default-features = false, features = ["accesskit_unix", "async-io"] }
 wgpu = { version = "=30.0.1", default-features = false, features = ["vulkan"] }
 winit = { version = "=0.30.13", default-features = false, features = ["wayland", "wayland-dlopen"] }
-wl-clipboard-rs = { version = "=0.9.3", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-arboard = { version = "=3.6.1", default-features = false }
 libc = "=0.2.189"
 objc2 = "0.6.4"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }

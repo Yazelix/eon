@@ -372,12 +372,11 @@ pub(super) fn install_noop_window(app: &mut Application) {
     app.window = Some(WindowState {
         renderer,
         scale_factor: 1.0,
-        native: NativeWindow::Rune(Box::new(RuneWindow {
+        native: Box::new(RuneWindow {
             output: Cell::new(true),
             accessibility: Some(Accessibility::new(size, false)),
             ..RuneWindow::default()
-        })),
-        effects: NativeEffects::default(),
+        }),
     });
     app.initial_scale_pending = false;
 }

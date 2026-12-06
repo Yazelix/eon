@@ -16,7 +16,7 @@ use std::{path::PathBuf, process::ExitCode, time::Duration};
 const USAGE: &str = "\
 usage: mac-proof remote (--host USER@HOST | --local DIR) --out DIR [--rev REV] [--timeout 12h] [--dry-run]
        mac-proof run --out DIR [--expect-tree TREE] [--timeout 12h] [--dry-run]
-       mac-proof scenario (--package PATH | --dry-run) --out DIR [--timeout 1h]
+       mac-proof scenario (--package PATH | --dry-run) --out DIR [--timeout 1h] [--launch-only]
        mac-proof final [--out DIR] [--timeout 12h] [--dry-run]
        mac-proof (remote | run | scenario | final) --help";
 
@@ -212,7 +212,7 @@ fn parse(arguments: &[String], help: &str) -> Result<Vec<(String, String)>, Stri
                 println!("{help}");
                 return Err(String::new());
             }
-            "--dry-run" => flags.push((flag.clone(), "true".to_owned())),
+            "--dry-run" | "--launch-only" => flags.push((flag.clone(), "true".to_owned())),
             "--host" | "--local" | "--out" | "--rev" | "--timeout" | "--expect-tree"
             | "--package" => {
                 let value = arguments
@@ -287,6 +287,7 @@ fn scenario_options(mut flags: Vec<(String, String)>) -> Result<run::ScenarioOpt
         evidence: PathBuf::from(out),
         limit: timeout(&mut flags, 3600)?,
         dry_run,
+        launch_only: take(&mut flags, "--launch-only").is_some(),
     };
     finish(flags)?;
     Ok(options)

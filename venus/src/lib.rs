@@ -5,19 +5,16 @@ pub const MAX_LINK_BYTES: usize = 4096;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// The `eon-venus` binary: parses Venus's launch arguments and the private presentation
-/// control variable, then runs the native client on winit. The binary is only this call, so the
-/// Rune candidate entry can run the same `Application` (eon-yp6vg.7.9).
+/// Runs the native Venus client with Rune.
 #[doc(hidden)]
 pub fn run_venus() -> Result {
-    application::run(launch_arguments_from_env()?)
-}
-
-/// The Rune candidate entry (eon-yp6vg.7.9): the same launch arguments, startup admission,
-/// presentation control and policy as `run_venus`, with Rune as the native host.
-#[cfg(feature = "candidate-rune")]
-#[doc(hidden)]
-pub fn run_rune_candidate() -> Result {
+    #[cfg(target_os = "linux")]
+    if ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+        .into_iter()
+        .all(|name| std::env::var_os(name).is_none_or(|value| value.is_empty()))
+    {
+        return Err("eon-venus needs a native Wayland display (X11 is not supported)".into());
+    }
     application::rune_host::run(launch_arguments_from_env()?)
 }
 
@@ -65,13 +62,14 @@ mod launch;
 mod model;
 mod native_command;
 mod render;
-#[cfg(feature = "candidate-rune")]
-pub mod rune_candidate;
+mod rune_candidate;
 mod scene;
 mod system;
 mod transport;
 
-pub use accessibility::{Accessibility, AccessibilityTarget, Activation};
+#[cfg(test)]
+pub(crate) use accessibility::Accessibility;
+pub use accessibility::AccessibilityTarget;
 pub use input::InputState;
 pub use model::{
     ClipboardEffect, ConnectionState, ImageKey, ImageResource, LocalNoticeSource, ModelEffect,

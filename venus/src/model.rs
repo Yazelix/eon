@@ -868,7 +868,6 @@ impl SessionModel {
         self.is_attached().then_some(self.attachment)
     }
 
-    #[cfg(feature = "candidate-rune")]
     pub(crate) fn holds_images(&self) -> bool {
         self.is_attached()
             && (self.resources.assembly.is_some()

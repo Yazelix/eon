@@ -130,7 +130,7 @@ pub(super) fn host_before_window(
         |_, _| grid_view(),
     ));
     Host::new(
-        Application::new(arguments, EventSink::Host(Arc::new(|_| true))),
+        Application::new(arguments, EventSink(Arc::new(|_| true))),
         native.handle(),
         Arc::new(Control::new(quit)),
         Rc::default(),
@@ -376,6 +376,52 @@ fn a_close_request_without_a_running_window_detaches_on_the_lane() {
 }
 
 #[test]
+fn native_close_detaches_when_runtime_cannot_complete_stop() {
+    for failed_stop in [false, true] {
+        let ended = Recorder::default();
+        let mut h = busy_host({
+            let ended = ended.clone();
+            move || ended.push("quit")
+        });
+        let (workspace, actions) = WorkspaceTransport::capture();
+        h.app.workspace_transport = Some(workspace);
+        if failed_stop {
+            h.app.quit = QuitProgress::Stopping(7);
+            h.app.handle_workspace(WorkspaceEvent::Answered {
+                ticket: 7,
+                accepted: false,
+                popup: None,
+            });
+            h.app
+                .handle_workspace(WorkspaceEvent::Response(Response::Failure(
+                    eon_workspace_protocol::v51::Failure {
+                        code: "stop-incomplete".into(),
+                        detail: "window cleanup is incomplete".into(),
+                    },
+                )));
+            assert_eq!(
+                h.app.workspace_model.notice(),
+                Some("Quit did not finish; press Alt+Shift+Q to retry.")
+            );
+        } else {
+            h.app.handle_workspace(WorkspaceEvent::Unavailable {
+                notice: "Eon is not answering.".into(),
+                detail: None,
+            });
+        }
+
+        assert!(ended.calls().is_empty());
+        assert_eq!(
+            on_close_request(&mut h, &mut Tx::default()),
+            CloseResponse::Defer
+        );
+        assert_eq!(ended.calls(), ["quit"]);
+        assert!(h.app.close_prompt.is_none());
+        assert!(actions.try_recv().is_err());
+    }
+}
+
+#[test]
 fn window_loss_exits_without_quit_or_a_second_close() {
     let ended = Recorder::default();
     let mut host = busy_host({
@@ -470,32 +516,54 @@ fn the_control_thread_presents_only_while_venus_admits_it() {
 #[test]
 fn native_settings_reach_rune_once_per_change() {
     let mut host = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
-    let title = |host: &Host| host.rune_window().unwrap().take_title();
-    let cursor = |host: &Host| host.rune_window().unwrap().take_cursor();
     host.app.refresh_client_view();
-    assert_eq!(title(&host).as_deref(), Some("Venus"));
-    assert_eq!(cursor(&host), Some(CursorIcon::Default));
-    host.app.refresh_client_view();
-    assert_eq!(title(&host), None, "an equal title reached Rune again");
-    assert_eq!(cursor(&host), None, "an equal cursor reached Rune again");
-    host.app.render_notice = Some("render failed".into());
-    host.app.refresh_client_view();
-    assert_eq!(title(&host).as_deref(), Some("render failed"));
-    let effects = &host.app.window.as_ref().unwrap().effects;
-    assert!(effects.cursor.is_some() && effects.ime.is_some());
-    let (sent, size) = (
-        effects.ime_sends,
-        host.app.window.as_ref().unwrap().renderer.size(),
-    );
-    host.app
-        .handle_window_event(window_id(), WindowEvent::Resized(size));
+    let window = host.rune_window().unwrap();
     assert_eq!(
-        host.app.window.as_ref().unwrap().effects.ime_sends,
-        sent + 1,
-        "an applied resize sends only the IME setting again"
+        window.take_title(),
+        None,
+        "the initial title is already applied"
     );
-    assert_eq!(title(&host), None);
-    assert_eq!(cursor(&host), None);
+    assert_eq!(window.take_cursor(), Some(CursorIcon::Default));
+    window.set_title("pending");
+    window.set_title(INITIAL_TITLE);
+    assert_eq!(window.take_title(), None, "an A-B-A drain writes no title");
+    window.set_title("new");
+    assert_eq!(window.take_title().as_deref(), Some("new"));
+    window.set_title("new");
+    assert_eq!(window.take_title(), None);
+    assert_eq!(window.take_cursor(), None);
+    window.cursor.set(Some(CursorIcon::Pointer));
+    window.cursor.set(Some(CursorIcon::Default));
+    assert_eq!(
+        window.take_cursor(),
+        None,
+        "an A-B-A drain writes no cursor"
+    );
+    window.cursor.set(Some(CursorIcon::Pointer));
+    assert_eq!(window.take_cursor(), Some(CursorIcon::Pointer));
+    window.cursor.set(Some(CursorIcon::Pointer));
+    assert_eq!(window.take_cursor(), None);
+    let other = RuneWindow::default();
+    other.set_title("new");
+    assert_eq!(other.take_title().as_deref(), Some("new"));
+}
+
+#[test]
+fn link_copy_completion_releases_the_slot_and_respects_notice_ownership() {
+    let mut h = host(&["orbit.sock"], "stdin-ready-focus-v2", || {});
+    let serial = h.app.workspace_model.notice_serial();
+    h.app.links.notice_generation = 2;
+    h.rune_window().unwrap().clipboard_writes.set(3);
+
+    h.app.link_copied(1, serial, true);
+    h.app.link_copied(2, serial.wrapping_add(1), true);
+    assert_eq!(h.app.links.notice(), None);
+    assert_eq!(h.rune_window().unwrap().clipboard_writes.get(), 1);
+
+    h.app.link_copied(2, serial, true);
+    assert_eq!(h.rune_window().unwrap().clipboard_writes.get(), 0);
+    assert_eq!(h.app.links.notice(), Some("Link copied."));
+    assert!(h.app.links.notice_deadline().is_some());
 }
 
 #[test]
@@ -1745,7 +1813,7 @@ pub(in crate::application) fn peer_quit_after_first_present(action: WindowMenuAc
     let executable = script("peer-quit", &body);
     rt.state.app.new_window_executable = Some(WindowCommand::new(executable.0.clone(), []));
     let (send, receive) = mpsc::channel();
-    rt.state.app.events = EventSink::Host(Arc::new(move |event| send.send(event).is_ok()));
+    rt.state.app.events = EventSink(Arc::new(move |event| send.send(event).is_ok()));
     rt.state.app.set_window_menu(true);
     encode_dialog(&mut rt, &device, &queue, false);
     complete_dialog(&mut rt.state);
@@ -5655,7 +5723,7 @@ fn configure_rune_window_wires_options_and_backdrop_from_launch_values() {
     let configure = |args: &[&str]| {
         let parsed =
             crate::launch::launch_arguments(args.iter().map(OsString::from), None).unwrap();
-        let app = Application::new(parsed, EventSink::Host(Arc::new(|_| true)));
+        let app = Application::new(parsed, EventSink(Arc::new(|_| true)));
         let spy = configure_rune_window(Spy::default(), &app);
         (
             spy.options.expect("window_options called"),

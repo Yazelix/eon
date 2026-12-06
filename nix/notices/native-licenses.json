@@ -245,7 +245,7 @@
       "nushell"
     ]
   },
-  "venus-rune-preview-native-blake3": {
+  "venus-native-blake3": {
     "crate": {
       "name": "blake3",
       "version": "1.8.7",
@@ -259,10 +259,10 @@
       "LICENSE_CC0"
     ],
     "hosts": [
-      "venus-rune-preview"
+      "venus"
     ]
   },
-  "venus-rune-preview-native-psm": {
+  "venus-native-psm": {
     "crate": {
       "name": "psm",
       "version": "0.1.31",
@@ -276,7 +276,7 @@
       "LICENSE-MIT"
     ],
     "hosts": [
-      "venus-rune-preview"
+      "venus"
     ]
   }
 }

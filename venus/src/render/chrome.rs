@@ -3628,33 +3628,28 @@ impl Renderer {
         rectangles.clip = None;
     }
 
-    #[cfg(feature = "candidate-rune")]
     /// Starts capturing the heading controls for a Rune host instead of painting them.
     pub(crate) fn enable_hosted_headings(&mut self) {
         self.headings = Some(super::headings::HeadingFrame::default());
         self.content_key = None;
     }
 
-    #[cfg(feature = "candidate-rune")]
     /// The pointer state the heading view draws from.
     pub(crate) fn header_interaction(&self) -> &HeaderInteraction {
         &self.header
     }
 
-    #[cfg(feature = "candidate-rune")]
     /// The heading controls the last build captured.
     pub(crate) fn hosted_headings(&self) -> Option<&std::sync::Arc<super::headings::HeadingFrame>> {
         self.hosted_headings.as_ref()
     }
 
     /// Why Rune no longer shapes a heading glyph face as admitted, if it does not.
-    #[cfg(feature = "candidate-rune")]
     pub(crate) fn rune_face_problem(&mut self) -> Option<String> {
         self.fonts.rune_face_problem()
     }
 
     /// A captured control's visual state under the current pointer.
-    #[cfg(feature = "candidate-rune")]
     pub(crate) fn heading_visual(
         &self,
         target: &HeadingTarget,
@@ -3885,7 +3880,6 @@ impl Renderer {
             .next()
             .and_then(|run| run.glyphs.first())
             .map(|glyph| glyph.font_id);
-        #[cfg(feature = "candidate-rune")]
         let family = match face.map(|id| self.fonts.rune_face(id, glyph)) {
             Some(Ok(family)) => Some(family),
             Some(Err(problem)) => {
@@ -3896,8 +3890,6 @@ impl Renderer {
             }
             None => None,
         };
-        #[cfg(not(feature = "candidate-rune"))]
-        let family = face.and(None);
         let text = Run {
             label: glyph.into(),
             origin: [left, top],
@@ -4273,9 +4265,6 @@ mod tests {
     use super::super::{cells::NERD_FONT_FAMILY, *};
     use super::*;
     use glyphon::{cosmic_text::SubpixelBin, fontdb};
-    #[cfg(target_os = "linux")]
-    use std::sync::Arc;
-
     #[test]
     fn scroll_thumb_tracks_viewport_and_clamps_its_minimum_height() {
         let track = SceneRect {
@@ -9268,15 +9257,9 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
-    #[ignore = "requires an isolated native Wayland display and Vulkan renderer"]
     fn long_workspace_labels_stay_on_the_visible_line() {
         use crate::EonBar;
         use eon_workspace_protocol::v51::{Pane, Snapshot, Tab};
-        use winit::{
-            application::ApplicationHandler, event::WindowEvent, event_loop::EventLoop,
-            platform::wayland::EventLoopBuilderExtWayland, window::WindowId,
-        };
 
         fn assert_reading_alignment(renderer: &mut Renderer) {
             fn assert_outline(
@@ -9575,9 +9558,9 @@ mod tests {
                             .is_some_and(|line| line.text() == quota.label)
                     })
                     .expect("painted Google label");
-                assert_eq!(text.left, quota.rect.left + metrics.padding);
+                assert_eq!(text.left, quota.logo.right() + tokens::icon_gap(metrics));
                 assert_neutral(text);
-                assert!(!renderer.text.iter().any(|text| text.custom_glyph.is_some()));
+                assert!(renderer.text.iter().any(|text| text.custom_glyph.is_some()));
                 assert_outline(
                     renderer,
                     &rectangles,
@@ -10008,721 +9991,688 @@ mod tests {
             assert!(neutral_thumb, "painted neutral scroll thumb");
         }
 
-        struct Probe(bool);
-        impl ApplicationHandler for Probe {
-            fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-                let window = Arc::new(
-                    event_loop
-                        .create_window(Window::default_attributes())
-                        .unwrap(),
-                );
-                let mut fonts = FontSetup::new(&FontSettings::default()).unwrap();
-                fonts
-                    .set_header_font_file(std::path::Path::new(
-                        &std::env::var_os("EON_VENUS_TEST_SANS_FONT")
-                            .expect("run in nix develop with the exact packaged sans fixture"),
-                    ))
-                    .unwrap();
-                let mut renderer = pollster::block_on(Renderer::new(
-                    window,
-                    event_loop,
-                    1.0,
-                    crate::PaddingColor::Extend,
-                    None,
-                    true,
-                    crate::PanelHeading::Notch,
-                    true,
-                    SceneColor {
-                        r: 178,
-                        g: 7,
-                        b: 251,
-                    },
-                    1,
-                    2,
-                    true,
-                    None,
-                    fonts,
-                ))
-                .unwrap();
-                let snapshot = Snapshot {
-                    focus: None,
-                    released_shortcuts: Default::default(),
-                    input_locked: false,
-                    input_lock: crate::fixture_input_lock(),
-                    generation: "g1-00000000000000000000000000000001".into(),
-                    created_build: "g1-00000000000000000000000000000001".into(),
-                    active_build: "g1-00000000000000000000000000000001".into(),
-                    workspace: "s1".into(),
-                    active_workspace: "s1".into(),
-                    workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
-                        id: "s1".into(),
-                        persistent_id: Some("s1".into()),
-                        registration_error: None,
-                        name: None,
-                        tab_count: 1,
-                        attention: None,
-                        recency: 0,
+        let mut fonts = FontSetup::new(&FontSettings::default()).unwrap();
+        fonts
+            .set_header_font_file(std::path::Path::new(
+                &std::env::var_os("EON_VENUS_TEST_SANS_FONT")
+                    .expect("run in nix develop with the exact packaged sans fixture"),
+            ))
+            .unwrap();
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let mut renderer = Renderer::hosted_with_look(
+            device,
+            queue,
+            wgpu::TextureFormat::Rgba8Unorm,
+            (1600, 900),
+            1.0,
+            fonts,
+            HostedLook {
+                pane_frames: true,
+                panel_heading: crate::PanelHeading::Notch,
+                detect_local_hosts: true,
+                focus_color: SceneColor {
+                    r: 178,
+                    g: 7,
+                    b: 251,
+                },
+                focus_border_width: 2,
+                animate_working_badge: true,
+                ..HOSTED_LOOK
+            },
+        )
+        .unwrap();
+        renderer.headless_present = true;
+        let snapshot = Snapshot {
+            focus: None,
+            released_shortcuts: Default::default(),
+            input_locked: false,
+            input_lock: crate::fixture_input_lock(),
+            generation: "g1-00000000000000000000000000000001".into(),
+            created_build: "g1-00000000000000000000000000000001".into(),
+            active_build: "g1-00000000000000000000000000000001".into(),
+            workspace: "s1".into(),
+            active_workspace: "s1".into(),
+            workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+                id: "s1".into(),
+                persistent_id: Some("s1".into()),
+                registration_error: None,
+                name: None,
+                tab_count: 1,
+                attention: None,
+                recency: 0,
+            }],
+            active_tab: "t2".into(),
+            geometry: eon_workspace_protocol::v51::PopupGeometry {
+                side_margin: 8.0,
+                vertical_margin: 4.0,
+            },
+            entries: Vec::new(),
+            tabs: ["eon", "machines_vs_aliens"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, directory)| Tab {
+                    pending: false,
+                    selected_popup: None,
+                    popups: Vec::new(),
+                    id: format!("t{}", index + 1),
+                    directory: format!("/tmp/{directory}").into_bytes(),
+                    selected_pane: Some(format!("p{}", index + 1)),
+                    columns: vec![eon_workspace_protocol::v51::Column {
+                        panes: vec![Pane {
+                            label: format!("p{}", index + 1),
+                            pinned_name: None,
+                            tag: None,
+                            id: format!("p{}", index + 1),
+                            session: format!("terminal-{}", index + 1),
+                            endpoint: format!("/tmp/terminal-{}.sock", index + 1).into_bytes(),
+                            live: true,
+                            attention: None,
+                        }],
+                        expanded: format!("p{}", index + 1),
                     }],
-                    active_tab: "t2".into(),
-                    geometry: eon_workspace_protocol::v51::PopupGeometry {
-                        side_margin: 8.0,
-                        vertical_margin: 4.0,
-                    },
-                    entries: Vec::new(),
-                    tabs: ["eon", "machines_vs_aliens"]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, directory)| Tab {
-                            pending: false,
-                            selected_popup: None,
-                            popups: Vec::new(),
-                            id: format!("t{}", index + 1),
-                            directory: format!("/tmp/{directory}").into_bytes(),
-                            selected_pane: Some(format!("p{}", index + 1)),
-                            columns: vec![eon_workspace_protocol::v51::Column {
-                                panes: vec![Pane {
-                                    label: format!("p{}", index + 1),
-                                    pinned_name: None,
-                                    tag: None,
-                                    id: format!("p{}", index + 1),
-                                    session: format!("terminal-{}", index + 1),
-                                    endpoint: format!("/tmp/terminal-{}.sock", index + 1)
-                                        .into_bytes(),
-                                    live: true,
-                                    attention: None,
-                                }],
-                                expanded: format!("p{}", index + 1),
-                            }],
-                            attention_rollup: None,
-                        })
-                        .collect(),
-                    codex_quota: None,
-                    claude_quota: None,
-                    google_quota: None,
-                    google_quota_failure: None,
-                    codex_quota_failure: None,
-                    claude_quota_failure: None,
-                    running: None,
-                    busy: None,
-                    sidebar: eon_workspace_protocol::v51::Sidebar::Open,
-                    attention_queue: Vec::new(),
+                    attention_rollup: None,
+                })
+                .collect(),
+            codex_quota: None,
+            claude_quota: None,
+            google_quota: None,
+            google_quota_failure: None,
+            codex_quota_failure: None,
+            claude_quota_failure: None,
+            running: None,
+            busy: None,
+            sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+            attention_queue: Vec::new(),
+        };
+        let workspace = WorkspaceScene::from_snapshot(
+            &snapshot,
+            PhysicalSize::new(900, 600),
+            renderer.metrics(),
+            0.0,
+            0.0,
+            |_, label| renderer.fit_tab_text(label),
+        );
+        let title_tabs = renderer.workspace_title_tabs(&workspace);
+        let pane_tabs = renderer.workspace_pane_tabs(&workspace);
+        renderer.build_workspace(
+            &workspace,
+            WorkspaceFocus::Terminal,
+            &mut RectangleBatch::new(900, 600),
+            &[],
+            &title_tabs,
+            &pane_tabs,
+        );
+        let label = &renderer.text[1];
+        let line = label.buffer.layout_runs().next().unwrap();
+        assert_eq!(
+            line.glyphs.last().unwrap().end,
+            workspace.tabs[1].label().len(),
+            "the directory name wrapped below the visible tab header"
+        );
+        assert!(workspace.tabs[1].rect.width > workspace.tabs[0].rect.width);
+        assert!(line.line_w <= (label.right - label.bound_left) as f32);
+        let underscore = line
+            .glyphs
+            .iter()
+            .find(|glyph| &line.text[glyph.start..glyph.end] == "_")
+            .unwrap()
+            .physical((label.left, label.top), 1.0);
+        let ink = renderer
+            .swash_cache
+            .get_image(&mut renderer.fonts.font_system, underscore.cache_key)
+            .as_ref()
+            .unwrap();
+        let top = line.line_y.round() as i32 + underscore.y - ink.placement.top;
+        assert!(ink.placement.height > 0);
+        assert!(
+            top >= label.bound_top && top + ink.placement.height as i32 <= label.bottom,
+            "the directory underscore is clipped outside the header"
+        );
+        renderer.set_hovered_header(Some((WorkspaceFocus::Tabs, "t2".into())));
+        renderer.build_header_tooltip(&workspace, &mut RectangleBatch::new(900, 600));
+        let (first, masks) = renderer.text_overlay.as_ref().unwrap();
+        let first = *first;
+        let overlay = masks[0];
+        let areas: Vec<_> =
+            text_areas(&renderer.text[..first], renderer.text_overlay.as_ref()).collect();
+        assert!(
+            areas.iter().all(|area| {
+                let b = area.bounds;
+                b.right <= overlay.left
+                    || b.left >= overlay.right
+                    || b.bottom <= overlay.top
+                    || b.top >= overlay.bottom
+            }),
+            "underlying text must not paint over the hover path"
+        );
+        assert_eq!(
+            renderer.text[first].buffer.lines[0].text(),
+            "Tab 2 of 2  /tmp/machines_vs_aliens"
+        );
+        let mut snapshot = snapshot;
+        snapshot.tabs[1].columns[0].panes.push(Pane {
+            label: "p3  offline".into(),
+            pinned_name: None,
+            tag: None,
+            id: "p3".into(),
+            session: "s3".into(),
+            endpoint: b"/tmp/p3.sock".to_vec(),
+            live: false,
+            attention: None,
+        });
+        snapshot.tabs[1].columns[0].panes[0].live = false;
+        snapshot.tabs[1].columns[0].panes[0].label = "p2  offline".into();
+        let workspace = WorkspaceScene::from_snapshot(
+            &snapshot,
+            PhysicalSize::new(900, 600),
+            renderer.metrics(),
+            0.0,
+            0.0,
+            |_, label| renderer.fit_tab_text(label),
+        );
+        renderer.pane_frames = false;
+        renderer.set_hovered_header(None);
+        renderer.rebuild_if_needed(
+            None,
+            None,
+            0.0,
+            Some(&workspace),
+            &[],
+            None,
+            WorkspaceFocus::Terminal,
+            "",
+            false,
+            "",
+            1,
+        );
+        let pane_color = |label| {
+            renderer
+                .text
+                .iter()
+                .find(|text| text.buffer.lines[0].text() == label)
+                .unwrap()
+                .color
+        };
+        assert_ne!(
+            pane_color("p2  offline"),
+            pane_color("p3  offline"),
+            "offline pane selection disappears with decorative frames off"
+        );
+        renderer.rebuild_if_needed(
+            None,
+            None,
+            0.0,
+            None,
+            &[],
+            None,
+            WorkspaceFocus::Terminal,
+            &"Sessions unavailable. ".repeat(32),
+            false,
+            "",
+            1,
+        );
+        assert!(renderer.text[1].buffer.layout_runs().count() > 1);
+        snapshot.tabs[1].columns[0].panes[0].live = true;
+        for pane in &mut snapshot.tabs[1].columns[0].panes {
+            pane.label = format!("{}  /{}mountain/gyp_leaf", pane.id, "W".repeat(42));
+        }
+        let workspace = WorkspaceScene::from_snapshot_with_bar(
+            &snapshot,
+            EonBar::default(),
+            PhysicalSize::new(900, 600),
+            renderer.metrics(),
+            0.0,
+            0.0,
+            |_, label| renderer.fit_tab_text(label),
+            None,
+        );
+        // Exercise the real shaped title and rectangle path in this existing native probe.
+        for frames in [true, false] {
+            renderer.pane_frames = frames;
+            renderer.text.clear();
+            renderer.set_hovered_header(Some((WorkspaceFocus::Panes, "p3".into())));
+            let mut batch = RectangleBatch::new(900, 600);
+            let title_tabs = renderer.workspace_title_tabs(&workspace);
+            let pane_tabs = renderer.workspace_pane_tabs(&workspace);
+            renderer.build_workspace(
+                &workspace,
+                WorkspaceFocus::Panes,
+                &mut batch,
+                &[],
+                &title_tabs,
+                &pane_tabs,
+            );
+            let pane = &workspace.panes[0];
+            let label = renderer
+                .text
+                .iter()
+                .find(|text| text.buffer.lines[0].text().starts_with("p2  "))
+                .unwrap();
+            let line = label.buffer.layout_runs().next().unwrap();
+            for glyph in line.glyphs {
+                let physical = glyph.physical((label.left, label.top), 1.0);
+                let Some(ink) = renderer
+                    .swash_cache
+                    .get_image(&mut renderer.fonts.font_system, physical.cache_key)
+                    .as_ref()
+                else {
+                    continue;
                 };
-                let workspace = WorkspaceScene::from_snapshot(
-                    &snapshot,
-                    PhysicalSize::new(900, 600),
-                    renderer.metrics(),
-                    0.0,
-                    0.0,
-                    |_, label| renderer.fit_tab_text(label),
+                let top = line.line_y.round() as i32 + physical.y - ink.placement.top;
+                assert!(
+                    top >= label.bound_top && top + ink.placement.height as i32 <= label.bottom,
+                    "pane title descender is clipped: {}",
+                    &line.text[glyph.start..glyph.end]
                 );
-                let title_tabs = renderer.workspace_title_tabs(&workspace);
-                let pane_tabs = renderer.workspace_pane_tabs(&workspace);
+            }
+            let colors_at = |x: f32, y: f32| {
+                quad_chunks(&batch.bytes)
+                    .iter()
+                    .filter_map(|quad| {
+                        let value = |vertex: usize, component: usize| {
+                            let offset = vertex * 24 + component * 4;
+                            f32::from_ne_bytes(quad[offset..offset + 4].try_into().unwrap())
+                        };
+                        let rect = SceneRect {
+                            left: (value(0, 0) + 1.0) * 450.0,
+                            top: (1.0 - value(0, 1)) * 300.0,
+                            width: (value(2, 0) - value(0, 0)) * 450.0,
+                            height: (value(0, 1) - value(2, 1)) * 300.0,
+                        };
+                        rect.contains(x, y)
+                            .then(|| [2, 3, 4].map(|c| (value(0, c) * 255.0).round() as u8))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let rule_y = (pane.rect.top + pane.rect.height / 2.0).floor() + 0.5;
+            let band_y = pane_tabs
+                .first()
+                .and_then(|tabs| tabs.first())
+                .and_then(Option::as_ref)
+                .map_or(rule_y, |tab| tab.tab.top + 0.5);
+            let rule = colors_at(pane.rect.right() - 20.0, band_y);
+            assert_eq!(
+                rule,
+                if frames { vec![[178, 7, 251]] } else { vec![] },
+                "first top rule takes the focus colour; frameless has none"
+            );
+            assert!(
+                colors_at(label.left + line.line_w / 2.0, rule_y).is_empty(),
+                "rule enters the label gap"
+            );
+            assert!(
+                colors_at(pane.rect.right() - 20.0, pane.rect.top + 0.5).is_empty(),
+                "extra top stroke"
+            );
+            assert_eq!(
+                colors_at(
+                    label.left + line.line_w / 2.0,
+                    if frames { band_y } else { pane.rect.top + 1.5 }
+                ),
+                vec![[126, 231, 185]],
+                "focus stays local to the label"
+            );
+            let hovered = &workspace.panes[1];
+            assert_eq!(
+                colors_at(
+                    hovered.rect.left + renderer.metrics.padding + 8.0,
+                    hovered.rect.top + hovered.rect.height / 2.0
+                ),
+                vec![[40, 54, 70]],
+                "hover pill remains visible in both modes"
+            );
+        }
+        // Keyboard selection can move while the pointer rests on the old Close button.
+        let mut changed = snapshot.clone();
+        changed.tabs[1].selected_pane = Some("p3".into());
+        changed.tabs[1].columns[0].expanded = "p3".into();
+        let changed = WorkspaceScene::from_snapshot(
+            &changed,
+            PhysicalSize::new(900, 600),
+            renderer.metrics(),
+            0.0,
+            0.0,
+            |_, label| renderer.fit_tab_text(label),
+        );
+        for frames in [true, false] {
+            renderer.pane_frames = frames;
+            for (scene, visible) in [(&workspace, true), (&changed, false)] {
+                renderer.text.clear();
+                renderer.text_overlay = None;
+                renderer.set_hovered_header(Some((
+                    WorkspaceFocus::PaneAction(crate::PaneHeaderAction::Close),
+                    "p2".into(),
+                )));
+                let title_tabs = renderer.workspace_title_tabs(scene);
+                let pane_tabs = renderer.workspace_pane_tabs(scene);
+                let mut hovered = RectangleBatch::new(900, 600);
                 renderer.build_workspace(
-                    &workspace,
+                    scene,
                     WorkspaceFocus::Terminal,
-                    &mut RectangleBatch::new(900, 600),
+                    &mut hovered,
                     &[],
                     &title_tabs,
                     &pane_tabs,
                 );
-                let label = &renderer.text[1];
-                let line = label.buffer.layout_runs().next().unwrap();
                 assert_eq!(
-                    line.glyphs.last().unwrap().end,
-                    workspace.tabs[1].label().len(),
-                    "the directory name wrapped below the visible tab header"
-                );
-                assert!(workspace.tabs[1].rect.width > workspace.tabs[0].rect.width);
-                assert!(line.line_w <= (label.right - label.bound_left) as f32);
-                let underscore = line
-                    .glyphs
-                    .iter()
-                    .find(|glyph| &line.text[glyph.start..glyph.end] == "_")
-                    .unwrap()
-                    .physical((label.left, label.top), 1.0);
-                let ink = renderer
-                    .swash_cache
-                    .get_image(&mut renderer.fonts.font_system, underscore.cache_key)
-                    .as_ref()
-                    .unwrap();
-                let top = line.line_y.round() as i32 + underscore.y - ink.placement.top;
-                assert!(ink.placement.height > 0);
-                assert!(
-                    top >= label.bound_top && top + ink.placement.height as i32 <= label.bottom,
-                    "the directory underscore is clipped outside the header"
-                );
-                renderer.set_hovered_header(Some((WorkspaceFocus::Tabs, "t2".into())));
-                renderer.build_header_tooltip(&workspace, &mut RectangleBatch::new(900, 600));
-                let (first, masks) = renderer.text_overlay.as_ref().unwrap();
-                let first = *first;
-                let overlay = masks[0];
-                let areas: Vec<_> =
-                    text_areas(&renderer.text[..first], renderer.text_overlay.as_ref()).collect();
-                assert!(
-                    areas.iter().all(|area| {
-                        let b = area.bounds;
-                        b.right <= overlay.left
-                            || b.left >= overlay.right
-                            || b.bottom <= overlay.top
-                            || b.top >= overlay.bottom
-                    }),
-                    "underlying text must not paint over the hover path"
-                );
-                assert_eq!(
-                    renderer.text[first].buffer.lines[0].text(),
-                    "Tab 2 of 2  /tmp/machines_vs_aliens"
-                );
-                let mut snapshot = snapshot;
-                snapshot.tabs[1].columns[0].panes.push(Pane {
-                    label: "p3  offline".into(),
-                    pinned_name: None,
-                    tag: None,
-                    id: "p3".into(),
-                    session: "s3".into(),
-                    endpoint: b"/tmp/p3.sock".to_vec(),
-                    live: false,
-                    attention: None,
-                });
-                snapshot.tabs[1].columns[0].panes[0].live = false;
-                snapshot.tabs[1].columns[0].panes[0].label = "p2  offline".into();
-                let workspace = WorkspaceScene::from_snapshot(
-                    &snapshot,
-                    PhysicalSize::new(900, 600),
-                    renderer.metrics(),
-                    0.0,
-                    0.0,
-                    |_, label| renderer.fit_tab_text(label),
-                );
-                renderer.pane_frames = false;
-                renderer.set_hovered_header(None);
-                renderer.rebuild_if_needed(
-                    None,
-                    None,
-                    0.0,
-                    Some(&workspace),
-                    &[],
-                    None,
-                    WorkspaceFocus::Terminal,
-                    "",
-                    false,
-                    "",
-                    1,
-                );
-                let pane_color = |label| {
                     renderer
                         .text
                         .iter()
-                        .find(|text| text.buffer.lines[0].text() == label)
-                        .unwrap()
-                        .color
-                };
-                assert_ne!(
-                    pane_color("p2  offline"),
-                    pane_color("p3  offline"),
-                    "offline pane selection disappears with decorative frames off"
-                );
-                renderer.rebuild_if_needed(
-                    None,
-                    None,
-                    0.0,
-                    None,
-                    &[],
-                    None,
-                    WorkspaceFocus::Terminal,
-                    &"Sessions unavailable. ".repeat(32),
-                    false,
-                    "",
-                    1,
-                );
-                assert!(renderer.text[1].buffer.layout_runs().count() > 1);
-                snapshot.tabs[1].columns[0].panes[0].live = true;
-                for pane in &mut snapshot.tabs[1].columns[0].panes {
-                    pane.label = format!("{}  /{}mountain/gyp_leaf", pane.id, "W".repeat(42));
-                }
-                let workspace = WorkspaceScene::from_snapshot_with_bar(
-                    &snapshot,
-                    EonBar::default(),
-                    PhysicalSize::new(900, 600),
-                    renderer.metrics(),
-                    0.0,
-                    0.0,
-                    |_, label| renderer.fit_tab_text(label),
-                    None,
-                );
-                // Exercise the real shaped title and rectangle path in this existing native probe.
-                for frames in [true, false] {
-                    renderer.pane_frames = frames;
-                    renderer.text.clear();
-                    renderer.set_hovered_header(Some((WorkspaceFocus::Panes, "p3".into())));
-                    let mut batch = RectangleBatch::new(900, 600);
-                    let title_tabs = renderer.workspace_title_tabs(&workspace);
-                    let pane_tabs = renderer.workspace_pane_tabs(&workspace);
-                    renderer.build_workspace(
-                        &workspace,
-                        WorkspaceFocus::Panes,
-                        &mut batch,
-                        &[],
-                        &title_tabs,
-                        &pane_tabs,
-                    );
-                    let pane = &workspace.panes[0];
-                    let label = renderer
-                        .text
-                        .iter()
-                        .find(|text| text.buffer.lines[0].text().starts_with("p2  "))
-                        .unwrap();
-                    let line = label.buffer.layout_runs().next().unwrap();
-                    for glyph in line.glyphs {
-                        let physical = glyph.physical((label.left, label.top), 1.0);
-                        let Some(ink) = renderer
-                            .swash_cache
-                            .get_image(&mut renderer.fonts.font_system, physical.cache_key)
-                            .as_ref()
-                        else {
-                            continue;
-                        };
-                        let top = line.line_y.round() as i32 + physical.y - ink.placement.top;
-                        assert!(
-                            top >= label.bound_top
-                                && top + ink.placement.height as i32 <= label.bottom,
-                            "pane title descender is clipped: {}",
-                            &line.text[glyph.start..glyph.end]
-                        );
-                    }
-                    let colors_at = |x: f32, y: f32| {
-                        quad_chunks(&batch.bytes)
-                            .iter()
-                            .filter_map(|quad| {
-                                let value = |vertex: usize, component: usize| {
-                                    let offset = vertex * 24 + component * 4;
-                                    f32::from_ne_bytes(quad[offset..offset + 4].try_into().unwrap())
-                                };
-                                let rect = SceneRect {
-                                    left: (value(0, 0) + 1.0) * 450.0,
-                                    top: (1.0 - value(0, 1)) * 300.0,
-                                    width: (value(2, 0) - value(0, 0)) * 450.0,
-                                    height: (value(0, 1) - value(2, 1)) * 300.0,
-                                };
-                                rect.contains(x, y)
-                                    .then(|| [2, 3, 4].map(|c| (value(0, c) * 255.0).round() as u8))
-                            })
-                            .collect::<Vec<_>>()
-                    };
-                    let rule_y = (pane.rect.top + pane.rect.height / 2.0).floor() + 0.5;
-                    let band_y = pane_tabs
-                        .first()
-                        .and_then(|tabs| tabs.first())
-                        .and_then(Option::as_ref)
-                        .map_or(rule_y, |tab| tab.tab.top + 0.5);
-                    let rule = colors_at(pane.rect.right() - 20.0, band_y);
-                    assert_eq!(
-                        rule,
-                        if frames { vec![[178, 7, 251]] } else { vec![] },
-                        "first top rule takes the focus colour; frameless has none"
-                    );
-                    assert!(
-                        colors_at(label.left + line.line_w / 2.0, rule_y).is_empty(),
-                        "rule enters the label gap"
-                    );
-                    assert!(
-                        colors_at(pane.rect.right() - 20.0, pane.rect.top + 0.5).is_empty(),
-                        "extra top stroke"
-                    );
-                    assert_eq!(
-                        colors_at(
-                            label.left + line.line_w / 2.0,
-                            if frames { band_y } else { pane.rect.top + 1.5 }
-                        ),
-                        vec![[126, 231, 185]],
-                        "focus stays local to the label"
-                    );
-                    let hovered = &workspace.panes[1];
-                    assert_eq!(
-                        colors_at(
-                            hovered.rect.left + renderer.metrics.padding + 8.0,
-                            hovered.rect.top + hovered.rect.height / 2.0
-                        ),
-                        vec![[40, 54, 70]],
-                        "hover pill remains visible in both modes"
-                    );
-                }
-                // Keyboard selection can move while the pointer rests on the old Close button.
-                let mut changed = snapshot.clone();
-                changed.tabs[1].selected_pane = Some("p3".into());
-                changed.tabs[1].columns[0].expanded = "p3".into();
-                let changed = WorkspaceScene::from_snapshot(
-                    &changed,
-                    PhysicalSize::new(900, 600),
-                    renderer.metrics(),
-                    0.0,
-                    0.0,
-                    |_, label| renderer.fit_tab_text(label),
-                );
-                for frames in [true, false] {
-                    renderer.pane_frames = frames;
-                    for (scene, visible) in [(&workspace, true), (&changed, false)] {
-                        renderer.text.clear();
-                        renderer.text_overlay = None;
-                        renderer.set_hovered_header(Some((
-                            WorkspaceFocus::PaneAction(crate::PaneHeaderAction::Close),
-                            "p2".into(),
-                        )));
-                        let title_tabs = renderer.workspace_title_tabs(scene);
-                        let pane_tabs = renderer.workspace_pane_tabs(scene);
-                        let mut hovered = RectangleBatch::new(900, 600);
-                        renderer.build_workspace(
-                            scene,
-                            WorkspaceFocus::Terminal,
-                            &mut hovered,
-                            &[],
-                            &title_tabs,
-                            &pane_tabs,
-                        );
-                        assert_eq!(
-                            renderer
-                                .text
-                                .iter()
-                                .filter(|text| {
-                                    text.top >= scene.header_viewport.top
-                                        && matches!(text.buffer.lines[0].text(), "□" | "×")
-                                })
-                                .count(),
-                            2,
-                            "only the selected pane emits button glyphs"
-                        );
-                        renderer.build_header_tooltip(scene, &mut hovered);
-                        assert_eq!(renderer.text_overlay.is_some(), visible);
-                        if !visible {
-                            renderer.text.clear();
-                            renderer.set_hovered_header(None);
-                            let mut resting = RectangleBatch::new(900, 600);
-                            renderer.build_workspace(
-                                scene,
-                                WorkspaceFocus::Terminal,
-                                &mut resting,
-                                &[],
-                                &title_tabs,
-                                &pane_tabs,
-                            );
-                            assert_eq!(
-                                hovered.bytes, resting.bytes,
-                                "a hidden button retains neither hover fill nor tooltip"
-                            );
-                        }
-                    }
-                }
-                renderer.pane_frames = false;
-                renderer.set_hovered_header(None);
-                renderer.set_scrollback_label(Some("↓ 240 rows".into()));
-                renderer.rebuild_if_needed(
-                    None,
-                    None,
-                    0.0,
-                    Some(&workspace),
-                    &[],
-                    None,
-                    WorkspaceFocus::Terminal,
-                    "",
-                    false,
-                    "",
+                        .filter(|text| {
+                            text.top >= scene.header_viewport.top
+                                && matches!(text.buffer.lines[0].text(), "□" | "×")
+                        })
+                        .count(),
                     2,
+                    "only the selected pane emits button glyphs"
                 );
-                let indicator = renderer
-                    .text
-                    .iter()
-                    .find(|text| text.buffer.lines[0].text() == "↓ 240 rows")
-                    .unwrap();
-                let pill = renderer.terminal.scrollback_rect.unwrap();
-                assert!(pill.contains(pill.left + 1.0, pill.top + 1.0));
-                let pane = workspace.panes.iter().find(|pane| pane.selected).unwrap();
-                assert!(
-                    fit_header_text(
-                        &mut renderer.fonts.font_system,
-                        renderer.metrics,
-                        pane.label(),
-                        f32::INFINITY
-                    )
-                    .1 <= pane.rect.width - renderer.metrics.padding * 2.0,
-                    "the label fits before reserving the scrollback count"
-                );
-                assert!(indicator.top >= pane.rect.top);
-                assert!(indicator.bottom as f32 <= pane.rect.bottom());
-                let pane_text = renderer
-                    .text
-                    .iter()
-                    .find(|text| text.buffer.lines[0].text().starts_with("p2  "))
-                    .unwrap();
-                assert!(pane_text.right <= indicator.bound_left);
-                let line = pane_text.buffer.layout_runs().next().unwrap();
-                assert!(line.text.ends_with("/gyp_leaf"));
-                assert!(
-                    line.line_w <= (pane_text.right - pane_text.bound_left) as f32,
-                    "the scrollback count clips the directory leaf"
-                );
-                renderer.set_scrollback_label(None);
-                assert!(renderer.rebuild_if_needed(
-                    None,
-                    None,
-                    0.0,
-                    Some(&workspace),
-                    &[],
-                    None,
-                    WorkspaceFocus::Terminal,
-                    "",
-                    false,
-                    "",
-                    2
-                ));
-                assert!(
-                    renderer
-                        .text
-                        .iter()
-                        .all(|text| !text.buffer.lines[0].text().starts_with('↓'))
-                );
-                assert!(renderer.terminal.scrollback_rect.is_none());
-                renderer.set_scrollback_label(Some("↓ 18446744073709551615 rows".into()));
-                let viewport = SceneRect {
-                    left: 0.0,
-                    top: 0.0,
-                    width: 900.0,
-                    height: 600.0,
-                };
-                let mut rectangles = RectangleBatch::new(900, 600);
-                assert!(
-                    renderer.build_scrollback(viewport, viewport, false, None, &mut rectangles)
-                        > 0.0
-                );
-                let (first, masks) = renderer.text_overlay.as_ref().unwrap();
-                let first = *first;
-                let overlay = masks[0];
-                assert_eq!(
-                    renderer.text[first].buffer.lines[0].text(),
-                    "↓ 18446744073709551615 rows"
-                );
-                assert!(
-                    text_areas(&renderer.text[..first], renderer.text_overlay.as_ref()).all(
-                        |area| {
-                            let b = area.bounds;
-                            b.right <= overlay.left
-                                || b.left >= overlay.right
-                                || b.bottom <= overlay.top
-                                || b.top >= overlay.bottom
-                        }
-                    )
-                );
-                assert_eq!(
-                    renderer.build_scrollback(
-                        viewport,
-                        viewport,
-                        false,
-                        Some(viewport),
-                        &mut rectangles
-                    ),
-                    0.0,
-                    "the indicator must yield to an overlapping terminal cursor"
-                );
-                let narrow = SceneRect {
-                    width: 40.0,
-                    ..viewport
-                };
-                let count = renderer.text.len();
-                assert_eq!(
-                    renderer.build_scrollback(narrow, narrow, false, None, &mut rectangles),
-                    0.0
-                );
-                assert_eq!(
-                    renderer.text.len(),
-                    count,
-                    "never clip digits into a different number"
-                );
-                // Shared popup/sidebar titles use the pane metric and interrupt their top edge.
-                snapshot
-                    .entries
-                    .push(eon_workspace_protocol::v51::PopupEntry {
-                        id: "files".into(),
-                        label: "Files".into(),
-                        shortcut: eon_workspace_protocol::v51::PopupKey::Bound(
-                            eon_workspace_protocol::v51::Shortcut {
-                                modifiers: eon_workspace_protocol::v51::ALT,
-                                key: "KeyF".into(),
-                            },
-                        ),
-                    });
-                snapshot.tabs[1]
-                    .popups
-                    .push(eon_workspace_protocol::v51::Popup {
-                        id: "u1".into(),
-                        entry: "files".into(),
-                        session: "files-session".into(),
-                        endpoint: b"/tmp/files.sock".to_vec(),
-                        attention: None,
-                    });
-                snapshot.tabs[1].selected_popup = Some("u1".into());
-                renderer.set_scrollback_label(None);
-                renderer.set_hovered_header(None);
-                renderer.pane_frames = true;
-                for scale in [1.0, 1.3] {
-                    renderer.resize(PhysicalSize::new(1600, 900), scale);
-                    let workspace = WorkspaceScene::from_snapshot(
-                        &snapshot,
-                        PhysicalSize::new(1600, 900),
-                        renderer.metrics(),
-                        0.0,
-                        0.0,
-                        |_, label| renderer.fit_tab_text(label),
-                    );
+                renderer.build_header_tooltip(scene, &mut hovered);
+                assert_eq!(renderer.text_overlay.is_some(), visible);
+                if !visible {
                     renderer.text.clear();
-                    let mut batch = RectangleBatch::new(1600, 900);
-                    let title_tabs = renderer.workspace_title_tabs(&workspace);
-                    let pane_tabs = renderer.workspace_pane_tabs(&workspace);
+                    renderer.set_hovered_header(None);
+                    let mut resting = RectangleBatch::new(900, 600);
                     renderer.build_workspace(
-                        &workspace,
+                        scene,
                         WorkspaceFocus::Terminal,
-                        &mut batch,
+                        &mut resting,
                         &[],
                         &title_tabs,
                         &pane_tabs,
                     );
-                    let title = chrome_title_metrics(renderer.metrics);
-                    for (name, card) in [
-                        ("Agents", workspace.sidebar().unwrap()),
-                        (
-                            "Files",
-                            crate::scene::popup_card_rect(workspace.chrome, renderer.metrics),
-                        ),
-                    ] {
-                        let text = renderer
-                            .text
-                            .iter()
-                            .find(|text| text.buffer.lines[0].text() == name)
-                            .unwrap();
-                        assert_eq!(text.left, card.left + renderer.metrics.padding);
-                        assert!(
-                            (text.top + title.text_height / 2.0 - card.top).abs() < 1.0,
-                            "title is not in its border"
-                        );
-                        assert_eq!(text.buffer.metrics().font_size, title.font_size);
-                        assert_eq!(text.buffer.metrics().line_height, title.line_height);
-                        let line = text.buffer.layout_runs().next().unwrap();
-                        for glyph in line.glyphs {
-                            let physical = glyph.physical((text.left, text.top), 1.0);
-                            let Some(ink) = renderer
-                                .swash_cache
-                                .get_image(&mut renderer.fonts.font_system, physical.cache_key)
-                                .as_ref()
-                            else {
-                                continue;
-                            };
-                            let top = line.line_y.round() as i32 + physical.y - ink.placement.top;
-                            assert!(
-                                top >= text.bound_top
-                                    && top + ink.placement.height as i32 <= text.bottom,
-                                "{name} descender clipped"
-                            );
-                        }
-                        let x = text.left + line.line_w / 2.0;
-                        assert!(
-                            !quad_chunks(&batch.bytes).iter().any(|quad| {
-                                let value = |vertex: usize, component: usize| {
-                                    let offset = vertex * 24 + component * 4;
-                                    f32::from_ne_bytes(quad[offset..offset + 4].try_into().unwrap())
-                                };
-                                SceneRect {
-                                    left: (value(0, 0) + 1.0) * 800.0,
-                                    top: (1.0 - value(0, 1)) * 450.0,
-                                    width: (value(2, 0) - value(0, 0)) * 800.0,
-                                    height: (value(0, 1) - value(2, 1)) * 450.0,
-                                }
-                                .contains(x, card.top + 0.5)
-                            }),
-                            "{name} border crosses its label"
-                        );
-                    }
-                }
-                self.0 = true;
-                // Popup text must stay clear of its marker, including RTL and zero-width lines.
-                use eon_workspace_protocol::v51::{
-                    Attention, AttentionRecord, Popup, PopupEntry, PopupKey,
-                };
-                let attention = Attention {
-                    state: AttentionState::NeedsInput,
-                    record: Some(AttentionRecord {
-                        kind: None,
-                        progress: None,
-                        app: "codex".into(),
-                        name: String::new(),
-                        title: "Long popup agent title ".repeat(20),
-                        message: "Long question ".repeat(20),
-                        changed_at: 1,
-                        stale: true,
-                        others: 2,
-                    }),
-                };
-                snapshot.entries.push(PopupEntry {
-                    id: "agent".into(),
-                    label: "חלון ".repeat(40),
-                    shortcut: PopupKey::Unbound,
-                });
-                snapshot.tabs[1].popups.push(Popup {
-                    id: "u2".into(),
-                    entry: "agent".into(),
-                    session: "popup".into(),
-                    endpoint: b"/tmp/popup.sock".to_vec(),
-                    attention: Some(attention),
-                });
-                snapshot.tabs[1].attention_rollup = Some(AttentionState::NeedsInput);
-                let workspace = WorkspaceScene::from_snapshot(
-                    &snapshot,
-                    PhysicalSize::new(1600, 900),
-                    renderer.metrics(),
-                    0.0,
-                    0.0,
-                    |_, label| renderer.fit_tab_text(label),
-                );
-                let row = workspace.sidebar_row("u2").unwrap();
-                let marker = row.popup_marker.unwrap();
-                for width in [0.0, 1.0, row.text_right - row.text_left] {
-                    let mut row = row.clone();
-                    row.text_left = row.text_right - width;
-                    renderer.text.clear();
-                    renderer.push_attention_row(
-                        &row,
-                        workspace.sidebar_list,
-                        false,
-                        Backing::card(palette::DARK.terminal_fallback, 0.8, true),
-                        &mut RectangleBatch::new(1600, 900),
+                    assert_eq!(
+                        hovered.bytes, resting.bytes,
+                        "a hidden button retains neither hover fill nor tooltip"
                     );
-                    let lines: Vec<_> = renderer
-                        .text
-                        .iter()
-                        .filter(|text| text.custom_glyph.is_none())
-                        .collect();
-                    if width == 0.0 {
-                        assert!(lines.is_empty());
-                    } else {
-                        assert_eq!(lines.len(), 3);
-                        for text in lines {
-                            assert!(text.right as f32 <= row.text_right.ceil());
-                            assert!((text.right as f32) < marker.left);
-                            assert_eq!(text.buffer.layout_runs().count(), 1);
-                        }
-                    }
                 }
-                assert_reading_alignment(&mut renderer);
-                assert_chrome_text(&mut renderer);
-                event_loop.exit();
             }
-
-            fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
         }
-        let event_loop = EventLoop::builder()
-            .with_wayland()
-            .with_any_thread(true)
-            .build()
+        renderer.pane_frames = false;
+        renderer.set_hovered_header(None);
+        renderer.set_scrollback_label(Some("↓ 240 rows".into()));
+        renderer.rebuild_if_needed(
+            None,
+            None,
+            0.0,
+            Some(&workspace),
+            &[],
+            None,
+            WorkspaceFocus::Terminal,
+            "",
+            false,
+            "",
+            2,
+        );
+        let indicator = renderer
+            .text
+            .iter()
+            .find(|text| text.buffer.lines[0].text() == "↓ 240 rows")
             .unwrap();
-        let mut probe = Probe(false);
-        event_loop.run_app(&mut probe).unwrap();
-        assert!(probe.0);
+        let pill = renderer.terminal.scrollback_rect.unwrap();
+        assert!(pill.contains(pill.left + 1.0, pill.top + 1.0));
+        let pane = workspace.panes.iter().find(|pane| pane.selected).unwrap();
+        assert!(
+            fit_header_text(
+                &mut renderer.fonts.font_system,
+                renderer.metrics,
+                pane.label(),
+                f32::INFINITY
+            )
+            .1 <= pane.rect.width - renderer.metrics.padding * 2.0,
+            "the label fits before reserving the scrollback count"
+        );
+        assert!(indicator.top >= pane.rect.top);
+        assert!(indicator.bottom as f32 <= pane.rect.bottom());
+        let pane_text = renderer
+            .text
+            .iter()
+            .find(|text| text.buffer.lines[0].text().starts_with("p2  "))
+            .unwrap();
+        assert!(pane_text.right <= indicator.bound_left);
+        let line = pane_text.buffer.layout_runs().next().unwrap();
+        assert!(line.text.ends_with("/gyp_leaf"));
+        assert!(
+            line.line_w <= (pane_text.right - pane_text.bound_left) as f32,
+            "the scrollback count clips the directory leaf"
+        );
+        renderer.set_scrollback_label(None);
+        assert!(renderer.rebuild_if_needed(
+            None,
+            None,
+            0.0,
+            Some(&workspace),
+            &[],
+            None,
+            WorkspaceFocus::Terminal,
+            "",
+            false,
+            "",
+            2
+        ));
+        assert!(
+            renderer
+                .text
+                .iter()
+                .all(|text| !text.buffer.lines[0].text().starts_with('↓'))
+        );
+        assert!(renderer.terminal.scrollback_rect.is_none());
+        renderer.set_scrollback_label(Some("↓ 18446744073709551615 rows".into()));
+        let viewport = SceneRect {
+            left: 0.0,
+            top: 0.0,
+            width: 900.0,
+            height: 600.0,
+        };
+        let mut rectangles = RectangleBatch::new(900, 600);
+        assert!(renderer.build_scrollback(viewport, viewport, false, None, &mut rectangles) > 0.0);
+        let (first, masks) = renderer.text_overlay.as_ref().unwrap();
+        let first = *first;
+        let overlay = masks[0];
+        assert_eq!(
+            renderer.text[first].buffer.lines[0].text(),
+            "↓ 18446744073709551615 rows"
+        );
+        assert!(
+            text_areas(&renderer.text[..first], renderer.text_overlay.as_ref()).all(|area| {
+                let b = area.bounds;
+                b.right <= overlay.left
+                    || b.left >= overlay.right
+                    || b.bottom <= overlay.top
+                    || b.top >= overlay.bottom
+            })
+        );
+        assert_eq!(
+            renderer.build_scrollback(viewport, viewport, false, Some(viewport), &mut rectangles),
+            0.0,
+            "the indicator must yield to an overlapping terminal cursor"
+        );
+        let narrow = SceneRect {
+            width: 40.0,
+            ..viewport
+        };
+        let count = renderer.text.len();
+        assert_eq!(
+            renderer.build_scrollback(narrow, narrow, false, None, &mut rectangles),
+            0.0
+        );
+        assert_eq!(
+            renderer.text.len(),
+            count,
+            "never clip digits into a different number"
+        );
+        // Shared popup/sidebar titles use the pane metric and interrupt their top edge.
+        snapshot
+            .entries
+            .push(eon_workspace_protocol::v51::PopupEntry {
+                id: "files".into(),
+                label: "Files".into(),
+                shortcut: eon_workspace_protocol::v51::PopupKey::Bound(
+                    eon_workspace_protocol::v51::Shortcut {
+                        modifiers: eon_workspace_protocol::v51::ALT,
+                        key: "KeyF".into(),
+                    },
+                ),
+            });
+        snapshot.tabs[1]
+            .popups
+            .push(eon_workspace_protocol::v51::Popup {
+                id: "u1".into(),
+                entry: "files".into(),
+                session: "files-session".into(),
+                endpoint: b"/tmp/files.sock".to_vec(),
+                attention: None,
+            });
+        snapshot.tabs[1].selected_popup = Some("u1".into());
+        renderer.set_scrollback_label(None);
+        renderer.set_hovered_header(None);
+        renderer.pane_frames = true;
+        for scale in [1.0, 1.3] {
+            renderer.resize(PhysicalSize::new(1600, 900), scale);
+            let workspace = WorkspaceScene::from_snapshot(
+                &snapshot,
+                PhysicalSize::new(1600, 900),
+                renderer.metrics(),
+                0.0,
+                0.0,
+                |_, label| renderer.fit_tab_text(label),
+            );
+            renderer.text.clear();
+            let mut batch = RectangleBatch::new(1600, 900);
+            let title_tabs = renderer.workspace_title_tabs(&workspace);
+            let pane_tabs = renderer.workspace_pane_tabs(&workspace);
+            renderer.build_workspace(
+                &workspace,
+                WorkspaceFocus::Terminal,
+                &mut batch,
+                &[],
+                &title_tabs,
+                &pane_tabs,
+            );
+            let title = chrome_title_metrics(renderer.metrics);
+            for (name, card) in [
+                ("Agents", workspace.sidebar().unwrap()),
+                (
+                    "Files",
+                    crate::scene::popup_card_rect(workspace.chrome, renderer.metrics),
+                ),
+            ] {
+                let text = renderer
+                    .text
+                    .iter()
+                    .find(|text| text.buffer.lines[0].text() == name)
+                    .unwrap();
+                assert_eq!(text.left, card.left + renderer.metrics.padding);
+                assert!(
+                    (text.top + title.text_height / 2.0 - card.top).abs() < 1.0,
+                    "title is not in its border"
+                );
+                assert_eq!(text.buffer.metrics().font_size, title.font_size);
+                assert_eq!(text.buffer.metrics().line_height, title.line_height);
+                let line = text.buffer.layout_runs().next().unwrap();
+                for glyph in line.glyphs {
+                    let physical = glyph.physical((text.left, text.top), 1.0);
+                    let Some(ink) = renderer
+                        .swash_cache
+                        .get_image(&mut renderer.fonts.font_system, physical.cache_key)
+                        .as_ref()
+                    else {
+                        continue;
+                    };
+                    let top = line.line_y.round() as i32 + physical.y - ink.placement.top;
+                    assert!(
+                        top >= text.bound_top && top + ink.placement.height as i32 <= text.bottom,
+                        "{name} descender clipped"
+                    );
+                }
+                let x = text.left + line.line_w / 2.0;
+                assert!(
+                    !quad_chunks(&batch.bytes).iter().any(|quad| {
+                        let value = |vertex: usize, component: usize| {
+                            let offset = vertex * 24 + component * 4;
+                            f32::from_ne_bytes(quad[offset..offset + 4].try_into().unwrap())
+                        };
+                        SceneRect {
+                            left: (value(0, 0) + 1.0) * 800.0,
+                            top: (1.0 - value(0, 1)) * 450.0,
+                            width: (value(2, 0) - value(0, 0)) * 800.0,
+                            height: (value(0, 1) - value(2, 1)) * 450.0,
+                        }
+                        .contains(x, card.top + 0.5)
+                    }),
+                    "{name} border crosses its label"
+                );
+            }
+        }
+        // Popup text must stay clear of its marker, including RTL and zero-width lines.
+        use eon_workspace_protocol::v51::{
+            Attention, AttentionRecord, Popup, PopupEntry, PopupKey,
+        };
+        let attention = Attention {
+            state: AttentionState::NeedsInput,
+            record: Some(AttentionRecord {
+                kind: None,
+                progress: None,
+                app: "codex".into(),
+                name: String::new(),
+                title: "Long popup agent title ".repeat(20),
+                message: "Long question ".repeat(20),
+                changed_at: 1,
+                stale: true,
+                others: 2,
+            }),
+        };
+        snapshot.entries.push(PopupEntry {
+            id: "agent".into(),
+            label: "חלון ".repeat(40),
+            shortcut: PopupKey::Unbound,
+        });
+        snapshot.tabs[1].popups.push(Popup {
+            id: "u2".into(),
+            entry: "agent".into(),
+            session: "popup".into(),
+            endpoint: b"/tmp/popup.sock".to_vec(),
+            attention: Some(attention),
+        });
+        snapshot.tabs[1].attention_rollup = Some(AttentionState::NeedsInput);
+        let workspace = WorkspaceScene::from_snapshot(
+            &snapshot,
+            PhysicalSize::new(1600, 900),
+            renderer.metrics(),
+            0.0,
+            0.0,
+            |_, label| renderer.fit_tab_text(label),
+        );
+        let row = workspace.sidebar_row("u2").unwrap();
+        let marker = row.popup_marker.unwrap();
+        for width in [0.0, 1.0, row.text_right - row.text_left] {
+            let mut row = row.clone();
+            row.text_left = row.text_right - width;
+            renderer.text.clear();
+            renderer.push_attention_row(
+                &row,
+                workspace.sidebar_list,
+                false,
+                Backing::card(palette::DARK.terminal_fallback, 0.8, true),
+                &mut RectangleBatch::new(1600, 900),
+            );
+            let lines: Vec<_> = renderer
+                .text
+                .iter()
+                .filter(|text| text.custom_glyph.is_none())
+                .collect();
+            if width == 0.0 {
+                assert!(lines.is_empty());
+            } else {
+                assert_eq!(lines.len(), 3);
+                for text in lines {
+                    assert!(text.right as f32 <= row.text_right.ceil());
+                    assert!((text.right as f32) < marker.left);
+                    assert_eq!(text.buffer.layout_runs().count(), 1);
+                }
+            }
+        }
+        assert_reading_alignment(&mut renderer);
+        assert_chrome_text(&mut renderer);
     }
 
     /// Tab and workspace chip labels and bottom-bar hint text with descenders, shaped in Eon's
@@ -11115,7 +11065,7 @@ mod tests {
             assert!(crit || !q.tooltip.contains("Runs out"));
             let a11y = Accessibility::new(sz, false);
             let f = Some(tf);
-            a11y.update(None, None, Some(&ws), None, f, "", None, None, sz, m, None);
+            a11y.update(None, Some(&ws), None, f, "", None, None, sz, m, None);
             let tree = a11y.activation().request_initial_tree().unwrap();
             let want_lbl = Some(&*q.accessible_label);
             let (_, n) = tree

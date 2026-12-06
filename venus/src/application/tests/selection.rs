@@ -338,7 +338,7 @@ fn finish_test_paste(app: &mut Application, text: &str) {
 
 #[test]
 fn paste_during_quiet_reattach_shows_a_refusal() {
-    let mut app = paste_app(EventSink::Host(Arc::new(|_| true)));
+    let mut app = paste_app(EventSink(Arc::new(|_| true)));
     let snapshot = super::chrome::quit_snapshot();
     app.workspace_model
         .apply(WorkspaceResponse::Snapshot(snapshot));
@@ -373,7 +373,7 @@ fn paste_during_quiet_reattach_shows_a_refusal() {
 
 #[test]
 fn a_paste_retires_when_terminal_eligibility_is_interrupted() {
-    let mut app = paste_app(EventSink::Host(Arc::new(|_| true)));
+    let mut app = paste_app(EventSink(Arc::new(|_| true)));
     let (_peer, stream) = attach_paste_peer(&mut app, "paste-eligibility");
     let unlocked = super::chrome::stack_snapshot(&[&["p1"]]);
     app.workspace_model
@@ -412,70 +412,6 @@ fn a_paste_retires_when_terminal_eligibility_is_interrupted() {
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-fn wayland_paste_read_leaves_the_event_loop_free() {
-    use std::sync::mpsc;
-
-    let (events, inbox) = mpsc::channel();
-    let mut app = paste_app(EventSink::Host(Arc::new(move |event| {
-        events.send(event).is_ok()
-    })));
-    let (_peer, _stream) = attach_paste_peer(&mut app, "paste-worker");
-    assert!(app.begin_paste());
-    let (entered, started) = mpsc::channel();
-    let (release, wait) = mpsc::channel::<()>();
-    let owner = thread::current().id();
-    app.read_winit_paste(move || {
-        let off_loop = thread::current().id() != owner;
-        entered.send(off_loop).unwrap();
-        if off_loop {
-            wait.recv().unwrap();
-        }
-        Err("provider unavailable".into())
-    });
-    let watchdog = Duration::from_secs(5);
-    let off_loop = started.recv_timeout(watchdog).unwrap();
-    assert!(off_loop, "read ran on the event loop");
-    app.handle_user_event(
-        UserEvent::WindowCommandFailed("another event".into()),
-        |_, _| {},
-    );
-    assert_eq!(app.terminal.model.notice(), Some("another event"));
-    release.send(()).unwrap();
-    let result = std::iter::from_fn(|| inbox.recv_timeout(watchdog).ok())
-        .find(|event| matches!(event, UserEvent::PasteRead(_)))
-        .expect("one clipboard completion");
-    app.handle_user_event(result, |_, _| {});
-    assert!(app.status().ends_with("provider unavailable"));
-    assert!(app.begin_paste());
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn wayland_paste_pipe_discards_partial_text_and_preserves_eof() {
-    let (pipe, mut writer) = UnixStream::pair().unwrap();
-    writer.write_all(b"prefix").unwrap();
-    let deadline = Instant::now() + Duration::from_millis(10);
-    let result = clipboard_paste_message(ClipboardPipe { pipe, deadline });
-    assert_eq!(result, Err(CLIPBOARD_UNAVAILABLE.into()));
-    drop(writer);
-
-    let (pipe, mut writer) = UnixStream::pair().unwrap();
-    writer.write_all(b"complete").unwrap();
-    drop(writer);
-    let mut ready = ClipboardPipe {
-        pipe,
-        deadline: Instant::now(),
-    };
-    let expired = ready.read(&mut [0]).unwrap_err();
-    assert_eq!(expired.kind(), io::ErrorKind::TimedOut);
-    ready.deadline = Instant::now() + Duration::from_secs(5);
-    assert_eq!(
-        clipboard_paste_message(ready),
-        Ok(ClientMessage::Paste(b"complete".to_vec()))
-    );
-}
-
 #[test]
 fn native_clipboard_text_becomes_one_bounded_semantic_paste() {
     let text = "first\n界\0second";
