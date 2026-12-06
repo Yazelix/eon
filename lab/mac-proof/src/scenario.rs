@@ -2298,6 +2298,8 @@ fn preview_focus(
     Ok(focus == Some(true))
 }
 
+const RUNE_BUSY: &str = "/bin/sh -c 'sleep 60'";
+
 fn rune_preview_body(
     p: &mut Scenario,
     sw: &mut Option<mac::Switched>,
@@ -2479,7 +2481,7 @@ fn rune_preview_body(
     };
     locked_command_q(p, &id, pid3, log, end)?;
     let busy = [
-        "pane", "send", "--window", &id, &pane0, "--enter", "--force", "--", "sleep 60",
+        "pane", "send", "--window", &id, &pane0, "--enter", "--force", "--", RUNE_BUSY,
     ];
     p.act(&busy, log, end)?;
     shell(p, true, log, end)?;
@@ -3632,6 +3634,36 @@ pub(crate) fn stop(scenario: &mut Scenario, log: &mut Log, deadline: Instant) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rune_preview_busy_command_runs_an_external_sleep_in_nushell() {
+        let root = std::env::temp_dir().join(format!("mac-proof-busy-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        // The stand-in runs the script named by its argument, so the test never waits 60 seconds.
+        std::os::unix::fs::symlink("/bin/sh", root.join("sleep")).unwrap();
+        fs::write(root.join("60"), "echo busy-child\n").unwrap();
+        let out = eon_process::run(
+            Command::new("nu")
+                .current_dir(&root)
+                .args([
+                    "--no-config-file",
+                    "-c",
+                    &format!("$env.PATH = [(pwd)]; {RUNE_BUSY}"),
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+            &eon_process::Limits::new(Duration::from_secs(10), 16 * 1024),
+        );
+        fs::remove_dir_all(&root).unwrap();
+        let out = out.unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.stdout, b"busy-child\n");
+    }
 
     #[test]
     fn a_reopen_bundle_runs_the_exact_venus_on_the_window_s_socket() {
