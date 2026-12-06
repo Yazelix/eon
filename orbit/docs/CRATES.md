@@ -317,22 +317,27 @@ dependency gate, and Beads retain the full candidate evidence.
 
 ### Native Venus window, font, and renderer
 
-- **Selected shape:** Venus pins `winit` 0.30.13, `wgpu` 30.0.0, `glyphon` 0.12.0 with
-  `cosmic-text` 0.19.0, `AccessKit` 0.25.2, `accesskit_winit` 0.34.2, and `pollster` 1.0.1
-- **Status:** Selected and proved in Venus; none are Orbit dependencies
+- **Selected shape:** Venus hosts its window through Eon's Rune fork on `winit` 0.30.13
+  and pins `wgpu` 30.0.1, `glyphon` 0.12.0 with `cosmic-text` 0.19.0, `AccessKit` 0.25.2,
+  and `pollster` 1.0.1. The proofs below used the earlier direct `winit` host with
+  `accesskit_winit` ([Venus crate decisions](../../venus/docs/CRATES.md#native-host))
+- **Status:** Selected in Venus; none are Orbit dependencies. Rune became Venus's only
+  native host at `9dc0afd4` (`eon-yp6vg.54`); the qualification proofs below are historical
+  and cover the earlier direct `winit` host
 - **Credible alternatives:** An owned `cosmic-text` atlas; `softbuffer` plus `tiny-skia`;
   Vello plus Parley; Sugarloaf after a proved glyphon failure; no unnecessary `librio`,
   Ratatui, Qwertty, or full UI framework dependency
 - **Why:** Venus owns native lifecycle, input, GPU presentation, text shaping, and
   accessibility while Orbit remains the sole terminal authority. Before consolidation the
-  selected stack passed the native consumer proof and the corrected sustained-output
+  earlier direct `winit` stack passed the native consumer proof and the corrected sustained-output
   envelope at Venus `8929c9f9d151641a343813ddeb6005cb9c771286` without changing ORBS v1 or
   adding an Orbit dependency, and VEN-C16 proved Linux native Wayland at Venus
   `e033efadf023492ae02eb1e9036de98ad93d2f98`; VEN-C16 cites this repository and records Venus's
   partial Apple Silicon macOS proof. macOS, X11, Xwayland, and other native
   platforms remain unsupported. Broader Wayland compositor coverage remains unproved.
 - **Evidence:** Venus `ven-upt.1`, `ven-upt.2`, `ven-39u`, and
-  `ven-venus-linux-wayland-only-ndj`; Orbit acceptance in `orb-bi4.4` and `orb-bi4.5`
+  `ven-venus-linux-wayland-only-ndj` for the earlier host; Orbit acceptance in `orb-bi4.4`
+  and `orb-bi4.5`; the Rune switch in `eon-yp6vg.54` at `9dc0afd4`
 
 ### Future Eon Web decoder bridge
 

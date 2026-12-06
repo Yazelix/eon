@@ -14,8 +14,8 @@ and consequences for ownership, code shape, and the first check.
 Rune at `7d7bd5e4555a5a7aee4cadbd9f94b9de2bda21e2` queues native accessibility
 activation and exits its tree update before walking the tree while inactive.
 Venus keeps its workspace, dialog, and quota projection inputs in its own
-reducer. Winit owns the Venus accessibility snapshot and its AccessKit
-adapter. The Rune candidate uses `Cx::a11y_active()`, introduced in Rune
+reducer. Rune owns the native AccessKit adapter. Venus uses
+`Cx::a11y_active()`, introduced in Rune
 `0ec5615261486ecd352c073c64e2011e11dd4ac4`, to project Venus's painted chrome
 and terminal link specs from the admitted draw. Linux follows AT-SPI
 `IsEnabled`. On macOS, the first AX query activates the bridge until the
@@ -63,10 +63,8 @@ Rune bounds every pipe one worker call reads by one deadline and reports
 `HostFailure`, which Venus shows as its existing unavailable-text notice.
 [Read deadline](https://github.com/Yazelix/eon-rune/blob/8d3eac9aa2302f096e3e9236c9652f9ba1bac0b9/crates/rune/src/clipboard/wayland.rs#L29-L65).
 
-Shipping Winit keeps `wl-clipboard-rs 0.9.3` for offer selection on a Venus
-worker. The worker waits on the provider pipe with `rustix::event::poll`
-under the same five-second deadline. Both hosts return the read result to
-Venus's event loop for target admission and semantic paste.
+Rune's worker returns the read result to Venus's event loop for target
+admission and semantic paste.
 
 ## Rune list dialogs
 
@@ -78,11 +76,11 @@ and accessibility. Venus retains dismissal, scroll and input pairing.
 Clipped semantic row bounds come from the scene's body intersections.
 Rune's frame completion publishes a kind-specific dialog receipt independently
 of Orbit's grid. The Window menu uses stable action keys and Rune's
-`El::on_press_tx` and `El::on_focus_change` for native accessibility. Both hosts
-read dialog roles and descriptions from `DialogScene`. Venus confirms close
+`El::on_press_tx` and `El::on_focus_change` for native accessibility. The Rune
+host reads dialog roles and descriptions from `DialogScene`. Venus confirms close
 and quit from its existing policy after a successful present.
 Stock modal dismissal and list scrolling would change the existing capture
-and scroll rules, so the preview uses only Rune's element and drawing APIs.
+and scroll rules, so Venus uses only Rune's element and drawing APIs.
 `dialog::Font` shapes directly through the lent `Runtime::text` (with a scoped
 dropped `TextSystem::new_local` for pre-`Runtime` startup face admission),
 `Measure::lines` reuses cached single-line unwrapped layouts and printable-ASCII
@@ -544,10 +542,10 @@ The selected cosmic-text 0.19.0 shaper retains glyph and style resolution.
 Complete glyph/style and native pixel/grid comparisons plus fixed-workload
 cadence prove the route; a second cache or resolver is outside Venus ownership.
 
-- [winit 0.30.13](https://docs.rs/winit/0.30.13/winit/) owns the window and
-  native-event boundary. Its
-  [`EventLoopProxy`](https://docs.rs/winit/0.30.13/winit/event_loop/struct.EventLoopProxy.html)
-  carries typed wakeups from transport work into the application loop.
+- Rune ([`CRATES.md`](CRATES.md#rune-dependency)) owns the window and event
+  loop on the pinned [winit 0.30.13](https://docs.rs/winit/0.30.13/winit/),
+  whose window events reach Venus's input policy. Rune's `AppHandle` carries
+  typed wakeups from transport work into the application loop.
 - [wgpu 30.0.1](https://docs.rs/wgpu/30.0.1/wgpu/) owns GPU access. Its
   [`CurrentSurfaceTexture`](https://docs.rs/wgpu/30.0.1/wgpu/enum.CurrentSurfaceTexture.html)
   distinguishes success, occlusion, timeout, outdated configuration, and loss
@@ -584,9 +582,8 @@ cadence prove the route; a second cache or resolver is outside Venus ownership.
   keeps no duplicate Monstar pin.
 - [Sugarloaf](https://github.com/raphamorim/rio/tree/main/sugarloaf) is
   conditional on a demonstrated need for its renderer shape.
-- [AccessKit 0.25.2](https://docs.rs/accesskit/0.25.2/accesskit/) and
-  [accesskit_winit 0.34.2](https://docs.rs/accesskit_winit/0.34.2/accesskit_winit/)
-  own native accessibility adaptation. The
+- [AccessKit 0.25.2](https://docs.rs/accesskit/0.25.2/accesskit/), through
+  Rune's `accessibility` feature, owns native accessibility adaptation. The
   [`ActivationHandler`](https://docs.rs/accesskit/0.25.2/accesskit/trait.ActivationHandler.html)
   requires a real tree by the next display refresh even when the application
   would skip rendering. Venus derives that tree from the accepted scene;
@@ -629,8 +626,11 @@ adapter.
 Exact winit 0.30.13 line and pixel wheel events support cell-normalized bounded
 native accumulation. AccessKit text runs and text positions, at the exact
 release in `docs/CRATES.md`, support selection derived from the accepted
-scene. Exact wl-clipboard-rs 0.9.3 supplies the isolated native Wayland text
-effect selected in `docs/CRATES.md`.
+scene. On the earlier winit host (releases through `v0.1.29`), exact
+wl-clipboard-rs 0.9.3 supplied the isolated native Wayland text effect. Rune's
+clipboard worker supplies it on `edge`
+([Rune clipboard read deadline](#rune-clipboard-read-deadline),
+[Native text clipboard](CRATES.md#native-text-clipboard)).
 
 ## Required for exact ORBS v4 consumption
 
@@ -698,9 +698,10 @@ No dependency or copied source is added.
 up to 1 MiB and applies normal or bracketed terminal encoding. Venus passes that
 message unchanged and keeps no terminal paste policy.
 
-Exact winit 0.30.13 supplies logical Ctrl+Shift+V and `NamedKey::Paste`. Exact
-wl-clipboard-rs 0.9.3 returns ordinary Wayland clipboard bytes for a selected
-text MIME. Venus bounds and UTF-8-validates them; empty or non-text content stays
+Exact winit 0.30.13 supplies logical Ctrl+Shift+V and `NamedKey::Paste`. On the
+earlier winit host, exact wl-clipboard-rs 0.9.3 returned ordinary Wayland
+clipboard bytes for a selected text MIME; Rune's clipboard worker returns them
+on `edge`. Venus bounds and UTF-8-validates them; empty or non-text content stays
 visible. Mars `21109e3ebc24b63da11bae644dfb9bab28ce0e18` confirms the same Linux
 shortcuts. Venus reuses no Mars binding, clipboard, or terminal code.
 

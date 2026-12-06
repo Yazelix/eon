@@ -125,11 +125,12 @@ for one zero-payload semantic action without a new dependency or adapter.
 
 ### Native host
 
-- **Selected shape:** winit 0.30.13 with Wayland, dynamic Wayland loading, and
-  raw-window-handle 0.6 only, patched to exact `Yazelix/winit-0.30` commit
+- **Selected shape:** Rune ([Rune dependency](#rune-dependency)) on winit
+  0.30.13 with Wayland, dynamic Wayland loading, and raw-window-handle 0.6
+  only, patched to exact `Yazelix/winit-0.30` commit
   `f49b5985ed344b4c548c1270274dc560cefb31fa` (branch `eon-rune-winit-59471bc8`)
 - **Status:** Active on native Linux Wayland
-- **Owner consequence:** The host owns window and event-loop lifecycle, native input and IME
+- **Owner consequence:** The Rune host owns window and event-loop lifecycle, native input and IME
   collection, compositor blur protocol selection, resize, surface recovery, socket
   scheduling, and bounded client failure UX. X11 and Xwayland compatibility are unsupported.
   The Wayland backend keeps each precision scroll axis active until it stops
@@ -138,20 +139,21 @@ for one zero-payload semantic action without a new dependency or adapter.
   background-effect backport, marked-text source-transition correction,
   the Wayland precision scroll fix, and the Rune APIs below (macOS IME,
   Wayland wake and frame, macOS launch, `wayland_wm_state` and
-  `reap_closed_wayland_windows`); a winit without them breaks the
-  `candidate-rune` build.
+  `reap_closed_wayland_windows`). A winit without them breaks Venus's Rune
+  build.
 - **Rune APIs:** `c7b36f8a` (eon-yp6vg.47, pinned by eon-yp6vg.57)
   descends from the Wayland precision scroll commit `c1dacc9d` and adds only
   opt-in APIs that Rune calls: macOS IME clauses and reconversion, Wayland
   wake on display reads and client-side frame queries, and macOS launch
-  hooks. Shipping Venus calls none of them. On the macOS default path two
-  things differ from `c1dacc9d`: `validAttributesForMarkedText` advertises
-  `NSUnderline` and `NSMarkedClauseSegment`, and `setMarkedText:` reads the
-  marked text's clauses (`marked_clauses`) into the `CLAUSES` thread-local,
-  which Venus never reads. By the source, Venus's `Ime::Preedit` and
-  `Ime::Commit` payloads are unchanged; the native proof is eon-yp6vg.59
-  and the post-landing mac-proof. A later pin keeps `c7b36f8a` in
-  its ancestry (`git merge-base --is-ancestor`) and repeats the split-axis
+  hooks. Venus code calls none of them and reaches them only through Rune.
+  For the earlier winit host, which called none of them, two things differ
+  on the macOS default path from `c1dacc9d`: `validAttributesForMarkedText`
+  advertises `NSUnderline` and `NSMarkedClauseSegment`, and `setMarkedText:`
+  reads the marked text's clauses (`marked_clauses`) into the `CLAUSES`
+  thread-local, which that host never read. By the source, its
+  `Ime::Preedit` and `Ime::Commit` payloads were unchanged. The native proof
+  is eon-yp6vg.59 and the post-landing mac-proof. A later pin keeps
+  `c7b36f8a` in its ancestry (`git merge-base --is-ancestor`) and repeats the split-axis
   and compact-frame scroll regressions.
 - **Wayland backports for Rune `59471bc8e`:** `f49b5985` (eon-yp6vg.73) is
   `c7b36f8a` plus four Wayland-only commits from Rune's vendored winit, each
@@ -159,8 +161,8 @@ for one zero-payload semantic action without a new dependency or adapter.
   (`WindowExtWayland::wayland_wm_state`, #2283), `current_monitor` skipping
   outputs the compositor removed and waking on output changes (#2409), one
   monitor entry per output (#2634), and
-  `ActiveEventLoopExtWayland::reap_closed_wayland_windows` (#2739). Shipping
-  Venus calls none of the new APIs but runs six changed paths:
+  `ActiveEventLoopExtWayland::reap_closed_wayland_windows` (#2739). The
+  earlier winit host called none of the new APIs but ran six changed paths:
   1. A configure that changes only the decoration mode or the WM
      capabilities counts as a resize. Venus drops the same-size `Resized`
      once initial scale admission is done and the renderer metrics still
@@ -247,8 +249,9 @@ for one zero-payload semantic action without a new dependency or adapter.
 
 ### Accessibility
 
-- **Selected shape:** AccessKit 0.25.2 and accesskit_winit 0.34.2 with the Unix async-io
-  adapter
+- **Selected shape:** AccessKit 0.25.2 through Rune's `accessibility` feature
+  with the Unix async-io adapter (the earlier direct `winit` host through
+  `v0.1.29` used `accesskit_winit` 0.34.2)
 - **Status:** Active
 - **Owner consequence:** Venus derives native accessibility updates from each accepted
   immutable scene without creating another presentation model. The locked Linux
@@ -267,10 +270,14 @@ adapters apply.
 
 ### Native text clipboard
 
-- **Selected shape:** wl-clipboard-rs 0.9.3 on Linux and target-only arboard
+- **Selected shape:** Rune's plain-text clipboard (`rune::clipboard::plain`,
+  [Rune dependency](#rune-dependency)). Venus takes neither wl-clipboard-rs
+  nor arboard directly. The earlier winit host, which releases through
+  `v0.1.29` ship, used wl-clipboard-rs 0.9.3 on Linux and target-only arboard
   3.6.1 on macOS, both with default features disabled
-- **Status:** Active on native Linux Wayland; implemented on unsupported Apple
-  Silicon macOS, with a partial native proof in this repository (`VEN-C16`)
+- **Status:** Active on native Linux Wayland. Implemented on unsupported Apple
+  Silicon macOS, with a partial native proof in this repository on the earlier
+  host (`VEN-C16`)
 - **Owner consequence:** The host reads ordinary clipboard text once after an explicit paste
   shortcut and writes canonical bounded `CopiedText` and `ClipboardWrite` effects through
   Wayland data-control or the general macOS pasteboard. All macOS destinations collapse to
@@ -414,23 +421,16 @@ dependency decision does not establish public-distribution proof.
 - **Exit:** one call site in `src/transport.rs`. Drop the feature if the
   standard library gains a readiness wait or peek on `UnixStream`.
 
-### Rune candidate dependency
+### Rune dependency
 
-- **Selected shape:** an optional `rune` Git dependency behind the
-  non-default `candidate-rune` feature (`eon-yp6vg.7.6`), with
-  `default-features = false` and `features = ["accessibility"]`. The
-  shipping `eon-venus` package, ordinary tests and the other archive
-  producers use the feature-off graph. On Linux and Apple Silicon macOS,
-  `venus-rune-preview` builds the candidate entry for `eon window new
-  --rune-preview` (eon-yp6vg.7.4, eon-yp6vg.71), retiring eon-yp6vg.7.4's
-  Rule 12 exception pending the post-landing `mac-proof` run; macOS stays
-  CLI-only (`Eon.app` remains shipping Venus) and `mac-proof`'s `rune-preview`
-  step verifies packaged lifecycle and capture once executed natively.
-  The Nix graph check resolves the candidate separately. Its first user is the
-  private entry from eon-yp6vg.7.7: the `rune_candidate` module and the
-  `venus-rune-candidate` binary and test, each behind the feature
-  (`required-features` for the binary and test). The single switch
-  (eon-yp6vg.54) removes the feature.
+- **Selected shape:** a required `rune` Git dependency (`eon-yp6vg.7.6`), with
+  `default-features = false` and `features = ["accessibility"]`. Rune is
+  Venus's only native host (eon-yp6vg.54): the `eon-venus` package and its
+  tests build it on Linux and Apple Silicon macOS.
+  `mac-proof`'s `window-lifecycle` step verifies packaged lifecycle and
+  capture once executed natively. Releases through `v0.1.29` ship the earlier
+  winit host. `v0.1.29` also carries Rune at `c22cc2d4` behind the non-default
+  `candidate-rune` feature; `v0.1.28` and earlier have no Rune feature.
   `gpu-recovery-proof` enables the isolated native fault-injection harness.
 - **Source:** `https://github.com/Yazelix/eon-rune` at
   `eb9801aa4ffd961b9068736f1772934255c05655` (tree
@@ -463,8 +463,8 @@ dependency decision does not establish public-distribution proof.
   default (eon-mac-launch-kz4p.59). It takes Command+Q off AppKit's Quit item
   once AppKit runs and again after a post-running `UserEvent` → `RedrawRequested`
   → `UserEvent` turn handoff across `AboutToWait`, after Rune's standard menus
-  settle from a Launch Services launch. No Venus-level macOS Quit run covers the Rune
-  preview yet. Upstream also
+  settle from a Launch Services launch. `mac-proof`'s `window-lifecycle` step
+  drives Venus-level macOS Quit. Upstream also
   owns window geometry reports (#2170) and skips present on a lost device
   (#2401).
   Every Wayland pipe one clipboard worker call reads shares a fixed 5 s
@@ -474,8 +474,8 @@ dependency decision does not establish public-distribution proof.
   inside `applicationWillFinishLaunching:` only when the task starts with the
   default role Launch Services gives the apps it starts, a launch heuristic:
   the timing follows the task's initial role, not how the process was started.
-  A process its parent execs (`venus-rune-candidate` from
-  `eon window new --rune-preview`, and test workers) starts with no role, so it
+  A process its parent execs (`eon-venus` from `eon window new`, and test
+  workers) starts with no role, so it
   makes the window after AppKit finishes launching (eon-octk1); one that
   `execve`s in place keeps whatever role it had. The early window let the
   window server name such a process front before AppKit took the activation.
@@ -523,7 +523,7 @@ dependency decision does not establish public-distribution proof.
   - `tooling`: debug builds keep upstream's tooling paths.
   - `frame-profile`: frame proofs opt in (eon-yp6vg.7.8).
 - **Root patch:** `parley_engine` from the same rev in the root
-  `[patch.crates-io]`. Only the `candidate-rune` graph reaches it. Registry
+  `[patch.crates-io]`. Venus reaches it through Rune. Registry
   `parley_engine 0.12.0` lacks `rune-text`'s `line-dictionaries`, and Cargo
   ignores a dependency's own `[patch]`. The patch moves with the pin. The
   fork's workspace patches have these dispositions:
@@ -532,18 +532,17 @@ dependency decision does not establish public-distribution proof.
   | --- | --- | --- |
   | `parley_engine` | UAX #9 L1, shaping reuse; needed to resolve | root patch, same Git rev |
   | `wgpu-hal` | DXGI/DX12 only | not applied: Windows only |
-  | `naga` | pipeline-constant scope fix | not applied: keep the shared shipping graph |
+  | `naga` | pipeline-constant scope fix | not applied: keep the registry release |
   | `sctk-adwaita` | frame corners and early settings read | not selected in the CSD-free graph |
-  | `accesskit_atspi_common` | AT-SPI item roles | not applied: keep the shared shipping graph |
+  | `accesskit_atspi_common` | AT-SPI item roles | not applied: keep the registry release |
   | `accesskit_windows` | Windows only | not applied |
-  | `winit` | Windows taskbar and placement; macOS IME APIs (`set_ime_text`, `take_ime_clauses`, `take_ime_replacement`); Wayland finger and continuous scroll gain ×12; Wayland WM state, output filtering, monitor dedupe and closed-window reaping; macOS keys after an IME commit (#2763); Wayland text input across seat changes (#2746); macOS swipe buttons | IME APIs and the four Wayland backports applied: root winit `f49b5985` (eon-yp6vg.47/.57/.73) has them. #2763 and #2746 not applied: each changes shipping Venus and needs its own IME proof (eon-yp6vg.84 and eon-yp6vg.85). Swipe buttons not applied (a product decision). Taskbar and placement not applied (Windows only). Scroll gain not applied: root winit `f49b5985` lacks it. Root winit is shared with shipping Venus, so the decision is eon-yp6vg.7.2's |
-  | `accesskit_macos` | `AXHeading`, a main-thread borrow panic guard, text runs past 64 KiB | not applied. A root patch would change shipping Darwin Venus's `accesskit_macos 0.27.2`. Gap for Darwin qualification (eon-yp6vg.58) |
+  | `winit` | Windows taskbar and placement; macOS IME APIs (`set_ime_text`, `take_ime_clauses`, `take_ime_replacement`); Wayland finger and continuous scroll gain ×12; Wayland WM state, output filtering, monitor dedupe and closed-window reaping; macOS keys after an IME commit (#2763); Wayland text input across seat changes (#2746); macOS swipe buttons | IME APIs and the four Wayland backports applied: root winit `f49b5985` (eon-yp6vg.47/.57/.73) has them. #2763 and #2746 not applied: each changes Venus input and needs its own IME proof (eon-yp6vg.84 and eon-yp6vg.85). Swipe buttons not applied (a product decision). Taskbar and placement not applied (Windows only). Scroll gain not applied: root winit `f49b5985` lacks it. The root winit decision is eon-yp6vg.7.2's |
+  | `accesskit_macos` | `AXHeading`, a main-thread borrow panic guard, text runs past 64 KiB | not applied. A root patch would replace Darwin Venus's registry `accesskit_macos 0.27.2`. Gap for Darwin qualification (eon-yp6vg.58) |
 
   `rune-tiny-skia-path` is vendored from the same rev and carries its own
   BSD-3-Clause license.
-- **Lock:** 497 packages. The candidate reevaluates the Rune source packages
-  and adds the preview-only `stacker`/`psm` chain, with
-  `ar_archive_writer`/`object` as host build dependencies. Existing shared
+- **Lock:** 495 packages. Rune's source packages add the `stacker`/`psm`
+  chain, with `ar_archive_writer`/`object` as host build dependencies. Existing shared
   package versions and checksums are preserved. The lock retains unselected
   X11 packages through target-specific dependencies, and since `96d5310f`
   Rune's Android, Windows and Emscripten ones (`accesskit_android`, wgpu's
@@ -588,51 +587,43 @@ dependency decision does not establish public-distribution proof.
   dependency. It is locked but built for no Eon target.
 - **Rust version:** the highest declared `rust-version` among the added
   packages is 1.88 (the parley family and `image 0.25.10`). Rune declares
-  none. The workspace builds the enabled graph with Rust 1.100.0: Venus
-  clippy and tests with `candidate-rune`. The fork's own locked builds and
+  none. The workspace builds Venus with Rust 1.100.0, including its clippy
+  and tests. The fork's own locked builds and
   overlay tests use its pinned Rust 1.99.1. The fork's native Apple Silicon
   qualification used the same toolchain with defaults off and accessibility
   on. It exercised all three hidden acquisition arms with injected misses and
   observed a subsequent hidden draw for each.
   [Native Rune qualification](https://github.com/Yazelix/eon/actions/runs/45128427810).
-- **Feature-off identity:** The locked Venus and workspace trees match the
-  parent with normal/build and normal/build/dev edges on Linux x86_64 and
-  Apple Silicon. The Linux shipping Venus and `eonbase` closure comparison is
-  part of the eon-yp6vg.67 proof. The default Eon package carries the separately
-  built preview.
-- **Enabled graph** (unique packages, normal/build edges): 217 → 295 on
-  Linux and 133 → 219 on Apple Silicon. Linux uses Wayland/Vulkan. Apple
-  Silicon uses AppKit with wgpu Metal and the same published AccessKit
-  dependency as shipping Venus.
-- **Graph guard:** `candidate-rune-graph` checks the selected locked vendor
-  graph per platform. It rejects X11 packages and features, Linux arboard,
-  the Rune defaults that enable unused subsystems, and Adwaita CSD. It
-  requires exactly one winit and one dpi identity from Eon's root winit pin.
-  The Linux candidate entry still requires `WAYLAND_DISPLAY`.
+- **Graph** (unique packages, normal/build edges, measured when Rune was
+  still optional): 217 without Rune and 295 with it on Linux, 133 and 219 on
+  Apple Silicon. Linux uses Wayland/Vulkan. Apple Silicon uses AppKit with
+  wgpu Metal and the published AccessKit dependency.
+- **Graph guard:** `venus-rune-graph` checks Venus's locked vendor graph per
+  platform. It rejects X11 packages and features, `accesskit_winit`, Linux
+  arboard, the Rune defaults that enable unused subsystems, and Adwaita CSD.
+  It requires one identity each for Rune, winit and dpi, with winit and dpi
+  from Eon's root winit pin, and rejects `wl-clipboard-rs` and `arboard` as
+  direct Venus dependencies. On Linux `eon-venus` requires `WAYLAND_DISPLAY`
+  or `WAYLAND_SOCKET`.
   Related work:
   - eon-yp6vg.58 owns the `accesskit_macos` gap.
   - Native input goes through Rune's raw winit event hook into Venus's input
-    policy. The candidate keeps root winit's unscaled Wayland finger and
-    continuous axis deltas, matching shipping Venus. Rune's vendored winit
+    policy. Venus keeps root winit's unscaled Wayland finger and continuous
+    axis deltas, as the earlier winit host did. Rune's vendored winit
     applies a 12× gain to those sources.
-  - Direct native event, caret and plain clipboard bindings are part of the
-    private host. The host cutover from eon-yp6vg.20 removes the temporary
-    plumbing. The candidate caps queued clipboard effects so an outstanding
-    native paste cannot grow the worker queue indefinitely.
+  - Venus's Rune host binds native events, caret and plain clipboard
+    directly. It caps queued clipboard effects so an outstanding native
+    paste cannot grow the worker queue indefinitely.
 - **Version policy:** the pin moves only by a reviewed fork commit on a
   protected branch. Each move updates the `rev` in both manifests and the
   Nix hash, and repeats the lock alignment and the checks above.
 - **Rejected:**
   - Switching the workspace to `fetchCargoVendor`: it changes every Rust
     vendor and the notice tooling's paths.
-  - Copying Rune's other patches to the root: they change shipping
+  - Copying Rune's other patches to the root: they change shipped
     identities.
-  - A default feature, or the feature in shipping `eon-venus`: the host
-    is not qualified yet. The separate preview package leaves shipping Venus
-    unchanged.
-- **Exit:** the single switch (eon-yp6vg.54) replaces the feature with the
-  shipping host, or removes the dependency if the Rune host is dropped. The
-  `parley_engine` root patch goes with it.
+- **Exit:** Rune is Venus's only native host, so removing it means replacing
+  that host. The `parley_engine` root patch goes with it.
 
 ## Measured comparison
 
@@ -692,7 +683,7 @@ which backports the merged upstream `ext-background-effect-v1` implementation:
 200 additions and 30 deletions across eight winit files. The fork also carries
 the AppKit IME guard and the Wayland precision scroll fixes. No new Venus
 dependency, native library, build tool, service, unsafe code, or event-loop
-owner is added. One winit remains shared with `accesskit_winit`.
+owner is added. Venus resolves one winit identity.
 
 The Git workspace resolves `dpi` 0.1.1 instead of registry 0.1.2. The older
 source lacks only the later no-std and inset additions, which neither winit
@@ -722,6 +713,10 @@ the public API only gains those APIs, and the Kotoeri commit methods
 (`insertText:`, `unmarkText`, `doCommandBySelector:`) are unchanged.
 
 ## Native clipboard decision
+
+This decision selected the earlier winit host's clipboard. Venus's Rune host
+uses Rune's plain-text clipboard instead, and `venus-rune-graph` rejects
+wl-clipboard-rs and arboard as direct Venus dependencies.
 
 wl-clipboard-rs 0.9.3 owns the operation the Rust standard library does not
 provide: read and host native plain-text clipboard values through Wayland
@@ -774,9 +769,10 @@ replacement path.
 One pure scene reducer maps canonical complete Orbit frames to immutable,
 revision-tagged quads, exact grapheme runs, cursor data, and accessibility
 inputs. It owns no socket, window, GPU, or terminal handle.
-The native host maps winit events only into `orbit-protocol` values, keeps
-transport outside the renderer, and sends typed wakeups through
-`EventLoopProxy`. The selected shape adds no general async application runtime.
+The Rune host maps native input into `orbit-protocol` terminal messages for
+Orbit and into EONW workspace actions for Eon Runtime, keeps transport outside
+the renderer, and sends typed wakeups through Rune's
+`AppHandle`. The selected shape adds no general async application runtime.
 The same host owns one native clipboard adapter. It reads after an explicit
 paste shortcut and writes the exact `CopiedText` or `ClipboardWrite` effect
 returned by Orbit.

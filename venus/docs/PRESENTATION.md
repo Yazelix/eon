@@ -795,11 +795,14 @@ policy, persistent Venus configuration, background images, plugins, remote or
 web access, packaging, and distribution.
 Blur strength and live blur changes are also outside its scope.
 
-The proved Linux host uses winit, wgpu, glyphon, AccessKit, and wl-clipboard-rs
-with native Wayland and Vulkan. The unsupported Apple Silicon host reuses the
-same renderer/model path with AppKit, AccessKit, Metal, and target-only arboard.
-Its opaque foundation and a bounded clipboard/key slice are partially
-re-proved natively in this repository (`VEN-C16`). Retina-scale redraw,
+Venus hosts its window through Rune on the pinned winit, with wgpu, glyphon,
+and AccessKit. Linux uses native Wayland and Vulkan. The unsupported Apple
+Silicon host reuses the same renderer/model path with AppKit and Metal. Rune
+owns the native plain-text clipboard on both. Releases through `v0.1.29` use
+the earlier winit host, with wl-clipboard-rs on Linux and target-only arboard
+on macOS. The proved Linux host is that earlier host, and the Apple Silicon
+opaque foundation and a bounded clipboard/key slice were partially re-proved
+natively on it in this repository (`VEN-C16`). Retina-scale redraw,
 renderer recovery, Kotoeri and other IMEs, dead keys, held-key repeat, focus
 loss, physical trackpad gesture quality, the PNG-only and oversize-pasteboard
 notices, the OSC 52 write, a host-access failure notice, lifecycle acceptance,

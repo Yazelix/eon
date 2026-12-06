@@ -19,7 +19,8 @@ Orbit runs. Orbit loss and reboot are outside that promise.
 **2. “Why own a renderer?”**
 Venus draws Orbit-authored structured state while Orbit keeps terminal
 authority. We accept responsibility for native text and platform behavior.
-Broader native quality remains unproved; this checkout uses wgpu/winit.
+Broader native quality remains unproved. This source uses wgpu/winit, and
+Venus on `edge` hosts its window through Rune on winit.
 [Chapter 2](02-window-and-renderer.md);
 [venus/docs/CONTRACTS.md:230](../../venus/docs/CONTRACTS.md),
 [venus/Cargo.toml:19](../../venus/Cargo.toml).

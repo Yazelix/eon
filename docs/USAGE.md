@@ -1301,7 +1301,7 @@ line points agents to `eon --skill`.
 | `eon [--dir DIR] [--no-anima]` | Start the window with its first tab's terminal in DIR, with no quick search and no startup animation, or start it on quick search without the animation. `--dir` fails (exit 1) when the window already runs; use `eon tab create --dir DIR` or `eon window new --dir DIR` then |
 | `eon anima [STYLE] [CHILD OPTIONS...]` | Run pinned Anima in the caller's terminal without starting a session; `--help` lists styles and options |
 | `eon run [--dir DIR] [--no-anima] [-- COMMAND...]` | Start a fresh window on quick search, optionally for an exact first command; `--dir` and `--no-anima` as for `eon` |
-| `eon window new [--dir DIR] [--no-anima] [--rune-preview]` | Open an independent Eon window and print its window ID; `--dir` and `--no-anima` as for `eon`. `--rune-preview` (preview) opens it on the Rune preview client on Linux and Apple Silicon macOS (Linux also installs the "Eon (Rune preview)" desktop entry); reattach and `eon window reload` keep that client, and Alt+Shift+N there opens a shipping window. A build without the preview client exits 1 |
+| `eon window new [--dir DIR] [--no-anima]` | Open an independent Eon window and print its window ID; `--dir` and `--no-anima` as for `eon` |
 | `eon window ls [--json]` | List every running window, the default window first: its ID (shortest unique prefix in text), name, Eon version, start time, live terminals (`-` when `state` is not `live`) and whether this `eon` controls it directly. Each window this `eon` cannot stop gets a line saying why. JSON adds the full `id`, `current`, `generation`, `state`, `busy`, `attach`, `stop` and `executable`, with `terminals` and `terminal_inventory` `null` when `state` is not `live` |
 | `eon window attach [ID]` | Present a window after detach (no ID: `default`), through its active controlling Eon build when needed |
 | `eon window stop ID [--json]` | Stop only the selected window's terminals; `--json` prints `[{"window": ID, "results": [...]}]` |
@@ -1310,7 +1310,7 @@ line points agents to `eon --skill`.
 | `eon quit [--json]` | Quit the window of the calling terminal, stopping its terminals; it asks first only while another terminal of the window runs something other than its idle shell, and names those terminals (Files and Git count as idle; an Agent popup follows the same busy rule as pane close); outside Eon, quit the sole full-Eon window, list multiple windows, or refuse when a peer's product is unknown |
 | `eon quit --all [--json]` | Attempt Stop in every identified full-Eon window and report refusals for unidentified peers, as `eon window stop all` does, asking for each eligible window as `eon quit` does |
 | `eon session ls [--json]` | List the window's sessions in order, with each one's local ID, persistent ID (JSON), name, whether it is shown, its tab count, its most urgent agent attention state, and its recency (0 for the shown one, then 1 for the one shown before it, and so on, the Sessions picker's order) |
-| `eon session [--json]` | Inspect the live tab, pane, popup, and terminal mapping, with each terminal's agent attention state, app and name; JSON includes each terminal's full agent attention record and the Codex, Claude and Google quota readings, and the calling terminal in `caller` (null without `EON_TERMINAL`; a `caller` line in human output only when present); JSON `running` holds this window and the other running Eon windows, each with its ID, generation, name, start time, live terminal count and `client` (`shipping`, or `rune-preview` for a `--rune-preview` window; a preview field); JSON `busy` lists the window's busy terminals, each with its session, tab, pane or popup, terminal and name, and `omitted` counts those past 32, with one `busy` line per terminal in human output |
+| `eon session [--json]` | Inspect the live tab, pane, popup, and terminal mapping, with each terminal's agent attention state, app and name; JSON includes each terminal's full agent attention record and the Codex, Claude and Google quota readings, and the calling terminal in `caller` (null without `EON_TERMINAL`; a `caller` line in human output only when present); JSON `running` holds this window and the other running Eon windows, each with its ID, generation, name, start time, live terminal count and `client` (always `shipping`); JSON `busy` lists the window's busy terminals, each with its session, tab, pane or popup, terminal and name, and `omitted` counts those past 32, with one `busy` line per terminal in human output |
 | `eon session registry [ID] [--json]` | Read host registrations without a window; registration alone says nothing about running terminals |
 | `eon session registry set-aside [--json]` | Move an invalid registry aside, unchanged, so the next session starts a fresh one; a valid or absent registry is left alone |
 | `eon session --id ID [--json]` | Inspect that exact member without changing the shown session |
@@ -1634,9 +1634,9 @@ An Eon terminal's supplied PATH initially puts its creation build first as `eon`
 `eon` keeps acting on its own window after you install a newer profile. That
 includes `eon` and `eon window new` typed there, which open that same build;
 open the newer build from the launcher or from a shell outside Eon.
-`eon window reload ID` typed there presents that same build's Venus or Rune
-preview client; to present the newer profile's with the same EONW version, run
-its `eon` by path, such as `~/.nix-profile/bin/eon window reload ID`. A session
+`eon window reload ID` typed there presents that same build's Venus. To
+present the newer profile's with the same EONW version, run its `eon` by path,
+such as `~/.nix-profile/bin/eon window reload ID`. A session
 command from another compatible build still finds the caller's supervisor in
 the inherited namespace. Discovery validates private directories and endpoints,
 has a bounded candidate count and timeout, and refuses ambiguous or incomplete

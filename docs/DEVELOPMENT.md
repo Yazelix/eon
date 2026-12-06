@@ -81,9 +81,8 @@ inside the shell. Switching the value rebuilds the target directory once, and
 backtraces keep file and line but drop module prefixes from function names.
 
 Run `nix develop -c eon-darwin-clippy` from the repository root before review.
-It first checks the root Cargo workspace with default features, then checks
-`eon-venus` with `candidate-rune` enabled. Both passes lint all targets
-for `aarch64-apple-darwin` and treat warnings as errors. The Linux dev shell
+It checks the root Cargo workspace with default features, linting all targets
+for `aarch64-apple-darwin` and treating warnings as errors. The Linux dev shell
 supplies the Darwin Rust standard library. The Apple Silicon dev shell uses
 its native standard library. Pass Cargo options for a single focused check,
 for example `nix develop -c eon-darwin-clippy -p eon-bench`.
@@ -133,12 +132,7 @@ the canonical EONW package. `eon/crates/eon/tests/workspace_control.rs`
 exercises the real Eon binary, aliases and self-launches.
 
 The package's wrapper supplies each component's path in an `EON_*` variable.
-`EON_VENUS_RUNE_PREVIEW` names the `venus-rune-preview` client that
-`eon window new --rune-preview` opens on Linux and Apple Silicon macOS
-(eon-yp6vg.7.4, eon-yp6vg.71); Linux also installs the "Eon (Rune preview)"
-desktop entry. The `accelerando` package check proves that wrapper value and
-that the preview's wrapper sets shipping Venus's environment on both platforms
-(plus both desktop entries on Linux).
+`EON_VENUS` names the packaged `eon-venus`, which every Eon window opens.
 Full-Eon and no-Helix wrappers record their environment changes in
 `share/eon/launch-environment` and pass original values through private
 `EON_LAUNCH_*` entries. Eon consumes these at single-threaded process entry,
@@ -478,11 +472,11 @@ Orbit's refusal of an attaching client that is not Eon, `eon pane read` and
 Accessibility and Screen Recording, captures of Venus's window also check its
 background translucency over the backdrop, a Kitty image, zoom and the
 Shortcuts dialog. Granting either permission takes a click in System
-Settings. `rune-preview`'s `1280×800` resize also uses System Events
+Settings. `window-lifecycle`'s `1280×800` resize also uses System Events
 Automation (Apple Events), which cannot be pre-added in System Settings: macOS
 prompts on the first Apple Event (`mac-proof final` triggers this at start;
 System Settings lists the app only afterwards), and over SSH macOS refuses
-immediately with `-1743` so `rune-preview` skips resize, records
+immediately with `-1743` so `window-lifecycle` skips resize, records
 `resize_error`, and is left for Yu. A step that lacks what it
 needs is skipped and listed for Yu in `summary.txt`. A run whose only non-passing
 steps are these skips passes and reports how many steps were left for Yu; each
@@ -504,11 +498,12 @@ command and the candidate's packaged `eon` and `hx`; the step then types
 private workspace. When the step fails while its window still runs, its log
 ends with the session, each pane's text, the step's processes and, when
 permitted, a capture; a personal Mac's pane text and screen stay out. The main
-CLI/driver scenario runs separately, and `rune-preview` checks packaged
-`eon window new --no-anima --rune-preview` launch, `client: "rune-preview"`,
+CLI/driver scenario runs separately, and `window-lifecycle` checks packaged
+`eon window new --no-anima` launch of `eon-venus` (`client: "shipping"`),
 live scale-1 window capture (`capture-geometry.json`, requesting `1280×800`),
-kill + `attach` and `reload` with terminal liveness, and clean stop (native
-proof pending the post-landing `mac-proof` run). Linux's `macos-app` Nix check builds the
+hosted focus before reload, kill + `attach` and `reload` with terminal
+liveness, attention on Present, native Quit of a busy and an idle window, and
+clean stop (native proof pending the post-landing `mac-proof` run). Linux's `macos-app` Nix check builds the
 icon/resources and tests the native launcher's bounded PATH import; it proves
 no LaunchServices behavior.
 
@@ -526,9 +521,9 @@ Mac. Grant the terminal app Screen Recording (window captures) and
 Accessibility (automatic keys) in System Settings > Privacy & Security;
 the command opens missing grants' panes and asks you to quit and reopen the
 terminal app before rerunning. Automation for System Events (Apple Events
-window resize in `rune-preview`) cannot be pre-added in System Settings: macOS
+window resize in `window-lifecycle`) cannot be pre-added in System Settings: macOS
 prompts on the first Apple Event and lists the app only afterwards (over SSH,
-macOS refuses immediately with `-1743` so `rune-preview` skips resize and
+macOS refuses immediately with `-1743` so `window-lifecycle` skips resize and
 records `resize_error`). `mac-proof final` sends one harmless System Events
 query at start so you can choose Allow while present.
 

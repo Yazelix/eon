@@ -46,12 +46,11 @@ withdraws pointer admission until a compatible frame is drawn.
 
 Confirmed GPU device loss withdraws terminal keys, IME input and keyboard
 paste. The shared application checks the device-loss fact before queuing
-terminal text. Venus's winit host takes that fact from the wgpu device-loss
-callback. The Rune candidate rebuilds Venus in the same window when Rune
-provides a replacement device. Terminal input resumes on a current
-presentation of the selected attachment. A usable device can recover its
-surface. In either host, turn off input lock if active using its configured
-shortcut (Alt+Shift+I by default, Option+Shift+I on macOS). Then use Alt+Shift+D
+terminal text. Venus takes that fact from the device-loss signal on Rune's
+frame and rebuilds in the same window when Rune provides a replacement device.
+Terminal input resumes on a current presentation of the selected attachment.
+A usable device can recover its surface. Turn off input lock if active using
+its configured shortcut (Alt+Shift+I by default, Option+Shift+I on macOS). Then use Alt+Shift+D
 (Option+Shift+D on macOS) to detach and keep the terminals running before
 reopening the window. A workspace close request, including Command+Q on
 macOS, can request Quit and open a confirmation prompt the failed renderer
@@ -105,14 +104,17 @@ that from sending the call again.
 | Surface configure and resize | Resize, scale and redraw | Drawable and backing changes | Driven by applied size and scale only; raw changes withdraw pointer input until a compatible frame is drawn. |
 | Redraw request, pre-present notice and present | Frame callback and `RedrawRequested` | Display invalidation and `RedrawRequested` | One request per pending demand, coalesced by the host; the pre-present notice goes only before an actual present; a drawn frame requests no successor by itself. |
 | Native drag | Move serial, configure, focus and pointer leave | Window drag, move, resize and focus | Issued only from an admitted press, never from motion or configure. |
-| Present attention | `xdg_activation_v1` request; the compositor may focus | Informational attention request (one Dock bounce); neither host activates or unminimizes the window | Issued once per admitted Present; resulting focus or visibility never requests attention. |
+| Present attention | `xdg_activation_v1` request; the compositor may focus | Informational attention request (one Dock bounce); Venus never activates or unminimizes the window | Issued once per admitted Present; resulting focus or visibility never requests attention. |
 | Event-loop wait, exit and close, AppKit menu setup | Wakes for events and deadlines; close and destroy | Run-loop wakes, close, quit and menu dispatch | Waits only for real events or due deadlines and exits once; the menu is set up at startup and Quit still asks for consent. |
 | Accessibility tree, clipboard and link opener | Accessibility activation and actions, selection source events | Accessibility queries and actions, pasteboard | A tree update starts no action; clipboard and link results never repeat their operation. |
 
-Before Venus ships on Rune, the Rune host must keep the same equality at its
-final native setter for the title, pointer icon and input-method settings,
-after any conversion of its own (eon-yp6vg.54); today its own input-method
-sync repeats caret-area writes.
+The Rune host (eon-yp6vg.54) keeps the same equality at its final native
+setter. Venus hands Rune a title or pointer icon only when it differs from
+the last send. Rune's input-method sync, at the pin in
+[CRATES.md](CRATES.md#rune-dependency), sets the permission only on a
+permission change or explicit reset and writes the caret area only when the
+area or scale changes, or after a permission change, an input-method reset,
+`Ime::Enabled` or `Ime::Disabled`.
 
 ### Input lock
 

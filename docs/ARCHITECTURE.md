@@ -27,12 +27,11 @@ seam.
 | Eon | Eon orchestrator | Eon and eonbase assembly, version, defaults, component selection, updates, integration checks, distribution | In-tree subsystems, exact external revisions, and their declared artifacts |
 | Eon (`runtime/`) | Runtime library and EONW | Invocation, terminal lifecycle, session topology, strict configuration parsing, generation identity and canonical EONW codecs | In-tree runtime and canonical codec packages |
 
-Venus's UI host is moving from its native host to Eon's Rune fork
-(`Yazelix/eon-rune`, epic `eon-yp6vg`). Today Rune ships behind the non-default
-`candidate-rune` feature and the `eon window new --rune-preview` window;
-the single switch onto Rune and removal of the native host is `eon-yp6vg.54`.
-See [Rune candidate dependency](../venus/docs/CRATES.md#rune-candidate-dependency)
-for pin, feature, and dependency details.
+Venus hosts its window through Eon's Rune fork (`Yazelix/eon-rune`, epic
+`eon-yp6vg`), which runs on Eon's pinned `winit`. Rune is Venus's only native
+host on `edge` (`eon-yp6vg.54`). Releases through `v0.1.29` use the earlier
+native host. See [Rune dependency](../venus/docs/CRATES.md#rune-dependency)
+for pin and dependency details.
 
 Nova stays independent. Eon may reuse proven ideas from Nova through explicit
 contracts, but the repositories do not share release identity or require each
