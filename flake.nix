@@ -251,6 +251,7 @@
               ./eon/skills/eon/SKILL.md
               ./nix/shell-environment.nix
               ./nix/macos-app.nix
+              ./nix/yazi-preview-folder-lock.patch
               ./launcher
             ]
             # Darwin's eonRust check runs nextest, which reads its test groups here.
@@ -781,6 +782,11 @@
               pname = "yazi";
               inherit (yaziCargo.workspace.package) version;
               src = yazi;
+              # Clear Yazi's preview `folder_lock` when hover clears, changes
+              # while hidden (`ui.hide()`), or resumes so an aborted in-flight
+              # directory preview load can re-issue instead of sticking on
+              # `Loading...` (`eon-r8rn8`).
+              patches = [ ./nix/yazi-preview-folder-lock.patch ];
               cargoLock = {
                 lockFile = "${yazi}/Cargo.lock";
                 outputHashes."ratatui-core-0.1.2" = "sha256-wbbG0PbGolztosfuXzVZ6MvgbDRfp8UqmRjvbCDyZFg=";

@@ -10,6 +10,8 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Files directory previews no longer get stuck on `Loading...` when a startup
+  refresh interrupts the preview (`eon-r8rn8`).
 - `eon agent launch --pane` (fleet/experimental, Eon host only, hidden from
   user `--help`; EON-C40 clauses 5 and 9, `eon-4q2ww`) launches interactive
   builder, reviewer, and lead agents directly into an unfocused pane in the
