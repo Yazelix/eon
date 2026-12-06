@@ -11805,24 +11805,15 @@ mod tests {
                 true,
             ),
             (
-                "[bar]\nwidgets = ['clock', 'version', 'ram']\n",
-                "clock,version,ram",
-                true,
-            ),
-            (
                 "[bar]\nwidgets = ['cpu', 'codex_quota_5h']\n",
                 "cpu,codex_quota_5h",
                 false,
             ),
             ("[bar]\nwidgets = []\n", "", false),
+            // Last, so the release-stage checks below see a visible version.
             (
-                "[bar]\nshow_version = false\n",
-                "codex_quota_5h,codex_quota_7d,claude_quota_5h,claude_quota_7d,claude_quota_scoped,cpu,ram,disk,clock",
-                false,
-            ),
-            (
-                "[bar]\nshow_version = true\n",
-                "codex_quota_5h,codex_quota_7d,claude_quota_5h,claude_quota_7d,claude_quota_scoped,cpu,ram,disk,clock,version",
+                "[bar]\nwidgets = ['clock', 'version', 'ram']\n",
+                "clock,version,ram",
                 true,
             ),
         ] {
@@ -12018,11 +12009,6 @@ mod tests {
             ),
             ("[bar]\nwidgets = [1]\n", "invalid type", true),
             ("[bar]\nwidgets = 'ram'\n", "invalid type", true),
-            (
-                "[bar]\nshow_version = 'no'\n",
-                "bar.show_version must be true or false",
-                true,
-            ),
             (
                 "[bar]\nram_warning_percent = 0\n",
                 "bar.ram_warning_percent must be from 1 through 100",

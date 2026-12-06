@@ -8944,10 +8944,6 @@ fn invalid_presentation_configuration_precedes_supervisor_generation_and_childre
     );
 
     for (source, field) in [
-        (
-            "[bar]\nshow_version = 'no'\n",
-            "bar.show_version must be true or false",
-        ),
         ("[bar]\nwidgets = ['cpu', 'cpu']\n", "repeats"),
         (
             "[terminal]\nbackground_opacity = 1.01\n",

@@ -1,0 +1,13 @@
+# Settings v0.2.0 loads with a warning instead of failing: an unknown key and
+# table, unknown bar widget names, and a popup on a key reserved for moving
+# focus.
+
+[bar]
+widgets = ["codex_quota", "cpu", "future_quota"]
+future_level = 1
+
+[future]
+enabled = true
+
+[popups.git]
+keybinding = "Alt+K"

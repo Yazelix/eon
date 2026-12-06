@@ -66,7 +66,7 @@ fn main() -> ExitCode {
         platform: eon_manifest::target().map(Into::into),
     };
     if update::wanted(&arguments) {
-        return ExitCode::from(update::run(&arguments, invoked(), &inputs.defaults));
+        return ExitCode::from(update::run(&arguments, invoked()));
     }
     if product_cli
         && arguments.get(1).is_some_and(|command| command == "doctor")

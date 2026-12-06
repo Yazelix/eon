@@ -52,13 +52,6 @@ struct EonConfig {
     popups: BTreeMap<String, PopupEntrySettings>,
     #[serde(flatten)]
     unknown: BTreeMap<String, toml::Value>,
-    /// The deprecated keys read through `ALIASES`, each with whether its
-    /// replacement was also set and so won.
-    #[serde(skip)]
-    deprecated: Vec<(&'static Alias, bool)>,
-    /// The renamed tables found and ignored through `TOMBSTONES`.
-    #[serde(skip)]
-    tombstoned: Vec<&'static Tombstone>,
 }
 
 impl EonConfig {
@@ -114,7 +107,7 @@ pub struct UpdateSettings {
 
 /// The configured installation target, read without preparing directories or a window.
 /// The product update helper owns its package-manager policy.
-pub fn update_target(defaults: &Defaults, explicit: bool) -> Result<UpdateSettings, String> {
+pub fn update_target(explicit: bool) -> Result<UpdateSettings, String> {
     if ["EON_CONFIG_HOME", "XDG_CONFIG_HOME", "HOME"]
         .iter()
         .all(|name| nonempty_environment_path(name).is_none())
@@ -122,9 +115,7 @@ pub fn update_target(defaults: &Defaults, explicit: bool) -> Result<UpdateSettin
         return Ok(UpdateSettings::default());
     }
     let root = super::supervisor::configuration_directory()?;
-    read_config(&root, defaults, None)?
-        .updates
-        .resolve(explicit)
+    read_config(&root, None)?.updates.resolve(explicit)
 }
 
 /// Whether any installation target key is present, before another build validates settings.
@@ -314,7 +305,7 @@ pub(crate) fn bar(
     defaults: &Defaults,
     log: Option<&DiagnosticLog>,
 ) -> Result<Bar, String> {
-    resolve_bar(read_config(root, defaults, log)?.bar, defaults)
+    resolve_bar(read_config(root, log)?.bar, defaults)
 }
 
 /// `bar.{key}`, when set, as a whole number within `range`.
@@ -1029,7 +1020,8 @@ fn schema_keys(defaults: &Defaults) -> Result<Vec<ConfigKey>, String> {
                     key.takes_effect = &["next-supervisor-start", "next-edit"];
                 }
                 if key.eon_owned {
-                    key.rules.push("Eon controls this field; overrides retain the existing rejection or ignore policy.".into());
+                    key.rules
+                        .push("Eon controls this field; overriding values are rejected.".into());
                 }
                 keys.push(key);
             }
@@ -1253,8 +1245,6 @@ fn all_defaults_config(defaults: &Defaults) -> Result<serde_json::Value, String>
         },
         popups,
         unknown: BTreeMap::new(),
-        deprecated: Vec::new(),
-        tombstoned: Vec::new(),
     };
     // Preserve f32 values' short decimal representation in both formats.
     let config = serde_json::to_string(&config).map_err(|error| error.to_string())?;
@@ -1465,7 +1455,7 @@ pub(crate) fn editor_setting(
     defaults: &Defaults,
     log: Option<&DiagnosticLog>,
 ) -> Result<Option<Vec<String>>, String> {
-    resolve_editor(read_config(root, defaults, log)?.editor, defaults)
+    resolve_editor(read_config(root, log)?.editor, defaults)
 }
 
 fn resolve_editor(
@@ -1521,7 +1511,7 @@ pub(crate) fn prepare_edit(
         code: "edit-command".into(),
         detail,
     };
-    let config = read_config(root, defaults, log).map_err(command_error)?;
+    let config = read_config(root, log).map_err(command_error)?;
     let popup = available
         && config.editor.open_in.unwrap_or(defaults.editor_open_in) == EditorOpenIn::Popup
         && config.popups.get("editor").and_then(|popup| popup.enabled) != Some(false)
@@ -1624,7 +1614,7 @@ pub(crate) fn startup_animation(
     defaults: &Defaults,
     log: Option<&DiagnosticLog>,
 ) -> Result<Option<StartupAnimation>, String> {
-    resolve_animation(read_config(root, defaults, log)?.anima, defaults)
+    resolve_animation(read_config(root, log)?.anima, defaults)
 }
 
 fn resolve_animation(
@@ -1658,7 +1648,7 @@ pub(crate) fn warning_close_last_tab(
     defaults: &Defaults,
     log: Option<&DiagnosticLog>,
 ) -> Result<bool, String> {
-    Ok(read_config(root, defaults, log)?
+    Ok(read_config(root, log)?
         .session
         .warning_close_last_tab
         .unwrap_or(defaults.warning_close_last_tab))
@@ -1669,7 +1659,7 @@ pub(crate) fn animate_working_badge(
     defaults: &Defaults,
     log: Option<&DiagnosticLog>,
 ) -> Result<bool, String> {
-    Ok(read_config(root, defaults, log)?
+    Ok(read_config(root, log)?
         .session
         .animate_working_badge
         .unwrap_or(defaults.animate_working_badge))
@@ -1680,7 +1670,7 @@ pub(crate) fn number_keys(
     defaults: &Defaults,
     log: Option<&DiagnosticLog>,
 ) -> Result<bool, String> {
-    Ok(read_config(root, defaults, log)?
+    Ok(read_config(root, log)?
         .session
         .number_keys
         .unwrap_or(defaults.number_keys))
@@ -1691,7 +1681,7 @@ pub(super) fn attention_settings(
     defaults: &Defaults,
     log: Option<&DiagnosticLog>,
 ) -> Result<(bool, AttentionNotifications), String> {
-    let config = read_config(root, defaults, log)?;
+    let config = read_config(root, log)?;
     Ok((
         config.sidebar.enabled.unwrap_or(defaults.sidebar_enabled),
         AttentionNotifications {
@@ -1709,7 +1699,7 @@ pub(crate) fn agents(
     defaults: &Defaults,
     log: Option<&DiagnosticLog>,
 ) -> Result<Agents, String> {
-    resolve_agents(read_config(root, defaults, log)?.agents, defaults)
+    resolve_agents(read_config(root, log)?.agents, defaults)
 }
 
 fn resolve_agents(settings: AgentSettings, defaults: &Defaults) -> Result<Agents, String> {
@@ -1741,7 +1731,7 @@ pub(crate) fn terminal_presentation(
     defaults: &Defaults,
     log: Option<&DiagnosticLog>,
 ) -> Result<TerminalConfig, String> {
-    let config = read_config(root, defaults, log)?;
+    let config = read_config(root, log)?;
     resolve_terminal(config.terminal, config.panels, defaults)
 }
 
@@ -1851,7 +1841,7 @@ pub(crate) fn popup_catalog(
     defaults: &Defaults,
     log: Option<&DiagnosticLog>,
 ) -> Result<PopupCatalog, String> {
-    let config = read_config(root, defaults, log)?;
+    let config = read_config(root, log)?;
     resolve_popups(config.popups, config.keys, defaults)
 }
 
@@ -1882,32 +1872,27 @@ fn resolve_popups(
     let mut configured = Vec::new();
     for builtin in &defaults.popups.entries {
         let id = builtin.id.as_str();
-        let mut settings = popups.remove(id).unwrap_or_default();
-        // Every tab's Files pair is the packaged, enabled, keep-alive Yazi; a pending
-        // tab starts on it (EON-C18). `config_warnings` names each setting ignored here.
-        let ignored = id == "files" || builtin.command == PopupCommand::Editor;
-        if popup_field_owned(id, "command", defaults) {
-            if ignored {
-                settings.command = None;
-            } else if settings.command.is_some() {
-                return Err(format!("popups.{id}.command is Eon-owned"));
-            }
+        let settings = popups.remove(id).unwrap_or_default();
+        // Project and Files are the tab's required pair (EON-C18); Editor runs
+        // `[editor] command` and keeps running (EON-C10).
+        let owned = |field| popup_field_owned(id, field, defaults);
+        if owned("command") && settings.command.is_some() {
+            return Err(format!("popups.{id}.command is Eon-owned"));
         }
-        if popup_field_owned(id, "enabled", defaults) {
-            if id == "files" {
-                settings.enabled = None;
-            } else if settings.enabled == Some(false) {
-                return Err(
-                    "popups.project.enabled cannot disable Eon's required quick search".into(),
-                );
-            }
+        if owned("enabled") && settings.enabled == Some(false) {
+            return Err(format!(
+                "popups.{id}.enabled cannot disable a required popup"
+            ));
         }
-        if popup_field_owned(id, "keep_alive", defaults) {
-            if ignored {
-                settings.keep_alive = None;
-            } else if settings.keep_alive == Some(true) {
-                return Err(format!("popups.{id}.keep_alive must remain false"));
-            }
+        if owned("keep_alive")
+            && settings
+                .keep_alive
+                .is_some_and(|keep| keep != builtin.keep_alive)
+        {
+            return Err(format!(
+                "popups.{id}.keep_alive must remain {}",
+                builtin.keep_alive
+            ));
         }
         if settings.enabled == Some(false) {
             continue;
@@ -2172,7 +2157,7 @@ pub(crate) fn prepare_popup_command(
 ) -> Result<PreparedCommand, String> {
     if *command == PopupCommand::Editor {
         return prepare_editor(
-            read_config(config, defaults, log)?.editor,
+            read_config(config, log)?.editor,
             defaults,
             programs,
             directory,
@@ -2188,8 +2173,7 @@ pub(crate) fn prepare_popup_command(
         PopupCommand::Editor => unreachable!("Editor was resolved above"),
         // An unavailable or unresolved editor fails the edit; nothing falls back to Helix.
         PopupCommand::Edit(file) => {
-            let mut argv =
-                editor_from_settings(read_config(config, defaults, log)?.editor, defaults)?;
+            let mut argv = editor_from_settings(read_config(config, log)?.editor, defaults)?;
             argv.push(file.clone());
             argv
         }
@@ -2597,10 +2581,9 @@ pub(crate) fn command(
     // keys in its log; stderr here is that terminal's scrollback. Every other launch warns.
     let warned = env::var_os(CONFIG_WARNED_VARIABLE).is_some();
     let shell = match tool {
-        Tool::Nu | Tool::Bash if warned => Some(shell_config(
-            parse_config(config, defaults)?.shell,
-            defaults,
-        )?),
+        Tool::Nu | Tool::Bash if warned => {
+            Some(shell_config(parse_config(config)?.shell, defaults)?)
+        }
         Tool::Nu | Tool::Bash => Some(read_shell_config(config, defaults, None)?),
         _ => None,
     };
@@ -2699,7 +2682,7 @@ fn read_shell_config(
     defaults: &Defaults,
     log: Option<&DiagnosticLog>,
 ) -> Result<ShellConfig, String> {
-    shell_config(read_config(root, defaults, log)?.shell, defaults)
+    shell_config(read_config(root, log)?.shell, defaults)
 }
 
 fn shell_config(settings: ShellSettings, defaults: &Defaults) -> Result<ShellConfig, String> {
@@ -2721,133 +2704,11 @@ fn shell_config(settings: ShellSettings, defaults: &Defaults) -> Result<ShellCon
     Ok(shell)
 }
 
-/// A configuration key a release deprecated, read as its replacement without
-/// rewriting the file (eon-c8ytm). An entry may go, with its corpus fixtures,
-/// only once the migration floor is above `deprecated_in`, never while it
-/// equals it.
-#[derive(Debug)]
-struct Alias {
-    old: &'static str,
-    new: &'static str,
-    /// The release that first warned about, or stopped accepting, `old`.
-    deprecated_in: &'static str,
-    /// The value for `new` given the value of `old`, or `None` to drop `old`
-    /// without a replacement.
-    translate: fn(&toml::Value, &Defaults) -> Result<Option<toml::Value>, String>,
-}
-
-#[rustfmt::skip]
-const ALIASES: &[Alias] = &[
-    Alias { old: "bar.show_version", new: "bar.widgets", deprecated_in: "v0.1.2", translate: show_version },
-];
-
-/// A configuration table a release renamed. The old table has no effect and
-/// warns once, naming its replacement, rather than being read as an alias
-/// (docs/AGENT-RULES.md#configurability). An entry goes with its corpus
-/// fixture under the same migration floor rule as `Alias`.
-#[derive(Debug)]
-struct Tombstone {
-    old: &'static str,
-    new: &'static str,
-    /// The release that stopped reading `old`.
-    renamed_in: &'static str,
-}
-
-#[rustfmt::skip]
-const TOMBSTONES: &[Tombstone] = &[
-    Tombstone { old: "workspace", new: "session", renamed_in: "v0.1.20" },
-    Tombstone { old: "popups.workspaces", new: "popups.sessions", renamed_in: "v0.1.20" },
-];
-
-/// Removes each tombstoned table from `table` and returns those it found.
-fn remove_tombstoned(table: &mut toml::Table) -> Vec<&'static Tombstone> {
-    TOMBSTONES
-        .iter()
-        .filter(|tombstone| {
-            let (path, name) = tombstone
-                .old
-                .rsplit_once('.')
-                .unwrap_or(("", tombstone.old));
-            let mut parent = Some(&mut *table);
-            for part in path.split('.').filter(|part| !part.is_empty()) {
-                parent = parent
-                    .and_then(|table| table.get_mut(part))
-                    .and_then(|value| value.as_table_mut());
-            }
-            parent.is_some_and(|table| table.remove(name).is_some())
-        })
-        .collect()
-}
-
-/// `show_version = false` hid the version badge, which `[bar] widgets` now lists.
-fn show_version(value: &toml::Value, defaults: &Defaults) -> Result<Option<toml::Value>, String> {
-    let shown = value
-        .as_bool()
-        .ok_or("bar.show_version must be true or false")?;
-    let widgets = defaults.bar_widgets.iter().copied();
-    Ok(Some(
-        widgets
-            .filter(|widget| shown || *widget != "version")
-            .collect::<Vec<_>>()
-            .into(),
-    ))
-}
-
-/// Reads each deprecated key in `table` as its replacement, unless the
-/// replacement is set too, and returns the aliases it applied. A value that
-/// cannot be translated fails even when the replacement wins.
-fn translate_deprecated<'a>(
-    table: &mut toml::Table,
-    aliases: &'a [Alias],
-    defaults: &Defaults,
-) -> Result<Vec<(&'a Alias, bool)>, String> {
-    // The table holding a dotted key, creating missing tables when `create`.
-    fn parent<'a>(
-        mut table: &'a mut toml::Table,
-        key: &'static str,
-        create: bool,
-    ) -> Option<(&'a mut toml::Table, &'static str)> {
-        let (path, name) = key.rsplit_once('.').unwrap_or(("", key));
-        for part in path.split('.').filter(|part| !part.is_empty()) {
-            if create {
-                table
-                    .entry(part)
-                    .or_insert_with(|| toml::Table::new().into());
-            }
-            table = table.get_mut(part)?.as_table_mut()?;
-        }
-        Some((table, name))
-    }
-    let mut applied = Vec::new();
-    for alias in aliases {
-        let Some(value) =
-            parent(table, alias.old, false).and_then(|(table, name)| table.remove(name))
-        else {
-            continue;
-        };
-        let value = (alias.translate)(&value, defaults)?;
-        let replaced =
-            parent(table, alias.new, false).is_some_and(|(table, name)| table.contains_key(name));
-        if !replaced
-            && let Some(value) = value
-            && let Some((table, name)) = parent(table, alias.new, true)
-        {
-            table.insert(name.into(), value);
-        }
-        applied.push((alias, replaced));
-    }
-    Ok(applied)
-}
-
-/// Parses the configuration and warns once per unknown, deprecated or renamed key:
+/// Parses the configuration and warns once per unknown key:
 /// through `log`, which remembers what it has noted, else on stderr.
-fn read_config(
-    root: &Path,
-    defaults: &Defaults,
-    log: Option<&DiagnosticLog>,
-) -> Result<EonConfig, String> {
-    let config = parse_config(root, defaults)?;
-    for warning in config_warnings(&config, &root.join(CONFIG_FILE), defaults) {
+fn read_config(root: &Path, log: Option<&DiagnosticLog>) -> Result<EonConfig, String> {
+    let config = parse_config(root)?;
+    for warning in config_warnings(&config, &root.join(CONFIG_FILE)) {
         if let Some(log) = log {
             log.note_once(&warning);
         } else {
@@ -2862,7 +2723,7 @@ type ConfigurationError = (&'static str, String);
 pub(super) fn check_configuration(
     defaults: &Defaults,
 ) -> (Result<PathBuf, String>, Result<(), ConfigurationError>) {
-    let (path, config) = read_configuration_for_check(defaults);
+    let (path, config) = read_configuration_for_check();
     let result = config.and_then(|config| {
         validate_config(config, path.as_ref().unwrap(), defaults)
             .map_err(|detail| ("invalid-configuration", detail))
@@ -2882,10 +2743,10 @@ pub struct DiagnosticConfiguration {
 
 pub fn diagnostic_configuration(inputs: &super::cli::Inputs) -> DiagnosticConfiguration {
     let defaults = &inputs.defaults;
-    let (path, config) = read_configuration_for_check(defaults);
+    let (path, config) = read_configuration_for_check();
     if let Ok(config) = config {
         let path = path.as_ref().unwrap();
-        let warnings = config_warnings(&config, path, defaults);
+        let warnings = config_warnings(&config, path);
         let editor = editor_from_settings(config.editor.clone(), defaults);
         let editor_available = match (editor, env::current_dir()) {
             (Ok(argv), Ok(directory)) => {
@@ -2924,9 +2785,7 @@ pub fn diagnostic_configuration(inputs: &super::cli::Inputs) -> DiagnosticConfig
     }
 }
 
-fn read_configuration_for_check(
-    defaults: &Defaults,
-) -> (
+fn read_configuration_for_check() -> (
     Result<PathBuf, String>,
     Result<EonConfig, ConfigurationError>,
 ) {
@@ -2937,40 +2796,20 @@ fn read_configuration_for_check(
             .map_err(|detail| ("unreadable-configuration", detail.clone()))?;
         let source =
             read_configuration(path).map_err(|detail| ("unreadable-configuration", detail))?;
-        parse_configuration_text(&source, path, defaults)
-            .map_err(|detail| ("invalid-configuration", detail))
+        parse_configuration_text(&source, path).map_err(|detail| ("invalid-configuration", detail))
     })();
     (path, result)
 }
 
-/// One warning per unknown, deprecated or renamed key of the configuration read from `path`,
+/// One warning per unknown key of the configuration read from `path`,
 /// and per popup it configures on a focus key.
-fn config_warnings(config: &EonConfig, path: &Path, defaults: &Defaults) -> Vec<String> {
+fn config_warnings(config: &EonConfig, path: &Path) -> Vec<String> {
     let path = path.to_string_lossy();
     let path = path.escape_debug();
     let unknown = config.unknown_keys().into_iter().map(|key| {
         format!(
             "eon: ignoring unknown setting {} in {path}",
             key.escape_debug()
-        )
-    });
-    let deprecated = config.deprecated.iter().map(|(alias, replaced)| {
-        if *replaced {
-            format!(
-                "eon: ignoring deprecated setting {} in {path}; {} is set",
-                alias.old, alias.new
-            )
-        } else {
-            format!(
-                "eon: {} in {path} is deprecated since {}; use {}",
-                alias.old, alias.deprecated_in, alias.new
-            )
-        }
-    });
-    let tombstoned = config.tombstoned.iter().map(|tombstone| {
-        format!(
-            "eon: ignoring [{}] in {path}: renamed to [{}] in {}",
-            tombstone.old, tombstone.new, tombstone.renamed_in
         )
     });
     let widgets = config
@@ -2980,47 +2819,9 @@ fn config_warnings(config: &EonConfig, path: &Path, defaults: &Defaults) -> Vec<
         .flatten()
         .filter(|name| !bar_widget(name))
         .map(|name| format!("eon: ignoring unknown bar.widgets name {name:?} in {path}"));
-    // Files is always the packaged Yazi (EON-C18), which earlier releases let a
-    // configuration replace, disable or stop when hidden.
-    let files = config.popups.get("files").into_iter().flat_map(|settings| {
-        [
-            settings.command.is_some().then_some("command"),
-            (settings.enabled == Some(false)).then_some("enabled"),
-            (settings.keep_alive == Some(false)).then_some("keep_alive"),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|key| popup_field_owned("files", key, defaults))
-        .map(|key| {
-            format!(
-                "eon: ignoring popups.files.{key} in {path}: Files is Eon's packaged Yazi; move a custom Yazi to its own popup, such as [popups.yazi] command = [\"eon-yazi\"]"
-            )
-        })
-    });
-    let editor = defaults
-        .popups
-        .entries
-        .iter()
-        .find(|entry| entry.command == PopupCommand::Editor)
-        .and_then(|entry| config.popups.get(&entry.id).map(|settings| (&entry.id, settings)))
-        .into_iter()
-        .flat_map(|(id, settings)| {
-            [
-                settings.command.is_some().then_some("command"),
-                settings.keep_alive.is_some().then_some("keep_alive"),
-            ]
-            .into_iter()
-            .flatten()
-            .filter(move |key| popup_field_owned(id, key, defaults))
-            .map(|key| {
-                format!(
-                    "eon: ignoring popups.editor.{key} in {path}: Editor keeps running and uses [editor] command"
-                )
-            })
-        });
     let focus = config.popups.iter().filter_map(|(id, settings)| {
         let keybinding = settings.keybinding.as_deref()?;
-        ((settings.enabled != Some(false) || id == "files")
+        (settings.enabled != Some(false)
             && parse_shortcut("", keybinding).is_ok_and(|shortcut| {
                 popup_policy(shortcut.modifiers, &shortcut.key) == PopupPolicy::Focus
             }))
@@ -3032,21 +2833,13 @@ fn config_warnings(config: &EonConfig, path: &Path, defaults: &Defaults) -> Vec<
             )
         })
     });
-    unknown
-        .chain(widgets)
-        .chain(deprecated)
-        .chain(tombstoned)
-        .chain(files)
-        .chain(editor)
-        .chain(focus)
-        .collect()
+    unknown.chain(widgets).chain(focus).collect()
 }
 
-/// Parses the configuration, reading deprecated keys as their replacements
-/// and dropping tombstoned tables, without warning about any of them.
-fn parse_config(root: &Path, defaults: &Defaults) -> Result<EonConfig, String> {
+/// Parses the configuration without warning about unknown keys.
+fn parse_config(root: &Path) -> Result<EonConfig, String> {
     let path = root.join(CONFIG_FILE);
-    parse_configuration_text(&read_configuration(&path)?, &path, defaults)
+    parse_configuration_text(&read_configuration(&path)?, &path)
 }
 
 /// Read without creating directories; a missing file selects the build's defaults.
@@ -3069,7 +2862,7 @@ pub(super) fn read_number_keys(
     defaults: &Defaults,
 ) -> Result<bool, (&'static str, String)> {
     let source = read_configuration(path).map_err(|detail| ("unreadable-configuration", detail))?;
-    let config = parse_configuration_text(&source, path, defaults)
+    let config = parse_configuration_text(&source, path)
         .map_err(|detail| ("invalid-configuration", detail))?;
     let number_keys = config.session.number_keys.unwrap_or(defaults.number_keys);
     config.validate(defaults).map_err(|error| {
@@ -3097,8 +2890,8 @@ pub fn configuration_warnings(
     path: &Path,
     defaults: &Defaults,
 ) -> Result<Vec<String>, String> {
-    let config = parse_configuration_text(source, path, defaults)?;
-    let warnings = config_warnings(&config, path, defaults);
+    let config = parse_configuration_text(source, path)?;
+    let warnings = config_warnings(&config, path);
     validate_config(config, path, defaults)?;
     Ok(warnings)
 }
@@ -3109,35 +2902,9 @@ fn validate_config(config: EonConfig, path: &Path, defaults: &Defaults) -> Resul
         .map_err(|error| invalid_configuration_error(path, error))
 }
 
-fn parse_configuration_text(
-    source: &str,
-    path: &Path,
-    defaults: &Defaults,
-) -> Result<EonConfig, String> {
-    let invalid = |error: String| invalid_configuration_error(path, error);
-    let mut table: toml::Table =
-        toml::from_str(source).map_err(|error: toml::de::Error| invalid(error.to_string()))?;
-    // A tombstoned table goes before any typed read, so nothing in it can fail.
-    let tombstoned = remove_tombstoned(&mut table);
-    // Parsing the text keeps each error's line and column; a deprecated key
-    // lands among the unknown keys until the translation below replaces it.
-    let parsed: Option<EonConfig> = if tombstoned.is_empty() {
-        Some(toml::from_str(source).map_err(|error: toml::de::Error| invalid(error.to_string()))?)
-    } else {
-        None
-    };
-    let deprecated = translate_deprecated(&mut table, ALIASES, defaults).map_err(invalid)?;
-    let mut config = match parsed {
-        Some(config) if deprecated.is_empty() => config,
-        // A dropped or translated key leaves the table to read, whose errors
-        // have no line or column.
-        _ => table
-            .try_into()
-            .map_err(|error: toml::de::Error| invalid(error.to_string()))?,
-    };
-    config.deprecated = deprecated;
-    config.tombstoned = tombstoned;
-    Ok(config)
+fn parse_configuration_text(source: &str, path: &Path) -> Result<EonConfig, String> {
+    toml::from_str(source)
+        .map_err(|error: toml::de::Error| invalid_configuration_error(path, error))
 }
 
 fn prepend_path(prefix: &Path, path: Option<&OsStr>, owner: &str) -> Result<OsString, String> {
@@ -3190,9 +2957,8 @@ mod tests {
         }
         fn warnings(&self) -> Vec<String> {
             super::config_warnings(
-                &super::parse_config(&self.root, &self.defaults).unwrap(),
+                &super::parse_config(&self.root).unwrap(),
                 Path::new("config.toml"),
-                &self.defaults,
             )
         }
         fn bar(&self) -> Result<super::Bar, String> {
@@ -3367,8 +3133,8 @@ mod tests {
             assert_eq!(editable, expected);
             let source = toml::to_string(&document).unwrap();
             let path = Path::new("/absent/config.toml");
-            let parsed = super::parse_configuration_text(&source, path, &defaults).unwrap();
-            assert!(super::config_warnings(&parsed, path, &defaults).is_empty());
+            let parsed = super::parse_configuration_text(&source, path).unwrap();
+            assert!(super::config_warnings(&parsed, path).is_empty());
             // Both installation targets cannot coexist, but every key must parse.
             document["updates"]
                 .as_object_mut()
@@ -3392,7 +3158,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            error.contains("cannot disable Eon's required quick search"),
+            error.contains("popups.project.enabled cannot disable a required popup"),
             "{error}"
         );
     }
@@ -3424,8 +3190,7 @@ mod tests {
     fn input_lock_resolves_modified_chords_and_refuses_effective_collisions() {
         let defaults = crate::fixtures::inputs().defaults;
         let resolve = |source: &str| {
-            let config =
-                super::parse_configuration_text(source, Path::new("config.toml"), &defaults)?;
+            let config = super::parse_configuration_text(source, Path::new("config.toml"))?;
             super::resolve_popups(config.popups, config.keys, &defaults)
         };
         assert_eq!(resolve("").unwrap().input_lock, defaults.popups.input_lock);
@@ -3475,7 +3240,7 @@ mod tests {
                     .find(|key| key.path == format!("popups.<id>.{field}"))
                     .unwrap()
             };
-            let parsed = super::parse_configuration_text(&source, path, &defaults).unwrap();
+            let parsed = super::parse_configuration_text(&source, path).unwrap();
             let resolved = super::resolve_popups(parsed.popups, parsed.keys, &defaults).unwrap();
             let popup = resolved.entries.iter().find(|popup| popup.id == id);
             assert_eq!(key("enabled").default, serde_json::json!(popup.is_some()));
@@ -3605,8 +3370,8 @@ mod tests {
             let source = toml::to_string(&document).unwrap();
             let path = Path::new("/absent/config.toml");
             super::validate_configuration_text(&source, path, &defaults).and_then(|()| {
-                let parsed = super::parse_configuration_text(&source, path, &defaults)?;
-                let warnings = super::config_warnings(&parsed, path, &defaults);
+                let parsed = super::parse_configuration_text(&source, path)?;
+                let warnings = super::config_warnings(&parsed, path);
                 if warnings.is_empty() {
                     Ok(())
                 } else {
@@ -3725,7 +3490,7 @@ mod tests {
         ] {
             super::validate_configuration_text(source, &path, &defaults).unwrap();
         }
-        assert!(super::parse_config(&root, &defaults).is_err());
+        assert!(super::parse_config(&root).is_err());
         fs::write(&path, "").unwrap();
         for (source, key) in [
             (
@@ -4105,7 +3870,7 @@ mod tests {
             );
             fs::write(printed.join("config.toml"), toml).unwrap();
             assert!(
-                super::read_config(&printed, &defaults, None)
+                super::read_config(&printed, None)
                     .unwrap()
                     .unknown_keys()
                     .is_empty()
@@ -4123,7 +3888,7 @@ mod tests {
                     attention_settings(root, &defaults, None).unwrap(),
                     super::agents(root, &defaults, None).unwrap(),
                     super::editor_setting(root, &defaults, None).unwrap(),
-                    super::read_config(root, &defaults, None)
+                    super::read_config(root, None)
                         .unwrap()
                         .editor
                         .kind
@@ -4140,11 +3905,8 @@ mod tests {
         root: &Path,
         defaults: &super::Defaults,
     ) -> Result<(serde_json::Value, Vec<String>), String> {
-        let warnings = super::config_warnings(
-            &super::parse_config(root, defaults)?,
-            Path::new("config.toml"),
-            defaults,
-        );
+        let warnings =
+            super::config_warnings(&super::parse_config(root)?, Path::new("config.toml"));
         let bar = super::bar(root, defaults, None)?;
         let agents = super::agents(root, defaults, None)?;
         let anima = startup_animation(root, defaults, None)?;
@@ -4161,7 +3923,7 @@ mod tests {
             bar_load: bar.load,
             bar_gpu_interval_seconds: bar.gpu_interval_seconds,
             // The configured path, as `eon config defaults` prints it, not its expansion.
-            bar_disk_path: super::read_config(root, defaults, None)?
+            bar_disk_path: super::read_config(root, None)?
                 .bar
                 .disk_path
                 .map_or(defaults.bar_disk_path, |path| {
@@ -4186,11 +3948,11 @@ mod tests {
                         .collect::<Box<[_]>>(),
                 )
             }),
-            editor_kind: super::read_config(root, defaults, None)?
+            editor_kind: super::read_config(root, None)?
                 .editor
                 .kind
                 .unwrap_or(defaults.editor_kind),
-            editor_open_in: super::read_config(root, defaults, None)?
+            editor_open_in: super::read_config(root, None)?
                 .editor
                 .open_in
                 .unwrap_or(defaults.editor_open_in),
@@ -4211,7 +3973,7 @@ mod tests {
     /// The migration floor: the oldest release whose configuration and durable
     /// state Eon keeps reading. Migration code and corpus fixtures below it may be
     /// deleted.
-    const MIGRATION_FLOOR: &str = "v0.1.1";
+    const MIGRATION_FLOOR: &str = "v0.2.0";
 
     // Fails when a configuration that an earlier release at or above the migration
     // floor accepted stops loading or changes meaning (eon-c8ytm). Each
@@ -4369,7 +4131,7 @@ nested = { value = true }
             "g1-0123456789abcdef0123456789abcdef",
             "workspace",
         );
-        let config = super::read_config(&f.root, &f.defaults, Some(&log)).unwrap();
+        let config = super::read_config(&f.root, Some(&log)).unwrap();
         assert_eq!(config.shell.starship, Some(false));
         assert_eq!(config.terminal.background_opacity, Some(0.37));
         assert_eq!(config.panels.heading, Some(super::PanelHeading::Connected));
@@ -4426,7 +4188,7 @@ nested = { value = true }
 
         f.write("[terminal]\nfuture_border_width = 2\nbackground_opacity = 'opaque'\n");
         assert!(
-            super::read_config(&f.root, &f.defaults, None)
+            super::read_config(&f.root, None)
                 .unwrap_err()
                 .contains("background_opacity")
         );
@@ -4435,7 +4197,7 @@ nested = { value = true }
     // Fails when every reread of an unchanged file warns again, as the supervisor's
     // several reads per start and per new terminal once did (EON-C9: one warning).
     #[test]
-    fn rereads_through_one_log_warn_once_per_unknown_or_deprecated_key() {
+    fn rereads_through_one_log_warn_once_per_unknown_key() {
         let f = ConfigFixture::new();
         let log = super::DiagnosticLog::open_in(
             Ok(f.root.join("logs")),
@@ -4448,9 +4210,7 @@ nested = { value = true }
             terminal_presentation(&f.root, &f.defaults, Some(&log)).unwrap();
             super::shell_command(&f.root, &f.defaults, Some(&log)).unwrap();
         }
-        f.write(
-            "[popup]\nside_margin = 13.0\n[terminal]\nnew_field = 1\n[bar]\nshow_version = false\n",
-        );
+        f.write("[popup]\nside_margin = 13.0\n[terminal]\nnew_field = 1\n");
         for _ in 0..2 {
             terminal_presentation(&f.root, &f.defaults, Some(&log)).unwrap();
             super::bar(&f.root, &f.defaults, Some(&log)).unwrap();
@@ -4473,11 +4233,6 @@ nested = { value = true }
             );
         }
         assert_eq!(logged.matches("ignoring unknown setting").count(), 2);
-        assert_eq!(
-            logged.matches(" is deprecated since ").count(),
-            1,
-            "{logged}"
-        );
     }
 
     #[test]
@@ -4545,8 +4300,8 @@ nested = { value = true }
             }
             let source = toml::to_string(&serde_json::json!({"bar":{"widgets":[name]}})).unwrap();
             let path = Path::new("config.toml");
-            let config = super::parse_configuration_text(&source, path, &defaults).unwrap();
-            let warnings = super::config_warnings(&config, path, &defaults);
+            let config = super::parse_configuration_text(&source, path).unwrap();
+            let warnings = super::config_warnings(&config, path);
             if case["scope"].is_string() {
                 assert!(warnings.is_empty(), "{case}: {warnings:?}");
             } else {
@@ -4600,100 +4355,6 @@ nested = { value = true }
                 .unwrap_err()
                 .contains("repeats")
         );
-    }
-
-    #[test]
-    fn deprecated_show_version_reads_as_bar_widgets() {
-        let f = ConfigFixture::new();
-        let read = |source: &str| {
-            let widgets = f.write(source).bar()?.widgets;
-            Ok::<_, String>((widgets, f.warnings()))
-        };
-        let (widgets, warnings) = read("[bar]\nshow_version = false\n").unwrap();
-        let mut expected = f.defaults.bar_widgets.to_vec();
-        expected.retain(|widget| *widget != "version");
-        assert_eq!(widgets, expected);
-        assert_eq!(
-            warnings,
-            ["eon: bar.show_version in config.toml is deprecated since v0.1.2; use bar.widgets"]
-        );
-        let (widgets, warnings) = read("[bar]\nshow_version = true\n").unwrap();
-        assert_eq!(widgets, f.defaults.bar_widgets);
-        assert_eq!(warnings.len(), 1);
-        let (widgets, warnings) =
-            read("[bar]\nshow_version = false\nwidgets = ['version']\n").unwrap();
-        assert_eq!(widgets, ["version"]);
-        assert_eq!(
-            warnings,
-            [
-                "eon: ignoring deprecated setting bar.show_version in config.toml; bar.widgets is set"
-            ]
-        );
-        for source in [
-            "[bar]\nshow_version = 'no'\n",
-            "[bar]\nshow_version = 0\n",
-            "[bar]\nwidgets = ['cpu']\nshow_version = 'no'\n",
-        ] {
-            let error = read(source).unwrap_err();
-            assert!(
-                error.ends_with("config.toml: bar.show_version must be true or false"),
-                "{error}"
-            );
-        }
-        // Errors keep their position, and a deprecated key changes no other check.
-        for (source, position) in [
-            ("[bar]\nwidgets = 'version'\n", "line 2, column 11"),
-            (
-                "[bar]\nshow_version = false\n[terminal]\nbackground_opacity = 'x'\n",
-                "line 4, column 22",
-            ),
-            (
-                "[bar]\nshow_version = false\n[terminal]\nfont_family = 2026-10-31\n",
-                "line 4, column 15",
-            ),
-        ] {
-            let error = read(source).unwrap_err();
-            assert!(error.contains(position), "{error}");
-        }
-    }
-
-    // Fails when an alias that drops its key inserts one, or one that moves a key
-    // into a missing table does not create it.
-    #[test]
-    fn deprecated_keys_drop_or_move_into_missing_tables() {
-        let defaults = crate::fixtures::inputs().defaults;
-        let aliases = [
-            super::Alias {
-                old: "dropped",
-                new: "kept",
-                deprecated_in: "v0",
-                translate: |_, _| Ok(None),
-            },
-            super::Alias {
-                old: "a.moved",
-                new: "b.c.moved",
-                deprecated_in: "v0",
-                translate: |value, _| Ok(Some(value.clone())),
-            },
-        ];
-        let mut table: toml::Table = toml::from_str("dropped = 1\n[a]\nmoved = 2\n").unwrap();
-        let applied = super::translate_deprecated(&mut table, &aliases, &defaults).unwrap();
-        assert_eq!(applied.len(), 2);
-        assert_eq!(table, toml::from_str("a = {}\nb.c.moved = 2\n").unwrap());
-    }
-
-    // Fails when an alias names a replacement `eon config defaults --json` does
-    // not print, or still prints the key it replaces.
-    #[test]
-    fn deprecated_keys_alias_current_settings() {
-        let defaults = crate::fixtures::inputs().defaults;
-        let json: serde_json::Value =
-            serde_json::from_str(&super::print_defaults(&defaults, true).unwrap()).unwrap();
-        let pointer = |key: &str| format!("/{}", key.replace('.', "/"));
-        for alias in super::ALIASES {
-            assert!(json.pointer(&pointer(alias.new)).is_some(), "{alias:?}");
-            assert!(json.pointer(&pointer(alias.old)).is_none(), "{alias:?}");
-        }
     }
 
     #[test]
@@ -4975,6 +4636,8 @@ command = ["opencode", "--continue"]
 keybinding = "Super+A"
 
 [popups.files]
+enabled = true
+keep_alive = true
 keybinding = "Alt+Shift+F"
 label = "Browse"
 "#,
@@ -5007,6 +4670,18 @@ label = "Browse"
             (
                 "[popups.anima]\ncommand = ['other']\n",
                 "popups.anima.command",
+            ),
+            (
+                "[popups.files]\ncommand = ['eon-yazi']\n",
+                "popups.files.command is Eon-owned",
+            ),
+            (
+                "[popups.files]\nenabled = false\n",
+                "popups.files.enabled cannot disable a required popup",
+            ),
+            (
+                "[popups.files]\nkeep_alive = false\n",
+                "popups.files.keep_alive must remain true",
             ),
         ] {
             assert!(f.write(source).popups().unwrap_err().contains(expected));
@@ -5114,57 +4789,19 @@ label = "Browse"
         }
     }
 
-    /// Every tab's Files pair is Eon's packaged Yazi (EON-C18): the settings
-    /// earlier releases let replace, disable or stop it are ignored with a
-    /// warning, and its key and label stay configurable.
     #[test]
-    fn files_ignores_command_enabled_and_keep_alive_with_a_warning() {
+    fn retired_workspaces_popup_table_is_an_ordinary_custom_popup() {
+        // The v0.2.0 floor dropped the `[popups.workspaces]` tombstone (eon-57jc3.1).
         let f = ConfigFixture::new();
-        let packaged = PopupCommand::Argv(vec!["fixture-files".into()]);
-        let warning = |key: &str| {
-            format!(
-                "eon: ignoring popups.files.{key} in config.toml: Files is Eon's packaged Yazi; move a custom Yazi to its own popup, such as [popups.yazi] command = [\"eon-yazi\"]"
-            )
-        };
-        for (source, ignored) in [
-            (
-                "[popups.files]\ncommand = ['eon-yazi']\nenabled = false\nkeep_alive = false\nlabel = 'Browse'\n",
-                &["command", "enabled", "keep_alive"][..],
-            ),
-            (
-                "[popups.files]\ncommand = ['eon-yazi']\nlabel = 'Browse'\n",
-                &["command"][..],
-            ),
-            (
-                "[popups.files]\nenabled = false\nlabel = 'Browse'\n",
-                &["enabled"][..],
-            ),
-            (
-                "[popups.files]\nkeep_alive = false\nlabel = 'Browse'\n",
-                &["keep_alive"][..],
-            ),
-            // Values that keep Files as it is need no warning.
-            (
-                "[popups.files]\nenabled = true\nkeep_alive = true\nlabel = 'Browse'\n",
-                &[][..],
-            ),
-        ] {
-            let catalog = f.write(source).popups().unwrap();
-            let files = catalog
-                .entries
-                .iter()
-                .find(|entry| entry.id == "files")
-                .expect("Files stays enabled");
-            assert_eq!(
-                (files.label.as_str(), &files.command, files.keep_alive),
-                ("Browse", &packaged, true),
-                "{source}"
-            );
-            assert_eq!(
-                f.warnings(),
-                ignored.iter().map(|key| warning(key)).collect::<Vec<_>>(),
-                "{source}"
-            );
+        let expected = "popups.workspaces.command is required";
+        for field in ["label = 'Sessions'", "keybinding = 'Alt+Shift+F'"] {
+            let source = format!("[popups.workspaces]\n{field}\n");
+            let check =
+                super::validate_configuration_text(&source, Path::new("config.toml"), &f.defaults)
+                    .unwrap_err();
+            assert!(check.contains(expected), "{check}");
+            let startup = f.write(&source).popups().unwrap_err();
+            assert!(startup.contains(expected), "{startup}");
         }
     }
 
@@ -5193,7 +4830,9 @@ label = "Browse"
         );
 
         let catalog = f
-            .write("[popups.editor]\ncommand = ['hx']\nkeep_alive = false\nkeybinding = 'Alt+Shift+F'\nlabel = 'Code'\n")
+            .write(
+                "[popups.editor]\nkeep_alive = true\nkeybinding = 'Alt+Shift+F'\nlabel = 'Code'\n",
+            )
             .popups()
             .unwrap();
         let configured = catalog.entries.last().unwrap();
@@ -5205,14 +4844,17 @@ label = "Browse"
                 ..editor
             },
         );
-        let warnings = f.warnings();
-        assert_eq!(warnings.len(), 2);
-        for (warning, setting) in warnings.iter().zip(["command", "keep_alive"]) {
-            assert!(
-                warning.contains(&format!("popups.editor.{setting}")),
-                "{warning}"
-            );
-            assert!(warning.contains("[editor] command"), "{warning}");
+        for (source, expected) in [
+            (
+                "[popups.editor]\ncommand = ['hx']\n",
+                "popups.editor.command is Eon-owned",
+            ),
+            (
+                "[popups.editor]\nkeep_alive = false\n",
+                "popups.editor.keep_alive must remain true",
+            ),
+        ] {
+            assert_eq!(f.write(source).popups().unwrap_err(), expected);
         }
 
         let custom = (0..=MAX_ENTRIES - f.defaults.popups.entries.len())

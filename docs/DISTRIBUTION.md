@@ -96,6 +96,11 @@ and adds no alias. From the announcement, Eon warns about a tombstoned key, name
 the replacement and starts unless ignoring the key would widen access, run
 something you did not configure, or lose data.
 
+The v0.2.0 migration floor (`eon-57jc3.1`, EON-C37) retired the pre-beta
+aliases and tombstones, so `[bar] show_version` and `[workspace]` warn as
+unknown settings, and `[popups.workspaces]` is read as a custom popup. Warnings
+that name a replacement apply to keys renamed or removed from v0.2.0 on.
+
 ### Release signing custody and recovery
 
 Custody assurance from the release owner, 2026-11-16: the OpenSSH Ed25519

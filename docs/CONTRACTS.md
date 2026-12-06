@@ -1866,6 +1866,9 @@ names its socket. CLI JSON names a session `session` and a terminal
   `eon-57jc3`) by `eon-57jc3.2`: `eon workspace` and `eon workspaces` are
   ordinary invalid commands (exit 2) and no longer name their `eon session`
   replacement.
+  Amended on 2026-12-06 (approved by Lucca under `eon-57jc3`) by `eon-57jc3.1`:
+  `[popups.files]` and `[popups.editor]` reject their Eon-owned settings
+  instead of ignoring them with a warning.
 - **Consumer:** One local CLI or approved composition controlling a live Eon
   supervisor.
 - **Trigger:** The client submits one versioned session or supervisor-lifecycle
@@ -2625,7 +2628,8 @@ names its socket. CLI JSON names a session `session` and a terminal
   Agent invocation starts a fresh agent at the new directory. Files defaults to
   Alt+Shift+Y and runs the pinned Yazi at the tab directory with Eon's packaged
   popup configuration. Files is the tab's pair (EON-C18), whose key table,
-  footers and Zoxide rules apply.
+  footers and Zoxide rules apply. `[popups.files]` accepts `keybinding` and
+  `label`, and rejects `command`, `enabled = false` and `keep_alive = false`.
 
   Files remains live when hidden and keeps its process. Each Alt+Shift+Y
   (EONW `InvokePopup` of `files`) that shows a hidden Files of an
@@ -2648,8 +2652,8 @@ names its socket. CLI JSON names a session `session` and a terminal
   Editor defaults to Alt+Shift+O. It runs the configured editor in the tab's
   directory when it starts, using the same resolution as `eon edit` and
   reading the setting on each fresh start. `[popups.editor]` accepts
-  `keybinding`, `label` and `enabled`. Eon ignores `command` and `keep_alive`
-  in that table with a warning naming `[editor] command`. Hiding Editor or
+  `keybinding`, `label` and `enabled`, and rejects `command` and
+  `keep_alive = false`. Hiding Editor or
   changing the tab directory preserves the process and its buffers. After the
   terminal ends, the next invocation starts at the tab's current directory.
   An unresolved editor or unavailable executable fails with `popup-command`
@@ -6269,6 +6273,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   pairs. Variable ordinary-time load limits timing conclusions; the historical
   r1 absolute gate was waived by eon-overseer (`eon-4porr`), not passed here.
   Amended on 2026-12-01 (approved by eon-desk, item 20) by `eon-28737`: NVIDIA cooldown scope.
+  Amended on 2026-12-06 (approved by Lucca under `eon-57jc3`) by `eon-57jc3.1`: the leftover `show_version` alias is removed.
 - **Consumer:** Full-Eon session users.
 - **Trigger:** A full-Eon window opens, reopens, or accepts an EON-C11 reload.
 - **Result:** `[bar] widgets` is an ordered list of unique names from
@@ -6327,10 +6332,6 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   (default `~`) names the path whose filesystem `disk` measures: `~` or a path
   starting with `~/` under HOME, or an absolute path. These settings apply when
   a window opens or reopens, like the list.
-  A leftover `[bar] show_version` (deprecated in v0.1.2) still loads, with one
-  warning naming `bar.widgets`: `false` reads as the default list without
-  `version`, `true` as the default list, and a `widgets` key set beside it
-  wins.
   `[bar] gpu_interval_seconds` sets the minimum time between NVIDIA GPU
   queries across all NVIDIA devices and Eon windows that share an
   `XDG_RUNTIME_DIR` (5 through 3600 whole seconds). Each runtime directory
@@ -6344,9 +6345,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   from 5 through 3600, a load level that is not a whole number in its
   range, explicitly inverted percentage levels, a critical temperature below
   its warning level, a `disk_path` other than
-  `~`, a path starting with `~/` or an absolute path, or a `[bar] show_version`
-  that is not true or false fails through the existing startup and replacement
-  handling, preserving live terminals.
+  `~`, a path starting with `~/` or an absolute path fails through the existing
+  startup and replacement handling, preserving live terminals.
 - **Owner:** Eon owns the settings, their names and defaults. Runtime parses
   and validates them and passes individual recognized names to Venus as
   separate launch arguments, preserving scope text and explicit empty lists
@@ -6389,8 +6389,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   reads without erasing retained disk facts. This adds no default Google
   selector or proof for unrelated bar amendments.
 - **Proof:** `eon-igae.14.2`, for the load levels `eon-hjtns` and
-  `eon-0oh9v`, for the disk widget `eon-d7itl`, and for the leftover
-  `show_version` alias `eon-wc119`
+  `eon-0oh9v`, and for the disk widget `eon-d7itl`
   - **Environment:** Automated; one isolated installed observation.
   - **Evidence:** `version_badge_uses_supervising_product_and_visibility_at_each_launch`
     and `invalid_presentation_configuration_precedes_supervisor_generation_and_children`;
@@ -6410,11 +6409,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     `disk_use_*` reading tests,
     `readings_yield_after_the_clock_and_have_no_actions` extended to the disk
     chip's hiding order and accessible node, and the isolated installed
-    observation recorded in `eon-d7itl`. For the `show_version` alias,
-    `deprecated_show_version_reads_as_bar_widgets`,
-    `configuration_corpus_loads_from_the_migration_floor`, the extended
-    `version_badge_uses_supervising_product_and_visibility_at_each_launch`, and
-    the isolated installed observation recorded in `eon-wc119`. For the CPU
+    observation recorded in `eon-d7itl`. For the CPU
     colour by the shown use, `cpu_and_ram_chips_colour_under_load_and_say_so`,
     `a_failed_cpu_reading_restarts_the_average_window`, and the isolated
     installed observation recorded in `eon-0oh9v`. For the Eon icon, the
@@ -7328,6 +7323,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   public announcement, whichever comes first. Amended on 2026-11-07 (approved by
   eon-overseer under Lucca's 2026-11-06 rule) by `eon-7cf0y.17`: older
   generations are stopped with the Reserved Stop.
+  Amended on 2026-12-06 (approved by Lucca under `eon-57jc3`) by `eon-57jc3.1`: the migration floor resets to v0.2.0, the
+  first beta; pre-beta aliases, renamed-table tombstones and their fixtures
+  are removed.
 - **Consumer:** People, scripts and agents that use Eon 0.x on x86_64 Linux on
   native Wayland and upgrade or roll back within 0.x.
 - **Trigger:** Installing a later 0.x release over an earlier one at or above
@@ -7358,7 +7356,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   earlier release's executable (EON-C11); and every platform other than x86_64
   Linux on native Wayland, including the macOS preview.
 - **Proof:** `eon-embg6` #4974 records the seeded configuration corpus and
-  its check.
+  its check; `eon-57jc3.1` reseeds it at the v0.2.0 floor.
 - **Open proof:** The durable-state migration corpus, one installed
   skip-version observation (floor release to new release), and one rollback
   observation per minor release.

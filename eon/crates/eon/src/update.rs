@@ -86,7 +86,7 @@ pub(crate) fn wanted(arguments: &[OsString]) -> bool {
 
 /// Runs `eon update` from `arguments` (the whole command line), prints the
 /// result and returns the exit status.
-pub(crate) fn run(arguments: &[OsString], invoked: Build, defaults: &eon_runtime::Defaults) -> u8 {
+pub(crate) fn run(arguments: &[OsString], invoked: Build) -> u8 {
     let mut places = Places::of_this_process(&arguments[0]);
     if let Err((code, message)) = handoff(arguments, &places) {
         let request = parse(&arguments[2..]);
@@ -121,7 +121,7 @@ pub(crate) fn run(arguments: &[OsString], invoked: Build, defaults: &eon_runtime
     let mut signers = None;
     if matches!(request.selection, Ok(None)) {
         let explicit = request.prefix.is_some();
-        match eon_runtime::update_target(defaults, explicit) {
+        match eon_runtime::update_target(explicit) {
             Ok(target) => {
                 if !explicit {
                     request.prefix = target.bundle_prefix;

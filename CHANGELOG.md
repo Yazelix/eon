@@ -10,6 +10,18 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Action needed: Eon no longer reads pre-beta configuration keys
+  (`eon-57jc3.1`, EON-C10, EON-C32, EON-C37). Replace `[bar] show_version`,
+  now an unknown setting, with `[bar] widgets`. Move `[workspace]` keys to
+  `[session]` and `[popups.workspaces]` keys to `[popups.sessions]`: the old
+  `[workspace]` is an unknown setting, and `[popups.workspaces]` is read as a
+  custom popup. Remove `command`, `enabled = false` and `keep_alive = false`
+  from `[popups.files]`, and `command` and `keep_alive = false` from
+  `[popups.editor]`, which Eon now rejects instead of ignoring; run a custom
+  Yazi as its own popup, such as `[popups.yazi] command = ["eon-yazi"]`, and
+  choose Editor's program with `[editor] command`.
+- Migration floor: v0.2.0, the oldest release whose configuration Eon keeps
+  reading (EON-C37).
 - Removed pre-v0.2.0 command-line shims (`eon-57jc3.2`, EON-C10):
   `eon workspace` and `eon workspaces` fail as ordinary invalid commands
   (exit 2) without naming `eon session`; `eon-venus` rejects

@@ -2,42 +2,52 @@
   "resolved": {
     "agents": {
       "send_enter_delay_ms": 0,
-      "terminal_access": "none",
-      "send_typing_quiet_ms": 2000
+      "send_typing_quiet_ms": 0,
+      "terminal_access": "none"
     },
     "anima": {
       "enabled": false
     },
     "attention": {
-      "notify": true,
-      "notify_names": true
+      "notify": false,
+      "notify_names": false
     },
     "bar": {
       "cpu_average_seconds": 60,
-      "cpu_critical_percent": 90,
-      "cpu_notice_percent": 60,
-      "cpu_temperature_critical_celsius": 95,
-      "cpu_temperature_warning_celsius": 85,
-      "cpu_warning_percent": 75,
-      "disk_critical_percent": 90,
-      "disk_notice_percent": 60,
-      "disk_path": "~",
-      "disk_warning_percent": 75,
-      "gpu_interval_seconds": 30,
+      "cpu_critical_percent": 85,
+      "cpu_notice_percent": 50,
+      "cpu_temperature_critical_celsius": 90,
+      "cpu_temperature_warning_celsius": 80,
+      "cpu_warning_percent": 70,
+      "disk_critical_percent": 85,
+      "disk_notice_percent": 50,
+      "disk_path": "~/data",
+      "disk_warning_percent": 70,
+      "gpu_interval_seconds": 60,
       "ram_critical_percent": 85,
-      "ram_notice_percent": 60,
+      "ram_notice_percent": 50,
       "ram_warning_percent": 70,
       "widgets": [
         "clock",
-        "cpu"
+        "cpu",
+        "gpu",
+        "disk",
+        "google_quota:Gemini Models:7d"
       ]
     },
     "editor": {
-      "open_in": "popup",
       "command": [
         "fixture-editor"
       ],
-      "kind": "auto"
+      "kind": "auto",
+      "open_in": "popup"
+    },
+    "keys": {
+      "input_lock": "Alt+Shift+U",
+      "release": []
+    },
+    "panels": {
+      "heading": "notch"
     },
     "popups": {
       "agent": {
@@ -51,7 +61,7 @@
       },
       "files": {
         "keybinding": "Alt+Shift+F",
-        "label": "Files"
+        "label": "Browse"
       },
       "git": {
         "command": [
@@ -62,10 +72,24 @@
         "keybinding": "Alt+Shift+G",
         "label": "Tig"
       },
+      "monitor": {
+        "command": [
+          "btop"
+        ],
+        "enabled": true,
+        "keep_alive": true,
+        "keybinding": "Alt+Shift+B",
+        "label": "Monitor"
+      },
       "project": {
         "keybinding": "Alt+P",
         "label": "Projects"
       }
+    },
+    "session": {
+      "animate_working_badge": false,
+      "number_keys": false,
+      "warning_close_last_tab": false
     },
     "shell": {
       "atuin": false,
@@ -87,8 +111,8 @@
       "border_width": 2,
       "columns": 120,
       "cursor_trail_color": "custom:#ff8800",
-      "cursor_trail_duration": 2.5,
-      "detect_local_hosts": true,
+      "cursor_trail_duration": 0.0,
+      "detect_local_hosts": false,
       "focus_border_width": 3,
       "focus_color": "custom:#00ff88",
       "font_fallbacks": [
@@ -101,23 +125,7 @@
       "padding_color": "background",
       "pane_frames": false,
       "rows": 40
-    },
-    "session": {
-      "animate_working_badge": true,
-      "number_keys": true,
-      "warning_close_last_tab": true
-    },
-    "keys": {
-      "input_lock": "Alt+Shift+I",
-      "release": []
-    },
-    "panels": {
-      "heading": "connected"
     }
   },
-  "warnings": [
-    "eon: ignoring [workspace] in config.toml: renamed to [session] in v0.1.20",
-    "eon: ignoring popups.files.command in config.toml: Files is Eon's packaged Yazi; move a custom Yazi to its own popup, such as [popups.yazi] command = [\"eon-yazi\"]",
-    "eon: ignoring popups.files.keep_alive in config.toml: Files is Eon's packaged Yazi; move a custom Yazi to its own popup, such as [popups.yazi] command = [\"eon-yazi\"]"
-  ]
+  "warnings": []
 }

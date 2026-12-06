@@ -868,18 +868,7 @@ Each build ignores keys it does not know, with one warning per key and read
 naming its dotted path and the configuration file. This lets an older running
 window keep using the settings it knows after a newer build adds a key. Known
 keys with wrong types or values still fail, including unsupported widget names.
-
-A key that a later release deprecated still loads, read as its replacement,
-with one warning that names the replacement; Eon never rewrites
-`config.toml`. When the replacement is set too, it wins and the deprecated key
-is ignored with a warning. `[bar] show_version`, deprecated in v0.1.2, reads as
-`[bar] widgets`: `false` gives the built-in widget list without `version`, and
-`true` gives the built-in list. Any other value is a configuration error.
-
-A table that a later release renamed has no effect: Eon ignores it, whatever
-it holds, with one warning that names the new table, and never fails to start
-over it. v0.1.20 renamed `[workspace]` to `[session]` and
-`[popups.workspaces]` to `[popups.sessions]`; move their keys by hand.
+Eon never rewrites `config.toml`.
 
 `[bar] widgets` chooses which Eon Bar widgets show and their order, left to
 right between the tabs and the Shortcuts button, except `clock` and `version`,
@@ -1633,8 +1622,8 @@ Every built-in popup accepts `keybinding` and `label`. Git, Agent, Commands and
 Sessions also accept `command`, `enabled` and `keep_alive`, and
 Agent's `command` may also be `"auto"`. Anima and Scrollback also accept
 `enabled`, and they reject `command` and `keep_alive = true`. Editor also
-accepts `enabled`. It uses `[editor] command` and keeps running when hidden.
-Eon warns and ignores `command` and `keep_alive` in `[popups.editor]`.
+accepts `enabled`. It uses `[editor] command` and keeps running when hidden,
+so it rejects `command` and `keep_alive = false`.
 Editor counts toward the limit of 32 enabled popup entries. If your
 configuration already uses all 32, disable Editor with
 `[popups.editor] enabled = false` or disable another popup.
@@ -1656,11 +1645,11 @@ without another choice. Built-in Codex popup commands disable its shared
 daemon so its `eon` commands act for the Agent popup's own terminal (see
 [Codex's shared daemon](USAGE.md#sending-to-a-terminal)).
 Files opens Yazi with Eon's own popup keys on Alt+Shift+Y and reads no Yazi
-configuration of yours. It is the tab's directory pair, so it is required: Eon
-ignores `command`, `enabled = false` and `keep_alive = false` there, with a
-configuration warning. For a Yazi that reads the `yazi` directory under Eon's
-configuration root, add a custom popup such as `[popups.yazi]` with
-`command = ["eon-yazi"]` and a free `keybinding`.
+configuration of yours. It is the tab's directory pair, so it is required and
+rejects `command`, `enabled = false` and `keep_alive = false`. For a Yazi
+that reads the `yazi` directory under Eon's configuration root, add a custom
+popup such as `[popups.yazi]` with `command = ["eon-yazi"]` and a free
+`keybinding`.
 Anima opens a random animation and stops when dismissed or replaced.
 Scrollback opens what the tab shows, its shown popup or else its selected
 pane, in `[editor] command` (see [Editor](#editor)): the terminal's retained
