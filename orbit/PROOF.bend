@@ -3,7 +3,6 @@ import ./LAWS.bend as Laws
 import ./src/lifecycle.bend as Orbit
 import ./src/vertical.bend as Vertical
 import ./src/admission.bend as Admission
-import ./src/selection.bend as Selection
 import ./src/management.bend as Management
 import ./src/revision.bend as Revision
 import ./proof/word.bend as Words
@@ -13,78 +12,12 @@ import ./proof/step.bend as Step
 import ./proof/view.bend as Views
 import ./proof/lease.bend as Leases
 
-def Laws.vertical_future_requests_fail(slot, routed, held):
-  {==}
-
-def Laws.vertical_routed_requests_answer_at_once(slot, held):
-  {==}
-
 def Laws.vertical_nothing_resolves_while_held(slot):
   match slot:
     case Vertical.Empty{}:
       {==}
     case Vertical.Waiting{}:
       {==}
-
-def Laws.vertical_release_resolves_waiting(routed):
-  match routed:
-    case True{}:
-      {==}
-    case False{}:
-      {==}
-
-def Laws.vertical_answers_are_accounted(events, slot):
-  match events:
-    case Nil{}:
-      {==}
-    case Con{event, rest}:
-      match event:
-        case Vertical.Request{future, routed, held}:
-          match future routed held:
-            case True{} _ _:
-              match slot:
-                case Vertical.Empty{}:
-                  Laws.vertical_answers_are_accounted(rest, Vertical.Empty{})
-                case Vertical.Waiting{}:
-                  Laws.vertical_answers_are_accounted(rest, Vertical.Waiting{})
-            case False{} True{} _:
-              match slot:
-                case Vertical.Empty{}:
-                  Laws.vertical_answers_are_accounted(rest, Vertical.Empty{})
-                case Vertical.Waiting{}:
-                  Laws.vertical_answers_are_accounted(rest, Vertical.Waiting{})
-            case False{} False{} True{}:
-              match slot:
-                case Vertical.Empty{}:
-                  Laws.vertical_answers_are_accounted(rest, Vertical.Waiting{})
-                case Vertical.Waiting{}:
-                  Laws.vertical_answers_are_accounted(rest, Vertical.Waiting{})
-            case False{} False{} False{}:
-              match slot:
-                case Vertical.Empty{}:
-                  Laws.vertical_answers_are_accounted(rest, Vertical.Empty{})
-                case Vertical.Waiting{}:
-                  Laws.vertical_answers_are_accounted(rest, Vertical.Waiting{})
-        case Vertical.Publish{routed, held}:
-          match routed held:
-            case True{} _:
-              match slot:
-                case Vertical.Empty{}:
-                  Laws.vertical_answers_are_accounted(rest, Vertical.Empty{})
-                case Vertical.Waiting{}:
-                  Laws.vertical_answers_are_accounted(rest, Vertical.Empty{})
-            case False{} True{}:
-              match slot:
-                case Vertical.Empty{}:
-                  Laws.vertical_answers_are_accounted(rest, Vertical.Empty{})
-                case Vertical.Waiting{}:
-                  Laws.vertical_answers_are_accounted(rest, Vertical.Waiting{})
-            case False{} False{}:
-              match slot:
-                case Vertical.Empty{}:
-                  Laws.vertical_answers_are_accounted(rest, Vertical.Empty{})
-                case Vertical.Waiting{}:
-                  Laws.vertical_answers_are_accounted(rest, Vertical.Empty{})
 
 # Every signal from every slot state: the audit replays the answer to the
 # slots the policy reaches, so induction carries Clean through the list.
@@ -190,101 +123,6 @@ def Laws.admission_answers_are_accounted(events, slots):
                   Laws.admission_answers_are_accounted(rest, Admission.Slots{False{}, True{}})
                 case False{} False{}:
                   Laws.admission_answers_are_accounted(rest, Admission.Slots{False{}, False{}})
-
-# Every signal from every route: the audit replays the answer to the route
-# the policy reaches, so induction carries Clean through the list.
-def Laws.selection_answers_are_accounted(events, route):
-  match events:
-    case Nil{}:
-      {==}
-    case Con{event, rest}:
-      match event:
-        case Selection.Begin{future, tracking, shift}:
-          match future:
-            case True{}:
-              match route:
-                case Selection.Idle{}:
-                  Laws.selection_answers_are_accounted(rest, Selection.Idle{})
-                case Selection.Host{}:
-                  Laws.selection_answers_are_accounted(rest, Selection.Host{})
-                case Selection.Terminal{}:
-                  Laws.selection_answers_are_accounted(rest, Selection.Terminal{})
-            case False{}:
-              match tracking shift:
-                case True{} True{}:
-                  match route:
-                    case Selection.Idle{}:
-                      Laws.selection_answers_are_accounted(rest, Selection.Host{})
-                    case Selection.Host{}:
-                      Laws.selection_answers_are_accounted(rest, Selection.Host{})
-                    case Selection.Terminal{}:
-                      Laws.selection_answers_are_accounted(rest, Selection.Terminal{})
-                case True{} False{}:
-                  match route:
-                    case Selection.Idle{}:
-                      Laws.selection_answers_are_accounted(rest, Selection.Terminal{})
-                    case Selection.Host{}:
-                      Laws.selection_answers_are_accounted(rest, Selection.Host{})
-                    case Selection.Terminal{}:
-                      Laws.selection_answers_are_accounted(rest, Selection.Terminal{})
-                case False{} True{}:
-                  match route:
-                    case Selection.Idle{}:
-                      Laws.selection_answers_are_accounted(rest, Selection.Host{})
-                    case Selection.Host{}:
-                      Laws.selection_answers_are_accounted(rest, Selection.Host{})
-                    case Selection.Terminal{}:
-                      Laws.selection_answers_are_accounted(rest, Selection.Terminal{})
-                case False{} False{}:
-                  match route:
-                    case Selection.Idle{}:
-                      Laws.selection_answers_are_accounted(rest, Selection.Host{})
-                    case Selection.Host{}:
-                      Laws.selection_answers_are_accounted(rest, Selection.Host{})
-                    case Selection.Terminal{}:
-                      Laws.selection_answers_are_accounted(rest, Selection.Terminal{})
-        case Selection.Update{}:
-          match route:
-            case Selection.Idle{}:
-              Laws.selection_answers_are_accounted(rest, Selection.Idle{})
-            case Selection.Host{}:
-              Laws.selection_answers_are_accounted(rest, Selection.Host{})
-            case Selection.Terminal{}:
-              Laws.selection_answers_are_accounted(rest, Selection.Terminal{})
-        case Selection.Finish{}:
-          match route:
-            case Selection.Idle{}:
-              Laws.selection_answers_are_accounted(rest, Selection.Idle{})
-            case Selection.Host{}:
-              Laws.selection_answers_are_accounted(rest, Selection.Idle{})
-            case Selection.Terminal{}:
-              Laws.selection_answers_are_accounted(rest, Selection.Idle{})
-        case Selection.Cancel{}:
-          match route:
-            case Selection.Idle{}:
-              Laws.selection_answers_are_accounted(rest, Selection.Idle{})
-            case Selection.Host{}:
-              Laws.selection_answers_are_accounted(rest, Selection.Idle{})
-            case Selection.Terminal{}:
-              Laws.selection_answers_are_accounted(rest, Selection.Idle{})
-        case Selection.Copy{copied}:
-          match copied:
-            case True{}:
-              match route:
-                case Selection.Idle{}:
-                  Laws.selection_answers_are_accounted(rest, Selection.Idle{})
-                case Selection.Host{}:
-                  Laws.selection_answers_are_accounted(rest, Selection.Host{})
-                case Selection.Terminal{}:
-                  Laws.selection_answers_are_accounted(rest, Selection.Terminal{})
-            case False{}:
-              match route:
-                case Selection.Idle{}:
-                  Laws.selection_answers_are_accounted(rest, Selection.Idle{})
-                case Selection.Host{}:
-                  Laws.selection_answers_are_accounted(rest, Selection.Host{})
-                case Selection.Terminal{}:
-                  Laws.selection_answers_are_accounted(rest, Selection.Terminal{})
 
 # Every signal from every slot: the audit replays the answer to the slot
 # the policy reaches, so induction carries Clean through the list.
@@ -794,7 +632,7 @@ def Laws.lifecycle_follows_its_contracts(lines, state):
             Laws.lifecycle_follows_its_contracts(rest, Laws.after(Session.step(fact, flags, state)))
           )
 
-# The view automaton of ORB-C8 and C9 over the whole step, by the same
+# The view automaton of ORB-C4, C8, C9, and C17 over the whole step, by the same
 # induction: once the host leaves its fact order the view is Unordered and
 # stays there.
 def unordered_kept(lines: List<&2, Boundary.Line>, +state: Session.State) ->
@@ -832,7 +670,7 @@ def view_carry(
 
 # Induction over the facts: proof/view.bend shows that each step's decisions
 # leave the automaton in the view of the state step reaches, or Unordered.
-def Laws.scrolling_and_selection_follow_their_contracts(lines, state):
+def Laws.requests_and_view_follow_their_contracts(lines, state):
   match lines:
     case Nil{}:
       match state:
@@ -867,7 +705,7 @@ def Laws.scrolling_and_selection_follow_their_contracts(lines, state):
               Laws.ahead_of(fact, Laws.view_revision(Laws.view(state)))
             ),
             Views.step_fits(state, flags, fact),
-            Laws.scrolling_and_selection_follow_their_contracts(
+            Laws.requests_and_view_follow_their_contracts(
               rest, Laws.after(Session.step(fact, flags, state))
             )
           )

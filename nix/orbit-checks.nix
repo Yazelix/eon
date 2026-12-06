@@ -53,6 +53,7 @@ let
   '';
   bendProofRunner = pkgs.writeShellScript "orbit-bend-proof" ''
     export BEND_NO_TELEMETRY=1 BENDTT=${bendttKernel}/bin/bendtt
+    export JSC_useConcurrentGC=false JSC_forceRAMSize=2147483648
     export PATH=${pkgs.bun}/bin
     exec bun ${bend}/bend2/main.ts "$@"
   '';

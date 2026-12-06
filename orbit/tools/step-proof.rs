@@ -2,7 +2,7 @@
 
 //! Generates the per-fact lemmas behind the laws over the whole step in
 //! LAWS.bend: proof/step.bend for lifecycle_follows_its_contracts,
-//! proof/view.bend for scrolling_and_selection_follow_their_contracts, and
+//! proof/view.bend for requests_and_view_follow_their_contracts, and
 //! proof/lease.bend for management_follows_its_contract.
 //!
 //! Each lemma states, for one fact, that the automaton's next state after
@@ -181,22 +181,66 @@ const STATUS_LEAF: &str =
   {Laws.same_status(_, Nil{}) == choose(Laws.same_status(_, Nil{}), Laws.Stopped{}) : Laws.Phase}
 {==}";
 
+const VIEW_HELPERS: &str = "\n\
+def rev_eq_refl(r: Revision.Revision) -> {Laws.rev_eq(r, r) == True{} : Bool}:\n  match r:\n    case Revision.Revision{+h, +l}:\n      %Equal.sym(Bool, U32.is_eq(h, h), True{}, Words.is_eq_refl(h)) : {Bool.and(_, U32.is_eq(l, l)) == True{} : Bool}\n      Words.is_eq_refl(l)\n\
+def and_true(+a: Bool, +b: Bool, ea: {a == True{} : Bool}, eb: {b == True{} : Bool}) -> {Bool.and(a, b) == True{} : Bool}:\n  %Equal.sym(Bool, a, True{}, ea) : {Bool.and(_, b) == True{} : Bool}\n  eb\n\
+def choose_self(v: Laws.View) -> {v == choose(v, v) : Laws.View}:\n  match v:\n    case Laws.Viewing{c, w, rt, cp, rv, hl}:\n      {==}\n    case Laws.Ending{}:\n      {==}\n    case Laws.Unordered{}:\n      {==}\n    case Laws.Violated{}:\n      {==}\n\
+def ok_view(+ok: Bool, eq: {ok == True{} : Bool}, +v: Laws.View) -> {Laws.when_rev(ok, v) == choose(Laws.when_rev(ok, v), v) : Laws.View}:\n  %Equal.sym(Bool, ok, True{}, eq) : {Laws.when_rev(_, v) == choose(Laws.when_rev(_, v), v) : Laws.View}\n  choose_self(v)\n\
+def ok1(+r1: Revision.Revision, +v: Laws.View) -> {Laws.when_rev(Laws.rev_eq(r1, r1), v) == choose(Laws.when_rev(Laws.rev_eq(r1, r1), v), v) : Laws.View}:\n  ok_view(Laws.rev_eq(r1, r1), rev_eq_refl(r1), v)\n\
+def ok2(+r1: Revision.Revision, +r2: Revision.Revision, +v: Laws.View) -> {Laws.when_rev(Bool.and(Laws.rev_eq(r1, r1), Laws.rev_eq(r2, r2)), v) == choose(Laws.when_rev(Bool.and(Laws.rev_eq(r1, r1), Laws.rev_eq(r2, r2)), v), v) : Laws.View}:\n  ok_view(Bool.and(Laws.rev_eq(r1, r1), Laws.rev_eq(r2, r2)), and_true(Laws.rev_eq(r1, r1), Laws.rev_eq(r2, r2), rev_eq_refl(r1), rev_eq_refl(r2)), v)\n\
+def ok2_eq(+r: Revision.Revision, +v: Laws.View) -> {Laws.when_rev(Bool.and(Laws.rev_eq(r, r), Laws.rev_eq(r, r)), v) == choose(Laws.when_rev(Bool.and(Laws.rev_eq(r, r), Laws.rev_eq(r, r)), v), v) : Laws.View}:\n  ok2(r, r, v)\n\
+def ok3(+r1: Revision.Revision, +r2: Revision.Revision, +r3: Revision.Revision, +v: Laws.View) -> {Laws.when_rev(Bool.and(Bool.and(Laws.rev_eq(r1, r1), Laws.rev_eq(r2, r2)), Laws.rev_eq(r3, r3)), v) == choose(Laws.when_rev(Bool.and(Bool.and(Laws.rev_eq(r1, r1), Laws.rev_eq(r2, r2)), Laws.rev_eq(r3, r3)), v), v) : Laws.View}:\n  ok_view(Bool.and(Bool.and(Laws.rev_eq(r1, r1), Laws.rev_eq(r2, r2)), Laws.rev_eq(r3, r3)), and_true(Bool.and(Laws.rev_eq(r1, r1), Laws.rev_eq(r2, r2)), Laws.rev_eq(r3, r3), and_true(Laws.rev_eq(r1, r1), Laws.rev_eq(r2, r2), rev_eq_refl(r1), rev_eq_refl(r2)), rev_eq_refl(r3)), v)\n\
+def ok3_eq(+r: Revision.Revision, +v: Laws.View) -> {Laws.when_rev(Bool.and(Bool.and(Laws.rev_eq(r, r), Laws.rev_eq(r, r)), Laws.rev_eq(r, r)), v) == choose(Laws.when_rev(Bool.and(Bool.and(Laws.rev_eq(r, r), Laws.rev_eq(r, r)), Laws.rev_eq(r, r)), v), v) : Laws.View}:\n  ok3(r, r, r, v)\n\
+def ok4(+r1: Revision.Revision, +r2: Revision.Revision, +r3: Revision.Revision, +r4: Revision.Revision, +v: Laws.View) -> {Laws.when_rev(Bool.and(Bool.and(Bool.and(Laws.rev_eq(r1, r1), Laws.rev_eq(r2, r2)), Laws.rev_eq(r3, r3)), Laws.rev_eq(r4, r4)), v) == choose(Laws.when_rev(Bool.and(Bool.and(Bool.and(Laws.rev_eq(r1, r1), Laws.rev_eq(r2, r2)), Laws.rev_eq(r3, r3)), Laws.rev_eq(r4, r4)), v), v) : Laws.View}:\n  ok_view(Bool.and(Bool.and(Bool.and(Laws.rev_eq(r1, r1), Laws.rev_eq(r2, r2)), Laws.rev_eq(r3, r3)), Laws.rev_eq(r4, r4)), and_true(Bool.and(Bool.and(Laws.rev_eq(r1, r1), Laws.rev_eq(r2, r2)), Laws.rev_eq(r3, r3)), Laws.rev_eq(r4, r4), and_true(Bool.and(Laws.rev_eq(r1, r1), Laws.rev_eq(r2, r2)), Laws.rev_eq(r3, r3), and_true(Laws.rev_eq(r1, r1), Laws.rev_eq(r2, r2), rev_eq_refl(r1), rev_eq_refl(r2)), rev_eq_refl(r3)), rev_eq_refl(r4)), v)\n";
+
+const PROBE_EXTRAS: &str = "pid: U32, p_pid: U32, request: Session.Request, direction: Boundary.Direction, rows: U32, pending_direction: Boundary.Direction, tx: U32, ty: U32, route: Selection.Route, lit: Bool, copied: Bool";
+
 /// One constructor pattern, with the splittable variables it binds.
 type Case = (String, Vec<(&'static str, &'static str)>);
 
 /// Splittable types, by name.
 fn enums() -> HashMap<String, Vec<Case>> {
-    let plain = |cs: &[&str], f: &dyn Fn(&str) -> String| -> Vec<Case> {
-        cs.iter().map(|c| (f(c), vec![])).collect()
-    };
     let mut enums: HashMap<String, Vec<Case>> = HashMap::new();
-    enums.insert("Bool".into(), plain(&["True{}", "False{}"], &|c| c.into()));
-    enums.insert(
-        "Orbit.Lifecycle".into(),
-        plain(&["Detached", "Attached", "Stopping", "Stopped"], &|c| {
-            format!("Orbit.{c}{{pid}}")
-        }),
+    let mut put = |k: &str, cs: &str, f: &dyn Fn(&str) -> String| {
+        enums.insert(k.into(), cs.split('|').map(|c| (f(c), vec![])).collect());
+    };
+    put("Bool", "True{}|False{}", &|c| c.into());
+    put(
+        "Orbit.Lifecycle",
+        "Detached|Attached|Stopping|Stopped",
+        &|c| format!("Orbit.{c}{{pid}}"),
     );
+    put("Selection.Route", "Idle|Host|Terminal", &|c| {
+        format!("Selection.{c}{{}}")
+    });
+    put("Management.Slot", "Free|Negotiating|Leased|Closing", &|c| {
+        format!("Management.{c}{{}}")
+    });
+    put(
+        "Session.Request",
+        "PreviewRequest{direction}|ScrollRequest{rows}|LiveRequest{}|TickRequest{pending_direction, tx, ty}",
+        &|c| format!("Session.{c}"),
+    );
+    for (ty, cs) in [
+        (
+            "FirstMessage",
+            "Hello|ObserveMetadata|Refused|Unsupported|Stranger",
+        ),
+        ("Effect", "Quiet|Write|Resize|Full|Key|Closed"),
+        ("Direction", "Up|Down"),
+        ("WheelInput", "Fits|Empty|NoOutcomeRoom|PtyFull"),
+        ("SelectionKind", "Begin|Update|Finish|Cancel|Copy"),
+        ("Selected", "Applied|Finished|Failed|Began|Ticked"),
+        ("TickState", "Fits|WrongEdge|AnchorLost"),
+        (
+            "ManagementEvent",
+            "Connect|AcquireValid|AcquireInvalid|Status|Stop|Bad|Gone|Read|Input|Allow|Invalid",
+        ),
+    ] {
+        put(&format!("Boundary.{ty}"), cs, &|c| {
+            format!("Boundary.{ty}{c}{{}}")
+        });
+    }
     enums.insert(
         "Session.Waiting".into(),
         vec![
@@ -206,18 +250,6 @@ fn enums() -> HashMap<String, Vec<Case>> {
                 vec![("request", "Session.Request")],
             ),
         ],
-    );
-    enums.insert(
-        "Session.Request".into(),
-        plain(
-            &[
-                "Session.PreviewRequest{direction}",
-                "Session.ScrollRequest{rows}",
-                "Session.LiveRequest{}",
-                "Session.TickRequest{pending_direction, tx, ty}",
-            ],
-            &|c| c.into(),
-        ),
     );
     enums.insert(
         "Session.Pointer".into(),
@@ -230,67 +262,6 @@ fn enums() -> HashMap<String, Vec<Case>> {
             ],
         )],
     );
-    enums.insert(
-        "Selection.Route".into(),
-        plain(&["Idle", "Host", "Terminal"], &|c| {
-            format!("Selection.{c}{{}}")
-        }),
-    );
-    enums.insert(
-        "Management.Slot".into(),
-        plain(&["Free", "Negotiating", "Leased", "Closing"], &|c| {
-            format!("Management.{c}{{}}")
-        }),
-    );
-    let boundary: [(&str, &[&str]); 8] = [
-        (
-            "FirstMessage",
-            &[
-                "Hello",
-                "ObserveMetadata",
-                "Refused",
-                "Unsupported",
-                "Stranger",
-            ],
-        ),
-        (
-            "Effect",
-            &["Quiet", "Write", "Resize", "Full", "Key", "Closed"],
-        ),
-        ("Direction", &["Up", "Down"]),
-        ("WheelInput", &["Fits", "Empty", "NoOutcomeRoom", "PtyFull"]),
-        (
-            "SelectionKind",
-            &["Begin", "Update", "Finish", "Cancel", "Copy"],
-        ),
-        (
-            "Selected",
-            &["Applied", "Finished", "Failed", "Began", "Ticked"],
-        ),
-        ("TickState", &["Fits", "WrongEdge", "AnchorLost"]),
-        (
-            "ManagementEvent",
-            &[
-                "Connect",
-                "AcquireValid",
-                "AcquireInvalid",
-                "Status",
-                "Stop",
-                "Bad",
-                "Gone",
-                "Read",
-                "Input",
-                "Allow",
-                "Invalid",
-            ],
-        ),
-    ];
-    for (ty, cs) in boundary {
-        enums.insert(
-            format!("Boundary.{ty}"),
-            plain(cs, &|c| format!("Boundary.{ty}{c}{{}}")),
-        );
-    }
     enums
 }
 
@@ -391,6 +362,14 @@ impl Ctx {
         )
     }
 
+    fn view_helpers(&self) -> &'static str {
+        if self.law.file == "view.bend" {
+            VIEW_HELPERS
+        } else {
+            ""
+        }
+    }
+
     fn statement(
         &self,
         fact_text: &str,
@@ -408,8 +387,7 @@ impl Ctx {
         let fact_text = fact_term(fact);
         let flags = flags_term();
         let session = session_term();
-        let state =
-            format!("Session.State{{{session}, Session.Shown{{revision, was}}, tracker}}");
+        let state = format!("Session.State{{{session}, Session.Shown{{revision, was}}, tracker}}");
         // A PTY turn's program status lifetime leads its decisions and moves
         // the tracker, and so does a ProgramStatus request's foreground
         // sample, without prompt marks; every other fact keeps it.
@@ -666,7 +644,10 @@ fn complete(ctx: &Ctx, fact: &str, tree: Node) -> Node {
                 .into_iter()
                 .map(|(p, c)| (p, complete(ctx, fact, c)))
                 .collect();
-            if let Some(all) = types(fact).get(var.as_str()).and_then(|t| ctx.enums.get(*t)) {
+            if let Some(all) = types(fact)
+                .get(var.as_str())
+                .and_then(|t| ctx.enums.get(*t))
+            {
                 for (pat, _) in all {
                     if !cases.iter().any(|(p, _)| p == pat) {
                         cases.push((pat.clone(), leaf()));
@@ -1067,10 +1048,145 @@ fn waits(term: &Term, funcs: &HashMap<String, HashSet<Matched>>) -> HashSet<Stri
 
 // ---------------------------------------------------------------- search
 
+type Sub = HashMap<String, String>;
+
+fn expand(v: &str, sub: &Sub) -> String {
+    match sub.get(v).map(|p| (p, ctor_fields(p))) {
+        None => v.into(),
+        Some((p, None)) => p.clone(),
+        Some((p, Some(i))) => {
+            let s = split_top(i, ',');
+            let fs: Vec<_> = s.iter().map(|f| expand(f.trim(), sub)).collect();
+            format!("{}{{{}}}", &p[..p.find('{').unwrap()], fs.join(", "))
+        }
+    }
+}
+
+fn wrap2(s: &str, h: &str, o: char, c: char) -> Option<(String, String)> {
+    let ps = split_top(s.strip_prefix(h)?.strip_prefix(o)?.strip_suffix(c)?, ',');
+    (ps.len() == 2).then(|| (ps[0].trim().into(), ps[1].trim().into()))
+}
+
+fn synth_view_leaf(eq: &str) -> Option<String> {
+    let inner = eq.trim().strip_prefix('{')?.strip_suffix('}')?;
+    let (body, ty) = inner.rsplit_once(" : ")?;
+    let (lhs, rhs) = body.split_once(" == ")?;
+    if ty.trim() != "Laws.View" {
+        return None;
+    }
+    let (lhs, rhs) = (lhs.trim(), rhs.trim());
+    if lhs == rhs {
+        return Some("{==}".into());
+    }
+    let (ok, v) = wrap2(lhs, "Laws.when_rev", '(', ')')?;
+    (wrap2(rhs, "choose", '(', ')')? == (lhs.into(), v.clone())).then_some(())?;
+    let (mut cur, mut rs) = (Some(ok.clone()), vec![]);
+    while let Some(c) = cur {
+        let (next, atom) = match wrap2(&c, "Bool.and", '(', ')') {
+            Some((l, r)) => (Some(l), r),
+            None => (None, c),
+        };
+        let (a, b) = wrap2(&atom, "Laws.rev_eq", '(', ')')?;
+        (a == b).then(|| rs.push(a))?;
+        cur = next;
+    }
+    rs.reverse();
+    let n = rs.len();
+    Some(if (n == 2 || n == 3) && rs.iter().all(|x| *x == rs[0]) {
+        format!("ok{n}_eq({}, {v})", rs[0])
+    } else if n <= 4 {
+        format!("ok{n}({}, {v})", rs.join(", "))
+    } else {
+        let mut t = format!("Laws.rev_eq({0}, {0})", rs[0]);
+        let mut p = format!("rev_eq_refl({})", rs[0]);
+        for x in &rs[1..] {
+            let rhs = format!("Laws.rev_eq({x}, {x})");
+            p = format!("and_true({t}, {rhs}, {p}, rev_eq_refl({x}))");
+            t = format!("Bool.and({t}, {rhs})");
+        }
+        format!("ok_view({ok}, {p}, {v})")
+    })
+}
+
+fn parse_probe_report(expected: &str, count: usize) -> Result<Vec<String>, String> {
+    fn walk(s: &str, out: &mut [Option<String>]) -> Result<(), String> {
+        let s = s.trim();
+        if let Some((l, r)) = wrap2(s, "ProbePair", '<', '>') {
+            return walk(&l, out).and_then(|()| walk(&r, out));
+        }
+        let (id_s, eq) = wrap2(s, "ProbeLeaf", '<', '>').ok_or("malformed probe")?;
+        let id: usize = id_s.parse().map_err(|_| format!("bad id `{id_s}`"))?;
+        let slot = out.get_mut(id).ok_or("id out of range")?;
+        slot.replace(eq).map_or(Ok(()), |_| Err("dup id".into()))
+    }
+    let mut out = vec![None; count];
+    walk(expected, &mut out)?;
+    out.into_iter()
+        .collect::<Option<_>>()
+        .ok_or("missing probe".into())
+}
+
+fn probe_view(ctx: &Ctx, fact: &str, tree: &mut Node, wb: (&Path, &str)) -> Result<(), String> {
+    type Rows = Vec<(Vec<usize>, String)>;
+    fn walk(n: &Node, ps: &[&str], p: &mut Vec<usize>, sub: &Sub, out: &mut Rows) {
+        match n {
+            Node::Leaf(_) => {
+                let a: Vec<_> = ps.iter().map(|x| expand(x, sub)).collect();
+                let leaf = format!("ProbeLeaf<{}, probe_goal({})>", out.len(), a.join(", "));
+                out.push((p.clone(), leaf));
+            }
+            Node::Split { var, cases } => {
+                for (k, (pat, child)) in cases.iter().enumerate() {
+                    let mut sub = sub.clone();
+                    let mut pat = pat.clone();
+                    if let Some(f) = ctor_fields(&pat).filter(|f| ps.contains(&f.trim())) {
+                        pat = pat.replace(&format!("{{{f}}}"), &format!("{{p_{f}}}"));
+                    }
+                    sub.insert(var.clone(), pat);
+                    p.push(k);
+                    walk(child, ps, p, &sub, out);
+                    p.pop();
+                }
+            }
+        }
+    }
+    let (ps, mut rows) = (params(fact), vec![]);
+    let pnames: Vec<_> = ps.iter().map(|(n, _)| *n).collect();
+    walk(tree, &pnames, &mut vec![], &Sub::new(), &mut rows);
+    let mut lv: Vec<_> = rows.iter().map(|r| r.1.clone()).collect();
+    while lv.len() > 1 {
+        let pair = |c: &[String]| {
+            c.get(1)
+                .map_or_else(|| c[0].clone(), |b| format!("pair_goal({}, {b})", c[0]))
+        };
+        lv = lv.chunks(2).map(pair).collect();
+    }
+    let gs: Vec<_> = ps.iter().map(|(n, t)| format!("{n}: {t}")).collect();
+    let gs = gs.join(", ");
+    let ex = &PROBE_EXTRAS[if pnames.contains(&"pid") { 10 } else { 0 }..];
+    let (h, ch, g, b) = (header("./"), ctx.choose_def(), ctx.goal(fact), &lv[0]);
+    let body = format!(
+        "{h}\n{ch}\ntype ProbeLeaf<id: U32, t: Type> is Data:\n  PL{{}}\ntype ProbePair<a: Type, b: Type> is Data:\n  PP{{}}\ndef pair_goal(a: Type, b: Type) -> Type:\n  ProbePair<a, b>\ndef probe_goal(\n  {gs}\n) -> Type:\n  {g}\ndef probe_batch(\n  {gs}, {ex}\n) ->\n  {b}:\n  ?batch_report\n"
+    );
+    let file = format!("probe_{}.bend", snake(fact));
+    fs::write(wb.0.join(&file), body).expect("write probe");
+    let out = check(wb.1, wb.0, &file);
+    let ok = reported(&out, "observed") == Some("?batch_report");
+    let exp = ok.then(|| reported(&out, "expected")).flatten();
+    let exp = exp.ok_or_else(|| format!("probe {fact}:\n{out}"))?;
+    for ((path, _), eq) in rows.iter().zip(parse_probe_report(exp, rows.len())?) {
+        if let Some(s) = synth_view_leaf(&eq) {
+            set_leaf(tree, path, &s);
+        }
+    }
+    Ok(())
+}
+
 fn lemma(ctx: &Ctx, fact: &str, tree: &Node) -> (String, Vec<String>, HashMap<usize, Vec<usize>>) {
-    let sig: Vec<String> = params(fact)
+    let plus = |n| n == "status" || (ctx.law.file == "view.bend" && n == "revision");
+    let sig: Vec<_> = params(fact)
         .iter()
-        .map(|(n, t)| format!("{}{n}: {t}", if *n == "status" { "+" } else { "" }))
+        .map(|(n, t)| format!("{}{n}: {t}", if plus(*n) { "+" } else { "" }))
         .collect();
     let (lines, leaves) = emit(tree, 2);
     let head = format!(
@@ -1138,23 +1254,32 @@ fn search(
     work: &Path,
     funcs: &HashMap<String, HashSet<Matched>>,
     bend: &str,
-) -> (Node, Option<String>) {
+) -> (Node, (usize, usize), Option<String>) {
     const LIMIT: usize = 5000;
+    let (mut n, mut need_probe) = ((0usize, 0usize), ctx.law.file == "view.bend");
     for _ in 0..LIMIT {
+        if std::mem::take(&mut need_probe) {
+            n.0 += 1;
+            if let Err(err) = probe_view(ctx, fact, &mut tree, (work, bend)) {
+                return (tree, n, Some(err));
+            }
+        }
+        n.1 += 1;
         let (head, lines, leaves) = lemma(ctx, fact, &tree);
-        let top = format!("{}\n{}\n{head}", header("./"), ctx.choose_def());
+        let (h, ch, vh) = (header("./"), ctx.choose_def(), ctx.view_helpers());
+        let top = format!("{h}\n{ch}{vh}\n{head}");
         let offset = top.matches('\n').count();
         let file = format!("fits_{}.bend", snake(fact));
         fs::write(work.join(&file), format!("{top}{}\n", lines.join("\n"))).expect("write lemma");
         let out = check(bend, work, &file);
         if out.contains("ALL PROOFS CHECK") {
-            return (tree, None);
+            return (tree, n, None);
         }
         let Some((at, where_)) = failing_line(&out)
             .and_then(|n| n.checked_sub(1 + offset))
             .and_then(|at| Some((at, leaves.get(&at)?.clone())))
         else {
-            return (tree, Some(out));
+            return (tree, n, Some(out));
         };
         let mut candidates = HashSet::new();
         for key in ["expected", "observed"] {
@@ -1171,13 +1296,14 @@ fn search(
             .cloned();
         if let Some(var) = first {
             tree = insert(ctx, fact, tree, &where_, &var);
+            need_probe = ctx.law.file == "view.bend";
         } else if out.contains("Laws.same_status(") && lines[at].trim() == "{==}" {
             set_leaf(&mut tree, &where_, STATUS_LEAF);
         } else {
-            return (tree, Some(out));
+            return (tree, n, Some(out));
         }
     }
-    (tree, Some(format!("no proof after {LIMIT} splits")))
+    (tree, n, Some(format!("no proof after {LIMIT} splits")))
 }
 
 fn dispatcher(ctx: &Ctx) -> String {
@@ -1266,6 +1392,7 @@ fn write(ctx: &Ctx, trees: &HashMap<&str, Node>) {
          # rerun it after changing step (src/session.bend) or the automaton in\n# LAWS.bend.\n\n"
             .to_string(),
         ctx.choose_def(),
+        ctx.view_helpers().into(),
     ];
     for (fact, _) in FACTS {
         let (head, lines, _) = lemma(ctx, fact, &trees[fact]);
@@ -1409,8 +1536,9 @@ fn main() -> ExitCode {
         let mut found = vec![];
         for (index, fact, result) in results {
             pending.insert(index, (fact, result));
-            while let Some((fact, (tree, error))) = pending.remove(&next) {
-                println!("{fact}: {}", if error.is_none() { "ok" } else { "FAILED" });
+            while let Some((fact, (tree, (p, c), error))) = pending.remove(&next) {
+                let st = if error.is_none() { "ok" } else { "FAILED" };
+                println!("{fact}: {st} (probes={p}, checks={c})");
                 if let Some(error) = error {
                     failed = true;
                     println!("{}", error.chars().take(4000).collect::<String>());
@@ -1423,7 +1551,7 @@ fn main() -> ExitCode {
         found
     });
     trees.extend(found);
-    if FACTS.iter().all(|(f, _)| trees.contains_key(f)) {
+    if !failed && FACTS.iter().all(|(f, _)| trees.contains_key(f)) {
         write(&ctx, &trees);
     }
     let _ = fs::remove_dir_all(&work);
@@ -1431,5 +1559,23 @@ fn main() -> ExitCode {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_report_parses_and_synthesizes_view_leaves() {
+        let report = "ProbePair<ProbeLeaf<0, {Laws.when_rev(Bool.and(Laws.rev_eq(Revision.next(revision), Revision.next(revision)), Laws.rev_eq(Revision.next(revision), Revision.next(revision))), Laws.Ending{}) == choose(Laws.when_rev(Bool.and(Laws.rev_eq(Revision.next(revision), Revision.next(revision)), Laws.rev_eq(Revision.next(revision), Revision.next(revision))), Laws.Ending{}), Laws.Ending{}) : Laws.View}>, ProbePair<ProbeLeaf<1, {Laws.Ending{} == Laws.Ending{} : Laws.View}>, ProbeLeaf<2, {Laws.when_rev(Laws.rev_eq(Revision.Revision{0, 0}, revision), Laws.Ending{}) == choose(Laws.when_rev(Laws.rev_eq(Revision.Revision{0, 0}, revision), Laws.Ending{}), Laws.Ending{}) : Laws.View}>>>";
+        let eqs = parse_probe_report(report, 3).expect("valid report");
+        assert_eq!(
+            synth_view_leaf(&eqs[0]).as_deref(),
+            Some("ok2_eq(Revision.next(revision), Laws.Ending{})")
+        );
+        assert_eq!(synth_view_leaf(&eqs[1]).as_deref(), Some("{==}"));
+        assert_eq!(synth_view_leaf(&eqs[2]), None);
+        assert!(parse_probe_report("ProbeLeaf<0, {a == a : Laws.View}>", 2).is_err());
     }
 }

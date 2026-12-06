@@ -1453,29 +1453,23 @@ the wheel as an arrow key.
 
 ## Vertical request laws
 
-[LAWS.bend](../LAWS.bend) states five laws over that policy, and
-[PROOF.bend](../PROOF.bend) proves them:
+[LAWS.bend](../LAWS.bend) keeps one standalone law over `Vertical.answer`, and
+[PROOF.bend](../PROOF.bend) proves it: no published frame resolves a request
+while a synchronized update is held (`vertical_nothing_resolves_while_held`).
+Because `Session.publish` suppresses held publication and `Session.resolution`
+always passes `False{}` for `held`, this standalone law pins the held branch of
+`Vertical.publish` directly; `orbit-laws-sensitivity` mutates that branch
+(`vertical-resolves-held`) and confirms the proof fails.
 
-- Over any list of requests and published frames, from either slot state, the
-  answers satisfy an audit automaton: at most one request waits, only a
-  waiting request is resolved, Busy is answered only while one waits, and the
-  final occupancy matches the replayed slot.
-- A future revision is always rejected.
-- A terminal-routed request is always answered at once.
-- No published frame resolves a request while the update is held.
-- A published frame after release always resolves a waiting request.
-
-One sensitivity check per law changed the policy in a scratch copy (defer a
-second preview, answer a future revision, quiet a routed request, resolve while
-held, stay quiet after release); each made the matching proof fail. The
-sequence proof splits on every case, so it also fails for any policy change,
-not only for ones that break the audit. The answer type has no PTY-input
-constructor, so no answer sends input; only a committed scroll or a return to
-live, which Rust carries out, moves the viewport, and Bend advances the
-revision once for it. The proofs cover
-Bend's decisions, not the truth of Rust's facts or delivery. Losing the client
-clears the waiting request in Bend's session without asking the policy; the
-scrolling and selection law covers that `step` clears it.
+All session-level vertical request invariants — future rejection, immediate
+routed reply, busy rejection while occupied, silent deferral while held, and
+resolution on the first frame after release — are proved directly over
+`Session.step` by `requests_and_view_follow_their_contracts`
+([Requests and view law](#requests-and-view-law)). The answer type has no
+PTY-input constructor, so no answer sends input; only a committed scroll or a
+return to live, which Rust carries out, moves the viewport, and Bend advances
+the revision once for it. The proofs cover Bend's decisions, not the truth of
+Rust's facts or delivery.
 
 ## Role admission
 
@@ -1649,16 +1643,13 @@ ends the sequence. Bend rejects the tick with `Failure(Terminal)` when the
 client's queue lacks room for the whole outcome. A tick held through
 synchronized output is checked again before it runs, preserving its direction.
 
-[LAWS.bend](../LAWS.bend) states, and [PROOF.bend](../PROOF.bend) proves, that over
-any list of pointer requests, from any route, the answers satisfy
-an audit kept apart from the policy: a phase runs only on the route its
-sequence began with, a sequence begins only from idle and from a presented
-revision, on the host whenever Shift is held or the terminal does not track the
-mouse, and only an existing copy is returned. Two sensitivity checks, one that
-sent Shift presses to the terminal and one that ran a phase without a sequence,
-made the proof fail. As with the other laws, the proof covers Bend's decisions,
-not libghostty's selection; the scrolling and selection law covers how `step`
-in [src/session.bend](../src/session.bend) keeps the route in the session.
+[Requests and view law](#requests-and-view-law) proves the pointer routing
+contract directly over `Session.step` in [LAWS.bend](../LAWS.bend) without
+calling `Selection.answer`: a phase runs only on the route its sequence began
+with, a sequence begins only from idle and from a presented revision (on the
+host when Shift is held or mouse tracking is off), and only an existing copy is
+returned. As with the other laws, the proof covers Bend's decisions, not
+libghostty's selection.
 
 The real-PTY selection check refuses a copy, an update and a future press
 before any sequence, selects and copies `HELLO` on the host, refuses a second
@@ -1773,39 +1764,49 @@ when they share one viewport row. The real-PTY selection tick check also
 exercises deferred downward movement with Shift, normal mouse routing,
 alternate-screen rejection, and an empty preview at the live edge.
 
-## Scrolling and selection law
+## Requests and view law
 
-The lifecycle law covers who attaches and when the run stops; this one proves
-the whole `step` for ORB-C8 and C9, where it composes the vertical and
-selection policies with the waiting request, the pointer route, the copy and
-the revision that Bend's session holds. [LAWS.bend](../LAWS.bend) states a view
-automaton, written from the contracts and kept apart from `step`, of whether a
-client is attached, which kind of vertical request waits, the route, whether a
-copy exists, authority's revision, and whether a synchronized update was held. It
-reads frames, releases, clears, viewport moves, vertical and pointer answers,
-copies, attachment and the start of a stop among `step`'s decisions. The law
-says that over any list of facts with their flags, from any session state,
-`step`'s decisions never break the automaton:
+The lifecycle law covers who attaches and when the run stops;
+`requests_and_view_follow_their_contracts` proves the whole `step` for ORB-C4,
+C5, C8, C9, and C17, where it composes vertical requests, wheel handling,
+pointer routing, client-request replies, copy lifetime, and revision stamping.
+[LAWS.bend](../LAWS.bend) states a view automaton, written from the contracts
+and kept apart from `step`, `Vertical.answer`, and `Selection.answer`. It
+tracks whether a client is attached, which kind of vertical request waits, the
+pointer route, whether a copy exists, authority's revision, and whether a
+synchronized update was held. Over any list of facts with their flags, from any
+session state, `step`'s decisions never break the automaton:
 
-- A preview, a scroll, a return to live, or a selection tick that fits gets the
-  proved vertical policy's answer, which the vertical audit checks against the
-  slot; a deferred request is answered nothing and takes the slot.
+- A preview, scroll, return to live, or fitting selection tick follows the
+  independent `expected_vertical` contract in [LAWS.bend](../LAWS.bend): a
+  future revision fails, a terminal-routed request answers at once without
+  moving, an occupied slot fails busy, and a clear slot defers silently while a
+  synchronized update is held or answers at once otherwise.
 - No `Frame` is published while a synchronized update is held, until
   `Release`, and a frame published while a request waits is followed at once
-  by that request's answer, which empties the slot.
+  (with at most `Metadata` in between) by that request's answer, which empties
+  the slot.
+- Every revision-bearing decision — `Frame`, `Metadata`, `ManageRead`,
+  `PreviewAnswer`, `ScrollAnswer`, `LiveAnswer`, `WheelAnswer`,
+  `SelectionFinished`, and `TickAnswer` — carries the exact authoritative
+  revision (`Revision.next` for `TickAnswer` and post-move scroll, live, and
+  wheel answers).
 - A preview and a tick never move. A scroll moves only while the terminal does
   not own scrolling and the client has room for its outcome, and a return to
   live only while neither terminal routing nor the alternate screen owns
   scrolling and the client has room for a frame; a clear followed by a move
-  counts as moving. This holds for a request answered at once and for one that
-  a frame resolves after it waited. Once a request is answered, nothing else
-  in that fact clears the selection or moves the viewport.
+  counts as moving. Once a request is answered, nothing else in that fact
+  clears the selection or moves the viewport.
 - A wheel moves the viewport only outside terminal routing and a held update,
-  and with room for a frame.
-- A pointer phase gets the proved selection policy's answer on the route the
-  selection audit keeps. A phase refused for its position or the client's room
-  keeps its route, a terminal press clears the host selection and forgets the
-  copy, and a Cancel clears the selection.
+  with room for a frame, and every wheel produces one typed outcome or refusal.
+- Every client request (`Applied`, `Wheel`, `Selected` except `SelectedTicked`,
+  current-version `Refused`, `Selection`, `Tick`, `RoleRepeated`,
+  `PreviewSuperseded`, and vertical requests) produces one expected answer or
+  refusal (or defers into the waiting slot / delegates via `SelectHost`).
+- A pointer phase follows the independent `expected_selection` contract in
+  [LAWS.bend](../LAWS.bend). A phase refused for its position or room keeps its
+  route, a terminal press clears the host selection and forgets the copy, and a
+  Cancel clears the selection and replies `Accepted`.
 - A copy is returned only for `Copy` while one exists, to the standard
   clipboard, or once at a host finish that presented a selection, to the
   selection clipboard; a host press, a terminal press and losing the client
@@ -1817,35 +1818,23 @@ says that over any list of facts with their flags, from any session state,
 - Authority advances once for each viewport move and not for a
   terminal-owned wheel; once for output fed and for a resource delivered
   (ORB-C16) outside a held update, a resize, and an applied host phase or
-  tick (ORB-C4); and once for each clear that
-  `step` marks as advancing. A request is from the future when it names a
-  revision ahead of the automaton's own, so a `step` whose revision departs
-  from the automaton's answers some later request wrongly.
+  tick (ORB-C4); and once for each clear that `step` marks as advancing. A
+  request is from the future when it names a revision ahead of the automaton's
+  own.
 
-The law takes each clear's advance from `step`'s decision rather than
-restating which clears advance. It says when an answer must not move, not
-when it must, so a refusal where the contracts allow a move passes. A tick's
-outcome and its refusal for room both move nothing, so the law does not
-check a tick's room. Once a stop begins it checks nothing more, as the
-lifecycle law covers the rest. [PROOF.bend](../PROOF.bend) proves it by the same
-induction, and [proof/view.bend](../proof/view.bend), which
-`step-proof view` generates, holds each fact's lemma; rerun it, too,
-after changing `step` or this automaton.
-
-Four sensitivity checks broke `step` in a scratch copy and made the proof
-fail: a committed scroll that did not advance authority, a frame that left a
-waiting request unresolved, a detach that kept the copy, and a terminal-routed
-scroll that moved the viewport. For the first, a scroll and then a preview
-from the revision the scroll should have reached break the law itself: that
-`step` refuses the preview as from the future. Seven more each break the law
-on a one-fact trace from an attached session: a terminal-routed scroll
-answered and then followed by a clear and a move, a preview answered with a
-move, a scroll without room that moves, a wheel that moves during a held
-update, an explicit Copy to the selection clipboard, a finish's copy to the
-standard clipboard, and a waiting return to live that a frame on the
-alternate screen resolves with a move. As with the other laws, the
-proof covers Bend's decisions, not the truth of Rust's facts or their
-delivery.
+Once a stop begins, the view automaton checks nothing more, as the lifecycle
+law covers the rest. [PROOF.bend](../PROOF.bend) proves it by induction, and
+[proof/view.bend](../proof/view.bend), which `step-proof view` generates, holds
+each fact's lemma. `orbit-laws-sensitivity` gates the view law continuously
+against regressions in held deferral (`vertical-held-rejects`,
+`session-preview-replies-held`), release resolution
+(`vertical-publish-stays-quiet`), revision stamping
+(`session-frame-unstamped`), wheel movement and silence
+(`session-wheel-moves-held`, `session-wheel-silent`, `session-wheel-still-bottoms`), empty-copy selection
+(`selection-copy-when-empty`), and dropped client answers
+(`session-applied-drop-accepted`, `session-selected-drop-finished`,
+`session-refused-drop-request`). As with the other laws, the proof covers
+Bend's decisions, not the truth of Rust's facts or their delivery.
 
 ## Management law
 
@@ -2312,7 +2301,7 @@ documents the current methods.
   and runs the core, step, view and lease groups in sequence. Each group
   must exit 0 with exactly `ALL PROOFS CHECK` and empty stderr.
 - `orbit-laws-sensitivity` ([nix/orbit-laws-sensitivity.rs](../../nix/orbit-laws-sensitivity.rs))
-  applies 10 semantic mutations across all eight `orbit/src/*.bend` modules
+  applies 19 semantic mutations across all eight `orbit/src/*.bend` modules
   across the same four groups in writable scratch copies, with a no-op
   control. Each mutation must exit 1 with `SOME PROOFS FAIL`, the expected
   `Location:`, and its sentinel in the mismatch. The standalone `fake_false`

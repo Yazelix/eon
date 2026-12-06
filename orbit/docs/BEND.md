@@ -276,15 +276,27 @@ Rules for writing custom effects, learned before that move:
   a law that survives every mutation constrains nothing (here, lj8.26). Check
   that it fails because the law is broken, not because a case split stopped
   reducing.
+- To check equality of symbolic `Revision.Revision` values without splitting
+  `U32` words or repeating large goal types at every leaf, accumulate
+  `Bool.and(ok, Laws.rev_eq(stamped, expected))` through `fold` (with the
+  shrinking act list first) and guard the final view once with
+  `Laws.when_rev(ok, view)`. Zero-stamp leaves reduce to `{==}`, and stamped
+  leaves call one-line opaque lemmas (`ok1`..`ok4`, `ok2_eq`, `ok3_eq`, or
+  `ok_view`) emitted once at the top of `proof/view.bend` using
+  `Words.is_eq_refl`. `tools/step-proof.rs` collects every leaf's normalized
+  equation per fact in one `?batch_report` probe before running the ordinary
+  check and synthesizes only syntactically reflexive leaves ahead of `waits()`,
+  so symbolic fields like `Laws.pending(waiting)` stay unsplit.
 - `orbit-laws-sensitivity` ([nix/orbit-laws-sensitivity.rs](../../nix/orbit-laws-sensitivity.rs))
-  automates that check across all eight `orbit/src/*.bend` modules using the
-  shared `bendProofRunner`, matching each sentinel only inside `- expected :`
-  and `- observed :` lines. The four groups tie policy modules to
-  `LAWS.bend`'s audit and automaton predicates. Human review of
-  `LAWS.bend` still owns outer wrappers (`kept`/`run`) and the four unmutated
-  `vertical_*` laws (`vertical_answers_are_accounted`,
-  `vertical_future_requests_fail`, `vertical_routed_requests_answer_at_once`,
-  `vertical_release_resolves_waiting`).
+  automates mutation testing across the four proof groups (19 mutations, 1
+  `noop-control`, plus standalone `fake_false`) using the shared
+  `bendProofRunner`, matching each sentinel only inside `- expected :` and
+  `- observed :` lines. The groups tie all eight policy modules to
+  `LAWS.bend`'s audit and automaton predicates and break 6 of its 8 laws
+  directly. Human review of `LAWS.bend` still owns outer wrappers
+  (`kept`/`run`) and the two unmutated standalone `core` laws
+  (`admission_answers_are_accounted`, `management_answers_are_accounted`);
+  their audit helpers are mutated through `step` and `lease`.
 - `--verdict` runs offline with `$BENDTT`, compiled from pinned Bend sources
   with Lean 4.35.0. The core, step, view and lease slices cover every law
   and preserve the source declarations byte for byte. F32 is axiomatic:

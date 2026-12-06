@@ -13,13 +13,11 @@ const PROOF_CUTS: [&str; 3] = [
     "def disordered_kept(",
 ];
 const LAWS: [&str; 4] = [
-    "vertical_answers_are_accounted vertical_future_requests_fail
-     vertical_routed_requests_answer_at_once vertical_nothing_resolves_while_held
-     vertical_release_resolves_waiting admission_answers_are_accounted
-     selection_answers_are_accounted management_answers_are_accounted
-     revision_next_is_ahead status_prompt_marks_end_foreground_drops",
+    "vertical_nothing_resolves_while_held admission_answers_are_accounted
+     management_answers_are_accounted revision_next_is_ahead
+     status_prompt_marks_end_foreground_drops",
     "lifecycle_follows_its_contracts",
-    "scrolling_and_selection_follow_their_contracts",
+    "requests_and_view_follow_their_contracts",
     "management_follows_its_contract",
 ];
 
@@ -83,10 +81,9 @@ fn partition(laws: &str, proof: &str) -> io::Result<[(String, String); 4]> {
     let helpers = law_pieces.map(without_laws);
     let slices = std::array::from_fn(|i| {
         let mut laws = law_imports.to_owned();
-        // Proof modules share helpers under the Laws namespace.
-        for j in 0..GROUPS.len() {
-            laws.push_str(if i == j { law_pieces[j] } else { &helpers[j] });
-        }
+        // Only core and step helpers are shared across slices under Laws.
+        laws.extend(helpers[..i.min(2)].iter().map(String::as_str));
+        laws.push_str(law_pieces[i]);
         let mut proof: String = proof_imports
             .split_inclusive('\n')
             .filter(|line| {
@@ -104,7 +101,7 @@ fn partition(laws: &str, proof: &str) -> io::Result<[(String, String); 4]> {
 }
 
 fn verify(law_body: &str, proof_body: &str, slices: &[(String, String); 4]) -> io::Result<()> {
-    let helpers = without_laws(law_body);
+    let helpers = cut(law_body, LAW_CUTS)?.map(without_laws);
     let mut owned_laws = [""; 4];
     for (i, (laws, _)) in slices.iter().enumerate() {
         let (_, body) = header(laws);
@@ -123,10 +120,11 @@ fn verify(law_body: &str, proof_body: &str, slices: &[(String, String); 4]) -> i
                 GROUPS[i].to_owned() + ": wrong law coverage",
             ));
         }
-        if without_laws(body) != helpers {
+        let prefix: String = (0..i.min(2)).map(|j| helpers[j].as_str()).collect();
+        let Some(owned) = body.strip_prefix(&prefix) else {
             return Err(io::Error::other("partition changed shared law helpers"));
-        }
-        owned_laws[i] = cut(body, LAW_CUTS)?[i];
+        };
+        owned_laws[i] = owned;
     }
     let proofs = slices.each_ref().map(|(_, proof)| header(proof).1);
     if owned_laws.concat() != law_body || proofs.concat() != proof_body {
@@ -237,9 +235,14 @@ mod tests {
             "import Base\r\nimport ./proof/view.bend as P2\r\n"
         );
         assert_eq!(cut(body, PROOF_CUTS).unwrap()[3], header(&slices[3].1).1);
+        assert!(!slices[3].0.contains("type Act "));
         slices[3].1.push('\n');
         assert!(verify(header(&laws).1, body, &slices).is_err());
         slices[3].1.pop();
+        let saved = slices[3].0.clone();
+        slices[3].0 = slices[3].0.replace("λ", "x");
+        assert!(verify(header(&laws).1, body, &slices).is_err());
+        slices[3].0 = saved;
         slices[0].0 = slices[0].0.replace("λ", "x");
         assert!(verify(header(&laws).1, body, &slices).is_err());
     }
@@ -247,7 +250,7 @@ mod tests {
     #[test]
     fn refuses_missing_duplicate_unassigned_and_misplaced_laws() {
         let (laws, proof) = sources();
-        let line = "law vertical_answers_are_accounted:";
+        let line = "law vertical_nothing_resolves_while_held:";
         for changed in [
             laws.replace(line, "# removed law"),
             laws.replace(line, &format!("{line}\n  True{{}}\n{line}")),

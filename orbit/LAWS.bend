@@ -9,80 +9,11 @@ import ./src/boundary.bend as Boundary
 import ./src/session.bend as Session
 import ./src/status.bend as Status
 
-# Vertical request slot audit (ORB-C8), owned here so policy edits cannot
-# weaken the specification without changing LAWS.bend.
-type VerticalAudit is Data:
-  VerticalClean{occupied: Bool}
-  VerticalBroken{}
-
-def vertical_audit_clean(occupied: Bool, answer: Vertical.Answer) -> VerticalAudit:
-  match occupied answer:
-    case False{} Vertical.Defer{}:
-      VerticalClean{True{}}
-    case True{} Vertical.Defer{}:
-      VerticalBroken{}
-    case False{} Vertical.Resolve{}:
-      VerticalBroken{}
-    case True{} Vertical.Resolve{}:
-      VerticalClean{False{}}
-    case False{} Vertical.RejectBusy{}:
-      VerticalBroken{}
-    case True{} Vertical.RejectBusy{}:
-      VerticalClean{True{}}
-    case False{} Vertical.Reply{}:
-      VerticalClean{False{}}
-    case True{} Vertical.Reply{}:
-      VerticalClean{True{}}
-    case False{} Vertical.RejectAhead{}:
-      VerticalClean{False{}}
-    case True{} Vertical.RejectAhead{}:
-      VerticalClean{True{}}
-    case False{} Vertical.Quiet{}:
-      VerticalClean{False{}}
-    case True{} Vertical.Quiet{}:
-      VerticalClean{True{}}
-
-def vertical_audit(check: VerticalAudit, answer: Vertical.Answer) -> VerticalAudit:
-  match check:
-    case VerticalBroken{}:
-      VerticalBroken{}
-    case VerticalClean{occupied}:
-      vertical_audit_clean(occupied, answer)
-
-def vertical_run(
-  events: List<&2, Vertical.Signal>, +slot: Vertical.Slot, check: VerticalAudit
-) -> VerticalAudit:
-  match events:
-    case Nil{}:
-      check
-    case Con{+event, rest}:
-      vertical_run(
-        rest, Vertical.next(slot, event), vertical_audit(check, Vertical.answer(slot, event))
-      )
-
-law vertical_answers_are_accounted:
-  for events: List<&2, Vertical.Signal>
-  for +slot: Vertical.Slot
-  {vertical_run(events, slot, VerticalClean{Vertical.occupied(slot)}) == VerticalClean{Vertical.occupied(Vertical.replay(events, slot))} : VerticalAudit}
-
-law vertical_future_requests_fail:
-  for slot: Vertical.Slot
-  for routed: Bool
-  for held: Bool
-  {Vertical.answer(slot, Vertical.Request{True{}, routed, held}) == Vertical.RejectAhead{} : Vertical.Answer}
-
-law vertical_routed_requests_answer_at_once:
-  for slot: Vertical.Slot
-  for held: Bool
-  {Vertical.answer(slot, Vertical.Request{False{}, True{}, held}) == Vertical.Reply{} : Vertical.Answer}
-
+# Direct held-publish law (ORB-C8): Session.publish suppresses held publication,
+# so this standalone law pins Vertical.publish's held branch directly.
 law vertical_nothing_resolves_while_held:
   for slot: Vertical.Slot
   {Vertical.answer(slot, Vertical.Publish{False{}, True{}}) == Vertical.Quiet{} : Vertical.Answer}
-
-law vertical_release_resolves_waiting:
-  for routed: Bool
-  {Vertical.answer(Vertical.Waiting{}, Vertical.Publish{routed, False{}}) == Vertical.Resolve{} : Vertical.Answer}
 
 # Role admission audit (ORB-C3), owned here so policy edits cannot weaken the
 # specification without changing LAWS.bend.
@@ -147,97 +78,6 @@ law admission_answers_are_accounted:
   for events: List<&2, Admission.Signal>
   for +slots: Admission.Slots
   {admission_run(events, slots, AdmissionClean{slots}) == AdmissionClean{Admission.replay(events, slots)} : AdmissionAudit}
-
-# Pointer sequence routing audit (ORB-C9), owned here so policy edits cannot
-# weaken the specification without changing LAWS.bend.
-type SelectionAudit is Data:
-  SelectionClean{route: Selection.Route}
-  SelectionBroken{}
-
-def selection_audit_begin(
-  route: Selection.Route, future: Bool, tracking: Bool, shift: Bool, answer: Selection.Answer
-) -> SelectionAudit:
-  match route future tracking shift answer:
-    case _ True{} _ _ Selection.RejectAhead{}:
-      SelectionClean{route}
-    case Selection.Host{} False{} _ _ Selection.RejectActive{}:
-      SelectionClean{Selection.Host{}}
-    case Selection.Terminal{} False{} _ _ Selection.RejectActive{}:
-      SelectionClean{Selection.Terminal{}}
-    case Selection.Idle{} False{} _ True{} Selection.HostPhase{}:
-      SelectionClean{Selection.Host{}}
-    case Selection.Idle{} False{} False{} False{} Selection.HostPhase{}:
-      SelectionClean{Selection.Host{}}
-    case Selection.Idle{} False{} True{} False{} Selection.TerminalPhase{}:
-      SelectionClean{Selection.Terminal{}}
-    case _ _ _ _ _:
-      SelectionBroken{}
-
-def selection_audit_route(
-  signal: Selection.Signal, route: Selection.Route, answer: Selection.Answer
-) -> SelectionAudit:
-  match signal:
-    case Selection.Begin{future, tracking, shift}:
-      selection_audit_begin(route, future, tracking, shift, answer)
-    case Selection.Update{}:
-      match route answer:
-        case Selection.Idle{} Selection.RejectIdle{}:
-          SelectionClean{Selection.Idle{}}
-        case Selection.Host{} Selection.HostPhase{}:
-          SelectionClean{Selection.Host{}}
-        case Selection.Terminal{} Selection.TerminalPhase{}:
-          SelectionClean{Selection.Terminal{}}
-        case _ _:
-          SelectionBroken{}
-    case Selection.Finish{}:
-      match route answer:
-        case Selection.Idle{} Selection.RejectIdle{}:
-          SelectionClean{Selection.Idle{}}
-        case Selection.Host{} Selection.HostPhase{}:
-          SelectionClean{Selection.Idle{}}
-        case Selection.Terminal{} Selection.TerminalPhase{}:
-          SelectionClean{Selection.Idle{}}
-        case _ _:
-          SelectionBroken{}
-    case Selection.Cancel{}:
-      match answer:
-        case Selection.Cancelled{}:
-          SelectionClean{Selection.Idle{}}
-        case _:
-          SelectionBroken{}
-    case Selection.Copy{copied}:
-      match copied answer:
-        case True{} Selection.Copied{}:
-          SelectionClean{route}
-        case False{} Selection.RejectNoCopy{}:
-          SelectionClean{route}
-        case _ _:
-          SelectionBroken{}
-
-def selection_audit(
-  check: SelectionAudit, signal: Selection.Signal, answer: Selection.Answer
-) -> SelectionAudit:
-  match check:
-    case SelectionBroken{}:
-      SelectionBroken{}
-    case SelectionClean{route}:
-      selection_audit_route(signal, route, answer)
-
-def selection_run(
-  events: List<&2, Selection.Signal>, +route: Selection.Route, check: SelectionAudit
-) -> SelectionAudit:
-  match events:
-    case Nil{}:
-      check
-    case Con{+event, rest}:
-      selection_run(
-        rest, Selection.next(route, event), selection_audit(check, event, Selection.answer(route, event))
-      )
-
-law selection_answers_are_accounted:
-  for events: List<&2, Selection.Signal>
-  for +route: Selection.Route
-  {selection_run(events, route, SelectionClean{route}) == SelectionClean{Selection.replay(events, route)} : SelectionAudit}
 
 # Management lease audit (ORB-C13, C15, C17, C5, C3), owned here so policy
 # edits cannot weaken the specification without changing LAWS.bend.
@@ -926,32 +766,39 @@ law lifecycle_follows_its_contracts:
   for +state: Session.State
   {kept(run(lines, state, phase(state))) == True{} : Bool}
 
-# The view automaton of ORB-C8 and C9 (../eon/orbit/docs/CONTRACTS.md), with
-# the advance of authority's revision (ORB-C4) they name, checked against
-# step's decisions. Step must carry out the proved vertical and selection
-# policies' answers; the waiting slot follows the vertical answers its audit
-# checks, the pointer route follows the selection audit, and the copy and the
-# revision follow the contracts.
+# The view automaton of ORB-C8 and C9 (docs/CONTRACTS.md), with the advance
+# and stamping of authority's revision (ORB-C4, C8, C9, C17) they name,
+# checked against step's decisions. Step must carry out the independent
+# vertical and selection specifications; every wheel, applied input, pointer
+# phase, host outcome, and malformed request gets its typed outcome, and the
+# waiting slot, pointer route, copy, and revision follow the contracts.
 
 # The decisions these contracts constrain. Step's other decisions are outside
 # them, and the automaton ignores them.
 type Act is Data:
-  # A complete frame for the client, and the end of a synchronized update.
-  Framed{}
+  # Stamped publications and reads, and the end of a synchronized update.
+  Framed{revision: Revision.Revision}
+  MetadataOut{revision: Revision.Revision}
+  ReadOut{revision: Revision.Revision}
   Released{}
   # The host selection is cleared; whether authority advances for it.
   Cleared{advance: Bool}
-  # The viewport moves: a commit, a return to live, a wheel or a key.
-  Moved{}
+  # The viewport moves: a key return to live, a scroll/live commit, or a wheel.
+  Bottomed{}
+  MovedAt{revision: Revision.Revision}
+  WheelMoved{revision: Revision.Revision}
   # A vertical answer that moves nothing: a preview, a terminal-owned commit,
-  # a tick for the host to apply, or a failure before anything moves.
-  Answered{}
+  # a tick or retick for the host to apply, or a no-room/owned failure.
+  AnsweredAt{revision: Revision.Revision}
+  TickedAt{revision: Revision.Revision}
+  Reticked{}
+  NoRoomAnswer{}
   # A request from a revision ahead of authority, and a vertical request
   # while one waits.
   TooEarly{}
   Occupied{}
   # A wheel the terminal owns.
-  WheelRouted{}
+  WheelRouted{revision: Revision.Revision}
   # A press during a sequence, a phase without one, and a copy without one.
   InSequence{}
   NoSequence{}
@@ -965,6 +812,10 @@ type Act is Data:
   OnTerminal{}
   CopiedOut{}
   SelectionCopied{}
+  # Single-answer replies for plain input, finished selection, and malformed requests.
+  AcceptedOut{}
+  FinishedSelection{revision: Revision.Revision}
+  RefusedReq{}
   # Any other failure.
   Refusal{}
   SupersededPreview{}
@@ -982,13 +833,13 @@ def reason_act(reason: Boundary.Reason) -> Act:
     case Boundary.ReasonVerticalAhead{}:
       TooEarly{}
     case Boundary.ReasonScrollNoRoom{}:
-      Answered{}
+      NoRoomAnswer{}
     case Boundary.ReasonLiveOwned{}:
-      Answered{}
+      NoRoomAnswer{}
     case Boundary.ReasonLiveNoRoom{}:
-      Answered{}
+      NoRoomAnswer{}
     case Boundary.ReasonTickNoRoom{}:
-      Answered{}
+      NoRoomAnswer{}
     case Boundary.ReasonSelectionAhead{}:
       TooEarly{}
     case Boundary.ReasonSelectionActive{}:
@@ -1008,14 +859,6 @@ def reason_act(reason: Boundary.Reason) -> Act:
     case _:
       Refusal{}
 
-# A terminal-owned commit or wheel moves nothing.
-def committed(routed: Bool, owned: Act) -> Act:
-  match routed:
-    case True{}:
-      owned
-    case False{}:
-      Moved{}
-
 def copied(selection: Bool) -> Act:
   match selection:
     case True{}:
@@ -1026,25 +869,43 @@ def copied(selection: Bool) -> Act:
 def act(decision: Boundary.Decision, rest: List<&2, Act>) -> List<&2, Act>:
   match decision:
     case Boundary.Frame{revision}:
-      Framed{} <> rest
+      Framed{revision} <> rest
+    case Boundary.Metadata{revision, ordered}:
+      MetadataOut{revision} <> rest
+    case Boundary.ManageRead{revision}:
+      ReadOut{revision} <> rest
     case Boundary.Release{}:
       Released{} <> rest
     case Boundary.Unselect{advance}:
       Cleared{advance} <> rest
     case Boundary.Bottom{}:
-      Moved{} <> rest
+      Bottomed{} <> rest
     case Boundary.LiveAnswer{revision}:
-      Moved{} <> rest
+      MovedAt{revision} <> rest
     case Boundary.ScrollAnswer{rows, routed, revision}:
-      committed(routed, Answered{}) <> rest
+      match routed:
+        case True{}:
+          AnsweredAt{revision} <> rest
+        case False{}:
+          MovedAt{revision} <> rest
     case Boundary.WheelAnswer{routed, revision}:
-      committed(routed, WheelRouted{}) <> rest
+      match routed:
+        case True{}:
+          WheelRouted{revision} <> rest
+        case False{}:
+          WheelMoved{revision} <> rest
     case Boundary.PreviewAnswer{direction, routed, revision}:
-      Answered{} <> rest
+      AnsweredAt{revision} <> rest
     case Boundary.TickAnswer{direction, x, y, revision}:
-      Answered{} <> rest
+      TickedAt{revision} <> rest
     case Boundary.Retick{direction, x, y}:
-      Answered{} <> rest
+      Reticked{} <> rest
+    case Boundary.Accepted{}:
+      AcceptedOut{} <> rest
+    case Boundary.SelectionFinished{revision}:
+      FinishedSelection{revision} <> rest
+    case Boundary.RefuseRequest{}:
+      RefusedReq{} <> rest
     case Boundary.Reject{reason}:
       reason_act(reason) <> rest
     case Boundary.SelectHost{}:
@@ -1154,9 +1015,21 @@ def advanced(advance: Bool, revision: Revision.Revision) -> Revision.Revision:
     case False{}:
       revision
 
+def rev_eq(a: Revision.Revision, b: Revision.Revision) -> Bool:
+  match a b:
+    case Revision.Revision{ah, al} Revision.Revision{bh, bl}:
+      Bool.and(U32.is_eq(ah, bh), U32.is_eq(al, bl))
+
+def when_rev(ok: Bool, view: View) -> View:
+  match ok:
+    case True{}:
+      view
+    case False{}:
+      Violated{}
+
 def settled_view(
-  owed: Bool, halted: Bool, client: Bool, waiting: Pending, route: Selection.Route, copied: Bool,
-  revision: Revision.Revision, holding: Bool
+  ok: Bool, owed: Bool, halted: Bool, client: Bool, waiting: Pending, route: Selection.Route,
+  copied: Bool, revision: Revision.Revision, holding: Bool
 ) -> View:
   match owed:
     case True{}:
@@ -1164,108 +1037,170 @@ def settled_view(
     case False{}:
       match halted:
         case True{}:
-          Ending{}
+          when_rev(ok, Ending{})
         case False{}:
-          Viewing{client, waiting, route, copied, revision, holding}
+          when_rev(ok, Viewing{client, waiting, route, copied, revision, holding})
 
 # Reads the acts in order. A frame never shows while a synchronized update is
 # held (ORB-C4); a frame published while a request waits resolves it, so its
-# answer comes next (ORB-C8); a viewport move advances authority once, and a
-# clear advances it as it says; a copy goes out only when one is owed, to the
-# selection clipboard (ORB-C9); losing the client discards its request,
-# sequence and copy. Resolving tells whether the waiting request's answer must
-# be still (ORB-C8).
+# answer comes next (ORB-C8); every stamped decision names the authoritative
+# revision it presents (ORB-C4, C8, C9, C17); a viewport move advances
+# authority once, and a clear advances it as it says; a copy goes out only when
+# one is owed, to the selection clipboard (ORB-C9); losing the client discards
+# its request, sequence and copy. Resolving tells whether the waiting request's
+# answer must be still (ORB-C8).
 def fold(
-  acts: List<&2, Act>, pace: Pace, owed: Bool, halted: Bool, client: Bool, waiting: Pending,
-  route: Selection.Route, copied: Bool, revision: Revision.Revision, holding: Bool,
-  +resolving: Bool
+  acts: List<&2, Act>, ok: Bool, pace: Pace, owed: Bool, halted: Bool, client: Bool,
+  waiting: Pending, route: Selection.Route, copied: Bool, +revision: Revision.Revision,
+  holding: Bool, +resolving: Bool
 ) -> View:
   match acts:
     case Nil{}:
       match pace:
         case Plain{answered}:
-          settled_view(owed, halted, client, waiting, route, copied, revision, holding)
+          settled_view(ok, owed, halted, client, waiting, route, copied, revision, holding)
         case _:
           Violated{}
     case Con{first, rest}:
       match first pace:
-        case Framed{} Plain{answered}:
+        case Framed{rev} Plain{answered}:
           match waiting holding:
             case _ True{}:
               Violated{}
             case Unrequested{} False{}:
               fold(
-                rest, Plain{answered}, owed, halted, client, Unrequested{}, route, copied, revision,
-                False{}, resolving
+                rest, Bool.and(ok, rev_eq(rev, revision)), Plain{answered}, owed, halted, client,
+                Unrequested{}, route, copied, revision, False{}, resolving
               )
             case _ False{}:
               fold(
-                rest, Answering{resolving}, owed, halted, client, Unrequested{}, route, copied,
-                revision, False{}, resolving
+                rest, Bool.and(ok, rev_eq(rev, revision)), Answering{resolving}, owed, halted,
+                client, Unrequested{}, route, copied, revision, False{}, resolving
               )
+        case MetadataOut{rev} Plain{answered}:
+          fold(
+            rest, Bool.and(ok, rev_eq(rev, revision)), Plain{answered}, owed, halted, client,
+            waiting, route, copied, revision, holding, resolving
+          )
+        case MetadataOut{rev} Answering{still}:
+          fold(
+            rest, Bool.and(ok, rev_eq(rev, revision)), Answering{still}, owed, halted, client,
+            waiting, route, copied, revision, holding, resolving
+          )
+        case ReadOut{rev} Plain{answered}:
+          fold(
+            rest, Bool.and(ok, rev_eq(rev, revision)), Plain{answered}, owed, halted, client,
+            waiting, route, copied, revision, holding, resolving
+          )
         case Released{} Plain{answered}:
-          fold(rest, Plain{answered}, owed, halted, client, waiting, route, copied, revision, False{}, resolving)
+          fold(
+            rest, ok, Plain{answered}, owed, halted, client, waiting, route, copied, revision,
+            False{}, resolving
+          )
         case Cleared{advance} Plain{answered}:
           match answered:
             case True{}:
               Violated{}
             case False{}:
               fold(
-                rest, Plain{False{}}, owed, halted, client, waiting, cleared_route(route), copied,
-                advanced(advance, revision), holding, resolving
+                rest, ok, Plain{False{}}, owed, halted, client, waiting, cleared_route(route),
+                copied, advanced(advance, revision), holding, resolving
               )
-        case Moved{} Plain{answered}:
+        case Bottomed{} Plain{answered}:
           match answered:
             case True{}:
               Violated{}
             case False{}:
               fold(
-                rest, Plain{False{}}, owed, halted, client, waiting, route, copied,
+                rest, ok, Plain{False{}}, owed, halted, client, waiting, route, copied,
                 Revision.next(revision), holding, resolving
               )
         case SelectionCopied{} Plain{answered}:
           match owed:
             case True{}:
-              fold(rest, Plain{answered}, False{}, halted, client, waiting, route, copied, revision, holding, resolving)
+              fold(
+                rest, ok, Plain{answered}, False{}, halted, client, waiting, route, copied,
+                revision, holding, resolving
+              )
             case False{}:
               Violated{}
         case Joined{} Plain{answered}:
-          fold(rest, Plain{answered}, owed, halted, True{}, waiting, route, copied, revision, holding, resolving)
+          fold(
+            rest, ok, Plain{answered}, owed, halted, True{}, waiting, route, copied, revision,
+            holding, resolving
+          )
         case Departed{} Plain{answered}:
           fold(
-            rest, Plain{answered}, owed, halted, False{}, Unrequested{}, Selection.Idle{}, False{},
-            revision, holding, resolving
+            rest, ok, Plain{answered}, owed, halted, False{}, Unrequested{}, Selection.Idle{},
+            False{}, revision, holding, resolving
           )
         case Halted{} Plain{answered}:
-          fold(rest, Plain{answered}, owed, True{}, client, waiting, route, copied, revision, holding, resolving)
-        case Refusal{} Plain{answered}:
-          fold(rest, Plain{answered}, owed, halted, client, waiting, route, copied, revision, holding, resolving)
-        case WheelRouted{} Plain{answered}:
-          fold(rest, Plain{answered}, owed, halted, client, waiting, route, copied, revision, holding, resolving)
-        case Answered{} Answering{still}:
-          fold(rest, Plain{True{}}, owed, halted, client, waiting, route, copied, revision, holding, resolving)
+          fold(
+            rest, ok, Plain{answered}, owed, True{}, client, waiting, route, copied, revision,
+            holding, resolving
+          )
+        case AnsweredAt{rev} Answering{still}:
+          fold(
+            rest, Bool.and(ok, rev_eq(rev, revision)), Plain{True{}}, owed, halted, client,
+            waiting, route, copied, revision, holding, resolving
+          )
+        case TickedAt{rev} Answering{still}:
+          fold(
+            rest, Bool.and(ok, rev_eq(rev, Revision.next(revision))), Plain{True{}}, owed, halted,
+            client, waiting, route, copied, revision, holding, resolving
+          )
+        case Reticked{} Answering{still}:
+          fold(
+            rest, ok, Plain{True{}}, owed, halted, client, waiting, route, copied, revision,
+            holding, resolving
+          )
+        case NoRoomAnswer{} Answering{still}:
+          fold(
+            rest, ok, Plain{True{}}, owed, halted, client, waiting, route, copied, revision,
+            holding, resolving
+          )
         case Cleared{advance} Answering{still}:
           match still:
             case True{}:
               Violated{}
             case False{}:
               fold(
-                rest, Moving{}, owed, halted, client, waiting, cleared_route(route), copied,
+                rest, ok, Moving{}, owed, halted, client, waiting, cleared_route(route), copied,
                 advanced(advance, revision), holding, resolving
               )
-        case Moved{} Moving{}:
-          fold(rest, Plain{True{}}, owed, halted, client, waiting, route, copied, Revision.next(revision), holding, resolving)
+        case MovedAt{rev} Moving{}:
+          fold(
+            rest, Bool.and(ok, rev_eq(rev, Revision.next(revision))), Plain{True{}}, owed, halted,
+            client, waiting, route, copied, Revision.next(revision), holding, resolving
+          )
         case _ _:
           Violated{}
+
+# The acts that carry out a fact, carrying prior revision checks into fold.
+def plain_ok(
+  ok: Bool, acts: List<&2, Act>, +flags: Boundary.Flags, owed: Bool, client: Bool,
+  +waiting: Pending, route: Selection.Route, copied: Bool, revision: Revision.Revision
+) -> View:
+  fold(
+    acts, ok, Plain{False{}}, owed, False{}, client, waiting, route, copied, revision,
+    Boundary.held(flags), unmoving(waiting, flags)
+  )
 
 # The acts that carry out a fact, from an update the host reports open or not.
 def plain(
   acts: List<&2, Act>, +flags: Boundary.Flags, owed: Bool, client: Bool, +waiting: Pending,
   route: Selection.Route, copied: Bool, revision: Revision.Revision
 ) -> View:
+  plain_ok(True{}, acts, flags, owed, client, waiting, route, copied, revision)
+
+# The remaining acts after an outcome that must not move or clear again.
+def still_ok(
+  ok: Bool, acts: List<&2, Act>, +flags: Boundary.Flags, client: Bool, waiting: Pending,
+  route: Selection.Route, copied: Bool, revision: Revision.Revision
+) -> View:
   fold(
-    acts, Plain{False{}}, owed, False{}, client, waiting, route, copied, revision,
-    Boundary.held(flags), unmoving(waiting, flags)
+    acts, ok, Plain{True{}}, False{}, False{}, client, waiting, route, copied, revision,
+    Boundary.held(flags), True{}
   )
 
 # Whether an act is the one expected.
@@ -1282,6 +1217,10 @@ def leads(expected: Act, first: Act) -> Bool:
     case Uncopied{} Uncopied{}:
       True{}
     case CopiedOut{} CopiedOut{}:
+      True{}
+    case AcceptedOut{} AcceptedOut{}:
+      True{}
+    case RefusedReq{} RefusedReq{}:
       True{}
     case Refusal{} Refusal{}:
       True{}
@@ -1321,6 +1260,29 @@ def deferred(
     case Con{first, rest}:
       Violated{}
 
+# Independent vertical request specification (ORB-C8), kept apart from
+# Vertical.request so held deferral cannot become circular.
+def expected_vertical(
+  future: Bool, routed: Bool, occupied: Bool, held: Bool
+) -> Vertical.Answer:
+  match future:
+    case True{}:
+      Vertical.RejectAhead{}
+    case False{}:
+      match routed:
+        case True{}:
+          Vertical.Reply{}
+        case False{}:
+          match occupied:
+            case True{}:
+              Vertical.RejectBusy{}
+            case False{}:
+              match held:
+                case True{}:
+                  Vertical.Defer{}
+                case False{}:
+                  Vertical.Reply{}
+
 def replied(
   answer: Vertical.Answer, still: Bool, kind: Pending, acts: List<&2, Act>,
   +flags: Boundary.Flags, client: Bool, +waiting: Pending, route: Selection.Route,
@@ -1335,34 +1297,11 @@ def replied(
       deferred(kind, acts, flags, client, route, copied, revision)
     case Vertical.Reply{}:
       fold(
-        acts, Answering{still}, False{}, False{}, client, waiting, route, copied, revision,
+        acts, True{}, Answering{still}, False{}, False{}, client, waiting, route, copied, revision,
         Boundary.held(flags), unmoving(waiting, flags)
       )
     case _:
       Violated{}
-
-# The audit checks the answer against the slot; a deferred request takes the
-# slot, and every other answer keeps it.
-def audited(
-  check: VerticalAudit, answer: Vertical.Answer, still: Bool, kind: Pending,
-  acts: List<&2, Act>, +flags: Boundary.Flags, client: Bool, waiting: Pending,
-  route: Selection.Route, copied: Bool, revision: Revision.Revision
-) -> View:
-  match check:
-    case VerticalClean{occupied}:
-      replied(answer, still, kind, acts, flags, client, waiting, route, copied, revision)
-    case VerticalBroken{}:
-      Violated{}
-
-def requested(
-  +answer: Vertical.Answer, still: Bool, kind: Pending, acts: List<&2, Act>,
-  +flags: Boundary.Flags, client: Bool, +waiting: Pending, route: Selection.Route,
-  copied: Bool, revision: Revision.Revision
-) -> View:
-  audited(
-    vertical_audit_clean(occupies(waiting), answer), answer, still, kind, acts, flags, client,
-    waiting, route, copied, revision
-  )
 
 # What the policy treats as routed: for a return to live, any terminal-owned
 # scrolling; a tick is never routed.
@@ -1375,19 +1314,16 @@ def routing(kind: Pending, +flags: Boundary.Flags) -> Bool:
     case _:
       Boundary.routed(flags)
 
-# ORB-C8: a vertical request gets the proved policy's answer: a future
-# revision fails, a terminal-routed request is answered at once without
-# moving, and one request may wait while an update is held. A request's
-# answer moves only when it may.
+# ORB-C8: a vertical request follows the independent vertical contract: a
+# future revision fails, a terminal-routed request is answered at once without
+# moving, an occupied slot fails busy, and a clear slot defers while held or
+# answers at once otherwise. A request's answer moves only when it may.
 def request(
   +kind: Pending, future: Bool, +flags: Boundary.Flags, acts: List<&2, Act>, client: Bool,
   +waiting: Pending, route: Selection.Route, copied: Bool, revision: Revision.Revision
 ) -> View:
-  requested(
-    Vertical.answer(
-      Vertical.slot_of(occupies(waiting)),
-      Vertical.Request{future, routing(kind, flags), Boundary.held(flags)}
-    ),
+  replied(
+    expected_vertical(future, routing(kind, flags), occupies(waiting), Boundary.held(flags)),
     unmoving(kind, flags), kind, acts, flags, client, waiting, route, copied, revision
   )
 
@@ -1400,7 +1336,7 @@ def holds_gesture(route: Selection.Route, alternate: Bool) -> Bool:
 
 # ORB-C9: a selection tick runs only for a held host gesture on the primary
 # screen and from the top row, as a vertical request that is never routed; a
-# lost anchor ends the sequence.
+# lost anchor clears the host selection, ends the sequence, and fails.
 def tick_with(
   gesture: Bool, state: Boundary.TickState, +flags: Boundary.Flags, acts: List<&2, Act>,
   client: Bool, waiting: Pending, route: Selection.Route, copied: Bool, revision: Revision.Revision
@@ -1415,7 +1351,18 @@ def tick_with(
         case Boundary.TickStateWrongEdge{}:
           led(Refusal{}, acts, flags, client, waiting, route, copied, revision)
         case Boundary.TickStateAnchorLost{}:
-          plain(acts, flags, False{}, client, waiting, Selection.Idle{}, copied, revision)
+          match acts:
+            case Con{first, rest}:
+              match first:
+                case Cleared{advance}:
+                  led(
+                    Refusal{}, rest, flags, client, waiting, Selection.Idle{}, copied,
+                    advanced(advance, revision)
+                  )
+                case _:
+                  Violated{}
+            case Nil{}:
+              Violated{}
 
 def tick(
   state: Boundary.TickState, +flags: Boundary.Flags, acts: List<&2, Act>, client: Bool,
@@ -1426,31 +1373,129 @@ def tick(
     copied, revision
   )
 
-def unmoved(acts: List<&2, Act>) -> Bool:
-  match acts:
-    case Nil{}:
-      True{}
-    case Con{first, rest}:
+# Input the PTY cannot take ends the attachment, which first clears the host
+# selection.
+def overflowed(
+  advance: Bool, rest: List<&2, Act>, before: Selection.Route, +flags: Boundary.Flags,
+  client: Bool, waiting: Pending, copied: Bool, revision: Revision.Revision
+) -> View:
+  match rest:
+    case Con{first, more}:
       match first:
-        case Moved{}:
-          False{}
+        case Refusal{}:
+          still_ok(
+            True{}, more, flags, client, waiting, cleared_route(before), copied,
+            advanced(advance, revision)
+          )
         case _:
-          unmoved(rest)
+          Violated{}
+    case Nil{}:
+      Violated{}
 
 # ORB-C8: a terminal-owned wheel moves nothing, nor one during a held update
-# or without room for a frame.
+# or without room for a frame; every wheel gets exactly one typed outcome.
 def wheel_still(+flags: Boundary.Flags) -> Bool:
   Bool.or(Boundary.routed(flags), Bool.or(Boundary.held(flags), Bool.not(Boundary.frame_room(flags))))
 
+def wheel_moved(
+  acts: List<&2, Act>, +next_rev: Revision.Revision, +flags: Boundary.Flags, client: Bool,
+  waiting: Pending, route: Selection.Route, copied: Bool
+) -> View:
+  match acts:
+    case Con{first, rest}:
+      match first:
+        case WheelMoved{rev}:
+          still_ok(rev_eq(rev, next_rev), rest, flags, client, waiting, route, copied, next_rev)
+        case _:
+          Violated{}
+    case Nil{}:
+      Violated{}
+
 def wheel(
-  still: Bool, +acts: List<&2, Act>, +flags: Boundary.Flags, client: Bool, waiting: Pending,
-  route: Selection.Route, copied: Bool, revision: Revision.Revision
+  still: Bool, acts: List<&2, Act>, +flags: Boundary.Flags, client: Bool, waiting: Pending,
+  route: Selection.Route, copied: Bool, +revision: Revision.Revision
 ) -> View:
   match still:
     case True{}:
-      plain_if(unmoved(acts), acts, flags, client, waiting, route, copied, revision)
+      match acts:
+        case Con{first, rest}:
+          match first:
+            case WheelRouted{rev}:
+              still_ok(rev_eq(rev, revision), rest, flags, client, waiting, route, copied, revision)
+            case Refusal{}:
+              still_ok(True{}, rest, flags, client, waiting, route, copied, revision)
+            case Cleared{advance}:
+              overflowed(advance, rest, route, flags, client, waiting, copied, revision)
+            case _:
+              Violated{}
+        case Nil{}:
+          Violated{}
     case False{}:
-      plain(acts, flags, False{}, client, waiting, route, copied, revision)
+      match acts:
+        case Con{first, rest}:
+          match first:
+            case Cleared{advance}:
+              wheel_moved(
+                rest, Revision.next(advanced(advance, revision)), flags, client, waiting,
+                cleared_route(route), copied
+              )
+            case _:
+              Violated{}
+        case Nil{}:
+          Violated{}
+
+# Independent pointer sequence routing specification (ORB-C9), kept apart from
+# Selection.answer.
+type SelectionStep is Data:
+  SelStep{answer: Selection.Answer, next: Selection.Route}
+
+def expected_begin(
+  future: Bool, route: Selection.Route, tracking: Bool, shift: Bool
+) -> SelectionStep:
+  match future route:
+    case True{} _:
+      SelStep{Selection.RejectAhead{}, route}
+    case False{} Selection.Host{}:
+      SelStep{Selection.RejectActive{}, Selection.Host{}}
+    case False{} Selection.Terminal{}:
+      SelStep{Selection.RejectActive{}, Selection.Terminal{}}
+    case False{} Selection.Idle{}:
+      match tracking shift:
+        case _ True{}:
+          SelStep{Selection.HostPhase{}, Selection.Host{}}
+        case False{} False{}:
+          SelStep{Selection.HostPhase{}, Selection.Host{}}
+        case True{} False{}:
+          SelStep{Selection.TerminalPhase{}, Selection.Terminal{}}
+
+def expected_selection(signal: Selection.Signal, route: Selection.Route) -> SelectionStep:
+  match signal:
+    case Selection.Begin{future, tracking, shift}:
+      expected_begin(future, route, tracking, shift)
+    case Selection.Update{}:
+      match route:
+        case Selection.Idle{}:
+          SelStep{Selection.RejectIdle{}, Selection.Idle{}}
+        case Selection.Host{}:
+          SelStep{Selection.HostPhase{}, Selection.Host{}}
+        case Selection.Terminal{}:
+          SelStep{Selection.TerminalPhase{}, Selection.Terminal{}}
+    case Selection.Finish{}:
+      match route:
+        case Selection.Idle{}:
+          SelStep{Selection.RejectIdle{}, Selection.Idle{}}
+        case Selection.Host{}:
+          SelStep{Selection.HostPhase{}, Selection.Idle{}}
+        case Selection.Terminal{}:
+          SelStep{Selection.TerminalPhase{}, Selection.Idle{}}
+    case Selection.Cancel{}:
+      SelStep{Selection.Cancelled{}, Selection.Idle{}}
+    case Selection.Copy{copied}:
+      match copied:
+        case True{}:
+          SelStep{Selection.Copied{}, route}
+        case False{}:
+          SelStep{Selection.RejectNoCopy{}, route}
 
 def pointer_signal(
   kind: Boundary.SelectionKind, copied: Bool, future: Bool, +flags: Boundary.Flags
@@ -1467,8 +1512,8 @@ def pointer_signal(
     case Boundary.SelectionKindCopy{}:
       Selection.Copy{copied}
 
-# A host phase is carried out on the route the audit gives, or refused before
-# anything moves, keeping the route it had.
+# A host phase is carried out on the route the specification gives, or refused
+# before anything moves, keeping the route it had.
 def on_host(
   acts: List<&2, Act>, next: Selection.Route, before: Selection.Route, +flags: Boundary.Flags,
   client: Bool, waiting: Pending, copied: Bool, revision: Revision.Revision
@@ -1485,24 +1530,6 @@ def on_host(
     case Nil{}:
       Violated{}
 
-def is_begin(kind: Boundary.SelectionKind) -> Bool:
-  match kind:
-    case Boundary.SelectionKindBegin{}:
-      True{}
-    case _:
-      False{}
-
-# Input the PTY cannot take ends the attachment, which first clears the host
-# selection.
-def overflowed(
-  advance: Bool, rest: List<&2, Act>, before: Selection.Route, +flags: Boundary.Flags,
-  client: Bool, waiting: Pending, copied: Bool, revision: Revision.Revision
-) -> View:
-  led(
-    Refusal{}, rest, flags, client, waiting, cleared_route(before), copied,
-    advanced(advance, revision)
-  )
-
 def pressed(
   advance: Bool, rest: List<&2, Act>, next: Selection.Route, before: Selection.Route,
   +flags: Boundary.Flags, client: Bool, waiting: Pending, copied: Bool,
@@ -1512,8 +1539,8 @@ def pressed(
     case Con{second, more}:
       match second:
         case OnTerminal{}:
-          plain(
-            more, flags, False{}, client, waiting, cleared_route(next), False{},
+          led(
+            AcceptedOut{}, more, flags, client, waiting, cleared_route(next), False{},
             advanced(advance, revision)
           )
         case _:
@@ -1522,15 +1549,15 @@ def pressed(
       Violated{}
 
 # A terminal press clears the host selection and its copy before it reaches
-# the terminal; any phase may be refused before anything moves, or end the
-# attachment when the PTY cannot take it.
+# the terminal; every phase returns its typed reply, or is refused before
+# anything moves, or ends the attachment when the PTY cannot take it.
 def on_terminal(
-  begin: Bool, acts: List<&2, Act>, next: Selection.Route, before: Selection.Route,
-  +flags: Boundary.Flags, client: Bool, waiting: Pending, copied: Bool,
-  revision: Revision.Revision
+  kind: Boundary.SelectionKind, acts: List<&2, Act>, next: Selection.Route,
+  before: Selection.Route, +flags: Boundary.Flags, client: Bool, waiting: Pending,
+  copied: Bool, +revision: Revision.Revision
 ) -> View:
-  match begin:
-    case True{}:
+  match kind:
+    case Boundary.SelectionKindBegin{}:
       match acts:
         case Con{first, rest}:
           match first:
@@ -1542,12 +1569,37 @@ def on_terminal(
               Violated{}
         case Nil{}:
           Violated{}
-    case False{}:
+    case Boundary.SelectionKindFinish{}:
       match acts:
         case Con{first, rest}:
           match first:
             case OnTerminal{}:
-              plain(rest, flags, False{}, client, waiting, next, copied, revision)
+              match rest:
+                case Con{second, more}:
+                  match second:
+                    case FinishedSelection{rev}:
+                      plain_ok(
+                        rev_eq(rev, revision), more, flags, False{}, client, waiting, next, copied,
+                        revision
+                      )
+                    case _:
+                      Violated{}
+                case Nil{}:
+                  Violated{}
+            case Unplaced{}:
+              plain(rest, flags, False{}, client, waiting, before, copied, revision)
+            case Cleared{advance}:
+              overflowed(advance, rest, before, flags, client, waiting, copied, revision)
+            case _:
+              Violated{}
+        case Nil{}:
+          Violated{}
+    case _:
+      match acts:
+        case Con{first, rest}:
+          match first:
+            case OnTerminal{}:
+              led(AcceptedOut{}, rest, flags, client, waiting, next, copied, revision)
             case Unplaced{}:
               plain(rest, flags, False{}, client, waiting, before, copied, revision)
             case Cleared{advance}:
@@ -1557,8 +1609,8 @@ def on_terminal(
         case Nil{}:
           Violated{}
 
-# A Cancel clears the host selection and ends the sequence, or is refused
-# before anything moves.
+# A Cancel clears the host selection, ends the sequence, and replies Accepted,
+# or is refused before anything moves.
 def cancelled(
   acts: List<&2, Act>, next: Selection.Route, before: Selection.Route, +flags: Boundary.Flags,
   client: Bool, waiting: Pending, copied: Bool, revision: Revision.Revision
@@ -1567,8 +1619,8 @@ def cancelled(
     case Con{first, rest}:
       match first:
         case Cleared{advance}:
-          plain(
-            rest, flags, False{}, client, waiting, cleared_route(next), copied,
+          led(
+            AcceptedOut{}, rest, flags, client, waiting, cleared_route(next), copied,
             advanced(advance, revision)
           )
         case Unplaced{}:
@@ -1579,14 +1631,12 @@ def cancelled(
       Violated{}
 
 def carried_out(
-  check: SelectionAudit, answer: Selection.Answer, kind: Boundary.SelectionKind,
-  acts: List<&2, Act>, before: Selection.Route, +flags: Boundary.Flags, client: Bool,
-  waiting: Pending, copied: Bool, revision: Revision.Revision
+  step: SelectionStep, kind: Boundary.SelectionKind, acts: List<&2, Act>,
+  before: Selection.Route, +flags: Boundary.Flags, client: Bool, waiting: Pending,
+  copied: Bool, revision: Revision.Revision
 ) -> View:
-  match check:
-    case SelectionBroken{}:
-      Violated{}
-    case SelectionClean{next}:
+  match step:
+    case SelStep{answer, next}:
       match answer:
         case Selection.RejectAhead{}:
           led(TooEarly{}, acts, flags, client, waiting, next, copied, revision)
@@ -1601,61 +1651,53 @@ def carried_out(
         case Selection.HostPhase{}:
           on_host(acts, next, before, flags, client, waiting, copied, revision)
         case Selection.TerminalPhase{}:
-          on_terminal(is_begin(kind), acts, next, before, flags, client, waiting, copied, revision)
+          on_terminal(kind, acts, next, before, flags, client, waiting, copied, revision)
         case Selection.Cancelled{}:
           cancelled(acts, next, before, flags, client, waiting, copied, revision)
         case Selection.Quiet{}:
-          plain(acts, flags, False{}, client, waiting, next, copied, revision)
+          Violated{}
 
-def answered_pointer(
-  +answer: Selection.Answer, +signal: Selection.Signal, kind: Boundary.SelectionKind,
-  acts: List<&2, Act>, +route: Selection.Route, +flags: Boundary.Flags, client: Bool,
-  waiting: Pending, copied: Bool, revision: Revision.Revision
-) -> View:
-  carried_out(
-    selection_audit_route(signal, route, answer), answer, kind, acts, route, flags, client,
-    waiting, copied, revision
-  )
-
-def pointed(
-  +signal: Selection.Signal, kind: Boundary.SelectionKind, acts: List<&2, Act>,
-  +route: Selection.Route, +flags: Boundary.Flags, client: Bool, waiting: Pending, copied: Bool,
-  revision: Revision.Revision
-) -> View:
-  answered_pointer(
-    Selection.answer(route, signal), signal, kind, acts, route, flags, client, waiting, copied,
-    revision
-  )
-
-# ORB-C9: a pointer phase gets the proved selection policy's answer, on the
-# route its audit keeps; a copy is returned only when one exists.
+# ORB-C9: a pointer phase follows the independent selection specification; a
+# copy is returned only when one exists.
 def pointing(
   +kind: Boundary.SelectionKind, future: Bool, +flags: Boundary.Flags, acts: List<&2, Act>,
-  client: Bool, waiting: Pending, route: Selection.Route, +copied: Bool,
+  client: Bool, waiting: Pending, +route: Selection.Route, +copied: Bool,
   revision: Revision.Revision
 ) -> View:
-  pointed(
-    pointer_signal(kind, copied, future, flags), kind, acts, route, flags, client, waiting,
-    copied, revision
+  carried_out(
+    expected_selection(pointer_signal(kind, copied, future, flags), route), kind, acts, route,
+    flags, client, waiting, copied, revision
   )
 
-# ORB-C9: what the host reports of a host phase: a finish freezes a copy
-# exactly when a selection is presented and returns it once, a press forgets
-# the copy, and a failure ends the sequence.
+# ORB-C9: what the host reports of a host phase: applied/began reply Accepted,
+# a finish names the authoritative revision and freezes a copy exactly when a
+# selection is presented, a failure refuses and ends the sequence, and a ticked
+# outcome was already answered by TickAnswer.
 def host_outcome(
   outcome: Boundary.Selected, +presented: Bool, +flags: Boundary.Flags, acts: List<&2, Act>,
   client: Bool, waiting: Pending, route: Selection.Route, copied: Bool,
-  revision: Revision.Revision
+  +revision: Revision.Revision
 ) -> View:
   match outcome:
     case Boundary.SelectedApplied{}:
-      plain(acts, flags, False{}, client, waiting, route, copied, revision)
+      led(AcceptedOut{}, acts, flags, client, waiting, route, copied, revision)
     case Boundary.SelectedFinished{}:
-      plain(acts, flags, presented, client, waiting, route, presented, revision)
+      match acts:
+        case Con{first, rest}:
+          match first:
+            case FinishedSelection{rev}:
+              plain_ok(
+                rev_eq(rev, revision), rest, flags, presented, client, waiting, route, presented,
+                revision
+              )
+            case _:
+              Violated{}
+        case Nil{}:
+          Violated{}
     case Boundary.SelectedFailed{}:
       led(Refusal{}, acts, flags, client, waiting, Selection.Idle{}, copied, revision)
     case Boundary.SelectedBegan{}:
-      plain(acts, flags, False{}, client, waiting, route, False{}, revision)
+      led(AcceptedOut{}, acts, flags, client, waiting, route, False{}, revision)
     case Boundary.SelectedTicked{}:
       plain(acts, flags, False{}, client, waiting, route, copied, revision)
 
@@ -1667,16 +1709,77 @@ def client_only(client: Bool, view: View) -> View:
     case False{}:
       Unordered{}
 
-# A resize ends a sequence on either route.
+# Every applied input gets one reply; a resize ends a sequence on either route.
 def applied(
   effect: Boundary.Effect, +flags: Boundary.Flags, acts: List<&2, Act>, client: Bool,
   waiting: Pending, route: Selection.Route, copied: Bool, revision: Revision.Revision
 ) -> View:
   match effect:
     case Boundary.EffectResize{}:
-      plain(acts, flags, False{}, client, waiting, Selection.Idle{}, copied, revision)
+      match acts:
+        case Con{first, rest}:
+          match first:
+            case Cleared{advance}:
+              led(
+                AcceptedOut{}, rest, flags, client, waiting, Selection.Idle{}, copied,
+                advanced(advance, revision)
+              )
+            case _:
+              Violated{}
+        case Nil{}:
+          Violated{}
+    case Boundary.EffectFull{}:
+      match acts:
+        case Con{first, rest}:
+          match first:
+            case Cleared{advance}:
+              overflowed(advance, rest, route, flags, client, waiting, copied, revision)
+            case _:
+              Violated{}
+        case Nil{}:
+          Violated{}
+    case Boundary.EffectClosed{}:
+      led(Refusal{}, acts, flags, client, waiting, route, copied, revision)
     case _:
-      plain(acts, flags, False{}, client, waiting, route, copied, revision)
+      led(AcceptedOut{}, acts, flags, client, waiting, route, copied, revision)
+
+def role_repeated(
+  acts: List<&2, Act>, +flags: Boundary.Flags, client: Bool, waiting: Pending,
+  route: Selection.Route, copied: Bool, revision: Revision.Revision
+) -> View:
+  match acts:
+    case Con{first, rest}:
+      match first:
+        case Cleared{advance}:
+          overflowed(advance, rest, route, flags, client, waiting, copied, revision)
+        case _:
+          Violated{}
+    case Nil{}:
+      Violated{}
+
+def refused(
+  acts: List<&2, Act>, version: Bool, +flags: Boundary.Flags, client: Bool, waiting: Pending,
+  route: Selection.Route, copied: Bool, revision: Revision.Revision
+) -> View:
+  match acts:
+    case Con{first, rest}:
+      match first:
+        case Cleared{advance}:
+          match version:
+            case False{}:
+              led(
+                RefusedReq{}, rest, flags, client, waiting, cleared_route(route), copied,
+                advanced(advance, revision)
+              )
+            case True{}:
+              plain(
+                rest, flags, False{}, client, waiting, cleared_route(route), copied,
+                advanced(advance, revision)
+              )
+        case _:
+          Violated{}
+    case Nil{}:
+      Violated{}
 
 def is_preview_supersession(acts: List<&2, Act>) -> Bool:
   match acts:
@@ -1709,8 +1812,10 @@ def by_fact(
       client_only(client, plain(acts, flags, False{}, client, waiting, route, copied, revision))
     case Boundary.Pressured{}:
       client_only(client, plain(acts, flags, False{}, client, waiting, route, copied, revision))
+    case Boundary.RoleRepeated{}:
+      client_only(client, role_repeated(acts, flags, client, waiting, route, copied, revision))
     case Boundary.Refused{version}:
-      client_only(client, plain(acts, flags, False{}, client, waiting, route, copied, revision))
+      client_only(client, refused(acts, version, flags, client, waiting, route, copied, revision))
     case Boundary.PreviewVertical{named, direction}:
       client_only(
         client, request(PreviewPending{}, future, flags, acts, client, waiting, route, copied, revision)
@@ -1959,7 +2064,7 @@ def view_kept(view: View) -> Bool:
     case _:
       True{}
 
-law scrolling_and_selection_follow_their_contracts:
+law requests_and_view_follow_their_contracts:
   for lines: List<&2, Boundary.Line>
   for +state: Session.State
   {view_kept(view_run(lines, state, view(state))) == True{} : Bool}

@@ -108,10 +108,3 @@ def after(answer: Answer, signal: Signal, route: Route) -> Route:
 
 def next(+route: Route, +signal: Signal) -> Route:
   after(answer(route, signal), signal, route)
-
-def replay(events: List<&2, Signal>, +route: Route) -> Route:
-  match events:
-    case Nil{}:
-      route
-    case Con{+event, rest}:
-      replay(rest, next(route, event))

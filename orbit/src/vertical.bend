@@ -17,20 +17,6 @@ type Answer is Data:
   RejectAhead{}
   Quiet{}
 
-def slot_of(occupied: Bool) -> Slot:
-  match occupied:
-    case True{}:
-      Waiting{}
-    case False{}:
-      Empty{}
-
-def occupied(slot: Slot) -> Bool:
-  match slot:
-    case Empty{}:
-      False{}
-    case Waiting{}:
-      True{}
-
 # A future revision fails first, a terminal-routed request is answered at
 # once, and otherwise one request may wait for a synchronized update to end.
 def request(future: Bool, routed: Bool, slot: Slot, held: Bool) -> Answer:
@@ -74,22 +60,3 @@ def answer(slot: Slot, signal: Signal) -> Answer:
       request(future, routed, slot, held)
     case Publish{routed, held}:
       publish(slot, routed, held)
-
-def after(slot: Slot, answer: Answer) -> Slot:
-  match answer:
-    case Defer{}:
-      Waiting{}
-    case Resolve{}:
-      Empty{}
-    case _:
-      slot
-
-def next(+slot: Slot, signal: Signal) -> Slot:
-  after(slot, answer(slot, signal))
-
-def replay(events: List<&2, Signal>, slot: Slot) -> Slot:
-  match events:
-    case Nil{}:
-      slot
-    case Con{event, rest}:
-      replay(rest, next(slot, event))
