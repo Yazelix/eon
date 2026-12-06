@@ -170,7 +170,7 @@ fn trace_integrity_and_receipt_schema_fail_closed() {
     assert!(pt(&[(1, 0, cl, "echo"), (0, 0, op, "echo")]).is_empty());
     assert!(!parse_trace(&[], &["echo"]).errors.is_empty());
     let (p, fix) = ("aarch64-darwin", "static-echo");
-    let wf = ["--cursor-effect-v1", "none"];
+    let wf = ["--cursor-trail-duration-v1", "0"];
     let cnt = json!({"echo_calls": 2000});
     let c = receipt_json(p, fix, "rune", "pass", &[], cnt);
     let res = result_json(p, "rune", &wf, vec![c]);

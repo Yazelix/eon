@@ -26,7 +26,7 @@ const CURSOR_COLOR_PRESETS: [(&str, Color); 8] = [
     ("nebula", rgb(0xa970ff)),
     ("bubblegum", rgb(0xff5da2)),
 ];
-const USAGE: &str = "usage: eon-venus [--application-id ID] [--no-decorations] [--pane-frames true|false] [--panel-heading notch|connected] [--focus-color preset:NAME|custom:#RRGGBB] [--border-width 1..3] [--focus-border-width 1..3] [--warning-close-last-tab true|false] [--animate-working-badge true|false] [--number-keys true|false] [--eon-version VERSION [--eon-release-stage alpha|beta|stable]] [--eon-icon ABSOLUTE_PATH] [--bar-item ITEM ... | --bar-empty] [--ram-notice-percent 1..100] [--ram-warning-percent 1..100] [--ram-critical-percent 1..100] [--cpu-notice-percent 1..100] [--cpu-warning-percent 1..100] [--cpu-critical-percent 1..100] [--cpu-average-seconds 2..600] [--cpu-temperature-warning-celsius 30..120] [--cpu-temperature-critical-celsius 30..120] [--disk-notice-percent 1..100] [--disk-warning-percent 1..100] [--disk-critical-percent 1..100] [--disk-path ABSOLUTE_PATH] [--background-opacity VALUE] [--background-blur] [--padding-color extend|extend-always|background] [--detect-local-hosts true|false] [--cursor-trail-color random|preset:NAME|custom:#RRGGBB] [--cursor-effect-v1 none|tail] [--cursor-trail-color-v1 #RRGGBB] [--cursor-trail-duration-v1 0|0.25..4.0] [--font-family FAMILY] [--font-fallback FAMILY] [--font-size 6..96] [--line-height 1..3] [--columns N] [--rows N] [ORBIT_SOCKET | --workspace EON_WORKSPACE_SOCKET]";
+const USAGE: &str = "usage: eon-venus [--application-id ID] [--no-decorations] [--pane-frames true|false] [--panel-heading notch|connected] [--focus-color preset:NAME|custom:#RRGGBB] [--border-width 1..3] [--focus-border-width 1..3] [--warning-close-last-tab true|false] [--animate-working-badge true|false] [--number-keys true|false] [--eon-version VERSION [--eon-release-stage alpha|beta|stable]] [--eon-icon ABSOLUTE_PATH] [--bar-item ITEM ... | --bar-empty] [--ram-notice-percent 1..100] [--ram-warning-percent 1..100] [--ram-critical-percent 1..100] [--cpu-notice-percent 1..100] [--cpu-warning-percent 1..100] [--cpu-critical-percent 1..100] [--cpu-average-seconds 2..600] [--cpu-temperature-warning-celsius 30..120] [--cpu-temperature-critical-celsius 30..120] [--disk-notice-percent 1..100] [--disk-warning-percent 1..100] [--disk-critical-percent 1..100] [--disk-path ABSOLUTE_PATH] [--background-opacity VALUE] [--background-blur] [--padding-color extend|extend-always|background] [--detect-local-hosts true|false] [--cursor-trail-color random|preset:NAME|custom:#RRGGBB] [--cursor-trail-duration-v1 0|0.25..4.0] [--font-family FAMILY] [--font-fallback FAMILY] [--font-size 6..96] [--line-height 1..3] [--columns N] [--rows N] [ORBIT_SOCKET | --workspace EON_WORKSPACE_SOCKET]";
 
 #[derive(Debug)]
 pub(super) struct LaunchArguments {
@@ -103,9 +103,7 @@ pub(super) fn launch_arguments(
     let mut background_opacity = None;
     let mut padding_color = None;
     let mut background_blur = false;
-    let mut cursor_effect = None;
     let mut cursor_color_choice = None;
-    let mut cursor_trail_color = None;
     let mut cursor_trail_duration = None;
     let mut family = None;
     let mut fallbacks = Vec::new();
@@ -293,15 +291,6 @@ pub(super) fn launch_arguments(
                 return Err(USAGE.into());
             }
             background_blur = true;
-        } else if argument == "--cursor-effect-v1" {
-            if cursor_effect.is_some() {
-                return Err(USAGE.into());
-            }
-            cursor_effect = match arguments.next().as_deref() {
-                Some(value) if value == "none" => Some(false),
-                Some(value) if value == "tail" => Some(true),
-                _ => return Err(USAGE.into()),
-            };
         } else if argument == "--cursor-trail-color" {
             if cursor_color_choice.is_some() {
                 return Err(USAGE.into());
@@ -311,17 +300,6 @@ pub(super) fn launch_arguments(
                 .and_then(|value| value.into_string().ok())
                 .and_then(|value| parse_cursor_color_choice(&value));
             if cursor_color_choice.is_none() {
-                return Err(USAGE.into());
-            }
-        } else if argument == "--cursor-trail-color-v1" {
-            if cursor_trail_color.is_some() {
-                return Err(USAGE.into());
-            }
-            cursor_trail_color = arguments
-                .next()
-                .and_then(|value| value.into_string().ok())
-                .and_then(|value| parse_cursor_color(&value));
-            if cursor_trail_color.is_none() {
                 return Err(USAGE.into());
             }
         } else if argument == "--cursor-trail-duration-v1" {
@@ -404,22 +382,12 @@ pub(super) fn launch_arguments(
         .or(orbit_socket.as_deref())
         .expect("launch resolves one endpoint");
 
-    let cursor_tail = match (
-        cursor_color_choice,
-        cursor_effect,
-        cursor_trail_color,
-        cursor_trail_duration,
-    ) {
-        (color, None, None, duration) => Some((
-            color
-                .flatten()
-                .unwrap_or_else(|| endpoint_cursor_color(endpoint)),
-            duration.unwrap_or(1.0),
-        )),
-        (None, Some(false), None, None) => None,
-        (None, Some(true), Some(color), Some(duration)) => Some((color, duration)),
-        _ => return Err(USAGE.into()),
-    };
+    let cursor_tail = Some((
+        cursor_color_choice
+            .flatten()
+            .unwrap_or_else(|| endpoint_cursor_color(endpoint)),
+        cursor_trail_duration.unwrap_or(1.0),
+    ));
 
     let defaults = FontSettings::default();
     let fonts = FontSettings {
@@ -1543,32 +1511,6 @@ mod tests {
             assert_eq!(parsed.workspace_socket, Some(PathBuf::from("eon.sock")));
         }
 
-        let tail = parse(&[
-            "--cursor-effect-v1",
-            "tail",
-            "--cursor-trail-color-v1",
-            "#12aBcF",
-            "--cursor-trail-duration-v1",
-            "2.5",
-            "orbit.sock",
-        ])
-        .unwrap();
-        assert_eq!(
-            tail.cursor_tail,
-            Some((
-                Color {
-                    r: 0x12,
-                    g: 0xab,
-                    b: 0xcf,
-                },
-                2.5,
-            ))
-        );
-        assert_eq!(tail.orbit_socket, Some(PathBuf::from("orbit.sock")));
-        assert_eq!(
-            parse(&["--cursor-effect-v1", "none"]).unwrap().cursor_tail,
-            None
-        );
         assert_eq!(
             parse(&["--application-id", "eonova"])
                 .unwrap()
@@ -1591,9 +1533,8 @@ mod tests {
             &["--application-id", ""][..],
             &["--application-id", "bad/id"][..],
             &["--application-id", "eon", "--application-id", "eonova"][..],
-            &["--cursor-effect-v1"][..],
-            &["--cursor-effect-v1", "warp"][..],
-            &["--cursor-effect-v1", "tail"][..],
+            &["--cursor-effect-v1", "none"][..],
+            &["--cursor-trail-color-v1", "#123456"][..],
             &["--cursor-trail-color"][..],
             &["--cursor-trail-color", "ocean"][..],
             &["--cursor-trail-color", "preset:volt"][..],
@@ -1605,95 +1546,10 @@ mod tests {
                 "--cursor-trail-color",
                 "preset:ice",
             ][..],
+            &["--cursor-trail-duration-v1", "0.24"][..],
+            &["--cursor-trail-duration-v1", "4.01"][..],
+            &["--cursor-trail-duration-v1", "NaN"][..],
             &[
-                "--cursor-trail-color",
-                "preset:ice",
-                "--cursor-effect-v1",
-                "none",
-            ][..],
-            &[
-                "--cursor-trail-color",
-                "preset:ice",
-                "--cursor-effect-v1",
-                "tail",
-                "--cursor-trail-color-v1",
-                "#123456",
-                "--cursor-trail-duration-v1",
-                "1",
-            ][..],
-            &[
-                "--cursor-effect-v1",
-                "tail",
-                "--cursor-trail-color-v1",
-                "#123456",
-            ][..],
-            &[
-                "--cursor-effect-v1",
-                "none",
-                "--cursor-trail-color-v1",
-                "#123456",
-                "--cursor-trail-duration-v1",
-                "1",
-            ][..],
-            &["--cursor-trail-color-v1", "#123456"][..],
-            &["--cursor-trail-color-v1", "#aéabc"][..],
-            &["--cursor-trail-color-v1", "123456"][..],
-            &["--cursor-trail-color-v1", "#12345g"][..],
-            &[
-                "--cursor-effect-v1",
-                "none",
-                "--cursor-trail-duration-v1",
-                "1",
-            ][..],
-            &[
-                "--cursor-effect-v1",
-                "tail",
-                "--cursor-trail-color-v1",
-                "#123456",
-                "--cursor-trail-duration-v1",
-                "0.24",
-            ][..],
-            &[
-                "--cursor-effect-v1",
-                "tail",
-                "--cursor-trail-color-v1",
-                "#123456",
-                "--cursor-trail-duration-v1",
-                "4.01",
-            ][..],
-            &[
-                "--cursor-effect-v1",
-                "tail",
-                "--cursor-trail-color-v1",
-                "#123456",
-                "--cursor-trail-duration-v1",
-                "NaN",
-            ][..],
-            &[
-                "--cursor-effect-v1",
-                "tail",
-                "--cursor-effect-v1",
-                "tail",
-                "--cursor-trail-color-v1",
-                "#123456",
-                "--cursor-trail-duration-v1",
-                "1",
-            ][..],
-            &[
-                "--cursor-effect-v1",
-                "tail",
-                "--cursor-trail-color-v1",
-                "#123456",
-                "--cursor-trail-color-v1",
-                "#abcdef",
-                "--cursor-trail-duration-v1",
-                "1",
-            ][..],
-            &[
-                "--cursor-effect-v1",
-                "tail",
-                "--cursor-trail-color-v1",
-                "#123456",
                 "--cursor-trail-duration-v1",
                 "1",
                 "--cursor-trail-duration-v1",

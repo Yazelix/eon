@@ -739,38 +739,30 @@ fn help_skill_and_usage_name_sessions_and_old_commands_are_invalid() {
     assert_names_no_workspace(help, "eon keys --help");
     assert_names_no_workspace(include_str!("../../../skills/eon/SKILL.md"), "the skill");
     assert_names_no_workspace(include_str!("../../../../docs/USAGE.md"), "USAGE.md");
-    // A removed command names its replacement and still fails.
-    for (arguments, hint) in [
-        (
-            &["workspace"][..],
-            Some("`eon workspace` is now `eon session`"),
-        ),
-        (
-            &["workspace", "--json"],
-            Some("`eon workspace` is now `eon session`"),
-        ),
-        (
-            &["workspaces", "--json"],
-            Some("`eon workspaces` is now `eon session ls`"),
-        ),
-        (
-            &["workspace", "new", "--json"],
-            Some("`eon workspace` is now `eon session`"),
-        ),
-        (&["session", "ls", "extra", "--json"], None),
+    // Removed and misplaced commands fail as ordinary usage errors; removed commands fail
+    // exactly as an unknown one does, naming no replacement.
+    let unknown = eon_command(binary)
+        .arg("definitely-unknown-subcommand")
+        .output()
+        .unwrap();
+    let unknown = String::from_utf8_lossy(&unknown.stderr);
+    assert!(unknown.contains("eon --help"), "{unknown}");
+    for (arguments, removed) in [
+        (&["workspace"][..], true),
+        (&["workspaces", "--json"], true),
+        (&["workspace", "new", "--json"], true),
+        (&["session", "ls", "extra", "--json"], false),
         // `--json` follows the command word, as for every command.
-        (&["--json", "session", "ls"], None),
+        (&["--json", "session", "ls"], false),
     ] {
         let output = eon_command(binary).args(arguments).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{arguments:?}");
         assert!(output.stdout.is_empty(), "{arguments:?}");
         let error = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(
-            hint.is_some_and(|hint| error.contains(hint)),
-            hint.is_some(),
-            "{error}"
-        );
         assert!(error.contains("eon --help"), "{error}");
+        if removed {
+            assert_eq!(error, unknown, "{arguments:?}");
+        }
     }
 }
 

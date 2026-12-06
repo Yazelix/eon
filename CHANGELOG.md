@@ -10,6 +10,12 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Removed pre-v0.2.0 command-line shims (`eon-57jc3.2`, EON-C10):
+  `eon workspace` and `eon workspaces` fail as ordinary invalid commands
+  (exit 2) without naming `eon session`; `eon-venus` rejects
+  `--cursor-effect-v1` and `--cursor-trail-color-v1` (use
+  `--cursor-trail-color` and `--cursor-trail-duration-v1`, where `0` keeps the
+  cursor static); and `eon-orbit serve` requires `--` before its command.
 - `eon tutor` marks a presented lesson read only after its output is delivered,
   so a closed pipe or failed write adds no read mark for the lesson being
   presented (EON-C10, `eon-t3kkz`).

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- VEN-C1: `eon-venus` no longer accepts `--cursor-effect-v1` or
+  `--cursor-trail-color-v1`; `--cursor-trail-duration-v1 0` keeps the cursor
+  static (approved by Lucca 2026-12-06 under `eon-57jc3`, `eon-57jc3.2`).
+
 - VEN-C8: On macOS, native application Quit requests (Dock, application menu)
   follow the window close request as Command+Q does, and a reopen raises the
   existing window, on the Rune host (approved by Lucca 2026-11-07,

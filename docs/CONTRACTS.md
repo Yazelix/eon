@@ -1862,6 +1862,10 @@ names its socket. CLI JSON names a session `session` and a terminal
   x86_64 Linux run at `492127bd08e2ad47e9565443d9ee23c218b8b6c1` checked
   tab switching and popup dismissal through the CLI. See `eon-u788h`.
   Amended on 2026-12-01 (approved by eon-desk, item 2) by `eon-grp8v`: Editor-popup replies, confirmed session close and History framing.
+  Amended on 2026-12-06 (pre-v0.2.0 cleanup approved by Lucca under
+  `eon-57jc3`) by `eon-57jc3.2`: `eon workspace` and `eon workspaces` are
+  ordinary invalid commands (exit 2) and no longer name their `eon session`
+  replacement.
 - **Consumer:** One local CLI or approved composition controlling a live Eon
   supervisor.
 - **Trigger:** The client submits one versioned session or supervisor-lifecycle

@@ -33,7 +33,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const WORKER_FLAGS: [&str; 2] = ["--cursor-effect-v1", "none"];
+const WORKER_FLAGS: [&str; 2] = ["--cursor-trail-duration-v1", "0"];
 const HOLD_KEY: (&str, u8) = ("18", b'1');
 
 fn ms(n: u64) -> Duration {

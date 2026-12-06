@@ -71,8 +71,14 @@ signal, the code `Exited` carries; it prints nothing on success. A bad command
 line or a command that cannot start fails with status 1 and a message
 prefixed `orbit: `. The real-PTY command-line and lifecycle
 checks cover the palette in frames, the child's arguments, exit codes, and
-both failures. Launch flags take their values from adjacent arguments before
-the command separator. Another launch flag in a required value slot makes the
+both failures. Only SOCKET and launch flags precede the command separator;
+any other argument there, including a command without `--`, is a bad command
+line (`serve_takes_the_command_line_arguments`). A lone token before `--` that
+is not a launch flag is SOCKET, so `eon-orbit serve sh` listens on `./sh`
+and runs the shell, and such a token beginning with `-` is a bad command
+line: write a relative socket path such as `-run/orbit.sock` as
+`./-run/orbit.sock`. Launch flags take their values
+from adjacent arguments before the command separator. Another launch flag in a required value slot makes the
 option incomplete. The lifecycle test
 `launch_rejects_invalid_color_values_before_starting_child` checks that Orbit
 reports the incomplete color option without starting the child. The real-PTY

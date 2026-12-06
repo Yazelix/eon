@@ -337,21 +337,8 @@ cargo run --locked -- --cursor-trail-color preset:ice \
   --cursor-trail-duration-v1 2.0 /path/to/orbit.sock
 ```
 
-Pass `--cursor-effect-v1 none` for a static cursor. The lower-level complete
-tail profile remains available for an exact color and a duration of zero or a
-finite multiplier from `0.25` through `4.0`:
-
-```sh
-cargo run --locked -- \
-  --cursor-effect-v1 tail \
-  --cursor-trail-color-v1 '#89b4fa' \
-  --cursor-trail-duration-v1 1.0 \
-  /path/to/orbit.sock
-```
-
-Venus rejects unknown presets, malformed custom colors, duplicate choices,
-conflicting color/effect options, incomplete profiles, non-finite
-durations, and out-of-range durations before opening a window.
+Venus rejects unknown presets, malformed custom colors, duplicate options,
+non-finite durations, and out-of-range durations before opening a window.
 
 ### Links
 

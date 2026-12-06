@@ -235,6 +235,10 @@ re-proved when that platform or feature is next touched.
 
 - **Status:** Partially proved; the pre-Bend Linux baseline is candidate
   evidence, and broader native quality remains unproved.
+  Amended on 2026-12-06 (pre-v0.2.0 cleanup approved by Lucca under
+  `eon-57jc3`) by `eon-57jc3.2`: retired `--cursor-effect-v1` (with its
+  uncolored `none` static fallback) and the `--cursor-trail-color-v1` `tail`
+  profile; `--cursor-trail-duration-v1 0` is the static cursor.
 - **Consumer:** One Venus native surface consuming canonical Orbit frames and an
   optional cursor-tail color choice.
 - **Trigger:** Venus accepts an initial frame, an ordered later revision, or a
@@ -249,12 +253,11 @@ re-proved when that platform or feature is next touched.
     absent at launch falls back to one choice for that process. The internal
     fallback duration is `1.0`. Eon owns
     product defaults and user configuration. One selector accepts
-    `random`, `preset:<name>`, or `custom:#RRGGBB`; `none` is static, and the
-    duration flag can override the default for any color choice. Zero disables
+    `random`, `preset:<name>`, or `custom:#RRGGBB`; `--cursor-trail-duration-v1`
+    can override the default duration for any color choice. Zero disables
     motion and its animation scheduling while retaining the cursor's color and
     edge; otherwise durations must be finite multipliers from `0.25` through
-    `4.0`. The complete lower-level `tail` profile supplies one validated color
-    and duration.
+    `4.0`.
   - A bounded four-corner trail approaches Orbit's exact cursor destination.
     Healthy pane/tab switches and workspace layout changes retain window-local
     cosmetic motion toward the newly selected pane's fresh cursor. Attachment
@@ -267,8 +270,7 @@ re-proved when that platform or feature is next touched.
     visibility, blink, and wide-cell geometry. The cursor body matches that
     selected color and receives the same shape-aware contrasting edge when
     Orbit supplies no cursor color; an explicit Orbit cursor color takes
-    precedence without that edge. With `none`, the static body uses Orbit's
-    color or foreground fallback.
+    precedence without that edge.
   - The immutable Scene alone owns accessible text and selection. Each visible,
     nonblank canonical head cell is one selectable UTF-8 unit; text above the
     AccessKit 255-byte unit limit becomes one U+FFFD accessibility unit without

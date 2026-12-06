@@ -44,7 +44,7 @@ pub(crate) fn parse(arguments: &[OsString]) -> Result<Serve, String> {
         .unwrap_or(arguments.len());
     let (mut prefix, suffix) = arguments.split_at(separator);
     let (mut management, mut palette, mut default_colors) = (None, None, None);
-    let mut command = Vec::new();
+    let mut positional = Vec::new();
     while let Some((argument, rest)) = prefix.split_first() {
         prefix = rest;
         match launch_option(argument) {
@@ -74,24 +74,15 @@ pub(crate) fn parse(arguments: &[OsString]) -> Result<Serve, String> {
                 }
                 prefix = remaining;
             }
-            None => command.push(argument.clone()),
+            None => positional.push(argument),
         }
     }
-    if (palette.is_some() || default_colors.is_some()) && command.len() > 1 {
-        return Err("unexpected argument before the command separator".into());
-    }
-    let socket = if command.is_empty() {
-        default_socket_path()?
-    } else {
-        PathBuf::from(command.remove(0))
+    let socket = match positional[..] {
+        [] => default_socket_path()?,
+        [socket] if !socket.as_encoded_bytes().starts_with(b"-") => PathBuf::from(socket),
+        _ => return Err("unexpected argument before the command separator".into()),
     };
-    // A legacy positional command keeps a literal separator in its argv.
-    let child = if command.is_empty() {
-        suffix.get(1..).unwrap_or_default()
-    } else {
-        suffix
-    };
-    command.extend_from_slice(child);
+    let mut command = suffix.get(1..).unwrap_or_default().to_vec();
     if command.is_empty() {
         command.push(env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()));
     }
@@ -213,29 +204,16 @@ mod tests {
             )
         );
 
-        let child = args(&["child", "value", "--", DEFAULT_COLORS_ARGUMENT]);
-        let mut legacy = args(&["serve", "/tmp/orbit.sock"]);
-        legacy.extend_from_slice(&child);
-        assert_eq!(parse(&legacy).unwrap().command, child);
-
         for bad in [
             &["client"][..],
             &[],
             &["serve", MANAGEMENT_ARGUMENT, "", "r", "c"],
-            // In the Runtime's launch form, which always passes a palette,
-            // an earlier management generation's flag is a usage error.
-            // Without a palette it would be taken as the command.
-            &[
-                "serve",
-                "/tmp/orbit.sock",
-                "--management-v4",
-                "s",
-                "r",
-                "c",
-                ANSI_PALETTE_ARGUMENT,
-                PALETTE,
-                "--",
-            ],
+            // A command needs the separator, and an earlier management generation's flag or any
+            // other unknown flag is a stray argument, even where SOCKET is omitted.
+            &["serve", "/tmp/orbit.sock", "/bin/sh"],
+            &["serve", "/tmp/orbit.sock", "--management-v4", "s", "r", "c"],
+            &["serve", "--unknown", "--", "/bin/sh"],
+            &["serve", "--management-v4"],
         ] {
             assert!(parse(&args(bad)).is_err(), "accepted {bad:?}");
         }
@@ -357,12 +335,10 @@ mod tests {
                         mutants.push((wrong, message));
                     }
                 }
-                if order.iter().any(|&block| block > 0) {
-                    let mut extra = segments.clone();
-                    extra.insert(0, args(&["extra"]));
-                    let message = "unexpected argument before the command separator";
-                    mutants.push((extra, Some(message.into())));
-                }
+                let mut extra = segments.clone();
+                extra.insert(0, args(&["extra"]));
+                let message = "unexpected argument before the command separator";
+                mutants.push((extra, Some(message.into())));
                 for (mut mutant, message) in mutants {
                     mutant.insert(0, args(&["/tmp/orbit.sock"]));
                     let Err(error) = run(&mutant, &child) else {
@@ -375,7 +351,7 @@ mod tests {
                 }
             }
         }
-        // Per child: 48 placements + 282 mutants over the 15 ordered block subsets.
-        assert_eq!(cases, 660, "frontier");
+        // Per child: 48 placements + 283 mutants over the 15 ordered block subsets.
+        assert_eq!(cases, 662, "frontier");
     }
 }

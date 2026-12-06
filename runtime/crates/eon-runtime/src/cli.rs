@@ -874,9 +874,6 @@ fn bulk(which: &OsString) -> windows::Bulk {
 }
 
 fn execute(inputs: &Inputs, arguments: Vec<OsString>) -> Result<i32, Error> {
-    if let Some(error) = renamed_command(&arguments) {
-        return Err(error);
-    }
     if let Some(result) = command_help(inputs.version, &arguments) {
         return result;
     }
@@ -1230,20 +1227,6 @@ fn lists_sessions(arguments: &[OsString]) -> bool {
         .iter()
         .filter(|argument| *argument != "--json")
         .eq(["session", "ls"])
-}
-
-/// The usage failure for a removed workspace command, naming the session command that
-/// replaced it. It is a message, not an alias: the command still fails.
-fn renamed_command(arguments: &[OsString]) -> Option<Error> {
-    let new = match arguments.first()?.to_str()? {
-        "workspace" => "session",
-        "workspaces" => "session ls",
-        _ => return None,
-    };
-    let old = arguments[0].to_string_lossy();
-    Some(Error::usage(format!(
-        "invalid command or arguments\n`eon {old}` is now `eon {new}`\nRun `eon --help` for help."
-    )))
 }
 
 /// The first words `execute` hands to `parse_control_arguments`.
@@ -6597,8 +6580,7 @@ mod tests {
     }
 
     #[test]
-    fn session_ls_lists_with_json_anywhere_after_session_and_workspace_commands_name_their_replacement()
-     {
+    fn session_ls_lists_with_json_anywhere_after_session() {
         let words = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
         for args in [
             &["session", "ls"][..],
@@ -6614,23 +6596,6 @@ mod tests {
         for args in [&["session"][..], &["session", "--json"], &["tab", "ls"]] {
             assert!(!super::lists_sessions(&words(args)), "{args:?}");
         }
-        for (args, hint) in [
-            (&["workspace"][..], "`eon workspace` is now `eon session`"),
-            (
-                &["workspace", "new", "--json"],
-                "`eon workspace` is now `eon session`",
-            ),
-            (
-                &["workspaces", "--json"],
-                "`eon workspaces` is now `eon session ls`",
-            ),
-        ] {
-            let error = super::renamed_command(&words(args)).expect("a removed command");
-            assert_eq!(error.status, 2);
-            assert!(error.message.contains(hint), "{}", error.message);
-            assert!(error.message.contains("eon --help"));
-        }
-        assert!(super::renamed_command(&words(&["session"])).is_none());
     }
 
     #[test]
