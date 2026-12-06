@@ -14,7 +14,6 @@ pub(crate) enum HeadingTarget {
     Title(String),
 }
 
-#[cfg(feature = "candidate-rune")]
 impl HeadingTarget {
     /// Venus's hover region and target id for this control.
     pub(crate) fn hover(&self) -> Option<(WorkspaceFocus, &str)> {
@@ -66,13 +65,9 @@ pub(crate) enum ControlState {
 }
 
 /// A control's visual state: at rest, hovered, or pressed while hovered.
-#[cfg(feature = "candidate-rune")]
 pub(crate) type Visual = usize;
-#[cfg(feature = "candidate-rune")]
 pub(crate) const REST: Visual = 0;
-#[cfg(feature = "candidate-rune")]
 pub(crate) const HOVERED: Visual = 1;
-#[cfg(feature = "candidate-rune")]
 pub(crate) const PRESSED: Visual = 2;
 
 /// Text as Venus fitted and placed it, in device pixels.
@@ -161,7 +156,6 @@ impl HeadingFrame {
     }
 }
 
-#[cfg(feature = "candidate-rune")]
 impl Control {
     /// Whether Rune draws `other` as it draws this control, `other` taking no more input: equal,
     /// or this control gone inert, as when a tooltip leaves the pill drawn but inert.
@@ -174,7 +168,6 @@ impl Control {
     }
 }
 
-#[cfg(feature = "candidate-rune")]
 impl HeadingFrame {
     /// The scrollback pill Return to live acts on, while no overlay covers it.
     pub(crate) fn scrollback(&self) -> Option<SceneRect> {
@@ -226,7 +219,6 @@ impl HeadingFrame {
 }
 
 /// The keyboard ring's colour.
-#[cfg(feature = "candidate-rune")]
 pub(crate) fn ring() -> SceneColor {
     super::palette::DARK.accent
 }

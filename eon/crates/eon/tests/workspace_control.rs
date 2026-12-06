@@ -17292,12 +17292,10 @@ fn window_ls_lists_the_default_and_an_independent_window_and_one_stop_form_stops
     fs::remove_dir_all(root).unwrap();
 }
 
-/// Catches `eon window new --rune-preview` presenting with shipping Venus, plain
-/// `window new` presenting with the Rune preview client, reattach falling back to
-/// shipping Venus, and `eon session --json` naming the wrong client
-/// (eon-yp6vg.7.4).
+/// Default and independent windows admit and reattach the same client. An old
+/// marker in a generation owned by the current runtime has no launch effect.
 #[test]
-fn rune_preview_windows_launch_and_reattach_the_preview_client_and_session_json_names_it() {
+fn default_venus_admits_and_reattaches_with_or_without_anima() {
     // Short root: an independent window's terminal sockets must fit macOS's socket paths.
     let root = (0_u32..)
         .map(|n| std::env::temp_dir().join(format!("ew{n:x}")))
@@ -17313,21 +17311,15 @@ fn rune_preview_windows_launch_and_reattach_the_preview_client_and_session_json_
     let stop = root.join("stop");
     let orbit = root.join("orbit");
     managed_orbit_executable(&orbit);
-    // Each client records its name and presentation control, answers startup admission once
-    // the snapshot arrives (exiting earlier would break the supervisor's write), then exits
-    // as on detach.
     let launches = root.join("launches");
-    let client = |name: &str| {
-        let path = root.join(name);
-        let source = format!(
-            "#!/bin/sh\necho \"{name} $EON_VENUS_PRESENTATION_CONTROL\" >> '{}'\n\
-             case \"$EON_VENUS_PRESENTATION_CONTROL\" in stdin-ready-focus-v2) head -c 1 >/dev/null; printf ready-v1;; esac\n",
-            launches.display()
-        );
-        executable(&path, source);
-        path
-    };
-    let (venus, preview) = (client("shipping"), client("rune-preview"));
+    let venus = root.join("eon-venus");
+    let source = format!(
+        "#!/bin/sh\necho \"$EON_VENUS_PRESENTATION_CONTROL\" >> '{}'\n\
+         test \"$EON_VENUS_PRESENTATION_CONTROL\" = stdin-ready-focus-v2 || exit 1\n\
+         head -c 1 >/dev/null; printf ready-v1\n",
+        launches.display()
+    );
+    executable(&venus, source);
     let session_bin = root.join("bin");
     fs::create_dir(&session_bin).unwrap();
     executable(&session_bin.join("eon"), "#!/bin/sh\nexit 1\n");
@@ -17339,14 +17331,12 @@ fn rune_preview_windows_launch_and_reattach_the_preview_client_and_session_json_
             .env("EON_CONFIG_HOME", &config)
             .env("EON_ORBIT", &orbit)
             .env("EON_VENUS", &venus)
-            .env("EON_VENUS_RUNE_PREVIEW", &preview)
             .env("EON_SESSION_BIN", &session_bin)
             .env("EON_TEST_STOP", &stop);
         command
     };
     let mut default = TestProcess {
         child: command()
-            .arg("run")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -17363,13 +17353,6 @@ fn rune_preview_windows_launch_and_reattach_the_preview_client_and_session_json_
         id
     };
     let launched = || fs::read_to_string(&launches).unwrap_or_default();
-    let clients = || {
-        launched()
-            .lines()
-            .map(|line| line.split(' ').next().unwrap().to_owned())
-            .collect::<Vec<_>>()
-    };
-    // A client without admission may still be starting after the ready reply.
     let wait_for_launches = |count: usize| {
         let deadline = Instant::now() + Duration::from_secs(5);
         while launched().lines().count() < count && Instant::now() < deadline {
@@ -17380,44 +17363,41 @@ fn rune_preview_windows_launch_and_reattach_the_preview_client_and_session_json_
     wait_for_launches(1);
     let plain = open(&["window", "new"]);
     wait_for_launches(2);
-    let rune = open(&["window", "new", "--no-anima", "--rune-preview"]);
+    let independent = open(&["window", "new", "--no-anima"]);
     wait_for_launches(3);
-    assert_eq!(clients(), ["shipping", "shipping", "rune-preview"]);
+    let marker = runtime.join("w").join(&independent).join("rune-preview");
+    assert!(!marker.exists());
+    fs::write(marker, "").unwrap();
 
-    // The client exited, as on detach. Until the supervisor reaps it, attach presents the
-    // exiting process instead, so attach again until a fresh client starts.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let attached = run(&["window", "attach", &rune]);
-        if launched().lines().count() >= 4 {
-            assert!(attached.status.success(), "{attached:?}");
-            break;
+    // A fixture exits after admission, as on detach. Poll until each supervisor
+    // has reaped its first client and admitted the replacement.
+    for (window, count) in [("default", 4), (&independent, 5)] {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let attached = run(&["window", "attach", window]);
+            if launched().lines().count() >= count {
+                assert!(attached.status.success(), "{attached:?}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "no fresh client: {attached:?}");
+            thread::sleep(Duration::from_millis(50));
         }
-        assert!(Instant::now() < deadline, "no fresh client: {attached:?}");
-        thread::sleep(Duration::from_millis(50));
+        wait_for_launches(count);
     }
-    assert_eq!(
-        clients(),
-        ["shipping", "shipping", "rune-preview", "rune-preview"]
+    assert!(
+        launched()
+            .lines()
+            .all(|line| line == "stdin-ready-focus-v2")
     );
-    // The Rune client refuses a workspace launch without startup admission, which plain
-    // `--no-anima` launches and reattaches otherwise skip.
-    for line in launched()
-        .lines()
-        .filter(|line| line.starts_with("rune-preview"))
-    {
-        assert_eq!(line, "rune-preview stdin-ready-focus-v2");
-    }
 
-    for (window, client) in [
-        ("default", "shipping"),
-        (&plain, "shipping"),
-        (&rune, "rune-preview"),
-    ] {
+    for window in ["default", &plain, &independent] {
         let output = run(&["session", "--window", window, "--json"]);
         assert!(output.status.success(), "{output:?}");
         let session: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(session["running"]["this"]["client"], client, "{session}");
+        assert_eq!(
+            session["running"]["this"]["client"], "shipping",
+            "{session}"
+        );
     }
 
     let stopped = run(&["window", "stop", "all", "--json"]);
@@ -18346,9 +18326,7 @@ fn read_request(stream: &mut UnixStream) -> Vec<u8> {
 /// Reload distinguishes acceptance from unconfirmed effects and from refusal.
 #[test]
 fn window_reload_reports_acceptance_with_unconfirmed_effects_or_refusal() {
-    // `preview`: a `--rune-preview` window, which reloads its Rune preview client
-    // (eon-yp6vg.7.4), not `EON_VENUS`.
-    for (independent, json, refuse, preview) in [
+    for (independent, json, refuse, old_marker) in [
         (false, true, false, false),
         (false, false, false, false),
         (true, false, false, false),
@@ -18375,7 +18353,7 @@ fn window_reload_reports_acceptance_with_unconfirmed_effects_or_refusal() {
             )
         };
         let listener = generation_listener(&owner, &id);
-        if preview {
+        if old_marker {
             fs::write(owner.join("rune-preview"), "").unwrap();
         }
         let target = root.join("new-venus");
@@ -18433,32 +18411,13 @@ fn window_reload_reports_acceptance_with_unconfirmed_effects_or_refusal() {
                 .env("EON_RUNTIME_DIR", &runtime)
                 .env_remove("EON_WINDOW_RUNTIME_DIR")
                 .env_remove("EON_TERMINAL")
-                .env(
-                    "EON_VENUS",
-                    if preview {
-                        root.join("shipping")
-                    } else {
-                        target.clone()
-                    },
-                )
-                .env("EON_VENUS_RUNE_PREVIEW", &target);
+                .env("EON_VENUS", &target);
             command
         };
         let listed = command().args(["window", "ls", "--json"]).output().unwrap();
         assert!(listed.status.success(), "{listed:?}");
         let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
         assert_eq!(listed["windows"][0]["venus"], target.to_str().unwrap());
-        if preview {
-            // A build without the preview client refuses before it sends anything.
-            let output = command()
-                .env_remove("EON_VENUS_RUNE_PREVIEW")
-                .args(["window", "reload", prefix, "--json"])
-                .output()
-                .unwrap();
-            assert_eq!(output.status.code(), Some(4), "{output:?}");
-            let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(answer["error"]["code"], "reload-refused", "{answer}");
-        }
         let mut reload = command();
         reload.args(["window", "reload", prefix]);
         if json {

@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+use crate::Accessibility;
 use crate::{
-    Accessibility, AccessibilityTarget, AttentionFilter, BarItem, BarLoad, BenchTrace, CellMetrics,
-    CellText, ClipboardEffect, Color, ConnectionState, CpuReadings, CpuTimes, CpuUse, DialogKind,
+    AccessibilityTarget, AttentionFilter, BarItem, BarLoad, BenchTrace, CellMetrics, CellText,
+    ClipboardEffect, Color, ConnectionState, CpuReadings, CpuTimes, CpuUse, DialogKind,
     DialogScene, DialogText, DiskUse, EonBar, FontSettings, FontSetup, FrameTimings, GpuUse,
     HeaderText, HeadingAction, Hyperlink, ImageKey, ImageResync, InputState, LocalClock,
     LocalNoticeSource, MAX_LINK_BYTES, ModelEffect, ModelError, Outgoing, PaddingColor,
@@ -15,7 +17,6 @@ use crate::{
 };
 use crate::{Result, launch::LaunchArguments};
 use crate::{WindowCommand, external_command};
-use accesskit_winit::{Event as AccessKitEvent, WindowEvent as AccessKitWindowEvent};
 use eon_workspace_protocol::v51::{
     Action as WorkspaceAction, CloseConsent, CloseEnd, CloseScope, FocusReport, InvokeIntent,
     PopupEntry, PopupTarget, Response as WorkspaceResponse, Sidebar, Snapshot,
@@ -28,7 +29,7 @@ use orbit_protocol::{
         ServerMessage, SurfaceSize, WheelOutcome,
     },
 };
-#[cfg(any(test, feature = "candidate-rune"))]
+
 use std::cell::Cell;
 use std::{
     borrow::Cow,
@@ -49,29 +50,18 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use winit::{
-    application::ApplicationHandler,
-    dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
+    dpi::{PhysicalPosition, PhysicalSize},
     event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{Key, KeyCode, NamedKey, PhysicalKey},
-    window::{CursorIcon, UserAttentionType, Window, WindowAttributes, WindowId},
+    window::CursorIcon,
 };
-#[cfg(target_os = "linux")]
-use winit::{
-    dpi::{LogicalPosition, Position, Size},
-    platform::wayland::WindowAttributesExtWayland,
-};
-
 mod geometry;
-#[cfg(feature = "candidate-rune")]
+
 pub(crate) mod rune_host;
 mod scroll;
 mod shortcuts;
 
-use geometry::{
-    MIN_COLUMN_CELLS, admits_column, initial_window_size, rect_screen, surface_size,
-    terminal_screen,
-};
+use geometry::{MIN_COLUMN_CELLS, admits_column, initial_window_size, rect_screen, surface_size};
 
 use scroll::{
     PendingViewportRequest, SelectionAutoscroll, TerminalScroll, finish_scroll_failure,
@@ -369,6 +359,7 @@ struct LinkInteraction {
     pointer_inside: bool,
     pressed: Option<LinkPress>,
     notice: Option<LinkNotice>,
+    notice_generation: u64,
 }
 
 struct DrawView {
@@ -376,7 +367,9 @@ struct DrawView {
     dialog: Option<Rc<DialogScene>>,
     candidate: PresentationIdentity,
     shown: Option<LinkFocus>,
+    #[cfg(test)]
     hover_changed: bool,
+    #[cfg(test)]
     scene_ns: u64,
 }
 
@@ -402,6 +395,7 @@ impl LinkNotice {
 
 impl LinkInteraction {
     fn show_notice(&mut self, text: &str, success: bool, now: Instant, workspace_serial: u64) {
+        self.notice_generation = self.notice_generation.wrapping_add(1);
         self.notice = Some(LinkNotice {
             text: text.into(),
             expires: success.then(|| now + LINK_SUCCESS_NOTICE),
@@ -557,11 +551,10 @@ impl SelectionGate {
 
 #[derive(Debug)]
 enum UserEvent {
-    AccessKit(AccessKitEvent),
-    #[cfg(any(target_os = "linux", feature = "candidate-rune", test))]
     PasteRead(PasteResult),
-    #[cfg(feature = "candidate-rune")]
+
     RuneClipboardWritten(u64, NativeClipboard, bool),
+    LinkCopied(u64, u64, bool),
     Exit,
     Present,
     Transport,
@@ -572,16 +565,9 @@ enum UserEvent {
     Gpu(io::Result<Option<GpuUse>>),
 }
 
-impl From<AccessKitEvent> for UserEvent {
-    fn from(value: AccessKitEvent) -> Self {
-        Self::AccessKit(value)
-    }
-}
-
 /// Operations chosen by Venus policy; native hosts execute them without interpreting consent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NativeRequest {
-    Resume,
     Present,
     Redraw,
     Exit,
@@ -590,7 +576,6 @@ enum NativeRequest {
 /// Fixed pending work, drained at every native callback and synchronously at workspace catch-up.
 #[derive(Default)]
 struct NativeRequests {
-    resume: bool,
     present: bool,
     redraw: bool,
     exit: bool,
@@ -598,10 +583,8 @@ struct NativeRequests {
 
 impl NativeRequests {
     /// Marks `request` pending, for a host that applies requests only after its callback.
-    #[cfg(feature = "candidate-rune")]
     fn request(&mut self, request: NativeRequest) {
         *match request {
-            NativeRequest::Resume => &mut self.resume,
             NativeRequest::Present => &mut self.present,
             NativeRequest::Redraw => &mut self.redraw,
             NativeRequest::Exit => &mut self.exit,
@@ -610,7 +593,6 @@ impl NativeRequests {
 
     fn take(&mut self) -> Option<NativeRequest> {
         for (pending, request) in [
-            (&mut self.resume, NativeRequest::Resume),
             (&mut self.present, NativeRequest::Present),
             (&mut self.redraw, NativeRequest::Redraw),
             (&mut self.exit, NativeRequest::Exit),
@@ -628,178 +610,32 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 /// Where worker threads (transports, presentation control, readings, window commands) send
 /// events for the native event loop: winit's proxy, or the Rune candidate host's sender.
 #[derive(Clone)]
-enum EventSink {
-    Winit(EventLoopProxy<UserEvent>),
-    #[cfg(any(test, feature = "candidate-rune"))]
-    Host(Arc<dyn Fn(UserEvent) -> bool + Send + Sync>),
-}
+struct EventSink(Arc<dyn Fn(UserEvent) -> bool + Send + Sync>);
 
 impl EventSink {
-    /// False once the event loop is gone.
     fn send(&self, event: UserEvent) -> bool {
-        match self {
-            Self::Winit(proxy) => proxy.send_event(event).is_ok(),
-            #[cfg(any(test, feature = "candidate-rune"))]
-            Self::Host(send) => send(event),
-        }
-    }
-
-    fn winit_proxy(&self) -> Option<&EventLoopProxy<UserEvent>> {
-        match self {
-            Self::Winit(proxy) => Some(proxy),
-            #[cfg(any(test, feature = "candidate-rune"))]
-            Self::Host(_) => None,
-        }
+        self.0(event)
     }
 }
 
 struct WindowState {
     renderer: Renderer,
     scale_factor: f64,
-    native: NativeWindow,
-    effects: NativeEffects,
-}
-
-impl WindowState {
-    fn grid_screen(&self, workspace: Option<&WorkspaceScene>) -> Option<PhysicalSize<u32>> {
-        #[cfg(feature = "candidate-rune")]
-        if let NativeWindow::Rune(window) = &self.native {
-            return window
-                .layout
-                .borrow()
-                .selected()
-                .map(|slot| rect_screen(slot.viewport));
-        }
-        Some(terminal_screen(workspace, self.renderer.size()))
-    }
-
-    fn set_title(&mut self, title: &str) {
-        if self.effects.title(title) {
-            self.native.set_title(title);
-        }
-    }
-
-    fn set_cursor(&mut self, icon: CursorIcon) {
-        if self.effects.cursor(icon) {
-            self.native.set_cursor(icon);
-        }
-    }
-
-    fn sync_ime(&mut self, allowed: bool, area: Option<PhysicalCaretArea>) {
-        if let Some(area) = self.effects.ime(allowed, area) {
-            self.native.sync_ime(allowed, area);
-        }
-    }
-
-    fn ime_enabled(&mut self) {
-        if self.native.ime_enabled() {
-            self.effects.ime_enabled();
-        }
-    }
-}
-
-/// The window settings Venus last sent to its native host, which get each only when it changes,
-/// so an event a setting causes cannot send it again (VEN-C2; `docs/INTERACTION.md`).
-#[derive(Default)]
-struct NativeEffects {
-    title: Option<String>,
-    cursor: Option<CursorIcon>,
-    ime: Option<(bool, Option<PhysicalCaretArea>)>,
-    #[cfg(test)]
-    ime_sends: usize,
-}
-
-impl NativeEffects {
-    fn title(&mut self, title: &str) -> bool {
-        let changed = self.title.as_deref() != Some(title);
-        if changed {
-            self.title = Some(title.to_owned());
-        }
-        changed
-    }
-
-    fn cursor(&mut self, icon: CursorIcon) -> bool {
-        self.cursor.replace(icon) != Some(icon)
-    }
-
-    /// The caret area to send with `allowed` when the setting changed; none while not allowed.
-    fn ime(
-        &mut self,
-        allowed: bool,
-        area: Option<PhysicalCaretArea>,
-    ) -> Option<Option<PhysicalCaretArea>> {
-        let ime = (allowed, area.filter(|_| allowed));
-        let changed = self.ime.replace(ime) != Some(ime);
-        #[cfg(test)]
-        {
-            self.ime_sends += usize::from(changed);
-        }
-        changed.then_some(ime.1)
-    }
-
-    /// A host IME epoch can follow a setting sent while IME was not allowed: send it again then.
-    fn ime_enabled(&mut self) {
-        if !matches!(self.ime, Some((true, _))) {
-            self.ime = None;
-        }
-    }
+    native: Box<RuneWindow>,
 }
 
 type PhysicalCaretArea = (PhysicalPosition<f64>, PhysicalSize<f64>);
 
-#[cfg(target_os = "linux")]
-type LogicalCaretArea = (LogicalPosition<u32>, LogicalSize<u32>);
-
-#[cfg(target_os = "linux")]
-struct WaylandIme {
-    scale_factor: f64,
-    ready: bool,
-    eligible: Option<LogicalCaretArea>,
-    issued: Option<LogicalCaretArea>,
-}
-
-#[cfg(target_os = "linux")]
-impl WaylandIme {
-    fn new(scale_factor: f64) -> Self {
-        Self {
-            scale_factor,
-            ready: false,
-            eligible: None,
-            issued: None,
-        }
-    }
-
-    fn update(&mut self, allowed: bool, area: Option<PhysicalCaretArea>) {
-        self.ready &= allowed;
-        self.eligible = area.filter(|_| allowed).map(|(position, size)| {
-            (
-                Position::from(position).to_logical(self.scale_factor),
-                Size::from(size).to_logical(self.scale_factor),
-            )
-        });
-        if self.eligible.is_none() {
-            self.issued = None;
-        }
-    }
-
-    fn enabled(&mut self) -> bool {
-        // The enter may have added a peer that has never received our rectangle.
-        self.ready = true;
-        self.issued = None;
-        self.eligible.is_some()
-    }
-
-    fn presented(&mut self) -> Option<LogicalCaretArea> {
-        let area = self.eligible?;
-        if !self.ready || self.issued == Some(area) {
-            return None;
-        }
-        self.issued = Some(area);
-        Some(area)
+impl WindowState {
+    fn grid_screen(&self, _workspace: Option<&WorkspaceScene>) -> Option<PhysicalSize<u32>> {
+        self.native
+            .layout
+            .borrow()
+            .selected()
+            .map(|slot| rect_screen(slot.viewport))
     }
 }
 
-#[cfg(feature = "candidate-rune")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum RuneRecovery {
     #[default]
@@ -808,7 +644,6 @@ enum RuneRecovery {
     WaitingForTerminal,
 }
 
-#[cfg(feature = "candidate-rune")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DialogKindTag {
     Shortcuts,
@@ -821,7 +656,6 @@ enum DialogKindTag {
     CloseStack,
 }
 
-#[cfg(feature = "candidate-rune")]
 impl DialogKindTag {
     fn of(kind: &DialogKind) -> Self {
         match kind {
@@ -837,7 +671,6 @@ impl DialogKindTag {
     }
 }
 
-#[cfg(feature = "candidate-rune")]
 #[derive(Clone, Copy, Debug)]
 struct DialogReceipt {
     generation: u64,
@@ -846,7 +679,6 @@ struct DialogReceipt {
 }
 
 /// The workspace hit of an attested heading control, by the scene's own ids.
-#[cfg(feature = "candidate-rune")]
 fn heading_hit<'a>(
     workspace: &'a WorkspaceScene,
     target: &rune_host::headings::HeadingTarget,
@@ -873,49 +705,46 @@ fn heading_hit<'a>(
 
 /// Venus's side of the Rune window. Rune takes title and redraw from a callback's `Tx`, and
 /// window drag and cursor from `on_window_event`'s window, so Application's requests wait here.
-#[cfg(any(test, feature = "candidate-rune"))]
 #[derive(Default)]
 struct RuneWindow {
     output: Cell<bool>,
-    #[cfg(feature = "candidate-rune")]
+
     recovery: Cell<RuneRecovery>,
-    #[cfg(feature = "candidate-rune")]
+
     withdrawn: Cell<bool>,
-    #[cfg(feature = "candidate-rune")]
+
     covered: Cell<bool>,
-    #[cfg(feature = "candidate-rune")]
+
     layout: RefCell<Rc<rune_host::layout::Layout>>,
-    #[cfg(feature = "candidate-rune")]
+
     drawn: Cell<u8>,
     redraw: Cell<bool>,
     drag: Cell<bool>,
     title: RefCell<Option<String>>,
+    applied_title: RefCell<Option<String>>,
     cursor: Cell<Option<CursorIcon>>,
     applied_cursor: Cell<Option<CursorIcon>>,
     ime_area: Cell<Option<PhysicalCaretArea>>,
-    #[cfg(feature = "candidate-rune")]
+
     clipboard_writes: Cell<usize>,
-    #[cfg(feature = "candidate-rune")]
+
     dialog_font: RefCell<Option<crate::rune_candidate::dialog::Font>>,
-    #[cfg(feature = "candidate-rune")]
+
     dialog_paint: RefCell<Option<crate::rune_candidate::dialog::Paint>>,
-    #[cfg(feature = "candidate-rune")]
+
     dialog_generation: Cell<u64>,
-    #[cfg(feature = "candidate-rune")]
+
     dialog_receipt: Cell<Option<DialogReceipt>>,
     /// The heading controls Rune draws, bound apart from `layout` (eon-yp6vg.12), and the
     /// count of their bindings, which a receipt names.
-    #[cfg(feature = "candidate-rune")]
     headings: RefCell<rune_host::headings::Bound>,
-    #[cfg(feature = "candidate-rune")]
+
     heading_binding: Cell<u64>,
     #[cfg(test)]
     accessibility: Option<Accessibility>,
 }
 
-#[cfg(any(test, feature = "candidate-rune"))]
 impl RuneWindow {
-    #[cfg(feature = "candidate-rune")]
     fn bind(&self, layout: rune_host::layout::Layout) -> bool {
         let mut current = self.layout.borrow_mut();
         if **current == layout {
@@ -926,14 +755,12 @@ impl RuneWindow {
         true
     }
 
-    #[cfg(feature = "candidate-rune")]
     fn forget_draw(&self) {
         self.drawn.set(0);
         self.dialog_receipt.set(None);
     }
 
     /// Binds a new capture: a rebind clears only its own receipt bit.
-    #[cfg(feature = "candidate-rune")]
     fn bind_headings(
         &self,
         frame: &Arc<rune_host::headings::HeadingFrame>,
@@ -955,13 +782,11 @@ impl RuneWindow {
     }
 
     /// The attested heading frame.
-    #[cfg(feature = "candidate-rune")]
     fn attested_headings(&self) -> Option<Arc<rune_host::headings::HeadingFrame>> {
         (self.drawn.get() & (1 << rune_host::headings::HEADINGS) != 0)
             .then(|| Arc::clone(&self.headings.borrow().frame))
     }
 
-    #[cfg(feature = "candidate-rune")]
     fn slot_contains(&self, slot: &rune_host::layout::Slot, x: f32, y: f32) -> bool {
         self.drawn.get() & (1 << slot.mark) != 0
             && slot.clip.is_some_and(|clip| clip.contains(x, y))
@@ -981,7 +806,6 @@ impl RuneWindow {
         self.drag.set(true);
     }
 
-    #[cfg(feature = "candidate-rune")]
     fn take_drag(&self) -> bool {
         self.drag.replace(false)
     }
@@ -992,9 +816,14 @@ impl RuneWindow {
     }
 
     /// The title to give the window now, if it changed.
-    #[cfg(feature = "candidate-rune")]
     fn take_title(&self) -> Option<String> {
-        self.title.take()
+        let title = self.title.take()?;
+        let mut applied = self.applied_title.borrow_mut();
+        if applied.as_ref() == Some(&title) {
+            return None;
+        }
+        *applied = Some(title.clone());
+        Some(title)
     }
 
     /// The pointer icon to give the window now, if it differs from the last native send.
@@ -1004,81 +833,17 @@ impl RuneWindow {
     }
 }
 
-/// The native window under Venus's policy: winit's window and its AccessKit adapter, or the
-/// Rune candidate host's window (eon-yp6vg.7.9), which Rune owns.
-enum NativeWindow {
-    Winit {
-        window: Arc<Window>,
-        adapter: accesskit_winit::Adapter,
-        accessibility: Accessibility,
-        #[cfg(target_os = "linux")]
-        ime: WaylandIme,
-    },
-    #[cfg(any(test, feature = "candidate-rune"))]
-    Rune(Box<RuneWindow>),
-}
-
-impl NativeWindow {
+impl RuneWindow {
     fn awaiting_rune_replacement(&self) -> bool {
-        #[cfg(feature = "candidate-rune")]
-        if let Self::Rune(window) = self {
-            return window.recovery.get() == RuneRecovery::WaitingForDraw;
-        }
-        false
+        self.recovery.get() == RuneRecovery::WaitingForDraw
     }
 
-    fn id(&self) -> Option<WindowId> {
-        match self {
-            Self::Winit { window, .. } => Some(window.id()),
-            #[cfg(any(test, feature = "candidate-rune"))]
-            Self::Rune(_) => None,
-        }
-    }
-
-    /// Whether `event` came from this window. Rune delivers only its own window's events.
-    fn is(&self, id: WindowId) -> bool {
-        match self {
-            Self::Winit { window, .. } => window.id() == id,
-            #[cfg(any(test, feature = "candidate-rune"))]
-            Self::Rune(_) => true,
-        }
-    }
-
-    /// The initial output admission fact: winit's current monitor, Rune's reported output.
     fn has_output(&self) -> bool {
-        match self {
-            Self::Winit { window, .. } => window.current_monitor().is_some(),
-            #[cfg(any(test, feature = "candidate-rune"))]
-            Self::Rune(window) => window.output.get(),
-        }
-    }
-
-    fn request_redraw(&self) {
-        match self {
-            Self::Winit { window, .. } => window.request_redraw(),
-            #[cfg(any(test, feature = "candidate-rune"))]
-            Self::Rune(window) => window.request_redraw(),
-        }
-    }
-
-    fn set_title(&self, title: &str) {
-        match self {
-            Self::Winit { window, .. } => window.set_title(title),
-            #[cfg(any(test, feature = "candidate-rune"))]
-            Self::Rune(window) => window.set_title(title),
-        }
-    }
-
-    fn is_rune(&self) -> bool {
-        !matches!(self, Self::Winit { .. })
+        self.output.get()
     }
 
     fn chrome_drawn(&self) -> bool {
-        #[cfg(feature = "candidate-rune")]
-        if let Self::Rune(window) = self {
-            return window.drawn.get() & (1 << rune_host::layout::OVERLAY) != 0;
-        }
-        !self.is_rune()
+        self.drawn.get() & (1 << rune_host::layout::OVERLAY) != 0
     }
 
     fn workspace_hit<'a>(
@@ -1087,156 +852,46 @@ impl NativeWindow {
         x: f32,
         y: f32,
     ) -> Option<WorkspaceHit<'a>> {
-        #[cfg(feature = "candidate-rune")]
-        if let Self::Rune(window) = self {
-            // Heading controls hit only where an attested frame drew them.
-            if let Some(frame) = window.attested_headings()
-                && let Some(target) = frame.hit(x, y)
-            {
-                return heading_hit(workspace, target);
-            }
-            if let Some(chrome) = workspace.chrome_hit(x, y) {
-                let ported = matches!(
-                    chrome,
-                    WorkspaceHit::Pane(_)
-                        | WorkspaceHit::PaneAction(..)
-                        | WorkspaceHit::HeadingAction(_)
-                );
-                return (!ported && self.chrome_drawn()).then_some(chrome);
-            }
-            let layout = window.layout.borrow();
-            let slot = layout
-                .slots
-                .iter()
-                .find(|slot| window.slot_contains(slot, x, y))?;
-            return match slot.column {
-                None => Some(WorkspaceHit::Terminal),
-                Some(index) => workspace
-                    .other_columns
-                    .iter()
-                    .find(|column| column.index == index)
-                    .and_then(|column| column.panes.iter().find(|pane| pane.selected))
-                    .map(|pane| WorkspaceHit::ColumnTerminal(&pane.id)),
-            };
+        // Heading controls hit only where an attested frame drew them.
+        if let Some(frame) = self.attested_headings()
+            && let Some(target) = frame.hit(x, y)
+        {
+            return heading_hit(workspace, target);
         }
-        workspace.hit_test(x, y)
+        if let Some(chrome) = workspace.chrome_hit(x, y) {
+            let ported = matches!(
+                chrome,
+                WorkspaceHit::Pane(_)
+                    | WorkspaceHit::PaneAction(..)
+                    | WorkspaceHit::HeadingAction(_)
+            );
+            return (!ported && self.chrome_drawn()).then_some(chrome);
+        }
+        let layout = self.layout.borrow();
+        let slot = layout
+            .slots
+            .iter()
+            .find(|slot| self.slot_contains(slot, x, y))?;
+        match slot.column {
+            None => Some(WorkspaceHit::Terminal),
+            Some(index) => workspace
+                .other_columns
+                .iter()
+                .find(|column| column.index == index)
+                .and_then(|column| column.panes.iter().find(|pane| pane.selected))
+                .map(|pane| WorkspaceHit::ColumnTerminal(&pane.id)),
+        }
     }
 
     fn terminal_pointer(
         &self,
         at: PhysicalPosition<f64>,
-        screen: Option<PhysicalSize<u32>>,
+        _screen: Option<PhysicalSize<u32>>,
     ) -> bool {
-        #[cfg(feature = "candidate-rune")]
-        if let Self::Rune(window) = self {
-            return window
-                .layout
-                .borrow()
-                .selected()
-                .is_some_and(|slot| window.slot_contains(slot, at.x as f32, at.y as f32));
-        }
-        !self.is_rune() || screen.is_some_and(|screen| within_screen(at, screen))
-    }
-
-    fn sync_ime(&mut self, allowed: bool, area: Option<PhysicalCaretArea>) {
-        match self {
-            #[cfg(target_os = "linux")]
-            Self::Winit { window, ime, .. } => {
-                ime.update(allowed, area);
-                window.set_ime_allowed(allowed);
-            }
-            #[cfg(not(target_os = "linux"))]
-            Self::Winit { window, .. } => {
-                if let Some((position, size)) = area {
-                    window.set_ime_cursor_area(position, size);
-                }
-                window.set_ime_allowed(allowed);
-            }
-            #[cfg(any(test, feature = "candidate-rune"))]
-            Self::Rune(window) => window.sync_ime(allowed, area),
-        }
-    }
-
-    /// Whether the enable starts a new host IME epoch, as a Wayland enable does.
-    fn ime_enabled(&mut self) -> bool {
-        match self {
-            #[cfg(target_os = "linux")]
-            Self::Winit { window, ime, .. } => {
-                if ime.enabled() {
-                    window.request_redraw();
-                }
-                true
-            }
-            #[cfg(not(target_os = "linux"))]
-            Self::Winit { .. } => false,
-            #[cfg(any(test, feature = "candidate-rune"))]
-            Self::Rune(_) => false,
-        }
-    }
-
-    fn ime_presented(&mut self) {
-        #[cfg(target_os = "linux")]
-        match self {
-            Self::Winit { window, ime, .. } => {
-                if let Some((position, size)) = ime.presented() {
-                    window.set_ime_cursor_area(position, size);
-                }
-            }
-            #[cfg(any(test, feature = "candidate-rune"))]
-            Self::Rune(_) => {}
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn ime_resized(&mut self, scale_factor: f64) {
-        match self {
-            Self::Winit { ime, .. } => ime.scale_factor = scale_factor,
-            #[cfg(any(test, feature = "candidate-rune"))]
-            Self::Rune(_) => {}
-        }
-    }
-
-    fn set_cursor(&self, icon: CursorIcon) {
-        match self {
-            Self::Winit { window, .. } => window.set_cursor(icon),
-            #[cfg(any(test, feature = "candidate-rune"))]
-            Self::Rune(window) => window.cursor.set(Some(icon)),
-        }
-    }
-
-    fn drag_window(&self) -> std::result::Result<(), winit::error::ExternalError> {
-        match self {
-            Self::Winit { window, .. } => window.drag_window(),
-            #[cfg(any(test, feature = "candidate-rune"))]
-            Self::Rune(window) => {
-                window.request_drag();
-                Ok(())
-            }
-        }
-    }
-
-    fn accessibility(&mut self) -> Option<(&Accessibility, Option<&mut accesskit_winit::Adapter>)> {
-        match self {
-            Self::Winit {
-                accessibility,
-                adapter,
-                ..
-            } => Some((accessibility, Some(adapter))),
-            #[cfg(test)]
-            Self::Rune(window) => window.accessibility.as_ref().map(|a| (a, None)),
-            #[cfg(all(not(test), feature = "candidate-rune"))]
-            Self::Rune(_) => None,
-        }
-    }
-
-    fn process_event(&mut self, event: &WindowEvent) {
-        match self {
-            Self::Winit {
-                window, adapter, ..
-            } => adapter.process_event(window, event),
-            #[cfg(any(test, feature = "candidate-rune"))]
-            Self::Rune(_) => {}
-        }
+        self.layout
+            .borrow()
+            .selected()
+            .is_some_and(|slot| self.slot_contains(slot, at.x as f32, at.y as f32))
     }
 }
 
@@ -1560,7 +1215,7 @@ struct ClosePrompt {
     target: PromptTarget,
     scroll: f32,
     shown: Option<Shown>, // First frame presenting this prompt.
-    #[cfg(feature = "candidate-rune")]
+
     redraw_required: bool,
 }
 
@@ -1587,7 +1242,7 @@ impl ClosePrompt {
             target,
             scroll: 0.0,
             shown: None,
-            #[cfg(feature = "candidate-rune")]
+
             redraw_required: false,
         }
     }
@@ -1625,7 +1280,6 @@ impl ClosePrompt {
         }
     }
 
-    #[cfg(feature = "candidate-rune")]
     fn withdraw_draw(&mut self) {
         self.shown = None;
         self.redraw_required = true;
@@ -1633,7 +1287,6 @@ impl ClosePrompt {
 
     /// Whether Enter can confirm the current prompt.
     fn accepts_enter(&self, now: Instant, turns: u64) -> bool {
-        #[cfg(feature = "candidate-rune")]
         if self.redraw_required && self.shown.is_none() {
             return false;
         }
@@ -2107,11 +1760,6 @@ const REVEAL_SELECTION: u8 = 4 | ANCHOR_SIDEBAR;
 const RESIZE_WORKSPACE: u8 = 8;
 
 struct Application {
-    #[cfg_attr(
-        target_os = "macos",
-        expect(dead_code, reason = "macOS application identity is not mapped yet")
-    )]
-    application_id: String,
     workspace_socket: Option<PathBuf>,
     new_window_executable: Option<WindowCommand>,
     supervised: bool,
@@ -2247,7 +1895,7 @@ thread_local! {
 impl Application {
     fn new(arguments: LaunchArguments, events: EventSink) -> Self {
         let LaunchArguments {
-            application_id,
+            application_id: _,
             orbit_socket,
             workspace_socket,
             supervised,
@@ -2299,7 +1947,6 @@ impl Application {
             native_requests: NativeRequests::default(),
             defer_refresh: false,
             refresh_pending: false,
-            application_id,
             terminal: TerminalView::new(orbit_socket),
             column_views: Vec::new(),
             presentation: PresentationState::default(),
@@ -2401,91 +2048,6 @@ impl Application {
         }
     }
 
-    fn create_window(&mut self, event_loop: &ActiveEventLoop) -> Result {
-        // The Darwin package wrapper sets this list; Linux gets its fonts from FONTCONFIG_FILE.
-        let fonts = FontSetup::with_directories(
-            &self.fonts,
-            std::env::var_os("EON_VENUS_FONT_DIRS").as_deref(),
-        )?;
-        let initial = initial_window_size(
-            self.columns,
-            self.rows,
-            fonts.metrics(1.0),
-            1.0,
-            self.workspace_model.snapshot(),
-        )?;
-        let attributes = window_attributes(
-            self.decorations,
-            self.background_opacity,
-            self.background_blur,
-        )
-        .with_inner_size(initial.to_logical::<f64>(1.0));
-        #[cfg(target_os = "linux")]
-        let attributes = attributes.with_name(self.application_id.as_str(), "eon-venus");
-        let window = Arc::new(event_loop.create_window(attributes)?);
-        if self.initial_scale_pending && window.scale_factor() != 1.0 {
-            let initial = initial_window_size(
-                self.columns,
-                self.rows,
-                fonts.metrics(window.scale_factor()),
-                window.scale_factor(),
-                self.workspace_model.snapshot(),
-            )?;
-            let _ = window.request_inner_size(initial);
-        }
-        let accessibility = Accessibility::new(window.inner_size(), self.detect_local_hosts);
-        let proxy = self
-            .events
-            .winit_proxy()
-            .ok_or("the winit window needs the winit event loop's proxy")?
-            .clone();
-        let adapter = accesskit_winit::Adapter::with_mixed_handlers(
-            event_loop,
-            &window,
-            accessibility.activation(),
-            proxy,
-        );
-        let renderer = pollster::block_on(Renderer::new(
-            Arc::clone(&window),
-            event_loop,
-            self.background_opacity,
-            self.padding_color,
-            self.cursor_tail,
-            self.pane_frames,
-            self.panel_heading,
-            self.detect_local_hosts,
-            self.focus_color,
-            self.border_width,
-            self.focus_border_width,
-            self.animate_working_badge,
-            self.eon_icon.clone(),
-            fonts,
-        ))?;
-        window.set_visible(true);
-        let scale_factor = window.scale_factor();
-        report(format_args!("window scale factor {scale_factor}"));
-
-        self.window = Some(WindowState {
-            renderer,
-            scale_factor,
-            native: NativeWindow::Winit {
-                window,
-                adapter,
-                accessibility,
-                #[cfg(target_os = "linux")]
-                ime: WaylandIme::new(scale_factor),
-            },
-            effects: NativeEffects::default(),
-        });
-        if !self.initial_scale_pending {
-            self.start_initial_attachment();
-        } else {
-            self.reveal_workspace_selection();
-        }
-        self.refresh_client_view();
-        Ok(())
-    }
-
     fn start_initial_attachment(&mut self) {
         if self.workspace_transport.is_none()
             && let Some(socket) = self.workspace_socket.clone()
@@ -2555,10 +2117,7 @@ impl Application {
 
     fn drive_terminal_scroll(&mut self) {
         let pending = self.terminal.pending_viewport;
-        let hosted = self
-            .window
-            .as_ref()
-            .is_some_and(|window| window.native.is_rune());
+        let hosted = self.window.as_ref().is_some();
         if matches!(pending, Some(PendingViewportRequest::SelectionTick(_)))
             || hosted && self.presented_revision().is_none()
         {
@@ -2719,13 +2278,7 @@ impl Application {
 
     /// The open dialog, using the cached Rune layout for hosted dialogs.
     fn dialog_scene(&self) -> Option<Rc<DialogScene>> {
-        #[cfg(feature = "candidate-rune")]
-        if self.rune_dialog_open()
-            && self
-                .window
-                .as_ref()
-                .is_some_and(|window| window.native.is_rune())
-        {
+        if self.rune_dialog_open() && self.window.as_ref().is_some() {
             return self.dialog.clone();
         }
         self.dialog
@@ -2734,13 +2287,7 @@ impl Application {
     }
 
     fn prepare_dialog(&mut self) -> Option<Rc<DialogScene>> {
-        #[cfg(feature = "candidate-rune")]
-        if self.rune_dialog_open()
-            && self
-                .window
-                .as_ref()
-                .is_some_and(|window| window.native.is_rune())
-        {
+        if self.rune_dialog_open() && self.window.as_ref().is_some() {
             return self.dialog.clone();
         }
         if self.dialog.is_none() && self.dialog_open() {
@@ -2990,22 +2537,11 @@ impl Application {
     /// Whether the shortcut viewer is the dialog shown and the pointer is outside it.
     /// The inbox and the close prompt draw over it, as in `dialog_scene`.
     fn pointer_outside_viewer(&self) -> bool {
-        #[cfg(feature = "candidate-rune")]
-        if let Some(NativeWindow::Rune(_)) = self.window.as_ref().map(|state| &state.native) {
-            return self
-                .presented_rune_dialog(DialogKindTag::Shortcuts)
-                .is_some_and(|receipt| {
-                    !receipt
-                        .bounds
-                        .contains(self.cursor.x as f32, self.cursor.y as f32)
-                });
-        }
-        self.shortcut_viewer.open
-            && self.dialog_scene().is_some_and(|dialog| {
-                matches!(dialog.kind(), DialogKind::Shortcuts { .. })
-                    && !dialog
-                        .bounds
-                        .contains(self.cursor.x as f32, self.cursor.y as f32)
+        self.presented_rune_dialog(DialogKindTag::Shortcuts)
+            .is_some_and(|receipt| {
+                !receipt
+                    .bounds
+                    .contains(self.cursor.x as f32, self.cursor.y as f32)
             })
     }
 
@@ -3015,11 +2551,8 @@ impl Application {
                 && (self.close_prompt.is_some() || self.shortcut_viewer.open))
     }
 
-    #[cfg(feature = "candidate-rune")]
     fn presented_rune_dialog(&self, kind: DialogKindTag) -> Option<DialogReceipt> {
-        let NativeWindow::Rune(window) = &self.window.as_ref()?.native else {
-            return None;
-        };
+        let window = &self.window.as_ref()?.native;
         let receipt = window.dialog_receipt.get()?;
         (receipt.generation == window.dialog_generation.get()
             && receipt.kind == kind
@@ -3029,11 +2562,10 @@ impl Application {
         .then_some(receipt)
     }
 
-    #[cfg(feature = "candidate-rune")]
     fn prepare_rune_dialog(&mut self) -> bool {
         use crate::rune_candidate::dialog::Paint;
         let Some(WindowState {
-            native: NativeWindow::Rune(window),
+            native: window,
             renderer,
             ..
         }) = &self.window
@@ -3137,18 +2669,11 @@ impl Application {
             return None;
         }
         let scene = self.dialog_scene()?;
-        let bounds = if self
-            .window
-            .as_ref()
-            .is_some_and(|state| state.native.is_rune())
-        {
-            #[cfg(feature = "candidate-rune")]
+        let bounds = if self.window.as_ref().is_some() {
             {
                 self.presented_rune_dialog(DialogKindTag::WindowMenu)?
                     .bounds
             }
-            #[cfg(not(feature = "candidate-rune"))]
-            return None;
         } else {
             scene.bounds
         };
@@ -3402,12 +2927,8 @@ impl Application {
             self.workspace_update |= LAYOUT_WORKSPACE;
         }
         if inbox_changed
-            || cfg!(feature = "candidate-rune")
-                && (held_dialog || self.dialog_open() && !self.rune_dialog_open())
-                && self
-                    .window
-                    .as_ref()
-                    .is_some_and(|state| state.native.is_rune())
+            || (held_dialog || self.dialog_open() && !self.rune_dialog_open())
+                && self.window.as_ref().is_some()
         {
             self.presentation.invalidate();
         }
@@ -3869,10 +3390,9 @@ impl Application {
             return None;
         }
         let window = self.window.as_ref()?;
-        #[cfg(feature = "candidate-rune")]
-        if let NativeWindow::Rune(native) = &window.native
-            && window.renderer.hosted_headings().is_some()
-        {
+
+        let native = &window.native;
+        if window.renderer.hosted_headings().is_some() {
             // The pill Rune drew and attested, while no overlay covers it. Without heading
             // capture Venus paints the pill, and its presented rect stands.
             return native.attested_headings()?.scrollback();
@@ -3884,10 +3404,7 @@ impl Application {
         let revision = self.terminal.model.current_scene().and_then(|scene| {
             let state = self.window.as_ref()?;
             surface_size(state.grid_screen(workspace)?, state.renderer.metrics())
-                .filter(|&size| {
-                    matches!(state.native, NativeWindow::Winit { .. })
-                        || Self::scene_matches_grid(scene, size)
-                })
+                .filter(|&size| Self::scene_matches_grid(scene, size))
                 .map(|_| scene.revision)
         });
         self.presentation.candidate(revision)
@@ -3899,10 +3416,10 @@ impl Application {
         let update = self.workspace_update;
         self.workspace_update &= RESIZE_WORKSPACE;
         self.next_age = None;
-        #[cfg(feature = "candidate-rune")]
+
         if self.workspace_model.snapshot().is_none()
             && let Some(WindowState {
-                native: NativeWindow::Rune(window),
+                native: window,
                 renderer,
                 scale_factor,
                 ..
@@ -4013,16 +3530,14 @@ impl Application {
         if focus_lost {
             scene.set_hints(hints(&mut state.renderer, WorkspaceFocus::Terminal), &bar);
         }
-        #[cfg(feature = "candidate-rune")]
-        if let NativeWindow::Rune(window) = &state.native
-            && window.bind(rune_host::layout::Layout::project(
-                &state.renderer,
-                state.scale_factor as f32,
-                Some(&mut scene),
-                false,
-                active_popup(snapshot).map(|popup| popup.id.as_str()),
-            ))
-        {
+
+        if state.native.bind(rune_host::layout::Layout::project(
+            &state.renderer,
+            state.scale_factor as f32,
+            Some(&mut scene),
+            false,
+            active_popup(snapshot).map(|popup| popup.id.as_str()),
+        )) {
             self.presentation.invalidate();
             self.cancel_native_pointer_sequence(false);
         }
@@ -4532,7 +4047,6 @@ impl Application {
         self.sweep_images();
     }
 
-    #[cfg(feature = "candidate-rune")]
     fn resync_lost_device_images(&mut self) {
         for view in std::iter::once(&mut self.terminal).chain(&mut self.column_views) {
             view.refusal_resync = RefusalResync::default();
@@ -4802,17 +4316,11 @@ impl Application {
             else {
                 continue;
             };
-            let screen = rect_screen(column.terminal);
-            #[cfg(feature = "candidate-rune")]
-            let screen = if let NativeWindow::Rune(window) = &state.native {
-                let layout = window.layout.borrow();
-                let Some(slot) = layout.peer(column.index) else {
-                    continue;
-                };
-                rect_screen(slot.viewport)
-            } else {
-                screen
+            let layout = state.native.layout.borrow();
+            let Some(slot) = layout.peer(column.index) else {
+                continue;
             };
+            let screen = rect_screen(slot.viewport);
             let Some(size) = surface_size(screen, metrics) else {
                 view.model.set_venus_notice(
                     LocalNoticeSource::Resize,
@@ -4893,7 +4401,6 @@ impl Application {
             .confirm_turn_deadline(self.turns)
     }
 
-    #[cfg(feature = "candidate-rune")]
     fn pending_deadline(&self) -> Option<Instant> {
         [self.terminal.input_deadline(), self.confirm_turn_deadline()]
             .into_iter()
@@ -5045,18 +4552,6 @@ impl Application {
             self.marker_wake = next_marker;
             self.native_requests.redraw = true;
         }
-        let animation_active = self.window.as_ref().is_some_and(|state| {
-            !state.native.is_rune() && state.renderer.cursor_animation_active()
-        });
-        if update_animation_deadline(
-            animation_active,
-            cursor_animation_allowed(self.window_focused, self.window_occluded),
-            &mut self.next_animation,
-            now,
-        ) && self.window.is_some()
-        {
-            self.native_requests.redraw = true;
-        }
         self.prepare_workspace();
         let quota_deadline = self
             .workspace
@@ -5125,7 +4620,6 @@ impl Application {
         }
         if self.window.is_none() {
             if self.workspace_model.snapshot().is_some() {
-                self.native_requests.resume = true;
             } else if let Some(notice) = self.workspace_model.notice() {
                 self.fatal_error = Some(notice.to_owned());
                 self.native_requests.exit = true;
@@ -5764,10 +5258,8 @@ impl Application {
                 && !self.workspace_model.unavailable()
                 && self.render_notice.is_none()
                 && self.window.as_ref().is_some_and(|state| {
-                    #[cfg(feature = "candidate-rune")]
-                    if let NativeWindow::Rune(window) = &state.native
-                        && (!window.output.get() || window.withdrawn.get() || window.covered.get())
-                    {
+                    let window = &state.native;
+                    if !window.output.get() || window.withdrawn.get() || window.covered.get() {
                         return false;
                     }
                     !state.renderer.device_lost()
@@ -6422,15 +5914,6 @@ impl Application {
         focus.find(scene, self.presentation.epoch, self.detect_local_hosts)
     }
 
-    #[cfg(all(test, target_os = "linux"))]
-    fn focused_link(&self) -> Option<Hyperlink<'_>> {
-        let workspace = self.workspace_scene();
-        self.visible_link(
-            self.links.unshifted,
-            self.presentation_candidate(workspace.as_deref()),
-        )
-    }
-
     /// Whether a target the latest scene holds is on screen: that scene is presented, or the
     /// presented frame highlighted the target.
     fn presented(&self, target: &LinkFocus, identity: PresentationIdentity) -> bool {
@@ -6449,25 +5932,11 @@ impl Application {
             .filter(|_| self.presented(focus, identity))
     }
 
-    fn link_viewport(&self, workspace: Option<&WorkspaceScene>) -> Option<(SceneRect, SceneRect)> {
-        let state = self.window.as_ref()?;
-        #[cfg(feature = "candidate-rune")]
-        if let NativeWindow::Rune(window) = &state.native {
-            let layout = window.layout.borrow();
-            let slot = layout.selected()?;
-            return (window.drawn.get() & (1 << slot.mark) != 0)
-                .then_some((slot.viewport, slot.clip?));
-        }
-        if let Some(workspace) = workspace {
-            Some((workspace.terminal, workspace.visible_terminal()?))
-        } else {
-            let rect = SceneRect {
-                width: state.renderer.size().width as f32,
-                height: state.renderer.size().height as f32,
-                ..SceneRect::default()
-            };
-            Some((rect, rect))
-        }
+    fn link_viewport(&self, _workspace: Option<&WorkspaceScene>) -> Option<(SceneRect, SceneRect)> {
+        let window = &self.window.as_ref()?.native;
+        let layout = window.layout.borrow();
+        let slot = layout.selected()?;
+        (window.drawn.get() & (1 << slot.mark) != 0).then_some((slot.viewport, slot.clip?))
     }
 
     fn pointer_link(
@@ -6535,6 +6004,7 @@ impl Application {
         }
         self.links.focus = focus;
         self.links.notice = None;
+        self.links.notice_generation = self.links.notice_generation.wrapping_add(1);
         true
     }
 
@@ -6606,12 +6076,23 @@ impl Application {
     }
 
     fn activate_uri(&mut self, uri: String, copy: bool) {
+        let serial = self.workspace_model.notice_serial();
         let result = if copy {
-            validate_copy_uri(&uri).and_then(|()| {
-                write_native_clipboard(NativeClipboard::Standard, uri)
-                    .map(|()| "Link copied.")
-                    .map_err(|_| "Could not copy the link to the native clipboard.")
-            })
+            match validate_copy_uri(&uri) {
+                Err(error) => Err(error),
+                Ok(()) => {
+                    let request = self.links.notice_generation.wrapping_add(1);
+                    self.links.notice_generation = request;
+                    if self.window.as_ref().is_some_and(|window| {
+                        window
+                            .native
+                            .copy_link(self.events.clone(), uri, request, serial)
+                    }) {
+                        return;
+                    }
+                    Err("Could not copy the link to the native clipboard.")
+                }
+            }
         } else if self.link_opener.is_some() {
             Err("A link dispatch is already pending.")
         } else {
@@ -6620,13 +6101,31 @@ impl Application {
                 "Opening link…"
             })
         };
-        let success = copy && result.is_ok();
         self.links.show_notice(
             result.unwrap_or_else(|error| error),
-            success,
+            false,
             Instant::now(),
-            self.workspace_model.notice_serial(),
+            serial,
         );
+    }
+
+    fn link_copied(&mut self, request: u64, serial: u64, success: bool) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        window.native.complete_clipboard_write();
+        if self.links.notice_generation != request || self.workspace_model.notice_serial() != serial
+        {
+            return;
+        }
+        let message = if success {
+            "Link copied."
+        } else {
+            "Could not copy the link to the native clipboard."
+        };
+        self.links
+            .show_notice(message, success, Instant::now(), serial);
+        self.refresh_client_view();
     }
 
     fn handle_link_button(
@@ -6653,6 +6152,7 @@ impl Application {
                 self.activate_link(false);
             } else {
                 self.links.notice = None;
+                self.links.notice_generation = self.links.notice_generation.wrapping_add(1);
             }
             self.refresh_client_view();
             return true;
@@ -6728,11 +6228,8 @@ impl Application {
                 &self.terminal,
             ));
         }
-        let hosted = self
-            .window
-            .as_ref()
-            .is_some_and(|state| state.native.is_rune());
-        #[cfg(feature = "candidate-rune")]
+        let hosted = self.window.as_ref().is_some();
+
         if hosted {
             self.prepare_rune_dialog();
         }
@@ -6758,10 +6255,14 @@ impl Application {
         {
             self.links.pressed = Some(LinkPress::Retired);
         }
+        #[cfg(test)]
         let link_generation = self.link_scene(candidate).map(|_| candidate.generation);
+        #[cfg(test)]
         let status = self.status_for(self.links.unshifted, candidate);
+        #[cfg(test)]
         let scrollback_label = self.scrollback_label(workspace.as_deref());
         let scrollback_rect = self.scrollback_rect(workspace.as_deref());
+        #[cfg(test)]
         let projected_focus = self.projected_focus();
         let ime_allowed = self.terminal_ime_allowed();
         if !ime_allowed || self.input_locked() || self.window.is_none() {
@@ -6774,7 +6275,7 @@ impl Application {
         let Some(state) = &mut self.window else {
             return;
         };
-        state.set_title(window_title(
+        state.native.set_title(window_title(
             self.terminal
                 .model
                 .current_scene()
@@ -6793,38 +6294,28 @@ impl Application {
                 )
             })
         };
-        let caret = match &state.native {
-            #[cfg(feature = "candidate-rune")]
-            NativeWindow::Rune(window) => {
-                let layout = window.layout.borrow();
-                layout
-                    .selected()
-                    .filter(|slot| window.drawn.get() & (1 << slot.mark) != 0)
-                    .and_then(|slot| {
-                        let clip = slot.clip?;
-                        Some(
-                            caret_area((slot.viewport.left, slot.viewport.top))
-                                .filter(|(at, _)| clip.contains(at.x as f32, at.y as f32))
-                                .unwrap_or((
-                                    PhysicalPosition::new(
-                                        f64::from(clip.left),
-                                        f64::from(clip.top),
-                                    ),
-                                    PhysicalSize::new(1.0, 1.0),
-                                )),
-                        )
-                    })
-            }
-            _ => {
-                let scene = workspace.as_deref().filter(|_| !state.native.is_rune());
-                caret_area(terminal_origin(scene))
-            }
-        };
-        state.sync_ime(ime_allowed, caret);
-        state.set_cursor(pointer_icon);
-        if let Some((accessibility, adapter)) = state.native.accessibility() {
+        let window = &state.native;
+        let caret = window
+            .layout
+            .borrow()
+            .selected()
+            .filter(|slot| window.drawn.get() & (1 << slot.mark) != 0)
+            .and_then(|slot| {
+                let clip = slot.clip?;
+                Some(
+                    caret_area((slot.viewport.left, slot.viewport.top))
+                        .filter(|(at, _)| clip.contains(at.x as f32, at.y as f32))
+                        .unwrap_or((
+                            PhysicalPosition::new(f64::from(clip.left), f64::from(clip.top)),
+                            PhysicalSize::new(1.0, 1.0),
+                        )),
+                )
+            });
+        window.sync_ime(ime_allowed, caret.filter(|_| ime_allowed));
+        window.cursor.set(Some(pointer_icon));
+        #[cfg(test)]
+        if let Some(accessibility) = &window.accessibility {
             accessibility.update(
-                adapter,
                 self.terminal.model.current_scene(),
                 workspace.as_deref(),
                 dialog.as_deref(),
@@ -6842,10 +6333,7 @@ impl Application {
 
     fn terminal_text_allowed(&self) -> bool {
         self.window.as_ref().is_none_or(|state| {
-            #[cfg(feature = "candidate-rune")]
-            if let NativeWindow::Rune(window) = &state.native
-                && window.recovery.get() != RuneRecovery::Ready
-            {
+            if state.native.recovery.get() != RuneRecovery::Ready {
                 return false;
             }
             !state.renderer.device_lost()
@@ -6870,11 +6358,8 @@ impl Application {
             bench_trace("input_rejected", "device-lost");
             return false;
         }
-        #[cfg(feature = "candidate-rune")]
-        if let Some(WindowState {
-            native: NativeWindow::Rune(window),
-            ..
-        }) = &self.window
+
+        if let Some(WindowState { native: window, .. }) = &self.window
             && matches!(
                 &message,
                 ClientMessage::Mouse(_)
@@ -7026,10 +6511,9 @@ impl Application {
         self.input.cancel_selection();
     }
 
-    fn cancel_native_pointer_sequence(&mut self, _withdraw_surface: bool) {
-        #[cfg(feature = "candidate-rune")]
-        if let Some(NativeWindow::Rune(window)) = self.window.as_ref().map(|state| &state.native)
-            && (window.withdrawn.get() || _withdraw_surface && window.withdrawn.replace(true))
+    fn cancel_native_pointer_sequence(&mut self, withdraw_surface: bool) {
+        if let Some(window) = self.window.as_ref().map(|state| &state.native)
+            && (window.withdrawn.get() || withdraw_surface && window.withdrawn.replace(true))
         {
             // New deferred input may have arrived while the surface was withdrawn.
             self.clear_pointer_sequence();
@@ -7146,22 +6630,9 @@ impl Application {
     }
 
     fn paste_clipboard(&mut self) {
-        if !self.begin_paste() {
-            return;
-        }
-        #[cfg(feature = "candidate-rune")]
-        if self
-            .window
-            .as_ref()
-            .is_some_and(|state| state.native.is_rune())
-        {
+        if self.begin_paste() {
             rune_host::read_clipboard(self.events.clone());
-            return;
         }
-        #[cfg(target_os = "linux")]
-        self.read_winit_paste(|| read_native_clipboard().and_then(clipboard_paste_message));
-        #[cfg(target_os = "macos")]
-        self.finish_paste(read_native_clipboard().and_then(clipboard_paste_message));
     }
 
     fn paste_target(&self) -> Option<(u64, u64)> {
@@ -7187,17 +6658,6 @@ impl Application {
         };
         self.refuse_paste(reason);
         false
-    }
-
-    #[cfg(target_os = "linux")]
-    fn read_winit_paste(&mut self, read: impl FnOnce() -> PasteResult + Send + 'static) {
-        let events = self.events.clone();
-        let worker = thread::Builder::new().name("venus-paste".into());
-        if let Err(error) = worker.spawn(move || {
-            events.send(UserEvent::PasteRead(read()));
-        }) {
-            self.finish_paste(Err(error.to_string()));
-        }
     }
 
     fn finish_paste(&mut self, result: PasteResult) {
@@ -7467,7 +6927,7 @@ impl Application {
         overlay
     }
 
-    fn draw_view(&mut self, unshifted: bool, scene_started: Option<u64>) -> DrawView {
+    fn draw_view(&mut self, unshifted: bool, #[cfg(test)] scene_started: Option<u64>) -> DrawView {
         let workspace = self.workspace_scene();
         if let Some(workspace) = &workspace {
             workspace.column_backgrounds.replace(
@@ -7476,10 +6936,11 @@ impl Application {
             );
         }
         let dialog = self.prepare_dialog();
+        #[cfg(test)]
         let scene_ns = crate::frame_elapsed(scene_started);
         let candidate = self.presentation_candidate(workspace.as_deref());
         // The frame drawn now carries its own hover, so output does not blink the highlight.
-        let hover_changed = self.hover_link(unshifted, workspace.as_deref());
+        let _hover_changed = self.hover_link(unshifted, workspace.as_deref());
         let shown = self
             .visible_link(unshifted, candidate)
             .and(self.links.focus.clone());
@@ -7489,11 +6950,14 @@ impl Application {
             dialog,
             candidate,
             shown,
-            hover_changed,
+            #[cfg(test)]
+            hover_changed: _hover_changed,
+            #[cfg(test)]
             scene_ns,
         }
     }
 
+    #[cfg(test)]
     fn render(&mut self) {
         self.prepare_workspace();
         bench_trace("render_begin", "");
@@ -7521,13 +6985,10 @@ impl Application {
         };
         let preedit = self.input.preedit();
         let projected_focus = self.projected_focus();
-        let link_generation = (candidate.revision.is_some()
-            && self.link_surface_available(unshifted))
-        .then_some(candidate.generation);
         let scrollback_label = self.visible_scrollback_label(workspace.as_deref());
         let prior_scrollback_target = self.scrollback_rect(workspace.as_deref());
         let highlighted_link = shown.as_ref().map(|link| (link.row, link.column));
-        let mut refresh = false;
+        let refresh;
         let mut presented = false;
         let Some(state) = &mut self.window else {
             return;
@@ -7554,7 +7015,6 @@ impl Application {
             candidate.generation,
         ) {
             Ok(outcome @ PresentOutcome::Presented(_)) => {
-                state.native.ime_presented();
                 if scene_started.is_some() {
                     let revision = self
                         .terminal
@@ -7592,13 +7052,6 @@ impl Application {
                 }
                 self.links.unshifted = unshifted;
                 self.links.shown = shown;
-                if let Some((accessibility, Some(adapter))) = state.native.accessibility() {
-                    accessibility.present_links(
-                        adapter,
-                        self.terminal.model.current_scene(),
-                        link_generation,
-                    );
-                }
                 if kinetic_active {
                     state.native.request_redraw();
                 }
@@ -7606,44 +7059,23 @@ impl Application {
                     self.flush_deferred_selection(revision);
                 }
             }
-            Ok(PresentOutcome::Deferred) => {}
-            Ok(PresentOutcome::Occluded) => self.stop_covered_motion(),
-            Ok(PresentOutcome::Recovered) => {
-                self.links.unshifted = false;
-                self.presentation.withdraw();
-                state.native.request_redraw();
-            }
             Err(error) => {
                 if state.renderer.device_lost() {
                     self.paste_target = None;
-                    state.sync_ime(false, None);
+                    state.native.sync_ime(false, None);
                     native_ime_message(&mut self.input, &mut self.terminal.model, Ime::Disabled);
                 }
                 self.terminal
                     .terminal_scroll
                     .cancel(&mut self.terminal.pending_viewport);
-                if let Some(notice) = record_render_failure(
+                refresh = record_render_failure(
                     &mut self.render_notice,
                     &mut self.presentation,
                     error,
-                    |title| state.set_title(title),
+                    |title| state.native.set_title(title),
                     |message| report(message),
-                ) && let Some((accessibility, adapter)) = state.native.accessibility()
-                {
-                    accessibility.update(
-                        adapter,
-                        self.terminal.model.current_scene(),
-                        workspace.as_deref(),
-                        dialog.as_deref(),
-                        projected_focus,
-                        notice,
-                        scrollback_label.as_deref(),
-                        None,
-                        state.renderer.size(),
-                        state.renderer.metrics(),
-                        None,
-                    );
-                }
+                )
+                .is_some();
             }
         }
         if refresh || hover_changed {
@@ -7687,64 +7119,7 @@ impl Application {
     }
 }
 
-fn window_attributes(
-    decorations: bool,
-    background_opacity: f32,
-    background_blur: bool,
-) -> WindowAttributes {
-    Window::default_attributes()
-        .with_title("Venus")
-        .with_visible(false)
-        .with_inner_size(LogicalSize::new(960.0, 600.0))
-        .with_decorations(decorations)
-        .with_transparent(background_opacity < 1.0)
-        .with_blur(background_blur)
-}
-
 impl Application {
-    fn resume_window(&mut self, event_loop: &ActiveEventLoop) {
-        #[cfg(target_os = "macos")]
-        if self.workspace_socket.is_some() {
-            release_command_q();
-        }
-        if self.prepare_resume()
-            && let Err(error) = self.create_window(event_loop)
-        {
-            self.fatal_error = Some(error.to_string());
-            self.native_requests.exit = true;
-        }
-    }
-
-    fn prepare_resume(&mut self) -> bool {
-        if self.window.is_none()
-            && self.initial_scale_pending
-            && self.workspace_model.snapshot().is_none()
-            && let Some(socket) = self.workspace_socket.clone()
-        {
-            if self.workspace_transport.is_none() {
-                self.start_workspace(socket);
-            }
-            return false;
-        }
-        self.window.is_none()
-    }
-
-    /// A native scale change. While the initial scale is pending, the host is first asked for
-    /// the initial grid's size at the new scale; a refusal is fatal.
-    fn change_scale(
-        &mut self,
-        scale_factor: f64,
-        request_size: impl FnOnce(PhysicalSize<u32>) -> Result,
-    ) {
-        if self.apply_scale(scale_factor, request_size) {
-            self.terminal
-                .terminal_scroll
-                .cancel(&mut self.terminal.pending_viewport);
-            self.presentation.withdraw();
-            self.cancel_pointer_sequence();
-        }
-    }
-
     /// Apply the native scale before a resize. When both arrive together, Resized
     /// already invalidates geometry and cancels the pointer sequence.
     fn apply_scale(
@@ -7776,18 +7151,14 @@ impl Application {
         true
     }
 
-    fn handle_window_event(&mut self, window_id: WindowId, event: WindowEvent) {
+    fn handle_window_event(&mut self, event: WindowEvent) {
         let _bench_input = BenchInput::start(&event);
-        let Some(state) = &mut self.window else {
-            return;
-        };
-        if !state.native.is(window_id)
+        if self.window.is_none()
             || matches!(event, WindowEvent::Focused(focused) if focused == self.window_focused)
             || matches!(event, WindowEvent::Occluded(occluded) if occluded == self.window_occluded)
         {
             return;
         }
-        state.native.process_event(&event);
         self.dispatch(|app| app.route_window_event(event));
     }
 
@@ -7800,10 +7171,7 @@ impl Application {
             self.presentation.popup_close = None;
         }
         PendingClose::on_window(&mut self.pending_close, &event);
-        let hosted = self
-            .window
-            .as_ref()
-            .is_some_and(|state| state.native.is_rune());
+        let hosted = self.window.as_ref().is_some();
         let dialog_open = self.dialog_open();
         let presentation_current = self.presentation.has_presented_geometry();
         let presented_revision = self.presentation.presented_revision();
@@ -7839,15 +7207,6 @@ impl Application {
                 self.native_requests.exit = true;
             }
             WindowEvent::Resized(size) => {
-                if state.native.id().is_some()
-                    && !self.initial_scale_pending
-                    && size == state.renderer.size()
-                    && state.renderer.metrics_at_scale(state.scale_factor)
-                        == state.renderer.metrics()
-                {
-                    trace_resized(hosted, size, self.presentation.generation);
-                    return;
-                }
                 self.next_animation = None;
                 self.input.reset_scroll();
                 self.terminal
@@ -7855,9 +7214,6 @@ impl Application {
                     .cancel(&mut self.terminal.pending_viewport);
                 state.renderer.resize(size, state.scale_factor);
                 self.dialog = None;
-                state.effects.ime = None;
-                #[cfg(target_os = "linux")]
-                state.native.ime_resized(state.scale_factor);
                 self.cancel_native_pointer_sequence(true);
                 self.reveal_workspace_selection();
                 self.attention_inbox.reveal = self.attention_inbox.open;
@@ -7866,14 +7222,6 @@ impl Application {
                 self.send_resize();
                 self.refresh_client_view();
             }
-            WindowEvent::ScaleFactorChanged {
-                scale_factor,
-                mut inner_size_writer,
-            } => self.change_scale(scale_factor, |size| {
-                inner_size_writer
-                    .request_inner_size(size)
-                    .map_err(Into::into)
-            }),
             WindowEvent::Occluded(occluded) => {
                 self.window_occluded = occluded;
                 self.next_gpu = None;
@@ -7889,7 +7237,6 @@ impl Application {
                     state.native.request_redraw();
                 }
             }
-            WindowEvent::RedrawRequested => self.render(),
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.cancel_terminal_scroll();
                 let previous = self.input.modifiers();
@@ -7932,12 +7279,6 @@ impl Application {
             }
             WindowEvent::Ime(event) => {
                 let allowed = self.terminal_ime_allowed();
-                if allowed
-                    && matches!(event, Ime::Enabled)
-                    && let Some(state) = &mut self.window
-                {
-                    state.ime_enabled();
-                }
                 if !ime_reaches_terminal(allowed, &event) {
                     return;
                 }
@@ -7981,11 +7322,11 @@ impl Application {
                                 .cloned()
                         });
                         let state = self.window.as_mut().expect("native event has a window");
-                        state.set_cursor(if action.is_some() {
+                        state.native.cursor.set(Some(if action.is_some() {
                             CursorIcon::Pointer
                         } else {
                             CursorIcon::Default
-                        });
+                        }));
                         if let Some(action) = action
                             && self.window_menu.highlighted.as_ref() != Some(&action)
                         {
@@ -8217,6 +7558,7 @@ impl Application {
                 if button_state == ElementState::Pressed {
                     let focus = self.links.focus.take();
                     let notice = self.links.notice.take();
+                    self.links.notice_generation = self.links.notice_generation.wrapping_add(1);
                     if focus.is_some() || notice.is_some() {
                         self.refresh_client_view();
                     }
@@ -8336,12 +7678,8 @@ impl Application {
                         }
                         Some(WorkspaceHit::Drag) => {
                             self.header_press = Some(HeaderPress::Drag);
-                            let dragged = self
-                                .window
-                                .as_ref()
-                                .map_or(Ok(()), |state| state.native.drag_window());
-                            if let Err(error) = dragged {
-                                report(format!("cannot drag window: {error}"));
+                            if let Some(state) = &self.window {
+                                state.native.request_drag();
                             }
                             return;
                         }
@@ -8520,11 +7858,13 @@ impl Application {
         mut native: impl FnMut(&mut Self, NativeRequest),
     ) {
         match event {
-            #[cfg(any(target_os = "linux", feature = "candidate-rune", test))]
             UserEvent::PasteRead(result) => self.finish_paste(result),
-            #[cfg(feature = "candidate-rune")]
+
             UserEvent::RuneClipboardWritten(attachment, target, success) => {
                 rune_host::clipboard_written(self, attachment, target, success);
+            }
+            UserEvent::LinkCopied(request, serial, success) => {
+                self.link_copied(request, serial, success)
             }
             UserEvent::WindowCommandFailed(detail) => {
                 self.terminal
@@ -8562,37 +7902,13 @@ impl Application {
                 let events = self.drain_workspace_events();
                 self.apply_workspace_events(events);
             }
-            UserEvent::AccessKit(event) => {
-                let Some(state) = &mut self.window else {
-                    return;
-                };
-                if state.native.id() != Some(event.window_id) {
-                    return;
-                }
-                match event.window_event {
-                    AccessKitWindowEvent::InitialTreeRequested => self.refresh_client_view(),
-                    AccessKitWindowEvent::ActionRequested(request) => {
-                        let target = state.native.accessibility().and_then(|(accessibility, _)| {
-                            accessibility.action_target(request.target_node, request.action)
-                        });
-                        let click = request.action == accesskit::Action::Click;
-                        self.accessibility_action(target, click);
-                    }
-                    AccessKitWindowEvent::AccessibilityDeactivated => {}
-                }
-            }
         }
     }
 
     /// Whether Enter or Space may press the focused heading button: on Rune, only one an
     /// attested frame drew (eon-yp6vg.12).
     fn heading_keys_admitted(&self) -> bool {
-        #[cfg(feature = "candidate-rune")]
-        if let Some(WindowState {
-            native: NativeWindow::Rune(window),
-            ..
-        }) = &self.window
-        {
+        if let Some(WindowState { native: window, .. }) = &self.window {
             return self
                 .focused_heading()
                 .zip(window.attested_headings())
@@ -8604,7 +7920,6 @@ impl Application {
     }
 
     /// A Rune heading control's accessibility action, once the host admitted it.
-    #[cfg(feature = "candidate-rune")]
     fn heading_accessibility(&mut self, target: &rune_host::headings::HeadingTarget, click: bool) {
         use rune_host::headings::HeadingTarget;
         let target = match target {
@@ -8625,7 +7940,6 @@ impl Application {
     }
 
     /// The heading control Venus's keyboard focus is on, for Rune's accessibility focus.
-    #[cfg(feature = "candidate-rune")]
     fn focused_heading(&self) -> Option<rune_host::headings::HeadingTarget> {
         use rune_host::headings::HeadingTarget;
         let workspace = self.workspace_scene()?;
@@ -8793,54 +8107,8 @@ impl Application {
             native(self, request);
         }
     }
-
-    fn apply_winit_request(&mut self, event_loop: &ActiveEventLoop, request: NativeRequest) {
-        match request {
-            NativeRequest::Resume => self.resume_window(event_loop),
-            NativeRequest::Present => {
-                if let Some(NativeWindow::Winit { window, .. }) =
-                    self.window.as_ref().map(|state| &state.native)
-                {
-                    window.request_user_attention(Some(UserAttentionType::Informational));
-                }
-            }
-            NativeRequest::Redraw => {
-                if let Some(state) = &self.window {
-                    state.native.request_redraw();
-                }
-            }
-            NativeRequest::Exit => event_loop.exit(),
-        }
-    }
 }
 
-impl ApplicationHandler<UserEvent> for Application {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        self.native_requests.resume = true;
-        self.apply_native_requests(|app, request| app.apply_winit_request(event_loop, request));
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        self.handle_window_event(id, event);
-        self.apply_native_requests(|app, request| app.apply_winit_request(event_loop, request));
-    }
-
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
-        self.handle_user_event(event, |app, request| {
-            app.apply_winit_request(event_loop, request)
-        });
-        self.apply_native_requests(|app, request| app.apply_winit_request(event_loop, request));
-    }
-
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let deadline = self.end_turn();
-        self.apply_native_requests(|app, request| app.apply_winit_request(event_loop, request));
-        event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
-    }
-}
-
-/// Whether a control Present asks the native window for attention: only an existing window
-/// that is not focused (VEN-C14). Both hosts decide by it.
 fn present_admitted(window_focused: bool, has_window: bool) -> bool {
     !window_focused && has_window
 }
@@ -8918,6 +8186,7 @@ fn cursor_animation_allowed(focused: bool, occluded: bool) -> bool {
     focused && !occluded
 }
 
+#[cfg(test)]
 fn update_animation_deadline(
     active: bool,
     allowed: bool,
@@ -9057,6 +8326,7 @@ fn refuse_queued(model: &mut WorkspaceModel, error: SendError) -> bool {
     model.mark_unavailable(format!("Cannot queue Eon workspace action: {error}"), true)
 }
 
+#[cfg(test)]
 fn record_render_failure<'a>(
     render_notice: &'a mut Option<String>,
     presentation: &mut PresentationState,
@@ -9109,7 +8379,7 @@ fn column_scenes<'a>(
 
 /// Write a terminal's clipboard effect natively and report the result on that terminal.
 fn write_clipboard_effect(
-    _host: (&EventSink, &Option<WindowState>),
+    host: (&EventSink, &Option<WindowState>),
     model: &mut SessionModel,
     effect: ClipboardEffect,
 ) {
@@ -9118,16 +8388,10 @@ fn write_clipboard_effect(
         ClipboardEffect::SelectionCopy { text, .. }
         | ClipboardEffect::TerminalWrite { text, .. } => text,
     };
-    #[cfg(feature = "candidate-rune")]
-    if let Some(NativeWindow::Rune(window)) = _host.1.as_ref().map(|state| &state.native) {
-        window.write_clipboard(_host.0, model, clipboard, text);
-        return;
+
+    if let Some(window) = host.1.as_ref().map(|state| &state.native) {
+        window.write_clipboard(host.0, model, clipboard, text);
     }
-    let result = write_native_clipboard(clipboard, text);
-    model.set_venus_notice(
-        LocalNoticeSource::Clipboard,
-        clipboard_notice(clipboard, result),
-    );
 }
 
 fn can_follow_implicit_resize(message: &ClientMessage) -> bool {
@@ -9174,11 +8438,6 @@ fn terminal_origin(workspace: Option<&WorkspaceScene>) -> (f32, f32) {
     workspace.map_or((0.0, 0.0), |scene| {
         (scene.terminal.left, scene.terminal.top)
     })
-}
-
-fn within_screen(position: PhysicalPosition<f64>, screen: PhysicalSize<u32>) -> bool {
-    (0.0..f64::from(screen.width)).contains(&position.x)
-        && (0.0..f64::from(screen.height)).contains(&position.y)
 }
 
 /// Whether the scrollback pill takes pointer motion at `position`. A held
@@ -9874,6 +9133,7 @@ fn pointer_sequence_needs_cancel(
 
 type PasteResult = std::result::Result<ClientMessage, String>;
 
+#[cfg(test)]
 fn clipboard_paste_message(input: impl Read) -> PasteResult {
     let mut text = Vec::new();
     input
@@ -9913,30 +9173,6 @@ fn clipboard_paste_notice(error: impl std::fmt::Display) -> String {
     format!("Venus could not paste from the native clipboard: {error}")
 }
 
-#[cfg(target_os = "linux")]
-fn write_native_clipboard(
-    clipboard: NativeClipboard,
-    text: String,
-) -> std::result::Result<(), wl_clipboard_rs::copy::Error> {
-    use wl_clipboard_rs::copy::{ClipboardType, MimeType, Options, Source};
-
-    let mut options = Options::new();
-    options.clipboard(match clipboard {
-        NativeClipboard::Standard => ClipboardType::Regular,
-        NativeClipboard::Primary => ClipboardType::Primary,
-        NativeClipboard::Both => ClipboardType::Both,
-    });
-    options.copy(Source::Bytes(text.into_bytes().into()), MimeType::Text)
-}
-
-#[cfg(target_os = "macos")]
-fn write_native_clipboard(
-    _: NativeClipboard,
-    text: String,
-) -> std::result::Result<(), arboard::Error> {
-    arboard::Clipboard::new()?.set_text(text)
-}
-
 /// Takes Command+Q off winit's default app menu, whose Quit item exits Venus through AppKit, so
 /// the key reaches Venus as the window's close request (VEN-C8). The item stays, without its
 /// key; winit builds the menu before the first `resumed`.
@@ -9959,55 +9195,6 @@ fn release_command_q() {
             }
         }
     }
-}
-
-#[cfg(target_os = "linux")]
-struct ClipboardPipe<R> {
-    pipe: R,
-    deadline: Instant,
-}
-
-#[cfg(target_os = "linux")]
-impl<R: Read + AsFd> Read for ClipboardPipe<R> {
-    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        use rustix::event::{PollFd, PollFlags, Timespec, poll};
-
-        let mut ready = [PollFd::new(&self.pipe, PollFlags::IN)];
-        loop {
-            let left = self.deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-            let timeout = Timespec::try_from(left).expect("paste deadline fits a timespec");
-            match poll(&mut ready, Some(&timeout)) {
-                Ok(0) | Err(rustix::io::Errno::INTR) => {}
-                Ok(_) if Instant::now() < self.deadline => return self.pipe.read(bytes),
-                Ok(_) => return Err(io::ErrorKind::TimedOut.into()),
-                Err(error) => return Err(error.into()),
-            }
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn read_native_clipboard() -> std::result::Result<impl Read, String> {
-    use wl_clipboard_rs::paste::{self, ClipboardType, MimeType, Seat};
-
-    let (pipe, _) = paste::get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Text)
-        .map_err(|error| error.to_string())?;
-    Ok(ClipboardPipe {
-        pipe,
-        deadline: Instant::now() + Duration::from_secs(5),
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn read_native_clipboard() -> std::result::Result<io::Cursor<String>, String> {
-    let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
-    clipboard
-        .get_text()
-        .map(io::Cursor::new)
-        .map_err(|error| error.to_string())
 }
 
 fn native_clipboard(effect: &ClipboardEffect) -> NativeClipboard {
@@ -10040,46 +9227,6 @@ fn native_clipboard_for(platform: NativePlatform, effect: &ClipboardEffect) -> N
             ..
         } => NativeClipboard::Primary,
     }
-}
-
-pub(super) fn run(arguments: LaunchArguments) -> Result {
-    let _trace = BenchTrace::start();
-    let event_loop = EventLoop::<UserEvent>::with_user_event()
-        .build()
-        .map_err(|_| io::Error::other("Venus requires a native display"))?;
-    let mut application = Application::new(arguments, EventSink::Winit(event_loop.create_proxy()));
-    if application.startup_admission && application.workspace_socket.is_some() {
-        let response = crate::read_workspace_response(&mut io::stdin().lock())?;
-        if !matches!(response, eon_workspace_protocol::v51::Response::Snapshot(_)) {
-            return Err("Venus startup admission requires an Eon workspace snapshot".into());
-        }
-        application.workspace_model.apply(response);
-    }
-    if application.supervised {
-        start_presentation_control(EventSink::Winit(event_loop.create_proxy()))?;
-        if !application.startup_admission {
-            application.focus_reporter = admit_presentation(
-                &mut io::stdout(),
-                false,
-                application.workspace_socket.is_some(),
-                application.window_focused,
-            )?;
-        }
-    }
-    event_loop.run_app(&mut application)?;
-    if let Some(error) = application.fatal_error {
-        return Err(error.into());
-    }
-    Ok(())
-}
-
-fn start_presentation_control(events: EventSink) -> Result {
-    thread::Builder::new()
-        .name("venus-presentation-control".into())
-        .spawn(move || {
-            run_presentation_control(io::stdin().lock(), |event| events.send(event));
-        })?;
-    Ok(())
 }
 
 fn run_presentation_control(mut input: impl Read, mut send: impl FnMut(UserEvent) -> bool) {

@@ -30,6 +30,10 @@ const USAGE: &str = "usage: eon-venus [--application-id ID] [--no-decorations] [
 
 #[derive(Debug)]
 pub(super) struct LaunchArguments {
+    #[cfg_attr(
+        all(target_os = "macos", not(test)),
+        expect(dead_code, reason = "macOS application identity comes from the bundle")
+    )]
     pub(super) application_id: String,
     pub(super) orbit_socket: Option<PathBuf>,
     pub(super) workspace_socket: Option<PathBuf>,

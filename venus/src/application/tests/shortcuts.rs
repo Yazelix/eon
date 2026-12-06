@@ -18,7 +18,7 @@ fn shortcut_application() -> Application {
     let mut app = Application::new(
         crate::launch::launch_arguments(["--workspace", "eon.sock"].map(OsString::from), None)
             .unwrap(),
-        EventSink::Host(Arc::new(|_| true)),
+        EventSink(Arc::new(|_| true)),
     );
     app.window_focused = true;
     app
@@ -102,13 +102,11 @@ fn workspace_shortcuts_dispatch_before_repaint() {
     app.window = Some(WindowState {
         renderer: super::noop_renderer(),
         scale_factor: 1.0,
-        native: NativeWindow::Rune(Box::new(RuneWindow {
+        native: Box::new(RuneWindow {
             output: Cell::new(true),
-            #[cfg(feature = "candidate-rune")]
             dialog_font: RefCell::new(Some(crate::rune_candidate::dialog::test_font().1)),
             ..RuneWindow::default()
-        })),
-        effects: NativeEffects::default(),
+        }),
     });
     press(&mut app, M::ALT | M::SHIFT, KeyB);
     assert!(!app.presentation.has_presented_geometry());

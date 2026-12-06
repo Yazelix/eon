@@ -128,7 +128,7 @@ impl<T> ImageStore<T> {
         self.resident
     }
 
-    #[cfg(all(test, feature = "candidate-rune"))]
+    #[cfg(test)]
     pub(super) fn set_test_budget(&mut self, bytes: u64) {
         self.budget = bytes;
     }
@@ -1653,31 +1653,16 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
-    #[ignore = "requires an isolated native Wayland display and Vulkan renderer"]
     fn images_draw_in_panes_and_popups_and_refusals_keep_the_renderer() {
-        use super::super::{FontSettings, FontSetup, PaddingColor, PresentOutcome, Renderer};
+        use super::super::{
+            FontSettings, FontSetup, HOSTED_LOOK, HostedLook, PresentOutcome, Renderer,
+        };
         use crate::{WorkspaceFocus, WorkspaceScene};
         use eon_workspace_protocol::v51::{
             ALT, Column, Pane, Popup, PopupEntry, PopupGeometry, PopupKey, Shortcut, Sidebar,
             Snapshot, Tab, WorkspaceInfo,
         };
-        use std::{
-            sync::Arc,
-            time::{Duration, Instant},
-        };
-        use winit::{
-            application::ApplicationHandler,
-            dpi::PhysicalSize,
-            event::WindowEvent,
-            event_loop::{ActiveEventLoop, EventLoop},
-            platform::wayland::EventLoopBuilderExtWayland,
-            window::{Window, WindowId},
-        };
-
-        /// The pane, the popup, and the pane under a notice each stay up long enough for an
-        /// outside capture.
-        const PHASE: Duration = Duration::from_millis(2500);
+        use winit::dpi::PhysicalSize;
 
         /// A 64-pixel checkerboard whose right half is half transparent.
         fn checkerboard() -> Vec<u8> {
@@ -1769,202 +1754,157 @@ mod tests {
             }
         }
 
-        #[derive(Default)]
-        struct Probe {
-            renderer: Option<Renderer>,
-            start: Option<Instant>,
-            presented: [u32; 3],
-            done: bool,
-        }
-        impl ApplicationHandler for Probe {
-            fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-                let window = Arc::new(
-                    event_loop
-                        .create_window(Window::default_attributes())
-                        .unwrap(),
-                );
-                let mut renderer = pollster::block_on(Renderer::new(
-                    Arc::clone(&window),
-                    event_loop,
-                    1.0,
-                    PaddingColor::Extend,
-                    None,
-                    true,
-                    crate::PanelHeading::Notch,
-                    true,
-                    SceneColor {
-                        r: 178,
-                        g: 7,
-                        b: 251,
-                    },
-                    1,
-                    2,
-                    true,
-                    None,
-                    FontSetup::new(&FontSettings::default()).unwrap(),
-                ))
-                .unwrap();
-                let resource = |resource, width, height, pixels| ImageResource {
-                    attachment: 1,
-                    resource,
-                    format: PixelFormat::Rgba,
-                    width,
-                    height,
-                    pixels,
-                };
-                let none = HashSet::new();
-                let limit = renderer.device.limits().max_texture_dimension_2d;
-                assert!(
-                    renderer
-                        .upload_image(resource(1, limit + 1, 1, Vec::new()), &none)
-                        .is_err()
-                );
-                assert!(
-                    renderer
-                        .upload_image(resource(2, 2, 2, vec![0; 15]), &none)
-                        .is_err()
-                );
-                // Past the limit check, the error scope turns the device's error into a refusal
-                // instead of the uncaptured-error panic.
-                let oversize = resource(4, limit + 1, 1, vec![0; (limit as usize + 1) * 4]);
-                assert!(
-                    renderer
-                        .images
-                        .allocate(&renderer.device, &renderer.queue, oversize)
-                        .is_err()
-                );
-                renderer
-                    .upload_image(resource(3, 64, 64, checkerboard()), &none)
-                    .unwrap();
-                renderer.sweep_images(HashSet::from([1]), HashSet::new(), &none);
-                self.renderer = Some(renderer);
-                self.start = Some(Instant::now());
-                window.request_redraw();
-            }
-
-            fn window_event(
-                &mut self,
-                event_loop: &ActiveEventLoop,
-                _: WindowId,
-                event: WindowEvent,
-            ) {
-                if !matches!(event, WindowEvent::RedrawRequested) {
-                    return;
-                }
-                let Some(renderer) = self.renderer.as_mut() else {
-                    return;
-                };
-                let phase = self.start.unwrap().elapsed().as_millis() / PHASE.as_millis();
-                if phase >= 3 {
-                    self.done = true;
-                    event_loop.exit();
-                    return;
-                }
-                let size = renderer.size();
-                let metrics = renderer.metrics();
-                let workspace = WorkspaceScene::from_snapshot(
-                    &snapshot(phase == 1),
-                    PhysicalSize::new(size.width, size.height),
-                    metrics,
-                    0.0,
-                    0.0,
-                    |_, label| renderer.fit_tab_text(label),
-                );
-                // The grid fills the terminal, as Orbit sizes it, and the image runs past the
-                // grid's right and bottom edges, under the notice.
-                let cells = |extent: f32, cell: f32| {
-                    ((extent - metrics.padding * 2.0) / cell).floor().max(1.0) as usize
-                };
-                let columns = cells(workspace.terminal.width, metrics.width);
-                let content = (0..cells(workspace.terminal.height, metrics.height))
-                    .map(|index| {
-                        let text = format!("{index} text above the image band");
-                        row(
-                            &format!("{text:columns$.columns$}"),
-                            (2..7).contains(&index).then_some(RED),
-                        )
-                    })
-                    .collect();
-                // The checkerboard, and the marker over a refused resource beside it.
-                let mut scene = scene(content);
-                let placement = |resource, target| ScenePlacement {
-                    resource,
-                    state: PlacementState::Ready,
-                    source: SourceRect {
-                        x: 0,
-                        y: 0,
-                        width: 64,
-                        height: 64,
-                    },
-                    target,
-                };
-                scene.graphics = SceneGraphics {
-                    attachment: 1,
-                    placements: vec![
-                        placement(
-                            3,
-                            SceneRect {
-                                left: 4.0,
-                                top: 1.0,
-                                width: 200.0,
-                                height: 80.0,
-                            },
-                        ),
-                        placement(
-                            2,
-                            SceneRect {
-                                left: 1.0,
-                                top: 8.0,
-                                width: 2.0,
-                                height: 2.0,
-                            },
-                        ),
-                    ],
-                    placements_omitted: false,
-                };
-                if let Some(cursor) = scene.cursor.as_mut() {
-                    cursor.column = 10;
-                    cursor.row = 3;
-                    cursor.color = SceneColor {
-                        r: 255,
-                        g: 255,
-                        b: 255,
-                    };
-                }
-                // Long enough to wrap onto several lines, so the notice reaches over the image.
-                let status = if phase == 2 {
-                    "a notice above the image ".repeat(20)
-                } else {
-                    String::new()
-                };
-                let outcome = renderer
-                    .render(
-                        Some(&scene),
-                        None,
-                        0.0,
-                        Some(&workspace),
-                        &[],
-                        None,
-                        WorkspaceFocus::Terminal,
-                        &status,
-                        true,
-                        "",
-                        u64::try_from(phase).unwrap() + 1,
-                    )
-                    .unwrap();
-                if matches!(outcome, PresentOutcome::Presented(_)) {
-                    self.presented[usize::try_from(phase).unwrap()] += 1;
-                }
-                renderer.windowed.as_ref().unwrap().window.request_redraw();
-            }
-        }
-        let event_loop = EventLoop::builder()
-            .with_wayland()
-            .with_any_thread(true)
-            .build()
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let mut renderer = Renderer::hosted_with_look(
+            device,
+            queue,
+            wgpu::TextureFormat::Rgba8Unorm,
+            (1280, 800),
+            1.0,
+            FontSetup::new(&FontSettings::default()).unwrap(),
+            HostedLook {
+                pane_frames: true,
+                panel_heading: crate::PanelHeading::Notch,
+                detect_local_hosts: true,
+                focus_color: SceneColor {
+                    r: 178,
+                    g: 7,
+                    b: 251,
+                },
+                focus_border_width: 2,
+                animate_working_badge: true,
+                ..HOSTED_LOOK
+            },
+        )
+        .unwrap();
+        renderer.headless_present = true;
+        let resource = |resource, width, height, pixels| ImageResource {
+            attachment: 1,
+            resource,
+            format: PixelFormat::Rgba,
+            width,
+            height,
+            pixels,
+        };
+        let none = HashSet::new();
+        let limit = renderer.device.limits().max_texture_dimension_2d;
+        assert!(
+            renderer
+                .upload_image(resource(1, limit + 1, 1, Vec::new()), &none)
+                .is_err()
+        );
+        assert!(
+            renderer
+                .upload_image(resource(2, 2, 2, vec![0; 15]), &none)
+                .is_err()
+        );
+        // Past the limit check, the error scope turns the device's error into a refusal
+        // instead of the uncaptured-error panic.
+        let oversize = resource(4, limit + 1, 1, vec![0; (limit as usize + 1) * 4]);
+        assert!(
+            renderer
+                .images
+                .allocate(&renderer.device, &renderer.queue, oversize)
+                .is_err()
+        );
+        renderer
+            .upload_image(resource(3, 64, 64, checkerboard()), &none)
             .unwrap();
-        let mut probe = Probe::default();
-        event_loop.run_app(&mut probe).unwrap();
-        assert!(probe.done && probe.presented.iter().all(|frames| *frames > 0));
+        renderer.sweep_images(HashSet::from([1]), HashSet::new(), &none);
+        for phase in 0..3_u64 {
+            let size = renderer.size();
+            let metrics = renderer.metrics();
+            let workspace = WorkspaceScene::from_snapshot(
+                &snapshot(phase == 1),
+                PhysicalSize::new(size.width, size.height),
+                metrics,
+                0.0,
+                0.0,
+                |_, label| renderer.fit_tab_text(label),
+            );
+            // The grid fills the terminal, as Orbit sizes it, and the image runs past the
+            // grid's right and bottom edges, under the notice.
+            let cells = |extent: f32, cell: f32| {
+                ((extent - metrics.padding * 2.0) / cell).floor().max(1.0) as usize
+            };
+            let columns = cells(workspace.terminal.width, metrics.width);
+            let content = (0..cells(workspace.terminal.height, metrics.height))
+                .map(|index| {
+                    let text = format!("{index} text above the image band");
+                    row(
+                        &format!("{text:columns$.columns$}"),
+                        (2..7).contains(&index).then_some(RED),
+                    )
+                })
+                .collect();
+            // The checkerboard, and the marker over a refused resource beside it.
+            let mut scene = scene(content);
+            let placement = |resource, target| ScenePlacement {
+                resource,
+                state: PlacementState::Ready,
+                source: SourceRect {
+                    x: 0,
+                    y: 0,
+                    width: 64,
+                    height: 64,
+                },
+                target,
+            };
+            scene.graphics = SceneGraphics {
+                attachment: 1,
+                placements: vec![
+                    placement(
+                        3,
+                        SceneRect {
+                            left: 4.0,
+                            top: 1.0,
+                            width: 200.0,
+                            height: 80.0,
+                        },
+                    ),
+                    placement(
+                        2,
+                        SceneRect {
+                            left: 1.0,
+                            top: 8.0,
+                            width: 2.0,
+                            height: 2.0,
+                        },
+                    ),
+                ],
+                placements_omitted: false,
+            };
+            if let Some(cursor) = scene.cursor.as_mut() {
+                cursor.column = 10;
+                cursor.row = 3;
+                cursor.color = SceneColor {
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                };
+            }
+            // Long enough to wrap onto several lines, so the notice reaches over the image.
+            let status = if phase == 2 {
+                "a notice above the image ".repeat(20)
+            } else {
+                String::new()
+            };
+            let outcome = renderer
+                .render(
+                    Some(&scene),
+                    None,
+                    0.0,
+                    Some(&workspace),
+                    &[],
+                    None,
+                    WorkspaceFocus::Terminal,
+                    &status,
+                    true,
+                    "",
+                    phase + 1,
+                )
+                .unwrap();
+            assert!(matches!(outcome, PresentOutcome::Presented(_)));
+        }
     }
 }

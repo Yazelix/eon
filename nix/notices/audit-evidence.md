@@ -2670,3 +2670,27 @@ Binary `/nix/store/v27slslxa6nj0ncz96h7inv4nqhmcz43-yazi-26.9.1/bin/yazi`:
 
 - SHA-256: `ceeba954ca6e9f160f72efff72c54621f89e79070662c001959b431b2572b2a9`.
 - Result: 23 exact host exceptions; 16 exact unselected exceptions; zero unselected identities compiled in the build phase.
+
+## venus-rune-default
+
+For eon-yp6vg.54 over `fa8a84d8`, the archive has one Venus producer whose
+`eon-venus` executable uses Rune. The lockfile loses the direct Venus
+`accesskit_winit`, `arboard` and `wl-clipboard-rs` edges. Rune retains its
+platform clipboard dependencies and its existing fork revision. The Venus
+producer carries the Rune root license, the Taffy supplement and the
+Blake3 and psm native notices.
+
+The realized Eon, Orbit and Venus Cargo notice reports each supplied the
+exact compiled binary, build context, lockfile and Linux normal and
+normal/build graphs. An independent `inspect-audit` replay on each binary
+reproduced both the graph and observation byte for byte. The existing
+exception identities and classifications match the observations. Eon has
+9 host-only and 2 unselected packages. Orbit has 6 host-only and 1 unselected
+package. Venus has 20 host-only and 10 unselected packages, carried over from
+the Rune producer.
+
+| Producer | Realized binary | Graph SHA-256 |
+| --- | --- | --- |
+| Eon | `/nix/store/7xbbbafdy3xmgmf5ydj2961d2vb72i59-eon-rust-0.1.29/bin/eon` | `2df335e103502b305499e83ef59534a1cda07768378e429f5cef8bd2e05b4d5a` |
+| Orbit | `/nix/store/d71yyc1cyjjl8znz28yhj6vdvyp0iih8-eon-orbit-0.1.0/bin/eon-orbit` | `9276047acef0c84301639921acc6a371d62af3444f01acd9d39918f89ebbdc5f` |
+| Venus | `/nix/store/m0ip2jnca1b25l4ha7vy9696mgxacy5s-eon-venus-0.1.0/bin/.eon-venus-wrapped` | `37255a6a43733b26de51c209a19740b6ed93172f90e139e788a37fc80df31707` |

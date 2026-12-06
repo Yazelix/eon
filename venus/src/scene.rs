@@ -1552,7 +1552,7 @@ thread_local! {
     pub(crate) static EXHAUSTIVE_DIALOG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-#[cfg(all(test, feature = "candidate-rune"))]
+#[cfg(test)]
 thread_local! {
     pub(crate) static DIALOG_PLACEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -1967,7 +1967,7 @@ impl DialogScene {
             f32,
         );
         let mut place = |descs: &[f32], assigned: Option<&[usize]>| -> Placement {
-            #[cfg(all(test, feature = "candidate-rune"))]
+            #[cfg(test)]
             DIALOG_PLACEMENTS.set(DIALOG_PLACEMENTS.get() + 1);
             let columns = descs.len();
             let mut share = 0.0;
@@ -4994,7 +4994,6 @@ impl WorkspaceScene {
 
     /// Rounds, by edges, every rect both a hosted build's outlines and Rune's heading controls
     /// read, after the scene decided what shows (eon-yp6vg.12 G1, G2).
-    #[cfg(feature = "candidate-rune")]
     pub(crate) fn snap_heading_geometry(&mut self, snap: impl Fn(SceneRect) -> SceneRect) {
         let panes = |panes: &mut Vec<WorkspacePane>| {
             for pane in panes {

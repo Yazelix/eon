@@ -1,7 +1,5 @@
-//! The Rune candidate's hosted slot background (eon-yp6vg.7.7). A host's render pass has no
-//! clear of its own at the slot, and default-background cells draw no rectangle, so the
-//! candidate draws one rectangle of the scene background first. The windowed path clears its
-//! own pass with that background instead, and without `candidate-rune` none of this exists.
+//! The shared Rune slot background (eon-yp6vg.7.7). Default-background cells draw
+//! no rectangle, so the backdrop slot draws the shared scene color first.
 
 use super::{
     BufferDescriptor, BufferUsages, RectangleBatch, Renderer, SceneColor, VERTEX_SIZE, vertex_count,

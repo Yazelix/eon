@@ -1395,19 +1395,6 @@ fn defaults_table(
     Ok(())
 }
 
-impl TerminalConfig {
-    pub(crate) fn requires_startup_admission(&self) -> bool {
-        self.focus_color.is_some()
-            || self.cursor_trail_color.is_some()
-            || self.font_family.is_some()
-            || !self.font_fallbacks.is_empty()
-            || self.font_size.is_some()
-            || self.line_height.is_some()
-            || self.columns.is_some()
-            || self.rows.is_some()
-    }
-}
-
 pub struct ManagedPrograms {
     pub nu: PathBuf,
     pub bash: PathBuf,

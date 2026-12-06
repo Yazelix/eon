@@ -1,7 +1,7 @@
 { pkgs, manifest, noticeTool, bundleRelink, helix, yazi, ghostty, ghosttyDeps, bend, anima, nixpkgsSource
 , zig, rustToolchain, system, githubSource, codexbarIdentity
 , animaIdentity, helixIdentity, venusFonts, venusBuildInputs, venusRuntimeLibraries
-, venusFontsConf, filesPopupConfig, eonRust, eonPackage, orbitPackage, venusPackage, venusRunePreviewPackage
+, venusFontsConf, filesPopupConfig, eonRust, eonPackage, orbitPackage, venusPackage
 , installerPackage
 , animaPackage, nushellPackage, bashPackage, starshipPackage, zoxidePackage, fzfPackage
 , atuinPackage, carapacePackage, helixPackage, yaziPackage, lazygitPackage, codexbarPackage }:
@@ -92,7 +92,6 @@ let
     url = "https://raw.githubusercontent.com/Yazelix/eon-rune/eb9801aa4ffd961b9068736f1772934255c05655/LICENSE";
     hash = "sha256-sf5pr+L2/giE78iTbatpu986MZs4KKll7hME+9amACE=";
   };
-  # Shipping Venus and the Rune preview build the same crate with different features.
   venusProducer = {
     roots = [ "eon-venus" ];
     manifest = "venus/Cargo.toml";
@@ -101,7 +100,10 @@ let
       accesskit_atspi_common = accesskitNotice "0.21.1";
       accesskit_consumer = accesskitNotice "0.39.2";
       accesskit_unix = accesskitNotice "0.24.1";
-      accesskit_winit = accesskitNotice "0.34.2";
+      taffy = originalCrateNotice "DioxusLabs/taffy"
+        "eb6450694f33e2b7413e40677f230ff63f0fc194" "0.15.0" [
+          { name = "LICENSE"; hash = "sha256-+X2vGgEkQT3M85mk5mJrS3Ss0FKC+AttZKyCIlZQt3o="; }
+        ];
       harfrust = originalCrateNotice "harfbuzz/harfrust"
         "efdae3142ab76a2f1524d72cff9e3dfdc5afd7ca" "0.5.2" [
           { name = "LICENSE"; hash = "sha256-Onw/C4h6u3xjj68CLSkldBhFhhTGcksSDO7/snn5x9I="; }
@@ -190,7 +192,7 @@ import ./default.nix {
   grammarSources = helix.packages.${system}.grammar-sources;
   helixSource = helix;
   packages = [
-    eonPackage eonRust orbitPackage venusPackage venusRunePreviewPackage installerPackage launcher
+    eonPackage eonRust orbitPackage venusPackage installerPackage launcher
     animaPackage nushellPackage bashPackage starshipPackage zoxidePackage fzfPackage
     atuinPackage carapacePackage helixPackage yaziPackage lazygitPackage codexbarPackage
     pkgs.bash pkgs.curlMinimal pkgs.cacert pkgs.bc pkgs.iana-etc pkgs.mailcap pkgs.tzdata
@@ -207,17 +209,6 @@ import ./default.nix {
     { id = "eon"; package = eonRust; roots = [ "eon" ]; manifest = "eon/crates/eon/Cargo.toml"; }
     { id = "orbit"; package = orbitPackage; roots = [ "eon-orbit" ]; manifest = "orbit/Cargo.toml"; }
     (venusProducer // { id = "venus"; package = venusPackage; })
-    (venusProducer // {
-      id = "venus-rune-preview";
-      package = venusRunePreviewPackage;
-      # Rune's layout engine ships no license file.
-      crateNotices = venusProducer.crateNotices // {
-        taffy = originalCrateNotice "DioxusLabs/taffy"
-          "eb6450694f33e2b7413e40677f230ff63f0fc194" "0.15.0" [
-            { name = "LICENSE"; hash = "sha256-+X2vGgEkQT3M85mk5mJrS3Ss0FKC+AttZKyCIlZQt3o="; }
-          ];
-      };
-    })
     { id = "anima"; package = animaPackage; roots = [ "yazelix_screen" ]; }
     { id = "nushell"; package = nushellPackage; roots = [ "nu" ]; nixpkgs = true; }
     { id = "starship"; package = starshipPackage; roots = [ "starship" ]; nixpkgs = true; }
@@ -329,8 +320,7 @@ import ./default.nix {
       source = "Composition of ${eonRust.name} from ${eonRust.src}";
       embedded = [ eonRust.name "eon-icon" ] ++ eonStaticInputs;
     };
-    ${venusPackage.name}.embedded = venusEmbedded;
-    ${venusRunePreviewPackage.name} = {
+    ${venusPackage.name} = {
       embedded = venusEmbedded;
       notice_files = map (notice: "${notice}") [
         ../../venus/LICENSE ../../venus/THIRD_PARTY_NOTICES.md runeLicense

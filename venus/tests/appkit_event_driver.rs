@@ -1,6 +1,6 @@
 //! AppKit event-path proof driver (`harness = false`, eon-33cww.4.2).
 //! Parent supervisor owns isolation, Orbit, trace socket, deadline, and PID-pinned teardown
-//! (surviving `rune::fast_exit`); child worker hosts Venus or Rune on AppKit's main thread.
+//! (surviving `rune::fast_exit`); child worker hosts Rune on AppKit's main thread.
 
 #[path = "support/app_bundle.rs"]
 mod app_bundle;
@@ -166,7 +166,7 @@ fn run_parent(args: &[String], out: &Path) -> Result<bool, String> {
     if !cfg!(target_os = "macos") {
         return Err("AppKit event driver requires macOS".into());
     }
-    let host = driver_flag(args, "--host").unwrap_or_else(|| "venus".into());
+    let host = "rune";
     let orbit = driver_flag(args, "--orbit").ok_or("--orbit PATH is required")?;
     let mac_proof = driver_flag(args, "--mac-proof").ok_or("--mac-proof PATH is required")?;
     let secs: u64 = driver_flag(args, "--deadline")
@@ -191,23 +191,22 @@ fn run_parent(args: &[String], out: &Path) -> Result<bool, String> {
     for (idx, fixture) in fixtures.into_iter().enumerate() {
         let cell_out = out.join(format!("{fixture}-{host}"));
         fs::create_dir_all(&cell_out).map_err(err("mkdir"))?;
-        let (res, fails, counts) = match run_cell(paths, &host, dl, fixture, idx, &cell_out) {
+        let (res, fails, counts) = match run_cell(paths, dl, fixture, idx, &cell_out) {
             Ok((c, f)) if f.is_empty() => ("pass", f, c),
             Ok((c, f)) => ("fail", f, c),
             Err(e) => ("error", vec![e], Value::Null),
         };
-        let cell = receipt_json(platform, fixture, &host, res, &fails, counts);
+        let cell = receipt_json(platform, fixture, host, res, &fails, counts);
         put(cell_out.join("receipt.json"), &cell)?;
         cells.push(cell);
     }
-    let summary = result_json(platform, &host, &WORKER_FLAGS, cells);
+    let summary = result_json(platform, host, &WORKER_FLAGS, cells);
     put(out.join("result.json"), &summary)?;
     Ok(summary["result"] == "pass")
 }
 
 fn run_cell(
     (exe, orbit, mac_proof): (&Path, &Path, &Path),
-    host: &str,
     timeout: Duration,
     fixture: &str,
     idx: usize,
@@ -275,7 +274,6 @@ fn run_cell(
     cmd.args(WORKER_FLAGS).arg(&orbit_sock).envs([
         ("EON_APPKIT_DRIVER_WORKER", Path::new("1")),
         ("EON_APPKIT_FIXTURE", Path::new(fixture)),
-        ("EON_APPKIT_HOST", Path::new(host)),
         ("EON_APPKIT_DIR", &run_dir),
         ("EON_APPKIT_METRICS", &metrics_path),
         ("EON_APPKIT_MAC_PROOF", mac_proof),
@@ -638,7 +636,6 @@ mod appkit {
             env_p("EON_APPKIT_MAC_PROOF"),
             env_p("EON_APPKIT_METRICS"),
         );
-        let host = env::var("EON_APPKIT_HOST").unwrap_or_else(|_| "venus".into());
         thread::spawn(move || {
             let (pid, mut paced) = (std::process::id().to_string(), None);
             let (bundle, startup_deadline) = (dir.join("Worker.app"), Instant::now() + sec(15));
@@ -718,13 +715,7 @@ mod appkit {
                 None => NSApplication::sharedApplication(m).terminate(None),
             });
         });
-        let res = match host.as_str() {
-            #[cfg(feature = "candidate-rune")]
-            "rune" => eon_venus::run_rune_candidate(),
-            "venus" => eon_venus::run_venus(),
-            other => Err(format!("unsupported host {other}").into()),
-        };
-        if let Err(e) = res {
+        if let Err(e) = eon_venus::run_venus() {
             eprintln!("worker host error: {e}");
             return ExitCode::FAILURE;
         }

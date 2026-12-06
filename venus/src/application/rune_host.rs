@@ -1,31 +1,4 @@
-//! The Rune candidate host for Venus's own `Application` (eon-yp6vg.7.9): supervised startup,
-//! ready-v1, presentation control (Present/EOF), detach and Quit through VEN-C8, and focus
-//! reports run the shipping policy unchanged, with Rune as the native host. Only the
-//! non-default `candidate-rune` feature builds it.
-//!
-//! How Rune's callbacks reach the policy:
-//! - `on_window_geometry` (output entry, applied size and scale) is the admission fact winit's
-//!   `current_monitor` is, then `Resized` and the scale change, as winit delivers them;
-//! - `on_window_event` sees each raw size and scale first, in the same dispatch as input: a
-//!   change withdraws input at once. A draw of the Orbit grid for the applied geometry
-//!   re-admits it;
-//! - `on_focus`, `on_visibility` are `Focused` and `Occluded`;
-//! - a native close request (and macOS Quit) is `CloseRequested`: Venus decides (detach, or quit
-//!   with consent) and Rune defers, so no native callback stops Orbit or exits by itself;
-//! - `on_reopen` (macOS Dock click or `open`) focuses a shown window, else Rune restores it;
-//! - `on_close` records orderly teardown; raw `Destroyed` retires the lane and exits the app;
-//! - `AppSpec::poll`, which runs at every frame and wake, ends the turn as `about_to_wait` does,
-//!   and asks a wake only for the next deadline, so Venus sleeps at rest;
-//! - presentation control runs on its own thread and calls the session window's handle
-//!   itself: Present is `WindowHandle::request_attention` and EOF `WindowHandle::close` on the
-//!   same handle, whose requests run in order, each stamped as it is sent, under
-//!   `App::attention_wait` (VEN-C14). Rune makes no focus, raise or restore call for
-//!   `request_attention`; on Wayland its effect is the compositor's policy.
-//!
-//! Venus supplies snapped workspace constraints to Rune's terminal, popup and chrome slots.
-//! The host admits input from attested effects and rebuilds Venus's renderer on Rune's replacement
-//! GPU. Rune draws Shortcuts, the Window menu and close and quit prompts.
-//! The Attention inbox retains Venus paint.
+//! Venus native hosting and presentation through Rune.
 
 use super::*;
 use crate::render::{RenderTimings, slot_scene};
@@ -53,6 +26,7 @@ use std::{
         mpsc,
     },
 };
+use winit::window::Window;
 
 mod a11y;
 pub(crate) mod headings;
@@ -65,10 +39,7 @@ mod recovery_tests;
 use headings::{HEADINGS, HeadingTarget};
 use layout::{BACKDROP, EFFECT_BASE, Layout, OVERLAY, PARTS, SELECTED};
 
-/// Rune delivers only its own window's events; Venus's handlers take a window ID.
-fn window_id() -> WindowId {
-    WindowId::from(0)
-}
+const INITIAL_TITLE: &str = "Venus";
 
 fn ime_rect(area: PhysicalCaretArea, scale: f32) -> [f32; 4] {
     let (pos, size) = area;
@@ -100,6 +71,40 @@ fn paste_result(outcome: Outcome) -> PasteResult {
 const MAX_CLIPBOARD_WRITES: usize = 8;
 
 impl RuneWindow {
+    fn reserve_clipboard_write(&self) -> bool {
+        let pending = self.clipboard_writes.get();
+        if pending == MAX_CLIPBOARD_WRITES {
+            return false;
+        }
+        self.clipboard_writes.set(pending + 1);
+        true
+    }
+
+    pub(super) fn complete_clipboard_write(&self) {
+        let pending = &self.clipboard_writes;
+        pending.set(pending.get().saturating_sub(1));
+    }
+
+    pub(super) fn copy_link(
+        &self,
+        events: EventSink,
+        uri: String,
+        request: u64,
+        serial: u64,
+    ) -> bool {
+        if !self.reserve_clipboard_write() {
+            return false;
+        }
+        plain::write_text(Selection::Regular, uri, move |outcome| {
+            events.send(UserEvent::LinkCopied(
+                request,
+                serial,
+                outcome == Outcome::Written,
+            ));
+        });
+        true
+    }
+
     pub(super) fn write_clipboard(
         &self,
         events: &EventSink,
@@ -110,15 +115,13 @@ impl RuneWindow {
         let Some(attachment) = model.image_attachment() else {
             return;
         };
-        let pending = self.clipboard_writes.get();
-        if pending == MAX_CLIPBOARD_WRITES {
+        if !self.reserve_clipboard_write() {
             model.set_venus_notice(
                 LocalNoticeSource::Clipboard,
                 clipboard_notice(target, Err("Too many native clipboard writes are pending")),
             );
             return;
         }
-        self.clipboard_writes.set(pending + 1);
         let events = events.clone();
         let completed = move |success| {
             events.send(UserEvent::RuneClipboardWritten(attachment, target, success));
@@ -152,11 +155,10 @@ pub(super) fn clipboard_written(
     target: NativeClipboard,
     success: bool,
 ) {
-    let Some(NativeWindow::Rune(window)) = app.window.as_ref().map(|state| &state.native) else {
+    let Some(window) = app.window.as_ref().map(|state| &state.native) else {
         return;
     };
-    let pending = &window.clipboard_writes;
-    pending.set(pending.get().saturating_sub(1));
+    window.complete_clipboard_write();
     if let Some(view) = std::iter::once(&mut app.terminal)
         .chain(&mut app.column_views)
         .find(|view| view.model.image_attachment() == Some(attachment))
@@ -555,16 +557,15 @@ impl Host {
     }
 
     fn rune_window(&self) -> Option<&RuneWindow> {
-        match &self.app.window.as_ref()?.native {
-            NativeWindow::Rune(window) => Some(window),
-            NativeWindow::Winit { .. } => None,
-        }
+        self.app
+            .window
+            .as_ref()
+            .map(|window| window.native.as_ref())
     }
 
     fn apply(&mut self, request: NativeRequest) {
         match request {
             // Rune makes its window when it runs.
-            NativeRequest::Resume => {}
             // Present comes from the control thread, never from Application's queue here.
             NativeRequest::Present => {}
             NativeRequest::Redraw => {
@@ -585,6 +586,15 @@ impl Host {
     /// for the exit status, keeps the control thread's Present admission current, and gives the
     /// window its title. True when the view must redraw.
     fn finish_with_deadline(&mut self, tx: &mut Tx, deadline: Option<Instant>) -> bool {
+        self.finish_with_title(tx, deadline, |tx, title| tx.set_title(title))
+    }
+
+    fn finish_with_title(
+        &mut self,
+        tx: &mut Tx,
+        deadline: Option<Instant>,
+        set_title: impl FnOnce(&mut Tx, String),
+    ) -> bool {
         if self.check_failure() {
             return false;
         }
@@ -611,7 +621,7 @@ impl Host {
             return false;
         };
         if let Some(title) = window.take_title() {
-            tx.set_title(title);
+            set_title(tx, title);
         }
         window.redraw.replace(false)
     }
@@ -685,7 +695,7 @@ impl Host {
     }
 
     fn window_event(&mut self, event: WindowEvent) {
-        self.app.handle_window_event(window_id(), event);
+        self.app.handle_window_event(event);
     }
 
     fn native_event(
@@ -1110,11 +1120,11 @@ impl Host {
         self.app.window = Some(WindowState {
             renderer,
             scale_factor,
-            native: NativeWindow::Rune(Box::new(RuneWindow {
+            native: Box::new(RuneWindow {
                 dialog_font: RefCell::new(self.dialog_font.take()),
+                applied_title: RefCell::new(Some(INITIAL_TITLE.into())),
                 ..RuneWindow::default()
-            })),
-            effects: NativeEffects::default(),
+            }),
         });
         let early = std::mem::take(&mut self.early);
         if let Some(geometry) = early.geometry {
@@ -1221,10 +1231,9 @@ impl Host {
                 Some(WindowState {
                     renderer,
                     native,
-                    effects,
                     scale_factor,
                 }) => (
-                    Some((native, effects)),
+                    Some(native),
                     renderer.size().into(),
                     scale_factor,
                     renderer.into_fonts(),
@@ -1248,11 +1257,10 @@ impl Host {
                     .replace(Some(renderer.frame_adapter()));
             }
             f.rt.state.identity = Some(target);
-            if let Some((native, effects)) = previous {
+            if let Some(native) = previous {
                 f.rt.state.app.window = Some(WindowState {
                     renderer,
                     native,
-                    effects,
                     scale_factor: scale,
                 });
             } else {
@@ -1278,7 +1286,11 @@ impl Host {
             candidate,
             shown,
             ..
-        } = app.draw_view(unshifted, started);
+        } = app.draw_view(
+            unshifted,
+            #[cfg(test)]
+            started,
+        );
         let scene = app.terminal.model.current_scene();
         let columns = column_scenes(
             &app.workspace_model,
@@ -1304,10 +1316,8 @@ impl Host {
             .renderer
             .set_hyperlink(shown.as_ref().map(|link| (link.row, link.column)));
         let mut clips = [None; PARTS];
-        if let NativeWindow::Rune(native) = &window.native {
-            for slot in &native.layout.borrow().slots {
-                clips[slot.mark as usize] = slot.clip.map(|clip| (clip, slot.card));
-            }
+        for slot in &window.native.layout.borrow().slots {
+            clips[slot.mark as usize] = slot.clip.map(|clip| (clip, slot.card));
         }
         let (full_rebuild, rebuild_ns, prepare_ns) = window.renderer.prepare_workspace_slots(
             scene,
@@ -1352,7 +1362,7 @@ impl Host {
             return;
         }
         let Some(WindowState {
-            native: NativeWindow::Rune(window),
+            native: window,
             renderer,
             ..
         }) = &self.app.window
@@ -1941,10 +1951,27 @@ fn on_geometry(host: &mut Host, geometry: WindowGeometry, tx: &mut Tx) -> bool {
 fn on_window_event(host: &mut Host, window: &Window, event: &WindowEvent, tx: &mut Tx) -> bool {
     #[cfg(target_os = "macos")]
     matches!(event, WindowEvent::RedrawRequested).then(|| macos_command_q(host, "redraw"));
-    let (consumed, cursor) =
-        host.dispatch_window_event(event, || window.scale_factor(), || window.drag_window(), tx);
+    dispatch_native_window_event(
+        host,
+        event,
+        || window.scale_factor(),
+        || window.drag_window(),
+        |icon| window.set_cursor(icon),
+        tx,
+    )
+}
+
+fn dispatch_native_window_event(
+    host: &mut Host,
+    event: &WindowEvent,
+    scale: impl FnOnce() -> f64,
+    drag_window: impl FnOnce() -> std::result::Result<(), winit::error::ExternalError>,
+    set_cursor: impl FnOnce(CursorIcon),
+    tx: &mut Tx,
+) -> bool {
+    let (consumed, cursor) = host.dispatch_window_event(event, scale, drag_window, tx);
     if let Some(icon) = cursor {
-        window.set_cursor(icon);
+        set_cursor(icon);
     }
     consumed
 }
@@ -2066,7 +2093,7 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
     if arguments.supervised && arguments.workspace_socket.is_some() && !arguments.startup_admission
     {
         return Err(
-            "the Rune candidate needs startup admission (stdin-ready-focus-v2) in an Eon \
+            "Venus needs startup admission (stdin-ready-focus-v2) in an Eon \
                     workspace"
                 .into(),
         );
@@ -2076,7 +2103,7 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
     let handle: Arc<OnceLock<AppHandle<Host>>> = Arc::default();
     let events = {
         let handle = Arc::clone(&handle);
-        EventSink::Host(Arc::new(move |event| match handle.get() {
+        EventSink(Arc::new(move |event| match handle.get() {
             Some(handle) => {
                 handle.update_if(move |host: &mut Host, tx| host.user_event(event, tx));
                 true
@@ -2113,7 +2140,7 @@ pub(crate) fn run(arguments: LaunchArguments) -> Result {
         application.workspace_model.snapshot(),
     )?;
     let mut spec = AppSpec::new(
-        "Venus",
+        INITIAL_TITLE,
         (initial.width as f32, initial.height as f32),
         || unreachable!("App::init supplies the state"),
         view,
@@ -2235,7 +2262,7 @@ static EXIT_FAILURE: OnceLock<Failure> = OnceLock::new();
 /// would no longer exit within `SESSION_CLEANUP_TIMEOUT` (VEN-C14).
 fn exit_status() {
     if let Some(message) = EXIT_FAILURE.get().and_then(Failure::get) {
-        eprintln!("venus-rune-candidate: {message}");
+        eprintln!("eon-venus: {message}");
         std::process::exit(1);
     }
 }

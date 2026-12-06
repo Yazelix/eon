@@ -86,7 +86,7 @@ impl Window {
         prepare_runtime(&runtime).unwrap();
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(root.join("config.toml"), "[bar]\nwidgets = []\n").unwrap();
-        script(&root.join("venus"), "#!/bin/sh\nexec sleep 60\n");
+        script(&root.join("venus"), ADMITTED_VENUS);
         let mut inputs = crate::fixtures::inputs();
         inputs.orbit = std::env::var_os("ORBIT_BIN")
             .expect("ORBIT_BIN names the Orbit to run")
