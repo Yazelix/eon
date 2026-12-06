@@ -288,15 +288,31 @@ Rules for writing custom effects, learned before that move:
   check and synthesizes only syntactically reflexive leaves ahead of `waits()`,
   so symbolic fields like `Laws.pending(waiting)` stay unsplit.
 - `orbit-laws-sensitivity` ([nix/orbit-laws-sensitivity.rs](../../nix/orbit-laws-sensitivity.rs))
-  automates mutation testing across the four proof groups (19 mutations, 1
+  automates mutation testing across the four proof groups (37 mutations, 1
   `noop-control`, plus standalone `fake_false`) using the shared
   `bendProofRunner`, matching each sentinel only inside `- expected :` and
-  `- observed :` lines. The groups tie all eight policy modules to
-  `LAWS.bend`'s audit and automaton predicates and break 6 of its 8 laws
-  directly. Human review of `LAWS.bend` still owns outer wrappers
-  (`kept`/`run`) and the two unmutated standalone `core` laws
-  (`admission_answers_are_accounted`, `management_answers_are_accounted`);
-  their audit helpers are mutated through `step` and `lease`.
+  `- observed :` lines. The groups tie all nine pure policy modules (including
+  `src/resource.bend`) to `LAWS.bend`'s audit and automaton predicates and break
+  6 of its 7 laws directly. Human review of `LAWS.bend` still owns outer
+  wrappers (`kept`/`run`) and the one unmutated standalone `core` law
+  (`admission_answers_are_accounted`, whose `admission_audit_slots` helper is
+  mutated through `step`).
+- State-sliced refinement automata (`Phase`, `View`, `Lease`) avoid
+  multiplicative case splits across unrelated fields:
+  - In `lifecycle_follows_its_contracts`, checking `ORB-C16` `Transfer` budget
+    fields (`idle && !capped`, `due`) only on `delivered = False{}` live and on
+    all `Stopping` steps proves `Resource.answer` without multiplying
+    `delivered = True{}` publication leaves (~+32 leaves instead of +12k;
+    `delivered = True{}` live checks `Transfer` presence only).
+  - Replacing `Lease.Ceased{}` with `Leasing{live, slot}` and `align_lease`
+    covers all `Management` and `ProgramStatus` transitions in both live and
+    post-stop phases through `Session.step`, letting
+    `lease_authority_follows_its_contract` fold `management_answers_are_accounted`
+    and drop dead `Management.replay`.
+  - When regenerating `proof/step.bend` incrementally after adding a split field
+    to `Stopping`, reset seeded multiline `STATUS_LEAF`s (e.g. `fits_reaped`) to
+    `{==}` first because `step-proof.rs` indexes single-line leaves, and pass
+    exact PascalCase `FACTS` names when iterating on a subset.
 - `--verdict` runs offline with `$BENDTT`, compiled from pinned Bend sources
   with Lean 4.35.0. The core, step, view and lease slices cover every law
   and preserve the source declarations byte for byte. F32 is axiomatic:

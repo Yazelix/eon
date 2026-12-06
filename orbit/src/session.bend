@@ -473,7 +473,7 @@ def exit_stop(flags: Boundary.Flags, session: Session) -> Next():
   match session:
     case Session{+life, written, +observer, explicit, waiting, pointer, manage}:
       settled(
-        Life.advance(life, Life.BeginStop{}), written, observer, explicit, pointer, manage, Nil{},
+        Life.advance(life, Life.BeginStop{}), written, observer, False{}, pointer, manage, Nil{},
         tailed(release(is_attached(life), flags, observer, waiting), [Boundary.Reap{}])
       )
 

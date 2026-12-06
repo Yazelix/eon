@@ -248,10 +248,3 @@ def after(answer: Answer, signal: Signal, slot: Slot) -> Slot:
 
 def next(+slot: Slot, +signal: Signal) -> Slot:
   after(answer(slot, signal), signal, slot)
-
-def replay(events: List<&2, Signal>, +slot: Slot) -> Slot:
-  match events:
-    case Nil{}:
-      slot
-    case Con{+event, rest}:
-      replay(rest, next(slot, event))

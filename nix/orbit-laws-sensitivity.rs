@@ -11,8 +11,34 @@ use std::{env, fs, thread, time::Instant};
 
 const NOOP_PATH: &str = "src/status.bend";
 
+type Mut = (Name, Name, Name, Name, Name, Name, Name);
+const SESS: &str = "src/session.bend";
+const BROKEN: &str = "Laws.Broken{}";
+const RES_TRANSFER: &str =
+    "[Boundary.Transfer{Bool.and(live, Bool.and(idle, Bool.not(capped))), Bool.and(live, due)}]";
+
+const fn step_sess(id: Name, n: Name, r: Name, l: Name) -> Mut {
+    (id, "step", SESS, n, r, l, BROKEN)
+}
+
+const fn lease_sess(id: Name, n: Name, r: Name, l: Name) -> Mut {
+    (id, "lease", SESS, n, r, l, "Laws.Breached{}")
+}
+
+const fn step_res(id: Name, r: Name) -> Mut {
+    (
+        id,
+        "step",
+        "src/resource.bend",
+        RES_TRANSFER,
+        r,
+        "fits_resources",
+        BROKEN,
+    )
+}
+
 // (id, group, rel_path, needle, replacement, expected_location, expected_sentinel)
-const MUTATIONS: &[(&str, &str, &str, &str, &str, &str, &str)] = &[
+const MUTATIONS: &[Mut] = &[
     (
         "vertical-resolves-held",
         "core",
@@ -183,6 +209,119 @@ const MUTATIONS: &[(&str, &str, &str, &str, &str, &str, &str)] = &[
         "    case Boundary.PtyClosed{}:\n      (session, [Boundary.Reap{}])",
         "fits_pty_closed",
         "Laws.Broken{}",
+    ),
+    lease_sess(
+        "poststop-mgmt-read-input-live",
+        "management_signal(event, runs(life), Boundary.held(flags)),",
+        "management_signal(event, True{}, Boundary.held(flags)),",
+        "fits_management",
+    ),
+    lease_sess(
+        "poststop-program-status-live",
+        "Management.ProgramStatus{runs(life)},",
+        "Management.ProgramStatus{True{}},",
+        "fits_program_status",
+    ),
+    lease_sess(
+        "poststop-reaped-spurious-mgmt",
+        "[Boundary.Finish{code, explicit}]",
+        "[Boundary.Finish{code, explicit}, Boundary.ManageInput{}]",
+        "fits_reaped",
+    ),
+    (
+        "manage-read-unstamped-revision",
+        "view",
+        "src/session.bend",
+        "    case Boundary.ManageRead{old}:\n      Boundary.ManageRead{revision}",
+        "    case Boundary.ManageRead{old}:\n      Boundary.ManageRead{unstamped()}",
+        "fits_management",
+        "Revision.Revision{0, 0}",
+    ),
+    step_sess(
+        "finish-explicit-always-false",
+        "[Boundary.Finish{code, explicit}]",
+        "[Boundary.Finish{code, False{}}]",
+        "fits_reaped",
+    ),
+    (
+        "exited-before-stop-keeps-explicit",
+        "step",
+        "src/session.bend",
+        "reaped(code, Session{life, written, observer, False{}, waiting, pointer, manage})",
+        "reaped(code, Session{life, written, observer, explicit, waiting, pointer, manage})",
+        "fits_exited_before_stop",
+        "Laws.bool_eq(explicit, False{})",
+    ),
+    step_sess(
+        "attach-drops-capture",
+        "[Boundary.Attach{}, Boundary.Capture{True{}}],",
+        "[Boundary.Attach{}],",
+        "fits_peer",
+    ),
+    step_sess(
+        "detach-drops-capture",
+        "then(unselect(pointer), Boundary.Capture{False{}} <> decisions)",
+        "then(unselect(pointer), decisions)",
+        "fits_output",
+    ),
+    step_sess(
+        "begun-drops-status-lifetime",
+        "stamped(revision, held, then(lifetime, decisions), status, session)",
+        "stamped(revision, held, decisions, status, session)",
+        "fits_output",
+    ),
+    step_sess(
+        "resources-drops-transfer",
+        "Resource.answer(Resource.Plane{runs(life), idle, capped, due})",
+        "Nil{}",
+        "fits_resources",
+    ),
+    step_res(
+        "resources-transfer-poststop-true",
+        "[Boundary.Transfer{Bool.or(Bool.not(live), Bool.and(live, Bool.and(idle, Bool.not(capped)))), Bool.or(Bool.not(live), Bool.and(live, due))}]",
+    ),
+    step_res(
+        "resources-transfer-live-budget",
+        "[Boundary.Transfer{live, live}]",
+    ),
+    step_sess(
+        "pressured-no-detach",
+        "def pressured(session: Session) -> Next():\n  match session:\n    case Session{life, written, observer, explicit, waiting, pointer, manage}:\n      detached(life, observer, explicit, pointer, manage, [Boundary.Detach{}])",
+        "def pressured(session: Session) -> Next():\n  (session, Nil{})",
+        "fits_pressured",
+    ),
+    step_sess(
+        "refused-no-detach",
+        "    case True{}:\n      refused_with(session, [Boundary.Detach{}])",
+        "    case True{}:\n      (session, Nil{})",
+        "fits_refused",
+    ),
+    step_sess(
+        "closed-half-unwritten-no-detach",
+        "        case False{}:\n          detached(life, observer, explicit, pointer, manage, [Boundary.Detach{}])",
+        "        case False{}:\n          (Session{life, False{}, observer, explicit, waiting, pointer, manage}, Nil{})",
+        "fits_closed",
+    ),
+    step_sess(
+        "closed-half-written-falsely-detaches",
+        "        case True{}:\n          (Session{life, True{}, observer, explicit, waiting, pointer, manage}, Nil{})",
+        "        case True{}:\n          detached(life, observer, explicit, pointer, manage, [Boundary.Detach{}])",
+        "fits_closed",
+    ),
+    (
+        "stranger-admitted-in-session",
+        "step",
+        "src/session.bend",
+        "    case Boundary.FirstMessageStranger{}:\n      Admission.Stranger{}",
+        "    case Boundary.FirstMessageStranger{}:\n      Admission.Hello{}",
+        "fits_peer",
+        "[Boundary.Attach{}, Boundary.Capture{True{}}]",
+    ),
+    step_sess(
+        "lease-loss-detaches-client",
+        "def management_event(\n  event: Boundary.ManagementEvent, +flags: Boundary.Flags, session: Session\n) -> Next():\n  match session:\n    case Session{+life, written, observer, explicit, waiting, pointer, manage}:\n      management(\n        management_signal(event, runs(life), Boundary.held(flags)),\n        Session{life, written, observer, explicit, waiting, pointer, manage}\n      )",
+        "def management_event(\n  event: Boundary.ManagementEvent, +flags: Boundary.Flags, session: Session\n) -> Next():\n  match event:\n    case Boundary.ManagementEventGone{}:\n      match session:\n        case Session{life, written, observer, explicit, waiting, pointer, manage}:\n          detached(life, observer, explicit, pointer, manage, [Boundary.Detach{}])\n    case _:\n      match session:\n        case Session{+life, written, observer, explicit, waiting, pointer, manage}:\n          management(\n            management_signal(event, runs(life), Boundary.held(flags)),\n            Session{life, written, observer, explicit, waiting, pointer, manage}\n          )",
+        "fits_management",
     ),
 ];
 

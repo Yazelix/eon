@@ -272,7 +272,7 @@ connection: a request that arrives is event `Invalid`, which Bend declines
 with `Refused(InvalidRequest)`, and the read stays held. The held request
 goes with the connection, when it is refused, at a stop and at the child's
 exit. Bend still refuses a read reported while an update is held
-(`management_answers_are_accounted` and `management_follows_its_contract`), so a host that broke this
+(`lease_authority_follows_its_contract`), so a host that broke this
 order would send Busy, never partial text. Bend's `ManageRead` carries the
 revision of the snapshot, which `presented_at` stamps as it stamps a frame;
 the host extracts the active screen's live area with libghostty's plain-text

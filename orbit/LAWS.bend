@@ -206,31 +206,6 @@ def management_audit_slot(
         case _ _ _:
           ManagementBroken{}
 
-def management_audit(
-  check: ManagementAudit, signal: Management.Signal, answer: Management.Answer
-) -> ManagementAudit:
-  match check:
-    case ManagementBroken{}:
-      ManagementBroken{}
-    case ManagementClean{slot}:
-      management_audit_slot(signal, slot, answer)
-
-def management_run(
-  events: List<&2, Management.Signal>, +slot: Management.Slot, check: ManagementAudit
-) -> ManagementAudit:
-  match events:
-    case Nil{}:
-      check
-    case Con{+event, rest}:
-      management_run(
-        rest, Management.next(slot, event), management_audit(check, event, Management.answer(slot, event))
-      )
-
-law management_answers_are_accounted:
-  for events: List<&2, Management.Signal>
-  for +slot: Management.Slot
-  {management_run(events, slot, ManagementClean{slot}) == ManagementClean{Management.replay(events, slot)} : ManagementAudit}
-
 law revision_next_is_ahead:
   for r: Revision.Revision
   {Revision.ahead(Revision.next(r), r) == Bool.not(Revision.is_last(r)) : Bool}
@@ -308,8 +283,9 @@ law status_prompt_marks_end_foreground_drops:
   for +child: Bool
   {status_turns_clean(turns, Status.Tracker{marked, child}, marked, child) == True{} : Bool}
 
-# The lifecycle automaton of ORB-C1, C3 and C12 (../eon/orbit/docs/CONTRACTS.md),
-# checked against step's decisions and kept apart from the policy.
+# The lifecycle automaton of ORB-C1, C3, C7, C11, C12, C15 and C16
+# (docs/CONTRACTS.md), checked against step's decisions and kept apart from the
+# policy.
 
 # The decisions these contracts constrain. Step's other decisions are outside
 # them, and the audit ignores them.
@@ -322,11 +298,14 @@ type Move is Data:
   TurnedAway{}
   Expelled{}
   Unobserved{}
+  Captured{on: Bool}
+  Lifetime{}
+  Transferred{start: Bool, retire: Bool}
   # Detach or Dismiss: the attachment ends.
   Ended{}
   Reaping{}
   StopBegun{}
-  Finishing{status: U32}
+  Finishing{status: U32, explicit: Bool}
 
 def move(decision: Boundary.Decision, rest: List<&2, Move>) -> List<&2, Move>:
   match decision:
@@ -346,6 +325,12 @@ def move(decision: Boundary.Decision, rest: List<&2, Move>) -> List<&2, Move>:
       Expelled{} <> rest
     case Boundary.DropObserver{}:
       Unobserved{} <> rest
+    case Boundary.Capture{on}:
+      Captured{on} <> rest
+    case Boundary.StatusLifetime{edge, marks}:
+      Lifetime{} <> rest
+    case Boundary.Transfer{start, retire}:
+      Transferred{start, retire} <> rest
     case Boundary.Detach{}:
       Ended{} <> rest
     case Boundary.Dismiss{}:
@@ -355,7 +340,7 @@ def move(decision: Boundary.Decision, rest: List<&2, Move>) -> List<&2, Move>:
     case Boundary.ManageStop{}:
       StopBegun{} <> rest
     case Boundary.Finish{status, explicit}:
-      Finishing{status} <> rest
+      Finishing{status, explicit} <> rest
     case _:
       rest
 
@@ -367,10 +352,12 @@ def moves(decisions: List<&2, Boundary.Decision>) -> List<&2, Move>:
       move(decision, moves(rest))
 
 type Phase is Data:
-  # The child runs; whether a client and an observer are attached.
-  Live{client: Bool, observer: Bool}
-  # A stop began and waits for the host to reap the child.
-  Stopping{}
+  # The child runs; whether a client and an observer are attached, and whether
+  # the attached client has sent accepted input or a resize.
+  Live{client: Bool, observer: Bool, written: Bool}
+  # A stop began and waits for the host to reap the child; whether it came
+  # through the management lease.
+  Stopping{explicit: Bool}
   # The run finished.
   Stopped{}
   # The host sent a fact its protocol rules out in this phase; nothing after
@@ -379,27 +366,64 @@ type Phase is Data:
   # A decision broke the contracts.
   Broken{}
 
-# ORB-C3 admission, as the admission audit above states it: the peer's
-# moves read as one admission answer.
-def answer_of(first: Move, rest: List<&2, Move>) -> Maybe<&2, Admission.Answer>:
-  match first rest:
-    case Attached{} Nil{}:
-      Some{Admission.Admit{}}
-    case Observed{} Nil{}:
-      Some{Admission.Observing{}}
-    case Busied{} Nil{}:
-      Some{Admission.Busy{}}
-    case RefusedPeer{} Nil{}:
-      Some{Admission.Refuse{}}
-    case DroppedPeer{} Nil{}:
-      Some{Admission.Drop{}}
-    case TurnedAway{} Nil{}:
-      Some{Admission.TurnAway{}}
-    case Expelled{} Nil{}:
-      Some{Admission.Expel{}}
-    case Ended{} Nil{}:
-      Some{Admission.Reject{}}
+def is_end_pair(on: Bool, rest: List<&2, Move>) -> Bool:
+  match on rest:
+    case False{} Con{second, tail}:
+      match second tail:
+        case Ended{} Nil{}:
+          True{}
+        case _ _:
+          False{}
     case _ _:
+      False{}
+
+def when_answer(ok: Bool, answer: Admission.Answer) -> Maybe<&2, Admission.Answer>:
+  match ok:
+    case True{}:
+      Some{answer}
+    case False{}:
+      None{}
+
+def only_answer(rest: List<&2, Move>, answer: Admission.Answer) -> Maybe<&2, Admission.Answer>:
+  match rest:
+    case Nil{}:
+      Some{answer}
+    case _:
+      None{}
+
+# ORB-C3 admission, as the admission audit above states it: the peer's
+# moves read as one admission answer (with ORB-C11 capture on attach/reject).
+def answer_of(first: Move, rest: List<&2, Move>) -> Maybe<&2, Admission.Answer>:
+  match first:
+    case Attached{}:
+      match rest:
+        case Con{second, tail}:
+          match second:
+            case Captured{on}:
+              match on tail:
+                case True{} Nil{}:
+                  Some{Admission.Admit{}}
+                case _ _:
+                  None{}
+            case _:
+              None{}
+        case Nil{}:
+          None{}
+    case Observed{}:
+      only_answer(rest, Admission.Observing{})
+    case Busied{}:
+      only_answer(rest, Admission.Busy{})
+    case RefusedPeer{}:
+      only_answer(rest, Admission.Refuse{})
+    case DroppedPeer{}:
+      only_answer(rest, Admission.Drop{})
+    case TurnedAway{}:
+      only_answer(rest, Admission.TurnAway{})
+    case Expelled{}:
+      only_answer(rest, Admission.Expel{})
+    case Captured{on}:
+      when_answer(is_end_pair(on, rest), Admission.Reject{})
+    case _:
       None{}
 
 def as_answer(moves: List<&2, Move>) -> Maybe<&2, Admission.Answer>:
@@ -409,21 +433,34 @@ def as_answer(moves: List<&2, Move>) -> Maybe<&2, Admission.Answer>:
     case Con{first, rest}:
       answer_of(first, rest)
 
-def admitted(check: AdmissionAudit) -> Phase:
+def admitted_written(answer: Admission.Answer, written: Bool) -> Bool:
+  match answer:
+    case Admission.Admit{}:
+      False{}
+    case Admission.Reject{}:
+      False{}
+    case _:
+      written
+
+def admitted(check: AdmissionAudit, written: Bool) -> Phase:
   match check:
     case AdmissionClean{slots}:
       match slots:
         case Admission.Slots{client, observer}:
-          Live{client, observer}
+          Live{client, observer, written}
     case AdmissionBroken{}:
       Broken{}
 
 def admission(
-  signal: Admission.Signal, answer: Maybe<&2, Admission.Answer>, client: Bool, observer: Bool
+  signal: Admission.Signal, answer: Maybe<&2, Admission.Answer>, client: Bool, observer: Bool,
+  written: Bool
 ) -> Phase:
   match answer:
-    case Some{given}:
-      admitted(admission_audit_slots(signal, given, client, observer))
+    case Some{+given}:
+      admitted(
+        admission_audit_slots(signal, given, client, observer),
+        admitted_written(given, written)
+      )
     case None{}:
       Broken{}
 
@@ -456,53 +493,125 @@ def only(moves: List<&2, Move>, expected: Move, phase: Phase) -> Phase:
           quiet(rest, phase)
         case StopBegun{} StopBegun{}:
           quiet(rest, phase)
+        case Lifetime{} Lifetime{}:
+          quiet(rest, phase)
         case _ _:
           Broken{}
     case Nil{}:
       Broken{}
 
-# ORB-C1: a fact from the attached client may end the attachment and does
-# nothing else to the lifecycle; the child keeps running.
-def may_end(moves: List<&2, Move>, observer: Bool) -> Phase:
-  match moves:
-    case Nil{}:
-      Live{True{}, observer}
-    case Con{first, rest}:
-      match first rest:
-        case Ended{} Nil{}:
-          Live{False{}, observer}
-        case _ _:
-          Broken{}
+def when_ok(ok: Bool, phase: Phase) -> Phase:
+  match ok:
+    case True{}:
+      phase
+    case False{}:
+      Broken{}
 
-# ORB-C1: a client that closes is detached, not stopped.
+# ORB-C1, C7, C11: an attachment that ends disables clipboard capture first.
 def must_end(moves: List<&2, Move>, observer: Bool) -> Phase:
   match moves:
     case Con{first, rest}:
-      match first rest:
-        case Ended{} Nil{}:
-          Live{False{}, observer}
-        case _ _:
+      match first:
+        case Captured{on}:
+          when_ok(is_end_pair(on, rest), Live{False{}, observer, False{}})
+        case _:
           Broken{}
     case Nil{}:
       Broken{}
 
-# Facts the host sends only from the attached client.
-def from_client(moves: List<&2, Move>, client: Bool, observer: Bool) -> Phase:
+# ORB-C1: a Selection fact from the attached client may end the attachment on
+# terminal-routed PTY overflow and does nothing else to the lifecycle.
+def may_end(moves: List<&2, Move>, observer: Bool, written: Bool) -> Phase:
+  match moves:
+    case Nil{}:
+      Live{True{}, observer, written}
+    case _:
+      must_end(moves, observer)
+
+def client_phase(client: Bool, phase: Phase) -> Phase:
   match client:
     case True{}:
-      may_end(moves, observer)
+      phase
     case False{}:
       Outside{}
+
+def closed_live(
+  full: Bool, written: Bool, moves: List<&2, Move>, observer: Bool
+) -> Phase:
+  match full written:
+    case False{} True{}:
+      quiet(moves, Live{True{}, observer, True{}})
+    case _ _:
+      must_end(moves, observer)
+
+def applied_live(
+  effect: Boundary.Effect, moves: List<&2, Move>, observer: Bool, written: Bool
+) -> Phase:
+  match effect:
+    case Boundary.EffectFull{}:
+      must_end(moves, observer)
+    case Boundary.EffectWrite{}:
+      quiet(moves, Live{True{}, observer, True{}})
+    case Boundary.EffectResize{}:
+      quiet(moves, Live{True{}, observer, True{}})
+    case Boundary.EffectKey{}:
+      quiet(moves, Live{True{}, observer, True{}})
+    case _:
+      quiet(moves, Live{True{}, observer, written})
+
+def wheel_live(
+  routed: Bool, input: Boundary.WheelInput, moves: List<&2, Move>, observer: Bool, written: Bool
+) -> Phase:
+  match routed input:
+    case True{} Boundary.WheelInputFits{}:
+      quiet(moves, Live{True{}, observer, True{}})
+    case True{} Boundary.WheelInputPtyFull{}:
+      must_end(moves, observer)
+    case _ _:
+      quiet(moves, Live{True{}, observer, written})
+
+def output_live(
+  moves: List<&2, Move>, client: Bool, overflow: Bool, observer: Bool, written: Bool
+) -> Phase:
+  match moves:
+    case Con{first, rest}:
+      match first client overflow:
+        case Lifetime{} True{} True{}:
+          must_end(rest, observer)
+        case Lifetime{} _ _:
+          quiet(rest, Live{client, observer, written})
+        case _ _ _:
+          Broken{}
+    case Nil{}:
+      Broken{}
+
+# ORB-C16: exact checks Transfer fields (delivered=False live, Stopping); else presence.
+def transfer(
+  moves: List<&2, Move>, exact: Bool, want_start: Bool, want_retire: Bool, phase: Phase
+) -> Phase:
+  match moves:
+    case Con{first, rest}:
+      match first rest:
+        case Transferred{start, retire} Nil{}:
+          match exact:
+            case True{}:
+              when_ok(Bool.and(bool_eq(start, want_start), bool_eq(retire, want_retire)), phase)
+            case False{}:
+              phase
+        case _ _:
+          Broken{}
+    case Nil{}:
+      Broken{}
 
 # ORB-C12: the child's exit begins a stop that waits on the reap, after
 # ending the attachment if its last output overflowed the clipboard bound; a
 # child not reaped is waited on again the same way.
-def reaping(moves: List<&2, Move>) -> Phase:
+def reaping(moves: List<&2, Move>, explicit: Bool) -> Phase:
   match moves:
     case Con{first, rest}:
       match first rest:
         case Reaping{} Nil{}:
-          Stopping{}
+          Stopping{explicit}
         case _ _:
           Broken{}
     case Nil{}:
@@ -511,18 +620,25 @@ def reaping(moves: List<&2, Move>) -> Phase:
 def exit_begun(moves: List<&2, Move>, client: Bool) -> Phase:
   match moves:
     case Con{first, rest}:
-      match first client:
-        case Reaping{} _:
-          quiet(rest, Stopping{})
-        case Ended{} True{}:
-          reaping(rest)
-        case _ _:
+      match first:
+        case Reaping{}:
+          quiet(rest, Stopping{False{}})
+        case Captured{on}:
+          match on rest:
+            case False{} Con{second, tail}:
+              match second client:
+                case Ended{} True{}:
+                  reaping(tail, False{})
+                case _ _:
+                  Broken{}
+            case _ _:
+              Broken{}
+        case _:
           Broken{}
     case Nil{}:
       Broken{}
 
-# ORB-C12: a management Stop may begin the stop (the lease decides whether,
-# ORB-C13); no other management event does.
+# ORB-C12, C13: Stop may begin an explicit stop; no other management event detaches.
 def managed(event: Boundary.ManagementEvent, moves: List<&2, Move>, phase: Phase) -> Phase:
   match event:
     case Boundary.ManagementEventStop{}:
@@ -530,99 +646,82 @@ def managed(event: Boundary.ManagementEvent, moves: List<&2, Move>, phase: Phase
         case Nil{}:
           phase
         case _:
-          only(moves, StopBegun{}, Stopping{})
+          only(moves, StopBegun{}, Stopping{True{}})
     case _:
       quiet(moves, phase)
 
 def live(
-  fact: Boundary.Fact, moves: List<&2, Move>, client: Bool, observer: Bool
+  fact: Boundary.Fact, flags: Boundary.Flags, moves: List<&2, Move>,
+  client: Bool, observer: Bool, written: Bool
 ) -> Phase:
   match fact:
     # ORB-C3, reusing the admission audit.
     case Boundary.Peer{message}:
-      admission(peer_signal(message), as_answer(moves), client, observer)
+      admission(peer_signal(message), as_answer(moves), client, observer, written)
     case Boundary.Crowded{}:
-      admission(Admission.Crowded{}, as_answer(moves), client, observer)
+      admission(Admission.Crowded{}, as_answer(moves), client, observer, written)
     case Boundary.ObserverMessage{}:
-      admission(Admission.Spoke{}, as_answer(moves), client, observer)
+      admission(Admission.Spoke{}, as_answer(moves), client, observer, written)
     case Boundary.RoleRepeated{}:
-      admission(Admission.Repeat{}, as_answer(moves), client, observer)
+      admission(Admission.Repeat{}, as_answer(moves), client, observer, written)
     # A gone observer frees its slot; the host may report it more than once.
     case Boundary.ObserverGone{}:
-      only(moves, Unobserved{}, Live{client, False{}})
+      only(moves, Unobserved{}, Live{client, False{}, written})
     case Boundary.Closed{full}:
-      match full client:
-        case True{} True{}:
-          must_end(moves, observer)
-        case False{} True{}:
-          may_end(moves, observer)
-        case _ False{}:
-          Outside{}
+      client_phase(client, closed_live(full, written, moves, observer))
     case Boundary.Applied{effect}:
-      from_client(moves, client, observer)
+      client_phase(client, applied_live(effect, moves, observer, written))
     case Boundary.Pressured{}:
-      from_client(moves, client, observer)
+      client_phase(client, must_end(moves, observer))
     case Boundary.Refused{version}:
-      from_client(moves, client, observer)
+      client_phase(client, must_end(moves, observer))
     case Boundary.PreviewVertical{revision, direction}:
-      from_client(moves, client, observer)
+      client_phase(client, quiet(moves, Live{True{}, observer, written}))
     case Boundary.PreviewSuperseded{revision, direction}:
-      from_client(moves, client, observer)
+      client_phase(client, quiet(moves, Live{True{}, observer, written}))
     case Boundary.ScrollVertical{revision, rows}:
-      from_client(moves, client, observer)
+      client_phase(client, quiet(moves, Live{True{}, observer, written}))
     case Boundary.ReturnToLive{}:
-      from_client(moves, client, observer)
+      client_phase(client, quiet(moves, Live{True{}, observer, written}))
     case Boundary.Wheel{input}:
-      from_client(moves, client, observer)
+      client_phase(client, wheel_live(Boundary.routed(flags), input, moves, observer, written))
     case Boundary.Selection{kind, revision}:
-      from_client(moves, client, observer)
+      client_phase(client, may_end(moves, observer, written))
     case Boundary.Selected{outcome, presented}:
-      from_client(moves, client, observer)
+      client_phase(client, quiet(moves, Live{True{}, observer, written}))
     case Boundary.Tick{state, direction, x, y}:
-      from_client(moves, client, observer)
-    # Output may end an attachment whose clipboard writes overflowed.
+      client_phase(client, quiet(moves, Live{True{}, observer, written}))
+    # ORB-C15, C11: leads with StatusLifetime; detaches iff attached and clipboard overflowed.
     case Boundary.Output{foreground, marks}:
-      match client:
-        case True{}:
-          may_end(moves, observer)
-        case False{}:
-          quiet(moves, Live{False{}, observer})
+      output_live(moves, client, Boundary.clipboard_overflow(flags), observer, written)
     # ORB-C1: a closed PTY alone does not stop the session.
     case Boundary.PtyClosed{}:
-      quiet(moves, Live{client, observer})
+      quiet(moves, Live{client, observer, written})
     case Boundary.Expired{}:
-      quiet(moves, Live{client, observer})
+      quiet(moves, Live{client, observer, written})
     # The child is ready before any client attaches.
     case Boundary.Started{pid}:
-      match client:
-        case False{}:
-          quiet(moves, Live{False{}, observer})
-        case True{}:
-          Outside{}
+      client_phase(Bool.not(client), quiet(moves, Live{False{}, observer, written}))
     case Boundary.ChildExited{drained}:
       exit_begun(moves, client)
     case Boundary.Management{event}:
-      managed(event, moves, Live{client, observer})
-    # ORB-C15: a ProgramStatus answer changes no lifecycle.
+      managed(event, moves, Live{client, observer, written})
+    # ORB-C15: a ProgramStatus answer leads with StatusLifetime and changes no lifecycle.
     case Boundary.ProgramStatus{foreground}:
-      quiet(moves, Live{client, observer})
-    # ORB-C16: the attached client's resource plane changes no lifecycle and
-    # never ends the attachment.
+      only(moves, Lifetime{}, Live{client, observer, written})
+    # ORB-C16: attached client's resource plane emits Transfer and never ends the attachment.
     case Boundary.Resources{delivered, idle, capped, due}:
-      match client:
-        case True{}:
-          quiet(moves, Live{True{}, observer})
-        case False{}:
-          Outside{}
+      client_phase(client, transfer(
+        moves, Bool.not(delivered), Bool.and(idle, Bool.not(capped)), due,
+        Live{True{}, observer, written}
+      ))
     # The host reports a reap only after Bend asks for one.
     case _:
       Outside{}
 
-# ORB-C12: the run finishes only once the direct child is reaped, with its
-# status; until then only an observer's loss, a tick or host phase that was
-# already queued and a report of the still attached client's resource plane
-# arrive, and none changes the lifecycle, or the host reports the child not
-# reaped, which Bend answers with another reap.
+# ORB-C12: finish only on reap with its status and explicit-stop bit; until then
+# only observer loss, queued tick/host phase, Transfer{False, False} resource
+# reports, or NotReaped (answered with another Reap) arrive.
 def same_status(equal: Bool, rest: List<&2, Move>) -> Phase:
   match equal:
     case True{}:
@@ -630,43 +729,52 @@ def same_status(equal: Bool, rest: List<&2, Move>) -> Phase:
     case False{}:
       Broken{}
 
-def finished(moves: List<&2, Move>, status: U32) -> Phase:
+def finish_checked(ok: Bool, code: U32, status: U32, rest: List<&2, Move>) -> Phase:
+  match ok:
+    case True{}:
+      same_status(U32.is_eq(code, status), rest)
+    case False{}:
+      Broken{}
+
+def finished(moves: List<&2, Move>, status: U32, expected: Bool) -> Phase:
   match moves:
     case Con{first, rest}:
       match first:
-        case Finishing{code}:
-          same_status(U32.is_eq(code, status), rest)
+        case Finishing{code, explicit}:
+          finish_checked(bool_eq(explicit, expected), code, status, rest)
         case _:
           Broken{}
     case Nil{}:
       Broken{}
 
-def stopping(fact: Boundary.Fact, moves: List<&2, Move>) -> Phase:
+def stopping(fact: Boundary.Fact, moves: List<&2, Move>, explicit: Bool) -> Phase:
   match fact:
     case Boundary.Reaped{status}:
-      finished(moves, status)
+      finished(moves, status, explicit)
     case Boundary.ExitedBeforeStop{status}:
-      finished(moves, status)
+      finished(moves, status, False{})
     # ORB-C12: a child the escalation did not reap is waited on again.
     case Boundary.NotReaped{}:
-      reaping(moves)
+      reaping(moves, explicit)
     case Boundary.ObserverGone{}:
-      only(moves, Unobserved{}, Stopping{})
+      only(moves, Unobserved{}, Stopping{explicit})
     case Boundary.Tick{state, direction, x, y}:
-      quiet(moves, Stopping{})
+      quiet(moves, Stopping{explicit})
     case Boundary.Selected{outcome, presented}:
-      quiet(moves, Stopping{})
+      quiet(moves, Stopping{explicit})
     case Boundary.Resources{delivered, idle, capped, due}:
-      quiet(moves, Stopping{})
+      transfer(moves, True{}, False{}, False{}, Stopping{explicit})
     case _:
       Outside{}
 
-def check(phase: Phase, fact: Boundary.Fact, moves: List<&2, Move>) -> Phase:
+def check(
+  phase: Phase, fact: Boundary.Fact, flags: Boundary.Flags, moves: List<&2, Move>
+) -> Phase:
   match phase:
-    case Live{client, observer}:
-      live(fact, moves, client, observer)
-    case Stopping{}:
-      stopping(fact, moves)
+    case Live{client, observer, written}:
+      live(fact, flags, moves, client, observer, written)
+    case Stopping{explicit}:
+      stopping(fact, moves, explicit)
     # The host sends nothing for Bend to decide after the finish.
     case Stopped{}:
       Outside{}
@@ -683,11 +791,11 @@ def phase(state: Session.State) -> Phase:
         case Session.Session{life, written, observer, explicit, waiting, pointer, manage}:
           match life:
             case Orbit.Detached{pid}:
-              Live{False{}, observer}
+              Live{False{}, observer, written}
             case Orbit.Attached{pid}:
-              Live{True{}, observer}
+              Live{True{}, observer, written}
             case Orbit.Stopping{pid}:
-              Stopping{}
+              Stopping{explicit}
             case Orbit.Stopped{pid}:
               Stopped{}
 
@@ -699,19 +807,6 @@ def decided(pair: Session.Stepped()) -> List<&2, Boundary.Decision>:
   (state, decisions) = pair
   decisions
 
-def align_live(client: Bool, sclient: Bool, observer: Bool, sobserver: Bool) -> Phase:
-  match client sclient observer sobserver:
-    case True{} True{} True{} True{}:
-      Live{True{}, True{}}
-    case True{} True{} False{} False{}:
-      Live{True{}, False{}}
-    case False{} False{} True{} True{}:
-      Live{False{}, True{}}
-    case False{} False{} False{} False{}:
-      Live{False{}, False{}}
-    case _ _ _ _:
-      Broken{}
-
 # Every in-order step's resulting session state must agree with the automaton's
 # phase; any disagreement breaks the law directly rather than only in a lemma.
 def align_phase(next: Phase, actual: Phase) -> Phase:
@@ -720,10 +815,10 @@ def align_phase(next: Phase, actual: Phase) -> Phase:
       Outside{}
     case Broken{}:
       Broken{}
-    case Stopping{}:
+    case Stopping{+explicit}:
       match actual:
-        case Stopping{}:
-          Stopping{}
+        case Stopping{sexplicit}:
+          when_ok(bool_eq(explicit, sexplicit), Stopping{explicit})
         case _:
           Broken{}
     case Stopped{}:
@@ -732,10 +827,13 @@ def align_phase(next: Phase, actual: Phase) -> Phase:
           Stopped{}
         case _:
           Broken{}
-    case Live{client, observer}:
+    case Live{+client, +observer, +written}:
       match actual:
-        case Live{sclient, sobserver}:
-          align_live(client, sclient, observer, sobserver)
+        case Live{sclient, sobserver, swritten}:
+          when_ok(
+            Bool.and(bool_eq(client, sclient), Bool.and(bool_eq(observer, sobserver), bool_eq(written, swritten))),
+            Live{client, observer, written}
+          )
         case _:
           Broken{}
 
@@ -749,7 +847,7 @@ def run(lines: List<&2, Boundary.Line>, +state: Session.State, current: Phase) -
           run(
             rest, after(Session.step(fact, flags, state)),
             align_phase(
-              check(current, fact, moves(decided(Session.step(fact, flags, state)))),
+              check(current, fact, flags, moves(decided(Session.step(fact, flags, state)))),
               phase(after(Session.step(fact, flags, state)))
             )
           )
@@ -2069,9 +2167,10 @@ law requests_and_view_follow_their_contracts:
   for +state: Session.State
   {view_kept(view_run(lines, state, view(state))) == True{} : Bool}
 
-# The management automaton of ORB-C13 (../eon/orbit/docs/CONTRACTS.md),
-# checked against step's decisions. Step must carry out the proved management
-# policy's answer, and the slot follows the management audit above.
+# The management lease automaton of ORB-C13, C3, C5, C15 and C17 (docs/CONTRACTS.md),
+# checked in both live and post-stop phases. Paired with lifecycle_follows_its_contracts
+# (Stranger->Busy, Management{Gone/Bad/Allow} never detaches) and
+# requests_and_view_follow_their_contracts (ManageRead stamped revision in live states).
 
 # The management answers among step's decisions. Step's other decisions are
 # outside this contract, and the automaton ignores them.
@@ -2116,19 +2215,15 @@ def replies(decisions: List<&2, Boundary.Decision>) -> List<&2, Management.Answe
       reply(decision, replies(rest))
 
 type Lease is Data:
-  # The management slot, as the management audit keeps it.
-  Leasing{slot: Management.Slot}
-  # A stop began; the lifecycle law covers what follows.
-  Ceased{}
+  # Whether the child still runs and the management slot, as the management
+  # audit keeps it.
+  Leasing{live: Bool, slot: Management.Slot}
   # The host sent a fact its protocol rules out; nothing after it is checked.
   Disordered{}
   # A decision broke the contract.
   Breached{}
 
-# The lease is kept only while the child runs, so a text read or
-# lease input here is live; a read carries whether a synchronized update is
-# held.
-def management_signal(event: Boundary.ManagementEvent, held: Bool) -> Management.Signal:
+def management_signal(event: Boundary.ManagementEvent, live: Bool, held: Bool) -> Management.Signal:
   match event:
     case Boundary.ManagementEventConnect{}:
       Management.Connect{}
@@ -2145,39 +2240,40 @@ def management_signal(event: Boundary.ManagementEvent, held: Bool) -> Management
     case Boundary.ManagementEventGone{}:
       Management.Gone{}
     case Boundary.ManagementEventRead{}:
-      Management.Read{True{}, held}
+      Management.Read{live, held}
     case Boundary.ManagementEventInput{}:
-      Management.Input{True{}}
+      Management.Input{live}
     case Boundary.ManagementEventAllow{}:
       Management.Allow{}
     case Boundary.ManagementEventInvalid{}:
       Management.Invalid{}
 
-# An accepted Stop begins the stop (ORB-C12); any other answer the audit
-# passes keeps the slot it gives.
-def audited_lease(check: ManagementAudit, answer: Management.Answer) -> Lease:
+# An accepted Stop ends live execution (ORB-C12) while keeping the management
+# slot; any other answer keeps live and the slot the audit gives.
+def audited_lease(live: Bool, check: ManagementAudit, answer: Management.Answer) -> Lease:
   match check:
     case ManagementBroken{}:
       Breached{}
     case ManagementClean{slot}:
       match answer:
         case Management.Shutdown{}:
-          Ceased{}
+          Leasing{False{}, slot}
         case _:
-          Leasing{slot}
+          Leasing{live, slot}
 
 # A management event gets at most one answer, and the management audit checks
 # it from the slot the automaton keeps.
 def answered_event(
-  signal: Management.Signal, slot: Management.Slot, replies: List<&2, Management.Answer>
+  live: Bool, signal: Management.Signal, slot: Management.Slot,
+  replies: List<&2, Management.Answer>
 ) -> Lease:
   match replies:
     case Nil{}:
-      audited_lease(management_audit_slot(signal, slot, Management.Quiet{}), Management.Quiet{})
+      audited_lease(live, management_audit_slot(signal, slot, Management.Quiet{}), Management.Quiet{})
     case Con{+answer, rest}:
       match rest:
         case Nil{}:
-          audited_lease(management_audit_slot(signal, slot, answer), answer)
+          audited_lease(live, management_audit_slot(signal, slot, answer), answer)
         case _:
           Breached{}
 
@@ -2195,39 +2291,46 @@ def on_lease(
 ) -> Lease:
   match fact:
     case Boundary.Management{event}:
-      answered_event(management_signal(event, Boundary.held(flags)), slot, replies)
-    # The lease is kept only while the child runs, so a ProgramStatus request
-    # here is live.
+      answered_event(True{}, management_signal(event, True{}, Boundary.held(flags)), slot, replies)
     case Boundary.ProgramStatus{foreground}:
-      answered_event(Management.ProgramStatus{True{}}, slot, replies)
+      answered_event(True{}, Management.ProgramStatus{True{}}, slot, replies)
     # ORB-C12: the child's exit begins the stop.
     case Boundary.ChildExited{drained}:
-      unanswered(replies, Ceased{})
+      unanswered(replies, Leasing{False{}, slot})
     # The host reports a reap only after Bend asks for one.
     case Boundary.Reaped{status}:
       Disordered{}
     case Boundary.ExitedBeforeStop{status}:
       Disordered{}
     case _:
-      unanswered(replies, Leasing{slot})
+      unanswered(replies, Leasing{True{}, slot})
 
-# Once a stop began, the host sends only the reap, an observer's loss, a
-# tick or host phase that was already queued, and the resource plane's
-# reports.
-def ceased(fact: Boundary.Fact) -> Lease:
+# Post-stop: management/ProgramStatus audit with live=False; valid facts stay unanswered.
+def post_stop_lease(
+  fact: Boundary.Fact, flags: Boundary.Flags, replies: List<&2, Management.Answer>,
+  slot: Management.Slot
+) -> Lease:
   match fact:
+    case Boundary.Management{event}:
+      answered_event(False{}, management_signal(event, False{}, Boundary.held(flags)), slot, replies)
+    case Boundary.ProgramStatus{foreground}:
+      answered_event(False{}, Management.ProgramStatus{False{}}, slot, replies)
     case Boundary.Reaped{status}:
-      Ceased{}
+      unanswered(replies, Leasing{False{}, slot})
     case Boundary.ExitedBeforeStop{status}:
-      Ceased{}
+      unanswered(replies, Leasing{False{}, slot})
+    case Boundary.NotReaped{}:
+      unanswered(replies, Leasing{False{}, slot})
     case Boundary.ObserverGone{}:
-      Ceased{}
+      unanswered(replies, Leasing{False{}, slot})
     case Boundary.Tick{state, direction, x, y}:
-      Ceased{}
+      unanswered(replies, Leasing{False{}, slot})
     case Boundary.Selected{outcome, presented}:
-      Ceased{}
+      unanswered(replies, Leasing{False{}, slot})
     case Boundary.Resources{delivered, idle, capped, due}:
-      Ceased{}
+      unanswered(replies, Leasing{False{}, slot})
+    case Boundary.Finished{}:
+      unanswered(replies, Leasing{False{}, slot})
     case _:
       Disordered{}
 
@@ -2236,10 +2339,12 @@ def lease_check(
   replies: List<&2, Management.Answer>
 ) -> Lease:
   match lease:
-    case Leasing{slot}:
-      on_lease(fact, flags, replies, slot)
-    case Ceased{}:
-      ceased(fact)
+    case Leasing{live, slot}:
+      match live:
+        case True{}:
+          on_lease(fact, flags, replies, slot)
+        case False{}:
+          post_stop_lease(fact, flags, replies, slot)
     case Disordered{}:
       Disordered{}
     case Breached{}:
@@ -2253,24 +2358,61 @@ def lease(state: Session.State) -> Lease:
         case Session.Session{life, written, observer, explicit, waiting, pointer, manage}:
           match life:
             case Orbit.Detached{pid}:
-              Leasing{manage}
+              Leasing{True{}, manage}
             case Orbit.Attached{pid}:
-              Leasing{manage}
+              Leasing{True{}, manage}
             case Orbit.Stopping{pid}:
-              Ceased{}
+              Leasing{False{}, manage}
             case Orbit.Stopped{pid}:
-              Ceased{}
+              Leasing{False{}, manage}
 
-def lease_run(lines: List<&2, Boundary.Line>, +state: Session.State, lease: Lease) -> Lease:
+def slot_eq(a: Management.Slot, b: Management.Slot) -> Bool:
+  match a b:
+    case Management.Free{} Management.Free{}:
+      True{}
+    case Management.Negotiating{} Management.Negotiating{}:
+      True{}
+    case Management.Leased{} Management.Leased{}:
+      True{}
+    case Management.Closing{} Management.Closing{}:
+      True{}
+    case _ _:
+      False{}
+
+def when_lease(ok: Bool, lease: Lease) -> Lease:
+  match ok:
+    case True{}:
+      lease
+    case False{}:
+      Breached{}
+
+# Resulting session state must agree with the automaton's lease.
+def align_lease(next: Lease, actual: Lease) -> Lease:
+  match next:
+    case Disordered{}:
+      Disordered{}
+    case Breached{}:
+      Breached{}
+    case Leasing{+live, +slot}:
+      match actual:
+        case Leasing{slive, sslot}:
+          when_lease(Bool.and(bool_eq(live, slive), slot_eq(slot, sslot)), Leasing{live, slot})
+        case _:
+          Breached{}
+
+def lease_run(lines: List<&2, Boundary.Line>, +state: Session.State, current: Lease) -> Lease:
   match lines:
     case Nil{}:
-      lease
+      current
     case Con{line, rest}:
       match line:
         case Boundary.Line{+fact, +flags}:
           lease_run(
             rest, after(Session.step(fact, flags, state)),
-            lease_check(lease, fact, flags, replies(decided(Session.step(fact, flags, state))))
+            align_lease(
+              lease_check(current, fact, flags, replies(decided(Session.step(fact, flags, state)))),
+              lease(after(Session.step(fact, flags, state)))
+            )
           )
 
 def lease_kept(lease: Lease) -> Bool:
@@ -2280,7 +2422,7 @@ def lease_kept(lease: Lease) -> Bool:
     case _:
       True{}
 
-law management_follows_its_contract:
+law lease_authority_follows_its_contract:
   for lines: List<&2, Boundary.Line>
   for +state: Session.State
   {lease_kept(lease_run(lines, state, lease(state))) == True{} : Bool}

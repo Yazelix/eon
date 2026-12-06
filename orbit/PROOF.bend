@@ -124,193 +124,6 @@ def Laws.admission_answers_are_accounted(events, slots):
                 case False{} False{}:
                   Laws.admission_answers_are_accounted(rest, Admission.Slots{False{}, False{}})
 
-# Every signal from every slot: the audit replays the answer to the slot
-# the policy reaches, so induction carries Clean through the list.
-def Laws.management_answers_are_accounted(events, slot):
-  match events:
-    case Nil{}:
-      {==}
-    case Con{event, rest}:
-      match event:
-        case Management.Connect{}:
-          match slot:
-            case Management.Free{}:
-              Laws.management_answers_are_accounted(rest, Management.Negotiating{})
-            case Management.Negotiating{}:
-              Laws.management_answers_are_accounted(rest, Management.Negotiating{})
-            case Management.Leased{}:
-              Laws.management_answers_are_accounted(rest, Management.Leased{})
-            case Management.Closing{}:
-              Laws.management_answers_are_accounted(rest, Management.Closing{})
-        case Management.Acquire{valid}:
-          match valid:
-            case True{}:
-              match slot:
-                case Management.Free{}:
-                  Laws.management_answers_are_accounted(rest, Management.Free{})
-                case Management.Negotiating{}:
-                  Laws.management_answers_are_accounted(rest, Management.Leased{})
-                case Management.Leased{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-                case Management.Closing{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-            case False{}:
-              match slot:
-                case Management.Free{}:
-                  Laws.management_answers_are_accounted(rest, Management.Free{})
-                case Management.Negotiating{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-                case Management.Leased{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-                case Management.Closing{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-        case Management.Status{}:
-          match slot:
-            case Management.Free{}:
-              Laws.management_answers_are_accounted(rest, Management.Free{})
-            case Management.Negotiating{}:
-              Laws.management_answers_are_accounted(rest, Management.Closing{})
-            case Management.Leased{}:
-              Laws.management_answers_are_accounted(rest, Management.Leased{})
-            case Management.Closing{}:
-              Laws.management_answers_are_accounted(rest, Management.Closing{})
-        case Management.Stop{}:
-          match slot:
-            case Management.Free{}:
-              Laws.management_answers_are_accounted(rest, Management.Free{})
-            case Management.Negotiating{}:
-              Laws.management_answers_are_accounted(rest, Management.Closing{})
-            case Management.Leased{}:
-              Laws.management_answers_are_accounted(rest, Management.Leased{})
-            case Management.Closing{}:
-              Laws.management_answers_are_accounted(rest, Management.Closing{})
-        case Management.ProgramStatus{live}:
-          match live:
-            case True{}:
-              match slot:
-                case Management.Free{}:
-                  Laws.management_answers_are_accounted(rest, Management.Free{})
-                case Management.Negotiating{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-                case Management.Leased{}:
-                  Laws.management_answers_are_accounted(rest, Management.Leased{})
-                case Management.Closing{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-            case False{}:
-              match slot:
-                case Management.Free{}:
-                  Laws.management_answers_are_accounted(rest, Management.Free{})
-                case Management.Negotiating{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-                case Management.Leased{}:
-                  Laws.management_answers_are_accounted(rest, Management.Leased{})
-                case Management.Closing{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-        case Management.Read{live, held}:
-          match live held:
-            case True{} True{}:
-              match slot:
-                case Management.Free{}:
-                  Laws.management_answers_are_accounted(rest, Management.Free{})
-                case Management.Negotiating{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-                case Management.Leased{}:
-                  Laws.management_answers_are_accounted(rest, Management.Leased{})
-                case Management.Closing{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-            case True{} False{}:
-              match slot:
-                case Management.Free{}:
-                  Laws.management_answers_are_accounted(rest, Management.Free{})
-                case Management.Negotiating{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-                case Management.Leased{}:
-                  Laws.management_answers_are_accounted(rest, Management.Leased{})
-                case Management.Closing{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-            case False{} True{}:
-              match slot:
-                case Management.Free{}:
-                  Laws.management_answers_are_accounted(rest, Management.Free{})
-                case Management.Negotiating{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-                case Management.Leased{}:
-                  Laws.management_answers_are_accounted(rest, Management.Leased{})
-                case Management.Closing{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-            case False{} False{}:
-              match slot:
-                case Management.Free{}:
-                  Laws.management_answers_are_accounted(rest, Management.Free{})
-                case Management.Negotiating{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-                case Management.Leased{}:
-                  Laws.management_answers_are_accounted(rest, Management.Leased{})
-                case Management.Closing{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-        case Management.Input{live}:
-          match live:
-            case True{}:
-              match slot:
-                case Management.Free{}:
-                  Laws.management_answers_are_accounted(rest, Management.Free{})
-                case Management.Negotiating{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-                case Management.Leased{}:
-                  Laws.management_answers_are_accounted(rest, Management.Leased{})
-                case Management.Closing{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-            case False{}:
-              match slot:
-                case Management.Free{}:
-                  Laws.management_answers_are_accounted(rest, Management.Free{})
-                case Management.Negotiating{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-                case Management.Leased{}:
-                  Laws.management_answers_are_accounted(rest, Management.Leased{})
-                case Management.Closing{}:
-                  Laws.management_answers_are_accounted(rest, Management.Closing{})
-        case Management.Allow{}:
-          match slot:
-            case Management.Free{}:
-              Laws.management_answers_are_accounted(rest, Management.Free{})
-            case Management.Negotiating{}:
-              Laws.management_answers_are_accounted(rest, Management.Closing{})
-            case Management.Leased{}:
-              Laws.management_answers_are_accounted(rest, Management.Leased{})
-            case Management.Closing{}:
-              Laws.management_answers_are_accounted(rest, Management.Closing{})
-        case Management.Invalid{}:
-          match slot:
-            case Management.Free{}:
-              Laws.management_answers_are_accounted(rest, Management.Free{})
-            case Management.Negotiating{}:
-              Laws.management_answers_are_accounted(rest, Management.Closing{})
-            case Management.Leased{}:
-              Laws.management_answers_are_accounted(rest, Management.Leased{})
-            case Management.Closing{}:
-              Laws.management_answers_are_accounted(rest, Management.Closing{})
-        case Management.Bad{}:
-          match slot:
-            case Management.Free{}:
-              Laws.management_answers_are_accounted(rest, Management.Free{})
-            case Management.Negotiating{}:
-              Laws.management_answers_are_accounted(rest, Management.Closing{})
-            case Management.Leased{}:
-              Laws.management_answers_are_accounted(rest, Management.Closing{})
-            case Management.Closing{}:
-              Laws.management_answers_are_accounted(rest, Management.Closing{})
-        case Management.Gone{}:
-          match slot:
-            case Management.Free{}:
-              Laws.management_answers_are_accounted(rest, Management.Free{})
-            case Management.Negotiating{}:
-              Laws.management_answers_are_accounted(rest, Management.Free{})
-            case Management.Leased{}:
-              Laws.management_answers_are_accounted(rest, Management.Free{})
-            case Management.Closing{}:
-              Laws.management_answers_are_accounted(rest, Management.Free{})
-
 # The revision counter: an increment is ahead unless it wraps.
 
 # Every bit of the word is set.
@@ -535,8 +348,8 @@ def Laws.status_prompt_marks_end_foreground_drops(turns, marked, child):
             case Boundary.ForegroundOther{} False{} False{}:
               Laws.status_prompt_marks_end_foreground_drops(rest, marks, False{})
 
-# The lifecycle automaton of ORB-C1, C3 and C12 over the whole step. Once the
-# host leaves its fact order the automaton is Outside and stays there.
+# The lifecycle automaton of ORB-C1, C3, C7, C11, C12, C15 and C16 over the
+# whole step. Once the host leaves its fact order it is Outside and stays there.
 def outside_kept(lines: List<&2, Boundary.Line>, +state: Session.State) ->
   {Laws.kept(Laws.run(lines, state, Laws.Outside{})) == True{} : Bool}:
   match lines:
@@ -553,19 +366,31 @@ def align_self(p: Laws.Phase) -> {Laws.align_phase(p, p) == p : Laws.Phase}:
       {==}
     case Laws.Broken{}:
       {==}
-    case Laws.Stopping{}:
-      {==}
+    case Laws.Stopping{explicit}:
+      match explicit:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
     case Laws.Stopped{}:
       {==}
-    case Laws.Live{client, observer}:
-      match client observer:
-        case True{} True{}:
+    case Laws.Live{client, observer, written}:
+      match client observer written:
+        case True{} True{} True{}:
           {==}
-        case True{} False{}:
+        case True{} True{} False{}:
           {==}
-        case False{} True{}:
+        case True{} False{} True{}:
           {==}
-        case False{} False{}:
+        case True{} False{} False{}:
+          {==}
+        case False{} True{} True{}:
+          {==}
+        case False{} True{} False{}:
+          {==}
+        case False{} False{} True{}:
+          {==}
+        case False{} False{} False{}:
           {==}
 
 def carry_eq(
@@ -593,10 +418,10 @@ def carry(
   match p:
     case Laws.Outside{}:
       outside_kept(lines, state)
-    case Laws.Live{client, observer}:
-      carry_eq(lines, state, Laws.Live{client, observer}, e, held)
-    case Laws.Stopping{}:
-      carry_eq(lines, state, Laws.Stopping{}, e, held)
+    case Laws.Live{client, observer, written}:
+      carry_eq(lines, state, Laws.Live{client, observer, written}, e, held)
+    case Laws.Stopping{explicit}:
+      carry_eq(lines, state, Laws.Stopping{explicit}, e, held)
     case Laws.Stopped{}:
       carry_eq(lines, state, Laws.Stopped{}, e, held)
     case Laws.Broken{}:
@@ -626,7 +451,8 @@ def Laws.lifecycle_follows_its_contracts(lines, state):
           carry(
             rest, Laws.after(Session.step(fact, flags, state)),
             Laws.check(
-              Laws.phase(state), fact, Laws.moves(Laws.decided(Session.step(fact, flags, state)))
+              Laws.phase(state), fact, flags,
+              Laws.moves(Laws.decided(Session.step(fact, flags, state)))
             ),
             Step.step_fits(state, flags, fact),
             Laws.lifecycle_follows_its_contracts(rest, Laws.after(Session.step(fact, flags, state)))
@@ -710,9 +536,9 @@ def Laws.requests_and_view_follow_their_contracts(lines, state):
             )
           )
 
-# The management automaton of ORB-C13 over the whole step, by the same
-# induction: once the host leaves its fact order the lease is Disordered and
-# stays there.
+# The management automaton of ORB-C13, C3, C5, C15 and C17 over the whole step,
+# by the same induction: once the host leaves its fact order the lease is
+# Disordered and stays there.
 def disordered_kept(lines: List<&2, Boundary.Line>, +state: Session.State) ->
   {Laws.lease_kept(Laws.lease_run(lines, state, Laws.Disordered{})) == True{} : Bool}:
   match lines:
@@ -723,32 +549,64 @@ def disordered_kept(lines: List<&2, Boundary.Line>, +state: Session.State) ->
         case Boundary.Line{+fact, +flags}:
           disordered_kept(rest, Laws.after(Session.step(fact, flags, state)))
 
+def align_lease_self(l: Laws.Lease) -> {Laws.align_lease(l, l) == l : Laws.Lease}:
+  match l:
+    case Laws.Disordered{}:
+      {==}
+    case Laws.Breached{}:
+      {==}
+    case Laws.Leasing{live, slot}:
+      match live slot:
+        case True{} Management.Free{}:
+          {==}
+        case True{} Management.Negotiating{}:
+          {==}
+        case True{} Management.Leased{}:
+          {==}
+        case True{} Management.Closing{}:
+          {==}
+        case False{} Management.Free{}:
+          {==}
+        case False{} Management.Negotiating{}:
+          {==}
+        case False{} Management.Leased{}:
+          {==}
+        case False{} Management.Closing{}:
+          {==}
+
+def lease_carry_eq(
+  lines: List<&2, Boundary.Line>, +state: Session.State, +l: Laws.Lease,
+  e: {l == Laws.lease(state) : Laws.Lease},
+  held: {Laws.lease_kept(Laws.lease_run(lines, state, Laws.lease(state))) == True{} : Bool}
+) -> {Laws.lease_kept(Laws.lease_run(lines, state, Laws.align_lease(l, Laws.lease(state)))) == True{} : Bool}:
+  %Equal.sym(Laws.Lease, l, Laws.lease(state), e) :
+    {Laws.lease_kept(Laws.lease_run(lines, state, Laws.align_lease(_, Laws.lease(state)))) == True{} : Bool}
+  %Equal.sym(
+    Laws.Lease, Laws.align_lease(Laws.lease(state), Laws.lease(state)), Laws.lease(state),
+    align_lease_self(Laws.lease(state))
+  ) :
+    {Laws.lease_kept(Laws.lease_run(lines, state, _)) == True{} : Bool}
+  held
+
 # A lease that is Disordered, or that equals the lease of the state step
-# reached, keeps the automaton clean as the induction hypothesis does.
+# reached, aligns with that state and keeps the automaton clean as the
+# induction hypothesis does.
 def lease_carry(
   lines: List<&2, Boundary.Line>, +state: Session.State, l: Laws.Lease,
   e: {l == Leases.choose(l, Laws.lease(state)) : Laws.Lease},
   held: {Laws.lease_kept(Laws.lease_run(lines, state, Laws.lease(state))) == True{} : Bool}
-) -> {Laws.lease_kept(Laws.lease_run(lines, state, l)) == True{} : Bool}:
+) -> {Laws.lease_kept(Laws.lease_run(lines, state, Laws.align_lease(l, Laws.lease(state)))) == True{} : Bool}:
   match l:
     case Laws.Disordered{}:
       disordered_kept(lines, state)
-    case Laws.Leasing{slot}:
-      %Equal.sym(Laws.Lease, Laws.Leasing{slot}, Laws.lease(state), e) :
-        {Laws.lease_kept(Laws.lease_run(lines, state, _)) == True{} : Bool}
-      held
-    case Laws.Ceased{}:
-      %Equal.sym(Laws.Lease, Laws.Ceased{}, Laws.lease(state), e) :
-        {Laws.lease_kept(Laws.lease_run(lines, state, _)) == True{} : Bool}
-      held
+    case Laws.Leasing{live, slot}:
+      lease_carry_eq(lines, state, Laws.Leasing{live, slot}, e, held)
     case Laws.Breached{}:
-      %Equal.sym(Laws.Lease, Laws.Breached{}, Laws.lease(state), e) :
-        {Laws.lease_kept(Laws.lease_run(lines, state, _)) == True{} : Bool}
-      held
+      lease_carry_eq(lines, state, Laws.Breached{}, e, held)
 
 # Induction over the facts: proof/lease.bend shows that each step's decisions
 # leave the automaton in the lease of the state step reaches, or Disordered.
-def Laws.management_follows_its_contract(lines, state):
+def Laws.lease_authority_follows_its_contract(lines, state):
   match lines:
     case Nil{}:
       match state:
@@ -774,5 +632,5 @@ def Laws.management_follows_its_contract(lines, state):
               Laws.replies(Laws.decided(Session.step(fact, flags, state)))
             ),
             Leases.step_fits(state, flags, fact),
-            Laws.management_follows_its_contract(rest, Laws.after(Session.step(fact, flags, state)))
+            Laws.lease_authority_follows_its_contract(rest, Laws.after(Session.step(fact, flags, state)))
           )

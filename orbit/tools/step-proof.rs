@@ -3,7 +3,7 @@
 //! Generates the per-fact lemmas behind the laws over the whole step in
 //! LAWS.bend: proof/step.bend for lifecycle_follows_its_contracts,
 //! proof/view.bend for requests_and_view_follow_their_contracts, and
-//! proof/lease.bend for management_follows_its_contract.
+//! proof/lease.bend for lease_authority_follows_its_contract.
 //!
 //! Each lemma states, for one fact, that the automaton's next state after
 //! step's decisions is the one it reads from step's next state, or its
@@ -285,8 +285,10 @@ fn law(name: &str) -> Option<Law> {
             outside: "Laws.Outside",
             start: "Laws.phase",
             noun: "phase",
-            check: |state, fact, _flags, step, _future| {
-                format!("Laws.check(Laws.phase({state}), {fact}, Laws.moves(Laws.decided({step})))")
+            check: |state, fact, flags, step, _future| {
+                format!(
+                    "Laws.check(Laws.phase({state}), {fact}, {flags}, Laws.moves(Laws.decided({step})))"
+                )
             },
             future: "False{}",
             splits: vec![],

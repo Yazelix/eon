@@ -14,11 +14,11 @@ const PROOF_CUTS: [&str; 3] = [
 ];
 const LAWS: [&str; 4] = [
     "vertical_nothing_resolves_while_held admission_answers_are_accounted
-     management_answers_are_accounted revision_next_is_ahead
+     revision_next_is_ahead
      status_prompt_marks_end_foreground_drops",
     "lifecycle_follows_its_contracts",
     "requests_and_view_follow_their_contracts",
-    "management_follows_its_contract",
+    "lease_authority_follows_its_contract",
 ];
 
 fn cut<'a>(source: &'a str, starts: [&str; 3]) -> io::Result<[&'a str; 4]> {

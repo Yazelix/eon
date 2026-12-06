@@ -19796,9 +19796,17 @@ def fits_not_reaped(
         case False{}:
           {==}
     case Orbit.Stopping{pid}:
-      {==}
+      match unanchored:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
     case Orbit.Stopped{pid}:
-      {==}
+      match unanchored:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
 
 def fits_finished(
   life: Orbit.Lifecycle, observer: Bool, waiting: Session.Waiting, pointer: Session.Pointer, written: Bool, explicit: Bool, manage: Management.Slot, tracker: Status.Tracker, revision: Revision.Revision, was: Bool, future: Bool, held: Bool, unanchored: Bool, clipboard_overflow: Bool, clipboard: Bool, routed: Bool, room: Bool, frame_room: Bool, alternate: Bool, above_live: Bool, tracking: Bool, shift: Bool, result_frame_room: Bool, outside: Bool, host_room: Bool, terminal_room: Bool, pty_full: Bool, metadata_changed: Bool, metadata_fresh: Bool
@@ -19818,9 +19826,17 @@ def fits_finished(
         case False{}:
           {==}
     case Orbit.Stopping{pid}:
-      {==}
+      match unanchored:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
     case Orbit.Stopped{pid}:
-      {==}
+      match unanchored:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
 
 def fits_role_repeated(
   life: Orbit.Lifecycle, observer: Bool, waiting: Session.Waiting, pointer: Session.Pointer, written: Bool, explicit: Bool, manage: Management.Slot, tracker: Status.Tracker, revision: Revision.Revision, was: Bool, future: Bool, held: Bool, unanchored: Bool, clipboard_overflow: Bool, clipboard: Bool, routed: Bool, room: Bool, frame_room: Bool, alternate: Bool, above_live: Bool, tracking: Bool, shift: Bool, result_frame_room: Bool, outside: Bool, host_room: Bool, terminal_room: Bool, pty_full: Bool, metadata_changed: Bool, metadata_fresh: Bool
@@ -31934,51 +31950,123 @@ def fits_selected(
                             case False{}:
                               {==}
         case Orbit.Stopped{pid}:
-          match pointer:
-            case Session.Pointer{route, lit, copied}:
-              match route:
-                case Selection.Idle{}:
-                  match held:
-                    case True{}:
-                      match unanchored:
+          match observer:
+            case True{}:
+              match pointer:
+                case Session.Pointer{route, lit, copied}:
+                  match route:
+                    case Selection.Idle{}:
+                      match held:
                         case True{}:
-                          {==}
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
                         case False{}:
-                          {==}
-                    case False{}:
-                      match unanchored:
+                          match unanchored:
+                            case True{}:
+                              match metadata_changed:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
+                            case False{}:
+                              match metadata_changed:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
+                    case Selection.Host{}:
+                      match held:
                         case True{}:
-                          {==}
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
                         case False{}:
-                          {==}
-                case Selection.Host{}:
-                  match held:
-                    case True{}:
-                      match unanchored:
+                          match unanchored:
+                            case True{}:
+                              match metadata_changed:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
+                            case False{}:
+                              match metadata_changed:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
+                    case Selection.Terminal{}:
+                      match held:
                         case True{}:
-                          {==}
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
                         case False{}:
-                          {==}
-                    case False{}:
-                      match unanchored:
+                          match unanchored:
+                            case True{}:
+                              match metadata_changed:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
+                            case False{}:
+                              match metadata_changed:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
+            case False{}:
+              match pointer:
+                case Session.Pointer{route, lit, copied}:
+                  match route:
+                    case Selection.Idle{}:
+                      match held:
                         case True{}:
-                          {==}
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
                         case False{}:
-                          {==}
-                case Selection.Terminal{}:
-                  match held:
-                    case True{}:
-                      match unanchored:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Selection.Host{}:
+                      match held:
                         case True{}:
-                          {==}
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
                         case False{}:
-                          {==}
-                    case False{}:
-                      match unanchored:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Selection.Terminal{}:
+                      match held:
                         case True{}:
-                          {==}
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
                         case False{}:
-                          {==}
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
     case Boundary.SelectedFinished{}:
       match presented:
         case True{}:
@@ -33386,51 +33474,123 @@ def fits_selected(
                                 case False{}:
                                   {==}
             case Orbit.Stopped{pid}:
-              match pointer:
-                case Session.Pointer{route, lit, copied}:
-                  match route:
-                    case Selection.Idle{}:
-                      match held:
-                        case True{}:
-                          match unanchored:
+              match observer:
+                case True{}:
+                  match pointer:
+                    case Session.Pointer{route, lit, copied}:
+                      match route:
+                        case Selection.Idle{}:
+                          match held:
                             case True{}:
-                              {==}
+                              match unanchored:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
                             case False{}:
-                              {==}
-                        case False{}:
-                          match unanchored:
+                              match unanchored:
+                                case True{}:
+                                  match metadata_changed:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
+                                case False{}:
+                                  match metadata_changed:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
+                        case Selection.Host{}:
+                          match held:
                             case True{}:
-                              {==}
+                              match unanchored:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
                             case False{}:
-                              {==}
-                    case Selection.Host{}:
-                      match held:
-                        case True{}:
-                          match unanchored:
+                              match unanchored:
+                                case True{}:
+                                  match metadata_changed:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
+                                case False{}:
+                                  match metadata_changed:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
+                        case Selection.Terminal{}:
+                          match held:
                             case True{}:
-                              {==}
+                              match unanchored:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
                             case False{}:
-                              {==}
-                        case False{}:
-                          match unanchored:
+                              match unanchored:
+                                case True{}:
+                                  match metadata_changed:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
+                                case False{}:
+                                  match metadata_changed:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
+                case False{}:
+                  match pointer:
+                    case Session.Pointer{route, lit, copied}:
+                      match route:
+                        case Selection.Idle{}:
+                          match held:
                             case True{}:
-                              {==}
+                              match unanchored:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
                             case False{}:
-                              {==}
-                    case Selection.Terminal{}:
-                      match held:
-                        case True{}:
-                          match unanchored:
+                              match unanchored:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
+                        case Selection.Host{}:
+                          match held:
                             case True{}:
-                              {==}
+                              match unanchored:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
                             case False{}:
-                              {==}
-                        case False{}:
-                          match unanchored:
+                              match unanchored:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
+                        case Selection.Terminal{}:
+                          match held:
                             case True{}:
-                              {==}
+                              match unanchored:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
                             case False{}:
-                              {==}
+                              match unanchored:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
         case False{}:
           match life:
             case Orbit.Detached{pid}:
@@ -34836,51 +34996,123 @@ def fits_selected(
                                 case False{}:
                                   {==}
             case Orbit.Stopped{pid}:
-              match pointer:
-                case Session.Pointer{route, lit, copied}:
-                  match route:
-                    case Selection.Idle{}:
-                      match held:
-                        case True{}:
-                          match unanchored:
+              match observer:
+                case True{}:
+                  match pointer:
+                    case Session.Pointer{route, lit, copied}:
+                      match route:
+                        case Selection.Idle{}:
+                          match held:
                             case True{}:
-                              {==}
+                              match unanchored:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
                             case False{}:
-                              {==}
-                        case False{}:
-                          match unanchored:
+                              match unanchored:
+                                case True{}:
+                                  match metadata_changed:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
+                                case False{}:
+                                  match metadata_changed:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
+                        case Selection.Host{}:
+                          match held:
                             case True{}:
-                              {==}
+                              match unanchored:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
                             case False{}:
-                              {==}
-                    case Selection.Host{}:
-                      match held:
-                        case True{}:
-                          match unanchored:
+                              match unanchored:
+                                case True{}:
+                                  match metadata_changed:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
+                                case False{}:
+                                  match metadata_changed:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
+                        case Selection.Terminal{}:
+                          match held:
                             case True{}:
-                              {==}
+                              match unanchored:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
                             case False{}:
-                              {==}
-                        case False{}:
-                          match unanchored:
+                              match unanchored:
+                                case True{}:
+                                  match metadata_changed:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
+                                case False{}:
+                                  match metadata_changed:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
+                case False{}:
+                  match pointer:
+                    case Session.Pointer{route, lit, copied}:
+                      match route:
+                        case Selection.Idle{}:
+                          match held:
                             case True{}:
-                              {==}
+                              match unanchored:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
                             case False{}:
-                              {==}
-                    case Selection.Terminal{}:
-                      match held:
-                        case True{}:
-                          match unanchored:
+                              match unanchored:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
+                        case Selection.Host{}:
+                          match held:
                             case True{}:
-                              {==}
+                              match unanchored:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
                             case False{}:
-                              {==}
-                        case False{}:
-                          match unanchored:
+                              match unanchored:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
+                        case Selection.Terminal{}:
+                          match held:
                             case True{}:
-                              {==}
+                              match unanchored:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
                             case False{}:
-                              {==}
+                              match unanchored:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
     case Boundary.SelectedFailed{}:
       match life:
         case Orbit.Detached{pid}:
@@ -36312,51 +36544,123 @@ def fits_selected(
                             case False{}:
                               {==}
         case Orbit.Stopped{pid}:
-          match pointer:
-            case Session.Pointer{route, lit, copied}:
-              match route:
-                case Selection.Idle{}:
-                  match held:
-                    case True{}:
-                      match unanchored:
+          match observer:
+            case True{}:
+              match pointer:
+                case Session.Pointer{route, lit, copied}:
+                  match route:
+                    case Selection.Idle{}:
+                      match held:
                         case True{}:
-                          {==}
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
                         case False{}:
-                          {==}
-                    case False{}:
-                      match unanchored:
+                          match unanchored:
+                            case True{}:
+                              match metadata_changed:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
+                            case False{}:
+                              match metadata_changed:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
+                    case Selection.Host{}:
+                      match held:
                         case True{}:
-                          {==}
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
                         case False{}:
-                          {==}
-                case Selection.Host{}:
-                  match held:
-                    case True{}:
-                      match unanchored:
+                          match unanchored:
+                            case True{}:
+                              match metadata_changed:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
+                            case False{}:
+                              match metadata_changed:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
+                    case Selection.Terminal{}:
+                      match held:
                         case True{}:
-                          {==}
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
                         case False{}:
-                          {==}
-                    case False{}:
-                      match unanchored:
+                          match unanchored:
+                            case True{}:
+                              match metadata_changed:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
+                            case False{}:
+                              match metadata_changed:
+                                case True{}:
+                                  {==}
+                                case False{}:
+                                  {==}
+            case False{}:
+              match pointer:
+                case Session.Pointer{route, lit, copied}:
+                  match route:
+                    case Selection.Idle{}:
+                      match held:
                         case True{}:
-                          {==}
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
                         case False{}:
-                          {==}
-                case Selection.Terminal{}:
-                  match held:
-                    case True{}:
-                      match unanchored:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Selection.Host{}:
+                      match held:
                         case True{}:
-                          {==}
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
                         case False{}:
-                          {==}
-                    case False{}:
-                      match unanchored:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Selection.Terminal{}:
+                      match held:
                         case True{}:
-                          {==}
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
                         case False{}:
-                          {==}
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
     case Boundary.SelectedTicked{}:
       match life:
         case Orbit.Detached{pid}:
@@ -36642,11 +36946,19 @@ def fits_tick(
                             case True{}:
                               {==}
                             case False{}:
-                              match alternate:
+                              match room:
                                 case True{}:
-                                  {==}
+                                  match alternate:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
                                 case False{}:
-                                  {==}
+                                  match alternate:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
                     case Selection.Terminal{}:
                       match unanchored:
                         case True{}:
@@ -37064,9 +37376,169 @@ def fits_management(
                         case False{}:
                           {==}
         case Orbit.Stopping{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
         case Orbit.Stopped{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
     case Boundary.ManagementEventAcquireValid{}:
       match life:
         case Orbit.Detached{pid}:
@@ -37234,9 +37706,169 @@ def fits_management(
                         case False{}:
                           {==}
         case Orbit.Stopping{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
         case Orbit.Stopped{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
     case Boundary.ManagementEventAcquireInvalid{}:
       match life:
         case Orbit.Detached{pid}:
@@ -37404,9 +38036,169 @@ def fits_management(
                         case False{}:
                           {==}
         case Orbit.Stopping{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
         case Orbit.Stopped{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
     case Boundary.ManagementEventStatus{}:
       match life:
         case Orbit.Detached{pid}:
@@ -37574,9 +38366,169 @@ def fits_management(
                         case False{}:
                           {==}
         case Orbit.Stopping{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
         case Orbit.Stopped{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
     case Boundary.ManagementEventStop{}:
       match life:
         case Orbit.Detached{pid}:
@@ -37744,9 +38696,169 @@ def fits_management(
                         case False{}:
                           {==}
         case Orbit.Stopping{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
         case Orbit.Stopped{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
     case Boundary.ManagementEventBad{}:
       match life:
         case Orbit.Detached{pid}:
@@ -37914,9 +39026,169 @@ def fits_management(
                         case False{}:
                           {==}
         case Orbit.Stopping{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
         case Orbit.Stopped{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
     case Boundary.ManagementEventGone{}:
       match life:
         case Orbit.Detached{pid}:
@@ -37972,9 +39244,57 @@ def fits_management(
                 case False{}:
                   {==}
         case Orbit.Stopping{pid}:
-          {==}
+          match manage:
+            case Management.Free{}:
+              match unanchored:
+                case True{}:
+                  {==}
+                case False{}:
+                  {==}
+            case Management.Negotiating{}:
+              match unanchored:
+                case True{}:
+                  {==}
+                case False{}:
+                  {==}
+            case Management.Leased{}:
+              match unanchored:
+                case True{}:
+                  {==}
+                case False{}:
+                  {==}
+            case Management.Closing{}:
+              match unanchored:
+                case True{}:
+                  {==}
+                case False{}:
+                  {==}
         case Orbit.Stopped{pid}:
-          {==}
+          match manage:
+            case Management.Free{}:
+              match unanchored:
+                case True{}:
+                  {==}
+                case False{}:
+                  {==}
+            case Management.Negotiating{}:
+              match unanchored:
+                case True{}:
+                  {==}
+                case False{}:
+                  {==}
+            case Management.Leased{}:
+              match unanchored:
+                case True{}:
+                  {==}
+                case False{}:
+                  {==}
+            case Management.Closing{}:
+              match unanchored:
+                case True{}:
+                  {==}
+                case False{}:
+                  {==}
     case Boundary.ManagementEventRead{}:
       match life:
         case Orbit.Detached{pid}:
@@ -38334,9 +39654,361 @@ def fits_management(
                             case False{}:
                               {==}
         case Orbit.Stopping{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Management.Negotiating{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Management.Leased{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Management.Closing{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Management.Negotiating{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Management.Leased{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Management.Closing{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Management.Negotiating{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Management.Leased{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Management.Closing{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
         case Orbit.Stopped{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Management.Negotiating{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Management.Leased{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Management.Closing{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Management.Negotiating{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Management.Leased{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Management.Closing{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Management.Negotiating{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Management.Leased{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                    case Management.Closing{}:
+                      match held:
+                        case True{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
+                        case False{}:
+                          match unanchored:
+                            case True{}:
+                              {==}
+                            case False{}:
+                              {==}
     case Boundary.ManagementEventInput{}:
       match life:
         case Orbit.Detached{pid}:
@@ -38504,9 +40176,169 @@ def fits_management(
                         case False{}:
                           {==}
         case Orbit.Stopping{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
         case Orbit.Stopped{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
     case Boundary.ManagementEventAllow{}:
       match life:
         case Orbit.Detached{pid}:
@@ -38674,9 +40506,169 @@ def fits_management(
                         case False{}:
                           {==}
         case Orbit.Stopping{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
         case Orbit.Stopped{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
     case Boundary.ManagementEventInvalid{}:
       match life:
         case Orbit.Detached{pid}:
@@ -38844,9 +40836,169 @@ def fits_management(
                         case False{}:
                           {==}
         case Orbit.Stopping{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
         case Orbit.Stopped{pid}:
-          {==}
+          match pointer:
+            case Session.Pointer{route, lit, copied}:
+              match route:
+                case Selection.Idle{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Host{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                case Selection.Terminal{}:
+                  match manage:
+                    case Management.Free{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Negotiating{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Leased{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
+                    case Management.Closing{}:
+                      match unanchored:
+                        case True{}:
+                          {==}
+                        case False{}:
+                          {==}
 
 def fits_child_exited(
   drained: Bool, life: Orbit.Lifecycle, observer: Bool, waiting: Session.Waiting, pointer: Session.Pointer, written: Bool, explicit: Bool, manage: Management.Slot, tracker: Status.Tracker, revision: Revision.Revision, was: Bool, future: Bool, held: Bool, unanchored: Bool, clipboard_overflow: Bool, clipboard: Bool, routed: Bool, room: Bool, frame_room: Bool, alternate: Bool, above_live: Bool, tracking: Bool, shift: Bool, result_frame_room: Bool, outside: Bool, host_room: Bool, terminal_room: Bool, pty_full: Bool, metadata_changed: Bool, metadata_fresh: Bool
@@ -61054,9 +63206,169 @@ def fits_program_status(
                     case False{}:
                       {==}
     case Orbit.Stopping{pid}:
-      {==}
+      match pointer:
+        case Session.Pointer{route, lit, copied}:
+          match route:
+            case Selection.Idle{}:
+              match manage:
+                case Management.Free{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+                case Management.Negotiating{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+                case Management.Leased{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+                case Management.Closing{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+            case Selection.Host{}:
+              match manage:
+                case Management.Free{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+                case Management.Negotiating{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+                case Management.Leased{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+                case Management.Closing{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+            case Selection.Terminal{}:
+              match manage:
+                case Management.Free{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+                case Management.Negotiating{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+                case Management.Leased{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+                case Management.Closing{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
     case Orbit.Stopped{pid}:
-      {==}
+      match pointer:
+        case Session.Pointer{route, lit, copied}:
+          match route:
+            case Selection.Idle{}:
+              match manage:
+                case Management.Free{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+                case Management.Negotiating{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+                case Management.Leased{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+                case Management.Closing{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+            case Selection.Host{}:
+              match manage:
+                case Management.Free{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+                case Management.Negotiating{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+                case Management.Leased{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+                case Management.Closing{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+            case Selection.Terminal{}:
+              match manage:
+                case Management.Free{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+                case Management.Negotiating{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+                case Management.Leased{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
+                case Management.Closing{}:
+                  match unanchored:
+                    case True{}:
+                      {==}
+                    case False{}:
+                      {==}
 
 def fits_resources(
   delivered: Bool, idle: Bool, capped: Bool, due: Bool, life: Orbit.Lifecycle, observer: Bool, waiting: Session.Waiting, pointer: Session.Pointer, written: Bool, explicit: Bool, manage: Management.Slot, tracker: Status.Tracker, revision: Revision.Revision, was: Bool, future: Bool, held: Bool, unanchored: Bool, clipboard_overflow: Bool, clipboard: Bool, routed: Bool, room: Bool, frame_room: Bool, alternate: Bool, above_live: Bool, tracking: Bool, shift: Bool, result_frame_room: Bool, outside: Bool, host_room: Bool, terminal_room: Bool, pty_full: Bool, metadata_changed: Bool, metadata_fresh: Bool
@@ -63888,99 +66200,243 @@ def fits_resources(
                                         case False{}:
                                           {==}
                 case Orbit.Stopped{pid}:
-                  match pointer:
-                    case Session.Pointer{route, lit, copied}:
-                      match route:
-                        case Selection.Idle{}:
-                          match was:
-                            case True{}:
-                              match held:
+                  match observer:
+                    case True{}:
+                      match pointer:
+                        case Session.Pointer{route, lit, copied}:
+                          match route:
+                            case Selection.Idle{}:
+                              match was:
                                 case True{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
+                                        case False{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
                                 case False{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
-                            case False{}:
-                              match held:
+                                      match unanchored:
+                                        case True{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
+                                        case False{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
+                            case Selection.Host{}:
+                              match was:
                                 case True{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
+                                        case False{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
                                 case False{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
-                        case Selection.Host{}:
-                          match was:
-                            case True{}:
-                              match held:
+                                      match unanchored:
+                                        case True{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
+                                        case False{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
+                            case Selection.Terminal{}:
+                              match was:
                                 case True{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
+                                        case False{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
                                 case False{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
-                            case False{}:
-                              match held:
+                                      match unanchored:
+                                        case True{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
+                                        case False{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
+                    case False{}:
+                      match pointer:
+                        case Session.Pointer{route, lit, copied}:
+                          match route:
+                            case Selection.Idle{}:
+                              match was:
                                 case True{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                 case False{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
-                        case Selection.Terminal{}:
-                          match was:
-                            case True{}:
-                              match held:
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
+                            case Selection.Host{}:
+                              match was:
                                 case True{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                 case False{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
-                            case False{}:
-                              match held:
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
+                            case Selection.Terminal{}:
+                              match was:
                                 case True{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                 case False{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
             case False{}:
               match life:
                 case Orbit.Detached{pid}:
@@ -66802,99 +69258,243 @@ def fits_resources(
                                         case False{}:
                                           {==}
                 case Orbit.Stopped{pid}:
-                  match pointer:
-                    case Session.Pointer{route, lit, copied}:
-                      match route:
-                        case Selection.Idle{}:
-                          match was:
-                            case True{}:
-                              match held:
+                  match observer:
+                    case True{}:
+                      match pointer:
+                        case Session.Pointer{route, lit, copied}:
+                          match route:
+                            case Selection.Idle{}:
+                              match was:
                                 case True{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
+                                        case False{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
                                 case False{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
-                            case False{}:
-                              match held:
+                                      match unanchored:
+                                        case True{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
+                                        case False{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
+                            case Selection.Host{}:
+                              match was:
                                 case True{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
+                                        case False{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
                                 case False{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
-                        case Selection.Host{}:
-                          match was:
-                            case True{}:
-                              match held:
+                                      match unanchored:
+                                        case True{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
+                                        case False{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
+                            case Selection.Terminal{}:
+                              match was:
                                 case True{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
+                                        case False{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
                                 case False{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
-                            case False{}:
-                              match held:
+                                      match unanchored:
+                                        case True{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
+                                        case False{}:
+                                          match metadata_changed:
+                                            case True{}:
+                                              {==}
+                                            case False{}:
+                                              {==}
+                    case False{}:
+                      match pointer:
+                        case Session.Pointer{route, lit, copied}:
+                          match route:
+                            case Selection.Idle{}:
+                              match was:
                                 case True{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                 case False{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
-                        case Selection.Terminal{}:
-                          match was:
-                            case True{}:
-                              match held:
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
+                            case Selection.Host{}:
+                              match was:
                                 case True{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                 case False{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
-                            case False{}:
-                              match held:
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
+                            case Selection.Terminal{}:
+                              match was:
                                 case True{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                 case False{}:
-                                  match unanchored:
+                                  match held:
                                     case True{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                                     case False{}:
-                                      {==}
+                                      match unanchored:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
         case False{}:
           match life:
             case Orbit.Detached{pid}:
@@ -69716,99 +72316,243 @@ def fits_resources(
                                     case False{}:
                                       {==}
             case Orbit.Stopped{pid}:
-              match pointer:
-                case Session.Pointer{route, lit, copied}:
-                  match route:
-                    case Selection.Idle{}:
-                      match was:
-                        case True{}:
-                          match held:
+              match observer:
+                case True{}:
+                  match pointer:
+                    case Session.Pointer{route, lit, copied}:
+                      match route:
+                        case Selection.Idle{}:
+                          match was:
                             case True{}:
-                              match unanchored:
+                              match held:
                                 case True{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
                                 case False{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      match metadata_changed:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
+                                    case False{}:
+                                      match metadata_changed:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                             case False{}:
-                              match unanchored:
+                              match held:
                                 case True{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
                                 case False{}:
-                                  {==}
-                        case False{}:
-                          match held:
+                                  match unanchored:
+                                    case True{}:
+                                      match metadata_changed:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
+                                    case False{}:
+                                      match metadata_changed:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
+                        case Selection.Host{}:
+                          match was:
                             case True{}:
-                              match unanchored:
+                              match held:
                                 case True{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
                                 case False{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      match metadata_changed:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
+                                    case False{}:
+                                      match metadata_changed:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                             case False{}:
-                              match unanchored:
+                              match held:
                                 case True{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
                                 case False{}:
-                                  {==}
-                    case Selection.Host{}:
-                      match was:
-                        case True{}:
-                          match held:
+                                  match unanchored:
+                                    case True{}:
+                                      match metadata_changed:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
+                                    case False{}:
+                                      match metadata_changed:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
+                        case Selection.Terminal{}:
+                          match was:
                             case True{}:
-                              match unanchored:
+                              match held:
                                 case True{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
                                 case False{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      match metadata_changed:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
+                                    case False{}:
+                                      match metadata_changed:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
                             case False{}:
-                              match unanchored:
+                              match held:
                                 case True{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
                                 case False{}:
-                                  {==}
-                        case False{}:
-                          match held:
+                                  match unanchored:
+                                    case True{}:
+                                      match metadata_changed:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
+                                    case False{}:
+                                      match metadata_changed:
+                                        case True{}:
+                                          {==}
+                                        case False{}:
+                                          {==}
+                case False{}:
+                  match pointer:
+                    case Session.Pointer{route, lit, copied}:
+                      match route:
+                        case Selection.Idle{}:
+                          match was:
                             case True{}:
-                              match unanchored:
+                              match held:
                                 case True{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
                                 case False{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
                             case False{}:
-                              match unanchored:
+                              match held:
                                 case True{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
                                 case False{}:
-                                  {==}
-                    case Selection.Terminal{}:
-                      match was:
-                        case True{}:
-                          match held:
+                                  match unanchored:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
+                        case Selection.Host{}:
+                          match was:
                             case True{}:
-                              match unanchored:
+                              match held:
                                 case True{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
                                 case False{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
                             case False{}:
-                              match unanchored:
+                              match held:
                                 case True{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
                                 case False{}:
-                                  {==}
-                        case False{}:
-                          match held:
+                                  match unanchored:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
+                        case Selection.Terminal{}:
+                          match was:
                             case True{}:
-                              match unanchored:
+                              match held:
                                 case True{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
                                 case False{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
                             case False{}:
-                              match unanchored:
+                              match held:
                                 case True{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
                                 case False{}:
-                                  {==}
+                                  match unanchored:
+                                    case True{}:
+                                      {==}
+                                    case False{}:
+                                      {==}
     case False{}:
       match life:
         case Orbit.Detached{pid}:

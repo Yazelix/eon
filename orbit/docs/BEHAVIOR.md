@@ -264,9 +264,9 @@ returning to the loop, so the Busy answer is unreachable today and keeps the
 policy total.
 
 [LAWS.bend](../LAWS.bend) states, and [PROOF.bend](../PROOF.bend) proves, that over
-any list of connections, requests and departures, from any slot, the answers
-satisfy the management audit owned in [LAWS.bend](../LAWS.bend)
-(`management_answers_are_accounted` and `management_follows_its_contract`): a
+any list of facts with their flags, from any session state, management answers
+in both live and post-stop phases satisfy the management audit owned in
+[LAWS.bend](../LAWS.bend) (`lease_authority_follows_its_contract`): a
 connection is admitted only
 into a free slot and is Busy otherwise, a lease is granted only for a valid
 identity during negotiation, Status, Stop and AttachAllow are carried out only
@@ -1551,29 +1551,46 @@ connection named nobody each made the check fail at that case.
 The laws above prove the pure policies; this one proves the whole `step` of
 [src/session.bend](../src/session.bend), which composes them with the session's
 state. [LAWS.bend](../LAWS.bend) states an automaton for the lifecycle
-obligations of ORB-C1, C3 and C12 that Bend decides, written from the
-contracts and kept apart from the policy. It reads only the lifecycle
-decisions among `step`'s answers: admissions, Busy and refusals, observer
-drops, the end of an attachment (`Detach` or `Dismiss`), `Reap`, `ManageStop`
-and `Finish`. The law says that over any list of facts with their flags, from
-any session state, `step`'s decisions never break the automaton and each
-in-order step's resulting session phase (`phase(after(step))`) agrees with the
-automaton's phase (`align_phase`):
+obligations of ORB-C1, C3, C7, C11, C12, C15 and C16 that Bend decides, written
+from the contracts and kept apart from the policy. It reads the lifecycle
+decisions among `step`'s answers: admissions, Busy and refusals, observer drops,
+clipboard `Capture`, `StatusLifetime`, resource `Transfer`, the end of an
+attachment (`Detach` or `Dismiss`), `Reap`, `ManageStop` and `Finish` (including
+its `explicit` bit). The law says that over any list of facts with their flags,
+from any session state, `step`'s decisions never break the automaton and each
+in-order step's resulting session phase (`phase(after(step))`, tracking
+`written` while live and `explicit` while stopping) agrees with the automaton's
+phase (`align_phase`):
 
-- Peers are admitted as the admission audit in
-  [LAWS.bend](../LAWS.bend) requires: one interactive client
-  and one observer, Busy only for a taken slot or a stranger
-  ([Interactive admission](#interactive-admission)), a repeated role ends the
-  attachment, and an observer that speaks is expelled.
-- A client that closes is detached; any other fact from the client, and
-  output, may end the attachment and do nothing else. A report of the
-  client's resource plane does neither, before or after a stop begins
-  (ORB-C16). Nothing a client does stops the session, and a closed PTY alone
-  does not either (ORB-C1).
-- A stop begins only from the child's exit, which asks the host to reap, or
-  from a management Stop. Once it begins, a child the escalation did not reap
-  is waited on again with one `Reap`, and the only other lifecycle decision is
-  one `Finish`, answering the reap with the reaped status (ORB-C12).
+- Peers are admitted as the admission audit in [LAWS.bend](../LAWS.bend)
+  requires: one interactive client and one observer, Busy only for a taken slot
+  or a stranger ([Interactive admission](#interactive-admission)), `Attach`
+  enables clipboard capture (`Capture{True}`), a repeated role disables capture
+  and ends the attachment, and an observer that speaks is expelled.
+- Every detach or dismiss disables clipboard capture first (`Capture{False}`).
+  `Closed{True}`, `Closed{False}` before accepted input or resize
+  (`written=False`), `Pressured`, `Refused`, `Applied{EffectFull}`,
+  routed `Wheel{WheelInputPtyFull}`, and attached `Output` with
+  `clipboard_overflow` must end the attachment; `Closed{False}` after writes
+  (`written=True`), non-overflowing client facts, and non-`Stop` management
+  events (including lease loss `Gone`, `Bad`, and `Allow`) keep it live;
+  the law lets an attached `Selection` end it (`Capture{False}`, then the
+  detach). Policy ends it only on terminal-routed PTY overflow; the view law
+  checks the route and does not read `pty_full`.
+- `Output` and `ProgramStatus` answers carry `StatusLifetime` (ORB-C15). The
+  built-worker test `the_worker_leads_each_output_with_its_status_lifetime`
+  ([src/host.rs](../src/host.rs)) checks that it leads and its exact
+  `(edge, marks)`; `status_prompt_marks_end_foreground_drops` checks `edge`.
+- `Resources` emits `Transfer` and never ends the attachment (ORB-C16): live
+  with `delivered=False` checks `Resource.answer`'s exact budget
+  (`start = idle && !capped`, `retire = due`), live with `delivered=True` checks
+  `Transfer` presence, and `Stopping` requires `Transfer{False, False}` on both
+  `delivered` values. Nothing a client does stops the session, and a closed PTY
+  alone does not either (ORB-C1).
+- A stop begins only from `ChildExited` (`Stopping{False}`, asking for `Reap`)
+  or a leased management `Stop` (`Stopping{True}`). Once stopping, `NotReaped`
+  asks for another `Reap`, `Reaped` finishes with `(status, explicit)`, and
+  `ExitedBeforeStop` always finishes with `(status, False)` (ORB-C12).
 
 The automaton assumes the host's fact order, which
 [HOST.md](HOST.md) states; after a fact out of that order it
@@ -1587,12 +1604,18 @@ cases until every leaf computes; the tool finds those splits by asking Bend
 which variable a failing leaf waits on. Rerun it after changing `step` or the
 automaton.
 
-Three sensitivity checks broke `step` in a scratch copy and made the proof
-fail: one admitted a second client while one was attached, one began the
-stop at the child's exit without asking the host to reap, and one answered
-`NotReaped` with nothing instead of another `Reap`. As with the other
-laws, the proof covers Bend's decisions, not the truth of Rust's facts or
-their delivery.
+`orbit-laws-sensitivity` ([nix/orbit-laws-sensitivity.rs](../../nix/orbit-laws-sensitivity.rs))
+breaks `step`, `admission`, `lifecycle`, and `resource` across 17 lifecycle
+mutations (`admission-busy-when-free`, `lifecycle-detach-sticks`,
+`session-pty-closed-stops`, `finish-explicit-always-false`,
+`exited-before-stop-keeps-explicit`, `attach-drops-capture`,
+`detach-drops-capture`, `begun-drops-status-lifetime`,
+`resources-drops-transfer`, `resources-transfer-poststop-true`,
+`resources-transfer-live-budget`, `pressured-no-detach`, `refused-no-detach`,
+`closed-half-unwritten-no-detach`, `closed-half-written-falsely-detaches`,
+`stranger-admitted-in-session`, and `lease-loss-detaches-client`) and confirms
+each fails `PROOF.bend`. As with the other laws, the proof covers Bend's
+decisions, not the truth of Rust's facts or their delivery.
 
 ## Selection and copy
 
@@ -1838,53 +1861,47 @@ Bend's decisions, not the truth of Rust's facts or their delivery.
 
 ## Management law
 
-The [management lease](#management-lease) laws prove the pure policy; this one
-proves that `step`, which keeps the management slot in Bend's session, carries
-it out for ORB-C13. [LAWS.bend](../LAWS.bend) states a management automaton,
-written from the contract and kept apart from `step`, of the slot as the
-management audit in [LAWS.bend](../LAWS.bend) keeps it. It reads only the
-management answers among `step`'s decisions: `ManageAdmit`, `ManageBusy`,
-`ManageLease`, `ManageRejectIdentity`, `ManageReject`, `ManageStatus`,
-`ManageProgramStatus`, `ManageRefuse`, `ManageRead`, `ManageInput`,
-`ManageAllow`, `ManageDecline` and `ManageStop`. It reads the fact
-`ProgramStatus` as a request from a running child under the lease, and as out of
-order once a stop has begun, and a ReadVisible request as one from a running
-child with the fact's `held` flag. The law says that over any list of facts with
-their flags, from any session state, `step`'s decisions never break the
-automaton:
+`lease_authority_follows_its_contract` in [LAWS.bend](../LAWS.bend) proves that
+`step`, which keeps the management slot in Bend's session, carries out the
+management policy for ORB-C13, C3, C5, C15 and C17 across both live and
+post-stop phases. It keeps `Leasing{live, slot}` apart from `step`, reads the management
+answers among `step`'s decisions (`ManageAdmit`, `ManageBusy`, `ManageLease`,
+`ManageRejectIdentity`, `ManageReject`, `ManageStatus`, `ManageProgramStatus`,
+`ManageRefuse`, `ManageRead`, `ManageInput`, `ManageAllow`, `ManageDecline` and
+`ManageStop`), and enforces stepwise agreement (`align_lease`) against
+`lease(after(step))`:
 
-- Each management event gets at most one answer, the one the management audit
-  requires from the slot the automaton keeps, and the slot follows that audit:
-  a connection is admitted only into a free slot and is Busy otherwise, a
-  lease is granted only for a valid identity during negotiation, Status,
-  Stop and AttachAllow are carried out only under the lease, ProgramStatus
-  and lease input are answered under the lease while the child runs,
-  ReadVisible also only while no synchronized update is held, a whole
-  request that does not decode is declined under the lease, which stays,
-  anything out of place is refused and keeps the slot until it closes, and a
-  refused connection is answered nothing more.
-- `ManageStop`, which begins the stop, answers a Stop exactly when the lease
-  is held.
-- No other fact answers anything on the management socket.
+- Each `Management` event and `ProgramStatus` fact gets at most one answer,
+  checked by `management_audit_slot` with `live=True` before stop and
+  `live=False` once a stop begins: a connection is admitted only into a free
+  slot and is Busy otherwise; a lease is granted only for a valid identity
+  during negotiation; `Status`, `Stop` and `AttachAllow` (`ManageAllow`) run
+  only under `Leased`; `ProgramStatus` and lease `Input` are answered under
+  `Leased` while `live=True` and refused (`ManageRefuse`) when `live=False`;
+  `Read` (`ManageRead`) is answered only under `Leased` while `live=True` and
+  `held=False` and refused otherwise (with stamped revision checked in every
+  live state by `requests_and_view_follow_their_contracts`); an invalid request
+  is declined under `Leased`, which stays; anything out of place is refused and
+  holds the slot until `Gone`; and a closing slot answers nothing more.
+- `ManageStop` answers `Stop` exactly when `Leased` and flips `live` to
+  `False`; `ChildExited` also flips `live` to `False` with no management reply.
+- Every other in-order fact, including all valid post-stop facts (`Reaped`,
+  `ExitedBeforeStop`, `NotReaped`, `ObserverGone`, `Tick`, `Selected`,
+  `Resources`, `Finished`), emits no management answer; out-of-order facts move
+  the automaton to `Disordered`. Paired with `lifecycle_follows_its_contracts`,
+  `Stranger` peers always get `Busy` and lease loss (`Gone`/`Bad`/`Allow`)
+  never detaches an attached interactive client.
 
-The automaton assumes the host's fact order, which
-[HOST.md](HOST.md) states, and once a stop begins, from a Stop or
-the child's exit, it checks nothing more, as the lifecycle law covers the
-rest. [PROOF.bend](../PROOF.bend) proves it by the same induction, and
-[proof/lease.bend](../proof/lease.bend), which `step-proof management`
-generates, holds each fact's lemma; rerun it, too, after changing `step` or
-this automaton. The whole proof, with the three laws over `step`, checks in
-about twenty seconds and 2.9 GB.
-
-Two sensitivity checks broke `step` in a scratch copy and made the proof
-fail: one kept the slot from before each event, so an Acquire after a
-connection was answered nothing, and one answered a Stop under the lease with
-nothing, which the lifecycle law allows. Both break the law itself on a
-connection, an Acquire and a Stop. Two more, for management v4
-(`eon-agent-parity-a9g0.15`), made it fail through this law: one that ignored
-the `held` flag, so a read during a held update got its text, and one that
-answered a read with `ManageAllow`. As with the other laws, the proof covers
-Bend's decisions, not the truth of Rust's facts or their delivery.
+[PROOF.bend](../PROOF.bend) proves the law by induction over fact lists using
+[proof/lease.bend](../proof/lease.bend), generated by `step-proof management`;
+rerun it after changing `step` or this automaton. `orbit-laws-sensitivity`
+([nix/orbit-laws-sensitivity.rs](../../nix/orbit-laws-sensitivity.rs)) breaks
+both live and post-stop lease paths (`management-stop-unleased`,
+`session-stop-drops-quiet`, `poststop-mgmt-read-input-live`,
+`poststop-program-status-live`, `poststop-reaped-spurious-mgmt`, plus
+`manage-read-unstamped-revision` in `view`) and confirms each fails `PROOF.bend`.
+As with the other laws, the proof covers Bend's decisions, not the truth of
+Rust's facts or their delivery.
 
 ## Refused requests
 

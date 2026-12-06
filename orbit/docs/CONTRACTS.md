@@ -226,8 +226,9 @@ superseded preview (ORB-C8).
       [`orbit-unsupported`](../tests/real_pty/unsupported.rs),
       [`orbit-silent-peer`](../tests/real_pty/silent_peer.rs) and
       [`orbit-attach-allow`](../tests/real_pty/attach_allow.rs)
-    - Laws [`admission_answers_are_accounted`](../LAWS.bend) and
-      [`admission_strangers_are_busy`](../LAWS.bend) (`orbit-laws`)
+    - Laws [`admission_answers_are_accounted`](../LAWS.bend),
+      [`lifecycle_follows_its_contracts`](../LAWS.bend) and
+      [`lease_authority_follows_its_contract`](../LAWS.bend) (`orbit-laws`)
     - Workspace suite
     - [`listener_publishes_only_after_listen`](../src/socket.rs)
     - [`listener_preserves_conflicts_and_cleans_up_failed_publication`](../src/socket.rs)
@@ -413,9 +414,8 @@ superseded preview (ORB-C8).
       [`orbit-lease-input`](../tests/real_pty/lease_input.rs), whose
       quiet-window cases and their three sensitivity checks
       [BEHAVIOR.md](BEHAVIOR.md#lease-input) records
-    - Laws [`selection_answers_are_accounted`](../LAWS.bend),
-      [`selection_shift_selects_on_the_host`](../LAWS.bend) and
-      [`management_input_needs_a_live_lease`](../LAWS.bend) (`orbit-laws`)
+    - Laws [`requests_and_view_follow_their_contracts`](../LAWS.bend) and
+      [`lease_authority_follows_its_contract`](../LAWS.bend) (`orbit-laws`)
     - Workspace suite
     - Installed, through `eon pane send`: lease pastes reached a hidden
       tab's nushell, a hidden workspace's nushell and a hidden popup's bash
@@ -1148,9 +1148,8 @@ superseded preview (ORB-C8).
       which also refuses symlinked, FIFO, wrong-mode and directory records and
       wrong-mode or symlinked runtime directories before publishing, and
       [`orbit-management-lease`](../tests/real_pty/management_lease.rs)
-    - Laws [`management_answers_are_accounted`](../LAWS.bend),
-      [`management_stop_needs_the_lease`](../LAWS.bend) and
-      [`management_follows_its_contract`](../LAWS.bend) (`orbit-laws`)
+    - Laws [`lease_authority_follows_its_contract`](../LAWS.bend) and
+      [`lifecycle_follows_its_contracts`](../LAWS.bend) (`orbit-laws`)
     - Workspace suite
     - Eon consumes management v2 in this repository.
     - Both lifecycle checks passed on macOS for the previous Rust server; the
@@ -1160,11 +1159,12 @@ superseded preview (ORB-C8).
       [`orbit-attach-allow`](../tests/real_pty/attach_allow.rs),
       [`orbit-visible-text`](../tests/real_pty/visible_text.rs) and
       [`orbit-lease-input`](../tests/real_pty/lease_input.rs), the law
-      [`management_allow_needs_the_lease`](../LAWS.bend), and the changed
-      audits under `management_answers_are_accounted` and
+      `management_allow_needs_the_lease`, and the changed audits under
+      `management_answers_are_accounted` and
       `management_follows_its_contract`: all `orbit-*` checks on tree
       `7b02ce4` and 53 real-PTY checks again on `a75917e`, as that bead
-      records.
+      records. `eon-mu63o` replaces those laws with
+      [`lease_authority_follows_its_contract`](../LAWS.bend).
     - Installed (`eon-agent-parity-a9g0.19`, the Eon recorded under ORB-C3):
       Eon Runtime's lease served `eon pane read` and `eon pane send` for
       hidden terminals, and its `AttachAllow` let only Venus attach. With one
@@ -1506,14 +1506,12 @@ superseded preview (ORB-C8).
       two available reads and checks that the second read starts a new turn.
     - Protocol test `program_status_replies_keep_their_bounds` and the
       management round trip ([crates/protocol/tests/management.rs](../crates/protocol/tests/management.rs))
-    - Laws `status_prompt_marks_drop`, `status_foreground_returns_drop`,
-      `status_foreground_drops_once`, `status_unknown_samples_keep_the_last`,
-      `status_prompt_marks_end_foreground_drops`,
-      `management_program_status_needs_a_live_lease` and
-      `management_follows_its_contract` ([LAWS.bend](../LAWS.bend),
-      `orbit-laws`); a turn's fact carries only its foreground sample and
-      whether it had a prompt mark, so reports add no publication beyond the
-      laws over `step` (ORB-C4)
+    - Laws `status_prompt_marks_end_foreground_drops`,
+      `lifecycle_follows_its_contracts` (`StatusLifetime` presence on `Output`
+      and `ProgramStatus`) and `lease_authority_follows_its_contract`
+      ([LAWS.bend](../LAWS.bend), `orbit-laws`); a turn's fact carries only its
+      foreground sample and whether it had a prompt mark, so reports add no
+      publication beyond the laws over `step` (ORB-C4)
     - Claude Code 2.1.303 and Codex 0.163.0 inside an isolated Orbit on
       2026-10-21 ([BEHAVIOR.md](BEHAVIOR.md#program-status))
     - Installed (`eon-agent-sidebar-yx8.9`). The run used the installed Eon
@@ -1765,7 +1763,11 @@ superseded preview (ORB-C8).
   pressure, exit and the cap
   ([BEHAVIOR.md](BEHAVIOR.md#kitty-graphics-placements)). They passed on
   x86_64 Linux, built as Nix checks of the flake with every other check, at
-  the commit that records `orb-j2i.11`'s proof.
+  the commit that records `orb-j2i.11`'s proof. Law
+  [`lifecycle_follows_its_contracts`](../LAWS.bend) (`orbit-laws`) proves
+  `Transfer` presence live, `Resource.answer`'s live budget on
+  `delivered=False` (`delivered=True` checks presence only), and
+  `Transfer{False, False}` once stopping.
   - **Evidence:** `orb-j2i.12` proved Yazi's previews on the installed Eon
     `/nix/store/77w9f35fj1p8a9hz89j5wdcbii2b8bhc-eon-0.1.5`, built from
     `7dc3509` with Orbit
@@ -1886,8 +1888,8 @@ superseded preview (ORB-C8).
     - The unit tests in [`src/visible.rs`](../src/visible.rs) and the
       management protocol tests in
       [`crates/protocol/tests/management.rs`](../crates/protocol/tests/management.rs)
-    - Law [`management_read_needs_a_live_settled_lease`](../LAWS.bend)
-      (`orbit-laws`)
+    - Laws [`lease_authority_follows_its_contract`](../LAWS.bend) and
+      [`requests_and_view_follow_their_contracts`](../LAWS.bend) (`orbit-laws`)
     - Installed, through `eon pane read`: the visible text of a hidden tab,
       a hidden workspace's tab, a hidden popup, and Claude Code's and
       Codex's screens, with no change to what Venus showed; the full JSON
@@ -1914,8 +1916,9 @@ superseded preview (ORB-C8).
         unwrap, a combining mark on a space, eviction, the alternate screen, the 8 MiB bound and the cut
         newest line) and the management protocol tests in
         [`crates/protocol/tests/management.rs`](../crates/protocol/tests/management.rs)
-      - Law [`management_read_needs_a_live_settled_lease`](../LAWS.bend)
-        (`orbit-laws`), which covers both reads
+      - Laws [`lease_authority_follows_its_contract`](../LAWS.bend) and
+        [`requests_and_view_follow_their_contracts`](../LAWS.bend)
+        (`orbit-laws`), which cover both reads
   - Amended on 2026-12-01 (approved by eon-desk, items 15 and 16) by `eon-28737`: framing failures and raw directory bytes.
 
 ## Focused terminal conformance corpus
