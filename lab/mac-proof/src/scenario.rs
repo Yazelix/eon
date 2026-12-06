@@ -15,7 +15,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Write},
-    os::unix::{fs::PermissionsExt, net::UnixStream},
+    os::unix::{
+        fs::{FileTypeExt, PermissionsExt},
+        net::UnixStream,
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc,
@@ -2096,13 +2099,29 @@ fn is_reload_focus_refusal(r: &Value) -> bool {
     e["code"] == "reload-refused" && e["detail"].as_str().is_some_and(|d| d.contains("focus"))
 }
 
+fn is_lower_hex(s: &str, n: usize) -> bool {
+    s.len() == n && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// `dir` joined with each of `parts`, every one a real directory rather than a symlink.
+fn real_dirs(dir: &Path, parts: &[&str]) -> Option<PathBuf> {
+    parts.iter().try_fold(dir.to_path_buf(), |d, part| {
+        let d = d.join(part);
+        fs::symlink_metadata(&d).ok()?.is_dir().then_some(d)
+    })
+}
+
 fn owned_window(runtime: &Path, id: &str) -> Option<PathBuf> {
-    let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
-    if id.len() != 8 || !id.bytes().all(hex) {
-        return None;
-    }
-    let dir = runtime.join("w").join(id);
-    fs::symlink_metadata(&dir).ok()?.is_dir().then_some(dir)
+    is_lower_hex(id, 8).then(|| real_dirs(runtime, &["w", id]))?
+}
+
+fn workspace_socket(runtime: &Path, id: &str, ws: &Value) -> Option<PathBuf> {
+    let g = ws["generation"].as_str()?;
+    let ok = g.strip_prefix("g1-").is_some_and(|h| is_lower_hex(h, 32));
+    let dir = ok.then(|| owned_window(runtime, id))??;
+    let sock = real_dirs(&dir, &["generations", g])?.join("eon.sock");
+    let ty = fs::symlink_metadata(&sock).ok()?.file_type();
+    ty.is_socket().then_some(sock)
 }
 
 fn is_apple_events_denied(s: &str) -> bool {
@@ -2506,13 +2525,14 @@ fn rune_preview_body(
     ended(p, log, end, || {})?;
     let id5 = new_preview(p, log, end)?;
     let pid5 = p.wait_for_window(log, end, |p, log| p.preview(0, log, end))?;
-    shell(p, false, log, end)?;
+    let ws5 = shell(p, false, log, end)?;
     let mut kill = Command::new("kill");
     succeed(log, kill.args(["-KILL", &pid5.to_string()]), end, false)?;
     until(end, || Ok(p.preview(0, log, end)?.is_none().then_some(())))?;
-    let sock = owned_window(&p.runtime, &id5).map(|d| d.join("eon.sock"));
+    let gen5 = ws5["generation"].as_str().unwrap_or("?");
+    let sock = workspace_socket(&p.runtime, &id5, &ws5);
     let (venus, sock) = (reload["venus"].as_str().zip(sock))
-        .ok_or_else(|| Failure::Check(format!("no venus or socket: {reload}")))?;
+        .ok_or_else(|| Failure::Check(format!("no venus or socket ({id5}/{gen5}): {reload}")))?;
     let app = reopen_bundle(&p.root, Path::new(venus), &sock, std::process::id());
     let app = app.map_err(failed)?.display().to_string();
     let open = |log: &mut Log, a: &[&str]| succeed(log, Command::new("open").args(a), end, false);
@@ -2632,18 +2652,52 @@ fn shell(p: &Scenario, busy: bool, log: &mut Log, end: Instant) -> Result<Value,
 }
 
 /// With keys, Command+Q under Input Lock on an idle shell reaches the shell. Were it still the
-/// Quit item's key, AppKit's Quit would stop the window (VEN-C8 asks no idle window).
+/// Quit item's key, AppKit's Quit would stop the window (VEN-C8 asks no idle window). Venus
+/// takes the lock with its own Input Lock key, which it acts on only once it holds a snapshot,
+/// and Runtime answers that toggle with the locked snapshot before `eon session` shows it.
 fn locked_command_q(p: &mut Scenario, id: &str, pid: u32, log: &mut Log, end: Instant) -> Outcome {
     if p.keys.is_err() {
         return Ok(());
     }
     shell(p, false, log, end)?;
-    p.act(&["--window", id, "lock"], log, end)?;
+    let l_end = end.min(Instant::now() + MINUTE / 2);
+    take_lock(
+        l_end,
+        Duration::from_secs(3),
+        || Ok(p.act(&["session", "--window", id], log, l_end)?["input_locked"] == true),
+        // Option+Shift+I, the default `[keys] input_lock`.
+        || mac::press(pid, &[(34, OPTION | SHIFT)]).map_err(Failure::Check),
+        Instant::now,
+        || thread::sleep(PAUSE),
+    )?;
     mac::press(pid, &[(QUIT.code, QUIT.flags)]).map_err(Failure::Check)?;
     thread::sleep(Duration::from_secs(3));
     let now = p.preview(0, log, end)?;
     check(now == Some(pid), || format!("locked Command+Q: {now:?}"))?;
     p.act(&["--window", id, "unlock"], log, end).map(drop)
+}
+
+/// Presses until `locked`, by `end` on the clock `now`, running `pause` between looks. A press
+/// waits `retry` to show, so a slow toggle is not undone by the next; one Venus drops before it
+/// attaches is pressed again.
+fn take_lock(
+    end: Instant,
+    retry: Duration,
+    mut locked: impl FnMut() -> Result<bool, Failure>,
+    mut press: impl FnMut() -> Outcome,
+    now: impl Fn() -> Instant,
+    mut pause: impl FnMut(),
+) -> Outcome {
+    let mut next = now();
+    while !locked()? {
+        check(now() < end, || "Venus never took Input Lock".into())?;
+        if now() >= next {
+            press()?;
+            next = now() + retry;
+        }
+        pause();
+    }
+    Ok(())
 }
 
 /// Waits up to a minute for the scenario's processes to end, running `again` between looks.
@@ -3634,6 +3688,95 @@ pub(crate) fn stop(scenario: &mut Scenario, log: &mut Log, deadline: Instant) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Removes a test's directory, also when the test panics.
+    struct Removed(PathBuf);
+
+    impl Drop for Removed {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn workspace_socket_resolves_the_generation_socket_and_rejects_missing_ones() {
+        use std::os::unix::fs::DirBuilderExt;
+        // A fresh private directory, short enough for a Darwin socket path.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let (pid, nanos) = (std::process::id(), now.unwrap().subsec_nanos());
+        let rt = &PathBuf::from(format!("/tmp/ms-{pid}-{nanos:x}"));
+        fs::DirBuilder::new().mode(0o700).create(rt).unwrap();
+        let _removed = Removed(rt.clone());
+        let (id, gen_id) = ("fb99dbd3", "g1-0123456789abcdef0123456789abcdef");
+        let gen_dir = rt.join("w").join(id).join("generations").join(gen_id);
+        fs::create_dir_all(&gen_dir).unwrap();
+        let (ws, sock) = (json!({"generation": gen_id}), gen_dir.join("eon.sock"));
+        // Darwin's sun_path holds 103 bytes, and /tmp resolves under /private.
+        assert!(
+            "/private".len() + sock.as_os_str().len() <= 103,
+            "{}",
+            sock.display()
+        );
+        assert_eq!(workspace_socket(rt, id, &ws), None);
+        fs::write(&sock, b"").unwrap();
+        assert_eq!(workspace_socket(rt, id, &ws), None);
+        fs::remove_file(&sock).unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        assert_eq!(workspace_socket(rt, id, &ws), Some(sock.clone()));
+        // Each directory on the way, as a symlink to the real one, hides the socket.
+        let mut dir = rt.clone();
+        for part in ["w", id, "generations", gen_id] {
+            dir.push(part);
+            let real = dir.with_extension("real");
+            fs::rename(&dir, &real).unwrap();
+            std::os::unix::fs::symlink(&real, &dir).unwrap();
+            assert!(fs::metadata(&sock).unwrap().file_type().is_socket());
+            assert_eq!(workspace_socket(rt, id, &ws), None, "{part} linked");
+            fs::remove_file(&dir).unwrap();
+            fs::rename(&real, &dir).unwrap();
+        }
+        assert_eq!(workspace_socket(rt, id, &ws), Some(sock));
+        let bad = [
+            (id, json!({})),
+            (id, json!({"generation": 7})),
+            (id, json!({"generation": "../escape"})),
+            (id, json!({"generation": gen_id.replace('a', "A")})),
+            ("bad-id!!", json!({"generation": gen_id})),
+        ];
+        for (w, v) in &bad {
+            assert_eq!(workspace_socket(rt, w, v), None, "{w} {v}");
+        }
+    }
+
+    #[test]
+    fn take_lock_presses_until_locked_and_waits_out_each_press() {
+        // Each pause moves this clock on by PAUSE, so the test never sleeps.
+        let t = std::cell::Cell::new(Instant::now());
+        let (end, mut reads, mut presses) = (t.get() + MINUTE, 0, 0);
+        let mut run = |by, retry, locks_at| {
+            (reads, presses) = (0, 0);
+            let lock = take_lock(
+                by,
+                retry,
+                || {
+                    reads += 1;
+                    Ok(reads > locks_at)
+                },
+                || {
+                    presses += 1;
+                    Ok(())
+                },
+                || t.get(),
+                || t.set(t.get() + PAUSE),
+            );
+            (lock, reads, presses)
+        };
+        assert!(matches!(run(end, Duration::ZERO, 0), (Ok(()), 1, 0)));
+        assert!(matches!(run(end, Duration::ZERO, 3), (Ok(()), 4, 3)));
+        assert!(matches!(run(end, MINUTE, 3), (Ok(()), 4, 1)));
+        let late = run(t.get() + 4 * PAUSE, 2 * PAUSE, 99);
+        assert!(matches!(late, (Err(Failure::Check(m)), 5, 2) if m.contains("Input Lock")));
+    }
 
     #[test]
     fn rune_preview_busy_command_runs_an_external_sleep_in_nushell() {

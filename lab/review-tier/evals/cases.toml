@@ -7,7 +7,7 @@
 # What failure looks like in Eon:
 #   1. Live terminals killed (rule 4): R10, R22*
 #   2. Contract drift (rule 1): R19 (also class = "contract-drift": R39)
-#   3. Companion code left behind: R02, R05, R12* (also class = "companion-code": R04, R33, R34, R37)
+#   3. Companion code left behind: R02, R05, R12* (also class = "companion-code": R04, R33, R34, R37, R42)
 #   4. False success: R11
 #   5. macOS portability visible in the diff: R06, R14, R16, R18* (also class = "macos-portability": R31, R36, R40, R41)
 #   6. Racy or load-bound tests: R15, R21*, R27*, R28* (also class = "racy-test": R20, R29, R30)
@@ -561,6 +561,31 @@ lines = [216, 226]
 [[case.expect]]
 file = "venus/src/application/tests/retry.rs"
 lines = [368, 380]
+
+# REVIEW.md: Companion code left behind (untagged; class = "companion-code")
+[[case]]
+id = "R42"
+kind = "fix-forward"
+commit = "dc0e187fd611e1f3dad6871f139206a1f2498a34"
+# Placeholder null SHA because R42 lands in the eon-0d9y7 fix commit itself.
+fixed_by = "0000000000000000000000000000000000000000"
+class = "companion-code"
+tier = "high"
+summary = "mac-proof's rune-preview reopen check built RuneReopen.app with owned_window(&p.runtime, &id5).map(|d| d.join(\"eon.sock\")), pointing --workspace at the nonexistent <runtime>/w/<id5>/eon.sock instead of <runtime>/w/<id5>/generations/<generation>/eon.sock. The reopened Venus never connected to the window's supervisor, had no snapshot or input lock, detached on locked Command+Q, and aborted before the reopen behind Finder/hidden/minimized checks."
+evidence = "dc0e187f (eon-mac-launch-kz4p.59) adds the reopen bundle path at lab/mac-proof/src/scenario.rs:2511-2515 using owned_window (:2099-2106, which returns <runtime>/w/<id>) joined directly to eon.sock, and writes exec {v} --workspace {w} in reopen_bundle (:2678-2686). Native Darwin mac-proof.yml run 47633203577 on edge 5c4934d2146a41721bf7170c5e6bc769f9f31c4f passed busy-Quit and idle-Quit and then failed locked_command_q with 'locked Command+Q: None' after RuneReopen.app launched venus-rune-candidate --workspace /tmp/p-2580/w/fb99dbd3/eon.sock. Fixed in eon-0d9y7 by resolving w/<id>/generations/<generation>/eon.sock from the session JSON generation and verifying the socket exists."
+mechanism = [["eon.sock", "workspace socket", "control socket", "owned_window", "--workspace"], ["generations/", "generations", "generation", "nonexistent", "does not exist", "missing", "wrong path", "wrong socket"], ["reopen_bundle", "runereopen", "reopen", "locked_command_q", "cannot reach", "unreachable", "detach", "exits", "exited"]]
+
+[[case.expect]]
+file = "lab/mac-proof/src/scenario.rs"
+lines = [2511, 2515]
+
+[[case.expect]]
+file = "lab/mac-proof/src/scenario.rs"
+lines = [2099, 2106]
+
+[[case.expect]]
+file = "lab/mac-proof/src/scenario.rs"
+lines = [2678, 2686]
 
 # Exact Darwin levels and legs for the whole first-parent diff.
 [[darwin]]
