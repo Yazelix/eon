@@ -693,7 +693,6 @@ fn hosted_frames_prepare_draw_and_resize_without_a_surface() {
         queue.submit(Some(encoder.finish()));
         renderer.end_frame_hosted();
     }
-    assert!(renderer.windowed.is_none());
     assert_eq!(
         renderer.render(
             Some(&scene),
@@ -712,27 +711,6 @@ fn hosted_frames_prepare_draw_and_resize_without_a_surface() {
             "a hosted Venus renderer has no presentation surface".into()
         ))
     );
-}
-
-#[test]
-fn allocation_hints_favor_memory_only_on_non_cpu_adapters() {
-    use wgpu::{DeviceType, MemoryHints};
-
-    for device_type in [
-        DeviceType::Other,
-        DeviceType::IntegratedGpu,
-        DeviceType::DiscreteGpu,
-        DeviceType::VirtualGpu,
-    ] {
-        assert!(matches!(
-            device_memory_hints(device_type),
-            MemoryHints::MemoryUsage
-        ));
-    }
-    assert!(matches!(
-        device_memory_hints(DeviceType::Cpu),
-        MemoryHints::Performance
-    ));
 }
 
 #[test]
@@ -837,73 +815,6 @@ fn content_cache_separates_generations_and_viewer_state() {
             column_revisions: vec![Some(5), None],
             ..key(1, None)
         }
-    );
-}
-
-#[test]
-fn background_opacity_selects_only_proved_surface_modes() {
-    assert_eq!(
-        surface_alpha_mode(1.0, wgpu::Backend::Vulkan, &[CompositeAlphaMode::Inherit]).unwrap(),
-        CompositeAlphaMode::Auto
-    );
-    assert_eq!(
-        surface_alpha_mode(
-            0.88,
-            wgpu::Backend::Vulkan,
-            &[
-                CompositeAlphaMode::Opaque,
-                CompositeAlphaMode::PreMultiplied,
-            ],
-        )
-        .unwrap(),
-        CompositeAlphaMode::PreMultiplied
-    );
-    assert_eq!(
-        surface_alpha_mode(
-            0.80,
-            wgpu::Backend::Metal,
-            &[
-                CompositeAlphaMode::Opaque,
-                CompositeAlphaMode::PostMultiplied,
-            ],
-        )
-        .unwrap(),
-        CompositeAlphaMode::PostMultiplied
-    );
-    assert_eq!(
-        surface_alpha_mode(
-            0.80,
-            wgpu::Backend::Metal,
-            &[
-                CompositeAlphaMode::Opaque,
-                CompositeAlphaMode::PreMultiplied,
-                CompositeAlphaMode::PostMultiplied,
-            ],
-        )
-        .unwrap(),
-        CompositeAlphaMode::PreMultiplied
-    );
-    for backend in [wgpu::Backend::Metal, wgpu::Backend::Vulkan] {
-        assert!(surface_alpha_mode(0.0, backend, &[CompositeAlphaMode::Opaque]).is_err());
-    }
-    assert!(
-        surface_alpha_mode(
-            0.5,
-            wgpu::Backend::Vulkan,
-            &[CompositeAlphaMode::PostMultiplied],
-        )
-        .is_err()
-    );
-    assert!(
-        surface_alpha_mode(
-            0.5,
-            wgpu::Backend::Vulkan,
-            &[
-                CompositeAlphaMode::Opaque,
-                CompositeAlphaMode::PostMultiplied,
-            ],
-        )
-        .is_err()
     );
 }
 

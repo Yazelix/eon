@@ -118,10 +118,10 @@ const STEPS: &[Spec] = &[
         body: app_bundle,
     },
     Spec {
-        name: "rune-preview",
+        name: "window-lifecycle",
         needs: GUI,
         requires: &["session"],
-        proves: "`eon window new --no-anima --rune-preview` launches venus-rune-candidate (`rune-preview`) \
+        proves: "`eon window new --no-anima` launches eon-venus (`shipping`) \
                  and captures a scale-1 PNG and capture-geometry.json. Captures are left for Yu \
                  without Screen Recording or on System Events -1743 (resize_error). The run \
                  checks hosted focus before reload and terminal liveness through kill, attach \
@@ -130,7 +130,7 @@ const STEPS: &[Spec] = &[
                  reaches the shell), ends an idle one, and `open` of a bundle brings Venus back",
         window: false,
         timeout: Duration::from_secs(5 * 60),
-        body: rune_preview,
+        body: window_lifecycle,
     },
     Spec {
         name: "launch",
@@ -342,22 +342,23 @@ mac-proof scenario: launch full Eon on this Mac's screen and drive it, mostly th
   --package PATH  the built Eon package (nix build .#packages.aarch64-darwin.default)
   --out DIR       a fresh directory for the evidence
   --timeout DUR   the run's time limit, as 30s, 90m or 12h (default 1h)
+  --launch-only   run only session, launch, identity and stop, requiring a Metal frame
   --dry-run       run nothing, on any system, and plan every step
 
 `run` ends with the same steps, on the package it built. Run it over SSH while the tool's user
 is logged in to the Mac's screen. Accessibility (key events) and Screen Recording (captures) must
 be granted once in System Settings > Privacy & Security to the program that runs the tool (for
 SSH, the SSH server); nothing grants them silently. Automation for System Events (Apple Events
-window resize in rune-preview) cannot be pre-added in System Settings: macOS prompts on the first
+window resize in window-lifecycle) cannot be pre-added in System Settings: macOS prompts on the first
 Apple Event (`mac-proof final` triggers this at start; System Settings lists the app only
-afterwards), and over SSH macOS refuses immediately with -1743 so rune-preview skips resize,
-records resize_error, and is left for Yu. Without Accessibility only rune-preview, launch,
+afterwards), and over SSH macOS refuses immediately with -1743 so window-lifecycle skips resize,
+records resize_error, and is left for Yu. Without Accessibility only window-lifecycle, launch,
 identity, retina and stop run, since the first tab's Files pair takes a key. The key steps
 bring Eon's window to the front, then post US-layout key codes to Venus's process: posting
 alone would leave the desktop's focus alone, but whether Venus takes Option and Command chords
 while inactive is unproven on a Mac. A step whose need is missing is skipped and listed for Yu
 in summary.txt, as are steps whose missing prerequisites are all left for Yu. These skips do
-not fail the run.
+not fail a normal run; with --launch-only, any skipped or unavailable step fails the run.
 
 Steps, in order:
 "
@@ -419,7 +420,14 @@ fn wrap(text: &str, indent: usize) -> String {
 /// Runs every scenario step, each also requiring `after`.
 pub fn steps(runner: &mut Runner, scenario: &mut Scenario, after: &[&str]) -> io::Result<()> {
     for spec in STEPS {
-        let requires: Vec<&str> = after.iter().chain(spec.requires).copied().collect();
+        if scenario.launch_only && !matches!(spec.name, "session" | "launch" | "identity" | "stop")
+        {
+            continue;
+        }
+        let mut requires: Vec<&str> = after.iter().chain(spec.requires).copied().collect();
+        if scenario.launch_only && spec.name == "stop" {
+            requires = vec!["launch", "identity"];
+        }
         runner.step(
             scenario,
             spec.name,
@@ -680,6 +688,8 @@ impl Drop for VirtualDisplay {
 
 pub struct Scenario {
     environment: Environment,
+    pub(crate) launch_only: bool,
+    launch_pid: Option<u32>,
     personal_mac: bool,
     package: PathBuf,
     /// Where captures, Eon's output and its logs go.
@@ -723,6 +733,8 @@ impl Scenario {
         let unprobed = || Err("not probed".to_owned());
         Scenario {
             environment,
+            launch_only: false,
+            launch_pid: None,
             personal_mac: personal_mac || matches!(environment, Environment::User),
             package,
             evidence: match environment {
@@ -781,7 +793,7 @@ impl Scenario {
             }
         }
         (spec.body)(self, log, deadline)?;
-        if !spec.window || self.screen.is_err() {
+        if self.launch_only || !spec.window || self.screen.is_err() {
             return Ok(());
         }
         self.shown(None, spec.name, log, deadline).map(drop)
@@ -904,6 +916,19 @@ impl Scenario {
         Ok(())
     }
 
+    fn launch_frames_path(&self) -> Result<PathBuf, Failure> {
+        std::path::absolute(self.evidence.join("launch-frames.jsonl"))
+            .map_err(|error| Failure::Check(format!("launch frame receipt path: {error}")))
+    }
+
+    fn start_command(&self, arguments: &[&str]) -> Result<Command, Failure> {
+        let mut command = self.eon(arguments);
+        if self.launch_only {
+            command.env("EON_VENUS_FRAME_TIMINGS", self.launch_frames_path()?);
+        }
+        Ok(command)
+    }
+
     /// Starts a supervisor in its own process group, its output in eon.log.
     pub(crate) fn start(&mut self, arguments: &[&str], log: &mut Log) -> Outcome {
         self.app = false;
@@ -913,7 +938,7 @@ impl Scenario {
             .open(self.evidence.join("eon.log"))
             .and_then(|file| Ok((file.try_clone()?, file)))
             .map_err(|error| Failure::Check(format!("eon.log: {error}")))?;
-        let mut command = self.eon(arguments);
+        let mut command = self.start_command(arguments)?;
         command
             .stdin(Stdio::null())
             .stdout(output.0)
@@ -1096,12 +1121,24 @@ impl Scenario {
         self.wait_for_window(log, end, |s, log| s.venus(log, end))
     }
 
-    fn preview(&mut self, skip: u32, log: &mut Log, end: Instant) -> Result<Option<u32>, Failure> {
+    fn lifecycle_window(
+        &mut self,
+        skip: u32,
+        log: &mut Log,
+        end: Instant,
+    ) -> Result<Option<u32>, Failure> {
         if !self.runtime_owned {
             return Ok(None);
         }
+        let Some(root) = self
+            .window
+            .as_deref()
+            .and_then(|id| owned_window(&self.runtime, id))
+        else {
+            return Ok(None);
+        };
         let ps = self.processes(log, end)?;
-        let hit = |p: &&Process| p.pid != skip && p.name().contains("venus-rune-candidate");
+        let hit = |p: &&Process| p.pid != skip && lifecycle_presenter(p, &root);
         Ok(ps.iter().find(hit).map(|p| p.pid))
     }
 
@@ -2124,16 +2161,51 @@ fn workspace_socket(runtime: &Path, id: &str, ws: &Value) -> Option<PathBuf> {
     ty.is_socket().then_some(sock)
 }
 
+fn generation_socket(window: &Path, generation: &str) -> Option<PathBuf> {
+    let digest = generation.strip_prefix("g1-")?;
+    if digest.len() != 32
+        || !digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+    let socket = window.join("generations").join(generation).join("eon.sock");
+    fs::symlink_metadata(&socket)
+        .ok()?
+        .file_type()
+        .is_socket()
+        .then_some(socket)
+}
+
+fn lifecycle_presenter(process: &Process, window: &Path) -> bool {
+    if !matches!(process.name(), "eon-venus" | ".eon-venus-wrapped") {
+        return false;
+    }
+    let mut args = process.command.split_whitespace();
+    let socket = args
+        .find(|&arg| arg == "--workspace")
+        .and_then(|_| args.next());
+    let Some(socket) = socket.map(Path::new) else {
+        return false;
+    };
+    let expected = socket
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|id| id.to_str());
+    expected
+        .and_then(|generation| generation_socket(window, generation))
+        .as_deref()
+        == Some(socket)
+}
+
 fn is_apple_events_denied(s: &str) -> bool {
     let lo = s.to_ascii_lowercase();
     s.contains("-1743") || lo.contains("not authorized to send apple events")
 }
 
-fn check_preview_reload(r: &Value, id: &str) -> Outcome {
-    let bin = r["venus"]
-        .as_str()
-        .is_some_and(|v| v.ends_with("/bin/venus-rune-candidate"));
-    let ok = r["window"] == id && r["accepted"] == true && bin;
+fn check_lifecycle_reload(r: &Value, id: &str, venus: &str) -> Outcome {
+    let ok = r["window"] == id && r["accepted"] == true && r["venus"] == venus;
     check(ok, || format!("unexpected reload reply for {id}: {r}"))
 }
 
@@ -2184,7 +2256,7 @@ fn geometry_json(r: &CaptureReport, ds: &[retina::Display]) -> Value {
         "offered_modes": main.map(modes).unwrap_or_default(), "switched_to": r.switched_to,
         "switch_skipped": r.switch_skipped, "switch_error": r.switch_err,
         "resize_error": r.resize_err, "screen_recording_denied": r.denied,
-        "capture_png": r.png_written.then_some("captures/rune-preview-window.png"),
+        "capture_png": r.png_written.then_some("captures/window-lifecycle-window.png"),
         "capture_error": r.cap_err, "window_bounds": r.win, "capture_pixels": r.px.map(|(w, h)| [w, h]),
         "achieved_1280x800": achieved, "runner_clamped": r.clamped,
     })
@@ -2230,7 +2302,7 @@ fn switch_rule11(personal: bool, rep: &mut CaptureReport, log: &mut Log) -> Opti
     }
 }
 
-fn preview_live(p: &Scenario, pane: &str, tag: &str, log: &mut Log, end: Instant) -> Outcome {
+fn lifecycle_live(p: &Scenario, pane: &str, tag: &str, log: &mut Log, end: Instant) -> Outcome {
     let id = p.window.as_deref().unwrap_or_default();
     let want = format!("mp_ok_{tag}");
     let cmd = format!("/bin/sh -c 'printf %s%s mp_ok_ {tag}'");
@@ -2257,7 +2329,7 @@ fn preview_live(p: &Scenario, pane: &str, tag: &str, log: &mut Log, end: Instant
     }
 }
 
-fn preview_adapter(frames: impl Read, pid: u32, killed: bool) -> Option<String> {
+fn frame_adapter(frames: impl Read, pid: u32, killed: bool) -> Option<String> {
     let limit = 8 * 1024 * 1024;
     let mut bytes = Vec::new();
     (frames.take(limit + 1).read_to_end(&mut bytes).ok()? <= limit as usize).then_some(())?;
@@ -2278,7 +2350,7 @@ fn read_receipts<R: Read>(files: [io::Result<R>; 3], pids: [u32; 3]) -> Result<S
     let mut adapter = String::new();
     for (i, (receipt, pid)) in files.into_iter().zip(pids).enumerate() {
         let file = receipt.map_err(|e| Failure::Check(format!("Rune frame receipt {pid}: {e}")))?;
-        adapter = preview_adapter(file, pid, i == 0)
+        adapter = frame_adapter(file, pid, i == 0)
             .ok_or_else(|| Failure::Check(format!("invalid Rune frame receipt for {pid}")))?;
     }
     Ok(adapter)
@@ -2290,10 +2362,10 @@ enum FocusProbe {
     Workspace,
 }
 
-const RELOAD_TIMEOUT: &str = "Rune preview reload timed out";
+const RELOAD_TIMEOUT: &str = "Rune window reload timed out";
 const MACOS_NOT_KEY: &str = "macOS did not confirm one focused Rune window in front";
 
-fn preview_focus(
+fn reload_focus(
     hosted: bool,
     waiting: &mut &'static str,
     mut probe: impl FnMut(FocusProbe) -> Result<Option<bool>, Failure>,
@@ -2319,13 +2391,16 @@ fn preview_focus(
 
 const RUNE_BUSY: &str = "/bin/sh -c 'sleep 60'";
 
-fn rune_preview_body(
+fn window_lifecycle_body(
     p: &mut Scenario,
     sw: &mut Option<mac::Switched>,
     log: &mut Log,
     end: Instant,
 ) -> Outcome {
-    let failed = |e: io::Error| Failure::Check(format!("rune-preview io: {e}"));
+    let failed = |e: io::Error| Failure::Check(format!("window-lifecycle io: {e}"));
+    let venus = crate::run::wrapper_export(&p.eon_path(), "EON_VENUS")
+        .filter(|path| Path::new(path).ends_with("bin/eon-venus"))
+        .ok_or_else(|| Failure::Check("Eon's package does not export bin/eon-venus".into()))?;
     let (rw, rh) = SMALL_SCREEN;
     let mut rep = CaptureReport::default();
     (rep.denied, rep.cap_err) = (p.screen.is_err(), p.screen.as_ref().err().cloned());
@@ -2337,15 +2412,15 @@ fn rune_preview_body(
     }
     let collect = !p.personal_mac;
     let dir = std::path::absolute(&p.evidence).map_err(failed)?;
-    let frames =
-        ["initial-", "attached-", ""].map(|s| dir.join(format!("rune-preview-{s}frames.jsonl")));
+    let frames = ["initial-", "attached-", ""]
+        .map(|s| dir.join(format!("window-lifecycle-{s}frames.jsonl")));
     let retain_frames = |i: usize| {
         if collect {
             fs::rename(&frames[2], &frames[i]).map_err(failed)?;
         }
         Ok(())
     };
-    let mut new = p.eon(&["window", "new", "--no-anima", "--rune-preview"]);
+    let mut new = p.eon(&["window", "new", "--no-anima"]);
     if collect {
         new.env("EON_VENUS_FRAME_TIMINGS", &frames[2]);
     }
@@ -2365,11 +2440,11 @@ fn rune_preview_body(
         Ok(ok.then_some(r))
     })?;
     let client = &ws["running"]["this"]["client"];
-    check(client == "rune-preview", || format!("bad client: {ws}"))?;
+    check(client == "shipping", || format!("bad client: {ws}"))?;
     let (pane0, before) = (panes(&ws)[0].id.clone(), terminal_ids(&ws));
     check(!before.contains(""), || format!("empty terminal id: {ws}"))?;
-    let pid1 = p.wait_for_window(log, end, |p, log| p.preview(0, log, end))?;
-    preview_live(p, &pane0, "init", log, end)?;
+    let pid1 = p.wait_for_window(log, end, |p, log| p.lifecycle_window(0, log, end))?;
+    lifecycle_live(p, &pane0, "init", log, end)?;
     let cap_res = if p.screen.is_ok() {
         mac::activate(pid1).map_err(Failure::Check)?;
         if p.keys.is_ok() {
@@ -2397,9 +2472,9 @@ fn rune_preview_body(
             }
         }
         (|| -> Outcome {
-            let (wid, bounds, disp) = p.shown(Some(pid1), "rune-preview-screen", log, end)?;
+            let (wid, bounds, disp) = p.shown(Some(pid1), "window-lifecycle-screen", log, end)?;
             (rep.disp, rep.win) = (Some(disp), Some(bounds));
-            let png = p.evidence.join("captures/rune-preview-window.png");
+            let png = p.evidence.join("captures/window-lifecycle-window.png");
             let mut sc = Command::new("screencapture");
             sc.args(["-x", "-o", "-l", &wid.to_string()]).arg(&png);
             succeed(log, &mut sc, end, false)?;
@@ -2420,20 +2495,20 @@ fn rune_preview_body(
     });
     let geom = geometry_json(&rep, &ds);
     fs::write(p.evidence.join("capture-geometry.json"), geom.to_string()).map_err(failed)?;
-    log.line(&format!("mac-proof: preview capture {geom}"));
+    log.line(&format!("mac-proof: window-lifecycle capture {geom}"));
     cap_res?;
     let auto_skip = capture_gate(&rep, p.screen.is_ok())?;
     retain_frames(0)?;
     let mut kill = Command::new("kill");
     succeed(log, kill.args(["-KILL", &pid1.to_string()]), end, false)?;
     until(end, || {
-        Ok((p.preview(0, log, end)? != Some(pid1)).then_some(()))
+        Ok((p.lifecycle_window(0, log, end)? != Some(pid1)).then_some(()))
     })?;
     let detached = terms(p, log, &before, true)?;
     let (a_end, mut attach_err) = (end.min(Instant::now() + Duration::from_secs(60)), None);
     let pid2 = p
         .wait_for_window(log, a_end, |p, log| {
-            if let Some(pid) = p.preview(pid1, log, a_end)? {
+            if let Some(pid) = p.lifecycle_window(pid1, log, a_end)? {
                 return Ok(Some(pid));
             }
             let mut att = p.eon(&["window", "attach", &id]);
@@ -2450,14 +2525,14 @@ fn rune_preview_body(
             (e, _) => e,
         })?;
     let reattached = terms(p, log, &detached, false)?;
-    preview_live(p, &pane0, "attach", log, end)?;
+    lifecycle_live(p, &pane0, "attach", log, end)?;
     retain_frames(1)?;
     let r_end = end.min(Instant::now() + Duration::from_secs(30));
     let hosted = collect && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true");
     let mut waiting_for = RELOAD_TIMEOUT;
     let reload = until(r_end, || {
         check(Instant::now() < r_end, || waiting_for.to_owned())?;
-        let focused = preview_focus(hosted, &mut waiting_for, |probe| match probe {
+        let focused = reload_focus(hosted, &mut waiting_for, |probe| match probe {
             FocusProbe::Activate => mac::activate(pid2).map(|()| None).map_err(Failure::Check),
             FocusProbe::Workspace => Ok(p.workspace(log, r_end)?["focus"]["window_focused"].as_bool()),
             FocusProbe::SystemEvents => {
@@ -2485,16 +2560,18 @@ fn rune_preview_body(
         }
     })
     .map_err(|error| failed_while(waiting_for, error))?;
-    check_preview_reload(&reload, &id)?;
-    let pid3 = p.wait_for_window(log, end, |p, log| p.preview(pid2, log, end))?;
-    log.line(&format!("mac-proof: preview pids {pid1}->{pid2}->{pid3}"));
+    check_lifecycle_reload(&reload, &id, &venus)?;
+    let pid3 = p.wait_for_window(log, end, |p, log| p.lifecycle_window(pid2, log, end))?;
+    log.line(&format!(
+        "mac-proof: window-lifecycle pids {pid1}->{pid2}->{pid3}"
+    ));
     terms(p, log, &reattached, false)?;
     present_live(p, &id, pid3, &pane0, log, end)?;
     // Native Quit (eon-mac-launch-kz4p.59): Command+Q's close request, through AppKit.
     let quit = |pid| mac::ask(pid, true).map_err(Failure::Check);
     let alive = |p: &mut Scenario, log: &mut Log, pid, want: &BTreeSet<String>, after: &str| {
         thread::sleep(Duration::from_secs(2));
-        let now = p.preview(0, log, end)?;
+        let now = p.lifecycle_window(0, log, end)?;
         check(now == Some(pid), || format!("{after}: {now:?}"))?;
         terms(p, log, want, false).map(drop)
     };
@@ -2518,26 +2595,28 @@ fn rune_preview_body(
         check_stop_reply(&sr, &format!("eon window stop {id}"))?;
         ended(p, log, end, || {})?;
     }
-    new_preview(p, log, end)?;
-    let pid4 = p.wait_for_window(log, end, |p, log| p.preview(0, log, end))?;
+    new_window(p, log, end)?;
+    let pid4 = p.wait_for_window(log, end, |p, log| p.lifecycle_window(0, log, end))?;
     shell(p, false, log, end)?;
     quit(pid4)?;
     ended(p, log, end, || {})?;
-    let id5 = new_preview(p, log, end)?;
-    let pid5 = p.wait_for_window(log, end, |p, log| p.preview(0, log, end))?;
-    let ws5 = shell(p, false, log, end)?;
+    let id5 = new_window(p, log, end)?;
+    let pid5 = p.wait_for_window(log, end, |p, log| p.lifecycle_window(0, log, end))?;
+    let session = shell(p, false, log, end)?;
+    let gen5 = session["generation"].as_str().unwrap_or("?");
+    let sock = workspace_socket(&p.runtime, &id5, &session).ok_or_else(|| {
+        Failure::Check(format!("no workspace socket for {id5} generation {gen5}"))
+    })?;
     let mut kill = Command::new("kill");
     succeed(log, kill.args(["-KILL", &pid5.to_string()]), end, false)?;
-    until(end, || Ok(p.preview(0, log, end)?.is_none().then_some(())))?;
-    let gen5 = ws5["generation"].as_str().unwrap_or("?");
-    let sock = workspace_socket(&p.runtime, &id5, &ws5);
-    let (venus, sock) = (reload["venus"].as_str().zip(sock))
-        .ok_or_else(|| Failure::Check(format!("no venus or socket ({id5}/{gen5}): {reload}")))?;
-    let app = reopen_bundle(&p.root, Path::new(venus), &sock, std::process::id());
+    until(end, || {
+        Ok(p.lifecycle_window(0, log, end)?.is_none().then_some(()))
+    })?;
+    let app = reopen_bundle(&p.root, Path::new(&venus), &sock, std::process::id());
     let app = app.map_err(failed)?.display().to_string();
     let open = |log: &mut Log, a: &[&str]| succeed(log, Command::new("open").args(a), end, false);
     open(log, &[&app])?;
-    let v = p.wait_for_window(log, end, |p, log| p.preview(0, log, end))?;
+    let v = p.wait_for_window(log, end, |p, log| p.lifecycle_window(0, log, end))?;
     let before5 = p.terminals(log, end)?;
     locked_command_q(p, &id5, v, log, end)?;
     let back = || mac::is_active(v) == Ok(true) && mac::windows(v).is_ok_and(|w| !w.0.is_empty());
@@ -2570,9 +2649,8 @@ fn rune_preview_body(
     skip.map_or(Ok(()), |why| Err(Failure::Unavailable(why)))
 }
 
-/// A Present to the live preview while Finder is active (VEN-C14), run after reload, which needs
-/// the focus this leaves with Finder: Venus logs a fresh attention request in `launch.log`, the
-/// preview neither takes focus nor restarts, and its round trip proves the reloaded preview live.
+/// A Present to the reloaded Venus while Finder is active (VEN-C14). Venus logs a fresh
+/// attention request in `launch.log`, leaves focus with Finder, and answers a round trip.
 fn present_live(
     p: &mut Scenario,
     id: &str,
@@ -2595,7 +2673,7 @@ fn present_live(
         mac::activate(finder.pid).map_err(Failure::Check)?;
         Ok((active(finder.pid)? && !active(pid)?).then_some(()))
     })
-    .map_err(|e| failed_while("Finder never took focus from the preview", e))?;
+    .map_err(|e| failed_while("Finder never took focus from Venus", e))?;
     // Venus admits a Present only once its window has lost focus, and drops it silently before.
     until(p_end, || {
         succeed(log, &mut p.eon(&["window", "attach", id]), p_end, false)?;
@@ -2604,15 +2682,15 @@ fn present_live(
     })
     .map_err(|e| failed_while("Venus logged no attention request for the Present", e))?;
     thread::sleep(Duration::from_secs(1));
-    let (preview, holder) = (active(pid)?, active(finder.pid)?);
-    check(!preview && holder, || {
-        format!("focus after Present: preview {preview}, Finder {holder}")
+    let (venus, holder) = (active(pid)?, active(finder.pid)?);
+    check(!venus && holder, || {
+        format!("focus after Present: Venus {venus}, Finder {holder}")
     })?;
-    let now = p.preview(0, log, end)?;
+    let now = p.lifecycle_window(0, log, end)?;
     check(now == Some(pid), || {
-        format!("Present replaced the preview {pid}: {now:?}")
+        format!("Present replaced Venus {pid}: {now:?}")
     })?;
-    preview_live(p, pane, "present", log, end)
+    lifecycle_live(p, pane, "present", log, end)
 }
 
 const FINDER: &str = "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder";
@@ -2632,9 +2710,9 @@ fn failed_while(what: &str, e: Failure) -> Failure {
     }
 }
 
-/// A new Rune preview window in the work directory, which the scenario then targets.
-fn new_preview(p: &mut Scenario, log: &mut Log, end: Instant) -> Result<String, Failure> {
-    let mut new = p.eon(&["window", "new", "--no-anima", "--rune-preview"]);
+/// A new Rune window in the work directory, which the scenario then targets.
+fn new_window(p: &mut Scenario, log: &mut Log, end: Instant) -> Result<String, Failure> {
+    let mut new = p.eon(&["window", "new", "--no-anima"]);
     let out = succeed(log, new.arg("--dir").arg(p.work()), end, true)?;
     let id = String::from_utf8_lossy(&out).trim().to_owned();
     let ok = owned_window(&p.runtime, &id).is_some();
@@ -2672,7 +2750,7 @@ fn locked_command_q(p: &mut Scenario, id: &str, pid: u32, log: &mut Log, end: In
     )?;
     mac::press(pid, &[(QUIT.code, QUIT.flags)]).map_err(Failure::Check)?;
     thread::sleep(Duration::from_secs(3));
-    let now = p.preview(0, log, end)?;
+    let now = p.lifecycle_window(0, log, end)?;
     check(now == Some(pid), || format!("locked Command+Q: {now:?}"))?;
     p.act(&["--window", id, "unlock"], log, end).map(drop)
 }
@@ -2733,7 +2811,7 @@ fn minimize(pid: u32, log: &mut Log, end: Instant) -> Result<bool, Failure> {
 /// opens that Venus and sends it `open`'s reopen.
 fn reopen_bundle(dir: &Path, venus: &Path, workspace: &Path, id: u32) -> io::Result<PathBuf> {
     let app = dir.join("RuneReopen.app");
-    let exe = app.join("Contents/MacOS/venus-rune-candidate");
+    let exe = app.join("Contents/MacOS/eon-venus");
     fs::create_dir_all(app.join("Contents/MacOS"))?;
     let q = |p: &Path| quote(&p.display().to_string());
     let (v, w) = (q(venus), q(workspace));
@@ -2742,7 +2820,7 @@ fn reopen_bundle(dir: &Path, venus: &Path, workspace: &Path, id: u32) -> io::Res
     fs::set_permissions(&exe, fs::Permissions::from_mode(0o755))?;
     let plist = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n\
-         <key>CFBundleExecutable</key><string>venus-rune-candidate</string>\n\
+         <key>CFBundleExecutable</key><string>eon-venus</string>\n\
          <key>CFBundleIdentifier</key><string>org.yazelix.eon.test.reopen.{id}</string>\n\
          <key>CFBundlePackageType</key><string>APPL</string>\n</dict></plist>\n"
     );
@@ -2750,9 +2828,9 @@ fn reopen_bundle(dir: &Path, venus: &Path, workspace: &Path, id: u32) -> io::Res
     Ok(app)
 }
 
-fn rune_preview(scenario: &mut Scenario, log: &mut Log, end: Instant) -> Outcome {
-    let (mut p, mut sw) = (scenario.child("rune-preview", "preview", "p"), None);
-    let result = rune_preview_body(&mut p, &mut sw, log, end);
+fn window_lifecycle(scenario: &mut Scenario, log: &mut Log, end: Instant) -> Outcome {
+    let (mut p, mut sw) = (scenario.child("window-lifecycle", "window", "p"), None);
+    let result = window_lifecycle_body(&mut p, &mut sw, log, end);
     let restore = sw.map_or(Ok(()), |mut g| g.restore().map_err(Failure::Check));
     if !p.runtime_owned {
         let _ = fs::remove_dir_all(&p.root);
@@ -2762,7 +2840,9 @@ fn rune_preview(scenario: &mut Scenario, log: &mut Log, end: Instant) -> Outcome
         p.failure_evidence(log);
     }
     let left = p.clean(log);
-    let clean = check(left.is_empty(), || format!("rune-preview left: {left:?}"));
+    let clean = check(left.is_empty(), || {
+        format!("window-lifecycle left: {left:?}")
+    });
     settle(settle(result, clean), restore)
 }
 
@@ -2781,7 +2861,7 @@ fn launch(scenario: &mut Scenario, log: &mut Log, deadline: Instant) -> Outcome 
     .map_err(failed)?;
     let driver = scenario.root.join("driver.sh");
     fs::write(&driver, DRIVER).map_err(failed)?;
-    if scenario.screen.is_ok() {
+    if !scenario.launch_only && scenario.screen.is_ok() {
         scenario.show_backdrop(DARK, log)?;
         scenario.dark = Some(scenario.capture("backdrop-dark", log, deadline)?);
         scenario.show_backdrop(BLACK, log)?;
@@ -2801,7 +2881,8 @@ fn launch(scenario: &mut Scenario, log: &mut Log, deadline: Instant) -> Outcome 
         log,
     )?;
     scenario.wait_for_workspace(log, deadline)?;
-    scenario.wait_for_venus(log, deadline).map(drop)
+    scenario.launch_pid = Some(scenario.wait_for_venus(log, deadline)?);
+    Ok(())
 }
 
 fn translucency(scenario: &mut Scenario, log: &mut Log, deadline: Instant) -> Outcome {
@@ -3653,6 +3734,22 @@ fn quit_ended(scenario: &mut Scenario, venus: u32, log: &mut Log, deadline: Inst
     })
 }
 
+fn metal_presented(bytes: &[u8], pid: u32) -> bool {
+    let Some(adapter) = frame_adapter(bytes, pid, false) else {
+        return false;
+    };
+    adapter.starts_with("software=false ")
+        && adapter.contains("backend: Metal")
+        && serde_json::Deserializer::from_slice(bytes)
+            .into_iter::<Value>()
+            .filter_map(Result::ok)
+            .any(|row| {
+                row["v"] == 2
+                    && row["kind"] == "frame"
+                    && row["present_ns"].as_u64().is_some_and(|ns| ns > 0)
+            })
+}
+
 pub(crate) fn stop(scenario: &mut Scenario, log: &mut Log, deadline: Instant) -> Outcome {
     check(scenario.supervisor.is_some(), || {
         "no supervisor is running".to_owned()
@@ -3682,7 +3779,18 @@ pub(crate) fn stop(scenario: &mut Scenario, log: &mut Log, deadline: Instant) ->
     exited?;
     check(left.is_empty(), || {
         format!("left behind, now killed: {left:?}")
-    })
+    })?;
+    if let Some(pid) = scenario.launch_pid.filter(|_| scenario.launch_only) {
+        let rows = fs::read(scenario.launch_frames_path()?)
+            .map_err(|error| Failure::Check(format!("launch frame receipt: {error}")))?;
+        check(metal_presented(&rows, pid), || {
+            format!("no Metal presentation from eon-venus PID {pid}")
+        })?;
+        log.line(&format!(
+            "mac-proof: eon-venus PID {pid} presented on Metal"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -3779,7 +3887,63 @@ mod tests {
     }
 
     #[test]
-    fn rune_preview_busy_command_runs_an_external_sleep_in_nushell() {
+    fn launch_requires_a_metal_frame_from_the_started_pid() {
+        let start = r#"{"v":2,"kind":"start","pid":17,"adapter":"software=false AdapterInfo { backend: Metal }"}"#;
+        let frame = r#"{"v":2,"kind":"frame","present_ns":1}"#;
+        let receipt = format!("{start}\n{frame}\n");
+        assert!(metal_presented(receipt.as_bytes(), 17));
+        assert!(!metal_presented(receipt.as_bytes(), 18));
+        assert!(!metal_presented(start.as_bytes(), 17));
+        assert!(!metal_presented(
+            receipt.replace("Metal", "Vulkan").as_bytes(),
+            17
+        ));
+    }
+
+    #[test]
+    fn launch_only_passes_an_absolute_timings_path_matching_stop() {
+        use std::ffi::OsStr;
+
+        let cwd = std::env::current_dir().unwrap();
+        for (environment, suffix) in [
+            (
+                Environment::Private,
+                "relative-out/scenario/launch-frames.jsonl",
+            ),
+            (Environment::User, "relative-out/launch-frames.jsonl"),
+        ] {
+            let mut scenario = Scenario::new(
+                PathBuf::from("/pkg"),
+                PathBuf::from("relative-out"),
+                environment,
+                false,
+            );
+            let normal = scenario.start_command(&["--no-anima"]).ok().unwrap();
+            assert!(
+                normal
+                    .get_envs()
+                    .all(|(k, _)| k != OsStr::new("EON_VENUS_FRAME_TIMINGS"))
+            );
+
+            scenario.launch_only = true;
+            let command = scenario.start_command(&["--no-anima"]).ok().unwrap();
+            let timings = command
+                .get_envs()
+                .find_map(|(k, v)| (k == OsStr::new("EON_VENUS_FRAME_TIMINGS")).then_some(v))
+                .flatten()
+                .map(PathBuf::from)
+                .expect("launch-only sets EON_VENUS_FRAME_TIMINGS");
+            assert!(
+                timings.is_absolute(),
+                "timings path must be absolute: {timings:?}"
+            );
+            assert_eq!(timings, scenario.launch_frames_path().ok().unwrap());
+            assert_eq!(timings, cwd.join(suffix));
+        }
+    }
+
+    #[test]
+    fn window_lifecycle_busy_command_runs_an_external_sleep_in_nushell() {
         let root = std::env::temp_dir().join(format!("mac-proof-busy-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         // The stand-in runs the script named by its argument, so the test never waits 60 seconds.
@@ -3813,25 +3977,60 @@ mod tests {
         let root = std::env::temp_dir().join(format!("mac-proof-reopen-{}", std::process::id()));
         let odd = root.join("eon test's");
         fs::create_dir_all(&odd).unwrap();
-        let (venus, sock) = (odd.join("venus-rune-candidate"), odd.join("eon.sock"));
+        let (venus, sock) = (odd.join("eon-venus"), odd.join("eon.sock"));
         fs::write(&venus, "#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\"\n").unwrap();
         fs::set_permissions(&venus, fs::Permissions::from_mode(0o755)).unwrap();
         let app = reopen_bundle(&root, &venus, &sock, 42).unwrap();
         let plist = fs::read_to_string(app.join("Contents/Info.plist")).unwrap();
         for key in [
-            "<key>CFBundleExecutable</key><string>venus-rune-candidate</string>",
+            "<key>CFBundleExecutable</key><string>eon-venus</string>",
             "<key>CFBundleIdentifier</key><string>org.yazelix.eon.test.reopen.42</string>",
             "<key>CFBundlePackageType</key><string>APPL</string>",
         ] {
             assert!(plist.contains(key), "{key} in {plist}");
         }
-        let exe = app.join("Contents/MacOS/venus-rune-candidate");
+        let exe = app.join("Contents/MacOS/eon-venus");
         assert_ne!(fs::metadata(&exe).unwrap().permissions().mode() & 0o100, 0);
         let out = Command::new(&exe).arg("--x").output().unwrap();
         let (venus, sock) = (venus.display(), sock.display());
         let want = format!("{venus}\n--workspace\n{sock}\n--x\n");
         assert_eq!(String::from_utf8_lossy(&out.stdout), want);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn window_lifecycle_uses_only_its_owned_generation_socket() {
+        let root = std::env::temp_dir().join(format!("mp-sock-{}", std::process::id()));
+        let window = root.join("w/0123abcd");
+        let generation = "g1-0123456789abcdef0123456789abcdef";
+        let generation_dir = window.join("generations").join(generation);
+        fs::create_dir_all(&generation_dir).unwrap();
+        let socket = generation_dir.join("eon.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert_eq!(
+            generation_socket(&window, generation).as_deref(),
+            Some(socket.as_path())
+        );
+        assert!(generation_socket(&window, "../wrong").is_none());
+
+        let presenter = |socket: &Path| Process {
+            pid: 2,
+            parent: 1,
+            command: format!(
+                "/nix/store/x/bin/.eon-venus-wrapped --workspace {} --supervised",
+                socket.display()
+            ),
+        };
+        assert!(lifecycle_presenter(&presenter(&socket), &window));
+        assert!(!lifecycle_presenter(
+            &presenter(&socket),
+            &root.join("w/89abcdef")
+        ));
+        assert!(!lifecycle_presenter(
+            &presenter(&window.join("eon.sock")),
+            &window
+        ));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -4338,7 +4537,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_adapter_uses_the_final_presenter_receipt() {
+    fn frame_adapter_uses_the_final_presenter_receipt() {
         let header =
             |pid| format!("{{\"v\":2,\"kind\":\"start\",\"pid\":{pid},\"adapter\":\"Metal\"}}\n");
         let (initial, attached, final_frames) = (header(10), header(20), header(30));
@@ -4368,7 +4567,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_focus_routes_ssh_and_short_circuits_without_mac_key_focus() {
+    fn reload_focus_routes_ssh_and_short_circuits_without_mac_key_focus() {
         for (hosted, key, want, expected) in [
             (false, false, true, &["activate"][..]),
             (true, false, false, &["System Events"][..]),
@@ -4376,7 +4575,7 @@ mod tests {
         ] {
             let mut calls = Vec::new();
             let mut waiting = RELOAD_TIMEOUT;
-            let focus = preview_focus(hosted, &mut waiting, |probe| {
+            let focus = reload_focus(hosted, &mut waiting, |probe| {
                 let (name, value) = match probe {
                     FocusProbe::Activate => ("activate", None),
                     FocusProbe::SystemEvents => ("System Events", Some(key)),
@@ -4391,7 +4590,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_focus_attributes_deadlines_and_missing_reports() {
+    fn reload_focus_attributes_deadlines_and_missing_reports() {
         const KEY: Result<Option<bool>, Failure> = Ok(Some(true));
         const TIMEOUT: Result<Option<bool>, Failure> = Err(Failure::Timeout);
         const UNFOCUSED: &str = "macOS reports Rune key while Eon reports focus false";
@@ -4403,7 +4602,7 @@ mod tests {
             (vec![KEY, Ok(None), TIMEOUT], MISSING),
         ] {
             let (mut waiting, mut replies) = (RELOAD_TIMEOUT, replies.into_iter());
-            let poll = || preview_focus(true, &mut waiting, |_| replies.next().unwrap());
+            let poll = || reload_focus(true, &mut waiting, |_| replies.next().unwrap());
             let result = std::iter::repeat_with(poll)
                 .take(2)
                 .find(|result| !matches!(result, Ok(false)))
@@ -4414,7 +4613,7 @@ mod tests {
     }
 
     #[test]
-    fn rune_preview_helpers_validate_reload_focus_and_geometry() {
+    fn window_lifecycle_helpers_validate_reload_focus_and_geometry() {
         assert!(is_reload_focus_refusal(&json!({
             "error": {"code": "reload-refused", "detail": "window is not focused"}
         })));
@@ -4425,16 +4624,24 @@ mod tests {
         ] {
             assert!(!is_reload_focus_refusal(&not_focus), "{not_focus}");
         }
-        assert!(check_preview_reload(
-            &json!({"window": "0123abcd", "accepted": true, "venus": "/nix/store/x/bin/venus-rune-candidate"}),
-            "0123abcd"
-        ).is_ok());
+        let venus = "/nix/store/x/bin/eon-venus";
+        assert!(
+            check_lifecycle_reload(
+                &json!({"window": "0123abcd", "accepted": true, "venus": venus}),
+                "0123abcd",
+                venus
+            )
+            .is_ok()
+        );
         for bad in [
-            json!({"window": "deadbeef", "accepted": true, "venus": "/nix/store/x/bin/venus-rune-candidate"}),
-            json!({"window": "0123abcd", "accepted": false, "venus": "/nix/store/x/bin/venus-rune-candidate"}),
-            json!({"window": "0123abcd", "accepted": true, "venus": "/nix/store/x/bin/eon-venus"}),
+            json!({"window": "deadbeef", "accepted": true, "venus": venus}),
+            json!({"window": "0123abcd", "accepted": false, "venus": venus}),
+            json!({"window": "0123abcd", "accepted": true, "venus": "/nix/store/y/bin/eon-venus"}),
         ] {
-            assert!(check_preview_reload(&bad, "0123abcd").is_err(), "{bad}");
+            assert!(
+                check_lifecycle_reload(&bad, "0123abcd", venus).is_err(),
+                "{bad}"
+            );
         }
         for bad in [
             "", "default", "w_1-a", ".", "..", "../x", "a/b", "-x", "a b",
@@ -4574,7 +4781,7 @@ mod tests {
         let rt = s.runtime.display();
         let ps = parse_processes(
             &format!(
-                "501 20 1 /x/venus-rune-candidate {rt}/w/0123abcd/s\n501 21 1 /x/venus-rune-candidate /o/s\n"
+                "501 20 1 /x/eon-venus --workspace {rt}/w/0123abcd/generations/g1-0123456789abcdef0123456789abcdef/eon.sock\n501 21 1 /x/eon-venus --workspace /o/s\n"
             ),
             "501",
         );

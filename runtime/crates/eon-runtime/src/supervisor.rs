@@ -203,9 +203,6 @@ pub(super) struct LaunchOptions {
     pub(super) directory: Option<PathBuf>,
     /// `--no-anima`: skip the startup Anima.
     pub(super) no_anima: bool,
-    /// `eon window new --rune-preview`: present with the Rune preview client (eon-yp6vg.7.4,
-    /// removed by eon-yp6vg.54).
-    pub(super) rune_preview: bool,
 }
 
 /// Full Eon's application ID and decorations: every full-Eon launch passes
@@ -902,23 +899,57 @@ struct PresentationProcess {
     focus: NativeFocus,
 }
 
+enum PresentationStartError {
+    /// Eon Desktop could not be spawned or wired before startup admission.
+    Launch(String),
+    /// Eon Desktop started, then failed or timed out during startup admission.
+    Admission(String),
+}
+
+impl PresentationStartError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Launch(error) | Self::Admission(error) => error,
+        }
+    }
+}
+
 impl PresentationProcess {
     /// Starts Venus and names it to `sessions` before it can learn of them
     /// (EON-C11).
     fn start(
-        mut command: Command,
+        command: Command,
         admission: bool,
         snapshot: Option<Snapshot>,
         timeout: Duration,
         sessions: &mut [RunningSession],
         log: &Arc<DiagnosticLog>,
     ) -> Result<Self, String> {
+        Self::start_checked(command, admission, snapshot, timeout, sessions, log)
+            .map_err(PresentationStartError::into_message)
+    }
+
+    fn start_checked(
+        mut command: Command,
+        admission: bool,
+        snapshot: Option<Snapshot>,
+        timeout: Duration,
+        sessions: &mut [RunningSession],
+        log: &Arc<DiagnosticLog>,
+    ) -> Result<Self, PresentationStartError> {
         let deadline = Instant::now() + timeout;
-        let (control, input) = UnixStream::pair()
-            .map_err(|error| format!("cannot create Eon Desktop presentation control: {error}"))?;
+        let (control, input) = UnixStream::pair().map_err(|error| {
+            PresentationStartError::Launch(format!(
+                "cannot create Eon Desktop presentation control: {error}"
+            ))
+        })?;
         command
             .stdout(Stdio::from(OwnedFd::from(input.try_clone().map_err(
-                |error| format!("cannot create Eon Desktop presentation return channel: {error}"),
+                |error| {
+                    PresentationStartError::Launch(format!(
+                        "cannot create Eon Desktop presentation return channel: {error}"
+                    ))
+                },
             )?)))
             .env(
                 "EON_VENUS_PRESENTATION_CONTROL",
@@ -935,9 +966,9 @@ impl PresentationProcess {
         }
         let executable = PathBuf::from(command.get_program());
         let arguments = command.get_args().map(OsStr::to_owned).collect();
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("cannot launch Eon Desktop: {error}"))?;
+        let mut child = command.spawn().map_err(|error| {
+            PresentationStartError::Launch(format!("cannot launch Eon Desktop: {error}"))
+        })?;
         // Command retains its Stdio handles; release them so child exit yields EOF.
         drop(command);
         log.record(&format!("Eon Desktop started: pid {}", child.id()));
@@ -964,10 +995,9 @@ impl PresentationProcess {
             reported: false,
             focus: NativeFocus::default(),
         };
-        process.relay = Some(
-            log.relay(stderr)
-                .map_err(|error| format!("cannot relay Eon Desktop diagnostics: {error}"))?,
-        );
+        process.relay = Some(log.relay(stderr).map_err(|error| {
+            PresentationStartError::Launch(format!("cannot relay Eon Desktop diagnostics: {error}"))
+        })?);
         name_presentation(sessions, name, true, log);
         if admission {
             let not_ready = || format!("Venus was not ready within {timeout:?}");
@@ -1039,7 +1069,9 @@ impl PresentationProcess {
             })();
             if let Err(error) = result {
                 stop(&mut process.child);
-                return Err(format!("cannot admit Eon Desktop presentation: {error}"));
+                return Err(PresentationStartError::Admission(format!(
+                    "cannot admit Eon Desktop presentation: {error}"
+                )));
             }
         }
         bound_io(
@@ -1048,7 +1080,11 @@ impl PresentationProcess {
                 .control
                 .set_write_timeout(Some(Duration::from_millis(250))),
         )
-        .map_err(|error| format!("cannot bound Eon Desktop presentation control: {error}"))?;
+        .map_err(|error| {
+            PresentationStartError::Admission(format!(
+                "cannot bound Eon Desktop presentation control: {error}"
+            ))
+        })?;
         Ok(process)
     }
 
@@ -1154,17 +1190,6 @@ pub(super) fn prepare_configuration(path: &Path) -> Result<(), String> {
         .map_err(|error| format!("cannot create {}: {error}", path.display()))
 }
 
-/// The client the window of generation directory `runtime` presents with when no
-/// reload chose one (`Inputs::window_venus`), and whether it is the Rune preview
-/// client, which always needs startup admission (eon-yp6vg.7.4).
-fn own_venus<'a>(inputs: &'a Inputs, runtime: &Path) -> Result<(&'a Path, bool), String> {
-    let root = runtime.parent().and_then(Path::parent).unwrap_or(runtime);
-    Ok((
-        inputs.window_venus(root)?,
-        super::windows::rune_preview(root),
-    ))
-}
-
 pub(super) fn runtime_directory(product: &str) -> PathBuf {
     if product == "eon"
         && let Some(root) = nonempty_environment_path("EON_WINDOW_RUNTIME_DIR")
@@ -1263,7 +1288,7 @@ fn supervise(
     crate::fixtures::assert_not_update_validator("supervisor launch resources");
     let build = current_generation(inputs)?;
     // Before any terminal starts, so a refusal ends nothing.
-    let (venus, preview) = own_venus(inputs, runtime)?;
+    let venus = &inputs.venus;
     let retained_identity = if mode == LaunchMode::Workspace {
         let identity = Identity::read(runtime)?;
         if let Some(identity) = &identity {
@@ -1349,7 +1374,7 @@ fn supervise(
             attention.recover(session.run_id());
         }
     }
-    let scrollback = Snapshots::adopt(
+    let mut scrollback = Snapshots::adopt(
         runtime,
         sessions.iter().map(|session| session.id.as_str()),
         log,
@@ -1480,7 +1505,7 @@ fn supervise(
         }
         command
     };
-    let admitted = if sessions.is_empty() || terminal.requires_startup_admission() || preview {
+    let admitted = {
         let snapshot = if mode == LaunchMode::Workspace {
             let workspaces = if sessions.is_empty() && !recovered_pair {
                 WorkspaceSet::registered_pending(
@@ -1549,19 +1574,37 @@ fn supervise(
         } else {
             None
         };
-        Some(
-            PresentationProcess::start(
-                initial_venus(),
-                true,
-                snapshot,
-                PRESENTATION_ADMISSION_TIMEOUT,
-                &mut sessions,
-                log,
-            )
-            .map_err(&startup_error)?,
-        )
-    } else {
-        None
+        match PresentationProcess::start_checked(
+            initial_venus(),
+            true,
+            snapshot,
+            PRESENTATION_ADMISSION_TIMEOUT,
+            &mut sessions,
+            log,
+        ) {
+            Ok(venus) => venus,
+            Err(PresentationStartError::Admission(error)) => {
+                // Any sessions already present here were recovered from surviving Orbit runs;
+                // a refused Venus admission (e.g. missing Wayland display or GPU init failure)
+                // must leave them and their live state intact (EON-C11/EON-C15).
+                return Err(startup_error(error));
+            }
+            Err(PresentationStartError::Launch(mut error)) => {
+                if let Err(cleanup) = stop_managed_sessions(&mut sessions, SESSION_CLEANUP_TIMEOUT)
+                {
+                    error.push_str(&format!("; cannot roll back terminals: {cleanup}"));
+                }
+                retain_popup_files(
+                    &mut scrollback,
+                    &mut editor_sockets,
+                    &sessions,
+                    Instant::now(),
+                    log,
+                );
+                scrollback.remove_empty_root();
+                return Err(startup_error(error));
+            }
+        }
     };
     let mut initial_child = if sessions.is_empty() {
         child.to_vec()
@@ -1623,7 +1666,7 @@ fn supervise(
                             &mut editor_sockets,
                             operation,
                             PairStart::Fresh(startup_animation),
-                            admitted.as_ref().and_then(|venus| venus.name),
+                            admitted.name,
                         )
                     },
                 )
@@ -1701,49 +1744,7 @@ fn supervise(
         inputs,
         false,
     );
-    let presentation = if startup_failed {
-        drop(admitted);
-        drop(display);
-        Ok(None)
-    } else {
-        match admitted {
-            Some(venus) => Ok(Some(venus)),
-            None => PresentationProcess::start(
-                initial_venus(),
-                false,
-                None,
-                PRESENTATION_ADMISSION_TIMEOUT,
-                &mut state.sessions,
-                log,
-            )
-            .map(Some),
-        }
-    };
-    state.venus = match presentation {
-        Ok(venus) => venus,
-        Err(error) => {
-            let session_cleanup =
-                stop_managed_sessions(&mut state.sessions, SESSION_CLEANUP_TIMEOUT);
-            // A recovered Scrollback editor that stopped leaves no snapshot.
-            state.retain_popup_files(Instant::now());
-            state.scrollback.remove_empty_root();
-            state.failed_starts.reap(log);
-            let mut errors = vec![error];
-            if let Err(cleanup) = session_cleanup {
-                errors.push(format!("cannot roll back terminals: {cleanup}"));
-            }
-            let error = startup_error(errors.join("; "));
-            if state.failed_starts.is_empty() {
-                drop(update_listener);
-                drop(control_listener);
-                return Err(error);
-            }
-            log.note(&error);
-            state.stopping = Some(StopReason::BootstrapFailure);
-            state.initial_status = Some(1);
-            None
-        }
-    };
+    state.venus = (!startup_failed).then_some(admitted);
     // Terminals started after an admitted Venus spawned.
     state.name_presentation(true, None);
 
@@ -1933,6 +1934,25 @@ fn service(
     state.retain_popup_files(Instant::now());
     state.scrollback.remove_empty_root();
     status
+}
+
+fn retain_popup_files(
+    scrollback: &mut Snapshots,
+    editor_sockets: &mut Sockets,
+    sessions: &[RunningSession],
+    now: Instant,
+    log: &DiagnosticLog,
+) {
+    scrollback.retain(
+        |terminal, uncertain| {
+            sessions
+                .iter()
+                .any(|session| session.id == terminal && !session.is_finished())
+                || uncertain.is_some_and(sessions::launch_record_remains)
+        },
+        log,
+    );
+    editor_sockets.retain(sessions, now, log);
 }
 
 fn await_initial_registration(
@@ -2558,17 +2578,13 @@ impl SupervisorState {
 
     /// Removes private popup files after their terminals end (EON-C10).
     fn retain_popup_files(&mut self, now: Instant) {
-        let sessions = &self.sessions;
-        self.scrollback.retain(
-            |terminal, uncertain| {
-                sessions
-                    .iter()
-                    .any(|session| session.id == terminal && !session.is_finished())
-                    || uncertain.is_some_and(sessions::launch_record_remains)
-            },
+        retain_popup_files(
+            &mut self.scrollback,
+            &mut self.editor_sockets,
+            &self.sessions,
+            now,
             &self.log,
         );
-        self.editor_sockets.retain(sessions, now, &self.log);
     }
 
     fn reap_visits(&mut self) {
@@ -4028,14 +4044,7 @@ fn reload_presentation(
     let mut rollback = venus_process_command(inputs, &previous, config, LaunchMode::Workspace);
     rollback.args(&accepted.arguments);
     // Both launch paths use flags resolved by this supervisor.
-    let (own, preview) =
-        own_venus(inputs, runtime).map_err(|detail| failure("reload-refused", detail))?;
-    if preview && target.file_name() != own.file_name() {
-        return Err(failure(
-            "reload-refused",
-            "this Rune preview window reloads only its Rune preview client; nothing replaced",
-        ));
-    }
+    let own = inputs.venus.as_path();
     let fallback = (previous != own).then(|| {
         let mut command = venus_process_command(inputs, own, config, LaunchMode::Workspace);
         command.args(&accepted.arguments);
@@ -4604,8 +4613,7 @@ fn dispatch_registered_request(
                     Some(&state.log),
                 )?;
                 let bar = window_bar(mode, config, inputs, Some(&state.log))?;
-                let (own, preview) = own_venus(inputs, runtime)?;
-                let venus = state.venus_path.as_deref().unwrap_or(own);
+                let venus = state.venus_path.as_deref().unwrap_or(&inputs.venus);
                 let command = venus_command(
                     inputs,
                     venus,
@@ -4634,7 +4642,7 @@ fn dispatch_registered_request(
                 state.venus = Some(
                     PresentationProcess::start(
                         command,
-                        terminal.requires_startup_admission() || preview,
+                        true,
                         state.workspace_snapshot(),
                         PRESENTATION_ADMISSION_TIMEOUT,
                         &mut state.sessions,
@@ -5676,6 +5684,8 @@ mod tests {
         )
         .unwrap()
     }
+
+    const ADMITTED_VENUS: &str = "#!/bin/sh\nprintf ready-v1\nexec cat >/dev/null\n";
 
     #[cfg(target_os = "linux")]
     fn ready_focus() -> String {
@@ -7242,7 +7252,7 @@ mod tests {
             if case == "permissions" {
                 fs::set_permissions(&registry_root, fs::Permissions::from_mode(0o755)).unwrap();
             }
-            script(&root.join("venus"), "#!/bin/sh\nexec cat >/dev/null\n");
+            script(&root.join("venus"), ADMITTED_VENUS);
             let mut inputs = crate::fixtures::inputs();
             inputs.orbit = std::env::var_os("ORBIT_BIN").unwrap().into();
             let log = DiagnosticLog::open_in(Ok(root.join("orbit-logs")), &generation, "eon");
@@ -7430,6 +7440,215 @@ mod tests {
             if case == "permissions" {
                 assert_eq!(fs::metadata(&registry_root).unwrap().mode() & 0o7777, 0o755);
             }
+        }
+    }
+
+    #[test]
+    fn refused_venus_admission_preserves_recovered_terminals_for_later_attach() {
+        use crate::control;
+        use rustix::process::test_kill_process;
+
+        struct ReapOnDrop(Vec<i32>);
+        impl Drop for ReapOnDrop {
+            fn drop(&mut self) {
+                for &raw in &self.0 {
+                    if let Some(pid) = Pid::from_raw(raw) {
+                        let _ = kill_process(pid, Signal::KILL);
+                        let _ = rustix::process::waitpid(
+                            Some(pid),
+                            rustix::process::WaitOptions::empty(),
+                        );
+                    }
+                }
+            }
+        }
+
+        let root = TempDir::private();
+        let mut inputs = crate::fixtures::inputs();
+        inputs.orbit = std::env::var_os("ORBIT_BIN").unwrap().into();
+        let generation = current_generation(&inputs).unwrap();
+        let runtime = root.join("a").join(&generation);
+        prepare_runtime(&runtime).unwrap();
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        super::record_launcher(&inputs, &runtime).unwrap();
+        let log = DiagnosticLog::open_in(Ok(root.join("orbit-logs")), &generation, "eon");
+
+        let mut cleanup = ReapOnDrop(Vec::new());
+        let mut expected = Vec::new();
+        for number in [1usize, 2usize] {
+            let endpoint = crate::workspace::terminal_endpoint(&runtime, number);
+            let marker = root.join(format!("pty-{number}.pid"));
+            let script_cmd = format!(
+                "printf 'recovered-pty-{number}:%s\\n' \"$$\" && printf '%s' \"$$\" > '{}' && exec sleep 60",
+                marker.display()
+            );
+            let live = super::start_orbit(
+                &inputs,
+                &root,
+                &endpoint,
+                &format!("terminal-{number}"),
+                &generation,
+                &root,
+                &["sh".into(), "-c".into(), script_cmd.into()],
+                None,
+                &log,
+                Instant::now() + Duration::from_secs(5),
+                &mut sessions::FailedStarts::default(),
+                &mut sessions::sleep_until,
+            )
+            .unwrap();
+            let orbit = orbit_pid(&live);
+            cleanup.0.push(orbit);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let shell_pid = loop {
+                if let Ok(text) = fs::read_to_string(&marker)
+                    && let Ok(pid) = text.trim().parse::<i32>()
+                {
+                    break pid;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "terminal-{number} never wrote its PTY pid"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            sessions::tests::release_lease(live);
+            expected.push((number, endpoint, orbit, shell_pid));
+        }
+
+        let spawn_supervisor = || {
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "supervisor::tests::c38_supervisor_startup_process",
+                    "--nocapture",
+                ])
+                .env("EON_C38_STARTUP_ROOT", &root)
+                .env("HOME", &root)
+                .env("EON_C38_GENERATION", &generation)
+                .env("XDG_STATE_HOME", root.join("state"))
+                .env("EON_RUNTIME_DIR", root.join("runtime"))
+                .current_dir(&root)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+
+        // First replacement supervisor: Venus fails startup admission.
+        script(
+            &root.join("venus"),
+            "#!/bin/sh\necho 'missing Wayland display' >&2\nexit 1\n",
+        );
+        let output = spawn_supervisor().wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let failure = fs::read_to_string(root.join("startup-result")).unwrap();
+        assert!(
+            failure.contains("cannot admit Eon Desktop presentation"),
+            "expected startup admission refusal, got: {failure}"
+        );
+        assert!(
+            runtime.join("identity").exists(),
+            "generation identity must survive refused admission"
+        );
+        for &(number, ref endpoint, orbit, shell_pid) in &expected {
+            assert!(
+                test_kill_process(Pid::from_raw(orbit).unwrap()).is_ok(),
+                "terminal-{number} Orbit PID {orbit} died on refused admission"
+            );
+            assert!(
+                test_kill_process(Pid::from_raw(shell_pid).unwrap()).is_ok(),
+                "terminal-{number} PTY shell PID {shell_pid} died on refused admission"
+            );
+            assert!(
+                endpoint.exists(),
+                "terminal-{number} endpoint disappeared on refused admission"
+            );
+        }
+
+        // Second replacement supervisor: Venus admits and recovers the exact same PTYs and text.
+        script(&root.join("venus"), ADMITTED_VENUS);
+        let mut child = spawn_supervisor();
+        let socket = runtime.join("eon.sock");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let snapshot = loop {
+            if socket.exists()
+                && let Ok(control::ControlResponse::Workspace(super::Response::Snapshot(snapshot))) =
+                    control::send_action(&socket, Action::Workspace(WorkspaceAction::Inspect))
+                && snapshot.tabs.iter().flat_map(|tab| tab.panes()).count() == 2
+            {
+                break snapshot;
+            }
+            if Instant::now() >= deadline || child.try_wait().unwrap().is_some() {
+                let _ = child.kill();
+                let output = child.wait_with_output().unwrap();
+                panic!(
+                    "second supervisor did not recover terminals: {} {}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let panes: Vec<_> = snapshot.tabs.iter().flat_map(|tab| tab.panes()).collect();
+        for &(number, ref endpoint, orbit, shell_pid) in &expected {
+            let session = format!("terminal-{number}");
+            let pane = panes
+                .iter()
+                .find(|pane| pane.session == session)
+                .unwrap_or_else(|| panic!("missing recovered {session} in {panes:?}"));
+            assert_eq!(pane.endpoint, endpoint.as_os_str().as_encoded_bytes());
+            assert!(
+                test_kill_process(Pid::from_raw(orbit).unwrap()).is_ok(),
+                "recovered {session} Orbit PID {orbit} is no longer live"
+            );
+            assert!(
+                test_kill_process(Pid::from_raw(shell_pid).unwrap()).is_ok(),
+                "recovered {session} PTY shell PID {shell_pid} is no longer live"
+            );
+            let want = format!("recovered-pty-{number}:{shell_pid}");
+            let read_deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Ok(control::ControlResponse::Workspace(super::Response::Text(text))) =
+                    control::send_action(
+                        &socket,
+                        Action::ReadTerminal {
+                            target: pane.id.clone(),
+                        },
+                    )
+                    && text.text.contains(&want)
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < read_deadline,
+                    "recovered {session} did not contain {want:?}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let stopped =
+            control::send_stop_on(UnixStream::connect(&socket).unwrap(), &generation).unwrap();
+        assert!(matches!(
+            stopped,
+            control::StopAnswer::Reply(eon_workspace_protocol::stop::Reply::Stopped { .. })
+        ));
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for raw in cleanup.0.drain(..) {
+            let _ = rustix::process::waitpid(
+                Some(Pid::from_raw(raw).unwrap()),
+                rustix::process::WaitOptions::empty(),
+            );
         }
     }
 
@@ -10495,7 +10714,7 @@ mod tests {
         let root = TempDir::private();
         let mut inputs = crate::fixtures::inputs();
         inputs.venus = root.join("fake-venus");
-        script(&inputs.venus, "#!/bin/sh\nexec cat >/dev/null\n");
+        script(&inputs.venus, ADMITTED_VENUS);
         let (first, mut peer1, _) = sessions::tests::tombstoned_session(&root, 1, NaturalExit);
         let (second, mut peer2, _) = sessions::tests::tombstoned_session(&root, 2, NaturalExit);
         let s1 = Session {
@@ -11945,7 +12164,7 @@ rows = 30
             let terminal =
                 crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
                     .unwrap();
-            assert!(terminal.requires_startup_admission());
+
             for mode in [LaunchMode::Workspace, LaunchMode::Terminal] {
                 let command = venus_command(
                     &inputs,
@@ -12004,7 +12223,6 @@ rows = 30
                     args.windows(2)
                         .any(|pair| pair == ["--cursor-trail-duration-v1", expected])
                 );
-                assert!(!terminal.requires_startup_admission());
             }
         }
 
@@ -12012,7 +12230,7 @@ rows = 30
         let terminal =
             crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
                 .unwrap();
-        assert!(!terminal.requires_startup_admission());
+
         assert!(
             venus_command(
                 &inputs,
@@ -12198,7 +12416,6 @@ rows = 30
                     value.filter(|_| mode == LaunchMode::Workspace)
                 );
             }
-            assert_eq!(terminal.requires_startup_admission(), value.is_some());
         }
         // Like cursor-trail colors, invalid strings must reach Venus's parser through
         // startup admission, before the runtime creates any fresh terminal.
@@ -12211,10 +12428,6 @@ rows = 30
             let terminal =
                 crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
                     .unwrap();
-            assert!(
-                terminal.requires_startup_admission(),
-                "{value} bypasses Venus validation"
-            );
             let command = venus_command(
                 &inputs,
                 &inputs.venus,

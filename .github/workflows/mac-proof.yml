@@ -7,13 +7,17 @@ on:
         description: Commit to prove (the dispatched branch's head when empty)
         required: false
         default: ''
+      smoke_only:
+        description: Prove a packaged Rune window presents on Metal
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 # A newer dispatch replaces the running proof on the same ref.
 concurrency:
-  group: eon-mac-proof-${{ github.ref }}
+  group: eon-mac-proof-${{ github.ref }}-${{ inputs.smoke_only && 'smoke' || 'full' }}
   cancel-in-progress: true
 
 jobs:
@@ -31,9 +35,32 @@ jobs:
         with:
           # Only unsandboxed Darwin builds are proved; eon-zuou owns sandboxed builds.
           extra_nix_config: sandbox = false
+      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866
+        with:
+          name: eon-yazelix
+          skipPush: true
+
+      - name: Stage smoke packages
+        if: inputs.smoke_only
+        run: |
+          nix build .#packages.aarch64-darwin.default --out-link "$RUNNER_TEMP/eon-smoke"
+          nix build .#packages.aarch64-darwin.mac-proof --out-link "$RUNNER_TEMP/mac-proof-bin"
+          jq --exit-status --arg rev "$(git rev-parse HEAD)" \
+            '.revision == $rev and .attribute == "packages.aarch64-darwin.default"' \
+            "$RUNNER_TEMP/eon-smoke/share/eon-source-receipt.json"
+          printf 'Smoke packages ready at %s for %s\n' "$(date -u +%FT%TZ)" "$(git rev-parse HEAD)"
+
+      - name: Check packaged Rune launch
+        if: inputs.smoke_only
+        timeout-minutes: 10
+        run: |
+          "$RUNNER_TEMP/mac-proof-bin/bin/mac-proof" scenario \
+            --package "$RUNNER_TEMP/eon-smoke" --out "$RUNNER_TEMP/mac-proof" \
+            --launch-only --timeout 4m
 
       # The run's limit leaves time inside the job's for setup and the upload.
       - name: Run the harness
+        if: '!inputs.smoke_only'
         run: nix run .#mac-proof -- run --out "$RUNNER_TEMP/mac-proof" --timeout 320m
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

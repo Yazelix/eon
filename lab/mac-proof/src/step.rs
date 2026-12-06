@@ -239,6 +239,7 @@ struct Record {
 pub struct Runner {
     evidence: PathBuf,
     dry_run: bool,
+    pub require_all: bool,
     /// No step runs past this.
     end: Instant,
     records: Vec<Record>,
@@ -252,6 +253,7 @@ impl Runner {
         Ok(Runner {
             evidence: evidence.to_owned(),
             dry_run,
+            require_all: false,
             end: Instant::now() + limit,
             records: Vec::new(),
             identity: Vec::new(),
@@ -390,7 +392,11 @@ impl Runner {
     pub fn write(&self, complete: bool) -> io::Result<bool> {
         let identity = &self.identity;
         let passed = self.records.iter().all(|record| {
-            record.status.accepted() || (record.status == Status::Skipped && record.for_yu)
+            if self.require_all {
+                record.status == Status::Pass || (self.dry_run && record.status == Status::Planned)
+            } else {
+                record.status.accepted() || (record.status == Status::Skipped && record.for_yu)
+            }
         });
         let result = match (complete, passed) {
             (false, _) => "incomplete",

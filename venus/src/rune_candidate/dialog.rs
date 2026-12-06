@@ -615,6 +615,11 @@ pub(crate) fn test_font() -> (crate::FontSetup, Font) {
         std::env::var_os("EON_VENUS_FONT_DIRS").as_deref(),
     )
     .unwrap();
+    if let Some(path) = std::env::var_os("EON_VENUS_TEST_SANS_FONT") {
+        setup
+            .set_header_font_file(std::path::Path::new(&path))
+            .unwrap();
+    }
     let font = setup.rune_dialog_font().unwrap();
     (setup, font)
 }

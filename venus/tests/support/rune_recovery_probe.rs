@@ -33,9 +33,7 @@ pub(super) fn presented(host: &mut Host, target: FrameTarget, identity: Presenta
         return;
     }
     let attachment = host.app.terminal.model.image_attachment().unwrap();
-    let NativeWindow::Rune(window) = &host.app.window.as_ref().unwrap().native else {
-        unreachable!();
-    };
+    let window = &host.app.window.as_ref().unwrap().native;
     let window = std::ptr::from_ref(window.as_ref()) as usize;
     let previous = probe.last;
     if previous.is_some_and(|(initial, _, _)| initial == target) {

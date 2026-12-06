@@ -7,18 +7,20 @@ use crate::{
     },
 };
 use accesskit::{
-    Action, ActivationHandler, Node, NodeId, Orientation, Rect, Role, TextDirection, TextPosition,
-    TextSelection, TreeId, TreeInfo, TreeUpdate,
+    Action, Node, NodeId, Orientation, Rect, Role, TextDirection, TextPosition, TextSelection,
+    TreeId, TreeInfo, TreeUpdate,
 };
-use accesskit_winit::Adapter;
 use std::{
     collections::{HashMap, HashSet},
     hash::Hash,
-    sync::{Arc, Mutex, MutexGuard},
 };
 use winit::dpi::PhysicalSize;
+#[cfg(test)]
+use {
+    accesskit::ActivationHandler,
+    std::sync::{Arc, Mutex, MutexGuard},
+};
 
-#[cfg(feature = "candidate-rune")]
 use rune::El;
 
 const WINDOW: NodeId = NodeId(0);
@@ -836,7 +838,6 @@ impl Snapshot {
         self.title = if title.is_empty() { "Venus" } else { title }.into();
     }
 
-    #[cfg(feature = "candidate-rune")]
     pub(crate) fn rune(detect_local_hosts: bool) -> Self {
         Self {
             rune: true,
@@ -845,7 +846,6 @@ impl Snapshot {
         }
     }
 
-    #[cfg(feature = "candidate-rune")]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn rune_update(
         &mut self,
@@ -871,7 +871,6 @@ impl Snapshot {
         self.tree()
     }
 
-    #[cfg(feature = "candidate-rune")]
     pub(crate) fn rune_view(&self, tree: &TreeUpdate, scale: f32) -> El {
         let projection = Projection {
             nodes: tree.nodes.iter().map(|(id, node)| (*id, node)).collect(),
@@ -886,7 +885,6 @@ impl Snapshot {
             .children(projection.children(projection.nodes[&WINDOW], [0.0; 2]))
     }
 
-    #[cfg(feature = "candidate-rune")]
     pub(crate) fn rune_key(&self, id: NodeId) -> String {
         let selection = self
             .workspace
@@ -1048,10 +1046,12 @@ impl Snapshot {
 }
 
 /// Direct activation callback that always returns the latest derived scene input.
+#[cfg(test)]
 pub struct Activation {
     snapshot: Arc<Mutex<Snapshot>>,
 }
 
+#[cfg(test)]
 impl ActivationHandler for Activation {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
         Some(lock(&self.snapshot).tree())
@@ -1059,10 +1059,12 @@ impl ActivationHandler for Activation {
 }
 
 /// Latest accessibility input derived from the accepted scene, shared only for activation.
+#[cfg(test)]
 pub struct Accessibility {
     snapshot: Arc<Mutex<Snapshot>>,
 }
 
+#[cfg(test)]
 impl Accessibility {
     #[must_use]
     pub fn new(size: PhysicalSize<u32>, detect_local_hosts: bool) -> Self {
@@ -1076,11 +1078,6 @@ impl Accessibility {
 
     /// The dialog the tree last described.
     #[must_use]
-    pub fn dialog(&self) -> Option<DialogScene> {
-        lock(&self.snapshot).dialog.clone()
-    }
-
-    #[must_use]
     pub fn activation(&self) -> Activation {
         Activation {
             snapshot: Arc::clone(&self.snapshot),
@@ -1091,7 +1088,6 @@ impl Accessibility {
     /// Update the snapshot for synchronous activation and publish to an active adapter.
     pub fn update(
         &self,
-        adapter: Option<&mut Adapter>,
         scene: Option<&Scene>,
         workspace: Option<&WorkspaceScene>,
         dialog: Option<&DialogScene>,
@@ -1118,25 +1114,6 @@ impl Accessibility {
                 scene.map_or_else(AccessibleText::default, Scene::accessible_content);
             snapshot.set_links(scene, link_generation);
         }
-        if let Some(adapter) = adapter {
-            adapter.update_if_active(|| lock(&self.snapshot).tree());
-        }
-    }
-
-    pub fn present_links(
-        &self,
-        adapter: &mut Adapter,
-        scene: Option<&Scene>,
-        generation: Option<u64>,
-    ) {
-        if lock(&self.snapshot).link_identity == link_identity(scene, generation) {
-            return;
-        }
-        adapter.update_if_active(|| {
-            let mut snapshot = lock(&self.snapshot);
-            snapshot.set_links(scene, generation);
-            snapshot.tree()
-        });
     }
 
     #[must_use]
@@ -1344,13 +1321,13 @@ fn text_run(
     node
 }
 
+#[cfg(test)]
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-#[cfg(feature = "candidate-rune")]
 struct Projection<'a> {
     nodes: HashMap<NodeId, &'a Node>,
     snapshot: &'a Snapshot,
@@ -1358,7 +1335,6 @@ struct Projection<'a> {
     scale: f32,
 }
 
-#[cfg(feature = "candidate-rune")]
 fn property<T>(element: El, value: Option<T>, set: impl FnOnce(El, T) -> El) -> El {
     match value {
         Some(value) => set(element, value),
@@ -1366,7 +1342,6 @@ fn property<T>(element: El, value: Option<T>, set: impl FnOnce(El, T) -> El) -> 
     }
 }
 
-#[cfg(feature = "candidate-rune")]
 impl Projection<'_> {
     fn children<'a>(&'a self, parent: &'a Node, origin: [f64; 2]) -> impl Iterator<Item = El> + 'a {
         parent
@@ -3825,7 +3800,6 @@ mod tests {
         assert_ne!(first_link, second_link);
         assert_eq!(snapshot.action_target(first_link, Action::Click), None);
 
-        #[cfg(feature = "candidate-rune")]
         {
             let mut scoped = Snapshot::rune(true);
             let metrics = CellMetrics::for_scale(1.0);
@@ -4129,7 +4103,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "candidate-rune")]
     fn assert_rune_projection(snapshot: Snapshot, mut specs: TreeUpdate, scale: f32) {
         use accesskit_consumer::{FilterResult, common_filter};
         for (id, node) in &mut specs.nodes {
@@ -4377,7 +4350,6 @@ mod tests {
             assert_eq!(node(&update, PANE_PANEL).children().first(), Some(&pane));
             assert_eq!(update.focus, pane);
 
-            #[cfg(feature = "candidate-rune")]
             for (scene, clicked) in [(&workspace, true), (&fully_clipped, false)] {
                 let mut scoped = Snapshot::rune(true);
                 let specs = scoped.rune_update(
@@ -4715,7 +4687,6 @@ mod tests {
             22,
             "hidden rows remain addressable"
         );
-        #[cfg(feature = "candidate-rune")]
         {
             snapshot.rune = true;
             assert_rune_projection(snapshot.clone(), snapshot.tree(), 1.0);

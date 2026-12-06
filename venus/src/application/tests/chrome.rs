@@ -753,6 +753,84 @@ pub(super) fn stack_snapshot(columns: &[&[&str]]) -> Snapshot {
 }
 
 #[test]
+fn pane_actions_wait_for_selection_and_cancel_on_local_input() {
+    use crate::application::rune_host::headings::HeadingTarget;
+    use winit::keyboard::ModifiersState;
+
+    let initial = stack_snapshot(&[&["p1", "p2"]]);
+    let mut selected = initial.clone();
+    selected.tabs[0].selected_pane = Some("p2".into());
+    selected.tabs[0].columns[0].expanded = "p2".into();
+    let args = crate::launch::launch_arguments(["orbit.sock".into()], None).unwrap();
+    let mut app = Application::new(args, EventSink(Arc::new(|_| true)));
+    super::install_noop_window(&mut app);
+    let (workspace, queued) = WorkspaceTransport::capture();
+    app.workspace_transport = Some(workspace);
+    let apply = |app: &mut Application, snapshot: &Snapshot| {
+        let _orbit = Transport::capture_next();
+        app.handle_workspace(WorkspaceEvent::Response(Response::Snapshot(
+            snapshot.clone(),
+        )));
+    };
+    let press = |app: &mut Application, code| {
+        let mut key = ShortcutKey {
+            physical_key: PhysicalKey::Code(code),
+            state: ElementState::Pressed,
+            repeat: false,
+        };
+        let taken = app.handle_shortcut_key(&key);
+        key.state = ElementState::Released;
+        app.handle_shortcut_key(&key);
+        taken
+    };
+    let button = HeadingTarget::PaneAction("p2".into(), PaneHeaderAction::Zoom);
+    for interaction in ["focus", "viewer", "text", "IME", "none"] {
+        app.set_shortcut_viewer(false);
+        app.input.set_modifiers(ModifiersState::empty());
+        app.set_workspace_focus(WorkspaceFocus::Terminal);
+        apply(&mut app, &initial);
+        app.prepare_workspace();
+        app.presentation.publish(app.presentation.candidate(None));
+        app.heading_accessibility(&button, true);
+        let (action, ticket) = queued.try_recv().unwrap();
+        assert_eq!(
+            action,
+            Outgoing::Action(WorkspaceAction::Workspace(CommonAction::FocusId(
+                "p2".into()
+            )))
+        );
+        let ticket = ticket.unwrap();
+        assert_eq!(app.pending_pane.as_ref().unwrap().ticket, ticket);
+        assert!(!app.zoomed());
+        match interaction {
+            "focus" => app.set_workspace_focus(WorkspaceFocus::Tabs),
+            "viewer" => {
+                app.input.set_modifiers(ModifiersState::ALT);
+                assert!(press(&mut app, KeyCode::Slash));
+                assert!(app.shortcut_viewer.open);
+            }
+            "text" => assert!(!press(&mut app, KeyCode::KeyA)),
+            "IME" => app.handle_window_event(WindowEvent::Ime(Ime::Commit("x".into()))),
+            _ => {}
+        }
+        let uninterrupted = interaction == "none";
+        assert_eq!(app.pending_pane.is_some(), uninterrupted, "{interaction}");
+        apply(&mut app, &selected);
+        assert!(!app.zoomed(), "the snapshot alone does not accept FocusId");
+        app.handle_workspace(WorkspaceEvent::Answered {
+            ticket,
+            accepted: true,
+            popup: None,
+        });
+        assert_eq!(app.zoomed(), uninterrupted, "{interaction}");
+        if interaction == "viewer" {
+            assert!(app.shortcut_viewer.open);
+        }
+    }
+    assert_eq!(app.workspace_focus, WorkspaceFocus::Terminal);
+}
+
+#[test]
 fn activating_a_tab_returns_to_its_panes_only_when_it_is_already_shown() {
     let uncovered = stack_snapshot(&[&["p1", "p2"]]);
     let mut snapshot = uncovered.clone();
@@ -1012,8 +1090,8 @@ fn sidebar_rows_take_f6_focus_step_by_arrow_and_follow_their_jump() {
     let app = &mut rig.app;
     app.cursor = neutral;
     app.native_requests.redraw = false;
-    #[cfg(feature = "candidate-rune")]
-    if let NativeWindow::Rune(window) = &app.window.as_ref().unwrap().native {
+    {
+        let window = &app.window.as_ref().unwrap().native;
         window.drawn.set(1 << rune_host::layout::OVERLAY);
     }
     let within_a = PhysicalPosition::new(a.x + 1.0, a.y);
@@ -1033,9 +1111,8 @@ fn sidebar_rows_take_f6_focus_step_by_arrow_and_follow_their_jump() {
         ("leave window", WindowEvent::CursorLeft { device_id }, true),
         ("re-enter window on B", moved(b), true),
     ] {
-        app.handle_window_event(WindowId::dummy(), event);
-        let direct = matches!(&app.window.as_ref().unwrap().native,
-            NativeWindow::Rune(window) if window.redraw.replace(false));
+        app.handle_window_event(event);
+        let direct = app.window.as_ref().unwrap().native.redraw.replace(false);
         if (std::mem::take(&mut app.native_requests.redraw) || direct) != expected {
             mismatches.push(case);
         }
@@ -1122,7 +1199,7 @@ impl JumpRig {
         let mut reached = base.clone();
         reached.active_tab = "t2".into();
         let args = crate::launch::launch_arguments(["orbit.sock".into()], None).unwrap();
-        let mut app = Application::new(args, EventSink::Host(Arc::new(|_| true)));
+        let mut app = Application::new(args, EventSink(Arc::new(|_| true)));
         super::install_noop_window(&mut app);
         let (ws, queued) = WorkspaceTransport::capture();
         app.window_focused = true;
@@ -1194,7 +1271,7 @@ impl JumpRig {
 
     fn resize(&mut self, width: u32, sidebar: bool) {
         let ev = WindowEvent::Resized(PhysicalSize::new(width, 800));
-        self.app.handle_window_event(WindowId::dummy(), ev);
+        self.app.handle_window_event(ev);
         let shown = self.app.workspace_scene().unwrap().sidebar().is_some();
         assert_eq!(shown, sidebar);
     }
@@ -1226,7 +1303,7 @@ impl JumpRig {
     fn a11y_focus(&mut self, notice: Option<&str>) -> Option<String> {
         use accesskit::ActivationHandler;
         let win = self.app.window.as_mut().unwrap();
-        let (a11y, _) = win.native.accessibility().unwrap();
+        let a11y = win.native.accessibility.as_ref().unwrap();
         let tree = a11y.activation().request_initial_tree().unwrap();
         assert!(tree.nodes.len() > 2);
         assert!(notice.is_none_or(|t| tree.nodes.iter().any(|(_, n)| n.value() == Some(t))));
@@ -1586,7 +1663,6 @@ fn window_menu_navigation_keeps_peer_identity_and_rejects_ended_targets() {
     peer.generation = "g1-11111111111111111111111111111111".into();
     let action = WindowMenuAction::peer(&peer);
     snapshot.running.as_mut().unwrap().others = Some(vec![peer]);
-    #[cfg(feature = "candidate-rune")]
     rune_host::tests::peer_quit_after_first_present(action.clone());
     let mut prompt = ClosePrompt::new(PromptTarget::QuitOtherWindow(action.clone()));
     let now = Instant::now();
@@ -2039,7 +2115,7 @@ fn enter_approves_only_after_the_delay_and_a_full_turn() {
     assert!(enter_approves(at + ms(400), wrapped, 1));
 
     let arguments = crate::launch::launch_arguments(["orbit.sock".into()], None).unwrap();
-    let mut app = Application::new(arguments, EventSink::Host(Arc::new(|_| true)));
+    let mut app = Application::new(arguments, EventSink(Arc::new(|_| true)));
     let mut prompt = ClosePrompt::new(PromptTarget::CloseColumn {
         scope: close_scope("p3"),
         changed: false,
@@ -2143,7 +2219,6 @@ fn a_stack_close_prompt_waits_for_its_own_frame_and_discards_early_enters() {
         assert_eq!(prompt.shown, Some(Shown { at: t0, turn: 5 }));
         assert_eq!(prompt.accepts_enter(t0, 5), expected != 0);
         assert!(prompt.accepts_enter(t0 + CONFIRM_DELAY, 7));
-        #[cfg(feature = "candidate-rune")]
         if expected == 3 {
             prompt.withdraw_draw();
             assert!(!prompt.accepts_enter(t0 + ms(5_000), 100));

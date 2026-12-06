@@ -4074,7 +4074,7 @@ fn window_json(
         created_build: &entry.created_build, active_build: &entry.active_build, name: &entry.name,
         started_at: entry.started_at, live_terminals: entry.live_terminals,
         // Read here from the window's own root, not from the EONW entry (eon-yp6vg.7.4).
-        client: super::windows::client(entry.window.as_deref()),
+        client: "shipping",
         #[serde(flatten)]
         state: include_state.then(|| object! { state: window_state(entry.state) }),
     }

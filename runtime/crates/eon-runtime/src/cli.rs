@@ -95,10 +95,6 @@ pub struct Inputs {
     pub slot_policy: super::slots::SlotPolicy,
     pub orbit: PathBuf,
     pub venus: PathBuf,
-    /// The packaged Rune preview client (`venus-rune-candidate`) that
-    /// `eon window new --rune-preview` opens; none when this build has none
-    /// (eon-yp6vg.7.4, removed by eon-yp6vg.54).
-    pub venus_rune_preview: Option<PathBuf>,
     pub anima: PathBuf,
     /// The Eon icon's image, passed to Venus unread; none when Eon has no icon.
     pub icon: Option<PathBuf>,
@@ -120,21 +116,6 @@ impl Inputs {
             command.env(display, value);
         }
         Ok(command)
-    }
-
-    /// The Venus that the window rooted at `root` presents with: the Rune
-    /// preview client for a window that `eon window new --rune-preview` opened,
-    /// else shipping Venus. Never substitutes one for the other.
-    pub(crate) fn window_venus(&self, root: &Path) -> Result<&Path, String> {
-        if !super::windows::rune_preview(root) {
-            return Ok(&self.venus);
-        }
-        self.venus_rune_preview.as_deref().ok_or_else(|| {
-            format!(
-                "{} is a Rune preview window, and this build has no Rune preview client",
-                root.display()
-            )
-        })
     }
 
     pub(crate) fn component_report(&self) -> Result<&str, String> {
@@ -836,14 +817,8 @@ fn launch_managed(
     Err(format!("cannot launch {program}: {error}"))
 }
 
-/// Splits a full-Eon launch's leading `--dir DIR` and `--no-anima`, and for
-/// `window new` also `--rune-preview`, in any order and each at most once, from
-/// what follows them (EON-C18). DIR is neither empty nor `--`, as for
-/// `tab create --dir`.
-fn parse_launch_options(
-    arguments: &[OsString],
-    window_new: bool,
-) -> Result<(LaunchOptions, &[OsString]), Error> {
+/// Splits validated leading launch flags from the command tail (EON-C18).
+fn parse_launch_options(arguments: &[OsString]) -> Result<(LaunchOptions, &[OsString]), Error> {
     let mut options = LaunchOptions::default();
     let mut rest = arguments;
     loop {
@@ -862,12 +837,6 @@ fn parse_launch_options(
             }
             [flag, tail @ ..] if flag == "--no-anima" && !options.no_anima => {
                 options.no_anima = true;
-                rest = tail;
-            }
-            [flag, tail @ ..]
-                if window_new && flag == "--rune-preview" && !options.rune_preview =>
-            {
-                options.rune_preview = true;
                 rest = tail;
             }
             _ => return Ok((options, rest)),
@@ -941,7 +910,7 @@ fn execute(inputs: &Inputs, arguments: Vec<OsString>) -> Result<i32, Error> {
             &LaunchOptions::default(),
         ),
         [flag, ..] if flag == "--dir" || flag == "--no-anima" => {
-            let (options, []) = parse_launch_options(&arguments, false)? else {
+            let (options, []) = parse_launch_options(&arguments)? else {
                 return Err(Error::usage(EON_USAGE));
             };
             launch_current(
@@ -955,7 +924,7 @@ fn execute(inputs: &Inputs, arguments: Vec<OsString>) -> Result<i32, Error> {
             )
         }
         [command, action, rest @ ..] if command == "window" && action == "new" => {
-            let (options, []) = parse_launch_options(rest, true)? else {
+            let (options, []) = parse_launch_options(rest)? else {
                 return Err(Error::usage(EON_USAGE));
             };
             windows::new_window(inputs, &options)
@@ -1012,7 +981,7 @@ fn execute(inputs: &Inputs, arguments: Vec<OsString>) -> Result<i32, Error> {
             Err(format!("cannot launch Anima: {error}"))
         }
         [command, rest @ ..] if command == "run" => {
-            let (options, child) = match parse_launch_options(rest, false)? {
+            let (options, child) = match parse_launch_options(rest)? {
                 (options, []) => (options, &[][..]),
                 (options, [separator, child @ ..]) if separator == "--" && !child.is_empty() => {
                     (options, child)
@@ -1342,7 +1311,7 @@ const HELP_SECTIONS: &[(&str, &[HelpRow])] = &[
     ("Agents", &[("agent", "Choose and run coding agents", "")]),
     ("Windows", &[
         ("window ls", "List running windows", "[--json]"),
-        ("window new", "Open an independent window", "[--dir DIR] [--no-anima] [--rune-preview]"),
+        ("window new", "Open an independent window", "[--dir DIR] [--no-anima]"),
         ("window attach", "Reopen a window", "[ID]"),
         ("window reload", "Reload config and Venus in a focused window", "ID [--json]"),
         ("window stop", "Stop windows and their terminals", "ID|previous|all [--json]"),
@@ -1458,8 +1427,6 @@ the default namespace. Pick an ID if several older ones run. Attach defaults to
 default. Alt+Shift+D detaches. Closing the window or eon quit stops its runs."),
     (&["window ls"], "window ls shows IDs, names, versions, start times, live terminal counts and
 whether the window is compatible or not. Example: eon window ls --json"),
-    (&["window new"], "--rune-preview opens the window in the Rune preview. See eon run -h for
---dir and --no-anima."),
     (&["window stop"], "Use previous for windows started by another build or all for every window.
 Bulk Stop reports peers whose product is unknown and continues."),
     (&["quit"], "Quit targets the caller's window. Outside Eon it targets the only full-Eon
@@ -5615,7 +5582,7 @@ mod tests {
     fn launch_flags_parse_once_in_either_order_and_fail_before_starting() {
         let arguments = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
         let parsed = arguments(&["--no-anima", "--dir", "a b", "--", "x"]);
-        let (options, rest) = parse_launch_options(&parsed, false).unwrap();
+        let (options, rest) = parse_launch_options(&parsed).unwrap();
         assert_eq!(
             options.directory,
             Some(env::current_dir().unwrap().join("a b"))
@@ -5623,18 +5590,11 @@ mod tests {
         assert!(options.no_anima);
         assert_eq!(rest, arguments(&["--", "x"]));
         let parsed = arguments(&["--dir", "/d", "--no-anima", "--dir", "/e"]);
-        let (options, rest) = parse_launch_options(&parsed, false).unwrap();
+        let (options, rest) = parse_launch_options(&parsed).unwrap();
         assert_eq!(options.directory.as_deref(), Some(Path::new("/d")));
         assert_eq!(rest, arguments(&["--dir", "/e"]));
-        let (options, rest) = parse_launch_options(&[], false).unwrap();
+        let (options, rest) = parse_launch_options(&[]).unwrap();
         assert!(options.directory.is_none() && !options.no_anima && rest.is_empty());
-        // Only `window new` takes `--rune-preview`, in any order (eon-yp6vg.7.4).
-        let parsed = arguments(&["--dir", "/d", "--rune-preview", "--no-anima"]);
-        let (options, rest) = parse_launch_options(&parsed, true).unwrap();
-        assert!(options.rune_preview && options.no_anima && rest.is_empty());
-        let (options, rest) = parse_launch_options(&parsed, false).unwrap();
-        assert!(!options.rune_preview && rest == arguments(&["--rune-preview", "--no-anima"]));
-
         let inputs = crate::fixtures::inputs();
         for words in [
             &["--dir"][..],
@@ -5656,7 +5616,7 @@ mod tests {
             &["--rune-preview"],
             &["--no-anima", "--rune-preview"],
             &["run", "--rune-preview"],
-            &["window", "new", "--rune-preview", "--rune-preview"],
+            &["window", "new", "--rune-preview"],
         ] {
             let error = execute(&inputs, arguments(words)).unwrap_err();
             assert_eq!(error.status, 2, "{words:?}: {}", error.message);
@@ -5678,12 +5638,6 @@ mod tests {
                 error.message
             );
         }
-        // A build without the preview client refuses before it reserves a window.
-        let error = execute(&inputs, arguments(&["window", "new", "--rune-preview"])).unwrap_err();
-        assert_eq!(
-            (error.status, error.message.as_str()),
-            (1, "this build has no Rune preview client")
-        );
     }
 
     #[test]
