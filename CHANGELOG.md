@@ -10,6 +10,8 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Eon now omits five-hour (and other non-weekly) Claude readings returned under
+  a model-scoped weekly ID (`eon-lc2m3`, EON-C27).
 - Files directory previews no longer get stuck on `Loading...` when a startup
   refresh interrupts the preview (`eon-r8rn8`).
 - `eon agent launch --pane` (fleet/experimental, Eon host only, hidden from

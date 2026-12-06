@@ -74,7 +74,9 @@ fn valid_windows(provider: &str, windows: &[QuotaWindow]) -> bool {
         && windows.iter().enumerate().all(|(index, w)| {
             w.duration_minutes > 0
                 && w.remaining_percent <= 100
-                && (provider != "claude" || matches!(w.duration_minutes, 300 | 10080))
+                && (provider != "claude"
+                    || w.duration_minutes == 10080
+                    || (w.scope.is_none() && w.duration_minutes == 300))
                 && w.scope.as_deref().is_none_or(|scope| {
                     !scope.is_empty()
                         && scope.len() <= MAX_QUOTA_SCOPE_BYTES
@@ -203,7 +205,9 @@ fn normalize(bytes: &[u8], provider: &str, now: u64) -> Result<Option<CodexQuota
             else {
                 continue;
             };
-            let next = supplied(&extra["window"], provider).ok();
+            let next = supplied(&extra["window"], provider)
+                .ok()
+                .filter(|(minutes, _, _)| *minutes == 10080);
             match scoped.iter_mut().find(|(first, _)| *first == scope) {
                 Some((_, first)) if *first != next => *first = None,
                 Some(_) => {}
@@ -1497,6 +1501,26 @@ mod tests {
                 ]),
                 vec![],
             ),
+            // Five-hour readings under a weekly-scoped ID are omitted while valid weekly-scoped
+            // extras and unscoped 5h/7d windows remain intact (eon-lc2m3).
+            (
+                json!([scoped("Fable", 300), scoped("Muse", 10080)]),
+                vec!["Muse".into()],
+            ),
+            (
+                json!([scoped("Fable", 300), scoped("Fable", 10080)]),
+                vec![],
+            ),
+            (
+                json!([
+                    scoped("Five", 300),
+                    scoped("a", 10080),
+                    scoped("b", 10080),
+                    scoped("c", 10080),
+                    scoped("d", 10080)
+                ]),
+                vec!["a".into(), "b".into(), "c".into(), "d".into()],
+            ),
             (
                 json!([scoped(&"x".repeat(33), 10080)]),
                 vec!["x".repeat(32)],
@@ -1540,12 +1564,31 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert!(quota.windows[..2].iter().all(|w| w.scope.is_none()));
+            assert_eq!(quota.windows[0].duration_minutes, 300);
+            assert_eq!(quota.windows[1].duration_minutes, 10080);
+            assert!(
+                quota.windows[2..]
+                    .iter()
+                    .all(|w| w.duration_minutes == 10080)
+            );
             let read: Vec<String> = quota.windows[2..]
                 .iter()
                 .map(|w| w.scope.clone().unwrap())
                 .collect();
             assert_eq!(read, scopes);
         }
+        let mut only_five_hour_scoped = payload("claude");
+        only_five_hour_scoped[0]["usage"]["primary"] = Value::Null;
+        only_five_hour_scoped[0]["usage"]["secondary"] = Value::Null;
+        only_five_hour_scoped[0]["usage"]["extraRateWindows"] = json!([scoped("Fable", 300)]);
+        assert_eq!(
+            normalize(
+                &serde_json::to_vec(&only_five_hour_scoped).unwrap(),
+                "claude",
+                NOW
+            ),
+            Ok(None)
+        );
         let mut input = payload("claude");
         input[0]["source"] = json!("web");
         assert!(normalize(&serde_json::to_vec(&input).unwrap(), "claude", NOW).is_err());
@@ -2848,6 +2891,11 @@ mod tests {
                 "claude",
                 json!({"version":1,"observed_at":now,
                 "windows":[{"duration_minutes":60,"remaining_percent":76,"resets_at":null}]}),
+            ),
+            (
+                "claude",
+                json!({"version":1,"observed_at":now,
+                "windows":[{"duration_minutes":300,"remaining_percent":76,"resets_at":null,"scope":"Fable"}]}),
             ),
         ] {
             fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
