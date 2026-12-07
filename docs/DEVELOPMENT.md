@@ -92,8 +92,8 @@ test execution use the macOS proof routes below.
 ### The lab workspace
 
 Fleet tooling lives in `lab/`, a Cargo workspace apart from the root one, with
-its own `lab/Cargo.lock`: `agent-bench`, `agent-jail`, `review-tier` and
-`mac-proof`. It uses Cargo's own workspace mechanism, as `installer/` does:
+its own `lab/Cargo.lock`: `agent-bench`, `agent-jail`, `bench-footprint`,
+`review-tier` and `mac-proof`. It uses Cargo's own workspace mechanism, as `installer/` does:
 Cargo finds a package's workspace as the nearest enclosing `[workspace]`, and
 `--manifest-path` selects one ([The Cargo Book: Workspaces](https://doc.rust-lang.org/cargo/reference/workspaces.html)).
 Root `eon-test`, Clippy and `eon-darwin-clippy` therefore skip these crates,
@@ -124,6 +124,46 @@ mac-proof's group, so a terminal's Ctrl-C reaches them. Darwin's
 `workspace-tests` job runs the lab suite too, and `mac-proof run` tests each
 root and lab package with its own manifest. Run review-tier as
 `nix develop -c cargo run --locked -q --manifest-path lab/Cargo.toml -p review-tier -- …`.
+
+`bench-footprint` measures benchmarks #9 and #10 of `eon-uu133.3`: closure,
+NAR, bundle and binary sizes, and cached install, update and bundle
+download/verify/extract times, for Eon and its same-nixpkgs peers. Run it from
+a clean checkout on the machine being measured:
+
+```sh
+nix develop -c cargo build --locked --release --manifest-path lab/Cargo.toml -p bench-footprint
+lab/target/release/bench-footprint --trials 3 --work-dir /path/on/the/measured/disk \
+  --out-json footprint.json --out-md footprint.md
+```
+
+It needs Nix 2.33 or later, whose `nix path-info` has `--json-format`, plus
+`git`, `curl`, `tar` with zstd and an authenticated `gh` for CI history and
+releases. Uncommitted tracked changes are refused because Metric #9 evaluates
+the checkout. Flags and defaults:
+
+- `--repo <dir>` (`.`) is the Eon checkout; `--work-dir <dir>` (the system
+  temporary directory) holds the scratch stores. Put it on the disk you mean
+  to measure.
+- `--trials <n>` (3) sets the rounds per timed target.
+- `--skip-remote` (off) skips the timed substitutions, the CI history and
+  release lookups and the bundle download. Setup can still fetch inputs:
+  evaluating nixpkgs, building or substituting missing packages, and the
+  Darwin CI log unless `--no-darwin-ci` is also given.
+- `--no-build` (off) fails with the exact `nix build` command instead of
+  building missing Eon packages.
+- `--no-darwin-ci` (off) skips reading the newest `cachix-darwin.yml` closure
+  report.
+- `--cached-rev <sha>` and `--prev-cached-rev <sha>` (newest and older
+  revisions Eon's Cachix serves, found by scanning up to 10 successful
+  `cachix.yml` or `cachix-darwin.yml` commits) fix the revisions Metric #10
+  times.
+- `--bundle-url <url>` with `--checksums-url <url>` (the latest published
+  release's host archive and `SHA256SUMS`, else the local `.#release` output
+  with no download leg) set the bundle source. They take `https://` URLs, or
+  `file://` ones for an offline fixture, the only kind `--skip-remote` accepts.
+- `--allow-dirty` (off) measures a dirty checkout and names it `<sha>-dirty`.
+- `--out-json <file>` and `--out-md <file>` (none) write the reports; the
+  Markdown also goes to stdout.
 
 One Cargo workspace holds Orbit (`orbit/`), Venus (`venus/`), Eon Runtime with
 EONW (`runtime/`) and Eon (`eon/`). `eon/crates/eon` owns executable assembly

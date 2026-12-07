@@ -3,6 +3,7 @@
 members = [
     "agent-bench",
     "agent-jail",
+    "bench-footprint",
     "mac-proof",
     "review-tier",
 ]

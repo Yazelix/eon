@@ -48,6 +48,10 @@ in
     # ssh-keygen for the installer's signing fixtures.
     pkgs.openssh
   ] ++ [
+    # bench-footprint's file URL trial runs the real download and extract.
+    pkgs.curl
+    pkgs.gnutar
+    pkgs.zstd
     # The eon-test runner.
     cargoNextest
   ];

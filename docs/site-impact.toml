@@ -134,6 +134,7 @@ reports = "Weekly Eon fleet reports and blog report listings"
 "nix/orbit-*" = ["orbit", "verification"]
 "nix/unsafe-policy-check.*" = ["security"]
 "nix/bench-terminals.nix" = ["perf"]
+"lab/bench-footprint/*" = ["perf"]
 
 # Agent fleet rules and lab tools
 "AGENTS.md" = ["fleet"]
