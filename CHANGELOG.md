@@ -43,6 +43,14 @@ names the old key and its replacement.
   patches, down from 15 (`eon-yk31b.4.3`), with Rune's fixes for glyph atlas
   uploads and for Wayland windows losing the GPU while presenting
   (`eon-yp6vg.94`).
+- Eon's window builds Rune's patched wgpu-hal instead of the crates.io
+  release. On Linux, when direct driver loading succeeds, it loads only the
+  compositor GPU's Vulkan driver, so a hybrid laptop's discrete GPU is not
+  woken for a window drawn on the integrated one. Otherwise it uses normal
+  Vulkan discovery, which honors `WGPU_*` and `VK_*` driver overrides. It
+  also no longer panics when the GPU is lost while a frame is held. On macOS
+  a failed Metal command buffer in a tracked GPU submission counts as GPU
+  loss (`eon-yp6vg.95`).
 - On Linux Wayland, a data-control clipboard paste from an owner that stops
   sending ends after 2 s, Rune's read limit, instead of 5 s (the window
   data-device fallback uses a separate 1.5 s pipe deadline; `eon-yp6vg.94`).

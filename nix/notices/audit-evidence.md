@@ -54,6 +54,76 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Root-patched Rune `wgpu-hal` (eon-yp6vg.95)
+
+For `eon-yp6vg.95` over `af6257e0`, the root `[patch.crates-io]` takes
+`wgpu-hal` from Rune's pin `032183c3`, the rev that already supplies
+`parley_engine`. `Cargo.lock` changes only that entry's source, from crates.io
+(checksum `b6b7fb58…`) to the Rune Git rev (490 packages, unchanged). No
+version, dependency edge or other checksum changes. Rune's
+`vendor/wgpu-hal/Cargo.toml` is byte-identical to the registry 30.0.1 manifest,
+so its dependencies and features are unchanged. Its license files
+(`LICENSE.APACHE`, `LICENSE.MIT`) match the registry crate's, and
+`cargo_source_licenses` already reviews the Rune source.
+
+Canonical graphs, base input
+`/nix/store/160bpd4h1dk8x31s8hal4z7davixv4xq-eon-archive-notice-input.json`
+(`af6257e0`) against candidate input
+`/nix/store/0w0flxhw63qi10vj8810irm5ir7w0g0p-eon-archive-notice-input.json`
+(the working tree before this renewal's own edits), field by field in each
+`audit/graph.json`:
+
+- Eon (`--package eon`) and Orbit (`--package eon-orbit`): `context`,
+  `runtime`, `native` and `audits` are identical. `lock` differs only by the
+  `wgpu-hal` entry's source and checksum lines.
+- Venus (`--package eon-venus`): `context` and `runtime` (257) are identical,
+  and `lock` differs by the same lines. In `native` (296), only `wgpu-hal
+  30.0.1` (`portable-atomic,renderdoc,vulkan`, features unchanged) moves from
+  source `registry` to the Rune Git rev. In `audits` (307 entries), only the
+  runtime `wgpu-hal 30.0.1` moves from source `crates.io` to `git`. The
+  shipped binary links the patched crate.
+- Each observation's `missing` and `shipped` sets equal the base ones:
+  Eon 14, Orbit 7 and Venus 30 missing, exactly the excepted identities.
+
+Classes, from the recipe's `cargo tree --locked --offline --target
+x86_64-unknown-linux-gnu --package ROOT --prefix none --format "{p}"` at both
+`af6257e0` and the candidate: every host identity is in the `--edges
+normal,build` graph and absent from the `--edges normal,no-proc-macro`
+runtime graph, and every unselected identity is in neither (Eon 84 runtime /
+100 normal/build, Orbit 9 / 17, Venus 257 / 296, equal at base and
+candidate).
+
+Build logs (`nix log`, ANSI stripped): each producer's own build runs
+`cargoBuildHook flags: -j 8 --target x86_64-unknown-linux-gnu --offline
+--profile release --package ROOT` and compiles only workspace crates (plus
+`libghostty-vt` and `libghostty-vt-sys` for Orbit), none of them excepted.
+Dependencies compile in the shared `eon-workspace-deps-0` (`wys0hmr2…`),
+built for `eon-orbit`, `eon-venus`, `eon` and `eon-bench`, so its log cannot
+attribute a crate to one producer. It compiles `wgpu-hal v30.0.1
+(https://github.com/Yazelix/eon-rune?rev=032183c3…)`, Eon's unselected
+`foldhash 0.2.0` and `libm 0.2.16` and Orbit's `errno 0.3.14`, and none of
+Venus's 10.
+
+- Eon: observation
+  `/nix/store/gqrxx2fj07j2v3qr5lqj5hdb5vx8snz8-eon-cargo-notices-0.1.29/audit/observation.json`,
+  binary `/nix/store/vx7i7vhvhsfjg9y9xwc0v4yprj6ncc50-eon-rust-0.1.29/bin/eon`
+  with SHA-256 `9760790c05a3020ee10bba19badb8debc855f30d43c8a4b86a09186292c58ca1`.
+- Orbit: observation
+  `/nix/store/pnx02ahv7i7qr9w7dd4f6j84pgkpvcpc-orbit-cargo-notices-0.1.0/audit/observation.json`,
+  binary `/nix/store/lrk34b8giwaf9xjaphy6g1ng4ilyarwn-eon-orbit-0.1.0/bin/eon-orbit`
+  with SHA-256 `aae91ea3588761476f7275b37ee76cac005fb24a7862bf8a76569e1c0e6bd62b`.
+- Venus: observation
+  `/nix/store/izn1rfg4db4ph6c7jx6a6dhkx9wdwfca-venus-cargo-notices-0.1.0/audit/observation.json`,
+  binary `/nix/store/qlgbzgmwlyk2fr87j38ppivh4lpia22a-eon-venus-0.1.0/bin/.eon-venus-wrapped`
+  with SHA-256 `7f6a3491b5dba8d31e583f5e2183af37d7e984a0c5c7a699e28e2e84b11c01bf`.
+
+`archive-notices propose-audit-renewal` against the candidate input exited 0.
+Its proposal parses JSON-equal to the updated `audit-exceptions.json`, with
+identical exception identities (Eon 12 host / 2 unselected, Orbit 6 / 1,
+Venus 20 / 10). It renews only the three workspace `graph_sha256` context
+digests: `0180d7fb` → `7b55ba4f` for Eon, `04d74d61` → `d5906415` for Orbit,
+and `89074486` → `7354a6a9` for Venus. This records no new license decision.
+
 ### Venus imports wgpu through `rune::wgpu` (eon-qft5c)
 
 For `eon-qft5c` over `9180f136`, `venus/Cargo.toml` drops its three

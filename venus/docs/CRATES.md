@@ -229,14 +229,16 @@ for one zero-payload semantic action without a new dependency or adapter.
   draw on a host's device/queue without owning its presentation or device-loss
   callbacks; standalone rendering uses the same path.
 - **Version policy:** Rune requires wgpu `~30.0.1`, and the lock holds wgpu,
-  wgpu-core and wgpu-hal 30.0.1 on both native targets (eon-yp6vg.7.12), alongside
+  wgpu-core and wgpu-hal 30.0.1 on both native targets (eon-yp6vg.7.12;
+  wgpu-hal is Rune's vendored copy through the root patch below), alongside
   wgpu-types, wgpu-naga-bridge, naga and naga-types 30.0.0. Keep those versions
-  until a reviewed GPU update repeats the affected native proof. The core
-  patch changes package metadata, and the HAL patch removes the Vulkan image
-  acquire fence on non-Windows targets and resolves Metal color-space symbols
-  at runtime through the already locked libloading 0.8.9. That edge enters
-  the Apple Silicon Venus graph. The noop backend and device-loss code are
-  unchanged. The lock keeps wasm-only js-sys/web-sys at 0.3.105, wasm-bindgen and
+  until a reviewed GPU update repeats the affected native proof. Upstream's
+  30.0.1 patch release changes wgpu-core's package metadata, and its wgpu-hal
+  removes the Vulkan image acquire fence on non-Windows targets and resolves
+  Metal color-space symbols at runtime through the already locked libloading
+  0.8.9. That edge enters the Apple Silicon Venus graph. That release leaves
+  the noop backend and device-loss code unchanged; Rune's root patch below
+  adds the Vulkan and Metal device-loss changes. The lock keeps wasm-only js-sys/web-sys at 0.3.105, wasm-bindgen and
   its macro, macro-support and shared crates at 0.2.128, and
   wasm-bindgen-futures at 0.4.78. Neither native target builds those seven
   crates. The selected native backends and the cfg_aliases 0.2.2 build
@@ -537,16 +539,19 @@ dependency decision does not establish public-distribution proof.
   - `frame-profile`: frame proofs opt in (eon-yp6vg.7.8).
   - `wayland-csd-frame`: upstream's Adwaita client-side frames (#4144); Eon
     draws its own window chrome.
-- **Root patch:** `parley_engine` from the same rev in the root
-  `[patch.crates-io]`. Venus reaches it through Rune. Registry
-  `parley_engine 0.12.0` lacks `rune-text`'s `line-dictionaries`, and Cargo
-  ignores a dependency's own `[patch]`. The patch moves with the pin. The
-  fork's workspace patches have these dispositions:
+- **Root patch:** `parley_engine` and `wgpu-hal` from the same rev in the root
+  `[patch.crates-io]`. Venus reaches both through Rune, and Cargo ignores a
+  dependency's own `[patch]`. Registry `parley_engine 0.12.0` lacks
+  `rune-text`'s `line-dictionaries`. Rune's `wgpu-hal` is the published 30.0.1
+  with an unchanged manifest and `vendor/wgpu-hal.patch`; Rune calls its
+  added APIs where present and falls back on registry wgpu-hal
+  (eon-yp6vg.95). Both patches move with the pin. The fork's workspace
+  patches have these dispositions:
 
   | Rune patch | Changes | Disposition here |
   | --- | --- | --- |
   | `parley_engine` | UAX #9 L1, shaping reuse; needed to resolve | root patch, same Git rev |
-  | `wgpu-hal` | DXGI/DX12 only | not applied: Windows only |
+  | `wgpu-hal` | Vulkan: swapchain semaphores no longer panic when a texture is still acquired after submit-time device loss; Linux direct loading of the compositor's ICD only (`VK_LUNARG_direct_driver_loading`) when Rune identifies that driver and accepts the direct-driver instance, so a hybrid laptop need not load every driver (otherwise Rune falls back to unrestricted Vulkan discovery); command-pool trim that returns NVIDIA's peak host memory (gfx-rs/wgpu#10880); `VK_KHR_incremental_present` partial presents; optional `VK_EXT_queue_family_foreign`. Metal: any failed command buffer of a fence-tracked submission loses the device (gfx-rs/wgpu#10875), and that failed work never reads as finished; the separate present command buffer commits without that handler. Also DXGI/DX12 and GLES changes | root patch, same Git rev (eon-yp6vg.95). Linux selects `vulkan`, Darwin `metal`; the DX12 and GLES changes compile on neither. Native NVIDIA and Metal recovery proof is the post-landing `mac-proof` and NVIDIA soak |
   | `naga` | pipeline-constant scope fix | not applied: keep the registry release |
   | `sctk-adwaita` | frame corners and early settings read | not selected in the CSD-free graph |
   | `accesskit_atspi_common` | AT-SPI item roles | not applied: keep the registry release |
@@ -577,7 +582,8 @@ dependency decision does not establish public-distribution proof.
   - `tinystr` 0.8.5, `yoke` 0.8.4, `zerovec` 0.11.9 and `zerovec-derive`
     0.11.7.
 - **Nix:** `workspaceCargoLock.outputHashes` pins the Rune Git source once
-  for all crates from that revision. The entry follows the resolved `rune`
+  for all crates from that revision, including the patched `parley_engine` and
+  `wgpu-hal`. The entry follows the resolved `rune`
   version reported by `importCargoLock`.
 - **Licenses:** Rune uses MIT. The cutover adds `stacker 0.1.25` and
   `psm 0.1.31` (MIT OR Apache-2.0), `object 0.37.3` (Apache-2.0 OR MIT)
@@ -637,7 +643,7 @@ dependency decision does not establish public-distribution proof.
   - Copying Rune's other patches to the root: they change shipped
     identities.
 - **Exit:** Rune is Venus's only native host, so removing it means replacing
-  that host. The `parley_engine` root patch goes with it.
+  that host. The `parley_engine` and `wgpu-hal` root patches go with it.
 
 ## Measured comparison
 
