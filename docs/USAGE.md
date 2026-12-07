@@ -28,6 +28,7 @@ jumping does not mark the lessons between. `next` also marks the lesson you
 leave as read. Progress is shared across your windows and invocations in
 `$XDG_STATE_HOME/eon/tutor-v1.json`, or
 `~/.local/state/eon/tutor-v1.json` when `XDG_STATE_HOME` is not absolute.
+That file is INTERNAL; programs read progress with `eon tutor list --json`.
 Reset clears tutorial history, presents lesson 1 and leaves only its read mark.
 It deletes no practice files, changes no configuration and stops no terminals.
 
@@ -490,7 +491,7 @@ unknown. [y/N]`, because this `eon` cannot see its terminals. Each lifetime
 records its active controlling build's `eon`, and `eon window ls --json` lists it as the
 `executable` of a window this `eon` cannot present. `eon window attach ID`
 presents such a window by running that build's `eon` as `window attach ID`,
-with `EON_ATTACH_DELEGATED` naming the lifetime. A window in the default
+with the INTERNAL `EON_ATTACH_DELEGATED` marker naming the lifetime. A window in the default
 namespace uses its full lifetime hex as ID. The marker must select that exact
 lifetime and its active build must equal the executing build. Any other value
 exits 2 and sends nothing, and Eon never passes the marker to what it starts.
@@ -527,7 +528,8 @@ ID exits 3. Window and generation flags are invalid for this command.
 Registration does not mean that terminals are live or recoverable.
 The registry belongs to this user's configured state directory
 (`$XDG_STATE_HOME/eon/sessions`, otherwise `~/.local/state/eon/sessions`);
-different state roots select independent registries.
+different state roots select independent registries. Its files are INTERNAL;
+programs read it with `eon session registry --json`.
 
 An invalid registry blocks new sessions and fresh windows; its failure names
 the damaged file, and when set-aside can move the registry it also names
@@ -1435,7 +1437,8 @@ missing launcher never authorizes using the link instead. Windows without a
 record retain their existing link-based routing and exact-run recovery;
 recovering surviving terminals does not backfill the file. The record survives
 supervisor loss while terminal or other residue remains, including a leftover
-Scrollback `snapshots/` directory. Hostless metadata is removed under the
+Scrollback `snapshots/` directory. The `identity` record, `eon` symlink and
+`snapshots/` layout are INTERNAL. Hostless metadata is removed under the
 lifecycle lock. Reserved Stop does not depend on this record.
 Ordinary session commands do not start a missing supervisor; exact attach has
 the recovery path above.
@@ -1453,9 +1456,15 @@ its validation. Remove
 Eon calls Orbit-backed instances terminals in human output.
 In JSON, `session` names a session (`sN`) and `terminal` a terminal
 (`terminal-N`).
-`eon session --json` prints each tab `directory` and terminal `endpoint` as a
-string when the path is valid UTF-8, and otherwise as an array of the path's
-byte values.
+`eon session --json` prints each tab `directory` as a string when the path is
+valid UTF-8, and otherwise as an array of the path's byte values. It omits
+each terminal's Orbit socket path.
+
+Raw wire frames (`EONW`, `ORBS`, `ORBF`, `ORBM`), component launch argv,
+`EON_WINDOW_RUNTIME_DIR` and Eon's other routing and delegation markers,
+Orbit socket paths, and runtime and state storage paths are INTERNAL: they may
+change in any release. Scripts and agents use `eon` commands, their `--json`
+output, local IDs and `--window ID`.
 
 Session inspection also carries `focus: {window_focused, target}` for the
 selected window, even when the inspected session is hidden. `window_focused`
@@ -1640,8 +1649,10 @@ such as `~/.nix-profile/bin/eon window reload ID`. A session
 command from another compatible build still finds the caller's supervisor in
 the inherited namespace. Discovery validates private directories and endpoints,
 has a bounded candidate count and timeout, and refuses ambiguous or incomplete
-resolution. Without a caller, `EON_WINDOW_RUNTIME_DIR` selects an independent
-window's sole live active-build match or its sole live lifetime; ambiguity refuses.
+resolution. Without a caller, the INTERNAL `EON_WINDOW_RUNTIME_DIR`, which
+Eon's own processes inherit, selects an independent window's sole live
+active-build match or its sole live lifetime; ambiguity refuses. Other callers
+use `--window ID`.
 When the selected window runs a build with another EONW version, session
 commands, `eon events` and `eon window reload` run as that window's recorded
 `eon`. Arguments, working directory, input, output and exit status pass through,
@@ -2150,7 +2161,7 @@ arguments. A consumer that closes stdout early leaves the checks' exit status in
   diagnostics go to `$XDG_STATE_HOME/eon/logs/orbit`
   (`~/.local/state/eon/logs/orbit` by default), named
   `GENERATION-TERMINAL-RUN.log`; Eon keeps the newest 100 plus those of running
-  Orbit hosts.
+  Orbit hosts. Log layout and names are INTERNAL, for troubleshooting.
 - **The first tab opened without quick search:** without `--dir`, a fresh
   window's first tab starts on quick search. When its Files popup cannot
   start, the tab gets a pane at the launch directory instead, and the

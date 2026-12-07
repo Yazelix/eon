@@ -11159,7 +11159,7 @@ fn workspace_control_follows_the_exact_caller_across_generations() {
         stdout(&created)
     );
     assert_eq!(
-        described["tabs"][0]["panes"][0]["endpoint"],
+        terminal_endpoint(&previous_runtime, &described["tabs"][0]["panes"][0]),
         endpoint.to_str().unwrap()
     );
     let previous_id = previous_runtime.file_name().unwrap().to_str().unwrap();
@@ -16703,7 +16703,10 @@ fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
         let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(result["window"], second);
         assert_eq!(
-            result["tabs"][0]["panes"][0]["endpoint"],
+            terminal_endpoint(
+                second_control.parent().unwrap(),
+                &result["tabs"][0]["panes"][0]
+            ),
             endpoint.to_str().unwrap()
         );
     }
@@ -25297,8 +25300,19 @@ fn terminal_is_live(endpoint: &str) -> bool {
     })
 }
 
+/// The Orbit endpoint under `generation` of a pane or popup in session JSON,
+/// which names its terminal but omits its INTERNAL endpoint (EON-C10).
+fn terminal_endpoint(generation: &Path, terminal: &serde_json::Value) -> String {
+    assert!(terminal.get("endpoint").is_none(), "{terminal}");
+    let name = match terminal["terminal"].as_str().unwrap() {
+        "terminal-1" => "orbit.sock".to_owned(),
+        terminal => format!("{terminal}.sock"),
+    };
+    generation.join(name).to_str().unwrap().to_owned()
+}
+
 /// The endpoint of every pane and popup terminal in a workspace's JSON.
-fn terminal_endpoints(workspace: &serde_json::Value) -> Vec<String> {
+fn terminal_endpoints(generation: &Path, workspace: &serde_json::Value) -> Vec<String> {
     workspace["tabs"]
         .as_array()
         .unwrap()
@@ -25310,7 +25324,7 @@ fn terminal_endpoints(workspace: &serde_json::Value) -> Vec<String> {
                 .iter()
                 .chain(tab["popups"].as_array().unwrap())
         })
-        .map(|terminal| terminal["endpoint"].as_str().unwrap().to_owned())
+        .map(|terminal| terminal_endpoint(generation, terminal))
         .collect()
 }
 
@@ -25426,8 +25440,9 @@ fn cli_pane_close_waits_for_delayed_tombstone() {
         let before = inspect();
         let pane = &before["tabs"][0]["panes"][usize::from(!final_pane)];
         let target = pane["id"].as_str().unwrap();
-        let endpoint = pane["endpoint"].as_str().unwrap().to_owned();
-        let terminals = live_terminals(&terminal_endpoints(&before));
+        let generation = generation_runtime(&root.join("r"));
+        let endpoint = terminal_endpoint(&generation, pane);
+        let terminals = live_terminals(&terminal_endpoints(&generation, &before));
         if final_pane {
             assert_eq!(before["tabs"].as_array().unwrap().len(), 1);
             assert_eq!(terminals.len(), 1);
@@ -25511,7 +25526,8 @@ fn cli_pane_close_waits_for_delayed_tombstone() {
 #[test]
 fn cli_closes_background_ids_and_preserves_the_presented_workspace() {
     let (root, mut default) = quit_workspace();
-    let control = generation_runtime(&root.join("r")).join("eon.sock");
+    let generation = generation_runtime(&root.join("r"));
+    let control = generation.join("eon.sock");
     let directory = root.to_str().unwrap().to_owned();
     let run = |caller: Option<&[u8]>, arguments: &[&str]| {
         let mut command = quit_command(&root);
@@ -25558,7 +25574,8 @@ fn cli_closes_background_ids_and_preserves_the_presented_workspace() {
         ));
         let tab = created["tabs"].as_array().unwrap().last().unwrap();
         names(&created, &tab["id"], &tab["panes"][0]["id"]);
-        let first = quit_terminal_caller(Path::new(tab["panes"][0]["endpoint"].as_str().unwrap()));
+        let first =
+            quit_terminal_caller(Path::new(&terminal_endpoint(&generation, &tab["panes"][0])));
         let pane = parsed(&run(
             Some(&first),
             &["pane", "create", "--no-focus", "--json"],
@@ -25595,7 +25612,7 @@ fn cli_closes_background_ids_and_preserves_the_presented_workspace() {
     // target's terminals end.
     let (t3, t4) = (background[0].as_str(), background[1].as_str());
     let (p3b, p4b) = (second_pane(t3), second_pane(t4));
-    let endpoint = |terminal: &serde_json::Value| terminal["endpoint"].as_str().unwrap().to_owned();
+    let endpoint = |terminal| terminal_endpoint(&generation, terminal);
     for (caller, kind, target, ended, json) in [
         (
             Some(&caller[..]),
@@ -25615,19 +25632,25 @@ fn cli_closes_background_ids_and_preserves_the_presented_workspace() {
             Some(&caller[..]),
             "tab",
             t3,
-            terminal_endpoints(&serde_json::json!({ "tabs": [tab(&before, t3)] })),
+            terminal_endpoints(
+                &generation,
+                &serde_json::json!({ "tabs": [tab(&before, t3)] }),
+            ),
             true,
         ),
         (
             None,
             "tab",
             t4,
-            terminal_endpoints(&serde_json::json!({ "tabs": [tab(&before, t4)] })),
+            terminal_endpoints(
+                &generation,
+                &serde_json::json!({ "tabs": [tab(&before, t4)] }),
+            ),
             false,
         ),
     ] {
         let state = presented(&inspect());
-        let endpoints = live_terminals(&terminal_endpoints(&parsed(&inspect())));
+        let endpoints = live_terminals(&terminal_endpoints(&generation, &parsed(&inspect())));
         let mut arguments = vec![kind, "close", target, "--yes"];
         if json {
             arguments.push("--json");
@@ -25643,7 +25666,7 @@ fn cli_closes_background_ids_and_preserves_the_presented_workspace() {
 
     // A stale ID changes and stops nothing, as JSON or for a person.
     let state = presented(&inspect());
-    let endpoints = live_terminals(&terminal_endpoints(&parsed(&inspect())));
+    let endpoints = live_terminals(&terminal_endpoints(&generation, &parsed(&inspect())));
     let gone = run(Some(&caller), &["tab", "close", t3, "--yes", "--json"]);
     assert_eq!(gone.status.code(), Some(3), "{gone:?}");
     assert_eq!(
@@ -25677,7 +25700,7 @@ fn cli_closes_background_ids_and_preserves_the_presented_workspace() {
         )
     };
     assert!(matches!(close_t5(), Response::Snapshot(_)));
-    let endpoints = live_terminals(&terminal_endpoints(&parsed(&inspect())));
+    let endpoints = live_terminals(&terminal_endpoints(&generation, &parsed(&inspect())));
     assert!(matches!(
         close_t5(),
         Response::Failure(failure) if failure.code == "duplicate-request"
@@ -25696,6 +25719,7 @@ fn cli_column_close_needs_yes_and_binds_consent_to_runtimes_answer() {
     let (root, mut default) = quit_workspace();
     fs::write(root.join("foreground"), "child").unwrap();
     let runtime = root.join("r");
+    let generation = generation_runtime(&runtime);
     let caller = quit_caller(&runtime);
     let run = |args: &[&str]| {
         let mut command = quit_command(&root);
@@ -25725,10 +25749,10 @@ fn cli_column_close_needs_yes_and_binds_consent_to_runtimes_answer() {
         .as_str()
         .unwrap()
         .to_owned();
-    let endpoint = background["tabs"].as_array().unwrap().last().unwrap()["panes"][0]["endpoint"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let endpoint = terminal_endpoint(
+        &generation,
+        &background["tabs"].as_array().unwrap().last().unwrap()["panes"][0],
+    );
     wait_for_busy_panes(&root, None, &[]);
     let before = presented(&inspect());
     let refused = quit_with_answers(&mut run(&["column", "close", &pane]), b"y\n");
@@ -25765,7 +25789,7 @@ fn cli_column_close_needs_yes_and_binds_consent_to_runtimes_answer() {
     // Work begins in the listed run before a later --yes invocation.
     fs::write(root.join("foreground"), "other").unwrap();
     wait_for_busy_panes(&root, None, &["p1", &pane]);
-    let endpoints = live_terminals(&terminal_endpoints(&parsed(&inspect())));
+    let endpoints = live_terminals(&terminal_endpoints(&generation, &parsed(&inspect())));
     let closed = run(&["column", "close", &pane, "--yes", "--json"])
         .output()
         .unwrap();
@@ -26105,7 +26129,8 @@ fn cli_busy_background_close_confirms_refuses_and_cancels_without_focus() {
 fn cli_idle_background_close_ignores_other_busy_tabs() {
     let (root, mut default) = quit_workspace();
     let runtime = root.join("r");
-    let control = generation_runtime(&runtime).join("eon.sock");
+    let generation = generation_runtime(&runtime);
+    let control = generation.join("eon.sock");
     // Default shells are idle; a command terminal and Agent stay busy.
     fs::write(root.join("foreground"), "child").unwrap();
     let caller = quit_caller(&runtime);
@@ -26145,9 +26170,10 @@ fn cli_idle_background_close_ignores_other_busy_tabs() {
         &["tab", "create", "--no-focus", "--dir", directory, "--json"],
     ));
     let idle_tab = idle["tabs"][2]["id"].as_str().unwrap().to_owned();
-    let first = quit_terminal_caller(Path::new(
-        idle["tabs"][2]["panes"][0]["endpoint"].as_str().unwrap(),
-    ));
+    let first = quit_terminal_caller(Path::new(&terminal_endpoint(
+        &generation,
+        &idle["tabs"][2]["panes"][0],
+    )));
     let idle = parsed(&run(&first, &["pane", "create", "--no-focus", "--json"]));
     let idle_pane = idle["tabs"][2]["panes"][1].clone();
     show_agent(&control, "t1-agent", "t1");
@@ -26159,23 +26185,18 @@ fn cli_idle_background_close_ignores_other_busy_tabs() {
         (
             vec!["pane", "close", idle_pane["id"].as_str().unwrap(), "--json"],
             idle_pane["id"].as_str().unwrap().to_owned(),
-            vec![idle_pane["endpoint"].as_str().unwrap().to_owned()],
+            vec![terminal_endpoint(&generation, &idle_pane)],
         ),
         (
             vec!["tab", "close", &idle_tab],
             idle_tab.clone(),
-            vec![
-                idle["tabs"][2]["panes"][0]["endpoint"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned(),
-            ],
+            vec![terminal_endpoint(&generation, &idle["tabs"][2]["panes"][0])],
         ),
     ] {
         let settled = wait_for_settled_workspace(&root, &["popup", &busy_pane]);
         let before = presented(&settled);
         assert!(before["tabs"][0]["selected_popup"].is_string());
-        let endpoints = live_terminals(&terminal_endpoints(&parsed(&settled)));
+        let endpoints = live_terminals(&terminal_endpoints(&generation, &parsed(&settled)));
         let closed = run(&caller, &args);
         assert_eq!(closed.status.code(), Some(0), "{closed:?}");
         assert!(closed.stderr.is_empty(), "{closed:?}");
@@ -26266,8 +26287,11 @@ fn cli_close_preserves_workspace_scope_and_final_close_results() {
         value
     };
     let s1 = shown_s1();
-    let w1_endpoints = terminal_endpoints(&parsed(&run_from(None, &["session", "--json"])));
-    let w2_endpoints = terminal_endpoints(&w2_snap);
+    let w1_endpoints = terminal_endpoints(
+        &generation,
+        &parsed(&run_from(None, &["session", "--json"])),
+    );
+    let w2_endpoints = terminal_endpoints(&generation, &w2_snap);
     let w1_terminals = live_terminals(&w1_endpoints);
     let w2_terminals = live_terminals(&w2_endpoints);
     let w1_w2 = [w1_terminals.clone(), w2_terminals].concat();
@@ -26325,7 +26349,7 @@ fn cli_close_preserves_workspace_scope_and_final_close_results() {
     let s3 = parsed(&run_from(None, &["session", "--json"]));
     assert_eq!(s3["session"], "s3");
     let s3_tab = s3["tabs"][0]["id"].as_str().unwrap().to_owned();
-    let s3_endpoints = terminal_endpoints(&s3);
+    let s3_endpoints = terminal_endpoints(&generation, &s3);
     let w1_w3 = [w1_terminals.clone(), live_terminals(&s3_endpoints)].concat();
     let removed = parsed(&run_from(
         None,

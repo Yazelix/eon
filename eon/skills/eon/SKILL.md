@@ -19,6 +19,9 @@ An `events` end with `reason:"updating"` exits 1 and is not target completion.
 
 
 Act by local ID: sessions use `sN`, tabs `tN`, panes `pN`, and terminals `terminal-N`.
+Address another window with `--window ID`. Never read or depend on Orbit socket
+paths, wire frames, component argv, `EON_WINDOW_RUNTIME_DIR` or Eon's storage
+files: they are INTERNAL.
 Use `--json` on every session, tab and pane command. From an Eon terminal, pane creation
 and moves, tab moves and `eon edit` act on your own tab and column; a popup acts
 for its tab's selected pane. `eon tab close tN` and `eon pane close pN` target

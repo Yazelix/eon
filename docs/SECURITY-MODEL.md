@@ -23,8 +23,8 @@ as `EON_RUNTIME_DIR`, else `$XDG_RUNTIME_DIR/eon`, else the platform fallback
 warning; `/tmp/eon-UID` on macOS). Seatbelt rules must name the resolved
 spelling of whichever root applies, such as `/private/tmp/eon-UID` or, for an
 `EON_RUNTIME_DIR` under `/var/folders`, `/private/var/folders/...`. Independent windows live
-under it at `<root>/w/<id>`; `EON_WINDOW_RUNTIME_DIR`, which Eon sets for its
-own processes, names one window's root and must be denied too if it points
+under it at `<root>/w/<id>`; the INTERNAL `EON_WINDOW_RUNTIME_DIR`, which Eon
+sets for its own processes (other callers use `--window ID`), names one window's root and must be denied too if it points
 elsewhere (`runtime/crates/eon-runtime/src/supervisor.rs:1121`, `:1130`;
 `runtime/crates/eon-runtime/src/platform.rs:67`, `:78`; windows at
 `runtime/crates/eon-runtime/src/windows.rs:49`).

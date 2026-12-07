@@ -1718,9 +1718,9 @@ See
 app-side workarounds.
 
 Set `EON_CONFIG_HOME` to select another configuration root and `EON_RUNTIME_DIR`
-to select another runtime root. Relative `EON_CONFIG_HOME` values resolve once
-against the launch directory. Eon otherwise uses the standard XDG locations and
-private per-user fallbacks.
+to select another runtime root; the layout under it is INTERNAL. Relative
+`EON_CONFIG_HOME` values resolve once against the launch directory. Eon
+otherwise uses the standard XDG locations and private per-user fallbacks.
 
 ## Editor
 

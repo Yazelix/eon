@@ -1,5 +1,8 @@
 # Running Venus
 
+Venus's launch argv and the socket paths it receives are an INTERNAL,
+exact-version interface, not a public API; scripts use the `eon` CLI (EON-C10).
+
 ## Run a standalone client
 
 Pass the Orbit Unix socket to the Venus client:

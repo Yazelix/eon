@@ -4,6 +4,9 @@ ORBS carries exact-version session messages. ORBF carries complete terminal
 frames inside those messages; [`orbit-protocol`](../crates/protocol) owns both
 codecs.
 
+ORBS and ORBF frames are an INTERNAL, exact-version interface, not a public
+API; scripts use the `eon` CLI (EON-C10).
+
 ## Framing and validation
 
 ORBS v16 starts with a 12-byte little-endian header: `ORBS` magic, exact

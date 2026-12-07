@@ -1869,6 +1869,16 @@ names its socket. CLI JSON names a session `session` and a terminal
   Amended on 2026-12-06 (approved by Lucca under `eon-57jc3`) by `eon-57jc3.1`:
   `[popups.files]` and `[popups.editor]` reject their Eon-owned settings
   instead of ignoring them with a warning.
+  Amended on 2026-12-07 (owner: Lucca, 2026-12-06, breaking-change audit
+  `eon-g2x6p` MUST #2) by `eon-yuyo5`: external session, pane, popup, and
+  event CLI projections (JSON and human output) omit raw Orbit `endpoint`
+  socket paths while EONW retains them internally for Venus; raw wire frames,
+  component argv, `EON_WINDOW_RUNTIME_DIR`, and runtime/state storage paths
+  are marked **INTERNAL** and external callers use `--window ID`. User value:
+  stops agents and scripts from binding to raw Orbit socket paths and internal
+  runtime layout that remote workspaces (`EON-C34`) or host changes need to
+  move freely. LOC cost: Rust -6 shipped prod / +8 tooling (`mac-proof`) /
+  +20–30 test lines; Doc ~+45 lines.
 - **Consumer:** One local CLI or approved composition controlling a live Eon
   supervisor.
 - **Trigger:** The client submits one versioned session or supervisor-lifecycle
@@ -1898,7 +1908,9 @@ names its socket. CLI JSON names a session `session` and a terminal
     independently of attention records; `label` remains available.
   - Session results carry ordered tab, pane, and terminal identities, active
     and selected identities, liveness, exact raw tab launch-directory bytes,
-    and exact opaque Orbit endpoint bytes. Lifecycle results carry generation,
+    and (internally on EONW for Venus and Runtime) exact opaque Orbit endpoint
+    bytes; external CLI human and JSON projections omit raw Orbit endpoint
+    paths. Lifecycle results carry generation,
     component/protocol identity, live terminals, busy terminals (EON-C11), the
     window's name and supervisor start time (EON-C23), and owner-authored
     attach/stop availability.
@@ -1929,9 +1941,11 @@ names its socket. CLI JSON names a session `session` and a terminal
     Exact layouts and bounds: `eon-t3fyd.2`, approved 2026-11-13 by eon-desk
     under Lucca's delegation, after Opus 0406/0416 review. EON-C11 owns private
     record publication and retention (`eon-t3fyd.14`).
-  - CLI JSON emits each directory and endpoint as a JSON string when its bytes
-    are valid UTF-8, and otherwise as an ordered byte array, without changing
-    EONW. Each connection carries one length-delimited request
+  - CLI JSON emits each directory as a JSON string when its bytes are valid
+    UTF-8, and otherwise as an ordered byte array, without changing EONW.
+    External session, pane, popup, and event CLI projections omit raw Orbit
+    `endpoint` socket paths; internal EONW snapshots retain them for Venus.
+    Each connection carries one length-delimited request
     and response, except an EON-C39 subscription, which carries one request
     and then a sequence of length-delimited messages; no connection uses
     EOF as framing.
@@ -1979,8 +1993,13 @@ names its socket. CLI JSON names a session `session` and a terminal
     active build equals the invoked build, otherwise its sole live lifetime,
     and refuses an ambiguous
     selection. In the default namespace this is EON-C23's `default` selection;
-    `EON_WINDOW_RUNTIME_DIR` continues to select an independent window's
-    namespace. It uses the selected window's shown session. An EONW mismatch
+    the **INTERNAL** `EON_WINDOW_RUNTIME_DIR` variable continues to select an
+    independent window's namespace for Eon's own processes, while external
+    callers address windows with `--window ID`. Raw wire frames (`EONW`,
+    `ORBS`, `ORBF`, `ORBM`), component launch argv, `EON_WINDOW_RUNTIME_DIR`,
+    raw Orbit endpoint socket paths, and on-disk runtime/state storage paths
+    are **INTERNAL** interfaces with no external compatibility guarantee. It
+    uses the selected window's shown session. An EONW mismatch
     follows EON-C11's Routing without changing caller
     validation or the command's target and authorization rules. Launch,
     lifecycle and local information commands retain their existing targeting.
@@ -2991,8 +3010,11 @@ names its socket. CLI JSON names a session `session` and a terminal
     `launch_directory_can_disappear_after_the_initial_session_starts`).
     Current source checks cover Files pick and commit, placement of a hidden
     terminal after a pick, `command_requests_bound_their_argv`, and
-    `cli_json_pins_session_list_failure_and_busy_bytes` for raw endpoints
-    and null or populated `busy`.
+    `cli_json_pins_session_list_failure_and_busy_bytes` for raw tab
+    directories, omitted pane `endpoint` fields, and null or populated
+    `busy`, and
+    `cli_json_carries_the_full_attention_record_and_quotas_but_human_output_does_not`
+    for omitted pane and popup endpoints in JSON and human output.
     Installed checklist items 3 and 4 (`eon workspace` against the window;
     Project, Git, Agent and Anima popups). Installed `eon-8mnr.2` observation on
     isolated headless Sway: from a terminal in an inactive tab, `eon pane create`

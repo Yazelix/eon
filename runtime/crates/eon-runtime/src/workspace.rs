@@ -3859,13 +3859,12 @@ pub(crate) fn human(snapshot: &Snapshot) -> String {
         ));
         for (column, expanded, pane) in column_panes(tab) {
             output.push_str(&format!(
-                "  pane {} column={} expanded={} terminal={} live={} endpoint={} label={} {}\n",
+                "  pane {} column={} expanded={} terminal={} live={} label={} {}\n",
                 pane.id,
                 column + 1,
                 expanded,
                 pane.session,
                 pane.live,
-                String::from_utf8_lossy(&pane.endpoint).escape_debug(),
                 pane.label.escape_debug(),
                 human_attention(pane.attention.as_ref()),
             ));
@@ -3876,7 +3875,7 @@ pub(crate) fn human(snapshot: &Snapshot) -> String {
                 .iter()
                 .find(|entry| entry.id == popup.entry);
             output.push_str(&format!(
-                "  popup {} entry={} label={} key={} terminal={} chosen={} endpoint={} {}\n",
+                "  popup {} entry={} label={} key={} terminal={} chosen={} {}\n",
                 popup.id,
                 popup.entry,
                 entry.map_or("?", |entry| entry.label.as_str()),
@@ -3889,7 +3888,6 @@ pub(crate) fn human(snapshot: &Snapshot) -> String {
                 ),
                 popup.session,
                 tab.selected_popup.as_deref() == Some(&popup.id),
-                String::from_utf8_lossy(&popup.endpoint).escape_debug(),
                 human_attention(popup.attention.as_ref()),
             ));
         }
@@ -3954,17 +3952,15 @@ pub(crate) fn busy_json(terminals: &[BusyTerminal], omitted: u16, names: bool) -
 
 pub(crate) fn pane_json(pane: &SnapshotPane, column: usize, expanded: bool) -> impl Serialize {
     object! {
-        id: &pane.id, column, expanded, terminal: &pane.session,
-        endpoint: path_json(&pane.endpoint), live: pane.live, label: &pane.label,
-        pinned_name: &pane.pinned_name, tag: &pane.tag,
+        id: &pane.id, column, expanded, terminal: &pane.session, live: pane.live,
+        label: &pane.label, pinned_name: &pane.pinned_name, tag: &pane.tag,
         attention: attention_json(pane.attention.as_ref()),
     }
 }
 
 pub(crate) fn snapshot_popup_json(popup: &SnapshotPopup, chosen: bool) -> impl Serialize {
     object! {
-        id: &popup.id, entry: &popup.entry, terminal: &popup.session,
-        endpoint: path_json(&popup.endpoint), chosen,
+        id: &popup.id, entry: &popup.entry, terminal: &popup.session, chosen,
         attention: attention_json(popup.attention.as_ref()),
     }
 }
@@ -7081,7 +7077,7 @@ pub(crate) mod tests {
         snapshot.geometry.vertical_margin = 4.0;
         snapshot.entries.truncate(1);
         snapshot.entries[0].label = "Agent\u{1b}\u{7f}".into();
-        snapshot.tabs[0].columns[0].panes[0].endpoint = b"/run/\xff.sock".to_vec();
+        snapshot.tabs[0].directory = b"/run/\xff".to_vec();
         assert_eq!(
             json(&snapshot),
             concat!(
@@ -7089,11 +7085,11 @@ pub(crate) mod tests {
                 r#""window_focused":true},"created_build":"","active_build":"","active_tab":"t1","#,
                 r#""input_locked":false,"geometry":{"side_margin":8.5,"vertical_margin":4},"#,
                 r#""entries":[{"id":"project","label":"Agent\u001b\u007f","keybinding":"Alt+Z","#,
-                r#""overridden_by":null,"default_keybinding":null}],"tabs":[{"id":"t1","directory":"/","#,
-                r#""pending":false,"selected_pane":"p1","selected_popup":null,"attention_rollup":null,"#,
-                r#""panes":[{"id":"p1","column":1,"expanded":true,"terminal":"terminal-1","endpoint":[47,114,117,"#,
-                r#"110,47,255,46,115,111,99,107],"live":true,"label":"p1  unavailable","pinned_name":null,"#,
-                r#""tag":null,"attention":null}],"popups":[]}],"sidebar":"off","codex_quota":null,"#,
+                r#""overridden_by":null,"default_keybinding":null}],"tabs":[{"id":"t1","#,
+                r#""directory":[47,114,117,110,47,255],"pending":false,"selected_pane":"p1","#,
+                r#""selected_popup":null,"attention_rollup":null,"panes":[{"id":"p1","column":1,"#,
+                r#""expanded":true,"terminal":"terminal-1","live":true,"label":"p1  unavailable","#,
+                r#""pinned_name":null,"tag":null,"attention":null}],"popups":[]}],"sidebar":"off","codex_quota":null,"#,
                 r#""claude_quota":null,"google_quota":null,"codex_quota_failure":null,"claude_quota_failure":null,"#,
                 r#""google_quota_failure":null,"attention_queue":[],"running":null,"busy":null}"#,
                 "\n"
@@ -7341,6 +7337,9 @@ pub(crate) mod tests {
         assert!(human.contains(" attention=none app=none name=none\n"));
         for omitted in ["secret", "progress", "quota", "observed", "attention_queue"] {
             assert!(!human.contains(omitted), "{human}");
+        }
+        for leak in ["endpoint", ".sock"] {
+            assert!(!output.contains(leak) && !human.contains(leak), "{leak}");
         }
     }
 

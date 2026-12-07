@@ -58,7 +58,8 @@ have a name, but its `sN` identity identifies it.
 Product text uses these terms without requiring subsystem names. Each terminal
 has a `terminal-N` identity, which also names its Orbit socket
 (`terminal-N.sock`). In CLI JSON, `session` names a session and `terminal` a
-terminal. Orbit calls one terminal's run a Session; Eon product text says
+terminal; Orbit socket paths and raw EONW, ORBS, ORBF and ORBM frames are
+INTERNAL component interfaces that CLI output omits (EON-C10). Orbit calls one terminal's run a Session; Eon product text says
 terminal. Protocol names remain unchanged.
 
 Documentation names the subsystems **Orbit**, **Venus** and **Eon Runtime**

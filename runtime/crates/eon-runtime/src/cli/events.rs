@@ -920,7 +920,7 @@ mod tests {
             r#""recency":0,"active_tab":"t1"}],"tabs":[{"id":"t1","directory":"/home","#,
             r#""pending":false,"selected_pane":"p1","selected_popup":null,"attention_rollup":null,"#,
             r#""panes":[{"id":"p1","column":1,"expanded":true,"terminal":"terminal-1","#,
-            r#""endpoint":"/runtime/terminal-1.sock","live":true,"label":"p1","pinned_name":null,"#,
+            r#""live":true,"label":"p1","pinned_name":null,"#,
             r#""tag":"work \"🦀\"","attention":null}],"popups":[],"session":"s1"}],"#,
             r#""attention_queue":[],"busy":{"terminals":[],"omitted":0}"#
         );

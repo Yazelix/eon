@@ -10,6 +10,12 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Action needed: `eon session`, its `--json` form, every action's `--json`
+  reply and `eon events --json` no longer print each pane's and popup's
+  `endpoint` Orbit socket path. Address terminals by `pN`, `uN` and
+  `terminal-N` with `eon` commands, and other windows with `--window ID`; socket
+  paths, wire frames, component argv, `EON_WINDOW_RUNTIME_DIR` and storage
+  paths are INTERNAL (`eon-yuyo5`, EON-C10).
 - Startup folder-trust and `--add-dir` prompts from Claude Code, Codex, and
   Antigravity now surface as `needs-input` (`permission`) across the sidebar,
   `Alt+Q` inbox, `Alt+G` attention walk, and Linux desktop notices while the

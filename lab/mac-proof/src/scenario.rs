@@ -1916,7 +1916,6 @@ struct Pane {
     id: String,
     tab: String,
     terminal: String,
-    endpoint: String,
 }
 
 /// Every pane of `eon session --json`, tab by tab.
@@ -1935,7 +1934,6 @@ fn panes(workspace: &Value) -> Vec<Pane> {
                     id: text(&pane["id"]),
                     tab: text(&tab["id"]),
                     terminal: text(&pane["terminal"]),
-                    endpoint: text(&pane["endpoint"]),
                 })
         })
         .collect()
@@ -2552,13 +2550,26 @@ fn owned_window(runtime: &Path, id: &str) -> Option<PathBuf> {
     is_lower_hex(id, 8).then(|| real_dirs(runtime, &["w", id]))?
 }
 
-fn workspace_socket(runtime: &Path, id: &str, ws: &Value) -> Option<PathBuf> {
+/// The control socket of session reply `ws`'s generation, in window `id` or
+/// else the default namespace at `runtime`.
+fn workspace_socket(runtime: &Path, id: Option<&str>, ws: &Value) -> Option<PathBuf> {
     let g = ws["generation"].as_str()?;
     let ok = g.strip_prefix("g1-").is_some_and(|h| is_lower_hex(h, 32));
-    let dir = ok.then(|| owned_window(runtime, id))??;
+    let root = id.map_or(Some(runtime.to_path_buf()), |id| owned_window(runtime, id));
+    let dir = ok.then_some(root)??;
     let sock = real_dirs(&dir, &["generations", g])?.join("eon.sock");
     let ty = fs::symlink_metadata(&sock).ok()?.file_type();
     ty.is_socket().then_some(sock)
+}
+
+/// The Orbit socket of `terminal-N` beside the generation's control socket
+/// `eon`, which `eon session --json` keeps INTERNAL (EON-C10).
+fn orbit_socket(eon: &Path, terminal: &str) -> String {
+    let name = match terminal {
+        "terminal-1" => "orbit.sock".to_owned(),
+        terminal => format!("{terminal}.sock"),
+    };
+    eon.with_file_name(name).to_string_lossy().into_owned()
 }
 
 fn generation_socket(window: &Path, generation: &str) -> Option<PathBuf> {
@@ -2988,7 +2999,7 @@ fn window_lifecycle_body(
     let pid5 = p.wait_for_window(log, end, |p, log| p.lifecycle_window(0, log, end))?;
     let session = shell(p, log, end)?;
     let gen5 = session["generation"].as_str().unwrap_or("?");
-    let sock = workspace_socket(&p.runtime, &id5, &session).ok_or_else(|| {
+    let sock = workspace_socket(&p.runtime, Some(&id5), &session).ok_or_else(|| {
         Failure::Check(format!("no workspace socket for {id5} generation {gen5}"))
     })?;
     let mut kill = Command::new("kill");
@@ -3888,14 +3899,16 @@ fn admission(scenario: &mut Scenario, log: &mut Log, deadline: Instant) -> Outco
 
     scenario.press(&[SHELL_POPUP], log, deadline)?;
     log.line("mac-proof: waiting for the shell popup");
-    let (popup, endpoint) = until(deadline, || {
+    let (popup, terminal, eon) = until(deadline, || {
         let workspace = scenario.workspace(log, deadline)?;
+        let eon = workspace_socket(&scenario.runtime, scenario.window.as_deref(), &workspace);
         Ok(shown_popup(&workspace)
             .filter(|popup| popup["entry"] == "shell")
             .and_then(|popup| {
                 Some((
                     popup["id"].as_str()?.to_owned(),
-                    popup["endpoint"].as_str()?.to_owned(),
+                    popup["terminal"].as_str()?.to_owned(),
+                    eon?,
                 ))
             }))
     })?;
@@ -3911,8 +3924,8 @@ fn admission(scenario: &mut Scenario, log: &mut Log, deadline: Instant) -> Outco
     // until then Orbit answers Busy to anyone.
     thread::sleep(Duration::from_secs(2));
 
-    stranger(&hidden.endpoint, &marker, log)?;
-    stranger(&endpoint, &marker, log)?;
+    stranger(&orbit_socket(&eon, &hidden.terminal), &marker, log)?;
+    stranger(&orbit_socket(&eon, &terminal), &marker, log)?;
     let sent = scenario.root.join("sent");
     let command = format!("/usr/bin/touch {}", quote(&sent.to_string_lossy()));
     scenario.act(
@@ -3931,7 +3944,7 @@ fn admission(scenario: &mut Scenario, log: &mut Log, deadline: Instant) -> Outco
     })?;
     // Orbit sees Venus's connection close a moment later.
     thread::sleep(Duration::from_secs(2));
-    stranger(&shown.endpoint, &marker, log)?;
+    stranger(&orbit_socket(&eon, &shown.terminal), &marker, log)?;
     scenario.reattach(log, deadline)?;
     scenario.typed(
         &shown.id,
@@ -4252,12 +4265,12 @@ mod tests {
             "{}",
             sock.display()
         );
-        assert_eq!(workspace_socket(rt, id, &ws), None);
+        assert_eq!(workspace_socket(rt, Some(id), &ws), None);
         fs::write(&sock, b"").unwrap();
-        assert_eq!(workspace_socket(rt, id, &ws), None);
+        assert_eq!(workspace_socket(rt, Some(id), &ws), None);
         fs::remove_file(&sock).unwrap();
         let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-        assert_eq!(workspace_socket(rt, id, &ws), Some(sock.clone()));
+        assert_eq!(workspace_socket(rt, Some(id), &ws), Some(sock.clone()));
         // Each directory on the way, as a symlink to the real one, hides the socket.
         let mut dir = rt.clone();
         for part in ["w", id, "generations", gen_id] {
@@ -4266,11 +4279,23 @@ mod tests {
             fs::rename(&dir, &real).unwrap();
             std::os::unix::fs::symlink(&real, &dir).unwrap();
             assert!(fs::metadata(&sock).unwrap().file_type().is_socket());
-            assert_eq!(workspace_socket(rt, id, &ws), None, "{part} linked");
+            assert_eq!(workspace_socket(rt, Some(id), &ws), None, "{part} linked");
             fs::remove_file(&dir).unwrap();
             fs::rename(&real, &dir).unwrap();
         }
-        assert_eq!(workspace_socket(rt, id, &ws), Some(sock));
+        // Admission's resolver, given the endpoint-free reply `ws`: decoys are another
+        // generation in the window and the default root's copy of this one.
+        let default = rt.join("generations").join(gen_id).join("eon.sock");
+        let decoy = gen_dir.with_file_name(format!("g1-{:032}/eon.sock", 0));
+        let _decoys = [&default, &decoy].map(|s| {
+            fs::create_dir_all(s.parent().unwrap()).unwrap();
+            std::os::unix::net::UnixListener::bind(s).unwrap()
+        });
+        assert_eq!(workspace_socket(rt, None, &ws), Some(default));
+        let (dir, socket) = (gen_dir.display(), |t| orbit_socket(&sock, t));
+        assert_eq!(socket("terminal-1"), format!("{dir}/orbit.sock"));
+        assert_eq!(socket("terminal-3"), format!("{dir}/terminal-3.sock"));
+        assert_eq!(workspace_socket(rt, Some(id), &ws), Some(sock));
         let bad = [
             (id, json!({})),
             (id, json!({"generation": 7})),
@@ -4279,7 +4304,7 @@ mod tests {
             ("bad-id!!", json!({"generation": gen_id})),
         ];
         for (w, v) in &bad {
-            assert_eq!(workspace_socket(rt, w, v), None, "{w} {v}");
+            assert_eq!(workspace_socket(rt, Some(w), v), None, "{w} {v}");
         }
     }
 
@@ -4626,7 +4651,7 @@ mod tests {
 
     #[test]
     fn only_one_pane_and_no_busy_terminal_make_an_idle_shell() {
-        let pane = json!({"id": "p1", "terminal": "terminal-1", "endpoint": "/e"});
+        let pane = json!({"id": "p1", "terminal": "terminal-1"});
         let reply = |panes: Value, busy: Value| {
             json!({
                 "tabs": [{"id": "t1", "panes": panes}],
@@ -4649,7 +4674,7 @@ mod tests {
         }
         // Not idle, yet not p1 running its own terminal: another pane, a stale
         // terminal, no pane, or an absent busy list, which does not tell.
-        let other = json!({"id": "p2", "terminal": "terminal-2", "endpoint": "/e"});
+        let other = json!({"id": "p2", "terminal": "terminal-2"});
         let other_busy = json!([{"pane": "p2", "terminal": "terminal-2"}]);
         let old_busy = json!([{"pane": "p1", "terminal": "old"}]);
         for stale in [
@@ -4947,9 +4972,9 @@ mod tests {
                 {"id": "t1", "selected_pane": "p1", "selected_popup": null, "popups": [],
                  "panes": [{"id": "p1", "terminal": "terminal-1"}]},
                 {"id": "t2", "selected_pane": "p3", "selected_popup": "u1",
-                 "popups": [{"id": "u1", "entry": "files", "endpoint": "/tmp/es-9/u1.sock"}],
+                 "popups": [{"id": "u1", "entry": "files"}],
                  "panes": [{"id": "p2", "terminal": "terminal-2"},
-                           {"id": "p3", "terminal": "terminal-3", "endpoint": "/tmp/es-9/p3.sock"}]}
+                           {"id": "p3", "terminal": "terminal-3"}]}
             ]
         });
         let found = panes(&workspace);
@@ -4960,13 +4985,12 @@ mod tests {
                 id: "p3".to_owned(),
                 tab: "t2".to_owned(),
                 terminal: "terminal-3".to_owned(),
-                endpoint: "/tmp/es-9/p3.sock".to_owned(),
             }
         );
         assert_eq!(selection(&workspace), ("t2".to_owned(), "p3".to_owned()));
         assert_eq!(
             shown_popup(&workspace),
-            Some(&json!({"id": "u1", "entry": "files", "endpoint": "/tmp/es-9/u1.sock"}))
+            Some(&json!({"id": "u1", "entry": "files"}))
         );
         assert_eq!(
             shown_popup(&json!({"active_tab": "t1", "tabs": workspace["tabs"]})),

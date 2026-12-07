@@ -220,8 +220,9 @@ The supported login shells are Bash, zsh and Nushell.
 `$XDG_STATE_HOME/eon/logs/app-launch.log` (default
 `~/.local/state/eon/logs/app-launch.log`) records PATH fallback, dispatch
 failures and stderr from the launched Eon process. It resets when opened at
-1 MiB or larger. `eon-mac-launch-kz4p.66` tracks native Finder/Dock launch
-without arguments, reopen, detach and Quit proof for the bundle.
+1 MiB or larger. Its path and format are INTERNAL. `eon-mac-launch-kz4p.66`
+tracks native Finder/Dock launch without arguments, reopen, detach and Quit
+proof for the bundle.
 
 The Nix channel follows these boundaries:
 
