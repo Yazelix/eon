@@ -2324,7 +2324,7 @@ documents the current methods.
   and runs the core, step, view and lease groups in sequence. Each group
   must exit 0 with exactly `ALL PROOFS CHECK` and empty stderr.
 - `orbit-laws-sensitivity` ([nix/orbit-laws-sensitivity.rs](../../nix/orbit-laws-sensitivity.rs))
-  applies 19 semantic mutations across all eight `orbit/src/*.bend` modules
+  applies 37 semantic mutations across nine policy modules in `orbit/src/`
   across the same four groups in writable scratch copies, with a no-op
   control. Each mutation must exit 1 with `SOME PROOFS FAIL`, the expected
   `Location:`, and its sentinel in the mismatch. The standalone `fake_false`

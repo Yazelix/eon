@@ -12,8 +12,9 @@ Bend is built for a loop in which a human writes the specification and a
 machine writes the code. Taelin's framing: humans "write specs - i.e., what we
 want, as *precise types* - and the AI does the coding, and then *proves that it
 is correct*" ([post][brand]). Orbit splits the work the same way:
-`LAWS.bend` holds the human's claims, `PROOF.bend` the AI's proofs, and
-`bend PROOF.bend` gates every change. Bend trades speed of writing for
+`LAWS.bend` holds the human's claims and `PROOF.bend` holds the AI's proofs.
+The `orbit-laws` proof check is one of Orbit's required local checks and runs
+in Linux pull-request CI. Bend trades speed of writing for
 correctness on purpose: "it is *always* a good trade to make the model slower
 yet more correct" ([post][trade]).
 
@@ -168,8 +169,9 @@ it.
 - Repeating the same allocation-heavy work in one process slows it 3x to 17x
   as free lists lose address order ([#1007][i1007]). Use fresh processes or
   interleave runs rather than trusting a long in-process loop.
-- Build binaries as `bend` does (`bun bend2/main.ts x.bend -o x.c`, then
-  `clang -std=c11 -O3 x.c -lpthread -lm`), and pin the threads with
+- Use the worker's compiler settings ([build.rs](../build.rs)) for measurements
+  (`bun bend2/main.ts x.bend -o x.c`, then
+  `clang -std=c11 -O2 x.c -lpthread -lm`), and pin the threads with
   `+RTS --threads N -RTS`: since 2.0.38 a compiled program reads runtime
   options only in that bracket (or from `BENDRTS`), and gives the rest to the
   program as `IO.args` (changelog 2.0.38).
