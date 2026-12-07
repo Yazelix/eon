@@ -111,11 +111,28 @@ const STEPS: &[Spec] = &[
                  its managed shell resolves the candidate's eon/hx and a user-profile-only \
                  command, and typing hx starts Helix. No terminal environment or \
                  shell-startup marker supplies the tools. This supplies run arguments; \
-                 no-argument Finder/Dock launch and a click while Eon runs remain unproved \
-                 (eon-mac-launch-kz4p.65/.66 dispatcher, bundled Venus and Dock proof)",
+                 app-lifecycle covers no-argument LaunchServices launch, reopen, Venus-loss \
+                 relaunch (keyed Detach with Accessibility) and Quit",
         window: false,
         timeout: Duration::from_secs(5 * 60),
         body: app_bundle,
+    },
+    Spec {
+        name: "app-lifecycle",
+        needs: GUI,
+        requires: &["session"],
+        proves: "Isolated dereferenced Eon.app copy (unique bundle ID, private-env wrapper): \
+                 no-arg LaunchServices (`open -a`) cold launch as one Regular Dock app running \
+                 bundled Contents/MacOS/.eon-venus-wrapped under a kernel-pinned supervisor, \
+                 reopen (behind Finder, hidden; minimized with keys) without new supervisor or \
+                 terminals, Venus-loss (`SIGKILL`) crash-relaunch without keys (or keyed \
+                 Alt+Shift+D Detach with keys) + no-arg relaunch over surviving terminals, and \
+                 native Quit (busy prompt focus-loss deferral, CLI Stop without keys or Escape \
+                 cancel / Return confirm with keys, plus cold idle Quit) with cleanup; \
+                 stop-incomplete stays in .59's unit test and physical-Mac checks in kz4p.67",
+        window: false,
+        timeout: Duration::from_secs(5 * 60),
+        body: app_lifecycle,
     },
     Spec {
         name: "window-lifecycle",
@@ -352,7 +369,7 @@ SSH, the SSH server); nothing grants them silently. Automation for System Events
 window resize in window-lifecycle) cannot be pre-added in System Settings: macOS prompts on the first
 Apple Event (`mac-proof final` triggers this at start; System Settings lists the app only
 afterwards), and over SSH macOS refuses immediately with -1743 so window-lifecycle skips resize,
-records resize_error, and is left for Yu. Without Accessibility only window-lifecycle, launch,
+records resize_error, and is left for Yu. Without Accessibility only app-lifecycle, window-lifecycle, launch,
 identity, retina and stop run, since the first tab's Files pair takes a key. The key steps
 bring Eon's window to the front, then post US-layout key codes to Venus's process: posting
 alone would leave the desktop's focus alone, but whether Venus takes Option and Command chords
@@ -707,9 +724,13 @@ pub struct Scenario {
     keys: Availability,
     supervisor: Option<Child>,
     app: bool,
+    /// Kernel-pinned `(pid, start)` observed once for Venus's parent and app-copy launches.
+    app_supervisor: Option<(u32, u64)>,
+    app_pids: Vec<(u32, u64)>,
+    app_pids_seen: usize,
     backdrop: Option<Backdrop>,
-    /// Every process of the scenario seen so far, as pid and command.
-    seen: BTreeMap<u32, String>,
+    /// Every process of the scenario seen so far, as pid -> `(command, kernel_start)`.
+    seen: BTreeMap<u32, (String, u64)>,
     /// The desktop before launch.
     desktop: Option<Picture>,
     /// The dark backdrop before launch.
@@ -750,6 +771,9 @@ impl Scenario {
             keys: unprobed(),
             supervisor: None,
             app: false,
+            app_supervisor: None,
+            app_pids: Vec::new(),
+            app_pids_seen: 0,
             backdrop: None,
             seen: BTreeMap::new(),
             desktop: None,
@@ -932,6 +956,7 @@ impl Scenario {
     /// Starts a supervisor in its own process group, its output in eon.log.
     pub(crate) fn start(&mut self, arguments: &[&str], log: &mut Log) -> Outcome {
         self.app = false;
+        self.app_supervisor = None;
         let output = File::options()
             .create(true)
             .append(true)
@@ -994,19 +1019,23 @@ impl Scenario {
                 .map_err(|error| Failure::Command(format!("open Eon.app: {error}")))?,
         );
         self.app = true;
+        self.app_supervisor = None;
         Ok(())
     }
 
     fn supervisor_alive(&mut self) -> Outcome {
-        let exited = match self.supervisor.as_mut() {
-            Some(child) => child.try_wait().ok().flatten(),
-            None => return Err(Failure::Check("no supervisor was started".to_owned())),
-        };
-        // `open -W` tracks the app dispatcher, which can exit before Venus opens.
-        check(
-            exited.is_none() || (self.app && exited.is_some_and(|status| status.success())),
-            || format!("the supervisor exited: {}", exited.expect("exited")),
-        )
+        match self.supervisor.as_mut() {
+            Some(child) => {
+                let exited = child.try_wait().ok().flatten();
+                // `open -W` tracks the app dispatcher, which can exit before Venus opens.
+                check(
+                    exited.is_none() || (self.app && exited.is_some_and(|status| status.success())),
+                    || format!("the supervisor exited: {}", exited.expect("exited")),
+                )
+            }
+            None if self.app => Ok(()),
+            None => Err(Failure::Check("no supervisor was started".to_owned())),
+        }
     }
 
     /// `eon session --json`, which answers once the supervisor serves requests.
@@ -1038,36 +1067,64 @@ impl Scenario {
 
     /// The scenario's processes in `listing`, which also joins them to `seen`.
     fn own(&mut self, listing: &[Process], log: &mut Log) -> Vec<Process> {
+        self.own_with(listing, log, proc_start)
+    }
+
+    fn own_with(
+        &mut self,
+        listing: &[Process],
+        log: &mut Log,
+        start_of: impl Fn(u32) -> Option<u64>,
+    ) -> Vec<Process> {
         // With the slash, the root of a run whose pid extends this one's
         // does not match. Only include `runtime` once `prepare` acquired it.
-        let mut markers = vec![format!("{}/", self.root.display())];
+        let root = format!("{}/", self.root.display());
+        let mut markers = vec![root.clone()];
         if self.runtime_owned {
             markers.push(format!("{}/", self.runtime.display()));
         }
         let mut roots: Vec<u32> = self.supervisor.iter().map(Child::id).collect();
         if self.app {
-            // LaunchServices' supervisor is not a child of `open -W`. Its Venus
-            // carries our private control-socket root in argv; include its parent.
-            roots.extend(
-                listing
-                    .iter()
-                    .filter(|process| {
-                        process.name().contains("eon-venus")
-                            && markers
-                                .iter()
-                                .any(|marker| process.command.contains(marker))
-                    })
-                    .map(|process| process.parent),
-            );
+            let pkg = format!("{}/", self.package.display());
+            if let Ok(raw) = fs::read_to_string(self.root.join("app-launch.pids")) {
+                let done = raw.rsplit_once('\n').map_or("", |(h, _)| h);
+                for line in done.lines().skip(self.app_pids_seen) {
+                    self.app_pids_seen += 1;
+                    if let Ok(pid) = line.trim().parse::<u32>()
+                        && listing.iter().any(|p| {
+                            p.pid == pid && (p.command.contains(&pkg) || p.command.contains(&root))
+                        })
+                        && let Some(s) = start_of(pid)
+                    {
+                        self.app_pids.push((pid, s));
+                    }
+                }
+            }
+            if self.app_supervisor.is_none() {
+                self.app_supervisor = listing.iter().find_map(|p| {
+                    let ok = p.name().contains("eon-venus")
+                        && markers.iter().any(|m| p.command.contains(m))
+                        && p.parent > 1
+                        && listing.iter().any(|q| q.pid == p.parent);
+                    ok.then(|| start_of(p.parent).map(|s| (p.parent, s)))?
+                });
+            }
+            for (p, s) in self
+                .app_supervisor
+                .into_iter()
+                .chain(self.app_pids.iter().copied())
+            {
+                if start_of(p) == Some(s) {
+                    roots.push(p);
+                }
+            }
         }
         let ours = ours(listing, &roots, &markers);
-        for process in &ours {
-            let previous = self.seen.insert(process.pid, process.command.clone());
-            if previous.as_ref() != Some(&process.command) {
-                log.line(&format!(
-                    "mac-proof: process {} {}",
-                    process.pid, process.command
-                ));
+        for p in &ours {
+            if let Some(s) = start_of(p.pid)
+                && self.seen.insert(p.pid, (p.command.clone(), s)) != Some((p.command.clone(), s))
+            {
+                log.line(&format!("mac-proof: process {} {}", p.pid, p.command));
             }
         }
         ours
@@ -1479,12 +1536,22 @@ impl Scenario {
     /// The scenario's processes still alive: those it finds now, and those
     /// seen before, which as orphans may no longer descend from a supervisor.
     fn survivors(&mut self, log: &mut Log, deadline: Instant) -> Result<Vec<Process>, Failure> {
-        // Joins those found now to `seen`.
         self.processes(log, deadline)?;
-        Ok(listing(log, deadline)?
-            .into_iter()
-            .filter(|process| self.seen.get(&process.pid) == Some(&process.command))
-            .collect())
+        Ok(self.live_survivors(listing(log, deadline)?, proc_start))
+    }
+
+    fn live_survivors(
+        &self,
+        ps: Vec<Process>,
+        start_of: impl Fn(u32) -> Option<u64>,
+    ) -> Vec<Process> {
+        ps.into_iter()
+            .filter(|p| {
+                self.seen
+                    .get(&p.pid)
+                    .is_some_and(|(c, s)| c == &p.command && start_of(p.pid) == Some(*s))
+            })
+            .collect()
     }
 
     /// Kills what is left of the scenario by exact pid and removes its
@@ -1522,10 +1589,16 @@ impl Scenario {
             match self.survivors(log, Instant::now() + MINUTE) {
                 Ok(processes) => {
                     for process in processes {
-                        let _ = Command::new("kill")
-                            .args(["-KILL", &process.pid.to_string()])
-                            .status();
-                        left.push(format!("{} {}", process.pid, process.command));
+                        if self
+                            .seen
+                            .get(&process.pid)
+                            .is_some_and(|(_, start)| proc_start(process.pid) == Some(*start))
+                        {
+                            let _ = Command::new("kill")
+                                .args(["-KILL", &process.pid.to_string()])
+                                .status();
+                            left.push(format!("{} {}", process.pid, process.command));
+                        }
                     }
                 }
                 Err(_) => left.push("unknown: listing processes failed".to_owned()),
@@ -1535,6 +1608,9 @@ impl Scenario {
             let _ = child.kill();
             let _ = child.wait();
         }
+        self.app_supervisor = None;
+        self.app_pids.clear();
+        self.app_pids_seen = 0;
         if self.runtime_owned {
             let _ = fs::remove_dir_all(&self.runtime);
             self.runtime_owned = false;
@@ -2016,7 +2092,6 @@ fn app_bundle(scenario: &mut Scenario, log: &mut Log, deadline: Instant) -> Outc
         fs::create_dir_all(&profile).map_err(failed)?;
         let probe = profile.join("eon-host-path-probe");
         fs::write(&probe, "#!/bin/sh\nprintf 'eon-host-path-ok\\n'\n").map_err(failed)?;
-        use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).map_err(failed)?;
         for name in [".profile", ".bash_profile", ".zprofile", ".zshrc"] {
             fs::write(
@@ -2129,6 +2204,329 @@ fn app_bundle(scenario: &mut Scenario, log: &mut Log, deadline: Instant) -> Outc
     result
 }
 
+fn proc_start(pid: u32) -> Option<u64> {
+    let info = eon_process::process_info(pid).ok()??;
+    (!info.ended).then_some(info.start)
+}
+
+fn open_app(bundle: &Path) -> Command {
+    let mut c = Command::new("/usr/bin/open");
+    c.env_clear().arg("-a").arg(bundle);
+    c
+}
+
+fn set_bundle_id(plist: &str, id: &str) -> Result<String, String> {
+    const K: &str = "<key>CFBundleIdentifier</key>";
+    let (pre, rest) = plist.split_once(K).ok_or("missing CFBundleIdentifier")?;
+    if rest.contains(K) {
+        return Err("duplicate CFBundleIdentifier".into());
+    }
+    let trim = rest.trim_start();
+    let ws = &rest[..rest.len() - trim.len()];
+    let (_, tail) = trim
+        .strip_prefix("<string>")
+        .and_then(|s| s.split_once("</string>"))
+        .ok_or("CFBundleIdentifier missing <string>")?;
+    Ok(format!("{pre}{K}{ws}<string>{id}</string>{tail}"))
+}
+
+fn isolated_app_copy(
+    src: &Path,
+    dst: &Path,
+    id: &str,
+    env_cmd: &Command,
+    pids: &Path,
+) -> Result<PathBuf, String> {
+    let err = |e: io::Error| format!("app copy: {e}");
+    if let Some(p) = dst.parent() {
+        fs::create_dir_all(p).map_err(err)?;
+    }
+    let st = Command::new("/bin/sh")
+        .args(["-c", r#"cp -RL "$1" "$2" && chmod -R u+w "$2""#, "_"])
+        .args([src, dst])
+        .status()
+        .map_err(err)?;
+    if !st.success() {
+        return Err(format!("app copy failed: {st}"));
+    }
+    let pp = dst.join("Contents/Info.plist");
+    let plist = set_bundle_id(&fs::read_to_string(&pp).map_err(err)?, id)?;
+    fs::write(&pp, plist).map_err(err)?;
+    let cp = dst.join("Contents/Resources/bin/eon");
+    let cli = fs::read_to_string(&cp).map_err(err)?;
+    let (h, b) = cli
+        .split_once('\n')
+        .filter(|(h, _)| h.starts_with("#!"))
+        .ok_or("copied Resources/bin/eon is not a script")?;
+    let q = quote(&pids.display().to_string());
+    fs::write(&cp, format!("{h}\nprintf '%s\\n' \"$$\" >> {q}\n{b}")).map_err(err)?;
+    let exe = dst.join("Contents/MacOS/Eon");
+    fs::rename(&exe, dst.join("Contents/MacOS/Eon-launcher")).map_err(err)?;
+    let mut ea = String::new();
+    for (k, v) in env_cmd.get_envs().filter_map(|(k, v)| Some((k, v?))) {
+        ea += &format!(" {}={}", k.to_string_lossy(), quote(&v.to_string_lossy()));
+    }
+    let sh = format!("#!/bin/sh\nexec /usr/bin/env -i{ea} \"${{0%/*}}/Eon-launcher\" \"$@\"\n");
+    fs::write(&exe, sh).map_err(err)?;
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).map_err(err)?;
+    Ok(dst.to_path_buf())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum VenusCheck {
+    Matched,
+    Retry(String),
+    Fatal(String),
+}
+
+fn check_bundled_venus(id: &mac::AppIdentity, bundle: &Path, want: &str, pid: u32) -> VenusCheck {
+    use VenusCheck::{Fatal, Matched, Retry};
+    let Some(exe) = id.executable.as_deref() else {
+        return Retry(format!("Venus {pid} has no executable"));
+    };
+    let Ok(w) = fs::canonicalize(bundle.join("Contents/MacOS/.eon-venus-wrapped")) else {
+        return Fatal("bundled Venus missing".into());
+    };
+    let Ok(g) = fs::canonicalize(exe) else {
+        return Fatal(format!("live Venus {} unreadable", exe.display()));
+    };
+    if g != w {
+        return Fatal(format!("live Venus {} != {}", g.display(), w.display()));
+    }
+    if !id.regular_dock_app {
+        return Fatal(format!("Venus {pid} is not a Regular Dock app"));
+    }
+    if id.bundle_id.as_deref() != Some(want) {
+        return Retry(format!("Venus {pid} bundle {:?} != {want:?}", id.bundle_id));
+    }
+    if id.peers != [pid] {
+        return Retry(format!("Dock peers {want}: {:?} != [{pid}]", id.peers));
+    }
+    Matched
+}
+
+fn busy_quit(
+    p: &mut Scenario,
+    pid: u32,
+    pane: &str,
+    check_modal_focus: bool,
+    log: &mut Log,
+    end: Instant,
+    mut alive: impl FnMut(&mut Scenario, &mut Log, &str) -> Outcome,
+) -> Outcome {
+    let id = p.window.clone();
+    let w = id.as_deref();
+    let mut send = vec!["pane", "send"];
+    let mut read = vec!["pane", "read"];
+    if let Some(w) = w {
+        send.extend(["--window", w]);
+        read.extend(["--window", w]);
+    }
+    send.extend([pane, "--enter", "--force", "--", RUNE_BUSY]);
+    read.push(pane);
+    p.act(&send, log, end)?;
+    until(end, || {
+        let r = p.act(&read, log, end)?;
+        Ok(pane_busy(&p.workspace(log, end)?, &r, pane).then_some(()))
+    })?;
+    let focus = |p: &Scenario, log: &mut Log, want: Option<&str>, why: &str| -> Outcome {
+        if !check_modal_focus {
+            return Ok(());
+        }
+        let dl = end.min(Instant::now() + MINUTE / 4);
+        until(dl, || {
+            let f = &p.workspace(log, dl)?["focus"];
+            let ok = f["window_focused"] == true
+                && want.map_or_else(|| f["target"].is_null(), |pn| f["target"]["pane"] == pn);
+            Ok(ok.then_some(()))
+        })
+        .map_err(|e| failed_while(why, e))
+    };
+    focus(p, log, Some(pane), "terminal not focused before Quit")?;
+    let quit = || mac::ask(pid, true).map_err(Failure::Check);
+    quit().and_then(|()| quit())?;
+    focus(p, log, None, "native Quit did not open busy prompt")?;
+    alive(p, log, "two native Quits while busy")?;
+    if p.keys.is_ok() {
+        mac::press(pid, &[(ESCAPE.code, 0), (RETURN.code, 0)]).map_err(Failure::Check)?;
+        alive(p, log, "Escape and Return")?;
+        focus(p, log, Some(pane), "Escape did not dismiss prompt")?;
+        mac::press(pid, &[(SHORTCUTS.code, SHORTCUTS.flags)]).map_err(Failure::Check)?;
+        thread::sleep(Duration::from_secs(1));
+        quit()?;
+        ended(p, log, end, || drop(mac::press(pid, &[(RETURN.code, 0)])))
+    } else {
+        let t = w.unwrap_or("all");
+        let sr = p.act(&["window", "stop", t], log, end)?;
+        check_stop_reply(&sr, &format!("eon window stop {t}"))?;
+        ended(p, log, end, || {})
+    }
+}
+
+fn reopen_ways(
+    p: &mut Scenario,
+    v: u32,
+    log: &mut Log,
+    end: Instant,
+    mut open: impl FnMut(&mut Log) -> Outcome,
+    mut alive: impl FnMut(&mut Scenario, &mut Log, &str) -> Outcome,
+) -> Outcome {
+    let back = || mac::is_active(v) == Ok(true) && mac::windows(v).is_ok_and(|w| !w.0.is_empty());
+    let off = || mac::windows(v).is_ok_and(|w| w.0.is_empty());
+    for way in ["reopen behind Finder", "reopen hidden", "reopen minimized"] {
+        let away = match way {
+            "reopen hidden" => hide(v, end.min(Instant::now() + MINUTE / 6)).map(|()| true)?,
+            "reopen minimized" => p.keys.is_ok() && minimize(v, log, end)?,
+            _ => finder_focus(v, log, end.min(Instant::now() + MINUTE / 4)).map(|_| true)?,
+        };
+        let r_end = end.min(Instant::now() + MINUTE / 3);
+        if away {
+            let gone = || (way == "reopen behind Finder" && !back()) || off();
+            until(r_end, || Ok(gone().then_some(()))).map_err(|e| failed_while(way, e))?;
+            open(log)?;
+            until(r_end, || Ok(back().then_some(()))).map_err(|e| failed_while(way, e))?;
+            alive(p, log, way)?;
+        }
+    }
+    Ok(())
+}
+
+fn app_lifecycle(scenario: &mut Scenario, log: &mut Log, end: Instant) -> Outcome {
+    let mut app = scenario.child("app-lifecycle", "app-dock", "ed");
+    let res = app_lifecycle_body(&mut app, log, end);
+    if !app.runtime_owned {
+        let _ = fs::remove_dir_all(&app.root);
+        return res;
+    }
+    if res.is_err() {
+        app.failure_evidence(log);
+        let dl = Instant::now() + Duration::from_secs(15);
+        let _ = app.act(&["window", "stop", "all"], log, dl);
+    }
+    let left = app.clean(log);
+    let ok = check(left.is_empty(), || format!("app-lifecycle left: {left:?}"));
+    settle(res, ok)
+}
+
+fn app_lifecycle_body(app: &mut Scenario, log: &mut Log, end: Instant) -> Outcome {
+    let err = |e: io::Error| Failure::Check(format!("app-lifecycle io: {e}"));
+    app.prepare()?;
+    let cfg = app.home().join(".config/eon/config.toml");
+    fs::write(cfg, "[anima]\nenabled = false\n").map_err(err)?;
+    let bid = format!("org.yazelix.eon.test.app.{}", std::process::id());
+    let src = app.package.join("Applications/Eon.app");
+    let pids = app.root.join("app-launch.pids");
+    let bundle = isolated_app_copy(&src, &app.root.join("Eon.app"), &bid, &app.eon(&[]), &pids)
+        .map_err(Failure::Check)?;
+    app.app = true;
+    let open = |log: &mut Log| succeed(log, &mut open_app(&bundle), end, false).map(drop);
+    let pres = |app: &mut Scenario, log: &mut Log| -> Result<(u32, (u32, u64)), Failure> {
+        let mut why = "bundled Venus did not appear".to_owned();
+        until(end, || {
+            let ps = app.processes(log, end)?;
+            let mut vs = ps.iter().filter(|p| p.name().contains("eon-venus"));
+            let Some(v) = vs.next() else { return Ok(None) };
+            check(vs.next().is_none(), || format!("duplicate Venus: {ps:?}"))?;
+            let sup = (v.parent > 1 && ps.iter().any(|p| p.pid == v.parent))
+                .then(|| proc_start(v.parent))
+                .flatten();
+            let Some(st) = sup else {
+                why = format!("Venus {} parent {} not live", v.pid, v.parent);
+                return Ok(None);
+            };
+            if !mac::windows(v.pid).is_ok_and(|(w, _)| !w.is_empty()) {
+                why = format!("Venus {} has no window", v.pid);
+                return Ok(None);
+            }
+            match mac::app_identity(v.pid).map(|i| check_bundled_venus(&i, &bundle, &bid, v.pid)) {
+                Ok(VenusCheck::Matched) => Ok(Some((v.pid, (v.parent, st)))),
+                Ok(VenusCheck::Fatal(e)) => Err(Failure::Check(e)),
+                Ok(VenusCheck::Retry(e)) | Err(e) => {
+                    why = e;
+                    Ok(None)
+                }
+            }
+        })
+        .map_err(|e| failed_while(&why, e))
+    };
+    let idle = |app: &Scenario, log: &mut Log| -> Result<Value, Failure> {
+        until(end, || {
+            let ws = app.workspace(log, end)?;
+            if idle_shell(&ws) && ws["running"]["others"].is_array() {
+                return Ok(Some(ws));
+            }
+            if panes(&ws).is_empty()
+                && let Some(id) = shown_popup(&ws).and_then(|p| p["id"].as_str())
+                && !id.is_empty()
+            {
+                let _ = app.act(&["popup", "hide", id], log, end);
+            }
+            Ok(None)
+        })
+    };
+    let one = |ws: &Value| ws["running"]["others"] == json!([]);
+
+    // (a)+(b) Cold no-arg launch, bundled Regular Dock Venus, kernel-pinned supervisor identity.
+    open(log)?;
+    let ws0 = app.wait_for_workspace(log, end)?;
+    let ok0 = ws0["running"]["this"]["client"] == "shipping";
+    check(ok0, || format!("bad client: {ws0}"))?;
+    let (v1, sup1) = pres(app, log)?;
+    let ws1 = idle(app, log)?;
+    let gen1 = ws1["generation"].as_str().filter(|g| !g.is_empty());
+    let gen1 = gen1
+        .ok_or_else(|| Failure::Check(format!("no gen: {ws1}")))?
+        .to_owned();
+    let (pane0, terms1) = (panes(&ws1)[0].id.clone(), terminal_ids(&ws1));
+    let ok1 = one(&ws1) && !terms1.is_empty() && !terms1.contains("");
+    check(ok1, || format!("bad launch: {ws1}"))?;
+    let same = |a: &mut Scenario, l: &mut Log, w: (u32, (u32, u64)), why: &str| {
+        let got = pres(a, l)?;
+        check(got == w, || format!("{why}: {got:?} != {w:?}"))?;
+        let ws = a.workspace(l, end)?;
+        let ok = one(&ws) && ws["generation"] == gen1 && terminal_ids(&ws) == terms1;
+        check(ok, || format!("{why}: {ws}"))
+    };
+
+    // (c) Reopen while running raises the same presenter without new supervisor or terminals.
+    reopen_ways(app, v1, log, end, open, |a, l, w| same(a, l, (v1, sup1), w))?;
+
+    // (d) Keyed Alt+Shift+D Detach (with keys) or Venus-loss SIGKILL crash-relaunch (hosted).
+    let lbl = if app.keys.is_ok() {
+        app.press(&[DETACH], log, end)?;
+        "detach relaunch"
+    } else {
+        let mut k = Command::new("kill");
+        succeed(log, k.args(["-KILL", &v1.to_string()]), end, false)?;
+        "Venus-loss crash-relaunch"
+    };
+    until(end, || Ok(app.venus(log, end)?.is_none().then_some(())))?;
+    let sup_ok = proc_start(sup1.0) == Some(sup1.1)
+        && app.processes(log, end)?.iter().any(|p| p.pid == sup1.0);
+    check(sup_ok, || format!("supervisor {sup1:?} lost after {lbl}"))?;
+    let det = app.workspace(log, end)?;
+    let det_ok = det["generation"] == gen1 && terminal_ids(&det) == terms1;
+    check(det_ok, || format!("{lbl}: {det}"))?;
+    open(log)?;
+    let (v2, sup2) = pres(app, log)?;
+    let ok2 = v2 != v1 && sup2 == sup1;
+    check(ok2, || format!("{lbl}: ({v2},{sup2:?}) != ({v1},{sup1:?})"))?;
+    same(app, log, (v2, sup1), lbl)?;
+
+    // (e) Native Quit: busy prompt deferral (Escape/Return with keys, CLI Stop hosted) + idle Quit.
+    open(log)?;
+    busy_quit(app, v2, &pane0, true, log, end, |a, l, w| {
+        thread::sleep(Duration::from_secs(2));
+        same(a, l, (v2, sup1), w)
+    })?;
+    open(log)?;
+    app.wait_for_workspace(log, end)?;
+    let (v3, _) = pres(app, log)?;
+    idle(app, log)?;
+    mac::ask(v3, true).map_err(Failure::Check)?;
+    ended(app, log, end, || drop(mac::ask(v3, true)))
+}
+
 fn terminal_ids(workspace: &Value) -> BTreeSet<String> {
     panes(workspace).into_iter().map(|p| p.terminal).collect()
 }
@@ -2165,11 +2563,7 @@ fn workspace_socket(runtime: &Path, id: &str, ws: &Value) -> Option<PathBuf> {
 
 fn generation_socket(window: &Path, generation: &str) -> Option<PathBuf> {
     let digest = generation.strip_prefix("g1-")?;
-    if digest.len() != 32
-        || !digest
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
+    if !is_lower_hex(digest, 32) {
         return None;
     }
     let socket = window.join("generations").join(generation).join("eon.sock");
@@ -2582,28 +2976,9 @@ fn window_lifecycle_body(
     // Idle first, so a busy sample left from present_live cannot pass for this command, and then
     // RUNE_BUSY's own output, since a silent shell reads busy once its idle reply expires.
     shell(p, log, end)?;
-    let busy = [
-        "pane", "send", "--window", &id, &pane0, "--enter", "--force", "--", RUNE_BUSY,
-    ];
-    p.act(&busy, log, end)?;
-    until(end, || {
-        let read = p.act(&["pane", "read", "--window", &id, &pane0], log, end)?;
-        Ok(pane_busy(&p.workspace(log, end)?, &read, &pane0).then_some(()))
+    busy_quit(p, pid3, &pane0, false, log, end, |p, log, after| {
+        alive(p, log, pid3, &reattached, after)
     })?;
-    quit(pid3).and_then(|()| quit(pid3))?;
-    alive(p, log, pid3, &reattached, "two native Quits while busy")?;
-    if p.keys.is_ok() {
-        mac::press(pid3, &[(ESCAPE.code, 0), (RETURN.code, 0)]).map_err(Failure::Check)?;
-        alive(p, log, pid3, &reattached, "Escape and Return")?;
-        mac::press(pid3, &[(SHORTCUTS.code, SHORTCUTS.flags)]).map_err(Failure::Check)?;
-        thread::sleep(Duration::from_secs(1));
-        quit(pid3)?;
-        ended(p, log, end, || drop(mac::press(pid3, &[(RETURN.code, 0)])))?;
-    } else {
-        let sr = p.act(&["window", "stop", &id], log, end)?;
-        check_stop_reply(&sr, &format!("eon window stop {id}"))?;
-        ended(p, log, end, || {})?;
-    }
     new_window(p, log, end)?;
     let pid4 = p.wait_for_window(log, end, |p, log| p.lifecycle_window(0, log, end))?;
     shell(p, log, end)?;
@@ -2623,28 +2998,14 @@ fn window_lifecycle_body(
     })?;
     let app = reopen_bundle(&p.root, Path::new(&venus), &sock, std::process::id());
     let app = app.map_err(failed)?.display().to_string();
-    let open = |log: &mut Log, a: &[&str]| succeed(log, Command::new("open").args(a), end, false);
-    open(log, &[&app])?;
+    let open = |log: &mut Log| succeed(log, Command::new("open").arg(&app), end, false).map(drop);
+    open(log)?;
     let v = p.wait_for_window(log, end, |p, log| p.lifecycle_window(0, log, end))?;
     let before5 = p.terminals(log, end)?;
     locked_command_q(p, &id5, v, log, end)?;
-    let back = || mac::is_active(v) == Ok(true) && mac::windows(v).is_ok_and(|w| !w.0.is_empty());
-    let off = || mac::windows(v).is_ok_and(|w| w.0.is_empty());
-    for way in ["reopen behind Finder", "reopen hidden", "reopen minimized"] {
-        let away = match way {
-            "reopen hidden" => hide(v, end.min(Instant::now() + MINUTE / 6)).map(|()| true)?,
-            "reopen minimized" => p.keys.is_ok() && minimize(v, log, end)?,
-            _ => finder_focus(v, log, end.min(Instant::now() + MINUTE / 4)).map(|_| true)?,
-        };
-        let r_end = end.min(Instant::now() + MINUTE / 3);
-        if away {
-            let gone = || (way == "reopen behind Finder" && !back()) || off();
-            until(r_end, || Ok(gone().then_some(()))).map_err(|e| failed_while(way, e))?;
-            open(log, &[&app])?;
-            until(r_end, || Ok(back().then_some(()))).map_err(|e| failed_while(way, e))?;
-            alive(p, log, v, &before5, way)?;
-        }
-    }
+    reopen_ways(p, v, log, end, open, |p, log, way| {
+        alive(p, log, v, &before5, way)
+    })?;
     quit(v)?;
     ended(p, log, end, || drop(mac::ask(v, true)))?;
     if collect {
@@ -4369,7 +4730,6 @@ mod tests {
         fs::create_dir_all(root.join("package/bin")).unwrap();
         let eon = root.join("package/bin/eon");
         fs::write(&eon, "#!/bin/sh\ntrap '' TERM\nwhile :; do :; done\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&eon, fs::Permissions::from_mode(0o700)).unwrap();
         let mut scenario = Scenario::new(
             root.join("package"),
@@ -4935,5 +5295,150 @@ mod tests {
             "boot fail\n"
         );
         fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn isolated_app_copy_and_bundled_venus_tracking() {
+        let tmp = private_dir();
+        let (pkg, src) = (tmp.0.join("pkg"), tmp.0.join("pkg/Applications/Eon.app"));
+        let c = src.join("Contents");
+        for d in [pkg.join("bin"), c.join("MacOS"), c.join("Resources/bin")] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let mk = |p: PathBuf, b: &str| {
+            fs::write(&p, b).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o555)).unwrap();
+        };
+        let rd = |p: PathBuf| fs::read_to_string(p).unwrap();
+        let syml = |a: &str, b: PathBuf| std::os::unix::fs::symlink(a, b).unwrap();
+        let ft = |p: &Path| fs::symlink_metadata(p).unwrap().file_type();
+        let we = pkg.join("bin/.eon-wrapped");
+        mk(we.clone(), "#!/bin/sh\nprintf 'ready\\n'\nread _\n");
+        let eon_sh = format!(
+            "#!/bin/sh\nexec {} \"$@\"\n",
+            quote(&we.display().to_string())
+        );
+        mk(pkg.join("bin/eon"), &eon_sh);
+        let link = c.join("Resources/bin/eon");
+        syml("../../../../../bin/eon", link.clone());
+        let pl = "<plist><dict><key>CFBundleIdentifier</key><string>com.yazelix.eon</string></dict></plist>\n";
+        fs::write(c.join("Info.plist"), pl).unwrap();
+        let ebin = pkg.join("bin/eon").to_string_lossy().into_owned();
+        fs::write(c.join("Resources/eon-command"), ebin).unwrap();
+        mk(c.join("MacOS/eon-venus"), "#!/bin/sh\n");
+        mk(c.join("MacOS/.eon-venus-wrapped"), "#!/bin/sh\n");
+        mk(
+            c.join("MacOS/Eon"),
+            "#!/bin/sh\nprintf '%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n' \"$0\" \"$PATH\" \"$EON_RUNTIME_DIR\" \"$XDG_CONFIG_HOME\" \"${LEAKED:-clean}\" \"$#\"\nfor a in \"$@\"; do printf '[%s]\\n' \"$a\"; done\n",
+        );
+        let mut s = Scenario::new(pkg, tmp.0.join("ev"), Environment::Private, false);
+        (s.root, s.runtime) = (tmp.0.join("root"), tmp.0.join("rt"));
+        fs::create_dir_all(&s.root).unwrap();
+        let (bid, pf) = (
+            "org.yazelix.eon.test.app.42",
+            s.root.join("app-launch.pids"),
+        );
+        let dst =
+            isolated_app_copy(&src, &tmp.0.join("copy/Eon.app"), bid, &s.eon(&[]), &pf).unwrap();
+        let (sp, cp) = (
+            rd(c.join("Info.plist")),
+            rd(dst.join("Contents/Info.plist")),
+        );
+        assert!(ft(&link).is_symlink() && ft(&dst.join("Contents/Resources/bin/eon")).is_file());
+        assert!(sp.contains("com.yazelix.eon") && !cp.contains("com.yazelix.eon"));
+        assert!(cp.contains(&format!("<string>{bid}</string>")));
+        let run = |args: &[&str]| {
+            let o = Command::new(dst.join("Contents/MacOS/Eon"))
+                .args(args)
+                .env("LEAKED", "host")
+                .env("PATH", "/host/bin")
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{o:?}");
+            String::from_utf8(o.stdout).unwrap()
+        };
+        let h = format!(
+            "{}\n/usr/bin:/bin:/usr/sbin:/sbin\n{}\n{}\nclean\n",
+            dst.join("Contents/MacOS/Eon-launcher").display(),
+            s.runtime.display(),
+            s.home().join(".config").display()
+        );
+        assert_eq!(run(&[]), format!("{h}0\n"));
+        let args = ["one two", "", "--", "-i", "FOO=bar"];
+        let want = format!("{h}5\n[one two]\n[]\n[--]\n[-i]\n[FOO=bar]\n");
+        assert_eq!(run(&args), want);
+        let cmd = open_app(&dst);
+        let oa: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+        assert_eq!(cmd.get_program(), "/usr/bin/open");
+        assert_eq!(oa, ["-a", &dst.to_string_lossy()]);
+        let dup = format!("{pl}{pl}");
+        assert!(set_bundle_id("<dict/>", "x").is_err() && set_bundle_id(&dup, "x").is_err());
+        let w = dst.join("Contents/MacOS/.eon-venus-wrapped");
+        let wr = dst.join("Contents/MacOS/eon-venus");
+        let st = tmp.0.join("store/.eon-venus-wrapped");
+        fs::create_dir_all(st.parent().unwrap()).unwrap();
+        fs::write(&st, "").unwrap();
+        let vl = tmp.0.join("var-link");
+        std::os::unix::fs::symlink(tmp.0.join("copy"), &vl).unwrap();
+        let via = vl.join("Eon.app/Contents/MacOS/.eon-venus-wrapped");
+        let chk = |exe: Option<&PathBuf>, id: Option<&str>, peers: &[u32], reg: bool| {
+            let aid = mac::AppIdentity {
+                bundle_id: id.map(str::to_owned),
+                executable: exe.cloned(),
+                peers: peers.to_vec(),
+                regular_dock_app: reg,
+            };
+            check_bundled_venus(&aid, &dst, bid, 200)
+        };
+        assert_eq!(chk(Some(&w), Some(bid), &[200], true), VenusCheck::Matched);
+        assert_eq!(
+            chk(Some(&via), Some(bid), &[200], true),
+            VenusCheck::Matched
+        );
+        for (exe, id, peers, reg, fatal) in [
+            (Some(&st), Some(bid), &[200][..], true, true),
+            (Some(&wr), Some(bid), &[200][..], true, true),
+            (Some(&w), Some(bid), &[200][..], false, true),
+            (None, Some(bid), &[200][..], true, false),
+            (Some(&w), Some("com.yazelix.eon"), &[200][..], true, false),
+            (Some(&w), Some(bid), &[199, 200][..], true, false),
+            (Some(&w), Some(bid), &[][..], true, false),
+        ] {
+            let r = chk(exe, id, peers, reg);
+            assert!(matches!(r, VenusCheck::Fatal(_)) == fatal && r != VenusCheck::Matched);
+        }
+        syml("/nonexistent/broken", c.join("Resources/broken"));
+        let bad = tmp.0.join("bad/Eon.app");
+        assert!(isolated_app_copy(&src, &bad, "x", &s.eon(&[]), &pf).is_err());
+        (s.runtime_owned, s.app) = (true, true);
+        let mut log = Log::new(File::create(tmp.0.join("log")).unwrap());
+        let rt = s.runtime.display().to_string();
+        let pids = |ps: Vec<Process>| ps.into_iter().map(|p| p.pid).collect::<Vec<_>>();
+        let s1 = |p: u32| Some(u64::from(p) * 10);
+        let s2 = |p: u32| Some(if p == 100 { 9999 } else { u64::from(p) * 10 });
+        let sup = "501 100 1 /x/.eon-wrapped";
+        let orb = format!("501 300 1 /x/eon-orbit serve {rt}/t");
+        let p1 = parse_processes(
+            &format!("{sup}\n501 200 100 /a/eon-venus {rt}/s\n{orb}\n"),
+            "501",
+        );
+        assert_eq!(pids(s.own_with(&p1, &mut log, s1)), [100, 200, 300]);
+        assert!(s.app_supervisor == Some((100, 1000)) && s.supervisor_alive().is_ok());
+        let p2 = parse_processes(&format!("{sup}\n{orb}\n"), "501");
+        assert_eq!(pids(s.own_with(&p2, &mut log, s1)), [100, 300]);
+        let p3 = parse_processes(&format!("{sup}\n501 201 100 /a/eon-venus {rt}/s\n"), "501");
+        assert_eq!(pids(s.own_with(&p3, &mut log, s2)), [201]);
+        assert!(s.app_supervisor == Some((100, 1000)));
+        assert!(s.live_survivors(p3, s2).iter().all(|p| p.pid != 100));
+        let mut ch = Command::new(dst.join("Contents/Resources/bin/eon"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut buf = [0u8; 6];
+        ch.stdout.take().unwrap().read_exact(&mut buf).unwrap();
+        let (left, tag) = (s.clean(&mut log), format!("{} ", ch.id()));
+        assert!(&buf == b"ready\n" && left.iter().any(|l| l.starts_with(&tag)));
+        assert!(!ch.wait().unwrap().success());
     }
 }

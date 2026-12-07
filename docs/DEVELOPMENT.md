@@ -552,11 +552,28 @@ tests the 250 ms dispatcher handoff, inherited PATH fallback, argument
 forwarding and late stderr in `app-launch.log`. The log resets on open at
 1 MiB or larger.
 
-The current automatic step and private guided app both supply `run`
-arguments. `eon-mac-launch-kz4p.66` owns native proof of no-argument launch
-from Finder and the Dock, reopen, detach and Quit under EON-C7. That proof
-checks the live Venus executable against the isolated app copy's
-`Contents/MacOS/.eon-venus-wrapped`.
+The `app-lifecycle` step (`needs: GUI`, so it runs on `macos-15` without
+Accessibility) copies `Applications/Eon.app` dereferenced with a unique
+`CFBundleIdentifier` and a private-environment wrapper that forwards empty
+and non-empty argv untouched. On hosted `macos-15` without Accessibility it
+proves no-argument LaunchServices (`open -a`) cold launch, bundled
+`Contents/MacOS/.eon-venus-wrapped` + `Regular` Dock activation policy +
+single-Dock-app identity under a kernel-pinned supervisor identity, reopen
+while running (behind Finder and hidden), Venus-loss (`SIGKILL`)
+crash-relaunch over surviving supervisor and terminals, and native Quit busy
+deferral (verifying the busy prompt takes terminal focus while the window
+stays alive) plus CLI Stop and cold idle native Quit with full cleanup. When
+Accessibility keys are available (local / physical Mac `eon-mac-launch-kz4p.67`),
+it also runs minimized reopen, keyed `Alt+Shift+D` Detach + no-arg relaunch,
+and busy-Quit `Escape` cancel + `Return` confirm; failed-Stop
+(`stop-incomplete`) recovery stays covered by `.59`'s unit test
+(`venus/src/application/rune_host/tests.rs`,
+`macos_quit_follows_the_close_policy_and_quits_only_an_exiting_venus`). Post-landing acceptance
+requires `app-lifecycle=pass` in the exact-tree `mac-proof.yml` receipt (not
+just workflow green, since a missing GUI login skips `app-lifecycle`);
+physical-Mac Finder and Dock observation stays under `eon-mac-launch-kz4p.67`,
+and Runtime relaunch routes (`update`, `window new`, recovery, CLI-first)
+stay tracked under `eon-j320j`.
 
 ### Yu's final check
 

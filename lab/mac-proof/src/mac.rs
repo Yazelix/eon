@@ -3,15 +3,23 @@
 //! each call fails, and run and scenario refuse to run off Apple Silicon
 //! before any step reaches one.
 
+/// Running app identity for a PID as reported by AppKit.
+pub struct AppIdentity {
+    pub bundle_id: Option<String>,
+    pub executable: Option<std::path::PathBuf>,
+    pub peers: Vec<u32>,
+    pub regular_dock_app: bool,
+}
+
 #[cfg(not(target_os = "macos"))]
 pub use elsewhere::{
-    Switched, activate, ask, backdrop, displays, grants, in_mirror_set, is_active, is_hidden,
-    mirror, modifiers, press, repeat, switch, virtual_display, windows,
+    Switched, activate, app_identity, ask, backdrop, displays, grants, in_mirror_set, is_active,
+    is_hidden, mirror, modifiers, press, repeat, switch, virtual_display, windows,
 };
 #[cfg(target_os = "macos")]
 pub use native::{
-    Switched, activate, ask, backdrop, displays, grants, in_mirror_set, is_active, is_hidden,
-    mirror, modifiers, press, repeat, switch, virtual_display, windows,
+    Switched, activate, app_identity, ask, backdrop, displays, grants, in_mirror_set, is_active,
+    is_hidden, mirror, modifiers, press, repeat, switch, virtual_display, windows,
 };
 
 #[cfg_attr(
@@ -64,7 +72,7 @@ pub struct Window {
 
 #[cfg(target_os = "macos")]
 mod native {
-    use super::{VIRTUAL_DISPLAY_NAME, Window};
+    use super::{AppIdentity, VIRTUAL_DISPLAY_NAME, Window};
     use crate::retina::{Display, Mode};
     use objc2::{
         MainThreadMarker, msg_send,
@@ -97,6 +105,7 @@ mod native {
     use std::{
         ffi::{CStr, c_char, c_void},
         io::{self, BufRead, Write},
+        path::PathBuf,
         ptr,
         sync::atomic::AtomicBool,
         thread,
@@ -417,6 +426,27 @@ mod native {
     /// Whether process `pid` is a hidden application.
     pub fn is_hidden(pid: u32) -> Result<bool, String> {
         running(pid).map(|app| app.isHidden())
+    }
+
+    pub fn app_identity(pid: u32) -> Result<AppIdentity, String> {
+        let app = running(pid)?;
+        let bid = app.bundleIdentifier();
+        let executable = app
+            .executableURL()
+            .and_then(|u| u.path())
+            .map(|p| PathBuf::from(p.to_string()));
+        let peers = bid.as_deref().map_or_else(Vec::new, |id| {
+            let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(id);
+            (0..apps.count())
+                .filter_map(|i| u32::try_from(apps.objectAtIndex(i).processIdentifier()).ok())
+                .collect()
+        });
+        Ok(AppIdentity {
+            bundle_id: bid.map(|id| id.to_string()),
+            executable,
+            peers,
+            regular_dock_app: app.activationPolicy() == NSApplicationActivationPolicy::Regular,
+        })
     }
 
     fn post_key(pid: i32, code: u16, flags: u64, down: bool) -> Result<(), String> {
@@ -858,6 +888,10 @@ mod elsewhere {
     }
 
     pub fn ask(_pid: u32, _quit: bool) -> Result<(), String> {
+        Err(MACOS.to_owned())
+    }
+
+    pub fn app_identity(_pid: u32) -> Result<super::AppIdentity, String> {
         Err(MACOS.to_owned())
     }
 
