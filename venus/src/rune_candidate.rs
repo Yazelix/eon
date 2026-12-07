@@ -236,7 +236,7 @@ pub(crate) mod rune_host {
     use super::*;
     #[cfg(test)]
     use rune::{AppHandle, Compositor, Cx, El, effect, el, render::EffectSite};
-    use rune::{Frame, compose::DeviceKey};
+    use rune::{Frame, compose::DeviceKey, wgpu};
 
     pub(crate) type FrameTarget = (DeviceKey, wgpu::TextureFormat);
 
@@ -565,7 +565,7 @@ pub(crate) mod rune_host {
 /// Runs a compositor on a private target; only capture frames need a readback.
 #[cfg(test)]
 pub(crate) fn offscreen_frame<S: 'static>(
-    (device, queue): (&wgpu::Device, &wgpu::Queue),
+    (device, queue): (&rune::wgpu::Device, &rune::wgpu::Queue),
     ui: &mut rune::render::Renderer,
     rt: &mut rune::Runtime<S>,
     (size, target): ((u32, u32), &rune::render::Offscreen),

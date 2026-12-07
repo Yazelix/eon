@@ -581,25 +581,24 @@ remote authority.
 
 ## Path to Rune-only rendering
 
-**Status: planned (after v0.2.0 beta, except optional Stage 1).**
+**Status: Stage 1 done; later stages planned (after v0.2.0 beta).**
 
 ### Today (at Rune pin `032183c`)
 
-Venus reaches `wgpu` three ways:
+Venus reaches `wgpu` two ways:
 
-1. Its own `wgpu =30.0.1` dependency (`noop`, `std`, `wgsl`, plus `vulkan` on
-   Linux and `metal` on macOS, with `noop` serving headless tests in
-   `venus/src/render/tests/text_clip.rs` and `venus/src/render/tests/device.rs`).
+1. Rune (`Yazelix/eon-rune` at `032183c`), which uses `wgpu 30` and its own
+   text stack. Venus names `wgpu` only as `rune::wgpu` (`pub use wgpu`, so
+   compositors stay on Rune's version and features): Rune selects `vulkan` on
+   Linux and `metal` on macOS, and Venus enables Rune's `test-gpu-noop`
+   feature on its Rune dev-dependency to give headless tests wgpu's `noop`
+   backend.
 2. `glyphon =0.12.0`, which pins `wgpu 30` and brings `cosmic-text 0.19.0`.
    Venus imports `glyphon` in `venus/src/render.rs`, `venus/src/render/cells.rs`,
    `venus/src/render/chrome.rs`, `venus/src/render/fonts.rs`, and
    `venus/src/contour.rs` (plus renderer and sidebar tests).
-3. Rune (`Yazelix/eon-rune` at `032183c`), which uses `wgpu 30` and its own
-   text stack.
 
-Rune already re-exports `wgpu` (`crates/rune/src/lib.rs`, `pub use wgpu`) so
-compositors stay on Rune's version and features, and defaults to
-`GpuLossPolicy::Recover`. Venus's own renderer (`venus/src/render.rs` and
+Rune defaults to `GpuLossPolicy::Recover`. Venus's own renderer (`venus/src/render.rs` and
 `venus/src/render/*.rs`, excluding `render/tests/`) is 21,247 lines at
 `9d49fef7` (plus 1,331 lines in `venus/src/contour.rs` and 10,631 lines in
 `venus/src/render/tests/`).
@@ -618,16 +617,14 @@ backend.
 
 ### Stages
 
-Everything below runs after v0.2.0 beta except optional Stage 1.
+Everything below Stage 1 runs after v0.2.0 beta.
 
 **Milestone 1 — Rune-only `wgpu` (stepping stone, Stages 1–3):**
 
-1. **Stage 1 (`eon-qft5c`, P3, eligible before beta in a free slot):** Venus
-   imports `wgpu` through `rune::wgpu` and drops the exact `=30.0.1` pins in
-   `venus/Cargo.toml`. Extra features (`noop`, `vulkan`, `metal`) are either
-   forwarded by Rune (which already enables `vulkan` on Linux, `metal` on
-   macOS, and `test-gpu-noop` for `wgpu/noop`) or kept as a feature-only caret
-   dependency.
+1. **Stage 1 (`eon-qft5c`, done):** Venus imports `wgpu` through
+   `rune::wgpu`, and `venus/Cargo.toml` has no `wgpu` dependency. Rune
+   forwards every feature Venus needs: `vulkan` on Linux, `metal` on macOS,
+   and `noop` through `test-gpu-noop` on the dev-dependency.
 2. **Stage 2 (after beta, gated on `eon-728sk` text-perf numbers):** Chrome
    text (`venus/src/render/chrome.rs`, 11,079 lines: sidebar, tabs, pane
    headers, Eon Bar, dialogs) moves to Rune widgets and text, so `glyphon`

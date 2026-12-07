@@ -1,4 +1,5 @@
 use super::*;
+use rune::wgpu;
 
 #[derive(Default)]
 pub(super) struct Probe {

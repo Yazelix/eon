@@ -54,6 +54,71 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Venus imports wgpu through `rune::wgpu` (eon-qft5c)
+
+For `eon-qft5c` over `9180f136`, `venus/Cargo.toml` drops its three
+`wgpu =30.0.1` declarations and adds Rune's `test-gpu-noop` feature to the
+`rune` dev-dependency. `Cargo.lock` removes only the `eon-venus` -> `wgpu`
+edge (490 packages, unchanged): no package is added or removed, and no
+version or checksum changes. Rune still selects `std`, `wgsl`, `vulkan` on
+Linux and `metal` on Apple, so the normal graph of `wgpu` and `wgpu-core`
+loses only `noop`, and `wgpu-hal` is unchanged.
+
+Canonical graphs, base input
+`/nix/store/cad0nkbh54n70ggcz4hp9g6iwyji7i0n-eon-archive-notice-input.json`
+(`9180f136`) against candidate input
+`/nix/store/49p9994y3izlg67vw6a53jl61mxx0cpn-eon-archive-notice-input.json`
+(tree `255c74e8`, before this renewal's own edits), field by field in each
+`audit/graph.json`:
+
+- Eon (`--package eon`) and Orbit (`--package eon-orbit`): `context`,
+  `runtime`, `native` and `audits` are identical; `lock` differs only by the
+  removed `"wgpu",` line under `eon-venus`.
+- Venus (`--package eon-venus`): `context`, `runtime` (257) and `audits` are
+  identical; `lock` differs by the same line; `native` (296) differs only in
+  `wgpu 30.0.1` (`noop,parking_lot,std,vulkan,wgpu-core,wgsl` →
+  `parking_lot,std,vulkan,wgsl`) and `wgpu-core 30.0.1` (loses `noop`).
+- Each observation's `missing` and `shipped` sets equal the base ones:
+  Eon 14, Orbit 7, Venus 30 missing, exactly the excepted identities.
+
+Classes, from the recipe's `cargo tree --locked --offline --target
+x86_64-unknown-linux-gnu --package ROOT --prefix none --format "{p}"` at both
+`9180f136` and the candidate: every host identity is in the `--edges
+normal,build` graph and absent from the `--edges normal,no-proc-macro`
+runtime graph, and every unselected identity is in neither (Eon 84 runtime /
+100 normal/build, Orbit 9 / 17, Venus 257 / 296, equal at base and
+candidate).
+
+Build logs (`nix log`, ANSI stripped): each producer's own build runs
+`cargoBuildHook flags: -j 8 --target x86_64-unknown-linux-gnu --offline
+--profile release --package ROOT` and compiles only workspace crates (plus
+`libghostty-vt` and `libghostty-vt-sys` for Orbit), none of them excepted.
+Dependencies compile in the shared `eon-workspace-deps-0`
+(`gx153vkl…`; base `v78qlsim…`), built for `eon-orbit`, `eon-venus`, `eon`
+and `eon-bench`, so its log cannot attribute a crate to one producer. It
+compiles Eon's unselected `foldhash 0.2.0` and `libm 0.2.16` and Orbit's
+`errno 0.3.14` at base and candidate alike, and none of Venus's 10.
+
+- Eon: observation
+  `/nix/store/h4w1sj3h6rzdizhjr4rmgxfxyi0rdfin-eon-cargo-notices-0.1.29/audit/observation.json`,
+  binary `/nix/store/yimyh0j78vqzpmd5vigdw1svhk5rr8in-eon-rust-0.1.29/bin/eon`
+  with SHA-256 `612e16effc042414f13e38c5a23df4aae0f652b50ebcd725c96706e8591bb4b3`.
+- Orbit: observation
+  `/nix/store/wnz716cnfblrzd1sgab28wspm4s89zv0-orbit-cargo-notices-0.1.0/audit/observation.json`,
+  binary `/nix/store/zi559bc40m1mxc601lhlgmi7plgnhpwm-eon-orbit-0.1.0/bin/eon-orbit`
+  with SHA-256 `aae91ea3588761476f7275b37ee76cac005fb24a7862bf8a76569e1c0e6bd62b`.
+- Venus: observation
+  `/nix/store/z1rhmalvjnydiyxxj7pq2jb4qidhqrz6-venus-cargo-notices-0.1.0/audit/observation.json`,
+  binary `/nix/store/620bp3crsbb4vcblwjw0va106aj6a57s-eon-venus-0.1.0/bin/.eon-venus-wrapped`
+  with SHA-256 `a640d692ff9c1486671569853fd7ab9df72483ea27de775d5dafa8619b971d73`.
+
+`archive-notices propose-audit-renewal` against the candidate input exited 0.
+Its proposal parses JSON-equal to the updated `audit-exceptions.json`, with
+identical exception identities (Eon 12 host / 2 unselected, Orbit 6 / 1,
+Venus 20 / 10). It renews only the three workspace `graph_sha256` context
+digests: `39253b5f` → `0180d7fb` for Eon, `170ee40a` → `04d74d61` for Orbit,
+and `94c2394b` → `89074486` for Venus. This records no new license decision.
+
 ### Rune rebase onto upstream `d7e116763c93` (eon-yk31b.4.3)
 
 For `eon-yk31b.4.3` over `edd77ce3`, `Cargo.toml`, `venus/Cargo.toml`,

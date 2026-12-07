@@ -10,13 +10,8 @@ use crate::{
     scene::{Color as SceneColor, SceneGraphics, ScenePlacement},
 };
 use orbit_protocol::{PlacementState, session::PixelFormat};
-use std::{
-    collections::{HashMap, HashSet},
-    ops::Range,
-    time::{Duration, Instant},
-};
-use wgpu::{
-    AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
+use rune::wgpu::{
+    self, AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendState,
     BufferDescriptor, BufferUsages, COPY_BYTES_PER_ROW_ALIGNMENT, ColorTargetState, ColorWrites,
     CommandEncoderDescriptor, ErrorFilter, Extent3d, FilterMode, FragmentState, MultisampleState,
@@ -26,6 +21,11 @@ use wgpu::{
     TexelCopyTextureInfo, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat,
     TextureSampleType, TextureUsages, TextureViewDescriptor, TextureViewDimension, VertexAttribute,
     VertexBufferLayout, VertexFormat, VertexState, VertexStepMode, WriteOnly,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    time::{Duration, Instant},
 };
 
 /// Position and texture coordinate, two `f32` pairs.

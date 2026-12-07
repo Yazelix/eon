@@ -216,10 +216,10 @@ for one zero-payload semantic action without a new dependency or adapter.
 
 - **Selected shape:** wgpu 30.0.1 with WGSL shaders and only the Vulkan backend
   (Metal on macOS) for rendering; glyphon 0.12.0 with its cosmic-text 0.19.0
-  re-export; pollster 1.0.1 for bounded initialization. wgpu's `noop` backend is
-  also compiled in, so tests reuse the release build's wgpu: wgpu uses it only when
-  it is enabled explicitly, which production Venus never does; the headless
-  tests in `src/render/tests/text_clip.rs` and `src/render/tests/device.rs` do
+  re-export; pollster 1.0.1 for bounded initialization. Venus names wgpu only as
+  `rune::wgpu`, so Rune's dependency selects its version and backends. wgpu's
+  `noop` backend is compiled only into test builds, through Rune's
+  `test-gpu-noop` feature on the dev-dependency, for the headless tests.
 - **Status:** Active on Linux/Vulkan
 - **Owner consequence:** Venus owns a small rectangle/decorations pipeline and a
   textured-quad pipeline for terminal images (VEN-C31), which draws each terminal's images
@@ -228,8 +228,8 @@ for one zero-payload semantic action without a new dependency or adapter.
   preparation. None sees transport or terminal state. Venus can prepare and
   draw on a host's device/queue without owning its presentation or device-loss
   callbacks; standalone rendering uses the same path.
-- **Version policy:** wgpu is exact at 30.0.1. The lock selects wgpu-core and
-  wgpu-hal 30.0.1 on both native targets (eon-yp6vg.7.12), alongside
+- **Version policy:** Rune requires wgpu `~30.0.1`, and the lock holds wgpu,
+  wgpu-core and wgpu-hal 30.0.1 on both native targets (eon-yp6vg.7.12), alongside
   wgpu-types, wgpu-naga-bridge, naga and naga-types 30.0.0. Keep those versions
   until a reviewed GPU update repeats the affected native proof. The core
   patch changes package metadata, and the HAL patch removes the Vulkan image
@@ -500,7 +500,7 @@ dependency decision does not establish public-distribution proof.
   upstream's `App::gpu_memory_policy` (#4071), the value the fork used, and
   macOS keeps Rune's default. Layer targets follow upstream's bucket reuse
   (#3072). Venus's tests enable Rune's `text-compare` feature for
-  `text::pixel_compare`.
+  `text::pixel_compare` and `test-gpu-noop` for wgpu's `noop` device.
   The AccessKit projection supports opt-in clip viewports, read-only scroll
   metadata, and explicit selection and expansion state (eon-yp6vg.79).
   Venus reads GPU loss from upstream's `Frame::gpu_handle()`

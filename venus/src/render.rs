@@ -15,6 +15,18 @@ use orbit_protocol::{
     MAX_CELLS,
     session::{SurfaceSize, VerticalDirection},
 };
+use rune::wgpu::{
+    self, BlendState, BufferDescriptor, BufferUsages, ColorTargetState, ColorWrites,
+    CompositeAlphaMode, FragmentState, MultisampleState, PipelineCompilationOptions,
+    PipelineLayoutDescriptor, PresentMode, PrimitiveState, RenderPipelineDescriptor,
+    ShaderModuleDescriptor, ShaderSource, SurfaceConfiguration, VertexAttribute,
+    VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
+};
+#[cfg(test)]
+use rune::wgpu::{
+    CommandEncoderDescriptor, DeviceDescriptor, DeviceLostReason, Error as WgpuError, LoadOp,
+    Operations, RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureViewDescriptor,
+};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -31,18 +43,6 @@ use std::{
     },
     thread::{self, JoinHandle},
     time::Instant,
-};
-use wgpu::{
-    BlendState, BufferDescriptor, BufferUsages, ColorTargetState, ColorWrites, CompositeAlphaMode,
-    FragmentState, MultisampleState, PipelineCompilationOptions, PipelineLayoutDescriptor,
-    PresentMode, PrimitiveState, RenderPipelineDescriptor, ShaderModuleDescriptor, ShaderSource,
-    SurfaceConfiguration, VertexAttribute, VertexBufferLayout, VertexFormat, VertexState,
-    VertexStepMode,
-};
-#[cfg(test)]
-use wgpu::{
-    CommandEncoderDescriptor, DeviceDescriptor, DeviceLostReason, Error as WgpuError, LoadOp,
-    Operations, RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureViewDescriptor,
 };
 use winit::dpi::PhysicalSize;
 

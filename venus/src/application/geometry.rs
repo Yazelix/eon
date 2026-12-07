@@ -41,7 +41,7 @@ pub(super) fn initial_window_size(
             (f32::from(rows) * metrics.height + metrics.padding * 2.0 + vertical).ceil() as u32
         }),
     );
-    let limit = wgpu::Limits::default().max_texture_dimension_2d;
+    let limit = rune::wgpu::Limits::default().max_texture_dimension_2d;
     // Grid admission depends on header heights, not tab text fitting.
     let measure = |size: PhysicalSize<u32>| {
         let workspace = snapshot.map(|snapshot| {

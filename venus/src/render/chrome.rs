@@ -15,7 +15,7 @@ use super::{
         self, Backing, blend_to_contrast, contrast_extreme, contrast_ratio, grey,
         relative_luminance,
     },
-    shape_styled_text, shaping,
+    shape_styled_text, shaping, wgpu,
 };
 use crate::{
     DialogScene, Load, SceneRect, WorkspaceFocus, WorkspaceHeaderControl, WorkspaceScene,
@@ -7907,7 +7907,7 @@ mod tests {
 
     #[test]
     fn working_badges_turn_only_on_hardware_adapters_with_animation_on() {
-        use wgpu::DeviceType;
+        use rune::wgpu::DeviceType;
         for device in [
             DeviceType::Other,
             DeviceType::IntegratedGpu,

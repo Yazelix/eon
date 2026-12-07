@@ -29,6 +29,8 @@ use orbit_protocol::{
         ServerMessage, SurfaceSize, WheelOutcome,
     },
 };
+#[cfg(test)]
+use rune::wgpu;
 
 use std::cell::Cell;
 use std::{

@@ -49,7 +49,7 @@ impl Renderer {
     }
 
     /// Draws the prepared backdrop under the terminal.
-    pub(super) fn draw_hosted_backdrop(&self, pass: &mut wgpu::RenderPass<'_>) {
+    pub(super) fn draw_hosted_backdrop(&self, pass: &mut rune::wgpu::RenderPass<'_>) {
         if let Some((backdrop, count)) = &self.hosted_backdrop
             && *count > 0
         {
