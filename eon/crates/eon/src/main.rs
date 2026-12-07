@@ -59,6 +59,10 @@ fn main() -> ExitCode {
             route: Some(&eon_boat::Boat::EON),
             proc_root: std::path::Path::new("/proc"),
             eon: std::env::current_exe().ok(),
+            notice: Some(concat!(
+                "Status: Linux preview; commands, flags, output and agent.toml keys may change ",
+                "in any release. Boat slot routing is experimental."
+            )),
         };
         return rota::cli::main(arguments.into_iter().skip(2), &host);
     }

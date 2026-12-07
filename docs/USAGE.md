@@ -92,7 +92,10 @@ machine ends live terminal process state.
 
 On Linux, `eon agent` runs rota's existing commands in process, without a
 running Eon window. Configure its separate
-[agent.toml](CONFIGURATION.md#agent-commands) first.
+[agent.toml](CONFIGURATION.md#agent-commands) first. Both are a Linux
+preview: commands, flags, output and keys may change in any release, and
+`CHANGELOG.md` names each change. Fleet controls hidden from `--help` and Boat
+slot routing are experimental.
 
 ```text
 eon agent launch [--role implement|review|lead] [--level medium|high] [--only BACKEND] [--project NAME] [--name NAME] [--add-dir DIR]... [--wait DURATION] [--dry-run|--json] <prompt-file>
@@ -186,8 +189,7 @@ selects another backend. Ordinary launch and run selection are unchanged. Use
 `eon agent launch --popup --dry-run` to inspect that choice. Without an agent
 configuration file, and on macOS, Agent retains its built-in provider order.
 Invalid configuration and managed refusals never retry through the built-ins.
-Showing a live Agent popup reuses it without another admission. In-process Eon
-quota is a separate pending change.
+Showing a live Agent popup reuses it without another admission.
 An interactive popup-mode error stays visible until Enter or EOF, then exits
 with its original status. Dry-run, piped calls and ordinary launch are unchanged.
 EON-C40's fuller Trigger/Result describes the later clean port, not additional

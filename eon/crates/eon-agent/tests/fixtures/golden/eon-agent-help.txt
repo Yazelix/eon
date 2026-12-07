@@ -7,3 +7,4 @@ Usage: eon agent launch [--role implement|review|lead] [--level medium|high] [--
        eon agent retire NAME [--project P] [--bead ID] [--target-only] [--dry-run] [--json]
        eon agent status [--json]
 Config: <eon config dir>/agent.toml; when absent, $ROTA_CONFIG or $XDG_CONFIG_HOME/rota/config.toml (default ~/.config/rota/config.toml)
+Status: Linux preview; commands, flags, output and agent.toml keys may change in any release. Boat slot routing is experimental.

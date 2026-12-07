@@ -76,6 +76,8 @@ impl Level {
     }
 }
 
+/// Unknown keys fail the whole file (EON-C40 Stability tiers), so a shared file gains a key only
+/// after every reader is upgraded.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {

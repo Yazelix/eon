@@ -337,7 +337,7 @@ fn agent_config_provenance_preserves_filename_bytes() {
 
 /// The `eon agent` twins of rota-cli's tests/golden.rs: goldens captured before the host seam
 /// (eon-eon-agent-lr8sx.39.1). The only differences are the host's program name in the listed
-/// message rows, asserted here explicitly.
+/// message rows, asserted here explicitly, and the help's closing status line (EON-C40).
 mod golden {
     use super::common::normalized;
     use std::{fs, path::Path, process::Command};
@@ -386,6 +386,13 @@ mod golden {
             String::from_utf8(help.stdout).unwrap(),
             golden("eon-agent-help.txt")
         );
+        // A usage error prints usage alone: the status line belongs to --help.
+        let help = golden("eon-agent-help.txt");
+        let (usage, status) = help.trim_end().rsplit_once('\n').unwrap();
+        assert!(status.starts_with("Status: "));
+        let bare = eon_agent(dir.path(), &[]);
+        assert_eq!(bare.status.code(), Some(2));
+        assert_eq!(bare.stderr, format!("eon agent: {usage}\n").into_bytes());
         let help = eon_agent(dir.path(), &["retire", "--help"]);
         assert!(help.status.success());
         assert_eq!(

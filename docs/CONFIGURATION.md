@@ -76,6 +76,26 @@ send_typing_quiet_ms = 2000
 This is a separate file with rota's existing TOML schema; it is outside
 `eon config check`, `defaults` and `schema` until the clean port.
 
+`eon agent` and `agent.toml` are a Linux preview (EON-C40): commands, flags,
+output and keys may change in any release, and `CHANGELOG.md` names each
+change. EON-C37's upgrade promise does not cover them. Fleet controls are
+experimental: they may change or go without a deprecation period, though
+`CHANGELOG.md` still names each change, and stay out of user `--help`. They
+are `launch --pane` and `[pane]`, `inbox` and `[inbox]`, the model catalog
+(`catalog`, `launch --model`), Boat slot routing
+([remote heavy builds](#remote-heavy-builds)) and `[slots.quiet]`.
+
+Every fixed-key table in `agent.toml` rejects a key the reading build does not
+know, so the whole file fails with exit 2 and a typo never passes silently
+(standalone `rota` leaves `[slots.boat]` unchecked). Roll out a new key readers
+first: upgrade every `rota` and `eon agent` binary that reads a shared file,
+including each running window supervisor's Agent popup launcher
+(`Alt+Shift+L`), before adding it, and remove it before rolling any reader
+back. To try a key first, point one reader at a copy: `EON_CONFIG_HOME` for
+`eon agent`, `ROTA_CONFIG` for standalone `rota`.
+Standalone `rota` keeps its separate crate promise (EON-C40, Standalone rota
+distribution).
+
 Only while `agent.toml` is absent, configuration falls back to `$ROTA_CONFIG`,
 then `$XDG_CONFIG_HOME/rota/config.toml`, or `~/.config/rota/config.toml` when
 XDG_CONFIG_HOME is unset. A present Eon file wins even when ROTA_CONFIG is set;
@@ -170,8 +190,7 @@ With `"*"`, CodexBar requires both base windows unless declared absent and
 checks every usable reported model window. An unusable or missing model
 extra requires an explicit `seven_day_<id>` limit to hold for that cap.
 
-Upgrade every `rota` or `eon agent` binary that reads a shared config before
-enabling this parser. Older binaries reject the file. When switching from
+Older binaries reject this parser. When switching from
 a native reader, replace duration keys such as `300m`, `10080m` and their
 indexed variants in limits and `absent_windows` with the corresponding
 named keys. A native duration key can cover several windows, so list each
@@ -204,18 +223,14 @@ launch and run selection are unchanged.
 
 Optional top-level `wait_retry_seconds` (an integer from 1 to 3600, default
 60) is the longest sleep between the attempts of `launch --wait` and
-`run --wait`; a waiter re-reads it on every attempt. Builds before it was added
-reject the whole file when the key is present. Upgrade every `rota` or
-`eon agent` binary that reads a shared config, including a running window
-supervisor's Agent popup launcher, before setting it, and remove it before
-rolling back.
+`run --wait`; a waiter re-reads it on every attempt. Builds before it reject
+the file.
 
 Optional `[inbox]` (fleet/experimental; hidden from user `--help`) configures
 `eon agent inbox` (`alarm_seconds`, positive integer, default 900; and
 `nudge_command`, optional argv array, default empty, expanding `{pane}`,
-`{bead}`, `{agent}`, `{id}`, `{inbox}` for `inbox answer`). Upgrade every
-`rota` or `eon agent` binary that reads a shared config before adding `[inbox]`,
-and remove it before rolling back.
+`{bead}`, `{agent}`, `{id}`, `{inbox}` for `inbox answer`). Builds before it
+reject the file.
 
 Optional top-level `catalog` (default unset; fleet/experimental, EON-C40 clause
 10) is an absolute path to a model-catalog TOML file (`[[model]]` tables with
@@ -232,10 +247,7 @@ whose command or overlay contains `{model}` and `{effort}` are eligible.
 `builder` and `reviewer` alias `implement` and `review` in `--role` and
 configuration tables (serializing canonically as `implement` and `review`;
 duplicate canonical and alias keys in a role-keyed table exit 2).
-Builds before `catalog` was added reject the whole file when the key is
-present: upgrade every `rota` or `eon agent` binary that reads a shared config,
-including a running window supervisor's Agent popup launcher, before setting
-it, and remove it before rolling back.
+Builds before `catalog` reject the file.
 
 Optional `[pane]` (fleet/experimental; Eon host only, hidden from user
 `--help`, EON-C40 clause 9) configures `eon agent launch --pane`: `wrapper`
@@ -243,11 +255,7 @@ Optional `[pane]` (fleet/experimental; Eon host only, hidden from user
 `{effort}` in non-executable arguments before the inner `eon agent launch`
 command) and `check_seconds` (integer from 2 to 3600, default 90; how long the
 launch check polls `eon session --json` for `working` attention before failing
-with exit 1). Older `rota` and `eon agent` builds reject `[pane]` because
-`Config` uses `deny_unknown_fields`: stage changes with `EON_CONFIG_HOME` or
-upgrade every reader of a shared config (including live window supervisors'
-`Alt+Shift+L` popup launchers) before adding `[pane]`, and remove it before
-rolling back.
+with exit 1). Builds before it reject the file.
 
 Each backend may set `account = "NAME"`, the subscription account it draws
 on; it defaults to the backend's `name`. Backends that use one account under
@@ -398,6 +406,7 @@ is refused (exit 69), since waiting cannot change configuration.
 
 ### Remote heavy builds
 
+Boat routing is experimental ([Agent commands](#agent-commands)).
 `eon agent slot run` can send an explicitly permitted build to Boat. Local
 execution is the default; the Boat CLI must already be installed and signed in
 on the calling machine. Its account credentials stay there.
@@ -563,8 +572,7 @@ they stay queued until it can be read and validated again. Reducing the limit
 lets holders finish and makes
 requests wait until occupancy falls below the configured limit. Quiet policy
 still applies. Admission reserves eligible compute for the new run and live
-siblings. Upgrade every `eon agent` reader of the shared file before setting
-this key. Remove the key before rolling back to an older reader. Before remote
+siblings. `eon agent` builds before this key reject the file. Before remote
 execution, policy/connectivity or budget refusal falls back through the local
 slot queue and reports a reason.
 A dropped output stream does not end a remote run. When `boat exec --attach`

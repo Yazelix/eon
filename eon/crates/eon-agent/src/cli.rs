@@ -28,6 +28,8 @@ pub struct Host<'a> {
     pub proc_root: &'a Path,
     /// Path to the `eon` executable for `launch --pane`; `None` for standalone `rota`.
     pub eon: Option<PathBuf>,
+    /// A line `--help` prints after usage, such as the host's stability tier; `None` for `rota`.
+    pub notice: Option<&'a str>,
 }
 
 impl<'a> Host<'a> {
@@ -44,6 +46,7 @@ impl<'a> Host<'a> {
             route: None,
             proc_root: Path::new("/proc"),
             eon: None,
+            notice: None,
         }
     }
 }
@@ -189,6 +192,9 @@ fn run(
         .collect::<Result<_, _>>()?;
     if args == ["--help"] || args == ["-h"] {
         println!("{usage}");
+        if let Some(notice) = host.notice {
+            println!("{notice}");
+        }
         return Ok(0);
     }
     if let [internal, rest @ ..] = args.as_slice()

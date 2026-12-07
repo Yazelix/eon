@@ -10,6 +10,9 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- `eon agent --help` ends with a status line: `eon agent` and `agent.toml` are
+  a Linux preview whose commands, flags, output and keys may change in any
+  release, and Boat slot routing is experimental (`eon-nutr6`, EON-C40).
 - On Apple Silicon, Eon.app hands off launch to the selected Eon package and
   runs its Venus presenter from inside the app bundle. Launch errors are
   recorded in Eon's state logs under `app-launch.log` (`eon-mac-launch-kz4p.65`).

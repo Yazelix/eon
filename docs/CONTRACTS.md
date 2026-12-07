@@ -8349,6 +8349,38 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     user) and write one buffered record with `sync_data`, retaining
     idempotent retry deduplication so concurrent writers never overwrite each
     other.
+
+  Amended on 2026-12-07 by `eon-nutr6` (owner: Lucca, 2026-12-06,
+  pre-beta breaking-change audit `eon-g2x6p` MUST #6; approved by Lucca on
+  2026-12-07, relayed by eon-desk, with eon-chief's wording fix): **Stability
+  tiers**. User value: from v0.2.0, people and scripts can tell which agent
+  surfaces they can build on and which may change under them. Cost: 12
+  production and 7 test Rust lines (one `--help`-only host line), one golden
+  help fixture line and 45 net documentation lines.
+  - **Preview (Linux):** `eon agent`, its commands, flags, exit codes, human
+    and `--json` output, and Eon's `agent.toml` keys. Any release may change
+    them, and `CHANGELOG.md` names each change. EON-C37 does not cover them,
+    and macOS has no `eon agent` (EON-C7). `eon agent --help` ends with a
+    line naming this tier and Boat's.
+  - **Experimental (fleet):** `launch --pane` and `[pane]` (clause 9),
+    `inbox` and `[inbox]`, the model catalog (`catalog` and `launch --model`,
+    `--effort`, `--brief` and `--cwd`, clause 10), Boat slot routing
+    (`[slots.boat]` and `slots.local_runner`), and quiet slots
+    (`[slots.quiet]` and `slot quiet`). Any release may change or remove them
+    without a deprecation period; `CHANGELOG.md` still names each change.
+    They stay out of user `--help`, apart from `slot run`, which may route to
+    Boat.
+  - **Strict keys, readers first:** under `eon agent`, every fixed-key table
+    in `agent.toml` rejects a key the reading build does not know and fails
+    the whole file with exit 2; keys a build removes get Configurability's
+    tombstones instead. A file that several binaries read gains a key only
+    after every reader is upgraded, including each running window
+    supervisor's Agent popup launcher, and loses it before any reader rolls
+    back.
+  - **Standalone rota stays separate:** the Standalone rota distribution
+    clauses, including clause 5's semver promise and its golden `rota --help`,
+    govern the `rota-cli` crate alone. These tiers neither narrow nor widen
+    them, and `rota --help` gains no status line.
 - **Consumer:** A person or local agent choosing and starting a coding-agent
   CLI, inspecting availability or tracking an attempt, with workspace effects
   governed by C10.
