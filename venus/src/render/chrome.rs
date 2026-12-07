@@ -3214,9 +3214,14 @@ impl Renderer {
             .chain(workspace.other_columns.iter().map(|column| column.terminal));
         // `column_index` counts cards with the selected column's first, the order of
         // `backgrounds` and `title_tabs`; `stack_index` is the column's place from the left.
-        for (column_index, ((card, stack_label, panes, stack_index), terminal)) in
-            workspace.column_cards().zip(terminals).enumerate()
-        {
+        // Cards build left to right, so Rune's captured headings read in VEN-C8's order.
+        let mut cards: Vec<_> = workspace
+            .column_cards()
+            .zip(terminals)
+            .enumerate()
+            .collect();
+        cards.sort_by_key(|(_, ((.., stack_index), _))| *stack_index);
+        for (column_index, ((card, stack_label, panes, stack_index), terminal)) in cards {
             let selected_column = column_index == 0;
             if panes.is_empty() {
                 continue;

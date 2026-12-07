@@ -4474,6 +4474,44 @@ fn rune_heading_accessibility_matches_winit_and_routes_only_admitted_actions() {
     );
 }
 
+/// VEN-C8 (eon-sb4zq): Rune's tree reads side-by-side columns' headings left to right,
+/// whichever column is selected.
+#[test]
+fn rune_heading_accessibility_reads_columns_left_to_right() {
+    for selected in ["p1", "p3"] {
+        let mut rig = HeadingRig::new(busy_host(|| {}));
+        let mut snapshot = heading_snapshot(2, 2, false, false);
+        snapshot.tabs[0].selected_pane = Some(selected.into());
+        let event = WorkspaceEvent::Response(Response::Snapshot(snapshot));
+        rig.rt.state.app.handle_workspace(event);
+        rig.frames(3);
+        assert!(rig.attested());
+        let (frame, tree) = (rig.bound(), rig.rt.accessibility_tree());
+        let workspace = rig.rt.state.app.workspace_scene().unwrap();
+        let lefts: Vec<_> = workspace.column_cards().map(|card| card.0.left).collect();
+        let nodes: std::collections::HashMap<_, _> =
+            tree.nodes.iter().map(|(id, node)| (*id, node)).collect();
+        let (mut pending, mut columns) = (vec![tree.tree.unwrap().root], Vec::new());
+        while let Some(node) = pending.pop().map(|id| nodes[&id]) {
+            pending.extend(node.children().iter().rev());
+            let key = node.author_id().unwrap_or_default();
+            if let Some(control) = frame.controls.iter().find(|c| c.target.key() == key) {
+                let x = centre(control.rect).0;
+                columns.push((
+                    lefts.iter().filter(|&&left| left <= x).count(),
+                    key.to_owned(),
+                ));
+            }
+        }
+        let read: Vec<_> = columns.iter().map(|(column, _)| *column).collect();
+        assert!(
+            read.contains(&1) && read.contains(&2),
+            "{selected}: {columns:?}"
+        );
+        assert!(read.is_sorted(), "{selected} selected reads {columns:?}");
+    }
+}
+
 #[test]
 fn a_tooltip_taking_the_pill_keeps_the_hovered_hide_attested() {
     use crate::HeadingAction;
