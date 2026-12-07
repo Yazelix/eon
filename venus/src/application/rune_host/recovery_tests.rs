@@ -54,7 +54,12 @@ enum Event {
 
 use Event::*;
 
-fn check_word(host: &mut Host, targets: [FrameTarget; 2], images: bool, word: &[Event]) {
+fn check_word(
+    host: &mut Host,
+    targets: [FrameTarget; 2],
+    images: bool,
+    word: &[Event],
+) -> mpsc::Receiver<ClientMessage> {
     host.control.exiting.store(false, Ordering::Release);
     host.frames.discard();
     host.identity = Some(targets[0]);
@@ -164,6 +169,45 @@ fn check_word(host: &mut Host, targets: [FrameTarget; 2], images: bool, word: &[
             "{word:?}"
         );
     }
+    sent
+}
+
+/// A window whose first renderer, on a `software` adapter or not, was rebuilt on a software one
+/// (wgpu's noop adapter).
+fn replaced(software: bool) -> (rune::Runtime<Host>, [FrameTarget; 2]) {
+    let mut host =
+        super::tests::host_before_window(&["unused-orbit.sock"], "stdin-focus-v2", || {});
+    host.app.initial_scale_pending = true;
+    host.fonts = Some(FontSetup::with_directories(&host.app.fonts, None).unwrap());
+    let mut rt = rune::Runtime::new(host, view, (320.0, 240.0), rune::Env::new(true, 1.0));
+    rt.set_srgb_blend(false);
+    let first = install(&mut rt, wgpu::TextureFormat::Bgra8Unorm);
+    rt.state.frames.timings.borrow_mut().started = true;
+    let native = std::ptr::from_ref(rt.state.rune_window().unwrap());
+    let applied = winit::dpi::PhysicalSize::new(359, 267);
+    let scale = 1.250_000_01;
+    let state = rt.state.app.window.as_mut().unwrap();
+    state.renderer.resize(applied, scale);
+    state.scale_factor = scale;
+    state.renderer.software = software;
+    let replacement = install(&mut rt, wgpu::TextureFormat::Rgba8UnormSrgb);
+    assert_ne!(first.0, replacement.0);
+    // The replacement adapter gets its own `start` record in the frame timing log.
+    assert!(!rt.state.frames.timings.borrow().started);
+    let state = rt.state.app.window.as_ref().unwrap();
+    assert_eq!(state.renderer.size(), applied);
+    assert_eq!(state.scale_factor, scale);
+    assert_eq!(native, std::ptr::from_ref(rt.state.rune_window().unwrap()));
+    rt.state.geometry = Some(Geometry {
+        size: (320, 240),
+        scale: 1.0,
+        has_output: true,
+    });
+    let native = rt.state.rune_window().unwrap();
+    native.bind(Layout::project(&state.renderer, 1.0, None, true, None));
+    native.output.set(true);
+    rt.state.app.window_focused = true;
+    (rt, [first, replacement])
 }
 
 #[test]
@@ -178,35 +222,7 @@ fn every_short_recovery_order_preserves_input_admission() {
             word.swap(i, index);
         }
     }
-    let mut host =
-        super::tests::host_before_window(&["unused-orbit.sock"], "stdin-focus-v2", || {});
-    host.app.initial_scale_pending = true;
-    host.fonts = Some(FontSetup::with_directories(&host.app.fonts, None).unwrap());
-    let mut rt = rune::Runtime::new(host, view, (320.0, 240.0), rune::Env::new(true, 1.0));
-    rt.set_srgb_blend(false);
-    let first = install(&mut rt, wgpu::TextureFormat::Bgra8Unorm);
-    let native = std::ptr::from_ref(rt.state.rune_window().unwrap());
-    let applied = winit::dpi::PhysicalSize::new(359, 267);
-    let scale = 1.250_000_01;
-    let state = rt.state.app.window.as_mut().unwrap();
-    state.renderer.resize(applied, scale);
-    state.scale_factor = scale;
-    let replacement = install(&mut rt, wgpu::TextureFormat::Rgba8UnormSrgb);
-    assert_ne!(first.0, replacement.0);
-    let state = rt.state.app.window.as_ref().unwrap();
-    assert_eq!(state.renderer.size(), applied);
-    assert_eq!(state.scale_factor, scale);
-    assert_eq!(native, std::ptr::from_ref(rt.state.rune_window().unwrap()));
-    rt.state.geometry = Some(Geometry {
-        size: (320, 240),
-        scale: 1.0,
-        has_output: true,
-    });
-    let native = rt.state.rune_window().unwrap();
-    native.bind(Layout::project(&state.renderer, 1.0, None, true, None));
-    native.output.set(true);
-    rt.state.app.window_focused = true;
-    let targets = [first, replacement];
+    let (mut rt, targets) = replaced(true);
     for images in [false, true] {
         let mut word = [
             Loss,
@@ -221,4 +237,53 @@ fn every_short_recovery_order_preserves_input_admission() {
             check_word(&mut rt.state, targets, images, word);
         });
     }
+}
+
+#[test]
+fn a_gpu_to_software_replacement_notice_is_window_level_until_deliberate_input() {
+    use session::MouseAction::{Motion, Release};
+    let mouse = |action| {
+        let modifiers = session::Modifiers::empty();
+        let (button, x, y) = (None, 0.0, 0.0);
+        ClientMessage::Mouse(session::MouseEvent {
+            action,
+            button,
+            modifiers,
+            x,
+            y,
+        })
+    };
+    let resync = [Loss, ReplacementDraw, FirstAttachFrame, CurrentDraw];
+    // Software startup (lavapipe) stays quiet. Replacing a hardware adapter says so at once,
+    // before any terminal draws, and an image resync's reattach keeps it.
+    for (software, images) in [(true, false), (false, false), (false, true)] {
+        let (mut rt, targets) = replaced(software);
+        let host = &mut rt.state;
+        assert_eq!(host.app.software_notice, !software);
+        host.app.initial_scale_pending = false;
+        // check_word asserts that recovery re-admits input: Venus keeps running.
+        let word = &resync[..2 + 2 * usize::from(images)];
+        let _sent = check_word(host, targets, images, word);
+        let expected = if software { "" } else { SOFTWARE_FALLBACK };
+        assert_eq!(host.app.status(), expected, "{software} {images}");
+        // A reconnect, as on a pane switch or after Orbit loss, keeps it.
+        host.app.terminal.model.prepare_reconnect();
+        attach(host);
+        // Focus, pointer motion or release and a selection cancel are not deliberate input.
+        let focus = ClientMessage::Focus(session::FocusEvent::Gained);
+        let cancel = ClientMessage::Selection(SelectionAction::Cancel);
+        for message in [focus, mouse(Motion), mouse(Release), cancel] {
+            host.app.send(message);
+            assert_eq!(host.app.status(), expected);
+        }
+        let key = terminal_test_key(session::PhysicalKey::X, session::KeyAction::Press, None);
+        assert!(host.app.send(key) && !host.failed);
+        assert_eq!(host.app.status(), "");
+    }
+    // Recovering onto hardware clears it; hardware-to-hardware stays quiet.
+    let (mut rt, _) = replaced(false);
+    rt.state.app.adapter_replaced(false, false);
+    assert!(!rt.state.app.software_notice);
+    rt.state.app.adapter_replaced(true, false);
+    assert!(!rt.state.app.software_notice);
 }

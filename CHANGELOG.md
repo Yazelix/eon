@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- When repeated GPU loss leaves Eon's window drawing with software rendering,
+  the window says so in its status line (also read as an accessibility alert)
+  whenever nothing more urgent shows, until you next type or click in a
+  terminal, and keeps running (`eon-yp6vg.96`, VEN-C4).
 - Action needed: custom popup IDs start with `user-`; rename `[popups.monitor]`
   to `[popups.user-monitor]` and `eon popup show monitor` to `user-monitor`.
   Any other table that names no built-in fails, even when disabled. Up to 16

@@ -44,8 +44,9 @@ This is a development diagnostic, not a stable product file format.
 
 A `kind: "start"` record precedes the first successful presentation and records
 the process `pid` and the selected device's `adapter` identity (including
-software status, backend, vendor, device and driver). Each `kind: "frame"`
-record contains:
+software status, backend, vendor, device and driver). After GPU recovery replaces
+the device, another `start` record with the replacement's identity precedes its
+first successful presentation. Each `kind: "frame"` record contains:
 
 | Field | Meaning |
 | --- | --- |
@@ -62,8 +63,9 @@ record contains:
 
 Every record has `v: 2`. Clean shutdown appends `kind: "end"` with the producer's
 total successful `presentations` and final cumulative `dropped` count, including
-a dropped final frame. Consumers must require one start, one footer, zero drops
-and exactly `presentations` frame records. A missing footer invalidates the log.
+a dropped final frame. A measurement consumer must require one start (a second
+one means the device changed mid-run), one footer, zero drops and exactly
+`presentations` frame records. A missing footer invalidates the log.
 There is no version 1 compatibility path.
 
 All timestamps share `EON_BENCH_TRACE`'s rustix monotonic clock domain; durations
@@ -73,7 +75,8 @@ scene construction, rendering and presentation retain their normal behavior.
 No row is emitted for a deferred, occluded, recovered or failed presentation.
 
 A bounded queue sends rows to a buffered writer without waiting for disk on the
-render thread. Adapter identity is captured once, only on the enabled path.
+render thread. Adapter identity is captured once per device, only on the enabled
+path.
 Clean shutdown queues the footer, drains and flushes it; crashes can lose buffered
 rows. Open/write errors report once on stderr and stop logging. Check for errors,
 nonzero `dropped`, and missing start/footer/rows before using a log for measurements. The

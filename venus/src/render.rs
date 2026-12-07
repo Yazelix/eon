@@ -286,7 +286,8 @@ pub struct FrameTimings {
     sender: Option<SyncSender<FrameTimingRecord>>,
     writer: Option<JoinHandle<()>>,
     presentations: u64,
-    started: bool,
+    /// The current device's adapter is logged; each replacement device logs its own.
+    pub(crate) started: bool,
     dropped: u64,
 }
 
@@ -1604,6 +1605,8 @@ pub struct Renderer {
     #[cfg(test)]
     pub(crate) headless_present: bool,
     device: wgpu::Device,
+    /// The device's adapter is a software (CPU) one.
+    pub(crate) software: bool,
     device_lost: Arc<AtomicBool>,
     queue: wgpu::Queue,
     config: SurfaceConfiguration,
@@ -1675,10 +1678,10 @@ impl Renderer {
     }
 
     pub fn frame_adapter(&self) -> String {
-        let info = self.device.adapter_info();
         format!(
-            "software={} {info:?}",
-            info.device_type == wgpu::DeviceType::Cpu
+            "software={} {:?}",
+            self.software,
+            self.device.adapter_info()
         )
     }
 
@@ -2091,6 +2094,7 @@ impl Renderer {
             last_dynamic_cursor_bytes: Vec::new(),
             #[cfg(test)]
             headless_present: false,
+            software: device.adapter_info().device_type == wgpu::DeviceType::Cpu,
             device,
             device_lost,
             queue,

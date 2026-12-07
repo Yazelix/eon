@@ -2579,6 +2579,10 @@ fn hosted_cursor_tail_follows_the_frame_clock() {
     poll(&mut rt.state, 0.0, &mut tx);
     assert!(rt.state.app.next_animation.is_none());
     assert!(!draw(&mut rt, 0.05, Some("cursor-rest.png"), false));
+    // The window-level notice of GPU recovery's software fallback, at 1280×800.
+    rt.state.app.software_notice = true;
+    draw(&mut rt, 0.05, Some("software-fallback-1280x800.png"), false);
+    rt.state.app.software_notice = false;
 
     for skip in [Some(FrameSkip::Covered), Some(FrameSkip::Surface), None] {
         jump(&mut rt.state);

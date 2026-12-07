@@ -19,7 +19,9 @@ fn frame_timings_v2_owns_adapter_capture_and_final_presentation_count() {
     let captures = std::cell::Cell::new(0);
     {
         let mut log = FrameTimings::new(Some(&path));
-        for present_ns in [100, 200] {
+        for present_ns in [100, 200, 300] {
+            // A replacement device logs its adapter again before its first row.
+            log.started &= present_ns != 300;
             log.record(
                 PresentOutcome::Presented(Some(RenderTimings {
                     present_ns,
@@ -30,7 +32,8 @@ fn frame_timings_v2_owns_adapter_capture_and_final_presentation_count() {
                 0,
                 || {
                     captures.set(captures.get() + 1);
-                    "software=true AdapterInfo { backend: Vulkan }".to_owned()
+                    let software = captures.get() == 1;
+                    format!("software={software} AdapterInfo {{ backend: Vulkan }}")
                 },
             );
         }
@@ -40,7 +43,7 @@ fn frame_timings_v2_owns_adapter_capture_and_final_presentation_count() {
         .lines()
         .map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(captures.get(), 1);
+    assert_eq!(captures.get(), 2);
     assert_eq!(rows[0]["v"], 2);
     assert_eq!(rows[0]["kind"], "start");
     assert_eq!(rows[0]["pid"], std::process::id());
@@ -48,9 +51,15 @@ fn frame_timings_v2_owns_adapter_capture_and_final_presentation_count() {
         rows[0]["adapter"],
         "software=true AdapterInfo { backend: Vulkan }"
     );
+    assert_eq!(rows.iter().filter(|row| row["kind"] == "start").count(), 2);
+    let gpu = "software=false AdapterInfo { backend: Vulkan }";
+    assert_eq!(
+        (&rows[3]["kind"], &rows[3]["adapter"]),
+        (&"start".into(), &gpu.into())
+    );
     assert_eq!(
         rows.last().unwrap(),
-        &serde_json::json!({"v":2,"kind":"end","presentations":2,"dropped":0})
+        &serde_json::json!({"v":2,"kind":"end","presentations":3,"dropped":0})
     );
     let mut off = FrameTimings::new(None);
     off.record(

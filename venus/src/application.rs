@@ -376,6 +376,10 @@ struct DrawView {
     scene_ns: u64,
 }
 
+/// The bounded notice when GPU recovery leaves Venus on a software adapter (VEN-C4).
+const SOFTWARE_FALLBACK: &str =
+    "GPU recovery fell back to software rendering; drawing may be slower.";
+
 /// How long a link success notice shows without input (VEN-C5).
 const LINK_SUCCESS_NOTICE: Duration = Duration::from_secs(2);
 
@@ -1826,6 +1830,9 @@ struct Application {
     input_epoch: Instant,
     link_opener: Option<LinkOpener>,
     render_notice: Option<String>,
+    /// GPU recovery fell back from a hardware to a software adapter: a window-level notice
+    /// (VEN-C4) shown whenever nothing more urgent is, until deliberate terminal input.
+    software_notice: bool,
     blink_visible: bool,
     next_blink: Option<Instant>,
     next_spinner: Option<Instant>,
@@ -2000,6 +2007,7 @@ impl Application {
             input_epoch: Instant::now(),
             link_opener: None,
             render_notice: None,
+            software_notice: false,
             blink_visible: true,
             next_blink: None,
             next_spinner: None,
@@ -6420,6 +6428,18 @@ impl Application {
             LocalNoticeSource::Input
         };
         let dismisses_clipboard = dismisses_clipboard_notice(notice_source, &message);
+        // Only deliberate input reads the software-rendering notice: not focus returning after a
+        // resume, pointer motion or release, or a selection cancel.
+        let dismisses_fallback = dismisses_clipboard
+            && !matches!(
+                message,
+                ClientMessage::Focus(_)
+                    | ClientMessage::Mouse(session::MouseEvent {
+                        action: session::MouseAction::Motion | session::MouseAction::Release,
+                        ..
+                    })
+                    | ClientMessage::Selection(SelectionAction::Cancel)
+            );
         if !self.terminal.model.is_attached() {
             bench_trace("input_rejected", "not-attached");
             return false;
@@ -6468,10 +6488,12 @@ impl Application {
                 .terminal
                 .model
                 .clear_venus_notice(LocalNoticeSource::Clipboard);
+        let fallback_cleared = dismisses_fallback && std::mem::take(&mut self.software_notice);
         let attention_cleared = dismisses_clipboard && self.workspace_model.dismiss_no_attention();
         if self.terminal.model.clear_venus_notice(notice_source)
             || queue_recovered
             || clipboard_cleared
+            || fallback_cleared
             || attention_cleared
         {
             self.refresh_client_view();
@@ -6762,7 +6784,7 @@ impl Application {
             ConnectionState::Connecting | ConnectionState::Attached
                 if self.workspace_model.snapshot().is_some() =>
             {
-                String::new()
+                self.quiet_status()
             }
             ConnectionState::Connecting => {
                 format!(
@@ -6777,7 +6799,7 @@ impl Application {
             ConnectionState::Attached if self.terminal.model.awaiting_current_frame() => {
                 "Attached to Orbit. Waiting for its current frame.".into()
             }
-            ConnectionState::Attached => String::new(),
+            ConnectionState::Attached => self.quiet_status(),
             ConnectionState::Busy => "Orbit already has an attached presentation client.".into(),
             ConnectionState::Incompatible { version } => format!(
                 "Orbit uses local-session revision {version}; Venus requires revision {}.",
@@ -6788,6 +6810,22 @@ impl Application {
                 format!("The authoritative Orbit process exited with status {code}.")
             }
         }
+    }
+
+    /// The status when nothing more urgent shows.
+    fn quiet_status(&self) -> String {
+        let notice = self.software_notice.then_some(SOFTWARE_FALLBACK);
+        notice.unwrap_or_default().into()
+    }
+
+    /// GPU recovery replaced a `gpu` (hardware) adapter's device with a `software` one or not.
+    /// Falling back says so at once, without waiting for a terminal; hardware again clears it.
+    fn adapter_replaced(&mut self, gpu: bool, software: bool) {
+        if gpu && software {
+            report(SOFTWARE_FALLBACK);
+            self.software_notice = true;
+        }
+        self.software_notice &= software;
     }
 
     fn stop_covered_motion(&mut self) {

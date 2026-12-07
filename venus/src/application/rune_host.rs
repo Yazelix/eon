@@ -1227,7 +1227,7 @@ impl Host {
             let icon = app.eon_icon.clone();
             rune::text::lend(&mut f.rt.text, || f.rt.state.withdraw_device());
             let geometry = root_slot(f.size, f.rt.env.scale);
-            let (previous, size, scale, fonts) = match f.rt.state.app.window.take() {
+            let (previous, size, scale, gpu, fonts) = match f.rt.state.app.window.take() {
                 Some(WindowState {
                     renderer,
                     native,
@@ -1236,16 +1236,20 @@ impl Host {
                     Some(native),
                     renderer.size().into(),
                     scale_factor,
+                    !renderer.software,
                     renderer.into_fonts(),
                 ),
                 None => (
                     None,
                     geometry.size(),
                     f64::from(geometry.scale()),
+                    false,
                     f.rt.state.fonts.take().expect("fonts at first window"),
                 ),
             };
             let mut renderer = hosted_renderer(f, (size, scale), fonts, look)?;
+            f.rt.state.app.adapter_replaced(gpu, renderer.software);
+            f.rt.state.frames.timings.borrow_mut().started = false;
             renderer.enable_workspace_slots(icon);
             if headings {
                 renderer.enable_hosted_headings();
