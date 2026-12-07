@@ -7390,33 +7390,80 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
 ## EON-C37 — Upgrades within 0.x
 
 - **Status:** Planned (`eon-c8ytm`, approved by Lucca 2026-10-31, relayed by
-  eon-overseer). It binds from the announcement: the macOS launch or the first
-  public announcement, whichever comes first. Amended on 2026-11-07 (approved by
+  eon-overseer). It binds from the announcement: v0.2.0 (the beta
+  announcement). Amended on 2026-11-07 (approved by
   eon-overseer under Lucca's 2026-11-06 rule) by `eon-7cf0y.17`: older
   generations are stopped with the Reserved Stop.
   Amended on 2026-12-06 (approved by Lucca under `eon-57jc3`) by `eon-57jc3.1`: the migration floor resets to v0.2.0, the
   first beta; pre-beta aliases, renamed-table tombstones and their fixtures
   are removed.
+  Amended on 2026-12-07 (approved by Lucca via eon-desk 12:59 BRT) by
+  `eon-tmw1a` (owner: Lucca, 2026-12-06, pre-beta breaking-change audit
+  `eon-g2x6p` MUST #1): stability tiers, the deprecation rule and the v0.2.0
+  compatibility fixture. User value: from v0.2.0, people, scripts and agents
+  can tell what they can build on, get a deprecation window before a stable
+  interface goes, and an accidental break fails CI before it ships. Cost: 20
+  production lines (6 Rust help-text lines, 14 Nix), 49 Rust test lines with
+  a 104-line fixture, and 95 documentation lines.
 - **Consumer:** People, scripts and agents that use Eon 0.x on x86_64 Linux on
   native Wayland and upgrade or roll back within 0.x.
 - **Trigger:** Installing a later 0.x release over an earlier one at or above
   its declared migration floor, or rolling back to one.
 - **Result:** A `config.toml` that loaded in the earlier release loads with
   the same meaning or, for a deprecated key, its documented replacement and a
-  warning naming it. A 0.N.y patch release removes no key, command, flag or
-  JSON field. A removed key warns and never stops startup, unless ignoring it
-  would widen access, run something the user did not configure, or lose data.
-  Eon never rewrites `config.toml` on its own. Durable state written at or
-  above the floor is read or migrated, and the earlier file stays readable by
-  the earlier release, so rollback within the floor loses no setting.
+  warning naming it. A removed key warns and never stops startup, unless
+  ignoring it would widen access, run something the user did not configure,
+  or lose data. Eon never rewrites `config.toml` on its own. Durable state
+  written at or above the floor is read or migrated, and the earlier file
+  stays readable by the earlier release, so rollback within the floor loses
+  no setting.
   Installing never stops live terminals, and the new `eon` lists older
   generations and stops them with EON-C11's Reserved Stop.
+  - **Tiers.** Starting at v0.2.0 (the beta announcement), each documented
+    interface has one tier, listed with its platforms in
+    [Stability tiers](DISTRIBUTION.md#stability-tiers). Only stable
+    interfaces carry this contract's promises, and only on x86_64 Linux on
+    native Wayland. Reclassifying a stable interface to a lower tier keeps its
+    existing guarantees and follows the deprecation rule below. Any release
+    may change a preview interface, and `CHANGELOG.md` names each change. An
+    experimental one may also go without a deprecation period. An internal one
+    carries no promise: wire frames, component arguments, runtime and state
+    paths, human-readable output, and anything no document lists.
+  - **Additive evolution.** A release extends a stable interface only with
+    optional commands, flags, JSON fields and values, and settings whose
+    defaults keep earlier behavior. JSON readers ignore fields and values
+    they do not know; `config.toml` warns about a key it does not know,
+    naming the key and file, and starts.
+  - **Deprecation.** A stable command, flag, environment variable, JSON field
+    or a JSON value the tier table lists as stable (such as an `error.code`
+    value), exit status, configuration key or value, or Nix output is removed
+    or changes meaning only after a published release deprecates it with a
+    `Deprecated:` entry naming its replacement or migration.
+    It keeps working for at least 60 days after that release,
+    a key or value with a warning naming its replacement, and goes only in a
+    later minor release whose `Action needed:` entry marks the break. Patch
+    releases never break stable interfaces.
+  - **Compatibility fixture.**
+    `runtime/crates/eon-runtime/testdata/compat/v0.2.0.toml` records the
+    stable v0.2.0 surface: each command path with its documented flags, the
+    `error.code` values whose exit status is not 1 with their statuses, the
+    configuration key paths, and the Nix outputs `packages.default`,
+    `packages.no-helix` and `apps.default` with their names and `eon`
+    program. `eon-test` fails when a command or flag leaves the documented
+    help, an exit-status mapping changes or a key leaves the schema, and the
+    flake checks fail when a Nix output changes; additions pass. Parser
+    acceptance of each pinned flag joins the 1.0 parse corpus (`eon-igae.11`).
+    An entry leaves only in the release that removes it under the deprecation
+    rule.
 - **Important failures:** A release that fails on, or silently changes the
   meaning of, a configuration that loaded at its floor; deletes migration code
-  above its floor; or rewrites user configuration without an explicit command.
-- **Owner:** Eon owns the promise, the release review against it and each
-  release's declared migration floor. Eon Runtime owns the configuration
-  parsing, durable-state reading and lifecycle commands that carry it.
+  above its floor; rewrites user configuration without an explicit command;
+  or removes or changes a stable interface or fixture entry in a patch
+  release or without the deprecation above.
+- **Owner:** Eon owns the promise, the release review against it, each
+  release's declared migration floor and the compatibility fixture. Eon
+  Runtime owns the configuration parsing, durable-state reading and lifecycle
+  commands that carry it.
 - **Boundary:** Not covered: how appearance and layout render; behavior that
   no document states; the ORBS and ORBF protocols, EONW beyond listing and
   stopping older generations above, and the component manifest format, which
@@ -7424,13 +7471,18 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   unprefixed tool names inside terminals; Anima's styles and options; eonbase;
   the behavior of pinned tools such as Helix, Yazi and Nushell when their pins
   update; reattaching across presentation-incompatible releases, which needs the
-  earlier release's executable (EON-C11); and every platform other than x86_64
-  Linux on native Wayland, including the macOS preview.
+  earlier release's executable (EON-C11); preview, experimental and internal
+  interfaces; and every platform other than x86_64 Linux on native Wayland,
+  including the macOS preview.
 - **Proof:** `eon-embg6` #4974 records the seeded configuration corpus and
-  its check; `eon-57jc3.1` reseeds it at the v0.2.0 floor.
+  its check; `eon-57jc3.1` reseeds it at the v0.2.0 floor. `eon-tmw1a` adds
+  the compatibility fixture, its `eon-runtime` test and the `compat-v0-2-0`
+  flake check.
 - **Open proof:** The durable-state migration corpus, one installed
   skip-version observation (floor release to new release), and one rollback
-  observation per minor release.
+  observation per minor release. Before v0.2.0, the fixture gains the JSON
+  output (`eon-bilf4`, `eon-jp8kd`), `eon events` frames (`eon-z0w0p`),
+  `config schema --json` version (`eon-nnu42`) and popup keys (`eon-zj0fh`).
 
 ## EON-C38 — Persistent workspace identity and host registry
 

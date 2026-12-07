@@ -343,6 +343,16 @@ prints `toml` for you to merge (`print-only-exists`). Mode `nova-defaults`
 merge. On exit 1, read `error.code` and `error.detail`. It never changes Nova's
 files or an existing Eon file.
 
+## Rely on stable surfaces
+
+From v0.2.0, stable commands, flags, `--json` fields, `error.code` values and
+exit statuses on x86_64 Linux change only by addition; removing one takes a
+`Deprecated:` release and at least 60 days. Ignore unknown JSON fields and
+values, and never parse human-readable output. Preview and experimental
+surfaces (`eon agent`, `eon anima` and Anima config keys/styles, `eon import
+nova`, `config schema --json` metadata, fleet controls) may change in any
+release (see `docs/DISTRIBUTION.md#stability-tiers`).
+
 ## Handle exit status
 
 For setup failures, run `eon doctor --json` in the affected terminal. Read

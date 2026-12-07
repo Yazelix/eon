@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- From v0.2.0, each documented interface has a stability tier; stable ones
+  change only by addition and go only after a `Deprecated:` release and 60
+  days, and `eon -h all` and `eon --skill` say so (`eon-tmw1a`, EON-C37,
+  [Stability tiers](docs/DISTRIBUTION.md#stability-tiers)).
 - Action needed: `eon session`, its `--json` form, every action's `--json`
   reply and `eon events --json` no longer print each pane's and popup's
   `endpoint` Orbit socket path. Address terminals by `pN`, `uN` and

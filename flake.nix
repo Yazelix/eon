@@ -2024,6 +2024,20 @@
             eonbase-closure = eonbaseClosureCheck;
             no-helix-closure = noHelixClosureCheck;
             managed-command-path = managedCommandPathCheck;
+            # EON-C37: the stable v0.2.0 Nix outputs fail evaluation when dropped or renamed.
+            compat-v0-2-0 = let
+              pinned = (builtins.fromTOML (builtins.readFile
+                ./runtime/crates/eon-runtime/testdata/compat/v0.2.0.toml)).nix;
+              outputs = { packages = self.packages.${system}; apps = self.apps.${system}; };
+              holds = path: want: let x = lib.attrByPath (lib.splitString "." path) null outputs; in
+                x != null && (if want ? name
+                  then (x.meta.mainProgram or null) == want.program && lib.getName x == want.name
+                  else (x.type or null) == "app"
+                    && (x.program or null) == "${eonPackage}/bin/${want.program}");
+              broken = lib.attrNames (lib.filterAttrs (path: want: !holds path want) pinned);
+            in assert lib.assertMsg (broken == [ ])
+              "EON-C37 v0.2.0 Nix outputs changed: ${toString broken}";
+              pkgs.runCommand "eon-compat-v0-2-0" { } "touch $out";
             # docs/UNSAFE.md's policy over the source for every platform.
             unsafe-policy = unsafePolicyCheck;
             # Workflows and shell scripts, and the release pin script (pull request checks).

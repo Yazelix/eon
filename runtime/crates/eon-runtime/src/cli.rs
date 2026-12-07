@@ -1397,7 +1397,7 @@ const COMMON_HELP: &[&str] = &[
 
 #[rustfmt::skip]
 const HELP_NOTES: &[(&[&str], &str)] = &[
-    (&["run"], "eon [--dir DIR] [--no-anima] opens or presents the current window.
+    (&["run", "eon"], "eon [--dir DIR] [--no-anima] opens or presents the current window.
 --dir DIR opens the first tab in DIR without quick search or startup animation.
 --no-anima skips startup animation. Give an exact first command after --.
 Example: eon run -- eon-nu -c 'print hello'"),
@@ -1486,6 +1486,12 @@ from nonterminal stdin, an answer other than yes exits 1 (not-confirmed).
 Where shown, --json prints JSON without reading confirmations. Consent rules
 and result fields depend on the command. Session results name generation,
 created_build, active_build, window (null for default), and session.
+
+Stability
+From v0.2.0, stable commands, flags, --json fields and exit statuses change
+only by addition; removing one takes a Deprecated: release, at least 60 days
+and a breaking release. Human-readable text may change. Tiers:
+https://github.com/Yazelix/eon/blob/main/docs/DISTRIBUTION.md#stability-tiers
 ";
 
 /// Keep operand-shaped arguments and Anima help on their normal dispatch paths.
@@ -4353,7 +4359,6 @@ mod tests {
                     "supervisor-unavailable"
                 }
             );
-            assert_eq!(crate::control::failure_status(&error.code), 4);
         }
     }
 
@@ -4608,6 +4613,56 @@ mod tests {
                 );
                 assert!(!help.to_ascii_lowercase().contains("workspace"), "{help}");
             }
+        }
+    }
+
+    // EON-C37: the stable v0.2.0 surface survives; additions pass.
+    #[test]
+    fn v0_2_0_compatibility_fixture_holds() {
+        use std::collections::{BTreeMap, HashSet};
+        let fixture: toml::Table =
+            toml::from_str(include_str!("../testdata/compat/v0.2.0.toml")).unwrap();
+        let section = |name: &str| -> BTreeMap<String, Vec<String>> {
+            fixture[name].clone().try_into().unwrap()
+        };
+        let tokens = |text: &str| {
+            let words = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'));
+            words.map(str::to_owned).collect::<HashSet<_>>()
+        };
+        for flag in &section("shared-flags")["flags"] {
+            assert!(
+                tokens(SHARED_HELP).contains(flag),
+                "eon -h all dropped {flag}"
+            );
+        }
+        for (path, flags) in section("commands") {
+            let mut rows = HELP_SECTIONS.iter().flat_map(|(_, rows)| rows.iter());
+            let (_, _, syntax) = rows.find(|row| row.0 == path).expect(&path);
+            let notes = HELP_NOTES
+                .iter()
+                .filter(|(paths, _)| paths.contains(&path.as_str()));
+            let documented =
+                tokens(&notes.fold(syntax.to_string(), |text, note| text + "\n" + note.1));
+            for flag in flags {
+                assert!(documented.contains(&flag), "{path} dropped {flag}");
+            }
+        }
+        for (status, codes) in section("exit-status") {
+            for code in codes {
+                assert_eq!(
+                    crate::control::failure_status(&code).to_string(),
+                    status,
+                    "{code}"
+                );
+            }
+        }
+        let defaults = crate::fixtures::inputs().defaults;
+        let schema: serde_json::Value =
+            serde_json::from_str(&managed_environment::print_schema(&defaults).unwrap()).unwrap();
+        let paths = schema["keys"].as_array().unwrap();
+        for key in &section("config")["keys"] {
+            let present = paths.iter().any(|entry| entry["path"] == key.as_str());
+            assert!(present, "{key} left the schema");
         }
     }
 

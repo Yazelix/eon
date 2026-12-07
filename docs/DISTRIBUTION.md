@@ -69,9 +69,8 @@ migration floor in [CHANGELOG.md](../CHANGELOG.md).
 
 ### Upgrades and compatibility
 
-The announcement is the macOS launch or the first public announcement,
-whichever comes first. On x86_64 Linux on native Wayland, the planned 0.x upgrade
-and rollback promise starts at the announcement and covers releases at or above
+The announcement is v0.2.0 (the beta announcement). On x86_64 Linux on native
+Wayland, the planned 0.x upgrade and rollback promise starts at the announcement and covers releases at or above
 the migration floor. The planned 1.x stability promise starts at v1.0.0 on the
 same platform. See [EON-C37](CONTRACTS.md#eon-c37--upgrades-within-0x) and
 [EON-C28](CONTRACTS.md#eon-c28--1x-stability).
@@ -79,8 +78,8 @@ same platform. See [EON-C37](CONTRACTS.md#eon-c37--upgrades-within-0x) and
 | Release class | Configuration | CLI, JSON and exit status | Durable state | Live terminals |
 | --- | --- | --- | --- | --- |
 | 0.x before the announcement | May break. Eon warns and names the replacement for a renamed or removed key. | May break with an `Action needed:` entry. | May break with a fixture for the format change. | Installing keeps terminals running. |
-| 0.x patch (`0.N.y`), from the announcement | Backward-compatible changes only. | Additions only. | Additive changes only. | Installing keeps terminals running. |
-| 0.x minor (`0.N.0`), from the announcement | A deprecated key keeps working for at least 60 days from the release that deprecated it with a warning naming the replacement. Only a later minor may replace it with a tombstone, once the migration floor passes the releases that need it. | May break with an `Action needed:` entry. | Versioned migration. | Installing keeps terminals running. |
+| 0.x patch (`0.N.y`), from the announcement | Stable: backward-compatible changes only. Preview and experimental: may change with a `CHANGELOG.md` entry. | Stable: additions only. Preview and experimental: may change with a `CHANGELOG.md` entry. | Additive changes only. | Installing keeps terminals running. |
+| 0.x minor (`0.N.0`), from the announcement | Stable: a deprecated key keeps working for at least 60 days from the release that deprecated it with a warning naming the replacement; only a later minor may replace it with a tombstone, once the migration floor passes the releases that need it. Preview and experimental: immediate tombstone with a `CHANGELOG.md` entry. | Stable: breaking changes only after a `Deprecated:` release and at least 60 days, with an `Action needed:` entry. Preview and experimental: with a `CHANGELOG.md` entry. | Versioned migration. | Installing keeps terminals running. |
 | 1.x | 1.0 configuration keeps working. Settings deprecated in 1.x still load and warn throughout 1.x. | EON-C28 covers the documented 1.0 interface. | Migrate on read. The floor stays at 1.0. | Installing keeps terminals running. EON-C28 covers listing and stopping older generations. |
 | 2.0 | May remove settings deprecated in 1.x. 2.0 ships `eon config migrate` for 1.x files. | May break with notice in the last 1.x release. | The floor is the last 1.x release. | Installing keeps terminals running. |
 
@@ -100,6 +99,34 @@ The v0.2.0 migration floor (`eon-57jc3.1`, EON-C37) retired the pre-beta
 aliases and tombstones, so `[bar] show_version` and `[workspace]` warn as
 unknown settings, and `[popups.workspaces]` is read as a custom popup. Warnings
 that name a replacement apply to keys renamed or removed from v0.2.0 on.
+
+### Stability tiers
+
+Starting at v0.2.0 (the beta announcement), every documented interface has one
+tier ([EON-C37](CONTRACTS.md#eon-c37--upgrades-within-0x)). A stable interface
+changes only by addition: optional flags, JSON fields and settings whose
+defaults keep earlier behavior. Removing or changing one takes a `Deprecated:`
+release, at least 60 days and a later minor release marked `Action needed:`;
+patch releases never break stable interfaces. Reclassifying a stable interface
+to a lower tier keeps its existing guarantees in force until that later
+breaking minor release, following the same deprecation rule. A preview
+interface may change in any release, and `CHANGELOG.md` names each change; an
+experimental one may also go without deprecation; an internal one carries no
+promise. Read JSON leniently: ignore fields and values you do not know. The
+compatibility fixture
+`runtime/crates/eon-runtime/testdata/compat/v0.2.0.toml` holds the stable
+surface in the test suite and flake checks.
+
+| Interface | Tier | Platforms |
+| --- | --- | --- |
+| Commands and flags in `eon -h all`, their `--json` output, `error.code` values and exit statuses, except the preview and experimental interfaces below (`eon agent`, `eon anima`, `eon import nova`, and `eon config schema --json` metadata) | Stable | x86_64 Linux; preview on Apple Silicon macOS |
+| `eon events --json` frames, from their v1 schema | Stable | x86_64 Linux; preview on macOS |
+| `config.toml` keys and values in `eon config schema --json` (except Anima config keys/styles and default shortcuts below); `EON_CONFIG_HOME`, `EON_RUNTIME_DIR`; `EON_TERMINAL` (its name and meaning, the calling terminal; the value stays opaque per [EON-C10](CONTRACTS.md#eon-c10--typed-workspace-control)) | Stable | x86_64 Linux; preview on macOS |
+| Nix `packages.default`, `packages.no-helix`, `apps.default` | Stable | x86_64 Linux; preview on `aarch64-darwin` |
+| `eon config schema --json` metadata, `eon import nova`, `eon anima` and Anima config keys/styles, `eonbase`, default shortcuts | Preview | Both |
+| `eon agent` and `agent.toml` ([EON-C40](CONTRACTS.md#eon-c40--managed-agent-admission-and-execution)) | Preview | x86_64 Linux only |
+| Fleet controls: `launch --pane`, `inbox`, the model catalog, Boat routing, quiet slots (EON-C40) | Experimental | x86_64 Linux only |
+| Human-readable output and help text; EONW, ORBS and ORBF frames; component arguments; runtime and state paths, `EON_WINDOW_RUNTIME_DIR`; other Nix outputs and checks | Internal | Both |
 
 ### Release signing custody and recovery
 

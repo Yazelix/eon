@@ -328,10 +328,12 @@ labels and documentation derive from it rather than repeating it. Eon Runtime
 parses configuration and sends resolved values; Venus parses none. Open gaps:
 `eon-configurability-qkq8`.
 
-A change that renames or removes a configuration key or value adds no alias
-and no compatibility path: the old name stops working in the same change. It
-adds a tombstone, a warning that names the replacement, and a corpus fixture;
-it never makes a leftover key fail startup unless ignoring it is unsafe.
+Renaming or removing a configuration key or value leaves a tombstone: a
+warning that names the replacement, and a corpus fixture, never an alias. A
+leftover key never fails startup unless ignoring it is unsafe. From v0.2.0, a
+stable key or value first keeps working beside its replacement, with that
+warning, for at least 60 days, and goes only in a release marked breaking
+(EON-C37).
 Migration code and its fixtures go only when the release's declared floor
 passes them. A file Eon persists outside a generation directory carries a
 format version; caches discard on mismatch, durable state migrates on read

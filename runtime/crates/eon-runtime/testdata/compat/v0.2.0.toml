@@ -1,0 +1,104 @@
+# EON-C37: the stable surface at v0.2.0 (docs/DISTRIBUTION.md#stability-tiers).
+# Readers: eon-runtime's v0_2_0_compatibility_fixture_holds and the flake's
+# compat-v0-2-0 check. They require every entry and accept additions.
+# An entry leaves only in the release that removes it after a Deprecated:
+# release and at least 60 days (the EON-C37 deprecation rule).
+# Sections added by sibling beads before v0.2.0: [json] (eon-bilf4, eon-jp8kd),
+# [events] (eon-z0w0p), [config] schema version (eon-nnu42), popup key paths
+# (eon-zj0fh). Preview commands (agent, anima, import nova) and preview keys
+# (anima.*) stay out.
+
+[shared-flags]  # flags `eon -h all` documents for every session command
+flags = ["--window"]
+
+[commands]  # path in `eon -h all` = flags its syntax or notes document
+"eon" = ["--dir", "--no-anima"]
+"run" = ["--dir", "--no-anima"]
+"tutor" = []
+"window ls" = ["--json"]
+"window new" = ["--dir", "--no-anima"]
+"window attach" = []
+"window reload" = ["--json"]
+"window stop" = ["--json"]
+"quit" = ["--all", "--json"]
+"session" = ["--id", "--json"]
+"session ls" = ["--json"]
+"session registry" = ["--json"]
+"session registry set-aside" = ["--json"]
+"session new" = ["--name", "--no-focus", "--json"]
+"session switch" = ["--id", "--json"]
+"session rename" = ["--id", "--json"]
+"session close" = ["--id", "--json"]
+"events" = ["--json", "--session", "--tab", "--target", "--kind", "--state", "--after"]
+"tab create" = ["--json", "--dir", "--no-focus"]
+"tab close" = ["--yes", "--json"]
+"tab directory" = ["--json"]
+"tab switch" = ["--json"]
+"tab move" = ["--json"]
+"pane create" = ["--tab", "--no-focus", "--json"]
+"pane close" = ["--yes", "--json"]
+"pane rename" = ["--tag", "--json", "--clear"]
+"pane move" = ["--json"]
+"pane read" = ["--json"]
+"pane history" = ["--json", "--edit"]
+"pane send" = ["--enter", "--force", "--json", "--stdin", "--key"]
+"column close" = ["--yes", "--json"]
+"popup show" = ["--tab", "--json"]
+"popup hide" = ["--json"]
+"files reveal" = ["--tab", "--json"]
+"sidebar show" = ["--json"]
+"sidebar hide" = ["--json"]
+"sidebar toggle" = ["--json"]
+"focus" = ["--json"]
+"lock" = ["--json"]
+"unlock" = ["--json"]
+"edit" = ["--json"]
+"keys" = ["--json"]
+"doctor" = ["--json"]
+"report" = []
+"update" = ["--check", "--json", "--install", "--yes", "--profile", "--entry", "--prefix"]
+"config path" = []
+"config dir" = []
+"config defaults" = ["--json"]
+"config schema" = ["--json"]
+"config check" = ["--json"]
+"versions" = []
+"-V, --version" = []
+"--skill" = []
+"-h, --help" = []
+
+[exit-status]  # error.code values whose status is not 1 (unlisted codes exit 1)
+"2" = ["invalid-tab", "malformed-action", "invalid-text", "invalid-key",
+  "input-too-large", "unread-stdin"]
+"3" = ["unknown-tab", "unknown-pane", "unknown-id", "unknown-terminal",
+  "unknown-popup", "stale-popup", "stale-target", "unknown-generation",
+  "unknown-caller", "unknown-session", "unknown-window", "unknown-target",
+  "ambiguous-window-id"]
+"4" = ["missing-supervisor", "supervisor-unavailable", "reload-refused",
+  "reload-presentation-failed", "reload-rollback-failed"]
+"5" = ["person-typing"]
+
+[config]  # input key paths in `eon config schema --json`
+keys = [
+  "bar.ram_notice_percent", "bar.ram_warning_percent", "bar.ram_critical_percent",
+  "bar.cpu_notice_percent", "bar.cpu_warning_percent", "bar.cpu_critical_percent",
+  "bar.disk_notice_percent", "bar.disk_warning_percent", "bar.disk_critical_percent",
+  "bar.cpu_average_seconds", "bar.cpu_temperature_warning_celsius",
+  "bar.cpu_temperature_critical_celsius", "bar.disk_path", "bar.gpu_interval_seconds",
+  "bar.widgets", "terminal.background_opacity", "terminal.background_blur", "terminal.pane_frames",
+  "terminal.detect_local_hosts", "terminal.padding_color", "terminal.border_width",
+  "terminal.focus_border_width", "terminal.focus_color", "terminal.cursor_trail_color",
+  "terminal.cursor_trail_duration", "terminal.font_family", "terminal.font_fallbacks",
+  "terminal.font_size", "terminal.line_height", "terminal.columns", "terminal.rows",
+  "panels.heading", "shell.command", "shell.starship", "shell.zoxide", "shell.atuin",
+  "shell.carapace", "shell.mise", "session.warning_close_last_tab", "session.animate_working_badge",
+  "session.number_keys", "sidebar.enabled", "keys.input_lock", "keys.release", "attention.notify",
+  "attention.notify_names", "agents.terminal_access", "agents.send_enter_delay_ms",
+  "agents.send_typing_quiet_ms", "editor.command", "editor.kind", "editor.open_in",
+  "updates.nix_profile", "updates.nix_entry", "updates.bundle_prefix", "updates.allowed_signers",
+]
+
+[nix]  # outputs under packages.<system> and apps.<system>, both systems
+"packages.default" = { name = "eon", program = "eon" }
+"packages.no-helix" = { name = "eon-no-helix", program = "eon" }
+"apps.default" = { program = "eon" }
