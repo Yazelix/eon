@@ -31,7 +31,9 @@ Venus hosts its window through Eon's Rune fork (`Yazelix/eon-rune`, epic
 `eon-yp6vg`), which runs on Eon's pinned `winit`. Rune is Venus's only native
 host on `edge` (`eon-yp6vg.54`). Releases through `v0.1.29` use the earlier
 native host. See [Rune dependency](../venus/docs/CRATES.md#rune-dependency)
-for pin and dependency details.
+for pin and dependency details, and
+[Path to Rune-only rendering](#path-to-rune-only-rendering) for the staged
+renderer migration.
 
 Nova stays independent. Eon may reuse proven ideas from Nova through explicit
 contracts, but the repositories do not share release identity or require each
@@ -575,3 +577,122 @@ remote authority.
 | Eon Runtime | Supervisor start on the server (headless start open in `eon-remote-ssh-x7dr.3`) and any Eon-owned survival mechanism (open in `eon-remote-ssh-x7dr.2`) |
 | Orbit | Terminal authority over local Unix sockets; any row-patch protocol for slow links is a separate decision |
 | Venus | Presentation of the session, including the attached machine if Venus stays local |
+
+## Path to Rune-only rendering
+
+**Status: planned (after v0.2.0 beta, except optional Stage 1).**
+
+### Today (at Rune pin `032183c`)
+
+Venus reaches `wgpu` three ways:
+
+1. Its own `wgpu =30.0.1` dependency (`noop`, `std`, `wgsl`, plus `vulkan` on
+   Linux and `metal` on macOS, with `noop` serving headless tests in
+   `venus/src/render/tests/text_clip.rs` and `venus/src/render/tests/device.rs`).
+2. `glyphon =0.12.0`, which pins `wgpu 30` and brings `cosmic-text 0.19.0`.
+   Venus imports `glyphon` in `venus/src/render.rs`, `venus/src/render/cells.rs`,
+   `venus/src/render/chrome.rs`, `venus/src/render/fonts.rs`, and
+   `venus/src/contour.rs` (plus renderer and sidebar tests).
+3. Rune (`Yazelix/eon-rune` at `032183c`), which uses `wgpu 30` and its own
+   text stack.
+
+Rune already re-exports `wgpu` (`crates/rune/src/lib.rs`, `pub use wgpu`) so
+compositors stay on Rune's version and features, and defaults to
+`GpuLossPolicy::Recover`. Venus's own renderer (`venus/src/render.rs` and
+`venus/src/render/*.rs`, excluding `render/tests/`) is 21,247 lines at
+`9d49fef7` (plus 1,331 lines in `venus/src/contour.rs` and 10,631 lines in
+`venus/src/render/tests/`).
+
+### End state ("Without wgpu")
+
+Venus has no `wgpu` at all, not even through `rune::wgpu`. Using `rune::wgpu`
+in Milestone 1 is a stepping stone only. Venus keeps the model and scene and
+hands Rune a view, with no render pipeline of its own. Rune alone talks to the
+GPU.
+
+This includes device-loss handling and headless tests. Today
+`venus/src/application/rune_host.rs` reads `gpu_handle().is_lost()`, which
+becomes a Rune event. Rune's own headless path replaces Venus's `wgpu` `noop`
+backend.
+
+### Stages
+
+Everything below runs after v0.2.0 beta except optional Stage 1.
+
+**Milestone 1 — Rune-only `wgpu` (stepping stone, Stages 1–3):**
+
+1. **Stage 1 (`eon-qft5c`, P3, eligible before beta in a free slot):** Venus
+   imports `wgpu` through `rune::wgpu` and drops the exact `=30.0.1` pins in
+   `venus/Cargo.toml`. Extra features (`noop`, `vulkan`, `metal`) are either
+   forwarded by Rune (which already enables `vulkan` on Linux, `metal` on
+   macOS, and `test-gpu-noop` for `wgpu/noop`) or kept as a feature-only caret
+   dependency.
+2. **Stage 2 (after beta, gated on `eon-728sk` text-perf numbers):** Chrome
+   text (`venus/src/render/chrome.rs`, 11,079 lines: sidebar, tabs, pane
+   headers, Eon Bar, dialogs) moves to Rune widgets and text, so `glyphon`
+   leaves `chrome.rs`.
+3. **Stage 3 (after Stage 2):** `glyphon` leaves terminal cells in one of two
+   ways: **(a)** Rune text renders the grid if `eon-728sk` numbers allow, or
+   **(b)** Venus keeps `cosmic-text` and `swash` for shaping and rasterizing
+   while running its own glyph atlas on `rune::wgpu` (dropping `glyphon`'s
+   `wgpu` pin). Prefer (a) and fall back to (b).
+
+*Milestone 1 check:* `cargo tree -p eon-venus -i wgpu` shows `wgpu` only
+through `rune`, with no `glyphon` in the tree.
+
+**Stage 4 (after beta — full Rune-only rendering):**
+
+Move the rest of Venus's drawing to Rune: terminal images
+(`venus/src/render/images.rs`, 1,910 lines, onto Rune's image and media draw
+support), cursor trail (`venus/src/render/cursor_trail.rs`), contours and
+outlines (`venus/src/contour.rs`), hosted backdrop
+(`venus/src/render/hosted_backdrop.rs`), any Venus-owned glyph atlas left if
+Stage 3(b) shipped, device-loss handling as a Rune event, and Rune's headless
+test path.
+
+### Gates (every stage)
+
+- `bench-gate` attached frame invariants pass, and `eon-bench` renderer
+  comparisons show frame time, input latency, and memory no worse than the
+  current renderer.
+- Visual parity with [VISUAL-REFERENCES.md](VISUAL-REFERENCES.md).
+- Existing `rune_candidate` differential tests
+  (`venus/src/render/tests/rune_candidate/differential.rs`) compare old and new
+  paths.
+- The old path stays behind a switch until the new one holds for a release.
+
+### Upstream engagement
+
+File no Rune issues before v0.2.0 beta, umbrella included.
+
+- **First after-beta step:** open one umbrella issue on `anomalyco/rune`
+  describing the whole plan before filing individual pieces.
+- **Scope:** ask strictly for generic primitives (monospace text runs, per-row
+  damage, atlas control, cursor and selection drawing, terminal-grade grid text
+  tying into `eon-m0vq6` accessibility for terminal text, caret, and selection
+  reading, plus image protocol support). Never ask for a terminal widget inside
+  Rune.
+- **Review:** every upstream issue goes through the 3-lab gate and to Lucca to
+  post.
+
+### Rule until then and done-when
+
+- **Rule until then:** `wgpu` bumps happen only together with a Rune pin bump
+  (see `eon-2rv1a` for `wgpu 31`, which also needs a compatible `glyphon`
+  release while Venus still depends on `glyphon`).
+- **Done when:** zero `wgpu::` or `rune::wgpu` in `venus/src`, zero `wgpu` in
+  `venus/Cargo.toml`, `glyphon` gone from the tree, and automated checks keep
+  it that way (a manifest/dependency check banning direct `wgpu` and `glyphon`
+  on `eon-venus` while allowing Rune's transitive `wgpu`, plus a source check
+  banning `wgpu::` and `rune::wgpu` in `venus/src`).
+
+### Trade-offs
+
+Milestone 1 alone gives fewer version pins (and one text stack if Stage 3(a)
+ships; Stage 3(b) keeps `cosmic-text` and `swash` with a Venus-owned glyph
+atlas until Stage 4 retires it), not much less code. Full Rune-only rendering
+(Stage 4) is the largest after-beta Rune project. The payoff is one render and
+text stack, accessibility from Rune, Rune performance work reaching Eon for
+free, and much less renderer code. The risk is performance and design fidelity.
+File no new beads beyond `eon-qft5c`, `eon-728sk`, and `eon-2rv1a` until
+`eon-728sk` reports.
