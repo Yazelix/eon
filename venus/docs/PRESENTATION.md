@@ -6,6 +6,23 @@ Venus presents one native Wayland window on Linux. It can show one local Orbit
 terminal or an Eon window. In workspace mode Eon supplies the tabs, pane
 order, selection, and popups; Venus draws the visible scene.
 
+### One look, one meaning
+
+Visual styling across Venus chrome (tabs, Eon Bar widgets and hints, chips,
+Agents sidebar, inbox, dialogs, pickers, and status badges) follows two halves
+of one rule:
+
+- **Different meanings look different; one style never carries two meanings.**
+  Navigation, content items, cross-surface links, interactive actions,
+  read-only status readings, live vs stale state, focused vs unfocused state,
+  and attention markers must be visually distinct so a person never has to
+  guess what an element is or does.
+- **Same meaning, same look.** Elements that play the same semantic role across
+  surfaces share one structure and visual treatment rather than inventing
+  per-surface styles.
+
+Reviewers check Venus and UI diffs against both halves of this rule.
+
 ### Chrome palette
 
 Venus generates its built-in dark and light chrome palettes from calibrated OKLCH
