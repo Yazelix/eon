@@ -983,7 +983,7 @@ impl Journey {
         if let Some(generation) = &self.generation {
             let stopped = reply
                 .as_ref()
-                .and_then(Value::as_array)
+                .and_then(|reply| reply.get("windows")?.as_array())
                 .is_some_and(|windows| {
                     windows
                         .iter()

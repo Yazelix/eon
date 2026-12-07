@@ -2,8 +2,8 @@ mod events;
 
 use super::{
     control::{
-        ControlResponse, EndpointFailure, EndpointFailureKind, Error, failure, report_failure,
-        send_action_from, send_action_from_until, validate_action, write_stdout,
+        ControlResponse, EndpointFailure, EndpointFailureKind, Error, STDOUT, failure,
+        report_failure, send_action_from, send_action_from_until, validate_action, write_stdout,
     },
     generation::{
         Ask, WorkspaceTarget, attach_generation, confirm, current_generation, generations_command,
@@ -44,6 +44,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::Ordering::Relaxed,
     thread,
     time::{Duration, Instant},
 };
@@ -151,7 +152,14 @@ pub fn run(inputs: Inputs) -> (&'static str, Result<i32, Error>) {
     }
     let _trace = super::diagnostics::BenchTrace::start();
     match Path::new(&invocation).file_name().and_then(OsStr::to_str) {
-        Some("eonbase") => ("eonbase", execute_eonbase(&inputs, arguments)),
+        Some("eonbase") => (
+            "eonbase",
+            finish(
+                "eonbase",
+                &arguments,
+                execute_eonbase(&inputs, arguments.clone()),
+            ),
+        ),
         Some("eon-commands") => ("eon-commands", Ok(command_runner(&inputs))),
         Some(WORKSPACE_PICKER) => (WORKSPACE_PICKER, Ok(workspace_picker(&inputs))),
         // Other names stay Eon: Nix's wrapped executable relaunches itself under its own file
@@ -161,9 +169,106 @@ pub fn run(inputs: Inputs) -> (&'static str, Result<i32, Error>) {
                 "eon",
                 launch_managed(&inputs, tool, arguments).map_err(Error::from),
             ),
-            None => ("eon", execute(&inputs, arguments)),
+            None => (
+                "eon",
+                finish("eon", &arguments, execute(&inputs, arguments.clone())),
+            ),
         },
     }
+}
+
+/// A failure as EON-C10's JSON error on stdout once its command recognizes `--json`, unless
+/// stdout failed or holds an event stream.
+fn finish(product: &str, arguments: &[OsString], result: Result<i32, Error>) -> Result<i32, Error> {
+    match result {
+        Err(error) if STDOUT.load(Relaxed) == 0 && wants_json_error(product, arguments) => {
+            write_stdout(super::workspace::error_json(error.code(), &error.message))?;
+            Ok(error.status.into())
+        }
+        result => result,
+    }
+}
+
+/// Whether `arguments` select a command that recognizes `--json`: its path is the words
+/// before `--` that extend a help row's, read past options. Anima keeps its own output.
+fn wants_json_error(product: &str, arguments: &[OsString]) -> bool {
+    if product == "eonbase" {
+        // Lifecycle commands take `--` as an operand; only a launch ends its options there.
+        let launch = matches!(arguments.first(), Some(word) if word.as_bytes().starts_with(b"-"));
+        return option_json(EONBASE_USAGE, arguments, launch);
+    }
+    // As dispatch reads the first word: a launch option leaves no command to name, and
+    // `--window` keeps its operand, even `--`.
+    let (lead, root) = match arguments.first().and_then(|word| word.to_str()) {
+        Some("--dir" | "--no-anima") => (arguments.len(), "eon"),
+        Some("--window") => (arguments.len().min(2), "--window"),
+        _ => (0, "eon"),
+    };
+    let rows = || HELP_SECTIONS.iter().flat_map(|(_, rows)| rows.iter());
+    let (mut path, mut rest, mut done) = (String::new(), arguments[..lead].to_vec(), false);
+    for word in &arguments[lead..] {
+        let longer = format!("{path} {}", word.to_string_lossy());
+        let longer = longer.trim_start();
+        done |= word == "--";
+        if !done && rows().any(|row| row.0 == longer || row.0.starts_with(&format!("{longer} "))) {
+            path = longer.to_owned();
+        } else {
+            rest.push(word.clone());
+        }
+    }
+    let command = if path.is_empty() { root } else { path.as_str() };
+    command != "anima" && wants_json(command, &rest)
+}
+
+/// Whether `--json` is in an option slot of `eon COMMAND ARGUMENTS` (EON-C10): past the
+/// value-flag operands its help syntax and notes show, and before any other `--`.
+pub fn wants_json(command: &str, arguments: &[OsString]) -> bool {
+    let mut rows = HELP_SECTIONS.iter().flat_map(|(_, rows)| rows.iter());
+    let syntax = rows.find(|row| row.0 == command).map(|row| row.2);
+    let notes = HELP_NOTES.iter().filter(|note| note.0.contains(&command));
+    let text: Vec<_> = syntax.into_iter().chain(notes.map(|note| note.1)).collect();
+    // `--window ID` reaches events and control commands only, not the registry (EON-C23).
+    let mut text = text.join("\n").replace("--window ID", "");
+    let first = OsStr::new(command.split(' ').next().unwrap_or_default());
+    if (first == "events" || control_command(first)) && !command.starts_with("session registry") {
+        text.push_str("\n--window ID");
+    }
+    option_json(&text, arguments, true)
+}
+
+fn option_json(text: &str, arguments: &[OsString], ends: bool) -> bool {
+    let words: Vec<_> = text
+        .split(|c: char| c.is_whitespace() || "[]|".contains(c))
+        .collect();
+    // A metavar may end a sentence; a flag that does introduces none.
+    let value_flag = |argument: &OsString| {
+        words.windows(2).any(|pair| {
+            let metavar = pair[1].trim_end_matches(['.', ',']);
+            pair[0].len() > 2
+                && pair[0].starts_with("--")
+                && argument == pair[0]
+                && metavar
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte == b':')
+                && !metavar.is_empty()
+        })
+    };
+    // A launch directory, or an option before a child command, never takes `--`; `--window` does.
+    let child = text.contains("-- COMMAND");
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
+        if value_flag(argument) {
+            let next = arguments.next().filter(|_| argument != "--window");
+            if (child || argument == "--dir") && next.is_some_and(|next| next == "--") {
+                return false;
+            }
+        } else if argument == "--json" {
+            return true;
+        } else if ends && argument == "--" {
+            return false;
+        }
+    }
+    false
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1125,16 +1230,7 @@ fn registry_command(arguments: &[OsString]) -> Result<i32, Error> {
         Err(error) => return Ok(report_failure(&error, json)?),
     };
     write_stdout(if json {
-        let mut values: Vec<_> = records
-            .iter()
-            .map(|record| serde_json::json!({"persistent_id": record.id, "name": record.name}))
-            .collect();
-        let value = if id.is_some() {
-            values.remove(0)
-        } else {
-            serde_json::Value::Array(values)
-        };
-        format!("{value}\n")
+        registry_json(&records, id.is_some())
     } else {
         records
             .iter()
@@ -1153,6 +1249,21 @@ fn registry_command(arguments: &[OsString]) -> Result<i32, Error> {
     Ok(0)
 }
 
+/// `eon session registry [ID] --json`: the lookup's record, or the list (EON-C38).
+fn registry_json(records: &[super::session_registry::Registration], lookup: bool) -> String {
+    let mut values: Vec<_> = records
+        .iter()
+        .map(|record| serde_json::json!({"persistent_id": record.id, "name": record.name}))
+        .collect();
+    let mut value = if lookup {
+        values.remove(0)
+    } else {
+        serde_json::json!({ "registrations": values })
+    };
+    value["schema_version"] = 1.into();
+    format!("{value}\n")
+}
+
 /// `eon session registry set-aside --json`: paths as all CLI JSON writes them, and
 /// `validation_error` with serde_json's own escaping, as it always had.
 fn set_aside_json(status: &str, root: &Path, moved: Option<(&Path, &Failure)>) -> String {
@@ -1162,7 +1273,7 @@ fn set_aside_json(status: &str, root: &Path, moved: Option<(&Path, &Failure)>) -
         (path(to), error.to_string())
     });
     format!(
-        "{{\"status\":\"{status}\",\"registry\":{},\"set_aside\":{set_aside},\"validation_error\":{error}}}\n",
+        "{{\"schema_version\":1,\"status\":\"{status}\",\"registry\":{},\"set_aside\":{set_aside},\"validation_error\":{error}}}\n",
         path(root)
     )
 }
@@ -1260,6 +1371,7 @@ fn check_configuration(inputs: &Inputs, json: bool) -> Result<i32, String> {
             .err()
             .map(|(code, detail)| serde_json::json!({"code": code, "detail": detail}));
         let output = serde_json::json!({
+            "schema_version": 1,
             "path": path.as_ref().ok().map(|path| path.to_string_lossy()),
             "valid": valid,
             "error": error,
@@ -1274,10 +1386,11 @@ fn check_configuration(inputs: &Inputs, json: bool) -> Result<i32, String> {
 
 fn print_config_defaults(inputs: &Inputs, json: bool) -> Result<i32, String> {
     let output = managed_environment::print_defaults(&inputs.defaults, json)?;
-    std::io::stdout()
-        .lock()
-        .write_all(output.as_bytes())
-        .map_err(|error| format!("cannot write stdout: {error}"))?;
+    let mut out = std::io::stdout().lock();
+    // Unlike write_stdout, a closed reader fails too (EON-C9).
+    out.write_all(output.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(|error| super::control::stdout_failure(&error))?;
     Ok(0)
 }
 
@@ -2103,7 +2216,8 @@ pub(crate) fn send_control(
         ControlResponse::Workspace(Response::Ended(ended)) => {
             write(if json {
                 json_line(&object! {
-                    ended: object! { generation: &ended.generation }, generation, window,
+                    schema_version: 1, ended: object! { generation: &ended.generation },
+                    generation, window,
                 })
             } else {
                 format!("Eon window {} closed\n", resolved.label)
@@ -2236,7 +2350,7 @@ fn newest<T>(
 /// A reply's `generation` and `window` (its ID, or null for the default
 /// namespace), then `body`'s keys.
 fn reply_json(generation: &str, window: Option<&str>, body: impl Serialize) -> String {
-    json_line(&object! { generation, window, #[serde(flatten)] body })
+    json_line(&object! { schema_version: 1, generation, window, #[serde(flatten)] body })
 }
 
 /// `eon pane send` (EON-C36): checks TEXT or every key before anything is
@@ -3100,7 +3214,7 @@ fn column_close_json(scope: &CloseScope, error: &Failure) -> serde_json::Value {
         .iter()
         .map(|run| json!({ "terminal": run.terminal, "run": run.run }))
         .collect();
-    json!({ "error": { "code": error.code, "detail": error.detail }, "close": {
+    json!({ "schema_version": 1, "error": { "code": error.code, "detail": error.detail }, "close": {
         "generation": scope.generation, "pane": scope.pane, "end": match scope.end {
             CloseEnd::Column => "column", CloseEnd::Session => "session", CloseEnd::Window => "window"
         }, "session": scope.session, "terminals": terminals, "untracked": untracked } })
@@ -4233,7 +4347,7 @@ mod tests {
         let error = failure("invalid-registry", odd);
         assert_eq!(
             set_aside_json("set-aside", Path::new(odd), Some((Path::new("/m"), &error))),
-            "{\"status\":\"set-aside\",\"registry\":\"/r\\u007f\\u0085\\u0008\",\"set_aside\":\"/m\",\
+            "{\"schema_version\":1,\"status\":\"set-aside\",\"registry\":\"/r\\u007f\\u0085\\u0008\",\"set_aside\":\"/m\",\
              \"validation_error\":{\"code\":\"invalid-registry\",\"detail\":\"/r\u{7f}\u{85}\\b\"}}\n"
         );
     }
@@ -4677,6 +4791,83 @@ mod tests {
             "{prefix} custom popups fail"
         );
         assert!(custom("compat").is_err(), "unprefixed custom popups load");
+        let failed = crate::control::failure("stop-failed", "detail");
+        for (reply, keys) in section("json") {
+            let json = match reply.as_str() {
+                "error" => crate::workspace::error_json("code", "detail"),
+                "session" => reply_json("g", None, serde_json::json!({})),
+                "window ls" => format!("{}]}}", windows::WINDOWS_ROOT),
+                "window stop" => windows::stop_failed_reply("w", &failed),
+                "session registry" => registry_json(&[], false),
+                _ => panic!("no serializer for {reply}"),
+            };
+            let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(json["schema_version"], 1, "{reply}");
+            for key in keys {
+                let value = key.split('.').try_fold(&json, |value, key| value.get(key));
+                assert!(value.is_some(), "{reply} dropped {key}");
+            }
+        }
+    }
+
+    // EON-C10: `--json` counts only in an option slot of the selected command.
+    #[test]
+    fn json_errors_follow_each_commands_option_slots() {
+        for (product, words, json) in [
+            ("eon", "events --tab -- --json", true),
+            ("eon", "events --tab -- --json --bogus", true),
+            ("eon", "--window w1 events --session --json", false),
+            ("eon", "window stop --dir --json", true),
+            ("eon", "window stop --json", true),
+            ("eon", "tab create --dir -- --json", false),
+            ("eon", "pane create --tab -- --json", false),
+            ("eon", "run --dir -- --json", false),
+            ("eon", "session new --name --json --bogus", false),
+            ("eon", "session new --name --json --json", true),
+            ("eon", "pane send p1 --key -- --json", true),
+            ("eon", "pane send p1 -- --json", false),
+            ("eon", "pane send -- --json", false),
+            ("eon", "pane rename p1 -- --json", false),
+            ("eon", "pane rename -- --json", false),
+            ("eon", "files reveal -- --json", false),
+            ("eon", "pane --tab --json create", false),
+            ("eon", "pane --json create", true),
+            ("eon", "update --check --prefix --json", false),
+            ("eon", "doctor --window --json", true),
+            ("eon", "tutor --window --json", true),
+            ("eon", "session registry --window --json", true),
+            ("eon", "window stop --window --json", true),
+            ("eon", "pane close --window --json", false),
+            ("eon", "pane send --enter --json", true),
+            ("eon", "pane send --enter -- --json", false),
+            ("eon", "--window anima events --json", true),
+            ("eon", "--window -- events --json", true),
+            ("eon", "--window session --json", true),
+            ("eon", "--window --json", false),
+            ("eon", "--dir run --json", true),
+            ("eon", "--dir anima --json", true),
+            ("eon", "--no-anima --window -- events --json", false),
+            ("eon", "--no-anima events --session --json", true),
+            ("eon", "--window -- pane create --json", true),
+            ("eon", "pane create --window -- --json", true),
+            ("eon", "pane rename p1 x --tag --json --json", true),
+            ("eon", "tab directory TAB --json -- /d", true),
+            ("eon", "--window w1 pane close p1 --json", true),
+            ("eon", "session registry --json", true),
+            ("eon", "import nova --from --json", false),
+            ("eon", "update --check --profile --json", false),
+            ("eon", "update --json", true),
+            ("eon", "tutor -- --json", false),
+            ("eon", "anima --json", false),
+            ("eon", "bogus --json", true),
+            ("eonbase", "stop --json g1", true),
+            ("eonbase", "stop -- --json", true),
+            ("eonbase", "--application-id -- --json", false),
+            ("eonbase", "-- command --json", false),
+        ] {
+            let arguments: Vec<OsString> = words.split(' ').map(Into::into).collect();
+            assert_eq!(wants_json_error(product, &arguments), json, "{words}");
+        }
     }
 
     #[test]

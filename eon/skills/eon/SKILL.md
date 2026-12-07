@@ -195,7 +195,8 @@ an ID. Inspection and Stop keep working during registry I/O. Use
 a positional session target. These operations reach only members of the
 selected window; preserve the person's focus and close authorization as above.
 Read `eon session registry [ID] --json` for this user's host registrations
-without needing a caller or window. It returns an ID-sorted array or one
+without needing a caller or window. It returns
+`{"schema_version": 1, "registrations": [...]}` sorted by ID, or one
 `{persistent_id, name}` object. Registration alone proves neither liveness nor
 recoverability; a registered ID outside the window is still a missing target.
 Close/exit retain registrations. Reconnect to the same supervisor keeps its
@@ -375,6 +376,11 @@ version it finds.
 | 5 | `pane send` refused with `person-typing`; nothing was sent |
 | 130 | Interrupted with Ctrl+C |
 
+Every stable `--json` reply carries `"schema_version": 1`; `eon window stop
+--json` lists its `windows`. `eon config defaults|schema --json` and `eon events`
+frames are unversioned; `eon update` and `eon tutor` errors carry `message`,
+not `detail`, and a bulk Stop nests each window's `error` in its `results`. With `--json`, failures, invalid arguments
+included (`invalid-arguments`), print `error` on stdout.
 Read `error.code` for the specific failure. A stale or ended caller exits 3
 with `unknown-caller` and names its terminal and window; a resumed session can
 keep an ended terminal's `EON_TERMINAL`. Do not remove `EON_TERMINAL` to bypass

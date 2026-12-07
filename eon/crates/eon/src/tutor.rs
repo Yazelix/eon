@@ -370,7 +370,7 @@ fn write_stdout(text: &str) -> io::Result<()> {
 }
 
 pub(crate) fn run(arguments: &[OsString]) -> u8 {
-    let json_output = arguments.iter().any(|a| a == "--json");
+    let json_output = eon_runtime::wants_json("tutor", arguments);
     let result = if arguments.len() == 1 && matches!(arguments[0].to_str(), Some("--help" | "-h")) {
         Ok(write_stdout(HELP))
     } else {
@@ -389,7 +389,12 @@ pub(crate) fn run(arguments: &[OsString]) -> u8 {
                     "code": if status == 2 { "invalid-arguments" } else { "progress-unavailable" },
                     "message": message,
                 }});
-                let _ = write_stdout(&format!("{error}\n"));
+                if let Err(error) = write_stdout(&format!("{error}\n"))
+                    && error.kind() != io::ErrorKind::BrokenPipe
+                {
+                    eprintln!("eon tutor: {error}");
+                    return 1;
+                }
             } else {
                 eprintln!("eon tutor: {message}");
             }

@@ -76,12 +76,19 @@ pub(crate) fn wanted(arguments: &[OsString]) -> bool {
     let Some((command, options)) = words.split_first() else {
         return false;
     };
+    // The options `parse` reads: before `--`, past `--profile`, `--entry` and `--prefix` values.
+    let (mut words, mut package, mut help) = (options.iter(), false, false);
+    while let Some(word) = words.next().filter(|word| *word != "--") {
+        package |= PACKAGE_WORDS.iter().any(|flag| word == flag);
+        help |= word == "-h" || word == "--help";
+        if PACKAGE_WORDS[2..].iter().any(|flag| word == flag) {
+            words.next();
+        }
+    }
     Path::new(program).file_name() == Some(OsStr::new("eon"))
         && command == "update"
-        && options
-            .iter()
-            .any(|word| PACKAGE_WORDS.iter().any(|package| word == package))
-        && !options.iter().any(|word| word == "-h" || word == "--help")
+        && package
+        && !help
 }
 
 /// Runs `eon update` from `arguments` (the whole command line), prints the
@@ -195,22 +202,23 @@ pub(crate) fn run(arguments: &[OsString], invoked: Build) -> u8 {
 }
 
 fn print_report(report: &Report, json: bool) -> u8 {
-    if json {
-        println!("{}", report.json());
-        // The object has no place for why discovery could not decide.
-        if report.capability.reason == Some("install-ambiguous") {
-            eprintln!(
-                "eon update: {}",
-                report.owner.as_deref().unwrap_or_default()
-            );
-        }
+    let output = if json {
+        format!("{}\n", report.json())
     } else {
-        print!("{}", report.human());
+        report.human()
+    };
+    let status = crate::doctor::write_stdout(&output, report.status());
+    // The object has no place for why discovery could not decide.
+    if json && report.capability.reason == Some("install-ambiguous") {
+        eprintln!(
+            "eon update: {}",
+            report.owner.as_deref().unwrap_or_default()
+        );
     }
     if let Some(error) = &report.error {
         eprintln!("eon update: {}", error.message);
     }
-    report.status()
+    status
 }
 
 /// Maintenance follows the person's external PATH; workspace commands keep the window's build.
@@ -445,9 +453,22 @@ fn parse(options: &[OsString]) -> Request {
                 }
                 continue;
             }
-            Some("--profile") if profile.is_none() => &mut profile,
-            Some("--entry") if entry.is_none() => &mut entry,
-            Some("--prefix") if prefix.is_none() => &mut prefix,
+            // A value follows even a repeated flag, and an option ends at `--`.
+            Some(flag @ ("--profile" | "--entry" | "--prefix")) => {
+                let value = match flag {
+                    "--profile" => &mut profile,
+                    "--entry" => &mut entry,
+                    _ => &mut prefix,
+                };
+                if value.is_some() {
+                    problem.get_or_insert_with(|| format!("{flag} given twice"));
+                }
+                value
+            }
+            Some("--") => {
+                problem.get_or_insert_with(|| "unexpected argument --".into());
+                break;
+            }
             _ => {
                 let word = word.to_string_lossy();
                 problem.get_or_insert_with(|| {
@@ -2817,6 +2838,13 @@ mod tests {
             (&["eon", "update"], false),
             (&["eon", "update", "--json"], false),
             (&["eon", "update", "--check", "--help"], false),
+            // `parse` reads a value as its flag's, even `--help`, and no option past `--`.
+            (
+                &["eon", "update", "--check", "--entry", "--help", "--json"],
+                true,
+            ),
+            (&["eon", "update", "--entry", "--check"], true),
+            (&["eon", "update", "--", "--check"], false),
             (&["eonbase", "update", "--check"], false),
             (&["eon", "versions", "--check"], false),
         ] {

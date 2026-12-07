@@ -2620,8 +2620,13 @@ fn check_stop_reply(reply: &Value, cmd: &str) -> Outcome {
     fn a(v: &Value) -> &[Value] {
         v.as_array().map(Vec::as_slice).unwrap_or_default()
     }
-    let mut it = a(reply).iter().flat_map(|w| a(&w["results"])).peekable();
-    let ok = it.peek().is_some() && it.all(|r| r.get("stopped").is_some());
+    let mut it = a(&reply["windows"])
+        .iter()
+        .flat_map(|w| a(&w["results"]))
+        .peekable();
+    let ok = reply["schema_version"] == 1
+        && it.peek().is_some()
+        && it.all(|r| r.get("stopped").is_some());
     check(ok, || format!("{cmd} replied {reply}"))
 }
 
@@ -4249,6 +4254,22 @@ mod tests {
         let dir = PathBuf::from(format!("/tmp/ms-{pid}-{nanos:x}"));
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         Removed(dir)
+    }
+
+    #[test]
+    fn stop_replies_need_the_versioned_windows_root() {
+        let stopped = r#"{"window":"w","results":[{"stopped":{"generation":"g"}}]}"#;
+        for (reply, ok) in [
+            (
+                format!(r#"{{"schema_version":1,"windows":[{stopped}]}}"#),
+                true,
+            ),
+            (format!("[{stopped}]"), false),
+            (r#"{"schema_version":1,"windows":[]}"#.into(), false),
+        ] {
+            let reply: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(check_stop_reply(&reply, "stop").is_ok(), ok, "{reply}");
+        }
     }
 
     #[test]

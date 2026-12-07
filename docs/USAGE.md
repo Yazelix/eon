@@ -521,9 +521,9 @@ the addressed window (`--window ID` keeps its existing meaning); an identity
 registered elsewhere is missing here and is never joined or restored.
 
 `eon session registry [ID] [--json]` reads this user's host registrations
-without resolving a caller or window or starting a supervisor. JSON is an
-array sorted by ID, or one object for a specified ID, containing only
-`persistent_id` and nullable `name`. A missing registry lists empty; a missing
+without resolving a caller or window or starting a supervisor. JSON is
+`{"schema_version": 1, "registrations": [...]}` sorted by ID, or one object for
+a specified ID, each with `persistent_id` and nullable `name`. A missing registry lists empty; a missing
 ID exits 3. Window and generation flags are invalid for this command.
 Registration does not mean that terminals are live or recoverable.
 The registry belongs to this user's configured state directory
@@ -1306,7 +1306,7 @@ line points agents to `eon --skill`.
 | `eon window new [--dir DIR] [--no-anima]` | Open an independent Eon window and print its window ID; `--dir` and `--no-anima` as for `eon` |
 | `eon window ls [--json]` | List every running window, the default window first: its ID (shortest unique prefix in text), name, Eon version, start time, live terminals (`-` when `state` is not `live`) and whether this `eon` controls it directly. Each window this `eon` cannot stop gets a line saying why. JSON adds the full `id`, `current`, `generation`, `state`, `busy`, `attach`, `stop` and `executable`, with `terminals` and `terminal_inventory` `null` when `state` is not `live` |
 | `eon window attach [ID]` | Present a window after detach (no ID: `default`), through its active controlling Eon build when needed |
-| `eon window stop ID [--json]` | Stop only the selected window's terminals; `--json` prints `[{"window": ID, "results": [...]}]` |
+| `eon window stop ID [--json]` | Stop only the selected window's terminals; `--json` prints `{"schema_version": 1, "windows": [{"window": ID, "results": [...]}]}` |
 | `eon window stop previous [--json]` | Attempt Stop in every running window that another Eon build started, in either namespace, the caller's window last |
 | `eon window stop all [--json]` | Attempt Stop in every running window, the default one included, the caller's window last |
 | `eon quit [--json]` | Quit the window of the calling terminal, stopping its terminals; it asks first only while another terminal of the window runs something other than its idle shell, and names those terminals (Files and Git count as idle; an Agent popup follows the same busy rule as pane close); outside Eon, quit the sole full-Eon window, list multiple windows, or refuse when a peer's product is unknown |
@@ -1556,7 +1556,8 @@ stop every running window. Each visits the caller's window last;
 outside Eon, `default` is visited last. Inside Eon, when no window can be
 identified as the caller's, they stop nothing and exit 3 (`unknown-caller`). A
 window that cannot be inspected is reported as `stop-failed` and the others
-still stop. With `--json`, they skip confirmation and print one array holding a
+still stop. With `--json`, they skip confirmation and print
+`{"schema_version": 1, "windows": [...]}` holding a
 `{"window": ID, "results": [...]}` object per window, where `window` is its full
 ID and `results` its Stop results. A damaged generation directory is reported
 with `stop-unavailable` and never stopped. Run these commands outside the
@@ -1898,7 +1899,15 @@ Editing an example or configuration does not restart an existing Agent popup.
 | 130 | Interrupted with Ctrl+C |
 
 The `code` in an `error` result, such as `unknown-tab`, names the failure more
-precisely. After editing configuration, run `eon config check`: it checks settings
+precisely. Each stable `--json` reply carries `"schema_version": 1`, except the
+native exports `eon config defaults --json` and `eon config schema --json`
+(versioned later by `eon-nnu42`) and the per-line frames of `eon events --json`.
+Once a command recognizes `--json`, its failures, invalid arguments included
+(`invalid-arguments`), print `{"schema_version": 1, "error": {"code", "detail"}}`
+on stdout with the status above. Three keep their own error shapes: `eon update`
+reports `error.code`, `stage`, `message` and `next_step` in its report, `eon
+tutor` prints `error.code` and `error.message`, and a bulk Stop reports each
+window's failure as an `error` in its `results`. After editing configuration, run `eon config check`: it checks settings
 Eon would reject at startup or during later use, using this build's defaults.
 It needs no supervisor and creates no directories; a missing `config.toml` uses
 the defaults. It exits 0 when valid or 1 on a read or validation failure;

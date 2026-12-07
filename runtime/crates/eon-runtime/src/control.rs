@@ -27,6 +27,7 @@ use std::{
 };
 
 pub(super) use eon_workspace_protocol::{CONTROL_TIMEOUT, STOP_TIMEOUT};
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 /// How long one client's request read or reply write stall may last.
 pub(super) const CLIENT_IO_TIMEOUT: Duration = Duration::from_millis(250);
@@ -1238,13 +1239,35 @@ fn protocol_failure(error: ProtocolError) -> Failure {
     failure(code, error.to_string())
 }
 
-pub(super) fn report_failure(failure: &Failure, json: bool) -> Result<i32, String> {
-    if json {
-        write_stdout(workspace::failure_json(failure))?;
-    } else {
-        eprint!("{}", workspace::failure_human(failure));
+pub(super) fn report_failure(failure: &Failure, format: impl Into<Format>) -> Result<i32, String> {
+    match format.into() {
+        Format::Human => eprint!("{}", workspace::failure_human(failure)),
+        Format::Json => write_stdout(workspace::failure_json(failure))?,
+        Format::Item => write_stdout(workspace::json_text(
+            &workspace::object! { error: workspace::failure_object(failure) },
+        ))?,
     }
     Ok(failure_status(&failure.code).into())
+}
+
+/// How a command reports: human text, a versioned JSON root, or a root's item (EON-C10).
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Format {
+    Human,
+    Json,
+    Item,
+}
+
+impl Format {
+    pub(super) fn item(json: bool) -> Self {
+        if json { Self::Item } else { Self::Human }
+    }
+}
+
+impl From<bool> for Format {
+    fn from(json: bool) -> Self {
+        if json { Self::Json } else { Self::Human }
+    }
 }
 
 // Documented command exit statuses (EON-C10).
@@ -1257,7 +1280,7 @@ const TYPING: u8 = 5;
 pub(super) fn failure_status(code: &str) -> u8 {
     match code {
         "invalid-tab" | "malformed-action" | "invalid-text" | "invalid-key" | "input-too-large"
-        | "unread-stdin" => USAGE,
+        | "unread-stdin" | "invalid-arguments" => USAGE,
         "unknown-tab" | "unknown-pane" | "unknown-id" | "unknown-terminal" | "unknown-popup"
         | "stale-popup" | "stale-target" | "unknown-generation" | "unknown-caller"
         | "unknown-session" | "unknown-window" | "unknown-target" => MISSING,
@@ -1280,6 +1303,16 @@ pub struct Error {
 }
 
 impl Error {
+    /// The `error.code` of this status in EON-C10's JSON error.
+    pub(super) fn code(&self) -> &'static str {
+        match self.status {
+            USAGE => "invalid-arguments",
+            MISSING => "unknown-target",
+            UNREACHABLE => "supervisor-unavailable",
+            _ => "command-failed",
+        }
+    }
+
     pub(super) fn usage(message: impl Into<String>) -> Self {
         Self {
             status: USAGE,
@@ -1311,11 +1344,32 @@ impl From<String> for Error {
     }
 }
 
+/// What stdout takes (EON-C10): nothing once a write failed, no JSON error once a stream began.
+pub(super) static STDOUT: AtomicU8 = AtomicU8::new(0);
+pub(super) const STDOUT_STREAM: u8 = 1;
+pub(super) const STDOUT_FAILED: u8 = 2;
+pub(super) const STDOUT_GONE: u8 = 3; // Its reader left (EON-C39).
+
+/// An error to report in a Stop result, unless it is stdout's own failure, which stands.
+pub(super) fn stdout_intact(error: String) -> Result<String, String> {
+    let intact = STDOUT.load(Relaxed) != STDOUT_FAILED;
+    if intact { Ok(error) } else { Err(error) }
+}
+
+pub(super) fn stdout_failure(error: &std::io::Error) -> String {
+    STDOUT.store(STDOUT_FAILED, Relaxed);
+    format!("cannot write stdout: {error}")
+}
+
 pub(super) fn write_stdout(output: impl AsRef<[u8]>) -> Result<(), String> {
-    match std::io::stdout().lock().write_all(output.as_ref()) {
+    if STDOUT.load(Relaxed) == STDOUT_FAILED {
+        return Err("cannot write stdout after it failed".into());
+    }
+    let mut out = std::io::stdout().lock();
+    match out.write_all(output.as_ref()).and_then(|()| out.flush()) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
-        Err(error) => Err(format!("cannot write stdout: {error}")),
+        Err(error) => Err(stdout_failure(&error)),
     }
 }
 

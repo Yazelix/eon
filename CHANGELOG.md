@@ -25,6 +25,18 @@ names the old key and its replacement.
   change only by addition and go only after a `Deprecated:` release and 60
   days, and `eon -h all` and `eon --skill` say so (`eon-tmw1a`, EON-C37,
   [Stability tiers](docs/DISTRIBUTION.md#stability-tiers)).
+- Action needed: every stable `--json` reply is one object with
+  `"schema_version": 1`. `eon window stop ... --json` and `eon quit --all
+  --json` print `{"schema_version":1,"windows":[...]}` instead of a bare array,
+  and `eon session registry --json` prints `{"schema_version":1,
+  "registrations":[...]}`; read `.windows` and `.registrations`. Once a command
+  recognizes `--json`, invalid arguments and other failures print
+  `{"schema_version":1,"error":{"code","detail"}}` on stdout instead of stderr
+  text, with the same exit status (`invalid-arguments` exits 2). `eon config
+  defaults --json`, `eon config schema --json` and `eon events --json` frames
+  keep their shapes, as do `eon update` and `eon tutor` errors (`message`, not
+  `detail`) and the per-window `error` results of a bulk Stop (`eon-bilf4`,
+  EON-C10).
 - Action needed: `eon session`, its `--json` form, every action's `--json`
   reply and `eon events --json` no longer print each pane's and popup's
   `endpoint` Orbit socket path. Address terminals by `pN`, `uN` and

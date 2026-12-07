@@ -174,7 +174,8 @@ names its socket. CLI JSON names a session `session` and a terminal
     established from other observations still reports `FAIL`.
     The command writes one result per check to stdout, with status `PASS`,
     `WARN` or `FAIL` and one fix line for each `WARN` or `FAIL`.
-    `--json` writes one object with a `checks` array. Each check has an `id`
+    `--json` writes one EON-C10 versioned object (`schema_version: 1`) with a
+    `checks` array. Each check has an `id`
     string, a `status` string with the same tokens as the human output, a
     `message` string and a `fix` string or null. `fix` is null on `PASS`.
     Each ID appears at most once and keeps its meaning. IDs are
@@ -190,7 +191,8 @@ names its socket. CLI JSON names a session `session` and a terminal
     Both modes exit 0 if there are no failed checks, 1 if a check fails or
     stdout cannot be written, and 2 for invalid syntax. A closed stdout pipe
     retains the checks' exit status. Invalid syntax gives a concise stderr
-    failure pointing to `eon --help` and runs no checks. Doctor itself makes no
+    failure pointing to `eon --help` (or EON-C10's JSON error on stdout once
+    `--json` is recognized under EON-C10) and runs no checks. Doctor itself makes no
     network requests, starts or attaches no Eon window, supervisor, Orbit
     host or Venus, reads no terminal content, and creates, changes or removes
     no configuration, installation or runtime state. In an Eon terminal it
@@ -1306,13 +1308,14 @@ names its socket. CLI JSON names a session `session` and a terminal
     configuration-validation failures exit 1. Human success names the file on stdout;
     failure names the file when its path is available and gives the original error
     on stderr, including the key or source location when available. With `--json`,
-    success and these failures print one object on stdout with `path` (the absolute
-    file path, null only if root discovery failed), `valid` (boolean), and `error`
-    (null on success, an object with `code` and `detail` on failure), and no stderr.
+    success and these failures print one EON-C10 versioned object (`schema_version: 1`)
+    on stdout with `path` (the absolute file path, null only if root discovery failed),
+    `valid` (boolean), and `error` (null on success, an object with `code` and `detail`
+    on failure), and no stderr.
     `invalid-configuration` identifies parser/resolver failures;
     `unreadable-configuration` identifies root-discovery/read failures. `detail`
     contains the diagnostic described above. Consumers allow additional fields.
-    Invalid arguments exit 2 using usage stderr. Other stdout write failures exit 1
+    Invalid arguments exit 2 using usage stderr, or EON-C10's JSON error on stdout once `--json` is recognized under EON-C10. Other stdout write failures exit 1
     with a diagnostic on stderr; a closed pipe retains the validation exit status
     without a diagnostic. Checking configuration does not establish availability
     of external programs, files or services used at runtime. It checks settings
@@ -1346,7 +1349,7 @@ names its socket. CLI JSON names a session `session` and a terminal
     root like `eon config path` and publishes `config.toml` atomically,
     never replacing a file that appears meanwhile (it then prints instead).
     Success exits 0 even when settings are left out. With `--json` it prints
-    one object on stdout and nothing on stderr: `source_path` and
+    one EON-C10 versioned object (`schema_version: 1`) on stdout and nothing on stderr: `source_path` and
     `destination_path` (absolute paths, null only when not yet resolved),
     `mode` (`written`, `print-only-exists`, `dry-run` or `nova-defaults`),
     `mapped` (objects with `nova`, `eon`, `value` and nullable `note`),
@@ -1360,7 +1363,7 @@ names its socket. CLI JSON names a session `session` and a terminal
     `invalid-nova-configuration`, `unreadable-configuration` (Eon root
     discovery or destination inspection) and `unwritable-configuration`
     (nothing was published). Human failures exit 1 with the detail on stderr.
-    Invalid arguments exit 2 with usage on stderr. Other stdout write failures
+    Invalid arguments exit 2 with usage on stderr, or EON-C10's JSON error on stdout once `--json` is recognized under EON-C10. Other stdout write failures
     exit 1 with a diagnostic on stderr; a closed pipe keeps the exit status and
     prints no diagnostic. Consumers allow additional fields.
   - Eon selects exact Nushell, Bash, Starship, Zoxide, fzf, Atuin, Carapace,
@@ -1611,6 +1614,61 @@ names its socket. CLI JSON names a session `session` and a terminal
 
 ## EON-C10 — Typed workspace control
 
+- **Amendment (2026-12-07):** `eon-bilf4` (owner: Lucca, 2026-12-06,
+  breaking-change audit `eon-g2x6p` MUST #3; approved by Lucca on
+  2026-12-07). User value: gives scripts and coding agents consistent,
+  versioned top-level JSON objects across stable CLI commands and guarantees
+  structured failures when the command recognizes `--json`. LOC cost: Rust
+  +252 prod / +257 test, Doc +100 (measured).
+  Every stable Eon-owned single-object CLI `--json` reply emitted by this build
+  carries integer `"schema_version": 1` at the top level. Excluded from this
+  versioned-root rule: native config-tree export (`eon config defaults --json`,
+  EON-C9), `eon config schema --json` (`eon-nnu42`, EON-C44), NDJSON stream frames (`eon events --json`, EON-C39, whose typed
+  `schema_version: 1` frames including pre-snapshot `type: "refusal"` are
+  tracked under `eon-z0w0p`), and EON-C11 Routing pass-through of an older live
+  generation's recorded `eon` launcher. `eon session registry --json` wraps its
+  ID-sorted list as `{"schema_version":1,"registrations":[...]}` and `eon
+  session registry ID --json` emits `{"schema_version":1,"persistent_id":...,"name":...}`.
+  The selected command's grammar determines which tokens are options, values
+  and separators. `--json` in an option slot enables JSON up to the first
+  unconsumed `--`. Parser errors and command refusals use the same rule.
+  Forwarded child commands and EON-C11 Routing to older launchers keep their output.
+  With `--json` recognized, commands emit a versioned JSON object on stdout
+  for parser, usage, target, refusal and pre-frame transport failures, subject
+  to EON-C39 for `events`. Exit statuses keep their family-specific meanings
+  (`invalid-arguments` 2, `unknown-target` 3, `supervisor-unavailable` 4,
+  `command-failed` 1, `person-typing` 5):
+  - Eon Runtime commands, `eon doctor`, and `eon import nova` emit
+    `{"schema_version":1,"error":{"code":...,"detail":...}}` with no stderr,
+    or their documented richer versioned root carrying `error: {code, detail}`
+    (`column close`, `pane send` partial failure, `config check`, `import nova`);
+  - Bulk Stop (`eon window stop ID|default|previous|all --json` and
+    `eon quit --all --json`) uses the top-level error for syntax, unresolved
+    targets and caller failures. Window and generation failures use
+    `{"schema_version":1,"windows":[{"window":ID,"results":[...]}]}` with
+    unversioned `{"error":{"code":...,"detail":...}}` entries in
+    `windows[].results[]`. An unsafe `default` namespace emits `stop-failed`
+    in that window's results even when discovered during target selection.
+    The exit status is the highest among the reported results.
+  - `eon update --check|--install` retains EON-C41's `schema_version: 1` report
+    with `error: {code, stage, message, next_step}` (including caught `SIGINT`
+    `interrupted`, exit 130) and stderr diagnostics;
+  - `eon tutor` retains `{"schema_version":1,"error":{"code":...,"message":...}}`
+    with no stderr.
+  Stream, interrupt and stdout failure boundaries:
+  - Direct signal interrupts (`SIGINT` / exit 130, including `eon events`'s
+    immediate `_exit(130)` signal handler) emit no stdout error object;
+  - EON-C39 governs `eon events --json` framing, including typed refusals.
+    Pre-frame syntax and transport failures use the EON-C10 error object.
+    A complete typed `end` during initial tab assembly can be the first and
+    only stdout line, with no preceding snapshot (`too-slow` or `updating`
+    exits 1). After a `snapshot`, connection loss without a complete `end`
+    ends the typed stdout prefix with exit 4 and a stderr diagnostic.
+  - Stdout write failures report on stderr and exit 1 without a second
+    stdout write. A closed pipe keeps the command's documented treatment.
+    Under EON-C9, `config defaults` treats it as an output failure and
+    exits 1 with a stderr diagnostic.
+
 - Amended on 2026-11-28 (approved by Lucca, relayed by eon-lead) by
   `eon-bq146`: `eon session registry set-aside [--json]` runs without a
   window, caller or supervisor and applies EON-C38 Set-aside. It exits 0
@@ -1804,8 +1862,9 @@ names its socket. CLI JSON names a session `session` and a terminal
   Compact lists and pickers continue to show names and local handles.
   `eon session registry [ID] [--json]` reads registrations independently of
   callers and windows, without connecting to or starting a supervisor or
-  creating state. It returns only `{persistent_id, name}`, sorted by ID for
-  a list; an absent registry lists empty. Window and removed generation
+  creating state. In JSON it returns `{"schema_version":1,"registrations":[...]}`
+  sorted by ID for a list, or `{"schema_version":1,"persistent_id":...,"name":...}`
+  for a lookup; an absent registry lists empty. Window and removed generation
   selectors are invalid here. `eon session --id ID`, and
   `session switch/rename/close --id ID`, accept a complete persistent ID,
   mutually exclusive with a positional handle/name target. Resolution stays
@@ -3390,6 +3449,7 @@ popup or automatic tutorial launch.
   Amended on 2026-12-05 (approved by eon-chief under LOCAL) by `eon-wfh4z`: unknown terminal data (`terminals=?`, `-`, JSON `null`) and Stop confirmation for non-live generations.
   Amended on 2026-12-06 (approved by Lucca under eon-57jc3; Chief ruling 2026-12-06 18:19 BRT) by `eon-57jc3.3`: the pre-EONW-37 Stop fallback and the recordless full-Eon lifetime fallback are removed.
   Amended on 2026-12-06 (approved by Lucca under eon-57jc3; Chief ruling 2026-12-06 19:24 BRT) by `eon-57jc3.3`: only a committed record establishes the product of a peer of another EONW, so a recordless one is `stop-unavailable` to every Stop that does not name its ID, and a missing record refuses recovery before any surviving host is stopped.
+  Amended on 2026-12-07 (owner: Lucca, 2026-12-06, breaking-change audit `eon-g2x6p` MUST #3; approved by Lucca on 2026-12-07; user value: versioned lifecycle JSON roots and structured `--json` errors; LOC cost: shared with `eon-bilf4`, Rust +252 prod / +257 test, Doc +100) by `eon-bilf4`: top-level `--json` replies for `eon quit`, `eon quit --all`, `eon window reload`, `eonbase generations`, and `eonbase stop` carry EON-C10's `"schema_version": 1`; per-generation items inside `window stop` / `quit --all` `results` stay unversioned (`{"stopped":{...}}` or `{"error":{"code":...,"detail":...}}`).
 - **Consumer:** Eon and eonbase users launching or targeting a product generation.
 - **Trigger:** Launch current generation, inspect an older live generation,
   present a compatible existing surface, stop one window, stop a selected set of
@@ -3727,7 +3787,7 @@ popup or automatic tutorial launch.
     stop` and `eon attach` are invalid commands (exit 2).
   - `eon window stop previous` and `eon window stop all` (EON-C23) attempt each
     selected window with the existing validated Stop of each of its generations.
-    Human mode confirms each window, while `--json` returns the result array
+    Human mode confirms each window, while `--json` returns `{"schema_version":1,"windows":[...]}` (EON-C23)
     without confirmation. Declining one window reports that no Stop was sent for
     it. Without a terminal, that window is `not-confirmed` (exit 1), and the
     command exits with the largest status. Earlier outcomes remain and later
@@ -3774,7 +3834,7 @@ popup or automatic tutorial launch.
     window as `eon quit` does, except that every question, the caller's own
     window's included, says `Quit window WINDOW?`; outside Eon, `default`
     counts as the caller's. With `--json` it prints `eon window stop all
-    --json`'s array (EON-C23) and exits with the largest status. Neither form
+    --json`'s `{"schema_version":1,"windows":[...]}` object (EON-C23) and exits with the largest status. Neither form
     forcibly kills a process, and quitting the caller's own window can end
     the CLI before it reports, as Stop can.
   - **Busy terminals.** A window's pane or popup terminal, directory pickers
@@ -5003,6 +5063,7 @@ popup or automatic tutorial launch.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: current EONW for the running-window summary.
   Amended on 2026-12-05 (approved by eon-chief under LOCAL) by `eon-wfh4z`: non-live `eon window ls` rows print `-` for live terminals and emit `null` for `terminals` and `terminal_inventory`.
   Amended on 2026-12-06 (approved by Lucca under eon-57jc3; Chief ruling 2026-12-06 19:24 BRT) by `eon-57jc3.3`: `default`, `previous` and `all` send no Stop to a window whose product EON-C11 cannot establish.
+  Amended on 2026-12-07 (approved by Lucca on 2026-12-07) by `eon-bilf4`: `eon window ls --json`, `eon window stop ... --json`, and `eon quit --all --json` emit EON-C10's versioned root `{"schema_version":1,"windows":[...]}`.
 - **Consumer:** A full-Eon user on native x86_64 Linux Wayland.
 - **Trigger:** `eon window new [--dir DIR] [--no-anima]`, the desktop
   launcher's New Eon Window action, or Venus's Alt+Shift+N shortcut.
@@ -5078,7 +5139,7 @@ popup or automatic tutorial launch.
   `live`), and whether this `eon`
   presents and controls it directly (`yes`, or `no` with the reason). For
   each window this `eon` cannot stop, a line after the table says why.
-  `--json` prints `{"windows":[...]}`. Each window holds `id` (the full ID),
+  `--json` prints `{"schema_version":1,"windows":[...]}`. Each window holds `id` (the full ID),
   `short_id`, `name`, `current` (whether its active build equals this `eon`'s build),
   `generation`, `state` (`live`, `incompatible`, `unreachable` or `corrupt`),
   `compatible`, `eon_version`, `workspace_protocol`, `started_at`,
@@ -5133,10 +5194,10 @@ popup or automatic tutorial launch.
   `eon quit --all` covers the same windows as `all` (EON-C11). Human mode asks before each
   window, under EON-C11's Stop rules. Piped confirmations remain available to
   later windows, one answer per prompt. With `--json`, `eon window stop` asks
-  for no confirmation and prints one JSON array holding one `{"window": ID,
-  "results": [...]}` object per window it attempted, in stop order. `window` is
-  the window's full ID, and `results` is that window's array of EON-C11 Stop
-  results. It exits with the highest status among those Stops.
+  for no confirmation and prints `{"schema_version":1,"windows":[...]}` with
+  one `{"window": ID, "results": [...]}` object per reported window, in stop
+  order. `results` holds that window's EON-C11 Stop results or its namespace
+  inspection failure under EON-C10. It exits with the highest reported status.
 - **Important failures:** Identity collision, unsafe runtime path, failed
   startup, or stale target neither replaces an existing window nor stops or
   retargets its terminals. An uncertain startup retains its ID, process, and
@@ -7210,12 +7271,14 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   - Structured command failures before any request is acknowledged (exit 2
     codes `invalid-text`, `invalid-key`, `input-too-large`, `unread-stdin`
     and `malformed-action`, plus exit 1, 3, 4 and 5 failures) emit the
-    existing error-only JSON object `{"error":{"code":...,"detail":...}}` on
-    stdout when `--json` is given (without `keys: 0`). CLI parser usage errors
-    (none of TEXT, `--enter` or `--key`, missing `--key` operand, combining
-    `--key` with TEXT, `--stdin` or `--enter`, other invalid arguments, or a
-    reachable EONW v50 launcher rejecting `--key` after EON-C11 Routing) exit
-    2 with plain-text usage on stderr and write no JSON, even with `--json`.
+    EON-C10 error JSON object `{"schema_version":1,"error":{"code":...,"detail":...}}` on
+    stdout when `--json` is given (without `keys: 0`). In this build, CLI
+    parser usage errors (none of TEXT, `--enter` or `--key`, missing `--key`
+    operand, combining `--key` with TEXT, `--stdin` or `--enter`, or other
+    invalid arguments) also emit that EON-C10 JSON error (`invalid-arguments`,
+    exit 2) once `--json` is recognized under EON-C10; a reachable older EONW
+    v50 launcher rejecting `--key` after EON-C11 Routing retains plain-text
+    stderr exit 2 and writes no JSON.
   - Exit 2, with nothing submitted:
     - `invalid-text`: TEXT is not UTF-8, or contains ESC, another C0 control
       except tab, line feed and carriage return, DEL, or a C1 control. Eon
@@ -7229,10 +7292,12 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
       are given;
     - `unread-stdin`: neither `--stdin` nor TEXT, and standard input holds
       data, as the Trigger says;
-    - usage errors (plain-text stderr, no JSON): none of TEXT, `--enter` or
-      `--key`, missing `--key` operand, combining `--key` with TEXT, `--stdin`
-      or `--enter`, other invalid arguments, or a reachable EONW v50 launcher
-      rejecting `--key` after EON-C11 Routing.
+    - usage errors (`invalid-arguments` JSON when `--json` is recognized under
+      EON-C10, else plain-text stderr): none of TEXT, `--enter` or `--key`,
+      missing `--key` operand, combining `--key` with TEXT, `--stdin` or
+      `--enter`, or other invalid arguments; a reachable EONW v50 launcher
+      rejecting `--key` after EON-C11 Routing retains plain-text stderr and
+      writes no JSON.
   - Exit 1 (first-operation structured failure, zero requests acknowledged):
     - `terminal-access-off`: refused before Orbit, writing nothing;
     - `unbracketed-newline`: TEXT has a line feed or carriage return and the
@@ -7503,10 +7568,11 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   flake check. `eon-zj0fh` pins the built-in popup IDs and the `user-`
   prefix: the `eon-runtime` test loads prefixed and unprefixed custom popups,
   and `eon`'s schema test checks each built-in's `popups.<id>.*` rows.
+  `eon-bilf4` adds its `[json]` reply keys, checked against their serializers.
 - **Open proof:** The durable-state migration corpus, one installed
   skip-version observation (floor release to new release), and one rollback
-  observation per minor release. Before v0.2.0, the fixture gains the JSON
-  output (`eon-bilf4`, `eon-jp8kd`), `eon events` frames (`eon-z0w0p`) and
+  observation per minor release. Before v0.2.0, the fixture gains further JSON
+  output (`eon-jp8kd`), `eon events` frames (`eon-z0w0p`) and
   `config schema --json` version (`eon-nnu42`).
 
 ## EON-C38 — Persistent workspace identity and host registry
@@ -7532,6 +7598,13 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Amended on 2026-11-28 (approved by Lucca, relayed by eon-lead) by
   `eon-bq146`: an explicit command sets an invalid registry aside, and its
   failures name the failing path.
+  Amended on 2026-12-07 (owner: Lucca, 2026-12-06, breaking-change audit
+  `eon-g2x6p` MUST #3; approved by Lucca on 2026-12-07; user value:
+  versioned object root for registry listing and lookup; LOC cost: shared with
+  `eon-bilf4`, Rust +252 prod / +257 test, Doc +100) by `eon-bilf4`: CLI JSON
+  for `eon session registry [ID]` and `set-aside` follows EON-C10's versioned
+  roots (`{"schema_version":1,"registrations":[...]}` for list,
+  `schema_version: 1` on single-ID and `set-aside` objects).
 - **Consumer:** Local Eon session clients and the host's ID-targeted session
   operations: the `eon session` commands and JSON (EON-C10), event
   subscribers (EON-C39) and Venus. Remote clients are planned under the

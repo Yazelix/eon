@@ -1,6 +1,6 @@
 use super::{
     cli::{Inputs, calling_terminal},
-    control::{Error, failure, report_failure, write_stdout},
+    control::{Error, Format, failure, report_failure, stdout_intact, write_stdout},
     generation::{
         Ask, DELEGATION_MARKER, GenerationRecord, InventoryInspection, ROUTE_MARKER,
         WorkspaceTarget, attach_generation, caller_generation, current_generation,
@@ -38,6 +38,14 @@ pub(super) const WINDOW_RUNTIME: &str = "EON_WINDOW_RUNTIME_DIR";
 
 /// The preferred window in the default namespace (EON-C23).
 pub(super) const DEFAULT_WINDOW: &str = "default";
+/// What `eon window ls --json` and `eon window stop --json` open (EON-C10, EON-C23).
+pub(super) const WINDOWS_ROOT: &str = "{\"schema_version\":1,\"windows\":[";
+
+/// `eon window stop ID --json` when ID's Stop failed before it reached a generation.
+pub(super) fn stop_failed_reply(id: &str, error: &Failure) -> String {
+    let results = [object! { error: failure_object(error) }];
+    json_line(&object! { schema_version: 1, windows: [object! { window: id, results }] })
+}
 /// Why a command that needs the default window cannot reach it.
 pub(super) const DEFAULT_NOT_RUNNING: &str =
     "the default Eon window is not running; run `eon` to open it";
@@ -980,7 +988,7 @@ pub(super) fn reload_window(
         {
             if json {
                 write_stdout(json_line(&object! {
-                    window: &full_id, generation: &runtime.generation, venus: &runtime.venus,
+                    schema_version: 1, window: &full_id, generation: &runtime.generation, venus: &runtime.venus,
                     accepted: true, replaced: (), config_reloaded: (),
                 }))?;
             } else {
@@ -1013,9 +1021,7 @@ pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Resu
         Err(error) if argument == DEFAULT_WINDOW && error.code == "supervisor-unavailable" => {
             let error = failure("stop-failed", error.detail);
             if json {
-                write_stdout(json_line(&[object! {
-                    window: DEFAULT_WINDOW, results: [object! { error: failure_object(&error) }],
-                }]))?;
+                write_stdout(stop_failed_reply(DEFAULT_WINDOW, &error))?;
                 return Ok(1);
             }
             return Ok(report_failure(&error, false)?);
@@ -1044,8 +1050,10 @@ pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Resu
         if json {
             write_stdout("[")?;
         }
+        let json = Format::item(json);
         let status = if running {
             stop_generation(inputs, &root, generation, json, &ask, implicit).or_else(|error| {
+                let error = stdout_intact(error)?;
                 report_failure(
                     &failure("stop-failed", format!("window {label}: {error}")),
                     json,
@@ -1054,25 +1062,28 @@ pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Resu
         } else {
             0
         };
-        if json {
-            write_stdout("]\n")?;
+        if json == Format::Item {
+            write_stdout("]")?;
         }
         Ok(status)
     };
     if !json {
         return Ok(stop()?);
     }
-    write_stdout(format!("[{{\"window\":{},\"results\":", json_text(&id)))?;
+    write_stdout(format!(
+        "{WINDOWS_ROOT}{{\"window\":{},\"results\":",
+        json_text(&id)
+    ))?;
     // A namespace that cannot be listed still completes the result array.
     let status = match stop() {
         Ok(status) => status,
         Err(error) => {
-            let error = failure("stop-failed", error);
+            let error = failure("stop-failed", stdout_intact(error)?);
             write_stdout(json_text(&[object! { error: failure_object(&error) }]))?;
             1
         }
     };
-    write_stdout("}]\n")?;
+    write_stdout("}]}\n")?;
     Ok(status)
 }
 
@@ -1226,7 +1237,7 @@ pub(super) fn stop_windows(inputs: &Inputs, bulk: Bulk, json: bool) -> Result<i3
             })
     });
     if json {
-        write_stdout("[")?;
+        write_stdout(WINDOWS_ROOT)?;
     }
     let mut status = 0;
     for (
@@ -1257,10 +1268,11 @@ pub(super) fn stop_windows(inputs: &Inputs, bulk: Bulk, json: bool) -> Result<i3
         } else {
             Ask::StopWindow(shown)
         };
+        let item = Format::item(json);
         let codes = match records {
             Err(error) => vec![report_failure(
                 &cli_failure("stop-failed", error.clone()),
-                json,
+                item,
             )?],
             Ok(records) => {
                 let mut codes = Vec::new();
@@ -1269,12 +1281,15 @@ pub(super) fn stop_windows(inputs: &Inputs, bulk: Bulk, json: bool) -> Result<i3
                         write_stdout(",")?;
                     }
                     codes.push(match damaged_entry(record) {
-                        Some(damaged) => report_failure(&damaged, json)?,
-                        None => match stop_generation(inputs, root, &record.id, json, &ask, true) {
+                        Some(damaged) => report_failure(&damaged, item)?,
+                        None => match stop_generation(inputs, root, &record.id, item, &ask, true) {
                             Ok(code) => code,
                             Err(error) => report_failure(
-                                &failure("stop-failed", format!("window {shown}: {error}")),
-                                json,
+                                &failure(
+                                    "stop-failed",
+                                    format!("window {shown}: {}", stdout_intact(error)?),
+                                ),
+                                item,
                             )?,
                         },
                     });
@@ -1288,7 +1303,7 @@ pub(super) fn stop_windows(inputs: &Inputs, bulk: Bulk, json: bool) -> Result<i3
         }
     }
     if json {
-        write_stdout("]\n")?;
+        write_stdout("]}\n")?;
     }
     Ok(status)
 }
@@ -1301,7 +1316,7 @@ pub(super) fn list_windows(inputs: &Inputs, json: bool) -> Result<i32, String> {
             .iter()
             .map(|window| window_json(&window.record, &window.id, &window.short_id, true))
             .collect();
-        write_stdout(format!("{{\"windows\":[{}]}}\n", windows.join(",")))?;
+        write_stdout(format!("{WINDOWS_ROOT}{}]}}\n", windows.join(",")))?;
         return Ok(0);
     }
     if windows.is_empty() {

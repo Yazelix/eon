@@ -151,7 +151,7 @@ impl Diagnostics {
                 })
             })
             .collect::<Vec<_>>();
-        format!("{}\n", json!({"checks": checks}))
+        format!("{}\n", json!({"schema_version": 1, "checks": checks}))
     }
 
     fn exit_status(&self) -> u8 {
@@ -163,10 +163,7 @@ pub(crate) fn run(arguments: &[OsString], invoked: Build, inputs: &Inputs) -> u8
     let json = match &arguments[2..] {
         [] => false,
         [flag] if flag == "--json" => true,
-        _ => {
-            eprintln!("eon: invalid doctor arguments\nRun eon --help for help.");
-            return 2;
-        }
+        _ => return invalid_arguments("doctor", &arguments[2..], "doctor"),
     };
     let diagnostics = Diagnostics::collect(&arguments[0], invoked, inputs, false);
     let output = if json {
@@ -177,8 +174,20 @@ pub(crate) fn run(arguments: &[OsString], invoked: Build, inputs: &Inputs) -> u8
     write_stdout(&output, diagnostics.exit_status())
 }
 
+/// Invalid `eon COMMAND ARGUMENTS`: EON-C10's JSON error once the command recognizes
+/// `--json`, else usage on stderr.
+pub(crate) fn invalid_arguments(command: &str, arguments: &[OsString], what: &str) -> u8 {
+    let detail = format!("invalid {what} arguments");
+    if eon_runtime::wants_json(command, arguments) {
+        return write_stdout(&eon_runtime::error_json("invalid-arguments", &detail), 2);
+    }
+    eprintln!("eon: {detail}\nRun eon --help for help.");
+    2
+}
+
 pub(crate) fn write_stdout(output: &str, status: u8) -> u8 {
-    match io::stdout().lock().write_all(output.as_bytes()) {
+    let mut out = io::stdout().lock();
+    match out.write_all(output.as_bytes()).and_then(|()| out.flush()) {
         Ok(()) => status,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => status,
         Err(error) => {

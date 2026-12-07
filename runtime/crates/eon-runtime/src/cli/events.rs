@@ -122,7 +122,8 @@ pub(super) fn execute(inputs: &Inputs, arguments: &[OsString]) -> Result<i32, Er
         execute_inner(inputs, arguments, &stdout)
     };
     previous.restore();
-    if stdout.closed().map_err(lost)? {
+    // A reader that left ends the stream, but never hides a failed stdout write.
+    if endpoint::STDOUT.load(Relaxed) != endpoint::STDOUT_FAILED && stdout.closed().map_err(lost)? {
         Ok(0)
     } else {
         result
@@ -136,13 +137,10 @@ fn execute_inner(inputs: &Inputs, arguments: &[OsString], stdout: &Output) -> Re
     let caller = match calling_terminal() {
         Ok(caller) => caller,
         Err(error) => {
-            return stream_result(refuse(
-                &mut output,
-                &mut errors,
+            return stream_result(
+                refuse(&mut output, &mut errors, stdout, &error, options.json),
                 stdout,
-                &error,
-                options.json,
-            ));
+            );
         }
     };
     let action = Action::Subscribe {
@@ -153,13 +151,10 @@ fn execute_inner(inputs: &Inputs, arguments: &[OsString], stdout: &Output) -> Re
     let resolved = match resolve_workspace(inputs, options.target, caller.as_deref()) {
         Ok(resolved) => resolved,
         Err(error) => {
-            return stream_result(refuse(
-                &mut output,
-                &mut errors,
+            return stream_result(
+                refuse(&mut output, &mut errors, stdout, &error, options.json),
                 stdout,
-                &error,
-                options.json,
-            ));
+            );
         }
     };
     let request = wire::encode_request(&wire::Request {
@@ -171,20 +166,32 @@ fn execute_inner(inputs: &Inputs, arguments: &[OsString], stdout: &Output) -> Re
     let mut stream = endpoint::connect_control(&resolved.socket)
         .map_err(|error| Error::unreachable(error.detail))?;
     stream.write_all(&request).map_err(lost)?;
-    stream_result(consume(
-        &mut stream,
-        &mut output,
-        &mut errors,
+    stream_result(
+        consume(&mut stream, &mut output, &mut errors, stdout, options.json),
         stdout,
-        options.json,
-    ))
+    )
 }
 
-fn stream_result(result: std::io::Result<i32>) -> Result<i32, Error> {
-    match result {
-        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(0),
-        result => result.map_err(lost),
-    }
+/// An error by its source: stdout's reader left (0), stdout failed (1), or the connection broke.
+/// A failed write counts as the reader leaving only once stdout reports that it left.
+fn stream_result(result: std::io::Result<i32>, stdout: &Output) -> Result<i32, Error> {
+    let left = || stdout.hung_up() || stdout.closed().is_ok_and(|closed| closed);
+    result.or_else(|error| match endpoint::STDOUT.load(Relaxed) {
+        endpoint::STDOUT_FAILED if !left() => Err(format!("cannot write stdout: {error}").into()),
+        endpoint::STDOUT_GONE | endpoint::STDOUT_FAILED => Ok(0),
+        _ => Err(lost(error)),
+    })
+}
+
+/// One line of output; its failure is classified as stdout's, not the connection's.
+fn write_line(output: &mut impl Write, text: &str) -> std::io::Result<()> {
+    use std::io::ErrorKind::BrokenPipe;
+    writeln!(output, "{text}")
+        .and_then(|()| output.flush())
+        .inspect_err(|error| match error.kind() {
+            BrokenPipe => endpoint::STDOUT.store(endpoint::STDOUT_GONE, Relaxed),
+            _ => drop(endpoint::stdout_failure(error)),
+        })
 }
 
 /// How often a half-closed socket output is asked whether its reader is gone,
@@ -197,6 +204,7 @@ struct Output<'fd> {
     /// The descriptor when it is watched.
     fd: Option<BorrowedFd<'fd>>,
     socket: bool,
+    device: Option<BorrowedFd<'fd>>,
     /// When the output is next probed. Darwin reports a socket output that is
     /// readable, or hung up while its reader still reads (the reader shut down
     /// only its writing), and would then wake poll at once every time. Such an
@@ -217,8 +225,18 @@ impl<'fd> Output<'fd> {
         Ok(Self {
             fd: watched.then_some(fd),
             socket,
+            device: (kind == rustix::fs::FileType::CharacterDevice).then_some(fd),
             probe_at: Default::default(),
         })
+    }
+
+    /// Whether a character device's other end hung up, asked once: Darwin leaves it unwatched.
+    fn hung_up(&self) -> bool {
+        let mut ready = self
+            .device
+            .map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::RDBAND));
+        poll(ready.as_mut_slice(), Some(&Timespec::default())).is_ok()
+            && ready.is_some_and(|fd| fd.revents().contains(PollFlags::HUP))
     }
 
     /// What poll asks of the output. Linux reports a gone reader whatever is
@@ -305,8 +323,7 @@ fn refuse(
         return Ok(0);
     }
     if json {
-        output.write_all(projection::failure_json(failure).as_bytes())?;
-        output.flush()?;
+        write_line(output, projection::failure_json(failure).trim_end())?;
     } else {
         // Losing the diagnostic cannot turn a refusal into success.
         let _ = errors.write_all(failure_human(failure).as_bytes());
@@ -369,6 +386,7 @@ fn read_message(
         };
         // Due even while input keeps arriving.
         if stdout.probe()? {
+            endpoint::STDOUT.store(endpoint::STDOUT_GONE, Relaxed);
             return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
         }
         if result == 0 {
@@ -381,6 +399,7 @@ fn read_message(
             ));
         }
         if count == 2 && stdout.gone(fds[1].revents())? {
+            endpoint::STDOUT.store(endpoint::STDOUT_GONE, Relaxed);
             return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
         }
         if fds[0].revents().is_empty() {
@@ -438,8 +457,9 @@ fn consume(
             &tabs,
         )
     };
-    writeln!(output, "{text}")?;
-    output.flush()?;
+    write_line(output, &text)?;
+    // A later failure goes to stderr alone (EON-C39).
+    endpoint::STDOUT.store(endpoint::STDOUT_STREAM, Relaxed);
     loop {
         let message = read_message(stream, stdout, None)?;
         let text = match message {
@@ -468,8 +488,7 @@ fn consume(
             Message::End(end) => return write_end(output, end, json),
             _ => return Err(invalid("unexpected subscription message or sequence")),
         };
-        writeln!(output, "{text}")?;
-        output.flush()?;
+        write_line(output, &text)?;
     }
 }
 
@@ -489,8 +508,7 @@ fn write_end(output: &mut impl Write, end: wire::End, json: bool) -> std::io::Re
     } else {
         format!("end {reason}")
     };
-    writeln!(output, "{text}")?;
-    output.flush()?;
+    write_line(output, &text)?;
     Ok(status)
 }
 
@@ -777,6 +795,60 @@ mod tests {
     use super::*;
     fn args(words: &[&str]) -> Vec<OsString> {
         words.iter().map(OsString::from).collect()
+    }
+
+    struct Fails(i32);
+    impl Write for Fails {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from_raw_os_error(self.0))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // EON-C10/EON-C39: stdout's reader leaving ends with 0, even as a failed write to a
+    // closed socket, or to an unwatched descriptor (a terminal on Darwin; a socket stands in
+    // here) whose poll reports the hangup; another failed stdout write with 1, even EIO on a
+    // character device that is still open; and a broken event connection (even a broken
+    // pipe) with 4. Stop keeps stdout's own error.
+    #[test]
+    fn stream_errors_keep_their_source() {
+        use libc::{EIO, ENOSPC, EPIPE};
+        let (peer, socket) = std::os::unix::net::UnixStream::pair().unwrap();
+        drop(peer);
+        let null = std::fs::File::open("/dev/null").unwrap();
+        let outputs = [
+            Output::default(),
+            Output::watch(socket.as_fd()).unwrap(),
+            Output::watch(null.as_fd()).unwrap(),
+            Output {
+                device: Some(socket.as_fd()),
+                ..Output::default()
+            },
+        ];
+        assert!(outputs[2].device.is_some() && outputs[1].device.is_none());
+        for (stdout, connection, output, status) in [
+            (Some(EPIPE), None, 0, 0),
+            (Some(ENOSPC), None, 0, 1),
+            (Some(ENOSPC), None, 1, 0),
+            (Some(EIO), None, 2, 1),
+            (Some(EIO), None, 3, 0),
+            (Some(EIO), None, 0, 1),
+            (None, Some(EPIPE), 0, 4),
+        ] {
+            endpoint::STDOUT.store(endpoint::STDOUT_STREAM, Relaxed);
+            let result = match (stdout, connection) {
+                (Some(errno), _) => write_line(&mut Fails(errno), "x").map(|()| 0),
+                (_, errno) => Err(std::io::Error::from_raw_os_error(errno.unwrap())),
+            };
+            let code =
+                stream_result(result, &outputs[output]).unwrap_or_else(|error| error.status.into());
+            assert_eq!(code, status, "{stdout:?} {connection:?} {output}");
+            let stop = endpoint::stdout_intact("stop".into());
+            assert_eq!(stop.is_err(), stdout.is_some_and(|errno| errno != EPIPE));
+        }
+        endpoint::STDOUT.store(0, Relaxed);
     }
     #[test]
     fn filters_are_distinct_and_resume_is_strict() {
@@ -1114,7 +1186,7 @@ mod tests {
                 // would report the full close itself, proves the probe too.
                 output.probe_at.set(Some(Instant::now()));
                 let result = consume(&mut reader, &mut &socket, &mut Vec::new(), &output, true);
-                done.send(stream_result(result).map_err(|error| error.status))
+                done.send(stream_result(result, &output).map_err(|error| error.status))
                     .unwrap();
             });
             peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -1187,13 +1259,16 @@ mod tests {
                 .unwrap();
             writer.write_all(&end[..cut]).unwrap();
             drop(writer);
-            let result = stream_result(consume(
-                &mut reader,
-                &mut Vec::new(),
-                &mut Vec::new(),
+            let result = stream_result(
+                consume(
+                    &mut reader,
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                    &Output::default(),
+                    true,
+                ),
                 &Output::default(),
-                true,
-            ));
+            );
             if cut == end.len() {
                 assert_eq!(result.unwrap(), 1);
             } else {

@@ -1,9 +1,9 @@
 use super::cli::Inputs;
 use super::control::{
-    CONTROL_TIMEOUT, ControlResponse, EndpointFailure, EndpointFailureKind, Error, connect_control,
-    failure, probe_generation_runtime, probe_generation_runtime_from,
+    CONTROL_TIMEOUT, ControlResponse, EndpointFailure, EndpointFailureKind, Error, Format,
+    connect_control, failure, probe_generation_runtime, probe_generation_runtime_from,
     probe_generation_runtime_until, remove_stale_socket, report_failure, send_action_from_until,
-    send_stop_on, socket_identity, socket_identity_from, write_stdout,
+    send_stop_on, socket_identity, socket_identity_from, stdout_intact, write_stdout,
 };
 use super::sessions::terminal_session;
 use super::supervisor::{
@@ -1489,6 +1489,7 @@ fn generations_human(records: &[GenerationRecord]) -> String {
 
 fn generations_json(records: &[GenerationRecord]) -> String {
     json_line(&object! {
+        schema_version: 1,
         generations: records.iter().map(|record| object! {
             id: &record.id, kind: record.kind, state: record.state, name: &record.name,
             started_at: record.started_at, eon_version: &record.eon_version,
@@ -1880,10 +1881,11 @@ pub(super) fn stop_generation(
     inputs: &Inputs,
     root: &Path,
     target: &str,
-    json: bool,
+    json: impl Into<Format>,
     ask: &Ask,
     implicit: bool,
 ) -> Result<i32, String> {
+    let json = json.into();
     let current = current_generation(inputs)?;
     let subject = ask.subject(target);
     let control = generation_directory(root, target).join("eon.sock");
@@ -1925,7 +1927,7 @@ pub(super) fn stop_generation(
         }
     };
     let question = match (ask, record.terminal_ids()) {
-        _ if json => None,
+        _ if json != Format::Human => None,
         (_, None) => Some(unknown_terminals_question(&record, ask)),
         (Ask::Stop | Ask::StopWindow(_), Some(sessions)) => Some((
             format!(
@@ -1997,14 +1999,15 @@ pub(super) fn stop_generation(
 fn report_stopped(
     generation: &str,
     terminals: &[String],
-    json: bool,
+    json: Format,
     subject: &str,
 ) -> Result<i32, String> {
-    if json {
-        write_stdout(stopped_json(generation, terminals))?;
-    } else {
-        write_stdout(format!("stopped {subject}: {}\n", terminals.join(", ")))?;
-    }
+    let stopped = object! { generation, terminals };
+    write_stdout(match json {
+        Format::Human => format!("stopped {subject}: {}\n", terminals.join(", ")),
+        Format::Json => json_line(&object! { schema_version: 1, stopped }),
+        Format::Item => json_text(&object! { stopped }),
+    })?;
     Ok(0)
 }
 
@@ -2096,13 +2099,14 @@ pub(super) fn stop_generations(
     let mut records = running_generations(inputs, root, true)?;
     // The CLI may itself be running inside current; stop that generation last.
     records.sort_by_key(|record| record.kind == "current");
-    if json {
+    let json = Format::item(json);
+    if json == Format::Item {
         write_stdout("[")?;
     }
     let mut separator = "";
     let mut status = 0;
     for record in records {
-        if json {
+        if json == Format::Item {
             write_stdout(separator)?;
             separator = ",";
         }
@@ -2111,21 +2115,17 @@ pub(super) fn stop_generations(
             Err(error) => report_failure(
                 &failure(
                     "stop-failed",
-                    format!("{}: {error}", ask.subject(&record.id)),
+                    format!("{}: {}", ask.subject(&record.id), stdout_intact(error)?),
                 ),
                 json,
             )?,
         };
         status = status.max(result);
     }
-    if json {
-        write_stdout("]\n")?;
+    if json == Format::Item {
+        write_stdout("]")?;
     }
     Ok(status)
-}
-
-fn stopped_json(generation: &str, terminals: &[String]) -> String {
-    json_line(&object! { stopped: object! { generation, terminals } })
 }
 
 #[cfg(test)]
@@ -2535,7 +2535,7 @@ mod tests {
         let mut record = super::dead_generation("g1", "previous", "/runtime".into(), "ended");
         let generations = |head: &str, terms: &str, busy: &str| {
             format!(
-                "{{\"generations\":[{{\"id\":\"g1\",\"kind\":\"previous\",{head},\
+                "{{\"schema_version\":1,\"generations\":[{{\"id\":\"g1\",\"kind\":\"previous\",{head},\
                  \"eon_version\":null,\"workspace_protocol\":null,\"component_report\":null,\
                  \"executable\":null,\"terminals\":{terms},\"created_build\":null,\"active_build\":null,\
                  \"terminal_inventory\":{terms},\"busy\":{busy},\"attach\":{{\"available\":false,\

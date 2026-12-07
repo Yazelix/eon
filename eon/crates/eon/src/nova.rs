@@ -450,8 +450,11 @@ pub(crate) fn run(arguments: &[OsString], inputs: &Inputs) -> u8 {
         };
     }
     if !valid {
-        eprintln!("eon: invalid import arguments\nRun eon --help for help.");
-        return 2;
+        let (command, tail) = match arguments {
+            [nova, tail @ ..] if nova == "nova" => ("import nova", tail),
+            _ => ("import", arguments),
+        };
+        return crate::doctor::invalid_arguments(command, tail, "import");
     }
     let mut report = Report::default();
     let result = import(&mut report, from, dry_run, &inputs.defaults);
@@ -623,6 +626,7 @@ impl Report {
             mapped, unmapped, ..
         } = &self.mapping;
         json!({
+            "schema_version": 1,
             "source_path": lossy(&self.source),
             "destination_path": lossy(&self.destination),
             "mode": self.mode.filter(|_| ok),

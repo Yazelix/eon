@@ -4403,7 +4403,12 @@ pub(crate) fn terminal_text(text: &str) -> String {
 }
 
 pub(crate) fn failure_json(failure: &Failure) -> String {
-    json_line(&object! { error: failure_object(failure) })
+    error_json(&failure.code, &failure.detail)
+}
+
+/// EON-C10's versioned JSON error line.
+pub fn error_json(code: &str, detail: &str) -> String {
+    json_line(&object! { schema_version: 1, error: object! { code, detail } })
 }
 
 pub(crate) fn failure_object(failure: &Failure) -> impl Serialize {
@@ -4696,6 +4701,7 @@ pub(crate) fn keys_json(
     input_locked: bool,
 ) -> String {
     let output = serde_json::json!({
+        "schema_version": 1,
         "generation": generation,
         "window": window,
         "platform": keymap.platform.name(),
@@ -7112,7 +7118,7 @@ pub(crate) mod tests {
                 "pane \"p9\"\u{85}\n"
             )),
             concat!(
-                r#"{"error":{"code":"no-such-pane","detail":"pane \"p9\"\u0085\n"}}"#,
+                r#"{"schema_version":1,"error":{"code":"no-such-pane","detail":"pane \"p9\"\u0085\n"}}"#,
                 "\n"
             )
         );
@@ -13114,6 +13120,7 @@ pub(crate) mod tests {
         assert_eq!(
             compact_parsed,
             serde_json::json!({
+                "schema_version": 1,
                 "generation": "g1-test",
                 "window": "work",
                 "platform": "linux",

@@ -5,7 +5,7 @@
 # They require every entry and accept additions.
 # An entry leaves only in the release that removes it after a Deprecated:
 # release and at least 60 days (the EON-C37 deprecation rule).
-# Sections added by sibling beads before v0.2.0: [json] (eon-bilf4, eon-jp8kd),
+# Sections added by sibling beads before v0.2.0: [json] entries (eon-jp8kd),
 # [events] (eon-z0w0p), [config] schema version (eon-nnu42). Preview commands
 # (agent, anima, import nova) and preview keys (anima.*) stay out.
 
@@ -70,7 +70,7 @@ flags = ["--window"]
 
 [exit-status]  # error.code values whose status is not 1 (unlisted codes exit 1)
 "2" = ["invalid-tab", "malformed-action", "invalid-text", "invalid-key",
-  "input-too-large", "unread-stdin"]
+  "input-too-large", "unread-stdin", "invalid-arguments"]
 "3" = ["unknown-tab", "unknown-pane", "unknown-id", "unknown-terminal",
   "unknown-popup", "stale-popup", "stale-target", "unknown-generation",
   "unknown-caller", "unknown-session", "unknown-window", "unknown-target",
@@ -103,6 +103,13 @@ keys = [
 popups = ["project", "git", "agent", "editor", "files", "anima", "commands", "sessions",
   "scrollback"]
 custom_popup_prefix = "user-"
+
+[json]  # keys each stable --json reply keeps beside "schema_version": 1 (EON-C10)
+"error" = ["error.code", "error.detail"]
+"session" = ["generation", "window"]
+"window ls" = ["windows"]
+"window stop" = ["windows"]
+"session registry" = ["registrations"]
 
 [nix]  # outputs under packages.<system> and apps.<system>, both systems
 "packages.default" = { name = "eon", program = "eon" }

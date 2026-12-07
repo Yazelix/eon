@@ -31,7 +31,7 @@ mod update;
 mod windows;
 mod workspace;
 
-pub use cli::{Inputs, ReleaseStage, quota_facts_json, run};
+pub use cli::{Inputs, ReleaseStage, quota_facts_json, run, wants_json};
 pub use control::Error;
 pub use eon_workspace_protocol::launch::LAUNCH_CAPTURE_PREFIX;
 pub use generation::current_generation as build_identity;
@@ -50,6 +50,7 @@ pub use quota::{AgyCheck, AgyVersion, agy_version_check};
 pub use report::{CallerBuild, DiagnosticWindow, ReportFacts, diagnostic_window, report_facts};
 pub use slots::{SlotClass, SlotPolicy};
 pub use supervisor::configuration_directory;
+pub use workspace::error_json;
 
 #[cfg(test)]
 mod fixtures;

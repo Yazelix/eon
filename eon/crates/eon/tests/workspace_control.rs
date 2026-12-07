@@ -379,9 +379,7 @@ fn config_check_validates_offline_without_changing_state() {
         &["config", "--json", "check"],
         &["config", "check", "--json", "--json"],
     ] {
-        let output = run(&config, arguments);
-        assert_eq!(output.status.code(), Some(2), "{output:?}");
-        assert!(output.stdout.is_empty());
+        usage_error(&run(&config, arguments), arguments.contains(&"--json"));
     }
     assert!(!root.join("runtime").exists());
     assert!(!root.join("xdg").exists());
@@ -605,9 +603,7 @@ fn config_schema_is_complete_offline_and_uses_config_cli_conventions() {
         &["config", "schema", "--json", "--json"],
         &["config", "schema", "--json", "extra"],
     ] {
-        let failure = run(arguments, &config);
-        assert_eq!(failure.status.code(), Some(2));
-        assert!(failure.stdout.is_empty());
+        usage_error(&run(arguments, &config), arguments.contains(&"--json"));
     }
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
@@ -708,9 +704,8 @@ fn config_defaults_ignore_user_configuration_and_have_documented_values() {
         vec!["config", "defaults", "extra"],
         vec!["config", "defaults", "--json", "--json"],
     ] {
-        let output = eon_command(binary).args(arguments).output().unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
+        let output = eon_command(binary).args(&arguments).output().unwrap();
+        usage_error(&output, arguments.contains(&"--json"));
     }
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
@@ -766,11 +761,9 @@ fn help_skill_and_usage_name_sessions_and_old_commands_are_invalid() {
     assert!(unknown.contains("eon --help"), "{unknown}");
     for (arguments, removed) in [
         (&["workspace"][..], true),
-        (&["workspaces", "--json"], true),
-        (&["workspace", "new", "--json"], true),
-        (&["session", "ls", "extra", "--json"], false),
-        // `--json` follows the command word, as for every command.
-        (&["--json", "session", "ls"], false),
+        (&["workspaces"], true),
+        (&["workspace", "new"], true),
+        (&["session", "ls", "extra"], false),
     ] {
         let output = eon_command(binary).args(arguments).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{arguments:?}");
@@ -780,7 +773,84 @@ fn help_skill_and_usage_name_sessions_and_old_commands_are_invalid() {
         if removed {
             assert_eq!(error, unknown, "{arguments:?}");
         }
+        let json = eon_command(binary)
+            .args(arguments)
+            .arg("--json")
+            .output()
+            .unwrap();
+        json_error(&json, "invalid-arguments", 2);
     }
+}
+
+/// EON-C10: once the command recognizes `--json`, its failures print the JSON error;
+/// a value flag's operand, or a word after an unconsumed `--`, is not `--json`.
+#[test]
+fn json_errors_follow_the_commands_option_slots() {
+    let root = temporary_directory();
+    let binary = Path::new(env!("CARGO_BIN_EXE_eon"));
+    for (arguments, error) in [
+        (
+            &["events", "--tab", "--", "--json"][..],
+            Some(("unknown-caller", 3)),
+        ),
+        (
+            &["events", "--tab", "--", "--json", "--bogus"],
+            Some(("invalid-arguments", 2)),
+        ),
+        (
+            &["window", "stop", "--dir", "--json"],
+            Some(("invalid-arguments", 2)),
+        ),
+        (
+            &["config", "check", "--bogus", "--json"],
+            Some(("invalid-arguments", 2)),
+        ),
+        (
+            &["doctor", "--bogus", "--json"],
+            Some(("invalid-arguments", 2)),
+        ),
+        (
+            &["import", "nova", "--from", "--json", "--json", "--bogus"],
+            Some(("invalid-arguments", 2)),
+        ),
+        (&["tab", "create", "--dir", "--", "--json"], None),
+        (&["pane", "create", "--tab", "--", "--json"], None),
+        (&["import", "nova", "--from", "--json", "--bogus"], None),
+        (&["doctor", "--", "--json"], None),
+    ] {
+        let output = eon_command(binary)
+            .args(arguments)
+            .env("EON_TERMINAL", "not-a-terminal")
+            .env("EON_CONFIG_HOME", root.join("config"))
+            .env("EON_RUNTIME_DIR", root.join("runtime"))
+            .env_remove("EON_WINDOW_RUNTIME_DIR")
+            .output()
+            .unwrap();
+        match error {
+            Some((code, status)) => json_error(&output, code, status),
+            None => {
+                assert_eq!(output.status.code(), Some(2), "{arguments:?}: {output:?}");
+                assert!(output.stdout.is_empty(), "{arguments:?}: {output:?}");
+            }
+        }
+    }
+    // A closed reader is an output failure for `config defaults` in both formats (EON-C9).
+    for arguments in [
+        &["config", "defaults"][..],
+        &["config", "defaults", "--json"],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = eon_command(binary)
+            .args(arguments)
+            .stdout(writer)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{arguments:?}: {output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("cannot write stdout"), "{error}");
+    }
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -1019,12 +1089,10 @@ fn removed_commands_are_invalid() {
             .env_remove("EON_WINDOW_RUNTIME_DIR")
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(2), "{args:?}");
-        assert!(output.stdout.is_empty(), "{args:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("invalid command or arguments"),
-            "{args:?}"
-        );
+        usage_error(&output, args.contains(&"--json"));
+        let text = [&output.stdout[..], &output.stderr].concat();
+        let text = String::from_utf8_lossy(&text);
+        assert!(text.contains("invalid command or arguments"), "{args:?}");
         assert!(!runtime.exists(), "{args:?}");
     }
     // Against a running window, none sends a Stop, even run as a delegated
@@ -1052,14 +1120,12 @@ fn removed_commands_are_invalid() {
             vec!["stop", "all", "--json"],
             vec!["attach", generation.as_str()],
         ] {
-            let output = run(&args, marker);
-            assert_eq!(output.status.code(), Some(2), "{args:?} {marker:?}");
-            assert!(output.stdout.is_empty(), "{args:?} {marker:?}");
+            usage_error(&run(&args, marker), args.contains(&"--json"));
         }
     }
     let stopped = run(&["window", "stop", &generation[3..], "--json"], None);
     assert!(stopped.status.success(), "{stopped:?}");
-    let stopped: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    let stopped = collection(&stopped, "windows");
     assert_eq!(
         stopped[0]["results"][0]["stopped"]["generation"], generation,
         "{stopped}"
@@ -1180,7 +1246,7 @@ fn delegated_window_attach_reaches_only_the_marked_generation() {
     // The window's Stop covers every generation it runs.
     let stopped = run(&["window", "stop", "abcd3000", "--json"], None);
     assert!(stopped.status.success(), "{stopped:?}");
-    let stopped: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    let stopped = collection(&stopped, "windows");
     let mut generations: Vec<_> = stopped[0]["results"]
         .as_array()
         .unwrap()
@@ -1193,7 +1259,7 @@ fn delegated_window_attach_reaches_only_the_marked_generation() {
     assert_eq!(generations, both, "{stopped}");
     let stopped = run(&["window", "stop", other_hex, "--json"], None);
     assert!(stopped.status.success(), "{stopped:?}");
-    let stopped: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    let stopped = collection(&stopped, "windows");
     assert_eq!(
         stopped[0]["results"][0]["stopped"]["generation"], other,
         "{stopped}"
@@ -1233,8 +1299,7 @@ fn window_stop_default_reports_an_unsafe_namespace_as_json() {
         &["window", "stop", "default", "--json"],
     );
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    let reply: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .unwrap_or_else(|error| panic!("{error}: {}", stdout(&output)));
+    let reply = collection(&output, "windows");
     let results = reply[0]["results"].as_array().unwrap();
     assert_eq!(results.len(), 1, "{reply}");
     assert_eq!(results[0]["error"]["code"], "stop-failed", "{reply}");
@@ -1557,7 +1622,9 @@ fn doctor_reports_offline_findings_without_leaking_or_changing_inputs() {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(code), "{output:?}");
-        if code == 2 {
+        if code == 2 && arguments.contains(&"--json") {
+            json_error(&output, "invalid-arguments", 2);
+        } else if code == 2 {
             assert!(output.stdout.is_empty(), "{output:?}");
             assert!(String::from_utf8_lossy(&output.stderr).contains("eon --help"));
         }
@@ -7087,10 +7154,9 @@ esac
     assert_eq!(report(&output)["error"]["code"], "interrupted");
     assert_eq!(report(&output)["selection"], serde_json::Value::Null);
     fs::write(root.join("mode"), "fail").unwrap();
-    // Bare `eon update` is not a package mode.
+    // Bare `eon update` is not a package mode; Runtime reports it (EON-C10).
     let output = check(binary, &["--json".as_ref()]);
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(output.stdout.is_empty());
+    json_error(&output, "invalid-arguments", 2);
 }
 
 #[test]
@@ -7745,6 +7811,33 @@ fn stdout(output: &Output) -> &str {
     std::str::from_utf8(&output.stdout).unwrap()
 }
 
+/// A `window stop`, `quit --all` or `session registry` reply's versioned collection (EON-C10).
+fn collection(output: &Output, name: &str) -> serde_json::Value {
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", stdout(output)));
+    assert_eq!(reply["schema_version"], 1, "{reply}");
+    reply[name].clone()
+}
+
+/// Invalid arguments: EON-C10's JSON error with `--json`, else usage on stderr alone.
+fn usage_error(output: &Output, json: bool) {
+    if json {
+        return json_error(output, "invalid-arguments", 2);
+    }
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+/// A JSON error reply: `code` on stdout, nothing on stderr, and `status` (EON-C10).
+fn json_error(output: &Output, code: &str, status: i32) {
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {output:?}"));
+    assert_eq!(reply["schema_version"], 1, "{reply}");
+    assert_eq!(reply["error"]["code"], code, "{reply}");
+    assert_eq!(output.status.code(), Some(status), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
 // Lifecycle assertions exclude labels, and the busy names made of them, which
 // change independently as metadata arrives.
 fn stable_tabs(tabs: &[Tab]) -> Vec<Tab> {
@@ -8123,22 +8216,29 @@ fn events_cli_streams_resumes_interrupts_and_exits_on_closed_stdout() {
     drop(pipe);
     wait_for_successful_exit(&mut closed.child);
     // A terminal that is not the stream's controlling terminal sends it no
-    // SIGHUP when it closes; Linux reports the hangup to poll instead. The
-    // guard lives to the end, as dropping it stops the supervisor.
-    let hung_up = cfg!(target_os = "linux").then(|| {
-        let (mut leader, device) = pseudo_terminal();
-        let mut hung_up = TestProcess {
-            child: stream_command()
-                .stdout(Stdio::from(device))
-                .spawn()
-                .unwrap(),
-            stop: stop.clone(),
-        };
-        leader.read_exact(&mut [0]).unwrap();
-        drop(leader);
-        wait_for_successful_exit(&mut hung_up.child);
-        hung_up
-    });
+    // SIGHUP when it closes; Linux reports the hangup to poll, and Darwin
+    // finds it only once the next event's write fails (EON-C39). The guard
+    // lives to the end, as dropping it stops the supervisor.
+    let (mut leader, device) = pseudo_terminal();
+    let mut hung_up = TestProcess {
+        child: stream_command()
+            .stdout(Stdio::from(device))
+            .spawn()
+            .unwrap(),
+        stop: stop.clone(),
+    };
+    leader.read_exact(&mut [0]).unwrap();
+    drop(leader);
+    let event = [
+        "session",
+        "new",
+        "--no-focus",
+        "--name",
+        "hung-up",
+        "--json",
+    ];
+    assert!(invoke(binary, &runtime, &config, &event).status.success());
+    wait_for_successful_exit(&mut hung_up.child);
     let refused = stream_command()
         .env("EON_TERMINAL", "terminal-99999")
         .output()
@@ -8629,7 +8729,7 @@ fn failure_kinds_exit_with_distinct_statuses_with_and_without_json() {
             }
             None => {
                 assert!(human_error.contains("usage: eon "));
-                assert_eq!(json.stderr, human.stderr);
+                json_error(&json, "invalid-arguments", 2);
             }
         }
     }
@@ -9988,7 +10088,7 @@ fn c38_registry_queries_are_read_only_and_independent_of_windows() {
     };
     let empty = run(&["session", "registry", "--json"]);
     assert_eq!(empty.status.code(), Some(0), "{empty:?}");
-    assert_eq!(stdout(&empty), "[]\n");
+    assert_eq!(collection(&empty, "registrations"), serde_json::json!([]));
     assert!(!state.exists());
 
     let first = "0123456789abcdef0123456789abcdef0000000000000001";
@@ -10027,15 +10127,14 @@ fn c38_registry_queries_are_read_only_and_independent_of_windows() {
     ]);
     let listed = run(&["session", "registry", "--json"]);
     assert_eq!(listed.status.code(), Some(0), "{listed:?}");
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&listed.stdout).unwrap(),
-        expected
-    );
+    assert_eq!(collection(&listed, "registrations"), expected);
     let read = run(&["session", "registry", first, "--json"]);
     assert_eq!(read.status.code(), Some(0), "{read:?}");
+    let mut one = expected[0].clone();
+    one["schema_version"] = 1.into();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&read.stdout).unwrap(),
-        expected[0]
+        one
     );
     let human = run(&["session", "registry", first]);
     assert_eq!(human.status.code(), Some(0), "{human:?}");
@@ -10371,7 +10470,7 @@ fn c38_cli_identity_targets_and_creation_results_keep_exact_membership() {
     read(&["session", "rename", "--id", second, "renamed", "--json"]);
     assert_eq!(
         read(&["session", "registry", second, "--json"]),
-        serde_json::json!({"persistent_id":second,"name":"renamed"})
+        serde_json::json!({"schema_version":1,"persistent_id":second,"name":"renamed"})
     );
     read(&["session", "rename", "--id", second, "", "--json"]);
     assert!(read(&["session", "registry", second, "--json"])["name"].is_null());
@@ -10447,7 +10546,7 @@ fn c38_cli_identity_targets_and_creation_results_keep_exact_membership() {
         matches!(protocol_action_from(&window.control(), &request.id, None, request.action), Response::Failure(error) if error.code == "duplicate-request")
     );
     assert_eq!(window.inspect("replayed").workspaces, created.workspaces);
-    let count = read(&["session", "registry", "--json"])
+    let count = read(&["session", "registry", "--json"])["registrations"]
         .as_array()
         .unwrap()
         .len();
@@ -10458,7 +10557,7 @@ fn c38_cli_identity_targets_and_creation_results_keep_exact_membership() {
         .unwrap();
     assert_eq!(unavailable.status.code(), Some(4), "{unavailable:?}");
     assert_eq!(
-        read(&["session", "registry", "--json"])
+        read(&["session", "registry", "--json"])["registrations"]
             .as_array()
             .unwrap()
             .len(),
@@ -12326,11 +12425,10 @@ fn tab_directory_retargets_future_sessions_without_crossing_tabs() {
         stdout(&dead)
     );
     let focused_tab = invoke(&binary, &runtime, &config, &["focus", "t2", "--json"]);
-    assert_eq!(focused_tab.status.code(), Some(2));
+    json_error(&focused_tab, "invalid-arguments", 2);
     assert!(
-        String::from_utf8_lossy(&focused_tab.stderr).contains("`eon tab switch t2`"),
-        "{}",
-        String::from_utf8_lossy(&focused_tab.stderr)
+        stdout(&focused_tab).contains("`eon tab switch t2`"),
+        "{focused_tab:?}"
     );
     let pane_as_tab = invoke(&binary, &runtime, &config, &["tab", "switch", "p1"]);
     assert_eq!(pane_as_tab.status.code(), Some(2));
@@ -12682,7 +12780,7 @@ fn closing_the_final_tab_ends_the_window_and_its_terminals() {
     assert_eq!(
         stdout(&closed),
         format!(
-            "{{\"ended\":{{\"generation\":\"{generation_id}\"}},\"generation\":\"{generation_id}\",\"window\":null}}\n"
+            "{{\"schema_version\":1,\"ended\":{{\"generation\":\"{generation_id}\"}},\"generation\":\"{generation_id}\",\"window\":null}}\n"
         )
     );
     wait_for_successful_exit(&mut supervisor.child);
@@ -14627,7 +14725,7 @@ fn popup_show_cli_creates_in_background_and_focuses_the_exact_instance() {
         assert_eq!(refused.status.code(), Some(1), "{refused:?}");
         assert_eq!(
             json(&refused),
-            serde_json::json!({"error": {
+            serde_json::json!({"schema_version": 1, "error": {
                 "code": "unavailable",
                 "detail": format!("popup entry {entry} is already live as {0}; use eon focus {0}", popup.id),
             }})
@@ -15786,7 +15884,7 @@ fn quit_all_stops_the_default_namespace_and_every_window_caller_last() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let results: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let results = collection(&output, "windows");
     let results = results.as_array().unwrap();
     assert_eq!(results.len(), 3);
     assert_eq!(results[0]["window"], "default");
@@ -15869,7 +15967,7 @@ fn quit_all_stops_the_default_namespace_and_every_window_caller_last() {
         .unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     // Ended windows are not listed: only the caller's window still runs.
-    let results: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let results = collection(&output, "windows");
     let results = results.as_array().unwrap();
     assert_eq!(results.len(), 1, "{results:?}");
     assert_eq!(results[0]["window"], caller.as_str());
@@ -15899,7 +15997,7 @@ fn quit_all_stops_the_default_namespace_and_every_window_caller_last() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let results: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let results = collection(&output, "windows");
     let results = results.as_array().unwrap();
     assert_eq!(results.last().unwrap()["window"], "default");
     assert!(results.last().unwrap()["results"][0]["stopped"].is_object());
@@ -16798,7 +16896,7 @@ fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
     symlink(&config, runtime.join("w").join("aaaaaaaa")).unwrap();
     let unsafe_listing = invoke(&binary, &runtime, &config, &["window", "ls", "--json"]);
     assert!(!unsafe_listing.status.success());
-    assert!(String::from_utf8_lossy(&unsafe_listing.stderr).contains("owned private directory"));
+    assert!(stdout(&unsafe_listing).contains("owned private directory"));
     fs::remove_file(runtime.join("w").join("aaaaaaaa")).unwrap();
 
     let third = open();
@@ -16877,7 +16975,7 @@ fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
         .output()
         .unwrap();
     assert!(previous.status.success(), "{previous:?}");
-    assert_eq!(stdout(&previous), "[]\n");
+    assert_eq!(collection(&previous, "windows"), serde_json::json!([]));
     let current = generation_runtime(&runtime);
     let batch = command()
         .args(["window", "stop", "all", "--json"])
@@ -16885,7 +16983,7 @@ fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
         .output()
         .unwrap();
     assert!(batch.status.success(), "{}", stdout(&batch));
-    let results: serde_json::Value = serde_json::from_slice(&batch.stdout).unwrap();
+    let results = collection(&batch, "windows");
     let results = results.as_array().unwrap();
     let windows: Vec<&str> = results
         .iter()
@@ -17064,7 +17162,7 @@ fn window_ls_lists_the_default_and_an_independent_window_and_one_stop_form_stops
     // One form stops the independent window, and only it.
     let stopped = run(&["window", "stop", &short, "--json"]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    let stopped: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    let stopped = collection(&stopped, "windows");
     assert_eq!(stopped.as_array().unwrap().len(), 1, "{stopped}");
     assert_eq!(stopped[0]["window"], first.as_str(), "{stopped}");
     assert_eq!(
@@ -17084,7 +17182,7 @@ fn window_ls_lists_the_default_and_an_independent_window_and_one_stop_form_stops
     // The same form stops the default window.
     let stopped = run(&["window", "stop", "default", "--json"]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    let stopped: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    let stopped = collection(&stopped, "windows");
     assert_eq!(stopped[0]["window"], "default", "{stopped}");
     assert_eq!(
         stopped[0]["results"][0]["stopped"]["generation"],
@@ -17095,7 +17193,7 @@ fn window_ls_lists_the_default_and_an_independent_window_and_one_stop_form_stops
 
     assert_eq!(
         stdout(&run(&["window", "ls", "--json"])),
-        "{\"windows\":[]}\n"
+        "{\"schema_version\":1,\"windows\":[]}\n"
     );
     assert_eq!(stdout(&run(&["window", "ls"])), "no running Eon windows\n");
     let attached = run(&["window", "attach"]);
@@ -17107,7 +17205,7 @@ fn window_ls_lists_the_default_and_an_independent_window_and_one_stop_form_stops
     let stopped = run(&["window", "stop", "default", "--json"]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&stopped.stdout).unwrap(),
+        collection(&stopped, "windows"),
         serde_json::json!([{"window": "default", "results": []}])
     );
     let silent = generation_listener(&runtime.join("w").join(&first), &first_generation);
@@ -17360,7 +17458,7 @@ fn window_id_prefixes_select_one_window_and_refuse_ambiguous_unknown_or_short_on
     // A unique prefix, a full ID and an independent window's prefix each stop one window.
     let stopped = run(&["window", "stop", "abcd2", "--json"]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    let stopped: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    let stopped = collection(&stopped, "windows");
     assert_eq!(stopped[0]["window"], &b[3..], "{stopped}");
     assert_eq!(
         stopped[0]["results"][0]["stopped"]["generation"],
@@ -17371,14 +17469,14 @@ fn window_id_prefixes_select_one_window_and_refuse_ambiguous_unknown_or_short_on
     assert_eq!(field(&windows, "short_id"), ["default", "abcd3"]);
     let stopped = run(&["window", "stop", &a[3..], "--json"]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    let stopped: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    let stopped = collection(&stopped, "windows");
     assert_eq!(
         stopped[0]["results"][0]["stopped"]["generation"],
         a.as_str()
     );
     let stopped = run(&["window", "stop", "abcd3", "--json"]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    let stopped: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    let stopped = collection(&stopped, "windows");
     assert_eq!(stopped[0]["window"], "abcd3000", "{stopped}");
     assert_eq!(
         stopped[0]["results"],
@@ -17460,7 +17558,7 @@ fn window_id_prefixes_select_one_window_and_refuse_ambiguous_unknown_or_short_on
     for (id, generation) in [("abcd1234", &d), ("abce0123", &e)] {
         let stopped = run(&["window", "stop", id, "--json"]);
         assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-        let stopped: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+        let stopped = collection(&stopped, "windows");
         assert_eq!(
             stopped[0]["results"][0]["stopped"]["generation"],
             generation.as_str(),
@@ -17553,7 +17651,7 @@ fn window_stop_previous_and_all_reach_every_window_and_never_a_damaged_entry() {
     // default namespace by directory name).
     let stopped = run(&["window", "stop", "previous", "--json"]);
     assert_eq!(stopped.status.code(), Some(1), "{stopped:?}");
-    let stopped: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    let stopped = collection(&stopped, "windows");
     let stopped = stopped.as_array().unwrap();
     let ids: Vec<&str> = stopped
         .iter()
@@ -17578,14 +17676,14 @@ fn window_stop_previous_and_all_reach_every_window_and_never_a_damaged_entry() {
     // `all` refuses the damaged entry alone and leaves it in place.
     let all = run(&["window", "stop", "all", "--json"]);
     assert_eq!(all.status.code(), Some(1), "{all:?}");
-    let all: serde_json::Value = serde_json::from_slice(&all.stdout).unwrap();
+    let all = collection(&all, "windows");
     assert_eq!(all.as_array().unwrap().len(), 1, "{all}");
     assert_eq!(all[0]["window"], damaged);
     assert_eq!(all[0]["results"][0]["error"]["code"], "stop-unavailable");
     assert!(runtime.join("generations").join(damaged).is_dir());
     let quit = run(&["quit", "--all", "--json"]);
     assert_eq!(quit.status.code(), Some(1), "{quit:?}");
-    let quit: serde_json::Value = serde_json::from_slice(&quit.stdout).unwrap();
+    let quit = collection(&quit, "windows");
     assert_eq!(quit[0]["window"], damaged, "{quit}");
     assert_eq!(quit[0]["results"][0]["error"]["code"], "stop-unavailable");
     assert_eq!(reached.load(Ordering::SeqCst), 0);
@@ -17623,7 +17721,7 @@ fn a_damaged_entry_is_named_in_full_past_the_eonw_detail_limit() {
             let output = command.output().unwrap();
             assert_eq!(output.status.code(), Some(1), "{output:?}");
             if json {
-                let results: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                let results = collection(&output, "windows");
                 assert_eq!(results[0]["window"], damaged.as_str());
                 assert_eq!(results[0]["results"][0]["error"]["detail"], detail.as_str());
             } else {
@@ -17699,7 +17797,7 @@ fn bulk_stops_report_each_uninspectable_namespace_and_never_reach_it() {
             );
         }
         assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
-        let results: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let results = collection(&output, "windows");
         let ids: Vec<&str> = results
             .as_array()
             .unwrap()
@@ -17804,7 +17902,7 @@ fn bulk_stops_end_the_callers_window_last_when_an_older_build_owns_it() {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
-        let results: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let results = collection(&output, "windows");
         let ids: Vec<&str> = results
             .as_array()
             .unwrap()
@@ -18007,7 +18105,7 @@ fn the_default_window_also_answers_to_its_generation_hex() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let results: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let results = collection(&output, "windows");
     assert_eq!(results[0]["window"], "default", "{results}");
     assert_eq!(
         results[0]["results"][0]["stopped"]["generation"],
@@ -18053,7 +18151,7 @@ fn a_window_that_ends_before_its_stop_is_named_as_a_window() {
         .unwrap();
     server.join().unwrap();
     assert_eq!(output.status.code(), Some(3), "{output:?}");
-    let results: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let results = collection(&output, "windows");
     assert_eq!(results[0]["window"], "abcd3000", "{results}");
     assert_eq!(
         results[0]["results"][0]["error"],
@@ -18265,7 +18363,7 @@ fn window_reload_reports_acceptance_with_unconfirmed_effects_or_refusal() {
                 assert_eq!(
                     answer,
                     serde_json::json!({
-                        "error": {"code": "reload-refused", "detail": "invalid configuration"}
+                        "schema_version": 1, "error": {"code": "reload-refused", "detail": "invalid configuration"}
                     })
                 );
             } else {
@@ -18280,7 +18378,7 @@ fn window_reload_reports_acceptance_with_unconfirmed_effects_or_refusal() {
             assert_eq!(
                 answer,
                 serde_json::json!({
-                    "window": full_id,
+                    "schema_version": 1, "window": full_id,
                     "generation": generation,
                     "venus": target.to_str().unwrap(),
                     "accepted": true,
@@ -18714,7 +18812,7 @@ fn default_alias_stop_keeps_the_selected_older_generation() {
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
-        let stopped: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let stopped = collection(&output, "windows");
         assert_eq!(stopped[0]["window"], "default", "{stopped}");
         assert_eq!(
             stopped[0]["results"][0]["stopped"]["generation"], ids[0],
@@ -18839,7 +18937,7 @@ fn default_alias_older_window_is_previous_and_stops_last_outside_eon() {
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
-        let stopped: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let stopped = collection(&output, "windows");
         assert_eq!(stopped[0]["window"], "abcd1000", "{stopped}");
         assert_eq!(stopped[1]["window"], "default", "{stopped}");
         assert_eq!(
@@ -19036,7 +19134,7 @@ fn a_peer_predating_the_reserved_stop_is_offered_it_and_never_idly_probed() {
     );
     assert_eq!(stopped.status.code(), Some(1), "{}", stdout(&stopped));
     assert_eq!(stops.load(Ordering::SeqCst), 1);
-    let stopped: serde_json::Value = serde_json::from_str(stdout(&stopped)).unwrap();
+    let stopped = collection(&stopped, "windows");
     assert_eq!(stopped[0]["window"], "default", "{stopped}");
     assert_eq!(
         stopped[0]["results"][0]["error"],
@@ -19236,7 +19334,7 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
     for selector in ["default", "previous", "all"] {
         let stopped = eon(&["window", "stop", selector, "--json"], b"");
         assert_eq!(stopped.status.code(), Some(1), "{selector}: {stopped:?}");
-        let result: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+        let result = collection(&stopped, "windows");
         assert_eq!(
             &result[0]["results"][0]["error"], refusal,
             "{selector}: {result}"
@@ -19343,7 +19441,7 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
     // Quit stops the newer window with the Reserved Stop.
     let quit = eon(&["quit", "--all", "--json"], b"");
     assert_eq!(quit.status.code(), Some(1), "{quit:?}");
-    let quit: serde_json::Value = serde_json::from_slice(&quit.stdout).unwrap();
+    let quit = collection(&quit, "windows");
     let result = |id: &str| {
         quit.as_array()
             .unwrap()
@@ -19378,7 +19476,7 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
     assert_eq!(named["current"], false, "{named}");
     assert!(named["active_build"].is_null(), "{named}");
     let previous = eon(&["window", "stop", "previous", "--json"], b"");
-    let previous: serde_json::Value = serde_json::from_slice(&previous.stdout).unwrap();
+    let previous = collection(&previous, "windows");
     assert!(
         previous.as_array().unwrap().iter().any(|row| {
             row["window"] == "default" && row["results"][0]["error"]["code"] == "stop-unavailable"
@@ -19491,7 +19589,7 @@ fn incompatible_generations_never_report_zero_terminals_in_window_or_eonbase_lis
     assert_eq!(declined.status.code(), Some(1));
     assert!(err.contains("Its terminals are unknown. [y/N] ") && !err.contains("0 live"));
     let stop = json(eon(&["window", "stop", &older[3..], "--json"], b""));
-    let ts = &stop[0]["results"][0]["stopped"]["terminals"];
+    let ts = &stop["windows"][0]["results"][0]["stopped"]["terminals"];
     assert_eq!(ts, &serde_json::json!(["terminal-1"]));
     end_older_supervisors(&done, &[dir.join("eon.sock")], vec![server]);
     fs::remove_dir_all(root).unwrap();
@@ -20211,7 +20309,7 @@ fn previous_and_all_stop_older_generations_when_current_is_unstarted() {
             &["window", "stop", which, "--json"],
         );
         assert!(output.status.success(), "{}", stdout(&output));
-        serde_json::from_str::<serde_json::Value>(stdout(&output)).unwrap()
+        collection(&output, "windows")
     };
     assert_eq!(window("all"), serde_json::json!([]));
     let first_id = format!("g1-{:032x}", 2);
@@ -20265,7 +20363,7 @@ fn batch_stop_preserves_current_until_all_and_reports_unavailable_generations() 
     let current_id = current_runtime.file_name().unwrap().to_str().unwrap();
     // Each window's one Stop result, in stop order.
     let results = |output: &Output| {
-        let windows: serde_json::Value = serde_json::from_str(stdout(output)).unwrap();
+        let windows = collection(output, "windows");
         windows
             .as_array()
             .unwrap()
@@ -23376,6 +23474,7 @@ fn pane_history_edit_opens_its_target_in_scrollback_in_the_active_tab_only() {
     assert_eq!(
         value,
         serde_json::json!({
+            "schema_version": 1,
             "generation": value["generation"],
             "window": null,
             "session": "s1",
@@ -23738,6 +23837,7 @@ fn pane_read_prints_the_text_or_json_and_exits_by_failure() {
     let id = generation.file_name().unwrap().to_str().unwrap();
     let expected = |caller| {
         serde_json::json!({
+            "schema_version": 1,
             "generation": id,
             "window": null,
             "session": "s1",
@@ -23883,6 +23983,7 @@ fn pane_history_prints_the_text_or_json_and_names_what_the_bound_left_out() {
     assert_eq!(
         json(&read),
         serde_json::json!({
+            "schema_version": 1,
             "generation": id,
             "window": null,
             "session": "s1",
@@ -24500,31 +24601,25 @@ fn pane_send_keys_deliver_in_order_and_say_what_was_sent() {
             &vec!["p1", "--json", "--key", "a", "--key", "numpad0"],
             "invalid-key",
         ),
+        (&vec!["p1", "--json", "--key"], "invalid-arguments"),
+        (
+            &vec!["p1", "--json", "--key", "a", "--enter"],
+            "invalid-arguments",
+        ),
     ] {
         let (output, keys) = send(&[], arguments);
-        assert_eq!(output.status.code(), Some(2), "{output:?}");
-        assert_eq!(json(&output)["error"]["code"], code, "{output:?}");
+        json_error(&output, code, 2);
         assert!(keys.is_empty(), "{code}");
     }
-    for (arguments, said) in [
-        (
-            &["p1", "--json", "--key"][..],
-            "invalid command or arguments",
-        ),
-        (
-            &["p1", "--json", "--key", "a", "--enter"][..],
-            "invalid command or arguments",
-        ),
-        (&["p1"][..], "eon pane send needs TEXT, --enter or --key\n"),
-    ] {
-        let (output, keys) = send(&[], arguments);
-        assert_eq!(output.status.code(), Some(2), "{output:?}");
-        assert!(
-            output.stdout.is_empty() && String::from_utf8_lossy(&output.stderr).contains(said),
-            "{output:?}"
-        );
-        assert!(keys.is_empty());
-    }
+    let (output, keys) = send(&[], &["p1"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        output.stdout.is_empty()
+            && String::from_utf8_lossy(&output.stderr)
+                .contains("eon pane send needs TEXT, --enter or --key\n"),
+        "{output:?}"
+    );
+    assert!(keys.is_empty());
     // Input waiting on standard input fails before anything is sent.
     let held_input = root.join("stdin");
     fs::write(&held_input, "lost text").unwrap();
@@ -24563,7 +24658,8 @@ fn pane_send_keys_deliver_in_order_and_say_what_was_sent() {
         };
         let (output, keys) = send(&[Reply::Fail(code, detail)], &first);
         assert_eq!(output.status.code(), Some(status), "{output:?}");
-        let error = serde_json::json!({"error": {"code": code, "detail": detail}});
+        let error =
+            serde_json::json!({"schema_version": 1, "error": {"code": code, "detail": detail}});
         assert_eq!(json(&output), error);
         assert_eq!(keys.len(), 1, "{code}");
     }
@@ -24695,6 +24791,7 @@ fn pane_send_pastes_then_waits_for_enter_and_exits_by_failure() {
     let id = generation.file_name().unwrap().to_str().unwrap();
     let reply = |bytes: usize, bracketed: serde_json::Value, enter: bool| {
         serde_json::json!({
+            "schema_version": 1,
             "generation": id,
             "window": null,
             "session": "s1",
@@ -24966,7 +25063,8 @@ fn pane_send_pastes_then_waits_for_enter_and_exits_by_failure() {
                     stdout(&output).contains(&format!("\"code\":\"{code}\"")),
                     "{arguments:?}"
                 ),
-                (None, _) => assert!(output.stdout.is_empty(), "{arguments:?}"),
+                (None, true) => assert!(output.stdout.is_empty(), "{arguments:?}"),
+                (None, false) => json_error(&output, "invalid-arguments", 2),
             }
         }
     }
@@ -25688,7 +25786,9 @@ fn cli_closes_background_ids_and_preserves_the_presented_workspace() {
     assert_eq!(gone.status.code(), Some(3), "{gone:?}");
     assert_eq!(
         stdout(&gone),
-        format!("{{\"error\":{{\"code\":\"unknown-tab\",\"detail\":\"tab {t3} is not live\"}}}}\n")
+        format!(
+            "{{\"schema_version\":1,\"error\":{{\"code\":\"unknown-tab\",\"detail\":\"tab {t3} is not live\"}}}}\n"
+        )
     );
     let pane = p3b["id"].as_str().unwrap();
     let gone = run(None, &["pane", "close", pane]);
@@ -25864,7 +25964,7 @@ fn cli_busy_background_close_confirms_refuses_and_cancels_without_focus() {
     let inspect = || run_caller(&["session", "--json"]).output().unwrap();
     let not_confirmed = |kind: &str, target: &str| {
         format!(
-            "{{\"error\":{{\"code\":\"not-confirmed\",\"detail\":\"close of {kind} {target} requires confirmation; rerun with --yes\"}}}}\n"
+            "{{\"schema_version\":1,\"error\":{{\"code\":\"not-confirmed\",\"detail\":\"close of {kind} {target} requires confirmation; rerun with --yes\"}}}}\n"
         )
     };
     let create_background = || {
@@ -26321,7 +26421,7 @@ fn cli_close_preserves_workspace_scope_and_final_close_results() {
         assert_eq!(
             stdout(&foreign),
             format!(
-                "{{\"error\":{{\"code\":\"{code}\",\"detail\":\"{kind} {target} is not live\"}}}}\n"
+                "{{\"schema_version\":1,\"error\":{{\"code\":\"{code}\",\"detail\":\"{kind} {target} is not live\"}}}}\n"
             )
         );
     };
@@ -26387,7 +26487,7 @@ fn cli_close_preserves_workspace_scope_and_final_close_results() {
     assert_eq!(
         stdout(&ended),
         format!(
-            "{{\"ended\":{{\"generation\":\"{generation_id}\"}},\"generation\":\"{generation_id}\",\"window\":null}}\n"
+            "{{\"schema_version\":1,\"ended\":{{\"generation\":\"{generation_id}\"}},\"generation\":\"{generation_id}\",\"window\":null}}\n"
         )
     );
     wait_for_successful_exit(&mut default.child);
@@ -26499,7 +26599,7 @@ fn a_confirmed_close_inspects_first_and_a_failed_inspection_closes_nothing() {
         assert_eq!(closed.status.code(), Some(1), "{closed:?}");
         assert_eq!(
             stdout(&closed),
-            "{\"error\":{\"code\":\"unavailable\",\"detail\":\"test supervisor\"}}\n"
+            "{\"schema_version\":1,\"error\":{\"code\":\"unavailable\",\"detail\":\"test supervisor\"}}\n"
         );
         let received = received.lock().unwrap();
         assert_eq!(
@@ -27053,8 +27153,7 @@ fn keys_cli_errors_and_live_projection() {
             .env_remove("EON_WINDOW_RUNTIME_DIR")
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(2), "{arguments:?}: {output:?}");
-        assert!(output.stdout.is_empty(), "{arguments:?}");
+        usage_error(&output, arguments.contains(&"--json"));
     }
     assert!(!offline_root.join("config").exists());
 
