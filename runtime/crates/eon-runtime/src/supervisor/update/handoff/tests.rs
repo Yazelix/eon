@@ -670,7 +670,9 @@ echo '{{}}'
         };
         until("source window", || {
             fixture.assert_running();
-            fixture.path(update::SOCKET).exists()
+            // The path appears at bind(), before listen(); until then a
+            // connect is refused (ECONNREFUSED), so only a connect proves it.
+            UnixStream::connect(fixture.path(update::SOCKET)).is_ok()
         });
         fixture
     }

@@ -10,7 +10,7 @@
 #   3. Companion code left behind: R02, R05, R12* (also class = "companion-code": R04, R33, R34, R37, R42, R43)
 #   4. False success: R11
 #   5. macOS portability visible in the diff: R06, R14, R16, R18* (also class = "macos-portability": R31, R36, R40, R41)
-#   6. Racy or load-bound tests: R15, R21*, R27*, R28* (also class = "racy-test": R20, R29, R30)
+#   6. Racy or load-bound tests: R15, R21*, R27*, R28* (also class = "racy-test": R20, R29, R30, R44)
 #   7. Gates that cannot fail: R20* (eon-uxgal inventory `! grep` under errexit; distinct from cases.toml R20 listing-fixture race)
 #   8. Release flips outside the cut: R01
 #   9. Config forward compatibility: R23*
@@ -602,6 +602,23 @@ mechanism = [["nushell", "nu shell", "eon-nu", "nu::parser", "parse_mismatch", "
 [[case.expect]]
 file = "lab/mac-proof/src/scenario.rs"
 lines = [2481, 2485]
+
+# REVIEW.md: Racy or load-bound tests (untagged; class = "racy-test")
+[[case]]
+id = "R44"
+kind = "fix-forward"
+commit = "fdf0414d8d50b96023bc6606b19b4390aeb310d2"
+# Placeholder null SHA because R44 lands in the eon-lfx7c fix commit itself.
+fixed_by = "0000000000000000000000000000000000000000"
+class = "racy-test"
+tier = "high"
+summary = "The update-handoff test fixture waits only for update.sock to exist on disk before returning from Fixture::start. Because UnixListener::bind creates the socket pathname in bind(2) before calling listen(2), a fast test thread can observe the path in that gap and hit ECONNREFUSED on the first send(), causing a Darwin CI failure."
+evidence = "fdf0414d8 (eon-t3fyd.8) adds Fixture::start polling fixture.path(update::SOCKET).exists() at runtime/crates/eon-runtime/src/supervisor/update/handoff/tests.rs:466-473. Native Darwin Build Darwin package run 47776550443 on edge 798c4e29 failed update_waits_for_owned_helpers_then_keeps_the_same_child_on_refusal at handoff/tests.rs:748 with Connection refused (os error 61) and an empty fixture transcript. Fixed in eon-lfx7c by polling UnixStream::connect(fixture.path(update::SOCKET)).is_ok() so Fixture::start waits until listen(2) has completed."
+mechanism = [["exists()", "path exists", "pathname", "file exists", "fixture::start", "update.sock", "update::socket"], ["bind", "before listen", "not listening", "not yet listening", "bind/listen", "bind-before-listen", "listen(2)", "listen()"], ["econnrefused", "connection refused", "os error 61", "errno 61", "connect()"]]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/supervisor/update/handoff/tests.rs"
+lines = [466, 473]
 
 # Exact Darwin levels and legs for the whole first-parent diff.
 [[darwin]]
