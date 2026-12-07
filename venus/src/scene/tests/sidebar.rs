@@ -800,7 +800,6 @@ fn agent_sidebar_rows_show_attention_in_tab_order_and_reveal_the_focused_row() {
             .collect::<Vec<_>>(),
         [("t2", "2  site"), ("t3", "3  api")]
     );
-    #[allow(clippy::type_complexity)]
     fn summary(
         row: &SidebarRow,
     ) -> (

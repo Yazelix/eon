@@ -24,7 +24,7 @@ mod result;
 mod sha256;
 mod stats;
 mod suite;
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "native process and counter APIs")]
 mod sys;
 pub mod terminals;
 mod vtebench;

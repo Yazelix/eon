@@ -1845,7 +1845,6 @@ impl DialogScene {
     /// its own rows. A group without a title has no heading. `measure` gives a text's width and
     /// wrapped lines in the rows' typography.
     #[must_use]
-    #[allow(clippy::too_many_lines)]
     pub fn new(
         kind: DialogKind,
         mut groups: Vec<ShortcutGroup>,
@@ -2397,7 +2396,7 @@ impl DialogScene {
     /// The final-close prompt for a tab or its last pane. A named pane with
     /// popups has a conditional consequence and lists only that pane.
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "scope effects to closing tab")]
     pub fn close_last_tab(
         tab: &Tab,
         pane: Option<&str>,
@@ -2508,7 +2507,7 @@ impl DialogScene {
     /// Stack's one-based number unless its tab has one column; `changed` says this answer
     /// replaces one that Enter consented to.
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "scope effects to closed panes")]
     pub fn close_stack(
         scope: &CloseScope,
         stack: Option<usize>,
@@ -2755,7 +2754,7 @@ fn sidebar_rect(
 }
 
 /// The shared sidebar and inbox presentation of one Runtime attention record.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "sidebar and inbox inputs")]
 fn attention_row(
     attention: &Attention,
     pinned_name: Option<&str>,
@@ -3072,7 +3071,7 @@ fn shift_sidebar(headings: &mut [SidebarHeading], rows: &mut [SidebarRow], delta
 /// whose band is the bottom margin when hints show. Gaps yield before a card loses the
 /// `minimum_height` its last padded terminal row needs. The content area starts at `left` and is
 /// `width` wide.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "fit hints and terminal")]
 fn card_area(
     left: f32,
     width: f32,
@@ -3102,7 +3101,7 @@ fn card_area(
 /// The header's regions. A requested lead before the tab viewport, the workspace label and the
 /// gap after it, is kept while the tabs keep their minimum after it, and quota chips show only
 /// once it is kept; the tab viewport starts after it.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "tabs and status share bounds")]
 fn workspace_header_geometry(
     size: PhysicalSize<u32>,
     tab_height: f32,
@@ -4025,7 +4024,7 @@ impl WorkspaceScene {
     }
 
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "bar and viewport share scene")]
     pub fn from_snapshot_with_bar(
         snapshot: &Snapshot,
         bar: EonBar<'_>,
@@ -4065,7 +4064,7 @@ impl WorkspaceScene {
     /// The scene with `zoom` laying out only the selected pane, across every card, when the
     /// active tab has more than one pane and no popup covers it.
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "zoom shares layout geometry")]
     pub fn from_snapshot_with_zoom(
         snapshot: &Snapshot,
         bar: EonBar<'_>,

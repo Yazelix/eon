@@ -12,7 +12,10 @@ pub(crate) fn descendant_pids(edges: &[(u32, u32)], root: u32) -> BTreeSet<u32> 
     }) {}
     pids
 }
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "PMU counter sampling is Linux-only")
+)]
 pub(crate) fn tree_excluding_from(edges: &[(u32, u32)], root: u32, ex: u32) -> Option<Vec<u32>> {
     let ok = root != ex && edges.iter().any(|&(p, _)| p == root);
     let tree = ok.then(|| descendant_pids(edges, root))?;
@@ -31,7 +34,10 @@ pub(crate) fn tree_excluding(root: u32, ex: u32) -> Option<Vec<u32>> {
         .collect();
     tree_excluding_from(&edges, root, ex)
 }
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "PMU counter sampling is Linux-only")
+)]
 pub(crate) fn check_pinned_pmu(pinned: &[u64], hybrid: &[Pmu]) -> Result<Option<u32>, String> {
     if hybrid.is_empty() {
         return Ok(None);
@@ -56,11 +62,17 @@ pub(crate) fn check_pinned_pmu(pinned: &[u64], hybrid: &[Pmu]) -> Result<Option<
         "{why}; pin to one core class such as --cpus 2,4,6,8"
     ))
 }
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "PMU counter sampling is Linux-only")
+)]
 pub(crate) fn select_pmu(allowed: Option<&[u64]>, hybrid: &[Pmu]) -> Option<Option<u32>> {
     check_pinned_pmu(allowed.unwrap_or(&[]), hybrid).ok()
 }
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "PMU counter sampling is Linux-only")
+)]
 pub(crate) fn scale_counter(v: u64, e: u64, r: u64) -> Option<u64> {
     match (e, r) {
         (0, _) => Some(0),
@@ -70,7 +82,10 @@ pub(crate) fn scale_counter(v: u64, e: u64, r: u64) -> Option<u64> {
         _ => u64::try_from(u128::from(v) * u128::from(e) / u128::from(r)).ok(),
     }
 }
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "process rusage deltas are Darwin-only")
+)]
 pub(crate) fn sum_deltas(before: &[(u32, u64)], after: impl Fn(u32) -> Option<u64>) -> Option<u64> {
     let init = (!before.is_empty()).then_some(0u64)?;
     let sum = before.iter().try_fold(init, |a, &(p, s)| {
@@ -91,7 +106,10 @@ fn hybrid_pmus() -> Vec<Pmu> {
         })
         .collect()
 }
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "PMU counter sampling is Linux-only")
+)]
 pub(crate) fn aggregate_counters(raw: &[(u64, u64, u64)]) -> Option<u64> {
     let (mut total, mut enabled, mut unmeasured) = (0u64, 0u128, 0u128);
     for &(v, e, r) in raw {

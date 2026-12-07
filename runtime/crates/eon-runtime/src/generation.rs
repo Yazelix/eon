@@ -1183,7 +1183,7 @@ fn inspect_selected_generation_until(
     )))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "identity and cleanup differ")]
 fn inspect_generation(
     id: &str,
     kind: &'static str,

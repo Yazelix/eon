@@ -8,7 +8,7 @@
 //! child script, tests/NAME-shell.sh, comes from the variable nix/orbit-checks.nix sets,
 //! or from the source tree.
 
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "the test needs native child-process probes")]
 #[path = "../support/process.rs"]
 mod native_process;
 

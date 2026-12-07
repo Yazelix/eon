@@ -403,7 +403,7 @@ pub fn check_overlay(run: &Path) -> Result {
 /// The outer bwrap's arguments, ending with `-- /bench/jail/agent-jail init`.
 /// Nothing is bound from the host's /nix/store: the store is the task's,
 /// and bwrap, env and every inner tool resolve inside it.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "separate host and jail inputs")]
 pub fn outer_args(
     loaded: &Loaded,
     home: &Home,

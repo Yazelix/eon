@@ -272,7 +272,7 @@ fn starts() -> (usize, usize) {
 /// and returns the rows as they came; no row heard anything; no worker or
 /// `Running` start was tried; the runtime and the registry are unchanged and
 /// the seeds survive. With `validates`, `validate_target` refuses the same.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "vary boundary and refusal")]
 #[track_caller]
 fn refuses(
     exported: &mut Exported,

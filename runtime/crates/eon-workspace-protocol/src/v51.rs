@@ -849,8 +849,10 @@ pub struct Snapshot {
     pub busy: Option<BusyTerminals>,
 }
 
-// Snapshot payloads are already heap-owned; keep the direct value API.
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "snapshot payloads are already heap-owned"
+)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Response {
     Snapshot(Snapshot),
@@ -1049,7 +1051,10 @@ pub struct TerminalInventory {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the decoded lifecycle response is returned by value"
+)]
 pub enum LifecycleResponse {
     Runtime(Runtime),
     Failure(Failure),

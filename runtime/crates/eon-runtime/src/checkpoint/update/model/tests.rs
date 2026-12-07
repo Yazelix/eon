@@ -122,7 +122,7 @@ fn restore_bytes(
 }
 
 /// R8, R1-R7, then the extras: the restore half of an import, as one call.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "fixture varies both sides")]
 fn restore(
     core: &Core,
     update: &Update,

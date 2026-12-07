@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "native process and terminal APIs")]
 mod platform;
 
 pub mod admissions;

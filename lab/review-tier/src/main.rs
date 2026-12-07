@@ -23,6 +23,8 @@
 //! `record check` a missing, invalid or mismatched record; 2 for a usage, git,
 //! parse or provenance error, with `error: …` on stderr and nothing on stdout.
 //! Callers treat 2 as High.
+#![warn(unused_crate_dependencies)]
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;

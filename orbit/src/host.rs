@@ -2173,7 +2173,13 @@ pub fn bench_trace(stage: &str, detail: impl std::fmt::Display) {
         socket.connect(path).ok()?;
         Some((socket, blocking))
     });
-    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(
+            unused_variables,
+            reason = "Darwin needs the saved socket blocking mode"
+        )
+    )]
     let Some((socket, blocking)) = socket else {
         return;
     };

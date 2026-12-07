@@ -57,7 +57,10 @@ pub struct Transport {
 }
 
 /// One complete result from the Eon-owned workspace request boundary.
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the transport delivers the complete response by value"
+)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorkspaceEvent {
     Response(WorkspaceResponse),

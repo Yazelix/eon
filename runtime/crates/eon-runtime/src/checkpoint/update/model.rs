@@ -2,7 +2,13 @@
 //! composed into one checkpoint, and back. The supervisor's own part (the
 //! settled boundary, the anchor, the elapsed gap and its own facts) is in
 //! `supervisor/update.rs` (export and import).
-#![cfg_attr(not(test), allow(dead_code))]
+#![cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "Update restore validation has test callers pending adoption"
+    )
+)]
 
 use super::Update;
 use crate::attention::Attention;
@@ -120,7 +126,7 @@ pub(crate) fn match_rows(
 /// the target's `registry` and `catalog`, `elapsed` after its capture.
 /// Attention, which reads nothing, is checked before the registry is read.
 /// Changes nothing: the registry is only read.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "check against target inputs")]
 pub(crate) fn validate(
     core: &Core,
     update: &Update,

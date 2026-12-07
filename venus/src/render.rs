@@ -612,7 +612,7 @@ impl RowTextCache {
             .retain(|slot, row| row.used || live.contains(&slot.attachment));
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "shaping uses placement clip")]
     fn place(
         &mut self,
         slot: RowTextSlot,
@@ -1260,7 +1260,7 @@ fn terminal_paint_clip(
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "text and padding share bounds")]
 fn build_workspace_padding(
     rectangles: &mut RectangleBatch,
     workspace: &WorkspaceScene,
@@ -1850,7 +1850,7 @@ impl Renderer {
         self.content_key = None;
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "slots share a frame boundary")]
     pub(crate) fn prepare_workspace_slots(
         &mut self,
         scene: Option<&Scene>,
@@ -1967,7 +1967,7 @@ impl Renderer {
         self.terminal.presented_scrollback_rect = self.terminal.scrollback_rect;
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "device and window inputs")]
     fn assemble(
         device: wgpu::Device,
         device_lost: Arc<AtomicBool>,
@@ -2221,7 +2221,7 @@ impl Renderer {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "layers share a frame boundary")]
     fn prepare_frame(
         &mut self,
         scene: Option<&Scene>,
@@ -2535,7 +2535,7 @@ impl Renderer {
         self.images.store.next_marker()
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "tests drive the frame path")]
     #[cfg(test)]
     pub fn render(
         &mut self,
@@ -2575,7 +2575,7 @@ impl Renderer {
         Ok(PresentOutcome::Presented(None))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "frame inputs bound cache reuse")]
     fn rebuild_if_needed(
         &mut self,
         scene: Option<&Scene>,
@@ -3366,7 +3366,7 @@ impl Renderer {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "clip and ink bounds differ")]
     fn push_text_clipped(
         &mut self,
         text: &str,
@@ -3410,7 +3410,7 @@ impl Renderer {
         width
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "placement and bounds differ")]
     fn push_text(
         &mut self,
         text: &str,
@@ -3600,7 +3600,7 @@ fn shaped_preedit_placement(buffer: &Buffer) -> (f32, f32) {
     (-left, right - left)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "base and overlay share metrics")]
 fn shape_cell_layers(
     fonts: &mut FontSystem,
     metrics: CellMetrics,
@@ -3779,7 +3779,7 @@ impl RectangleBatch {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "focus uses pane geometry")]
     fn push_pane_outlines(
         &mut self,
         fill: CardFill,

@@ -14,7 +14,10 @@ use std::{
 /// # Safety
 ///
 /// Caller must still be single-threaded, before any other library can start workers.
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "process-wide removal requires the single-threaded caller"
+)]
 pub(crate) unsafe fn clear_capture() {
     use std::os::unix::ffi::OsStrExt;
     for (name, _) in std::env::vars_os() {

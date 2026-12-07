@@ -7,9 +7,9 @@ frameworks.
 
 ## Rules
 
-- **Manifests.** Every package's `Cargo.toml` sets `unsafe_code` to `forbid`. A package with one
-  of the files below sets it to `deny` instead, and also denies `unsafe_op_in_unsafe_fn`. Every
-  package denies Clippy's `undocumented_unsafe_blocks`.
+- **Manifests.** Packages set `unsafe_code` to `forbid` in `Cargo.toml` or inherit it from the
+  workspace. Packages with files below set `unsafe_code` and `unsafe_op_in_unsafe_fn` to `deny`
+  locally. Every package denies Clippy's `undocumented_unsafe_blocks`.
 - **Standalone files.** A Rust file that is compiled on its own, such as a Nix check or a tool,
   forbids `unsafe_code` at its root.
 - **Allowances.** Only the files below may allow `unsafe_code`. Each allowance covers exactly

@@ -20,8 +20,5 @@ eon-process = { path = "../../eon/crates/eon-process" }
 [dev-dependencies]
 tempfile = "=3.27.0"
 
-[lints.rust]
-unsafe_code = "forbid"
-
-[lints.clippy]
-undocumented_unsafe_blocks = "deny"
+[lints]
+workspace = true

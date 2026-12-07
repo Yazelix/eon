@@ -5,7 +5,10 @@
 //! platform. On Linux, `Notices` owns one session-bus connection on a worker
 //! thread. The notification server can deliver the detach notice's actions
 //! back to it, while attention notices have no actions.
-#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#![cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "the D-Bus server runs only on Linux")
+)]
 
 use super::{
     attention::{NoticeDispatch, NoticeKind},

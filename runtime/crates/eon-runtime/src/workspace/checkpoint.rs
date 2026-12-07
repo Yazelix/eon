@@ -1,7 +1,13 @@
 //! The window topology's part of an Update checkpoint: sessions, tabs, panes,
 //! popups, identity counters, replay rings and recency.
 //! Consumed by `checkpoint::update::model` during export and validation.
-#![cfg_attr(not(test), allow(dead_code))]
+#![cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "topology capture and validation are exercised by Update tests"
+    )
+)]
 
 use super::{
     Column, IDS_PER_SUPERVISOR, IdAllocator, Pane, Popup, Session, Tab, Workspace, WorkspaceSet,

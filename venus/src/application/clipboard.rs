@@ -16,7 +16,10 @@ pub(super) enum Outcome {
     Empty,
     NonText,
     TooLarge,
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[cfg_attr(
+        target_os = "macos",
+        allow(dead_code, reason = "AppKit provides decoded strings")
+    )]
     InvalidUtf8,
     /// The host refused, failed, timed out, or has no such selection.
     Unavailable,

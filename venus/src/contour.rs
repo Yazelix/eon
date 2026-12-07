@@ -462,7 +462,7 @@ impl FrameTitleTab {
 
     /// The tab over `row`; with an `action` button it also carries the mirrored right notch
     /// around that button, and its label stops before that notch.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "fit against both pane contours")]
     fn new(
         mut fit: impl FnMut(&str, f32) -> FrameTitle,
         metrics: CellMetrics,
@@ -503,7 +503,7 @@ impl FrameTitleTab {
         Some(tab)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "align text and outline origin")]
     fn at(
         mut fit: impl FnMut(&str, f32) -> FrameTitle,
         metrics: CellMetrics,
@@ -563,7 +563,7 @@ impl FrameTitleTab {
 
     /// The tab on the top line of a card allocated `area`, labelled `label`, with the right
     /// notch of its `action` button when it has one.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "reserve room for the tab action")]
     fn card(
         fonts: &mut FontSystem,
         metrics: CellMetrics,
@@ -748,7 +748,7 @@ impl PaneTitleTab {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "fit between pane and viewport")]
     pub(crate) fn fit(
         fonts: &mut FontSystem,
         swash: &mut SwashCache,

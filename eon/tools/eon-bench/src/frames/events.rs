@@ -1,9 +1,14 @@
 //! Event-path fixtures (eon-33cww.4): input-method echo, a moving caret,
 //! held repeat, configure and modifier storms, judged only from Venus's own
 //! `WAYLAND_DEBUG=client` protocol log.
-// Off Linux only the CLI parses; the fixtures and their judge are Linux
-// display code that the tests still exercise everywhere.
-#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_assignments))]
+#![cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        unused_assignments,
+        reason = "only the CLI runs on non-Linux hosts outside the fixture tests"
+    )
+)]
 use super::*;
 use crate::launcher::OutputSize;
 #[cfg(target_os = "linux")]

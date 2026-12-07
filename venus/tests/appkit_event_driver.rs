@@ -521,7 +521,7 @@ mod appkit {
     fn set_marked(client: &TextInputClient, _mtm: MainThreadMarker, text: &str, sel_len: usize) {
         let (s, sr) = (NSString::from_str(text), NSRange::new(0, sel_len));
         let rr = NSRange::new(NSNotFound as usize, 0);
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "AppKit text-input proof requires native calls")]
         // SAFETY: `MainThreadMarker` proves main thread; `TextInputClient` verified selector; `&*s` is valid NSString.
         let _: () = unsafe {
             msg_send![&*client.0, setMarkedText: &*s, selectedRange: sr, replacementRange: rr]
@@ -529,7 +529,7 @@ mod appkit {
     }
 
     fn unmark(client: &TextInputClient, _mtm: MainThreadMarker) {
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "AppKit text-input proof requires native calls")]
         // SAFETY: `MainThreadMarker` proves main thread; `TextInputClient` verified `unmarkText`.
         let _: () = unsafe { msg_send![&*client.0, unmarkText] };
     }
@@ -537,14 +537,14 @@ mod appkit {
     fn insert_text(client: &TextInputClient, _mtm: MainThreadMarker, text: &str) {
         let s = NSString::from_str(text);
         let rr = NSRange::new(NSNotFound as usize, 0);
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "AppKit text-input proof requires native calls")]
         // SAFETY: `MainThreadMarker` proves main thread; `TextInputClient` verified selector; `&*s` is valid NSString.
         let _: () = unsafe { msg_send![&*client.0, insertText: &*s, replacementRange: rr] };
     }
 
     fn first_rect(client: &TextInputClient, _mtm: MainThreadMarker) -> Rect {
         let (r, null) = (NSRange::new(0, 0), std::ptr::null_mut::<NSRange>());
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "AppKit text-input proof requires native calls")]
         // SAFETY: `MainThreadMarker` proves main thread; `TextInputClient` verified selector; `actualRange` is nullable.
         let rect: NSRect =
             unsafe { msg_send![&*client.0, firstRectForCharacterRange: r, actualRange: null] };
@@ -555,7 +555,7 @@ mod appkit {
     fn post_frame_did_change(view: &NSView, _mtm: MainThreadMarker) {
         let (obj, name): (&AnyObject, _) =
             (view, NSString::from_str("NSViewFrameDidChangeNotification"));
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "AppKit text-input proof requires native calls")]
         // SAFETY: `MainThreadMarker` proves main thread; `view` is `win.contentView()` matching `NSViewFrameDidChangeNotification`'s object type.
         unsafe {
             NSNotificationCenter::defaultCenter().postNotificationName_object(&name, Some(obj))

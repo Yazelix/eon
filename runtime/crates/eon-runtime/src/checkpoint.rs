@@ -1,8 +1,11 @@
 //! Shared EONR v1 topology; bytes grant no process, filesystem or registry authority.
-// Preparatory owner for recovery and Update; its tests and the owner adapters'
-// tests consume the codec until S4a (eon-t3fyd.7) calls the supervisor's
-// export and S4b-1 (eon-t3fyd.8) its import.
-#![cfg_attr(not(test), allow(dead_code))]
+#![cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the recovery codec has test callers pending Update export and import"
+    )
+)]
 
 use eon_workspace_protocol::v51::{
     MAX_COLUMNS, MAX_DIRECTORY_BYTES, MAX_ENTRIES, MAX_ENTRY_ID_BYTES, MAX_LABEL_BYTES,

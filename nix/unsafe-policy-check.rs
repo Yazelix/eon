@@ -749,15 +749,15 @@ impl Repo {
         let read = |path: &str| {
             fs::read_to_string(root.join(path)).map_err(|e| format!("cannot read {path}: {e}"))
         };
-        let mut packages = Vec::new();
-        for path in paths
+        let manifests = paths
             .iter()
             .filter(|p| p.rsplit('/').next() == Some("Cargo.toml"))
-        {
-            if let Some(package) = Package::parse(path, &read(path)?) {
-                packages.push(package);
-            }
-        }
+            .map(|path| Ok((path.as_str(), read(path)?)))
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
+        let mut packages: Vec<_> = manifests
+            .keys()
+            .filter_map(|path| Package::parse(path, &manifests))
+            .collect();
         packages.sort_by_key(|p| std::cmp::Reverse(p.dir.len()));
         let build_files = paths
             .iter()
@@ -1163,90 +1163,136 @@ fn normalize(dir: &str, relative: &str) -> String {
     parts.join("/")
 }
 
+fn manifest_path(path: &str) -> String {
+    path.split('.')
+        .map(|part| {
+            let part = part.trim();
+            part.strip_prefix('"')
+                .and_then(|inner| inner.strip_suffix('"'))
+                .or_else(|| part.strip_prefix('\'')?.strip_suffix('\''))
+                .unwrap_or(part)
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn manifest_settings(text: &str) -> impl Iterator<Item = (String, &str)> {
+    let mut section = String::new();
+    text.lines().filter_map(move |line| {
+        let line = line.split(" #").next()?.trim();
+        if line.starts_with('#') {
+            return None;
+        }
+        if let Some(name) = line.strip_prefix('[') {
+            let (name, _) = name.split_once(']')?;
+            section = manifest_path(name.trim_start_matches('['));
+            return Some((section.clone(), ""));
+        }
+        let (key, value) = line.split_once('=')?;
+        let key = manifest_path(key);
+        let key = if section.is_empty() {
+            key
+        } else {
+            format!("{section}.{key}")
+        };
+        Some((key, value.trim()))
+    })
+}
+
 impl Package {
-    fn parse(path: &str, text: &str) -> Option<Self> {
-        let dir = path
-            .strip_suffix("Cargo.toml")?
-            .trim_end_matches('/')
-            .to_owned();
-        let mut section = String::new();
-        let mut values: BTreeMap<(String, String), String> = BTreeMap::new();
+    fn parse(path: &str, manifests: &BTreeMap<&str, String>) -> Option<Self> {
+        let dir = path.strip_suffix("Cargo.toml")?.trim_end_matches('/');
+        let text = &manifests[path];
         let mut targets = Vec::new();
         let mut is_package = false;
-        for line in text.lines() {
-            let line = line.split(" #").next().unwrap_or("").trim();
-            if line.starts_with('#') {
-                continue;
-            }
-            if let Some(name) = line.strip_prefix('[').map(|l| l.trim_matches(['[', ']'])) {
-                section = name.trim().to_owned();
-                is_package |= section == "package";
-                continue;
-            }
-            let Some((key, value)) = line.split_once('=') else {
-                continue;
-            };
-            let (key, value) = (key.trim(), value.trim());
+        for (key, value) in manifest_settings(text) {
+            is_package |= key == "package" || key.starts_with("package.");
             if matches!(
-                section.as_str(),
-                "lib" | "bin" | "test" | "bench" | "example"
-            ) && key == "path"
-                || section == "package" && key == "build"
-            {
+                key.as_str(),
+                "lib.path"
+                    | "bin.path"
+                    | "test.path"
+                    | "bench.path"
+                    | "example.path"
+                    | "package.build"
+            ) {
                 targets.push(value.trim_matches('"').to_owned());
             }
-            let level = value
-                .split_once("level")
-                .map_or(value, |(_, rest)| rest.trim_start_matches([' ', '=']))
-                .split('"')
-                .nth(1)
-                .unwrap_or(value)
-                .to_owned();
-            values.insert((section.clone(), key.to_owned()), level);
         }
         if !is_package {
             return None;
         }
-        let get =
-            |section: &str, key: &str| values.get(&(section.to_owned(), key.to_owned())).cloned();
-        let level = get("lints.rust", "unsafe_code");
         let mut violations = Vec::new();
-        if get("lints", "workspace").is_some() {
+        let inherited =
+            manifest_settings(text).any(|(key, value)| key == "lints.workspace" && value == "true");
+        let (rules, scope) = if inherited {
+            if manifest_settings(text).any(|(key, _)| key == "package.workspace") {
+                violations.push(format!(
+                    "{path}: package.workspace cannot override inherited lint policy"
+                ));
+            }
+            if manifest_settings(text).any(|(key, value)| {
+                key.starts_with("lints.") && key != "lints.workspace" && !value.is_empty()
+            }) {
+                violations.push(format!(
+                    "{path}: an inheriting package cannot override workspace lints"
+                ));
+            }
+            let workspace = Path::new(dir).ancestors().find_map(|parent| {
+                let text = manifests.get(parent.join("Cargo.toml").to_str()?)?;
+                manifest_settings(text)
+                    .any(|(key, _)| key == "workspace" || key.starts_with("workspace."))
+                    .then_some(text.as_str())
+            });
+            (workspace.unwrap_or_default(), "workspace.")
+        } else {
+            (text.as_str(), "")
+        };
+        let get = |lint_type, key| {
+            let name = format!("{scope}lints.{lint_type}.{key}");
+            let level = format!("{name}.level");
+            manifest_settings(rules)
+                .filter(|(key, _)| key == &name || key == &level)
+                .last()
+                .map(|(_, value)| {
+                    let field = value.split_once("level").map_or(value, |(_, level)| level);
+                    field.split('"').nth(1).unwrap_or(value)
+                })
+        };
+        let level = get("rust", "unsafe_code");
+        if level != Some("forbid") && (inherited || level != Some("deny")) {
+            let allowed = if inherited {
+                "forbid"
+            } else {
+                "forbid or deny"
+            };
             violations.push(format!(
-                "{path}: `[lints] workspace = true`; set the unsafe lints in this manifest"
+                "{path}: `[{scope}lints.rust] unsafe_code` must be {allowed}, found {level:?}"
             ));
         }
-        match level.as_deref() {
-            Some("forbid" | "deny") => {}
-            other => violations.push(format!(
-                "{path}: `[lints.rust] unsafe_code` must be \"forbid\" or \"deny\", found {other:?}"
-            )),
-        }
-        if get("lints.clippy", "undocumented_unsafe_blocks").as_deref() != Some("deny") {
+        if get("clippy", "undocumented_unsafe_blocks") != Some("deny") {
             violations.push(format!(
-                "{path}: `[lints.clippy] undocumented_unsafe_blocks` must be \"deny\""
+                "{path}: `[{scope}lints.clippy] undocumented_unsafe_blocks` must be \"deny\""
             ));
         }
-        if level.as_deref() == Some("deny")
-            && get("lints.rust", "unsafe_op_in_unsafe_fn").as_deref() != Some("deny")
-        {
+        if level == Some("deny") && get("rust", "unsafe_op_in_unsafe_fn") != Some("deny") {
             violations.push(format!(
                 "{path}: a deny package needs `[lints.rust] unsafe_op_in_unsafe_fn = \"deny\"`"
             ));
         }
-        for (section, group) in [
-            ("lints.rust", "rust_2024_compatibility"),
-            ("lints.clippy", "restriction"),
+        for (kind, group) in [
+            ("rust", "rust_2024_compatibility"),
+            ("clippy", "restriction"),
         ] {
-            if get(section, group).is_some_and(|level| level != "deny" && level != "forbid") {
+            if get(kind, group).is_some_and(|level| !matches!(level, "deny" | "forbid")) {
                 violations.push(format!(
-                    "{path}: `[{section}] {group}` lowers a policy lint; the policy allows no exception"
+                    "{path}: `[{scope}lints.{kind}] {group}` lowers a policy lint"
                 ));
             }
         }
         Some(Package {
-            dir,
-            level,
+            dir: dir.to_owned(),
+            level: level.map(str::to_owned),
             violations,
             targets,
         })
@@ -1282,6 +1328,8 @@ mod tests {
     const PLATFORM: &str =
         "pub fn f() -> i32 {\n    // SAFETY: reads nothing.\n    unsafe { g() }\n}\n";
     const REGISTRY_ROWS: &str = "| File | Sites | Allowances | Why |\n| --- | --- | --- | --- |\n| `a/src/lib.rs` | none | mod platform | fence |\n| `a/src/platform.rs` | 1 block | none | g |\n";
+    const MEMBER: &str = "[package]\nname = \"b\"\n[lints]\nworkspace = true\n# note = 1\n";
+    const WORKSPACE: &str = "[workspace]\nmembers = [\"a\", \"b\"]\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n[workspace.lints.clippy]\nundocumented_unsafe_blocks = \"deny\"\n";
 
     struct Fixture(std::path::PathBuf);
 
@@ -1624,7 +1672,7 @@ mod tests {
                 "a/Cargo.toml",
                 &MANIFEST_DENY.replace("\"deny\"\nunsafe_op", "\"warn\"\nunsafe_op"),
             )],
-            "must be \"forbid\" or \"deny\"",
+            "must be forbid or deny",
         );
         fails(
             &[(
@@ -1645,8 +1693,84 @@ mod tests {
                 "b/Cargo.toml",
                 "[package]\nname = \"b\"\n\n[lints]\nworkspace = true\n",
             )],
-            "workspace = true",
+            "`[workspace.lints.rust] unsafe_code` must be",
         );
+    }
+
+    #[test]
+    fn inherited_lints_require_the_enclosing_workspace_to_forbid_unsafe() {
+        let (_fixture, violations) = repo(&[("Cargo.toml", WORKSPACE), ("b/Cargo.toml", MEMBER)]);
+        assert!(violations.is_empty(), "{violations:#?}");
+        let check = |workspace: &str, diagnostic: &str| {
+            fails(
+                &[("Cargo.toml", workspace), ("b/Cargo.toml", MEMBER)],
+                diagnostic,
+            );
+        };
+        let rust_policy = "`[workspace.lints.rust] unsafe_code` must be forbid";
+        let clippy_policy = "`[workspace.lints.clippy] undocumented_unsafe_blocks` must be";
+        let inner = format!("{MEMBER}[workspace]\n");
+        let explicit = MEMBER.replace("[package]\n", "[package]\nworkspace = \"..\"\n");
+        let literal_member = "\"lints.workspace\" = true\n[package]\nname = \"b\"\n";
+        for (member, diagnostic) in [
+            (inner.as_str(), rust_policy),
+            (&explicit, "package.workspace cannot override"),
+            (literal_member, "`[lints.rust] unsafe_code` must be"),
+        ] {
+            fails(
+                &[("Cargo.toml", WORKSPACE), ("b/Cargo.toml", member)],
+                diagnostic,
+            );
+        }
+        let quoted = WORKSPACE.replace("workspace.lints.clippy", "\"workspace.lints.clippy\"");
+        check(&quoted, clippy_policy);
+        for (setting, policy) in [
+            ("unsafe_code = \"forbid\"", rust_policy),
+            ("undocumented_unsafe_blocks = \"deny\"", clippy_policy),
+        ] {
+            let lint = setting.split_once(' ').unwrap().0;
+            for replacement in [String::new(), format!("{lint} = \"warn\"")] {
+                check(&WORKSPACE.replace(setting, &replacement), policy);
+            }
+        }
+        for lowering in [
+            "restriction.level = \"allow\"\n",
+            "[workspace.lints.clippy . \"restriction\"]#x\nlevel = \"allow\"\n",
+        ] {
+            check(&format!("{WORKSPACE}{lowering}"), "restriction` lowers");
+        }
+        let dotted = "workspace.members = [\"a\", \"b\"]\nworkspace.lints.rust.unsafe_code = \"forbid\"\nworkspace.lints.clippy.undocumented_unsafe_blocks = \"deny\"\nworkspace.lints.clippy.\"restriction\".level = \"allow\"\n";
+        check(dotted, "restriction` lowers");
+        let group = WORKSPACE.replace(
+            "[workspace.lints.clippy]",
+            "rust_2024_compatibility = \"allow\"\n[workspace.lints.clippy]",
+        );
+        check(&group, "rust_2024_compatibility` lowers");
+        let unsafe_member = MEMBER.replace("\"b\"", "\"a\"");
+        let deny = WORKSPACE.replace("\"forbid\"", "\"deny\"\nunsafe_op_in_unsafe_fn = \"deny\"");
+        for (workspace, diagnostic) in [
+            (
+                WORKSPACE,
+                "forbids unsafe_code but holds registered unsafe code",
+            ),
+            (&deny, rust_policy),
+        ] {
+            fails(
+                &[("Cargo.toml", workspace), ("a/Cargo.toml", &unsafe_member)],
+                diagnostic,
+            );
+        }
+    }
+
+    #[test]
+    fn inherited_unsafe_lints_cannot_be_lowered_in_the_member() {
+        for lowering in ["rust.unsafe_code", "clippy.undocumented_unsafe_blocks"] {
+            let member = format!("{MEMBER}{lowering} = \"warn\"\n");
+            fails(
+                &[("Cargo.toml", WORKSPACE), ("b/Cargo.toml", &member)],
+                "cannot override workspace lints",
+            );
+        }
     }
 
     #[test]

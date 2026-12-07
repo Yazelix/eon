@@ -18,7 +18,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Output};
 use std::time::{Duration, Instant};
 
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "native process and peer-credential APIs")]
 mod platform;
 pub use platform::{
     ProcessInfo, die_with_parent, parse_linux_stat, peer_credentials, peer_pid, peer_uid,

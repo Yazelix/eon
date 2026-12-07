@@ -1,9 +1,12 @@
 //! A running terminal's part of an Update checkpoint: whether this Runtime
 //! started it with the default shell and the Venus process it last named.
-// Consumed by `checkpoint::update::model`, whose capture and restore halves
-// the supervisor's export and import use once S4a (eon-t3fyd.7) and S4b-1
-// (eon-t3fyd.8) call them; until then their tests consume it.
-#![cfg_attr(not(test), allow(dead_code))]
+#![cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the terminal checkpoint has test callers pending Update adoption"
+    )
+)]
 
 use super::{AttachName, Naming, Reap, RunningSession};
 use crate::checkpoint::{

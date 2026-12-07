@@ -3,9 +3,13 @@
 //! codec in `eon-workspace-protocol`, its one-request exchange. Nothing here
 //! decodes EONW. A failure here never fails the window's start or ends its
 //! supervisor: the window then cannot be updated in place.
-// The isolated adoption route serves EONU in tests. Production waits for
-// quiescing, restore-failure handling and native presentation replacement.
-#![cfg_attr(not(test), allow(dead_code))]
+#![cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "production adoption awaits quiescing and native presentation replacement"
+    )
+)]
 
 use crate::{
     control::{

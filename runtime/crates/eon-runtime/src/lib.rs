@@ -14,7 +14,7 @@ mod managed_environment;
 mod notification;
 mod pair;
 mod pane_labels;
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "native process and descriptor APIs")]
 mod platform;
 mod private_file;
 mod quota;

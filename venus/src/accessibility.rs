@@ -846,7 +846,7 @@ impl Snapshot {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "publish scene layers together")]
     pub(crate) fn rune_update(
         &mut self,
         workspace: Option<&WorkspaceScene>,
@@ -1084,7 +1084,7 @@ impl Accessibility {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "publish one complete snapshot")]
     /// Update the snapshot for synchronous activation and publish to an active adapter.
     pub fn update(
         &self,

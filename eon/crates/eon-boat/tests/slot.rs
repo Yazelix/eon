@@ -3351,7 +3351,7 @@ fn built_in_nix_inference_and_read_only_commands() {
     assert_eq!(f.grants(), [(heavy.pid(), 2), (forced.pid(), 2)]);
 }
 
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "the test sets up a terminal before exec")]
 mod platform {
     use super::{Command, File};
     use std::os::unix::process::CommandExt;

@@ -2146,7 +2146,7 @@ impl From<String> for StartFailure {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "borrow wait and failure state")]
 pub(super) fn start_orbit(
     inputs: &Inputs,
     config: &Path,
@@ -2452,7 +2452,7 @@ fn rollback_unleased_orbit(
     stop_managed_sessions(std::slice::from_mut(&mut session), timeout).map(|_| ())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "launch and endpoint inputs")]
 fn orbit_command(
     inputs: &Inputs,
     config: &Path,

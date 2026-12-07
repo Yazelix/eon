@@ -191,8 +191,6 @@ pub struct ColumnOrder {
     pub expanded: String,
 }
 
-// Tab payloads are already heap-owned; keep the direct value API.
-#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     Workspace {
@@ -289,7 +287,6 @@ pub enum End {
 }
 
 /// One message of a subscription connection; `Failure` is the refusal.
-#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubscriptionMessage {
     Subscribed(Subscribed),

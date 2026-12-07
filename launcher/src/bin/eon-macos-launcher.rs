@@ -23,7 +23,7 @@ const MAX_PATH_BYTES: u64 = 64 * 1024;
 // with `uid_t` a u32 and `pid_t` an i32 on macOS and Linux. Both take and return
 // integers only, with no pointer or memory precondition, so a call cannot break
 // memory safety and they are declared safe.
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "LaunchServices adapter uses C process APIs")]
 unsafe extern "C" {
     safe fn getuid() -> u32;
     safe fn kill(pid: i32, signal: i32) -> i32;

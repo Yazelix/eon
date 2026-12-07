@@ -810,7 +810,7 @@ fn configuration_metadata() -> &'static [ConfigKey] {
                 $(, choices: $choices:expr)?
                 $(, rules: $rules:expr)?;)*) => {
                 $(
-                    #[allow(unused_mut)]
+                    #[allow(unused_mut, reason = "optional macro arguments add builder steps")]
                     let mut key = ConfigKey::new($path, $kind, $desc, $effect);
                     $(key = key.bounds(json!($bounds));)?
                     $(key = key.choices($choices);)?
@@ -1495,7 +1495,7 @@ fn editor_from_settings(
 }
 
 /// Resolve one edit, using a live listener before preparing a future command.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "live and deferred edits")]
 pub(crate) fn prepare_edit(
     root: &Path,
     defaults: &Defaults,

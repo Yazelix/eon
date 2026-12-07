@@ -14,7 +14,10 @@ pub use native::{
     mirror, modifiers, press, repeat, switch, virtual_display, windows,
 };
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "keyboard injection runs only on macOS")
+)]
 #[derive(Clone, Copy)]
 pub struct Repeat {
     pub code: u16,
@@ -108,7 +111,7 @@ mod native {
     // NUL-terminated label that outlives the call and a null attribute (a serial queue),
     // owns the returned queue, and releases that reference exactly once, after handing the
     // queue to the display descriptor's `setQueue:`.
-    #[allow(unsafe_code)]
+    #[expect(unsafe_code, reason = "the virtual display uses libdispatch directly")]
     #[link(name = "System")]
     unsafe extern "C" {
         fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> *mut AnyObject;
@@ -185,7 +188,7 @@ mod native {
             }
         }
         let allocate = |class: &AnyClass| -> Result<Allocated<AnyObject>, String> {
-            #[allow(unsafe_code)]
+            #[expect(unsafe_code, reason = "private virtual-display selectors")]
             // SAFETY: +alloc was checked before any message was sent.
             let object: Allocated<AnyObject> = unsafe { msg_send![class, alloc] };
             if Allocated::as_ptr(&object).is_null() {
@@ -201,14 +204,14 @@ mod native {
         // hiDPI are unsigned int, geometry is CGSize/CGPoint by value, applySettings:
         // returns BOOL, and each init returns the object or nil.
         let object = allocate(descriptor_class)?;
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "private virtual-display selectors")]
         // SAFETY: init on a freshly allocated descriptor, per the note above.
         let descriptor: Option<Retained<AnyObject>> = unsafe { msg_send![object, init] };
         let descriptor =
             descriptor.ok_or("virtual display: CGVirtualDisplayDescriptor init returned nil")?;
         let name = CFString::from_str(VIRTUAL_DISPLAY_NAME);
         let name: &AnyObject = name.as_ref();
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "private virtual-display selectors")]
         // SAFETY: checked setters with the argument types in the note above.
         unsafe {
             let _: () = msg_send![&descriptor, setName: name];
@@ -217,11 +220,11 @@ mod native {
             let _: () = msg_send![&descriptor, setSerialNum: 1u32];
         }
         if serial_number {
-            #[allow(unsafe_code)]
+            #[expect(unsafe_code, reason = "private virtual-display selectors")]
             // SAFETY: setSerialNumber: was checked above and takes an unsigned int.
             let _: () = unsafe { msg_send![&descriptor, setSerialNumber: 1u32] };
         }
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "private virtual-display selectors")]
         // SAFETY: checked setters with the argument types in the note above.
         unsafe {
             let _: () = msg_send![&descriptor, setMaxPixelsWide: 2048u32];
@@ -232,7 +235,7 @@ mod native {
             let _: () = msg_send![&descriptor, setGreenPrimary: CGPoint::new(0.2559, 0.6983)];
             let _: () = msg_send![&descriptor, setBluePrimary: CGPoint::new(0.1494, 0.0557)];
         }
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "serial queue uses libdispatch")]
         // SAFETY: a static NUL-terminated label and a null (serial) attribute, per the
         // extern block's note.
         let queue =
@@ -240,7 +243,7 @@ mod native {
         if queue.is_null() {
             return Err("virtual display: dispatch_queue_create returned nil".to_owned());
         }
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "native queue ownership transfer")]
         // SAFETY: `queue` is the live queue created above; the descriptor's checked
         // setQueue: takes it, then this function releases its own reference exactly once.
         unsafe {
@@ -248,7 +251,7 @@ mod native {
             dispatch_release(queue);
         }
         let object = allocate(display_class)?;
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "private virtual-display selectors")]
         // SAFETY: initWithDescriptor: on a freshly allocated display, with the configured
         // descriptor, per the note above.
         let display: Option<Retained<AnyObject>> =
@@ -256,21 +259,21 @@ mod native {
         let display =
             display.ok_or("virtual display: CGVirtualDisplay initWithDescriptor: returned nil")?;
         let object = allocate(settings_class)?;
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "private virtual-display selectors")]
         // SAFETY: init on freshly allocated settings, per the note above.
         let settings: Option<Retained<AnyObject>> = unsafe { msg_send![object, init] };
         let settings =
             settings.ok_or("virtual display: CGVirtualDisplaySettings init returned nil")?;
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "private virtual-display selectors")]
         // SAFETY: setHiDPI: was checked above and takes an unsigned int.
         let _: () = unsafe { msg_send![&settings, setHiDPI: 1u32] };
         if rotation {
-            #[allow(unsafe_code)]
+            #[expect(unsafe_code, reason = "private virtual-display selectors")]
             // SAFETY: setRotation: was checked above and takes an unsigned int.
             let _: () = unsafe { msg_send![&settings, setRotation: 0u32] };
         }
         let object = allocate(mode_class)?;
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "private virtual-display selectors")]
         // SAFETY: initWithWidth:height:refreshRate: on a freshly allocated mode, with two
         // unsigned ints and a double, per the note above.
         let mode: Option<Retained<AnyObject>> = unsafe {
@@ -279,10 +282,10 @@ mod native {
         let mode = mode.ok_or(
             "virtual display: CGVirtualDisplayMode initWithWidth:height:refreshRate: returned nil",
         )?;
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "private virtual-display selectors")]
         // SAFETY: NSArray's arrayWithObject: with the mode, per the note above.
         let modes: Retained<AnyObject> = unsafe { msg_send![array_class, arrayWithObject: &*mode] };
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "private virtual-display selectors")]
         // SAFETY: the checked setModes: and applySettings:, per the note above.
         let applied: bool = unsafe {
             let _: () = msg_send![&settings, setModes: &*modes];
@@ -291,7 +294,7 @@ mod native {
         if !applied {
             return Err("virtual display: CGVirtualDisplay applySettings: returned NO".to_owned());
         }
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "private virtual-display selectors")]
         // SAFETY: displayID was checked above and returns an unsigned int.
         let id: u32 = unsafe { msg_send![&display, displayID] };
         println!("display {id}");
@@ -314,7 +317,7 @@ mod native {
         let screen = NSScreen::screens(mtm)
             .firstObject()
             .ok_or("backdrop has no main display")?;
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "native AppKit window fixture")]
         // SAFETY: AppKit runs on the main thread, with a valid screen frame
         // and the borderless, buffered window styles.
         let window = unsafe {
@@ -326,7 +329,7 @@ mod native {
                 false,
             )
         };
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "native AppKit window fixture")]
         // SAFETY: the retained window owns its release, including after close.
         unsafe {
             window.setReleasedWhenClosed(false)
@@ -370,7 +373,7 @@ mod native {
         let pid = i32::try_from(pid).map_err(|error| format!("pid {pid}: {error}"))?;
         let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
             .ok_or_else(|| format!("no application with pid {pid}"))?;
-        #[allow(deprecated)]
+        #[expect(deprecated, reason = "proof runner cannot assume app focus")]
         if !app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps) {
             return Err(format!(
                 "the application with pid {pid} cannot be activated"
@@ -533,7 +536,7 @@ mod native {
         let list =
             CGWindowListCopyWindowInfo(CGWindowListOption::OptionOnScreenOnly, kCGNullWindowID)
                 .ok_or("the window list is unavailable")?;
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "CoreGraphics window-list FFI")]
         // SAFETY: the window list is an array of dictionaries keyed by
         // strings (CGWindow.h), and the keys are constant strings.
         let (list, owner, layer, bounds_key, number_key) = unsafe {
@@ -569,7 +572,7 @@ mod native {
                 continue;
             };
             let mut rect = CGRect::default();
-            #[allow(unsafe_code)]
+            #[expect(unsafe_code, reason = "CoreGraphics window-list FFI")]
             // SAFETY: `bounds` is an untyped dictionary, as the call takes,
             // and `rect` is a CGRect for the call to fill.
             let filled =
@@ -606,17 +609,17 @@ mod native {
     /// Every mode of `display`, with the HiDPI ones that macOS lists only
     /// on request.
     fn modes(display: CGDirectDisplayID) -> Result<Vec<CFRetained<CGDisplayMode>>, String> {
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "CoreGraphics display-mode FFI")]
         // SAFETY: the key is a constant string.
         let key: &CFString = unsafe { kCGDisplayShowDuplicateLowResolutionModes };
         let options =
             CFDictionary::<CFString, CFBoolean>::from_slices(&[key], &[CFBoolean::new(true)]);
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "CoreGraphics display-mode FFI")]
         // SAFETY: the options map a string key to a boolean, as
         // CGDirectDisplay.h asks.
         let list = unsafe { CGDisplayCopyAllDisplayModes(display, Some(options.as_opaque())) };
         let list = list.ok_or_else(|| format!("display {display} lists no modes"))?;
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "CoreGraphics display-mode FFI")]
         // SAFETY: the list holds display modes (CGDirectDisplay.h).
         let list = unsafe { CFRetained::cast_unchecked::<CFArray<CGDisplayMode>>(list) };
         Ok(list.iter().collect())
@@ -626,7 +629,7 @@ mod native {
     pub fn displays() -> Result<Vec<Display>, String> {
         let mut ids = [0; 16];
         let mut count = 0;
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "CoreGraphics display-list FFI")]
         // SAFETY: `ids` has room for the 16 displays asked for, and `count`
         // is there for the call to fill.
         let error = unsafe { CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut count) };
@@ -657,25 +660,25 @@ mod native {
     fn configure(display: CGDirectDisplayID, mode: &CGDisplayMode) -> Result<(), String> {
         let failed = |call: &str, error: CGError| format!("{call}: CGError {}", error.0);
         let mut config = ptr::null_mut();
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "CoreGraphics configuration FFI")]
         // SAFETY: `config` is there for the call to fill.
         let error = unsafe { CGBeginDisplayConfiguration(&mut config) };
         if error != CGError::Success {
             return Err(failed("CGBeginDisplayConfiguration", error));
         }
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "CoreGraphics configuration FFI")]
         // SAFETY: `config` was filled by CGBeginDisplayConfiguration and is not yet
         // completed or cancelled.
         let error = unsafe { CGConfigureDisplayWithDisplayMode(config, display, Some(mode), None) };
         if error != CGError::Success {
-            #[allow(unsafe_code)]
+            #[expect(unsafe_code, reason = "CoreGraphics configuration FFI")]
             // SAFETY: `config` is still open; cancelling ends it and it is not used again.
             unsafe {
                 CGCancelDisplayConfiguration(config)
             };
             return Err(failed("CGConfigureDisplayWithDisplayMode", error));
         }
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "CoreGraphics configuration FFI")]
         // SAFETY: `config` is still open; completing ends it and it is not used again.
         let error =
             unsafe { CGCompleteDisplayConfiguration(config, CGConfigureOption::ForAppOnly) };
@@ -737,20 +740,20 @@ mod native {
     ) -> Result<(), String> {
         let failed = |call: &str, error: CGError| format!("{call}: CGError {}", error.0);
         let mut config = ptr::null_mut();
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "CoreGraphics mirror FFI")]
         // SAFETY: `config` is there for the call to fill.
         let error = unsafe { CGBeginDisplayConfiguration(&mut config) };
         if error != CGError::Success {
             return Err(failed("CGBeginDisplayConfiguration", error));
         }
         if let Some(mode) = mode {
-            #[allow(unsafe_code)]
+            #[expect(unsafe_code, reason = "CoreGraphics mirror FFI")]
             // SAFETY: `config` was filled by CGBeginDisplayConfiguration and is not yet
             // completed or cancelled. Only the virtual master's mode changes.
             let error =
                 unsafe { CGConfigureDisplayWithDisplayMode(config, master, Some(mode), None) };
             if error != CGError::Success {
-                #[allow(unsafe_code)]
+                #[expect(unsafe_code, reason = "CoreGraphics mirror FFI")]
                 // SAFETY: `config` is still open; cancelling ends it and it is not used again.
                 unsafe {
                     CGCancelDisplayConfiguration(config)
@@ -758,18 +761,18 @@ mod native {
                 return Err(failed("CGConfigureDisplayWithDisplayMode", error));
             }
         }
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "CoreGraphics mirror FFI")]
         // SAFETY: `config` is still open. Only the main display mirrors the virtual master.
         let error = unsafe { CGConfigureDisplayMirrorOfDisplay(config, main, master) };
         if error != CGError::Success {
-            #[allow(unsafe_code)]
+            #[expect(unsafe_code, reason = "CoreGraphics mirror FFI")]
             // SAFETY: `config` is still open; cancelling ends it and it is not used again.
             unsafe {
                 CGCancelDisplayConfiguration(config)
             };
             return Err(failed("CGConfigureDisplayMirrorOfDisplay", error));
         }
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "CoreGraphics mirror FFI")]
         // SAFETY: `config` is still open; completing ends it and it is not used again.
         let error =
             unsafe { CGCompleteDisplayConfiguration(config, CGConfigureOption::ForAppOnly) };

@@ -366,7 +366,7 @@ fn open_ask<'a>(asks: &'a mut [AskRecord], id: &str) -> Result<&'a mut AskRecord
     Ok(ask)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "reply uses host context")]
 fn answer_ask(
     sf: &Path,
     cfg: &InboxConfig,

@@ -11,7 +11,7 @@ mod history;
 pub mod host;
 mod input;
 mod management;
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "native signal and child-process APIs")]
 mod platform;
 mod pointer;
 mod pty;

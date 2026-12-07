@@ -58,7 +58,7 @@ impl PreflightState {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "borrow separate owners")]
     pub(in crate::supervisor) fn serve(
         &mut self,
         listener: &UpdateListener,

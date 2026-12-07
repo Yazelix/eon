@@ -1,8 +1,13 @@
 //! Update's two halves: a full-Eon supervisor's checkpoint, taken only at a
 //! settled boundary (`export`), and the supervisor rebuilt from it in the
 //! target build (`import`, checked read-only by `validate_target`).
-// The test-gated Update exchange validates the target and exercises import after exec.
-#![cfg_attr(not(test), allow(dead_code))]
+#![cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "tests exercise the Update exchange and import after exec"
+    )
+)]
 
 use super::{
     Carried, ControlListener, DiagnosticLog, Inputs, LaunchMode, Registry, RunningSession,

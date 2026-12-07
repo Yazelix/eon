@@ -1,7 +1,10 @@
 //! Private test process setup and kernel reports, in Linux's `/proc` formats
 //! on every platform so assertions read the same bytes.
 
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "the test harness needs native session and terminal APIs"
+)]
 
 use std::{fs, io, os::unix::process::CommandExt, process::Command};
 

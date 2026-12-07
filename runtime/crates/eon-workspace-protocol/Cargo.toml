@@ -7,7 +7,12 @@ license = "Apache-2.0"
 publish = false
 
 [lints.rust]
+unused_crate_dependencies = "warn"
 unsafe_code = "forbid"
 
 [lints.clippy]
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
 undocumented_unsafe_blocks = "deny"

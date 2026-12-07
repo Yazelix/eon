@@ -115,7 +115,10 @@ impl Descriptor {
     }
 }
 
-#[allow(clippy::unnecessary_cast)] // st_dev differs between Linux and Darwin.
+#[allow(
+    clippy::unnecessary_cast,
+    reason = "st_dev differs between Linux and Darwin"
+)]
 fn object(stat: &Stat) -> ObjectIdentity {
     ObjectIdentity {
         device: stat.st_dev as u64,
@@ -492,7 +495,7 @@ pub(in crate::supervisor) struct Owner<'a> {
     pub(in crate::supervisor) inherited_attached: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "validate before handoff")]
 pub(super) fn begin(
     owner: &Owner<'_>,
     listener: &UpdateListener,

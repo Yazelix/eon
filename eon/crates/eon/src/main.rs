@@ -1,7 +1,7 @@
 mod doctor;
 mod launch;
 mod nova;
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "native signal and terminal APIs")]
 mod platform;
 mod product;
 mod report;
@@ -14,7 +14,7 @@ fn main() -> ExitCode {
     let launch = launch::capture();
     // SAFETY: no safe API clears the process environment; main is still single-threaded,
     // before product initialization or any worker.
-    #[allow(unsafe_code)]
+    #[expect(unsafe_code, reason = "startup is single-threaded")]
     unsafe {
         launch::clear_capture()
     };

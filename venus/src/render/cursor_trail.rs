@@ -196,7 +196,7 @@ pub(super) fn inset_cursor_quad(mut points: [CursorPoint; 4], amount: f32) -> [C
     points
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "share frame clip and timing")]
 pub(super) fn build_tail_cursor(
     rectangles: &mut RectangleBatch,
     animation: &mut CursorAnimation,

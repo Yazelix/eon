@@ -1,5 +1,8 @@
 //! Shared pure trace parsing, verdict evaluation, and receipt formatting for AppKit event proofs.
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "driver and judge tests use different parts of this module"
+)]
 
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};

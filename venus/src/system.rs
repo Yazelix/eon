@@ -1164,8 +1164,8 @@ mod host {
 
     /// One send right to the host port for the life of the process, so repeated readings do not
     /// add references to it. libc points Mach calls at the mach2 crate, which Venus does not use.
-    #[allow(unsafe_code)]
-    #[allow(deprecated)]
+    #[expect(unsafe_code, reason = "Darwin Mach host port")]
+    #[expect(deprecated, reason = "reuse the existing Mach FFI bindings")]
     fn port() -> libc::host_t {
         static PORT: OnceLock<libc::host_t> = OnceLock::new();
         // SAFETY: no safe std/rustix Mach port API exists; this argument-free call returns a
@@ -1174,7 +1174,7 @@ mod host {
     }
 
     /// Whole-machine ticks per CPU state and the logical CPUs online.
-    #[allow(unsafe_code)]
+    #[expect(unsafe_code, reason = "Darwin aggregate CPU counters")]
     pub(super) fn cpu_load() -> Option<([u32; 4], usize)> {
         let mut info = libc::host_cpu_load_info { cpu_ticks: [0; 4] };
         let mut count = libc::HOST_CPU_LOAD_INFO_COUNT;
@@ -1195,7 +1195,7 @@ mod host {
         Some((info.cpu_ticks, cpus))
     }
 
-    #[allow(unsafe_code)]
+    #[expect(unsafe_code, reason = "Darwin CPU identity")]
     pub(super) fn cpu_name() -> Option<String> {
         let mut name = [0_u8; 256];
         let mut len = name.len();
@@ -1221,15 +1221,15 @@ mod host {
         std::str::from_utf8(&bytes[..end]).ok().map(str::to_owned)
     }
 
-    #[allow(unsafe_code)]
+    #[expect(unsafe_code, reason = "Darwin load average")]
     pub(super) fn load_average() -> Option<f64> {
         let mut load = 0.0;
         // SAFETY: std/rustix have no Darwin load API; load is writable for one requested double.
         (unsafe { libc::getloadavg(&raw mut load, 1) } == 1).then_some(load)
     }
 
-    #[allow(unsafe_code)]
-    #[allow(deprecated)]
+    #[expect(unsafe_code, reason = "Darwin per-CPU counters")]
+    #[expect(deprecated, reason = "reuse the existing Mach FFI bindings")]
     pub(super) fn per_cpu_load() -> Option<Vec<[u32; 4]>> {
         let mut cpus = 0;
         let mut info = std::ptr::null_mut();
@@ -1294,7 +1294,7 @@ mod host {
 
     /// Internal, purgeable, wired and compressed page counts, the page size in bytes and the
     /// physical memory in bytes.
-    #[allow(unsafe_code)]
+    #[expect(unsafe_code, reason = "Darwin VM counters")]
     pub(super) fn memory() -> Option<([u64; 4], u64, u64)> {
         let mut stats = libc::vm_statistics64 {
             free_count: 0,

@@ -150,6 +150,11 @@ landings (Linux `eon-tests` details in [`docs/DEVELOPMENT.md`](DEVELOPMENT.md);
 Orbit/Venus `fmt`/`clippy` in
 [`REVIEW.md#required-evidence`](../REVIEW.md#required-evidence)).
 
+Omit comments that narrate what code does or how. Keep rationale, invariants,
+platform quirks, and `// SAFETY:` proofs. Use `#[expect(..., reason = "...")]`
+for expected lint exceptions and `#[allow(..., reason = "...")]` for conditional
+ones. Clippy's `allow_attributes_without_reason` checks the reasons.
+
 ## Proof and Review
 
 - **Batch proof.** Iterate freely within a slice. Intermediate rounds produce

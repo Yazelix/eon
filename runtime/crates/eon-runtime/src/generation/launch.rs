@@ -105,7 +105,7 @@ impl NamespaceLock {
     }
 
     /// S2b's preparatory owner; public Update will consume it after adoption is implemented.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), allow(dead_code, reason = "prepared for Update adoption"))]
     pub(crate) fn publish_active(
         &self,
         expected: &Identity,

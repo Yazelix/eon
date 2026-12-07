@@ -1,3 +1,8 @@
+#![allow(
+    unused_crate_dependencies,
+    reason = "Serde dependencies belong to the library"
+)]
+
 use std::{env, fs, process::ExitCode};
 
 fn main() -> ExitCode {

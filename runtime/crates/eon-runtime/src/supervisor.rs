@@ -639,7 +639,7 @@ fn window_bar(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one window launch")]
 fn venus_command(
     inputs: &Inputs,
     venus: &Path,
@@ -1267,7 +1267,7 @@ impl Drop for GenerationCleanup<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "take acquired resources")]
 fn supervise(
     inputs: &Inputs,
     settings: WindowSettings,
@@ -1772,7 +1772,7 @@ fn supervise(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "separate lifecycle owners")]
 fn service(
     inputs: &Inputs,
     config: &Path,
@@ -3600,7 +3600,7 @@ fn record_visit(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "coordinate launch and editor")]
 fn apply_session_operation(
     inputs: &Inputs,
     config: &Path,

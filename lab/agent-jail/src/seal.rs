@@ -86,10 +86,10 @@ pub(crate) fn unescape(text: &str) -> String {
 pub fn seal(root: &str, inner: &str) -> Result {
     let uid = rustix::process::getuid().as_raw();
     let gid = rustix::process::getgid().as_raw();
-    // `unshare` is deprecated only because UnshareFlags::FILES can strand
-    // other threads' descriptors; these flags cannot, and init has no
-    // other thread yet.
-    #[allow(deprecated)]
+    #[expect(
+        deprecated,
+        reason = "these unshare flags preserve descriptors and init is single-threaded"
+    )]
     rustix::thread::unshare(
         rustix::thread::UnshareFlags::NEWUSER | rustix::thread::UnshareFlags::NEWNS,
     )

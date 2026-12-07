@@ -48,8 +48,7 @@ pub fn bsd_info(pid: i32, include_zombies: bool) -> io::Result<libc::proc_bsdinf
     }
 }
 
-// Used only by the lifecycle target.
-#[allow(dead_code)]
+#[allow(dead_code, reason = "used only by the lifecycle target")]
 /// CPU seconds of the children this process has reaped. Under nextest, which
 /// runs one test per process, those are the test's own Orbit with its worker
 /// and shell.
@@ -65,9 +64,8 @@ pub fn reaped_children_cpu() -> f64 {
     seconds(usage.ru_utime) + seconds(usage.ru_stime)
 }
 
-// Used only by the real_pty target.
 #[cfg(target_os = "linux")]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "used only by the real_pty target")]
 pub fn seize(child: i32) -> io::Result<()> {
     // SAFETY: PTRACE_SEIZE targets only the test-owned child; address/data
     // are pointer-typed nulls, no Rust memory is accessed or pointer retained.
@@ -86,9 +84,8 @@ pub fn seize(child: i32) -> io::Result<()> {
     }
 }
 
-// Used only by the real_pty target.
 #[cfg(target_os = "macos")]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "used only by the real_pty target")]
 pub fn make_fifo(path: &std::path::Path) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;

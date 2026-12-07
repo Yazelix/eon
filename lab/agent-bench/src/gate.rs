@@ -376,7 +376,10 @@ pub enum AcquireOutcome<S> {
 
 /// Outcome of [`RunGate::poll_queue_acquire`]. Non-`Clone`.
 #[derive(Debug, PartialEq)]
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "grant and slot transfer to the caller together"
+)]
 pub enum QueueAcquireOutcome<S> {
     Granted {
         grant: GateGrant,
@@ -3267,7 +3270,7 @@ fn enter_cooldown_in_state(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "retain hold evidence")]
 fn latch_held_in_state(
     state: &mut SharedGateState,
     notice_dir: &Path,

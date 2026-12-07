@@ -2010,7 +2010,6 @@ impl Renderer {
     }
 
     /// One line of agent sidebar text within the scene's reserved text area.
-    #[allow(clippy::too_many_arguments)]
     fn push_sidebar_line(
         &mut self,
         text: &str,
@@ -2634,7 +2633,6 @@ impl Renderer {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn build_workspace(
         &mut self,
         workspace: &WorkspaceScene,
@@ -3496,7 +3494,7 @@ impl Renderer {
 
     /// Draws one header button: its hover pill, accent while held, focus outline and
     /// ink-centred `glyph`, readable over `background`. `clip` bounds the glyph.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "paint and hit bounds agree")]
     fn push_header_button(
         &mut self,
         rectangles: &mut RectangleBatch,
@@ -3584,7 +3582,7 @@ impl Renderer {
 
     /// Draws a heading's button, which is as tall as its title row: a popup's or the Agents
     /// heading's Hide, or a Stack's Close, as its `glyph` in `color`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "action and paint owners")]
     fn push_heading_button(
         &mut self,
         workspace: &WorkspaceScene,
@@ -3771,7 +3769,6 @@ impl Renderer {
     }
 
     /// A pane's title with its pill, at rest and hovered: (title, identity, fill) inks.
-    #[allow(clippy::too_many_arguments)]
     fn capture_pane_title(
         &mut self,
         first: usize,
@@ -3848,7 +3845,7 @@ impl Renderer {
     }
 
     /// A header button as `push_header_button` draws it, in each visual state.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "hit matches painted bounds")]
     fn capture_button(
         &mut self,
         heading: HeadingTarget,

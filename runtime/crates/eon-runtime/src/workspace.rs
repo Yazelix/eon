@@ -372,7 +372,7 @@ impl WorkspaceSet {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "stage registry and popup")]
     pub(crate) fn registered_pending(
         registry: Option<Registry>,
         registration: Registration,
@@ -440,7 +440,7 @@ impl WorkspaceSet {
         Ok(allowance)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "identity and command owners")]
     fn insert_registered_pending(
         &mut self,
         registration: Registration,
@@ -993,7 +993,6 @@ impl WorkspaceSet {
             .map(|(_, workspace)| workspace.id.as_str())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn edit(
         &mut self,
         request_id: &str,
@@ -1661,7 +1660,7 @@ struct Workspace {
 }
 
 impl Workspace {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "stage pane and paired popup")]
     fn pending(
         registration: Registration,
         ids: &mut IdAllocator,
@@ -1863,7 +1862,6 @@ impl Workspace {
     /// Applies one action. `caller` names the issuing terminal's session, whose
     /// tab and pane replace the active tab and its selection as the implicit
     /// target of pane create, edit and move actions and tab moves.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn dispatch(
         &mut self,
         ids: &mut IdAllocator,
@@ -1931,7 +1929,7 @@ impl Workspace {
         result
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "caller and limits stay explicit")]
     fn apply(
         &mut self,
         ids: &mut IdAllocator,
@@ -2067,7 +2065,6 @@ impl Workspace {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn dispatch_workspace(
         &mut self,
         ids: &mut IdAllocator,
@@ -2112,7 +2109,7 @@ impl Workspace {
     /// column collapsed, unless it is the first pane of a tab without panes.
     /// A `named` target (by a caller or an explicit tab) refuses a dismissal
     /// that would close it rather than let the pane fall to another tab.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "placement and start differ")]
     fn create_pane(
         &mut self,
         ids: &mut IdAllocator,
@@ -2200,7 +2197,7 @@ impl Workspace {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "stage tab and popup together")]
     fn launch_tab(
         &mut self,
         ids: &mut IdAllocator,
@@ -2302,7 +2299,7 @@ impl Workspace {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "carry resolved caller intent")]
     fn invoke_popup(
         &mut self,
         ids: &mut IdAllocator,
@@ -2433,7 +2430,7 @@ impl Workspace {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "caller prepares popup command")]
     fn open_popup(
         &mut self,
         ids: &mut IdAllocator,
@@ -2971,7 +2968,7 @@ impl Workspace {
     }
 
     /// Starts a pane in the selected column, or in a new column right of it.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "commit placement with start")]
     fn start_pane_in(
         &mut self,
         ids: &mut IdAllocator,
@@ -4558,7 +4555,7 @@ fn shortcut_text(shortcut: &eon_workspace_protocol::v51::Shortcut) -> String {
 macro_rules! object {
     ($($(#[$attribute:meta])* $key:ident $(: $value:expr)?),* $(,)?) => {{
         #[derive(::serde::Serialize)]
-        struct Object<$(#[allow(non_camel_case_types)] $key),*> {
+        struct Object<$(#[allow(non_camel_case_types, reason = "generic names match the JSON keys")] $key),*> {
             $($(#[$attribute])* $key: $key),*
         }
         Object { $($key $(: $value)?),* }

@@ -1,4 +1,4 @@
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "the test needs native child-process probes")]
 #[path = "support/process.rs"]
 mod native_process;
 

@@ -26,8 +26,13 @@ zbus = { version = "=5.19.0", default-features = false, features = ["async-io", 
 eon-test-support = { path = "../../../eon/crates/eon-test-support" }
 
 [lints.rust]
+unused_crate_dependencies = "warn"
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 
 [lints.clippy]
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
 undocumented_unsafe_blocks = "deny"

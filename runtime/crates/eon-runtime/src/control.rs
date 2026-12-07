@@ -83,8 +83,10 @@ impl EndpointFailure {
     }
 }
 
-// Snapshot payloads are already heap-owned; keep the direct value API.
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "snapshot payloads are already heap-owned"
+)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) enum ControlResponse {
     Workspace(Response),
@@ -102,7 +104,10 @@ pub(super) enum Incoming {
 /// What the supervisor does with a request: reply and close the connection,
 /// shutting down after a stopping reply, or keep the connection for an
 /// event subscription (EON-C39).
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the supervisor sends the reply by value"
+)]
 pub(super) enum Dispatched {
     Reply(ControlResponse, bool),
     /// The answer to a Reserved Stop, in its own framing.
@@ -1187,8 +1192,7 @@ pub(super) fn write_reply(stream: &mut UnixStream, reply: &[u8], deadline: Insta
 /// Reads one request. The Reserved Stop is recognised before any version
 /// check and answered in its own framing, whatever this build's EONW
 /// (EON-C11).
-// The error is the one reply the connection gets, so it is not boxed.
-#[allow(clippy::result_large_err)]
+#[expect(clippy::result_large_err, reason = "the error becomes the only reply")]
 fn read_incoming(stream: &mut impl Source, deadline: Instant) -> Result<Incoming, Dispatched> {
     let incomplete = |error| {
         failure(
