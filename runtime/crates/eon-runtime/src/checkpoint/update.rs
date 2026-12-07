@@ -15,9 +15,10 @@
 //! representation or meaning changes, independently of EONW; a change to the
 //! Orbit management ProgramRecord encoding, which attention records reuse,
 //! counts. Update accepts every schema from `SCHEMA_FLOOR`, the schema of the
-//! preceding release, through `SCHEMA`. Every field below arrived at schema 1;
-//! a later field reads as `if schema >= N { read } else { neutral value }`,
-//! with the neutral value justified beside it, and a change of meaning needs a
+//! preceding release, through `SCHEMA`. Every field below arrived at schema 1
+//! except `AttentionTerminal::trust` and `AttentionTerminal::trust_quiet`,
+//! which arrived at schema 2; a later field reads as `if schema >= N { read }
+//! else { neutral value }`, with the neutral value justified beside it, and a
 //! typed conversion. Each supported schema keeps one committed byte fixture. A
 //! release moves the floor to its own schema and drops the older fixtures.
 //! Crash recovery never opts into this window.
@@ -33,13 +34,14 @@ use eon_workspace_protocol::v51::{
 };
 use orbit_protocol::management::{
     self, Foreground, MAX_ID_BYTES, MAX_MESSAGE_BYTES, MAX_PROGRAM_RECORDS,
-    MAX_TERMINAL_TITLE_BYTES, ProgramProcesses, ProgramRecord, ProgramStatus, ServerMessage,
+    MAX_TERMINAL_TITLE_BYTES, ProgramKind, ProgramProcesses, ProgramRecord, ProgramState,
+    ProgramStatus, ServerMessage,
 };
 use std::collections::{HashMap, HashSet};
 
 pub(crate) const SECTION: &str = "update";
 /// The carried-state schema this build writes.
-pub(crate) const SCHEMA: u16 = 1;
+pub(crate) const SCHEMA: u16 = 2;
 /// The oldest schema this build admits: the preceding release's.
 pub(crate) const SCHEMA_FLOOR: u16 = 1;
 /// No age or due distance exceeds about 146 years, so a restore adding the
@@ -184,6 +186,14 @@ pub(crate) struct AttentionTerminal {
     pub name: String,
     pub records: Vec<AttentionRecord>,
     pub omitted: Vec<AttentionRecord>,
+    pub replied_age_ns: u64,
+    pub trust: Option<AttentionTrust>,
+    pub trust_quiet: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AttentionTrust {
+    pub record: AttentionRecord,
     pub replied_age_ns: u64,
 }
 
@@ -635,7 +645,7 @@ impl Update {
             })
         })?;
         let attention = if input.boolean()? {
-            Some(Attention::read(&mut input)?)
+            Some(Attention::read(&mut input, schema)?)
         } else {
             None
         };
@@ -788,9 +798,11 @@ impl Attention {
         out.u64(self.epoch_wall_ms)
     }
 
-    fn read(input: &mut Decoder<'_>) -> Result<Self> {
+    fn read(input: &mut Decoder<'_>, schema: u16) -> Result<Self> {
         Ok(Self {
-            terminals: input.list("attention terminals", MAX_SESSIONS, AttentionTerminal::read)?,
+            terminals: input.list("attention terminals", MAX_SESSIONS, |input| {
+                AttentionTerminal::read(input, schema)
+            })?,
             recovered: input.list("recovered runs", MAX_SESSIONS, |input| {
                 Ok(Recovered {
                     run_id: input.text("run id", MAX_ID_BYTES)?,
@@ -829,13 +841,21 @@ impl AttentionTerminal {
             if !created.insert(record.record.created) {
                 return Err(Error::Invalid("duplicate attention record"));
             }
-            if read_record_frame(&record_frame(&record.record)?)? != record.record {
-                return Err(Error::Invalid("attention record"));
+            validate_record(record)?;
+        }
+        if self.trust_quiet && (self.count != 0 || self.trust.is_some()) {
+            return Err(Error::Invalid("attention trust"));
+        }
+        if let Some(trust) = &self.trust {
+            if self.count != 0
+                || trust.record.record.state != ProgramState::Blocked
+                || trust.record.record.kind != Some(ProgramKind::Permission)
+                || trust.record.raise.is_some()
+            {
+                return Err(Error::Invalid("attention trust"));
             }
-            stamp(record.changed_age_ns)?;
-            if let Some(raise) = record.raise {
-                stamp(raise.age_ns)?;
-            }
+            validate_record(&trust.record)?;
+            stamp(trust.replied_age_ns)?;
         }
         Ok(())
     }
@@ -853,23 +873,18 @@ impl AttentionTerminal {
         })?;
         out.text(&self.name)?;
         for records in [&self.records, &self.omitted] {
-            out.list(records, |out, record| {
-                out.blob(&record_frame(&record.record)?)?;
-                out.u64(record.changed_age_ns)?;
-                out.u8(u8::from(record.raise.is_some()))?;
-                if let Some(raise) = record.raise {
-                    out.u64(raise.age_ns)?;
-                    out.u64(raise.changed)?;
-                    out.u8(u8::from(raise.seen))?;
-                    out.u8(u8::from(raise.notified))?;
-                }
-                out.u8(u8::from(record.blocked_notified))
-            })?;
+            out.list(records, write_record)?;
         }
-        out.u64(self.replied_age_ns)
+        out.u64(self.replied_age_ns)?;
+        out.u8(u8::from(self.trust.is_some()))?;
+        if let Some(trust) = &self.trust {
+            write_record(out, &trust.record)?;
+            out.u64(trust.replied_age_ns)?;
+        }
+        out.u8(u8::from(self.trust_quiet))
     }
 
-    fn read(input: &mut Decoder<'_>) -> Result<Self> {
+    fn read(input: &mut Decoder<'_>, schema: u16) -> Result<Self> {
         let terminal = input.text("terminal id", MAX_ID_BYTES)?;
         let run_id = input.text("run id", MAX_ID_BYTES)?;
         let update = input.u64()?;
@@ -886,6 +901,23 @@ impl AttentionTerminal {
             .to_owned();
         let records = input.list("attention records", MAX_PROGRAM_RECORDS.into(), read_record)?;
         let omitted = input.list("omitted records", MAX_PROGRAM_RECORDS.into(), read_record)?;
+        let replied_age_ns = input.u64()?;
+        // Schema 1 predates startup trust-dialog tracking; absent trust and
+        // unquiet recovery are neutral because schema-1 builds neither tracked
+        // dialogs nor deferred a visible-sample quiet baseline.
+        let (trust, trust_quiet) = if schema >= 2 {
+            let trust = if input.boolean()? {
+                Some(AttentionTrust {
+                    record: read_record(input)?,
+                    replied_age_ns: input.u64()?,
+                })
+            } else {
+                None
+            };
+            (trust, input.boolean()?)
+        } else {
+            (None, false)
+        };
         Ok(Self {
             terminal,
             run_id,
@@ -896,9 +928,35 @@ impl AttentionTerminal {
             name,
             records,
             omitted,
-            replied_age_ns: input.u64()?,
+            replied_age_ns,
+            trust,
+            trust_quiet,
         })
     }
+}
+
+fn validate_record(record: &AttentionRecord) -> Result<()> {
+    if read_record_frame(&record_frame(&record.record)?)? != record.record {
+        return Err(Error::Invalid("attention record"));
+    }
+    stamp(record.changed_age_ns)?;
+    if let Some(raise) = record.raise {
+        stamp(raise.age_ns)?;
+    }
+    Ok(())
+}
+
+fn write_record(out: &mut Encoder, record: &AttentionRecord) -> Result<()> {
+    out.blob(&record_frame(&record.record)?)?;
+    out.u64(record.changed_age_ns)?;
+    out.u8(u8::from(record.raise.is_some()))?;
+    if let Some(raise) = record.raise {
+        out.u64(raise.age_ns)?;
+        out.u64(raise.changed)?;
+        out.u8(u8::from(raise.seen))?;
+        out.u8(u8::from(raise.notified))?;
+    }
+    out.u8(u8::from(record.blocked_notified))
 }
 
 fn read_record(input: &mut Decoder<'_>) -> Result<AttentionRecord> {

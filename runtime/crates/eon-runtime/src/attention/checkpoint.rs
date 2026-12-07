@@ -9,10 +9,12 @@
     )
 )]
 
-use super::{Attention, NoticeDispatch, PendingNotices, Raise, Record, Terminal};
+use super::{Attention, NoticeDispatch, PendingNotices, Raise, Record, Terminal, TrustState};
 use crate::checkpoint::{
     Error, Result,
-    update::{self, AttentionRecord, AttentionTerminal, MAX_STAMP_NS, Recovered, Slot},
+    update::{
+        self, AttentionRecord, AttentionTerminal, AttentionTrust, MAX_STAMP_NS, Recovered, Slot,
+    },
 };
 use std::{
     sync::atomic::Ordering::Relaxed,
@@ -55,28 +57,26 @@ impl Attention {
             }) {
                 return Err(Error::Unsettled("a desktop notice is still queued"));
             }
-            let records = |records: &[Record]| -> Result<Vec<AttentionRecord>> {
-                records
-                    .iter()
-                    .map(|record| {
-                        Ok(AttentionRecord {
-                            record: record.record.clone(),
-                            changed_age_ns: age(record.changed_at)?,
-                            raise: record
-                                .raise
-                                .map(|raise| {
-                                    Ok::<_, Error>(update::Raise {
-                                        age_ns: age(raise.at)?,
-                                        changed: raise.changed,
-                                        seen: raise.seen,
-                                        notified: raise.notified,
-                                    })
-                                })
-                                .transpose()?,
-                            blocked_notified: record.blocked_notified,
+            let encode_record = |record: &Record| -> Result<AttentionRecord> {
+                Ok(AttentionRecord {
+                    record: record.record.clone(),
+                    changed_age_ns: age(record.changed_at)?,
+                    raise: record
+                        .raise
+                        .map(|raise| {
+                            Ok::<_, Error>(update::Raise {
+                                age_ns: age(raise.at)?,
+                                changed: raise.changed,
+                                seen: raise.seen,
+                                notified: raise.notified,
+                            })
                         })
-                    })
-                    .collect()
+                        .transpose()?,
+                    blocked_notified: record.blocked_notified,
+                })
+            };
+            let records = |list: &[Record]| -> Result<Vec<AttentionRecord>> {
+                list.iter().map(&encode_record).collect()
             };
             terminals.push(AttentionTerminal {
                 terminal: terminal.session.clone(),
@@ -89,6 +89,17 @@ impl Attention {
                 records: records(&terminal.records)?,
                 omitted: records(&terminal.omitted)?,
                 replied_age_ns: age(terminal.replied)?,
+                trust: terminal
+                    .trust
+                    .as_ref()
+                    .map(|trust| {
+                        Ok::<_, Error>(AttentionTrust {
+                            record: encode_record(&trust.record)?,
+                            replied_age_ns: age(trust.replied)?,
+                        })
+                    })
+                    .transpose()?,
+                trust_quiet: terminal.trust_quiet,
             });
         }
         let mut recovered = Vec::with_capacity(self.recovered.len());
@@ -134,28 +145,26 @@ impl Attention {
                 .and_then(|age| now.checked_sub(age))
                 .ok_or(out_of_range.clone())
         };
-        let records = |records: &[AttentionRecord]| -> Result<Vec<Record>> {
-            records
-                .iter()
-                .map(|record| {
-                    Ok(Record {
-                        record: record.record.clone(),
-                        changed_at: at(record.changed_age_ns)?,
-                        raise: record
-                            .raise
-                            .map(|raise| {
-                                Ok::<_, Error>(Raise {
-                                    at: at(raise.age_ns)?,
-                                    changed: raise.changed,
-                                    seen: raise.seen,
-                                    notified: raise.notified,
-                                })
-                            })
-                            .transpose()?,
-                        blocked_notified: record.blocked_notified,
+        let decode_record = |record: &AttentionRecord| -> Result<Record> {
+            Ok(Record {
+                record: record.record.clone(),
+                changed_at: at(record.changed_age_ns)?,
+                raise: record
+                    .raise
+                    .map(|raise| {
+                        Ok::<_, Error>(Raise {
+                            at: at(raise.age_ns)?,
+                            changed: raise.changed,
+                            seen: raise.seen,
+                            notified: raise.notified,
+                        })
                     })
-                })
-                .collect()
+                    .transpose()?,
+                blocked_notified: record.blocked_notified,
+            })
+        };
+        let records = |list: &[AttentionRecord]| -> Result<Vec<Record>> {
+            list.iter().map(&decode_record).collect()
         };
         let terminals = saved
             .terminals
@@ -173,6 +182,18 @@ impl Attention {
                     omitted: records(&terminal.omitted)?,
                     notices: PendingNotices::default(),
                     replied: at(terminal.replied_age_ns)?,
+                    trust: terminal
+                        .trust
+                        .as_ref()
+                        .map(|trust| {
+                            Ok::<_, Error>(TrustState {
+                                record: decode_record(&trust.record)?,
+                                replied: at(trust.replied_age_ns)?,
+                            })
+                        })
+                        .transpose()?,
+                    next_trust_probe: now,
+                    trust_quiet: terminal.trust_quiet,
                 })
             })
             .collect::<Result<_>>()?;

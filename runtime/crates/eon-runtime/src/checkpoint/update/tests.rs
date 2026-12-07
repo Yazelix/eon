@@ -286,6 +286,8 @@ fn fixture() -> (Core, Update) {
                         blocked_notified: false,
                     }],
                     replied_age_ns: 500_000_000,
+                    trust: None,
+                    trust_quiet: false,
                 },
                 AttentionTerminal {
                     terminal: "terminal-9".into(),
@@ -298,6 +300,30 @@ fn fixture() -> (Core, Update) {
                     records: vec![],
                     omitted: vec![],
                     replied_age_ns: 0,
+                    trust: Some(AttentionTrust {
+                        record: AttentionRecord {
+                            record: ProgramRecord {
+                                id: String::new(),
+                                state: ProgramState::Blocked,
+                                kind: Some(ProgramKind::Permission),
+                                progress: None,
+                                app: "claude-code".into(),
+                                title: "Trust this folder?".into(),
+                                message: "Confirm folder trust".into(),
+                                updated: 0,
+                                created: 0,
+                                changed: 0,
+                                previous: None,
+                                updated_age_ms: 0,
+                                changed_age_ms: 0,
+                            },
+                            changed_age_ns: 1_500_000_000,
+                            raise: None,
+                            blocked_notified: true,
+                        },
+                        replied_age_ns: 250_000_000,
+                    }),
+                    trust_quiet: false,
                 },
             ],
             recovered: vec![
@@ -415,16 +441,23 @@ fn attention(update: &mut Update) -> &mut Attention {
 }
 
 #[test]
-fn update_schema_1_fixture_decodes_and_encodes_exactly() {
-    // Committed bytes, never rewritten by a test: an older build's checkpoint.
-    let bytes = include_bytes!("update-schema-1.eonr");
+fn update_schema_1_fixture_decodes_with_no_trust_and_schema_2_round_trips() {
+    // Committed bytes, never rewritten by a test: older and current checkpoints.
     let (core, update) = fixture();
-    let (checkpoint, decoded) = decode(bytes, &scope()).unwrap();
-    assert_eq!((checkpoint.core.clone(), decoded.clone()), (core, update));
+    let mut v1_expected = update.clone();
+    attention(&mut v1_expected).terminals[1].trust = None;
+    let (v1_cp, v1_dec) = decode(include_bytes!("update-schema-1.eonr"), &scope()).unwrap();
     assert_eq!(
-        encode(header(), checkpoint.core, &decoded, vec![]).unwrap(),
-        bytes
+        (v1_cp.core.clone(), v1_dec.clone()),
+        (core.clone(), v1_expected)
     );
+    let reencoded = encode(header(), v1_cp.core, &v1_dec, vec![]).unwrap();
+    assert_eq!(decode(&reencoded, &scope()).unwrap().1, v1_dec);
+
+    let v2 = include_bytes!("update-schema-2.eonr");
+    let (v2_cp, v2_dec) = decode(v2, &scope()).unwrap();
+    assert_eq!((v2_cp.core.clone(), v2_dec.clone()), (core, update));
+    assert_eq!(encode(header(), v2_cp.core, &v2_dec, vec![]).unwrap(), v2);
 }
 
 #[test]
@@ -492,17 +525,17 @@ fn update_section_framing_refuses_missing_optional_trailing_and_bad_tags() {
 
 #[test]
 fn update_schema_window_admits_only_floor_through_current_with_a_reason() {
-    assert_eq!((SCHEMA_FLOOR, SCHEMA), (1, 1));
-    for found in [0, 2, u16::MAX] {
+    assert_eq!((SCHEMA_FLOOR, SCHEMA), (1, 2));
+    for found in [0, 3, u16::MAX] {
         let mut bytes = payload();
         bytes[..2].copy_from_slice(&found.to_le_bytes());
         let error = Error::UnsupportedUpdateSchema {
             found,
             floor: 1,
-            current: 1,
+            current: 2,
         };
         assert!(error.to_string().contains(&format!(
-            "schema {found}: this build accepts schemas 1 through 1"
+            "schema {found}: this build accepts schemas 1 through 2"
         )));
         assert!(error.to_string().contains("by hand"));
         red_payload(error, bytes);
@@ -1043,6 +1076,33 @@ fn update_attention_references_and_counts() {
     red(invalid("attention record"), |_, u| {
         attention(u).terminals[0].records[0].record.progress = Some(101)
     });
+    let bad_trust: [fn(&mut Attention); 6] = [
+        |a| a.terminals[0].trust = a.terminals[1].trust.clone(),
+        |a| {
+            let r = &mut a.terminals[1].trust.as_mut().unwrap().record.record;
+            (r.state, r.kind) = (ProgramState::Working, None);
+        },
+        |a| a.terminals[1].trust.as_mut().unwrap().record.record.kind = Some(ProgramKind::Question),
+        |a| {
+            a.terminals[1].trust.as_mut().unwrap().record.raise = Some(Raise {
+                age_ns: 0,
+                changed: 1,
+                seen: false,
+                notified: false,
+            });
+        },
+        |a| a.terminals[0].trust_quiet = true,
+        |a| a.terminals[1].trust_quiet = true,
+    ];
+    for mutate in bad_trust {
+        red(invalid("attention trust"), |_, u| mutate(attention(u)));
+    }
+    green(|_, u| {
+        (
+            attention(u).terminals[1].trust,
+            attention(u).terminals[1].trust_quiet,
+        ) = (None, true)
+    });
     green(|_, u| attention(u).terminals[1].name = "t".repeat(64));
     green(|_, u| u.attention = None);
 }
@@ -1117,10 +1177,12 @@ fn update_attention_record_frames_are_canonical() {
 
 #[test]
 fn update_stamps_are_bounded_on_every_field() {
-    let fields: [fn(&mut Attention); 5] = [
+    let fields: [fn(&mut Attention); 7] = [
         |a| a.terminals[0].records[0].changed_age_ns = MAX_STAMP_NS + 1,
         |a| a.terminals[0].records[0].raise.as_mut().unwrap().age_ns = MAX_STAMP_NS + 1,
         |a| a.terminals[0].replied_age_ns = MAX_STAMP_NS + 1,
+        |a| a.terminals[1].trust.as_mut().unwrap().record.changed_age_ns = MAX_STAMP_NS + 1,
+        |a| a.terminals[1].trust.as_mut().unwrap().replied_age_ns = MAX_STAMP_NS + 1,
         |a| a.epoch_age_ns = MAX_STAMP_NS + 1,
         |a| a.next_poll_due_ns = MAX_STAMP_NS + 1,
     ];

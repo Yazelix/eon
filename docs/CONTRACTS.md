@@ -5696,6 +5696,11 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   `eon-cq38r`: `SetSidebar` and disabled-sidebar action rules on EONW v39.
   Amended on 2026-11-19 (approved by eon-lead) by `eon-2kvr.2`:
   desktop notifications and sound hints for eligible attention episodes.
+  Amended on 2026-12-07 (approved by Lucca via eon-desk 00:33 BRT, and by
+  eon-desk under Lucca's delegation 10:51 BRT) by `eon-3872z`: startup
+  folder-trust and `--add-dir` dialog classification while no OSC 7501 record
+  exists, and the `ORB-C4` synchronized-output watchdog note for in-flight
+  `ReadVisible` probes.
 - **Consumer:** One person supervising coding agents across the tabs and sessions (EON-C33)
   of one full-Eon window.
   eonbase has no poller and no sidebar; its `sidebar` is `Off`.
@@ -5713,13 +5718,17 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
       never a pending tab's pair.
     - It polls peers concurrently, each with a 250 ms deadline.
     - Each lease has exactly one reader and at most one request in flight. The EOF probe and
-      Stop first drain or await an in-flight `ProgramStatus` reply, so no reply is ever read as
-      an unsolicited or stop result.
+      Stop first drain or await an in-flight `ProgramStatus` or `ReadVisible` reply, so no reply
+      is ever read as an unsolicited or stop result.
     - Replies are tagged by type, so a late reply can never be mistaken for a Stop result.
     - A slow poll never drops or replaces a lease.
-    - A Stop or EOF probe that waits for an in-flight reply is delayed by Orbit's answer time:
-      normally well under 250 ms, and at most two worker exchanges plus host turn scheduling.
-      There is no new failure path. `eon-agent-sidebar-yx8.10` asserts this under PTY load.
+    - A Stop or EOF probe that waits for an in-flight `ProgramStatus` reply is delayed by Orbit's
+      answer time: normally well under 250 ms, and at most two worker exchanges plus host turn
+      scheduling (`eon-agent-sidebar-yx8.10` asserts this under PTY load). An in-flight `ORB-C17`
+      `ReadVisible` probe for the four approved startup trust dialogs obeys Orbit's `ORB-C4`
+      synchronized-output watchdog (at most 1 s while DEC 2026 synchronized output is held open)
+      and stays within Stop's deadline (`sessions::tests::stop_drains_attention_visible_probe_under_held_sync_output`).
+      There is no new failure path.
     - A Busy refusal counts as a missed poll deadline.
     - A peer that misses the poll deadline only goes stale. Its lease stays as it is.
     - A lease with a Stop pending is not polled.
@@ -5755,13 +5764,40 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
 
     | State | Source |
     | --- | --- |
-    | needs input | `blocked`, with its `kind` |
+    | needs input | `blocked`, with its `kind`; or, while no OSC 7501 record exists, one of the four approved startup trust dialogs below (`kind = permission`) |
     | error | `error` whose raise is unseen |
     | finished | `done`, or a raised `idle`, whose raise is unseen |
     | working | `working`, with `progress` |
     | background | `done` or `idle` with counted background processes other than validated supported infrastructure (ORB-C15) |
     | idle | any other `idle`; or `done`/`error`/raised `idle` whose raise has been seen |
     | unavailable | an Agent popup with no records |
+
+    While a terminal holds no OSC 7501 record (`count = 0`), is neither an idle
+    default shell (`foreground = child`) nor an idle-only popup (`files`, `git`),
+    Runtime probes `ORB-C17` visible text for exactly four startup folder-trust
+    and add-directory dialogs and normalizes a match to `needs input` with
+    `kind = permission`:
+
+    1. Claude Code `--add-dir` (`Adding a new directory:`, choices `Yes, add it`
+       and `No, exit`, footer `Enter to confirm` … `Esc to cancel`,
+       `app = "claude-code"`);
+    2. Claude Code folder-trust (`Quick safety check:`, choices
+       `Yes, I trust this folder` and `No, exit`, footer `Enter to confirm` …
+       `Esc to cancel`, `app = "claude-code"`);
+    3. Codex folder-trust (`Trust this folder? Codex`, choices
+       `Trust and continue` and `Back to Agent Command Center`, footer
+       `enter continue` … `esc back`, `app = "codex"`); and
+    4. Antigravity folder-trust (`Do you trust the contents of this project?`,
+       choices `Yes, I trust this folder` and `No, exit`, footer
+       `↑/↓ Navigate` … `enter Confirm`, `app = "antigravity"`).
+
+    A dialog match requires the key-hint footer as the last non-empty,
+    non-border line of the visible viewport, so editors and pagers (such as `hx`
+    or `less`) showing the same text stay `attention = none`. It yields
+    immediately without raising a `finished` when any OSC 7501 record arrives
+    (`idle` included), when a later visible read no longer matches, or when a
+    default shell regains foreground. Any later dialog kind requires its own
+    contract approval.
 
     Background applies to a done or idle record when its terminal has counted
     background processes other than validated supported agent infrastructure.
@@ -6002,8 +6038,12 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
 - **Important failures:**
   - **No attention.** Before its first good reply, a peer gives no attention. A terminal without
     records also gives none, except an Agent popup, which gives unavailable, including before its
-    first good reply. After the first good
-    reply, slowness only makes a peer stale. The poller never guesses a state.
+    first good reply, and the four approved startup folder-trust and add-directory dialogs under
+    Normalization, active only while no OSC 7501 record exists. After the first good reply,
+    slowness only makes a peer stale; while a startup trust dialog is active, its staleness
+    tracks the last successful `ReadVisible` reply independently of `ProgramStatus` replies.
+    For every other state and condition, the poller never guesses a state: the four named
+    startup trust dialogs while no OSC 7501 record exists are the sole exception.
   - **Failures stay contained.** A poll failure never blocks Inspect or actions. It delays Stop
     by at most Orbit's answer time for one in-flight request (see Polling).
   - **Removed targets.** A removed pane or popup's records disappear with it.
@@ -6070,15 +6110,21 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     and delivery policy, and `[sidebar]` and `[attention]` configuration.
   - **Orbit** owns the records, their neutral facts and the terminal title.
   - **Venus** owns presentation and hiding for width (VEN-C30).
-- **Consumes:** ORB-C15, ORB-C13 generation 8, EON-C8 topology and, on
+- **Consumes:** ORB-C15, ORB-C17 (`ReadVisible`, solely for the four approved
+  startup trust dialogs), ORB-C13 generation 8, EON-C8 topology and, on
   Linux, its notice worker and the freedesktop Notifications service.
   EON-C10 carries requests and responses over current EONW. EON-C39 exposes
   a stream of attention state changes.
 - **Boundary:**
   - no hooks and no edits to agent configuration;
-  - no screen, transcript or provider-state parsing; Runtime recognizes only
-    the process roles listed above and passes `app` and `name` through unchanged;
-    Venus maps `app` for display (VEN-C30);
+  - no transcript or provider-state parsing, and no screen parsing except the
+    four approved startup folder-trust and add-directory dialogs under
+    Normalization (any later dialog kind requires its own contract approval);
+    Runtime recognizes only the process roles and four startup trust dialogs
+    listed above and passes OSC 7501 `app` and `name` through unchanged,
+    setting `app` (`claude-code`, `codex`, or `antigravity`) and fixed
+    `title`/`msg` labels on synthetic records for those four dialogs; Venus
+    maps `app` for display (VEN-C30);
   - desktop notifications and sound follow the policy above. It includes
     no per-state switches, notice actions, click-to-jump or sound picker;
   - no agent launching, orchestration or worktrees;

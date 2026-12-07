@@ -56,10 +56,10 @@ impl Worker {
     }
 
     /// A worker that samples nothing: its results are what the returned
-    /// sender delivers.
+    /// sender delivers; holding the third value keeps `submit` open.
     #[cfg(test)]
-    pub(super) fn manual() -> (Self, SyncSender<(u64, bool)>) {
-        let (sender, _) = mpsc::sync_channel(16);
+    pub(super) fn manual() -> (Self, SyncSender<(u64, bool)>, Box<dyn std::any::Any>) {
+        let (sender, jobs) = mpsc::sync_channel(16);
         let (results, receiver) = mpsc::sync_channel(16);
         (
             Self {
@@ -69,6 +69,7 @@ impl Worker {
                 parked: false,
             },
             results,
+            Box::new(jobs),
         )
     }
 

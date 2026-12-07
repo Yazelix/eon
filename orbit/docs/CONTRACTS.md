@@ -1792,7 +1792,8 @@ superseded preview (ORB-C8).
 
 - **Status:** Proved
 - **Consumer:** The one validated management lease holder (ORB-C13); in Eon,
-  Eon Runtime acting for `eon pane read`.
+  Eon Runtime acting for `eon pane read` and `EON-C31` startup trust-dialog
+  checks.
 - **Trigger:** The lease holder sends one management `ReadVisible` or
   `ReadHistory` request.
 - **Result:**
@@ -1920,6 +1921,7 @@ superseded preview (ORB-C8).
         [`requests_and_view_follow_their_contracts`](../LAWS.bend)
         (`orbit-laws`), which cover both reads
   - Amended on 2026-12-01 (approved by eon-desk, items 15 and 16) by `eon-28737`: framing failures and raw directory bytes.
+  - Amended on 2026-12-07 (approved by eon-desk under Lucca's delegation 10:51 BRT) by `eon-3872z`: Eon Runtime startup trust-dialog check listed as an `ORB-C17` consumer.
 
 ## Focused terminal conformance corpus
 

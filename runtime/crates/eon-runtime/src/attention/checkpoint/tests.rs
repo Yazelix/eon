@@ -56,6 +56,9 @@ pub(crate) fn seeded(now: Instant, terminals: &[(&str, &str)]) -> Attention {
             }],
             notices: PendingNotices::default(),
             replied: now - 100 * MS,
+            trust: None,
+            next_trust_probe: now,
+            trust_quiet: false,
         });
     }
     if let Some((_, run)) = terminals.first() {
@@ -301,4 +304,78 @@ fn restore_refuses_times_it_cannot_represent() {
         Attention::restore(&far, ceiling, Duration::ZERO).map(|_| ()),
         out_of_range
     );
+}
+
+#[test]
+fn active_consumed_trust_dialog_survives_checkpoint_round_trip() {
+    use super::super::{
+        targets,
+        tests::{notifications, other_status, snapshot, status, tab},
+        trust::tests::CLAUDE_FOLDER_TRUST as DIALOG,
+    };
+    let (now, runs, (elapsed, later)) = (
+        Instant::now(),
+        runs(),
+        (200 * MS, Instant::now() + 5000 * MS),
+    );
+    let tabs = vec![tab("t", &["terminal-1", "terminal-2"], &[], None)];
+    let ws = [snapshot("t", tabs)];
+    let (targets, _) = targets(&ws);
+    let empty = |a: &mut Attention, at| {
+        let s = other_status(1, Vec::new());
+        a.apply(&targets, "terminal-1", "run-1", s, at);
+    };
+    let vis = |a: &mut Attention, txt: &str, at| {
+        a.apply_visible(&targets, "terminal-1", "run-1", false, txt, at)
+    };
+    let mut src = Attention::new(true);
+    src.epoch = (now - 2000 * MS, 1_700_000_000_000);
+    empty(&mut src, now - 500 * MS);
+    vis(&mut src, DIALOG, now - 400 * MS);
+    let mut b = record(1, ProgramState::Blocked);
+    b.kind = Some(orbit_protocol::management::ProgramKind::Permission);
+    b.changed_age_ms = 0;
+    let s2 = status(1, vec![b]);
+    src.apply(&targets, "terminal-2", "run-2", s2, now - 100 * MS);
+    assert_eq!(notifications(&mut src, &targets).len(), 2);
+    let saved = src.checkpoint(now, &slots(&runs)).unwrap();
+    let mut res = Attention::restore(&saved, later, elapsed).unwrap();
+    let exp = later - elapsed - 400 * MS;
+    let t = res.terminals[0].trust.as_ref().unwrap();
+    assert_eq!((t.record.changed_at, t.replied), (exp, exp));
+    assert!(t.record.blocked_notified);
+    let mut shown = ws[0].clone();
+    res.present(&mut shown, &ws, false, later);
+    let q = &shown.attention_queue;
+    assert_eq!(q[0].target, "pane-terminal-1");
+    assert_eq!(q[1].target, "pane-terminal-2");
+    assert!(notifications(&mut res, &targets).is_empty());
+    vis(&mut res, DIALOG, later + 50 * MS);
+    let a = res.terminals[0].trust.as_ref().unwrap();
+    assert_eq!((a.record.changed_at, a.replied), (exp, later + 50 * MS));
+    assert!(a.record.blocked_notified && notifications(&mut res, &targets).is_empty());
+    let sets: [fn(&mut Attention, Instant); 2] = [
+        |a, at| a.terminals[0].trust.as_mut().unwrap().record.changed_at = at,
+        |a, at| a.terminals[0].trust.as_mut().unwrap().replied = at,
+    ];
+    for set in sets {
+        let mut bad = Attention::restore(&saved, now, Duration::ZERO).unwrap();
+        set(&mut bad, now + MS);
+        unsettled(&bad, now, "an attention time lies after the capture");
+    }
+    // Update cutover between first empty status reply and first ReadVisible preserves trust_quiet.
+    let mut rec = Attention::new(true);
+    rec.epoch = (now - 2000 * MS, 1_700_000_000_000);
+    rec.recover("run-1");
+    empty(&mut rec, now - 100 * MS);
+    let sq = rec.checkpoint(now, &slots(&runs)).unwrap();
+    assert!(sq.terminals[0].trust.is_none() && sq.terminals[0].trust_quiet);
+    let mut rq = Attention::restore(&sq, later, elapsed).unwrap();
+    assert!(rq.terminals[0].trust_quiet);
+    vis(&mut rq, DIALOG, later + 50 * MS);
+    assert!(rq.terminals[0].trust.is_some() && !rq.terminals[0].trust_quiet);
+    assert!(notifications(&mut rq, &targets).is_empty());
+    vis(&mut rq, "prompt\n", later + 100 * MS);
+    vis(&mut rq, DIALOG, later + 150 * MS);
+    assert_eq!(notifications(&mut rq, &targets).len(), 1);
 }

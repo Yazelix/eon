@@ -10,6 +10,12 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Startup folder-trust and `--add-dir` prompts from Claude Code, Codex, and
+  Antigravity now surface as `needs-input` (`permission`) across the sidebar,
+  `Alt+Q` inbox, `Alt+G` attention walk, and Linux desktop notices while the
+  terminal holds no OSC 7501 record, yielding immediately to any OSC 7501
+  status or on the next visible check once dismissed while editors and pagers
+  showing the same text stay unaffected (`eon-3872z`, EON-C31).
 - `eon agent --help` ends with a status line: `eon agent` and `agent.toml` are
   a Linux preview whose commands, flags, output and keys may change in any
   release, and Boat slot routing is experimental (`eon-nutr6`, EON-C40).

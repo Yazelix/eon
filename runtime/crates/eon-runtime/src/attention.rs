@@ -4,8 +4,9 @@
 //! meaning.
 
 mod helpers;
+mod trust;
 
-use super::sessions::{self, ProgramStatusRead, RunningSession};
+use super::sessions::{self, ProgramStatusRead, RunningSession, VisibleRead};
 use eon_workspace_protocol::v51::{
     self as eonw, Action, AttentionKind, AttentionRecord, AttentionState as State, Sidebar,
     Snapshot,
@@ -28,6 +29,8 @@ use std::{
 /// At most 2 Hz.
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const POLL_DEADLINE: Duration = Duration::from_millis(250);
+/// Negative trust-dialog reprobes run at most 1 Hz per eligible terminal.
+const TRUST_REPROBE_INTERVAL: Duration = Duration::from_secs(1);
 pub(super) const STALE_AFTER: Duration = Duration::from_secs(3);
 const AGENT_ENTRY: &str = "agent";
 /// Popups whose work is short and rare, so they never count busy (EON-C11).
@@ -214,6 +217,13 @@ impl Record {
     }
 }
 
+/// Active startup trust dialog detected from ORB-C17 visible text, with its own
+/// freshness instant independent of `ProgramStatus` replies (EON-C31).
+struct TrustState {
+    record: Record,
+    replied: Instant,
+}
+
 /// One terminal's last good reply.
 struct Terminal {
     session: String,
@@ -232,6 +242,9 @@ struct Terminal {
     omitted: Vec<Record>,
     notices: PendingNotices,
     replied: Instant,
+    trust: Option<TrustState>,
+    next_trust_probe: Instant,
+    trust_quiet: bool,
 }
 
 impl Terminal {
@@ -246,8 +259,24 @@ impl Terminal {
             && now.duration_since(self.replied) < STALE_AFTER
             && self.most_urgent().map_or_else(
                 || default_shell && self.idle_at(now),
-                |(_, state, _)| state == State::Idle,
+                |(_, state, _, _)| state == State::Idle,
             )
+    }
+
+    fn trust_eligible(&self, target: &Target, default_shell: bool) -> bool {
+        self.records.is_empty()
+            && self.count == 0
+            && !(default_shell && self.foreground == Foreground::Child)
+            && !target
+                .entry
+                .as_deref()
+                .is_some_and(|entry| IDLE_ENTRIES.contains(&entry))
+    }
+
+    fn clear_trust(&mut self) {
+        if self.trust.take().is_some() {
+            self.notices.discard(|finish| finish.is_none());
+        }
     }
 }
 
@@ -324,15 +353,19 @@ impl Drop for PendingNotices {
 
 impl Terminal {
     /// The record of the highest-priority state; ties go to the most recent
-    /// change. Its order time comes with it.
-    fn most_urgent(&self) -> Option<(&Record, State, Instant)> {
+    /// change. Its order time and freshness instant come with it.
+    fn most_urgent(&self) -> Option<(&Record, State, Instant, Instant)> {
         self.records
             .iter()
             .map(|record| {
                 let (state, at) = record.normalized(self.background > 0);
-                (record, state, at)
+                (record, state, at, self.replied)
             })
-            .min_by_key(|&(record, state, _)| (state, Reverse(record.record.changed)))
+            .chain(self.trust.as_ref().map(|trust| {
+                let (state, at) = trust.record.normalized(false);
+                (&trust.record, state, at, trust.replied)
+            }))
+            .min_by_key(|&(record, state, _, _)| (state, Reverse(record.record.changed)))
     }
 
     /// A `working` record that changed after an unseen finish shows the
@@ -361,7 +394,12 @@ impl Terminal {
 
     fn see(&mut self) {
         self.notices.discard(|_| true);
-        for record in self.records.iter_mut().chain(&mut self.omitted) {
+        for record in self
+            .records
+            .iter_mut()
+            .chain(&mut self.omitted)
+            .chain(self.trust.as_mut().map(|trust| &mut trust.record))
+        {
             if let Some(raise) = &mut record.raise {
                 raise.seen = true;
             }
@@ -493,7 +531,7 @@ impl Attention {
         status: ProgramStatus,
         replied: Instant,
     ) -> (u64, std::sync::mpsc::SyncSender<(u64, bool)>) {
-        let (worker, results) = helpers::Worker::manual();
+        let (worker, results, _) = helpers::Worker::manual();
         self.helper_worker = Some(worker);
         self.helper_sample += 1;
         self.helper_pending.push(HelperPending {
@@ -569,6 +607,19 @@ impl Attention {
             {
                 continue;
             }
+            if !drain
+                && let Some(Ok(VisibleRead::Reply(visible))) =
+                    sessions::read_attention_visible(session)
+            {
+                self.apply_visible(
+                    targets,
+                    &session.id,
+                    session.run_id(),
+                    session.default_shell,
+                    &visible.text,
+                    now,
+                );
+            }
             if due {
                 let _ = sessions::send_program_status(session, now + POLL_DEADLINE);
             }
@@ -582,6 +633,15 @@ impl Attention {
                     if self.helper_worker.as_ref().is_some_and(|worker| {
                         worker.submit(self.helper_sample, status.clone(), deadline)
                     }) {
+                        // needs_inspection implies an Idle/Done OSC 7501 record: yield trust at once.
+                        if let Some(terminal) = self.terminals.iter_mut().find(|t| {
+                            t.session == session.id
+                                && t.run == session.run_id()
+                                && status.update >= t.update
+                        }) {
+                            terminal.clear_trust();
+                            terminal.trust_quiet = false;
+                        }
                         self.helper_pending.push(HelperPending {
                             sample: self.helper_sample,
                             session: session.id.clone(),
@@ -594,6 +654,7 @@ impl Attention {
                     }
                 }
                 self.apply(targets, &session.id, session.run_id(), status, now);
+                self.maybe_probe_trust(targets, session, now, drain);
             }
         }
     }
@@ -674,7 +735,11 @@ impl Attention {
                 .notices
                 .0
                 .retain(|notice| notice.dispatch.strong_count() != 0);
-            for record in &mut terminal.records {
+            for record in terminal
+                .records
+                .iter_mut()
+                .chain(terminal.trust.as_mut().map(|trust| &mut trust.record))
+            {
                 let (state, _) = record.normalized(terminal.background > 0);
                 let (kind, notified, finish) = match state {
                     State::NeedsInput => {
@@ -718,29 +783,42 @@ impl Attention {
         status: ProgramStatus,
         now: Instant,
     ) {
-        let notification_baseline = self
-            .recovered
-            .iter_mut()
-            .find(|(id, _)| id == run)
-            .map_or(0, |(_, baseline)| *baseline.get_or_insert(status.update));
+        let mut newly_baselined = false;
+        let notification_baseline =
+            self.recovered
+                .iter_mut()
+                .find(|(id, _)| id == run)
+                .map_or(0, |(_, baseline)| {
+                    *baseline.get_or_insert_with(|| {
+                        newly_baselined = true;
+                        status.update
+                    })
+                });
         let index = self
             .terminals
             .iter()
             .position(|terminal| terminal.session == session);
         let before = self.entry(targets, session);
-        let (records, omitted, notices) = match index.map(|index| &mut self.terminals[index]) {
-            Some(terminal) if terminal.run == run => {
-                if status.update < terminal.update {
-                    return;
+        let (records, omitted, notices, prev_trust, prev_meta) =
+            match index.map(|index| &mut self.terminals[index]) {
+                Some(terminal) if terminal.run == run => {
+                    if status.update < terminal.update {
+                        return;
+                    }
+                    (
+                        std::mem::take(&mut terminal.records),
+                        std::mem::take(&mut terminal.omitted),
+                        std::mem::take(&mut terminal.notices),
+                        terminal.trust.take(),
+                        Some((
+                            terminal.foreground,
+                            terminal.next_trust_probe,
+                            terminal.trust_quiet,
+                        )),
+                    )
                 }
-                (
-                    std::mem::take(&mut terminal.records),
-                    std::mem::take(&mut terminal.omitted),
-                    std::mem::take(&mut terminal.notices),
-                )
-            }
-            _ => Default::default(),
-        };
+                _ => Default::default(),
+            };
         let fresh: Vec<Record> = status
             .records
             .into_iter()
@@ -811,7 +889,21 @@ impl Attention {
             omitted,
             notices,
             replied: now,
+            trust: prev_trust,
+            next_trust_probe: match prev_meta {
+                Some((fg, probe, _)) if fg == status.foreground => probe,
+                _ => now,
+            },
+            trust_quiet: newly_baselined || prev_meta.is_some_and(|(_, _, quiet)| quiet),
         };
+        if !targets
+            .iter()
+            .find(|target| target.session == session)
+            .is_some_and(|target| terminal.trust_eligible(target, false))
+        {
+            terminal.clear_trust();
+            terminal.trust_quiet = false;
+        }
         if terminal.background > 0 {
             terminal.hold_finishes();
         }
@@ -820,6 +912,10 @@ impl Attention {
             Some(index) => self.terminals[index] = terminal,
             None => self.terminals.push(terminal),
         }
+        self.finish_update(targets, session, before);
+    }
+
+    fn finish_update(&mut self, targets: &[Target], session: &str, before: Option<Key>) {
         if self.viewing && self.focus.as_deref() == Some(session) {
             self.see(session);
         }
@@ -832,6 +928,87 @@ impl Attention {
         {
             self.cursor = None;
         }
+    }
+
+    fn maybe_probe_trust(
+        &mut self,
+        targets: &[Target],
+        session: &mut RunningSession,
+        now: Instant,
+        drain: bool,
+    ) {
+        let Some(target) = targets.iter().find(|target| target.session == session.id) else {
+            return;
+        };
+        let Some(terminal) = self
+            .terminals
+            .iter_mut()
+            .find(|terminal| terminal.session == session.id && terminal.run == session.run_id())
+        else {
+            return;
+        };
+        if !terminal.trust_eligible(target, session.default_shell) {
+            terminal.clear_trust();
+            terminal.trust_quiet = false;
+        } else if !drain
+            && now >= terminal.next_trust_probe
+            && matches!(
+                sessions::send_attention_visible(session, now + POLL_DEADLINE),
+                Ok(true)
+            )
+        {
+            let interval = if terminal.trust.is_some() {
+                POLL_INTERVAL
+            } else {
+                TRUST_REPROBE_INTERVAL
+            };
+            terminal.next_trust_probe = now + interval;
+        }
+    }
+
+    fn apply_visible(
+        &mut self,
+        targets: &[Target],
+        session: &str,
+        run: &str,
+        default_shell: bool,
+        visible_text: &str,
+        now: Instant,
+    ) {
+        let Some(target) = targets.iter().find(|t| t.session == session) else {
+            return;
+        };
+        let Some(index) = self.terminals.iter().position(|t| {
+            t.session == session && t.run == run && t.trust_eligible(target, default_shell)
+        }) else {
+            return;
+        };
+        let before = self.entry(targets, session);
+        let terminal = &mut self.terminals[index];
+        match trust::detect(visible_text) {
+            Some(prompt) => match &mut terminal.trust {
+                Some(existing)
+                    if existing.record.record.app == prompt.app
+                        && existing.record.record.title == prompt.title =>
+                {
+                    existing.replied = now;
+                }
+                slot => {
+                    *slot = Some(TrustState {
+                        record: Record {
+                            record: prompt.into_record(),
+                            changed_at: now,
+                            raise: None,
+                            blocked_notified: terminal.trust_quiet,
+                        },
+                        replied: now,
+                    });
+                }
+            },
+            None => terminal.clear_trust(),
+        }
+        terminal.trust_quiet = false;
+        self.finish_update(targets, session, before);
     }
 
     /// Follows focus and viewing: whether an attached Venus's native window
@@ -909,12 +1086,12 @@ impl Attention {
             .iter()
             .find(|terminal| terminal.session == target.session);
         match terminal.and_then(|terminal| Some((terminal, terminal.most_urgent()?))) {
-            Some((terminal, (record, state, _))) => Some(Shown {
+            Some((terminal, (record, state, _, replied))) => Some(Shown {
                 state,
                 name: &terminal.name,
                 record: Some(&record.record),
                 changed_at: Some(record.changed_at),
-                stale: now.duration_since(terminal.replied) > STALE_AFTER,
+                stale: now.duration_since(replied) > STALE_AFTER,
                 others: terminal.count.saturating_sub(1),
             }),
             None => target.agent().then_some(Shown {
@@ -952,7 +1129,7 @@ impl Attention {
             .terminals
             .iter()
             .find(|terminal| terminal.session == session)?;
-        let (_, state, at) = terminal.most_urgent()?;
+        let (_, state, at, _) = terminal.most_urgent()?;
         (state <= State::Finished).then_some((
             state,
             at,
@@ -1266,7 +1443,7 @@ mod tests {
         }
     }
 
-    fn status(update: u64, records: Vec<ProgramRecord>) -> ProgramStatus {
+    pub(super) fn status(update: u64, records: Vec<ProgramRecord>) -> ProgramStatus {
         ProgramStatus {
             count: records.len() as u16,
             background: 0,
@@ -1281,7 +1458,12 @@ mod tests {
 
     /// A tab of one column of `panes`, then `popups` as (entry, session);
     /// each terminal is named by its session.
-    fn tab(id: &str, panes: &[&str], popups: &[(&str, &str)], shown: Option<&str>) -> Tab {
+    pub(super) fn tab(
+        id: &str,
+        panes: &[&str],
+        popups: &[(&str, &str)],
+        shown: Option<&str>,
+    ) -> Tab {
         Tab {
             id: id.into(),
             directory: b"/".to_vec(),
@@ -1318,7 +1500,7 @@ mod tests {
         }
     }
 
-    fn snapshot(active: &str, tabs: Vec<Tab>) -> Snapshot {
+    pub(super) fn snapshot(active: &str, tabs: Vec<Tab>) -> Snapshot {
         Snapshot {
             focus: None,
             input_lock: crate::fixtures::input_lock(),
@@ -1427,7 +1609,10 @@ mod tests {
         Some(attention.shown(target, now)?.state)
     }
 
-    fn notifications(attention: &mut Attention, targets: &[Target]) -> Vec<(String, State)> {
+    pub(super) fn notifications(
+        attention: &mut Attention,
+        targets: &[Target],
+    ) -> Vec<(String, State)> {
         let mut notices = Vec::new();
         attention.take_notifications(targets, |target, kind, _| {
             let state = match kind {
@@ -4186,6 +4371,286 @@ done
         });
         poll_until(&mut attention, &targets, &mut sessions, |attention| {
             foreground(attention) == Some(Foreground::Child)
+        });
+        crate::sessions::stop_managed_sessions(&mut sessions, Duration::from_secs(5)).unwrap();
+    }
+
+    struct Probe<'a> {
+        att: &'a mut Attention,
+        targets: &'a [Target],
+        session: RunningSession,
+        peer: std::os::unix::net::UnixStream,
+    }
+
+    impl<'a> Probe<'a> {
+        fn new(root: &TempDir, n: usize, att: &'a mut Attention, targets: &'a [Target]) -> Self {
+            let r = orbit_protocol::management::TerminationReason::NaturalExit;
+            let (session, peer, _) = sessions::tests::tombstoned_session(root, n, r);
+            Self {
+                att,
+                targets,
+                session,
+                peer,
+            }
+        }
+
+        fn step(&mut self, reply: &ProgramStatus, vis: Option<&str>, now: Instant) -> bool {
+            let deadline = now.max(Instant::now()) + Duration::from_secs(5);
+            sessions::tests::keep_status(&mut self.session, reply, deadline);
+            self.att.next_poll = now + POLL_INTERVAL;
+            self.att
+                .poll(self.targets, slice::from_mut(&mut self.session), now);
+            let probed = sessions::tests::drain_visible_probe(&mut self.session, &mut self.peer);
+            if let Some(text) = vis {
+                assert!(probed, "expected ReadVisible probe");
+                let ds = self.session.default_shell;
+                self.att.apply_visible(
+                    self.targets,
+                    &self.session.id,
+                    self.session.run_id(),
+                    ds,
+                    text,
+                    now,
+                );
+            }
+            probed
+        }
+    }
+
+    pub(super) fn other_status(update: u64, records: Vec<ProgramRecord>) -> ProgramStatus {
+        ProgramStatus {
+            foreground: Foreground::Other,
+            ..status(update, records)
+        }
+    }
+
+    #[test]
+    fn trust_dialogs_surface_as_needs_input_and_clear_cleanly() {
+        use trust::tests::*;
+        const MS: Duration = Duration::from_millis(1);
+        let ws = [snapshot("t", vec![tab("t", &["s", "done"], &[], None)])];
+        let (targets, focus) = targets(&ws);
+        let base = Instant::now();
+        let vis =
+            |a: &mut Attention, r, t: &str, at| a.apply_visible(&targets, "s", r, true, t, at);
+        let present = |a: &mut Attention, at| {
+            let mut s = ws[0].clone();
+            a.present(&mut s, &ws, false, at);
+            s
+        };
+        for (text, app, title) in [
+            (CLAUDE_ADD_DIR, "claude-code", "Adding a new directory"),
+            (CODEX_FOLDER_TRUST, "codex", "Trust this folder?"),
+            (AGY_FOLDER_TRUST, "antigravity", "Trust this folder?"),
+        ] {
+            let mut att = Attention::new(true);
+            let done = status(1, vec![record("d", Done, Some(Working), 1)]);
+            att.apply(&targets, "done", "run-d", done, base);
+            assert_eq!(step(&mut att, &targets, true).unwrap().session, "done");
+            att.apply(&targets, "s", "run", other_status(1, Vec::new()), base);
+            vis(&mut att, "run", text, base + 10 * MS);
+            assert!(att.cursor.is_none());
+            let shown = present(&mut att, base + 20 * MS);
+            let pa = shown.tabs[0].columns[0].panes[0]
+                .attention
+                .as_ref()
+                .unwrap();
+            let rec = pa.record.as_ref().unwrap();
+            assert_eq!(
+                (pa.state, rec.kind),
+                (State::NeedsInput, Some(AttentionKind::Permission))
+            );
+            assert_eq!((rec.app.as_str(), rec.title.as_str()), (app, title));
+            assert_eq!(shown.tabs[0].attention_rollup, Some(State::NeedsInput));
+            assert_eq!(shown.workspaces[0].attention, Some(State::NeedsInput));
+            assert_eq!(shown.attention_queue[0].target, "pane-s");
+            assert_eq!(step(&mut att, &targets, true).unwrap().session, "s");
+            let notices = notifications(&mut att, &targets);
+            assert_eq!(notices[0], ("pane-s".into(), State::NeedsInput));
+            assert_eq!(notices.len(), 2);
+            let first_at = rec.changed_at;
+            vis(&mut att, "run", text, base + 50 * MS);
+            assert!(notifications(&mut att, &targets).is_empty());
+            let again = present(&mut att, base + 60 * MS);
+            let a_rec = again.tabs[0].columns[0].panes[0]
+                .attention
+                .as_ref()
+                .unwrap()
+                .record
+                .as_ref()
+                .unwrap();
+            assert_eq!(a_rec.changed_at, first_at);
+            vis(&mut att, "run", "prompt\n", base + 100 * MS);
+            assert_eq!(state(&att, &targets, "s", base + 100 * MS), None);
+            assert!(notifications(&mut att, &targets).is_empty());
+            vis(&mut att, "run", text, base + 150 * MS);
+            assert_eq!(notifications(&mut att, &targets).len(), 1);
+        }
+        let (mut viewed, later) = (Attention::new(true), base + Duration::from_secs(1));
+        viewed.observe(focus, true);
+        viewed.apply(&targets, "s", "run", other_status(1, Vec::new()), base);
+        vis(&mut viewed, "run", CLAUDE_FOLDER_TRUST, base);
+        assert_eq!(state(&viewed, &targets, "s", base), Some(State::NeedsInput));
+        assert!(notifications(&mut viewed, &targets).is_empty());
+        for neg in [HX_NEGATIVE, LESS_NEGATIVE] {
+            vis(&mut viewed, "run", neg, later);
+            assert_eq!(state(&viewed, &targets, "s", later), None);
+        }
+        // Recovery quiet baseline (trust_quiet): 0 notice on recovery, 1 after clear+re-entry.
+        let mut rec = Attention::new(true);
+        rec.recover("run-rec");
+        rec.apply(&targets, "s", "run-rec", other_status(1, Vec::new()), base);
+        vis(&mut rec, "run-rec", CLAUDE_FOLDER_TRUST, base);
+        assert_eq!(state(&rec, &targets, "s", base), Some(State::NeedsInput));
+        assert!(notifications(&mut rec, &targets).is_empty());
+        vis(&mut rec, "run-rec", "prompt\n", later);
+        vis(
+            &mut rec,
+            "run-rec",
+            CLAUDE_FOLDER_TRUST,
+            later + POLL_INTERVAL,
+        );
+        assert_eq!(notifications(&mut rec, &targets).len(), 1);
+    }
+
+    #[test]
+    fn any_osc_7501_record_including_idle_skips_probing_and_clears_trust() {
+        use orbit_protocol::management::{ProcessIdentity, ProgramProcesses};
+        let root = TempDir::new();
+        let (targets, _) = targets(&[snapshot("t", vec![tab("t", &["terminal-1"], &[], None)])]);
+        let (mut now, mut att) = (Instant::now(), Attention::new(true));
+        let (worker, _results, _jobs) = helpers::Worker::manual();
+        att.helper_worker = Some(worker);
+        let mut p = Probe::new(&root, 1, &mut att, &targets);
+        let st = |a: &Attention, t| state(a, &targets, "terminal-1", t);
+        let kinds = [Idle, Done, Working, Blocked, Error];
+        for (i, kind) in kinds.into_iter().enumerate() {
+            let reply = other_status(i as u64 + 1, vec![record("a", kind, None, i as u64 + 1)]);
+            assert!(!p.step(&reply, None, now));
+            now += TRUST_REPROBE_INTERVAL;
+        }
+        let d = Some(trust::tests::CLAUDE_ADD_DIR);
+        for (upd, next, expected) in [(10, Idle, State::Idle), (12, Working, State::Working)] {
+            assert!(p.step(&other_status(upd, Vec::new()), d, now));
+            assert_eq!(st(p.att, now), Some(State::NeedsInput));
+            assert_eq!(notifications(p.att, &targets).len(), 1);
+            now += POLL_INTERVAL;
+            let osc = other_status(upd + 1, vec![record("a", next, None, upd + 1)]);
+            assert!(!p.step(&osc, None, now));
+            assert_eq!(st(p.att, now), Some(expected));
+            assert!(notifications(p.att, &targets).is_empty());
+            now += TRUST_REPROBE_INTERVAL;
+        }
+        // Helper-inspection path also yields trust and cancels its queued notice immediately.
+        for (upd, kind) in [(20, Idle), (22, Done)] {
+            assert!(p.step(&other_status(upd, Vec::new()), d, now));
+            let mut queued = None;
+            p.att
+                .take_notifications(&targets, |_, _, dp| queued = Some(dp));
+            let dispatch = queued.expect("queued trust notice");
+            let mut reply = other_status(upd + 1, vec![record("a", kind, None, upd + 1)]);
+            reply.background = 1;
+            reply.processes = ProgramProcesses {
+                background: vec![ProcessIdentity { pid: 2, start: 1 }],
+                complete: true,
+                foreground: Some(ProcessIdentity { pid: 1, start: 1 }),
+            };
+            assert!(!p.step(&reply, None, now));
+            assert!(p.att.terminals[0].trust.is_none() && !p.att.terminals[0].trust_quiet);
+            assert!(!dispatch.begin(), "queued trust notice must cancel at once");
+            if cfg!(target_os = "linux") {
+                assert_eq!((p.att.helper_pending.len(), st(p.att, now)), (1, None));
+                p.att.helper_pending.clear();
+            }
+            now += TRUST_REPROBE_INTERVAL;
+        }
+    }
+
+    #[test]
+    fn successful_status_polls_with_failed_visible_reads_mark_trust_stale() {
+        let root = TempDir::new();
+        let (targets, _) = targets(&[snapshot("t", vec![tab("t", &["terminal-1"], &[], None)])]);
+        let (base, mut att) = (Instant::now(), Attention::new(true));
+        let mut p = Probe::new(&root, 1, &mut att, &targets);
+        let d = Some(trust::tests::CLAUDE_FOLDER_TRUST);
+        assert!(p.step(&other_status(1, Vec::new()), d, base));
+        let first = p.att.shown(&targets[0], base).unwrap();
+        assert!(!first.stale);
+        let (first_at, late) = (first.changed_at, base + STALE_AFTER + POLL_INTERVAL);
+        for (u, at) in [(2, base + Duration::from_secs(2)), (3, late)] {
+            assert!(p.step(&other_status(u, Vec::new()), None, at));
+        }
+        assert!(p.att.shown(&targets[0], late).unwrap().stale);
+        let recovered = late + POLL_INTERVAL;
+        assert!(p.step(&other_status(4, Vec::new()), d, recovered));
+        let fresh = p.att.shown(&targets[0], recovered).unwrap();
+        assert!(!fresh.stale && fresh.changed_at == first_at);
+    }
+
+    #[test]
+    fn trust_probe_cadence_and_throttling_match_limits() {
+        const MS: Duration = Duration::from_millis(1);
+        let root = TempDir::new();
+        let tabs = vec![tab("t", &["terminal-1"], &[("files", "terminal-2")], None)];
+        let (targets, _) = targets(&[snapshot("t", tabs)]);
+        let (base, mut att) = (Instant::now(), Attention::new(true));
+        let st = |a: &Attention, t| state(a, &targets, "terminal-1", t);
+        let mut files = Probe::new(&root, 2, &mut att, &targets);
+        assert!(!files.step(&other_status(1, Vec::new()), None, base));
+        let mut sh = Probe::new(&root, 1, &mut att, &targets);
+        sh.session.default_shell = true;
+        assert!(!sh.step(&status(1, Vec::new()), None, base));
+        sessions::tests::keep_status(&mut sh.session, &other_status(1, Vec::new()), base);
+        sh.att.drain(&targets, slice::from_mut(&mut sh.session));
+        assert!(!sessions::tests::drain_visible_probe(
+            &mut sh.session,
+            &mut sh.peer
+        ));
+        let t1 = base + POLL_INTERVAL;
+        assert!(sh.step(&other_status(2, Vec::new()), Some("$ "), t1));
+        for (u, ms) in [(3, 500), (4, 999)] {
+            assert!(!sh.step(&other_status(u, Vec::new()), None, t1 + ms * MS));
+        }
+        let codex = Some(trust::tests::CODEX_FOLDER_TRUST);
+        let t2 = t1 + TRUST_REPROBE_INTERVAL;
+        assert!(sh.step(&other_status(5, Vec::new()), codex, t2));
+        assert_eq!(st(sh.att, t2), Some(State::NeedsInput));
+        // Staggered replies while active (+180 ms, +510 ms) never probe < 500 ms apart.
+        let t3 = t2 + TRUST_REPROBE_INTERVAL;
+        assert!(sh.step(&other_status(6, Vec::new()), codex, t3 + 180 * MS));
+        assert!(!sh.step(&other_status(7, Vec::new()), None, t3 + 510 * MS));
+        assert!(!sh.step(&other_status(8, Vec::new()), None, t3 + 679 * MS));
+        assert!(sh.step(&other_status(9, Vec::new()), codex, t3 + 680 * MS));
+        let t4 = t3 + 2 * TRUST_REPROBE_INTERVAL;
+        assert!(!sh.step(&status(10, Vec::new()), None, t4));
+        assert_eq!(st(sh.att, t4), None);
+    }
+
+    #[test]
+    fn the_poller_classifies_real_orbit_trust_dialog_as_needs_input() {
+        let root = TempDir::new();
+        let (dialog, gate) = (root.join("dialog.txt"), root.join("go"));
+        std::fs::write(&dialog, trust::tests::CLAUDE_ADD_DIR).unwrap();
+        let script = format!(
+            "cat '{}'; while [ ! -f '{}' ]; do sleep 0.05; done; \
+             printf '\\033[2J\\033[H\\033]7501;state=working:app=claude-code\\007'; exec sleep 30",
+            dialog.display(),
+            gate.display()
+        );
+        let mut sessions = vec![crate::sessions::tests::leased_orbit(&root, &script)];
+        let (targets, _) = targets(&[snapshot("t", vec![tab("t", &["terminal-1"], &[], None)])]);
+        let mut att = Attention::new(true);
+        poll_until(&mut att, &targets, &mut sessions, |a| {
+            a.shown(&targets[0], Instant::now()).is_some_and(|s| {
+                s.state == State::NeedsInput
+                    && s.record.is_some_and(|r| {
+                        r.app == "claude-code" && r.kind == Some(ProgramKind::Permission)
+                    })
+            })
+        });
+        std::fs::write(&gate, "go").unwrap();
+        poll_until(&mut att, &targets, &mut sessions, |a| {
+            state(a, &targets, "terminal-1", Instant::now()) == Some(State::Working)
         });
         crate::sessions::stop_managed_sessions(&mut sessions, Duration::from_secs(5)).unwrap();
     }

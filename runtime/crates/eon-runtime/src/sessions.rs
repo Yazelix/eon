@@ -1039,6 +1039,8 @@ struct Drainer {
 #[derive(Clone, Copy)]
 enum RequestKind {
     ProgramStatus,
+    /// A non-blocking `ReadVisible` for the attention poller (EON-C31).
+    AttentionVisible,
     AttachAllow(AttachName),
     /// A read or send for `eon pane read` or `eon pane send`; one in flight
     /// outside `terminal_request` was given up, and its reply is discarded.
@@ -1193,11 +1195,12 @@ fn send_request(
 /// Nothing is written when the drainer cannot start.
 fn send_drained_request(
     session: &mut RunningSession,
+    kind: RequestKind,
     message: &ManagementClientMessage,
     deadline: Instant,
 ) -> Result<(), String> {
     let mut detached = LeaseRequest {
-        kind: RequestKind::Terminal,
+        kind,
         unsent: management::encode_client_message(message)
             .map_err(|error| format!("cannot encode terminal management request: {error}"))?,
         reply: Vec::new(),
@@ -1240,7 +1243,7 @@ fn send_drained_request(
         })
         .map_err(|error| format!("cannot start a lease reader: {error}"))?;
     session.request = Some(LeaseRequest {
-        kind: RequestKind::Terminal,
+        kind,
         unsent: Vec::new(),
         reply: Vec::new(),
         deadline,
@@ -1252,17 +1255,27 @@ fn send_drained_request(
     Ok(())
 }
 
-/// What one read of a `ProgramStatus` request found. Busy ends the request; a
-/// passed deadline or an ended lease leaves it in flight, so later reads keep
-/// draining it and return its reply if it comes, while no other request is
-/// sent until then. The EOF probe owns an ended lease.
-pub(super) enum ProgramStatusRead {
+/// What one non-blocking read of an attention request found. Busy ends the
+/// request; a passed deadline or an ended lease leaves it in flight, so later
+/// reads keep draining it and return its reply if it comes, while no other
+/// request is sent until then. The EOF probe owns an ended lease.
+pub(super) enum PollRead<T> {
     /// No reply yet, before the deadline.
     Pending,
-    /// No reply by the deadline, a Busy refusal (EON-C31), an ended lease, or
-    /// no `ProgramStatus` request in flight.
+    /// No reply by the deadline, a Busy/Refused answer, an ended lease, or no
+    /// matching request in flight.
     Missed,
-    Reply(ProgramStatus),
+    Reply(T),
+}
+
+pub(super) type ProgramStatusRead = PollRead<ProgramStatus>;
+pub(super) type VisibleRead = PollRead<VisibleText>;
+
+fn attention_slot_free(session: &RunningSession) -> bool {
+    !session.is_finished()
+        && !session.stop_sent
+        && session.request.is_none()
+        && session.answered_status.is_none()
 }
 
 /// Sends a `ProgramStatus` request without blocking, unless a request is
@@ -1272,11 +1285,7 @@ pub(super) fn send_program_status(
     session: &mut RunningSession,
     deadline: Instant,
 ) -> Result<bool, String> {
-    if session.is_finished()
-        || session.stop_sent
-        || session.request.is_some()
-        || session.answered_status.is_some()
-    {
+    if !attention_slot_free(session) {
         return Ok(false);
     }
     send_request(
@@ -1301,6 +1310,25 @@ pub(super) fn program_status_deadline(session: &RunningSession) -> Option<Instan
         })
 }
 
+fn poll_nonblocking<T>(
+    session: &mut RunningSession,
+    matches_kind: impl FnOnce(RequestKind) -> bool,
+    decode: impl FnOnce(&[u8]) -> Result<PollRead<T>, String>,
+) -> Option<Result<PollRead<T>, String>> {
+    let request = session.request.as_mut().filter(|r| matches_kind(r.kind))?;
+    Some(match advance_request(&mut session.lease, request) {
+        ReplyProgress::Complete => {
+            let reply = std::mem::take(&mut request.reply);
+            session.request = None;
+            decode(&reply)
+        }
+        ReplyProgress::WouldBlock if Instant::now() < request.deadline => Ok(PollRead::Pending),
+        ReplyProgress::WouldBlock | ReplyProgress::Closed | ReplyProgress::DrainerFailed => {
+            Ok(PollRead::Missed)
+        }
+    })
+}
+
 /// Reads the kept or in-flight `ProgramStatus` reply without blocking.
 pub(super) fn read_program_status(
     session: &mut RunningSession,
@@ -1308,27 +1336,12 @@ pub(super) fn read_program_status(
     if let Some((reply, _)) = session.answered_status.take() {
         return decode_program_status(&reply);
     }
-    let Some(
-        request @ LeaseRequest {
-            kind: RequestKind::ProgramStatus,
-            ..
-        },
-    ) = &mut session.request
-    else {
-        return Ok(ProgramStatusRead::Missed);
-    };
-    match advance_request(&mut session.lease, request) {
-        ReplyProgress::Complete => {}
-        ReplyProgress::WouldBlock if Instant::now() < request.deadline => {
-            return Ok(ProgramStatusRead::Pending);
-        }
-        ReplyProgress::WouldBlock | ReplyProgress::Closed | ReplyProgress::DrainerFailed => {
-            return Ok(ProgramStatusRead::Missed);
-        }
-    }
-    let reply = std::mem::take(&mut request.reply);
-    session.request = None;
-    decode_program_status(&reply)
+    poll_nonblocking(
+        session,
+        |k| matches!(k, RequestKind::ProgramStatus),
+        decode_program_status,
+    )
+    .unwrap_or(Ok(ProgramStatusRead::Missed))
 }
 
 fn decode_program_status(reply: &[u8]) -> Result<ProgramStatusRead, String> {
@@ -1338,6 +1351,43 @@ fn decode_program_status(reply: &[u8]) -> Result<ProgramStatusRead, String> {
         Ok(_) => Err("terminal returned the wrong program status result".into()),
         Err(error) => Err(format!("invalid terminal program status result: {error}")),
     }
+}
+
+/// Sends a non-blocking drained `ReadVisible` for the attention poller unless
+/// another request is in flight, a Stop was sent, or the run ended.
+pub(super) fn send_attention_visible(
+    session: &mut RunningSession,
+    deadline: Instant,
+) -> Result<bool, String> {
+    if !attention_slot_free(session) {
+        return Ok(false);
+    }
+    send_drained_request(
+        session,
+        RequestKind::AttentionVisible,
+        &ManagementClientMessage::ReadVisible,
+        deadline,
+    )?;
+    Ok(true)
+}
+
+/// Reads an in-flight attention `ReadVisible` reply without blocking.
+/// Returns `None` when no attention `ReadVisible` request is in flight.
+pub(super) fn read_attention_visible(
+    session: &mut RunningSession,
+) -> Option<Result<VisibleRead, String>> {
+    poll_nonblocking(
+        session,
+        |k| matches!(k, RequestKind::AttentionVisible),
+        |reply| match management::decode_server_message(reply) {
+            Ok(ManagementServerMessage::Visible(visible)) => Ok(VisibleRead::Reply(visible)),
+            Ok(ManagementServerMessage::Busy | ManagementServerMessage::Refused(_)) => {
+                Ok(VisibleRead::Missed)
+            }
+            Ok(_) => Err("terminal returned the wrong visible text result".into()),
+            Err(error) => Err(format!("invalid terminal visible text result: {error}")),
+        },
+    )
 }
 
 /// Advances the in-flight request without blocking and discards its reply
@@ -1472,7 +1522,8 @@ fn name_lease(
                 }
             }
             Some(LeaseRequest {
-                kind: RequestKind::ProgramStatus | RequestKind::Terminal,
+                kind:
+                    RequestKind::ProgramStatus | RequestKind::AttentionVisible | RequestKind::Terminal,
                 ..
             }) => {
                 if !wait || !venus.is_some_and(|venus| needs(session.naming, venus)) {
@@ -1616,7 +1667,7 @@ fn terminal_request(
         }
         thread::sleep(Duration::from_millis(1));
     }
-    send_drained_request(session, message, deadline)
+    send_drained_request(session, RequestKind::Terminal, message, deadline)
         .map_err(|error| unavailable(session, &error))?;
     let input = matches!(message, ManagementClientMessage::Input { .. });
     let reply = await_reply(session, input, deadline)?;
@@ -1823,6 +1874,10 @@ pub(super) fn drain_for_update(
             (RequestKind::AttachAllow(_), Ok(reply)) => {
                 matches!(reply, Allowed | Busy | Refused(_))
             }
+            (RequestKind::AttentionVisible, Ok(reply)) => {
+                matches!(reply, Visible(_) | Busy | Refused(_))
+                    && !matches!(reply, Refused(Refusal::Closed))
+            }
             // A read's or send's answers; a closed refusal means the terminal ended.
             (RequestKind::Terminal, Ok(reply)) => {
                 matches!(
@@ -1843,7 +1898,7 @@ pub(super) fn drain_for_update(
             RequestKind::AttachAllow(_) => {
                 name_lease(session, None, false, Instant::now(), log);
             }
-            RequestKind::Terminal => session.request = None,
+            RequestKind::Terminal | RequestKind::AttentionVisible => session.request = None,
         }
     }
     if unread(&session.lease) {
@@ -4325,6 +4380,10 @@ pub(crate) mod tests {
                 omitted: Vec::new(),
                 records: Vec::new(),
             });
+        let (rv, visible) = (
+            ManagementClientMessage::ReadVisible,
+            ManagementServerMessage::Visible(visible("ok")),
+        );
         for (number, kind, message, reply, drained) in [
             (1, RequestKind::Terminal, &paste, &input, false),
             (2, RequestKind::Terminal, &paste, &input, true),
@@ -4335,6 +4394,7 @@ pub(crate) mod tests {
                 &status,
                 false,
             ),
+            (4, RequestKind::AttentionVisible, &rv, &visible, true),
         ] {
             let (mut session, mut peer, _) =
                 tombstoned_session(&root, number, TerminationReason::NaturalExit);
@@ -4347,7 +4407,7 @@ pub(crate) mod tests {
                 .unwrap();
             let deadline = Instant::now() + Duration::from_millis(250);
             if drained {
-                super::send_drained_request(&mut session, message, deadline).unwrap();
+                super::send_drained_request(&mut session, kind, message, deadline).unwrap();
             } else {
                 super::send_request(&mut session, kind, message, deadline).unwrap();
                 assert!(
@@ -4522,12 +4582,11 @@ pub(crate) mod tests {
                 if drained { 3 } else { 2 },
                 TerminationReason::NaturalExit,
             );
-            let message = ManagementClientMessage::ReadVisible;
+            let (k, message) = (RequestKind::Terminal, ManagementClientMessage::ReadVisible);
             if drained {
-                super::send_drained_request(&mut session, &message, deadline).unwrap();
+                super::send_drained_request(&mut session, k, &message, deadline).unwrap();
             } else {
-                super::send_request(&mut session, RequestKind::Terminal, &message, deadline)
-                    .unwrap();
+                super::send_request(&mut session, k, &message, deadline).unwrap();
             }
             drop(peer);
             assert_eq!(
@@ -4732,6 +4791,7 @@ pub(crate) mod tests {
         let request = session.request.as_ref().map(|request| {
             let kind = match request.kind {
                 RequestKind::ProgramStatus => "ProgramStatus",
+                RequestKind::AttentionVisible => "AttentionVisible",
                 RequestKind::AttachAllow(_) => "AttachAllow",
                 RequestKind::Terminal => "Terminal",
             };
@@ -5175,6 +5235,22 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn stop_drains_attention_visible_probe_under_held_sync_output() {
+        let root = TempDir::new();
+        let cmd = "printf '\\033[?2026hheld\\033]7501;state=working:id=sync\\007'; exec sleep 30";
+        let mut s = leased_orbit(&root, cmd);
+        let limit = Instant::now() + Duration::from_secs(5);
+        while poll(&mut s).records.is_empty() {
+            assert!(Instant::now() < limit, "Orbit never saw held sync output");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let d = Instant::now() + Duration::from_millis(250);
+        assert!(super::send_attention_visible(&mut s, d).unwrap());
+        let stopped = stop_managed_sessions(std::slice::from_mut(&mut s), Duration::from_secs(5));
+        assert_eq!(stopped.unwrap(), ["terminal-1"]);
+    }
+
     /// The first answer Orbit gives this test process's `Hello`, and the
     /// connection, which holds an attachment while it stays open.
     pub(crate) fn hello(session: &RunningSession) -> (orbs::ServerMessage, UnixStream) {
@@ -5207,6 +5283,16 @@ pub(crate) mod tests {
             Some(Naming::Named(name)) => Some(name),
             _ => None,
         }
+    }
+
+    pub(crate) fn drain_visible_probe(s: &mut RunningSession, peer: &mut UnixStream) -> bool {
+        let kind = s.request.as_ref().map(|r| r.kind);
+        let ok = matches!(kind, Some(RequestKind::AttentionVisible));
+        if ok {
+            assert_eq!(read_request(peer), ManagementClientMessage::ReadVisible);
+            s.request = None;
+        }
+        ok
     }
 
     fn visible(text: &str) -> VisibleText {

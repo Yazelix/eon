@@ -6,6 +6,11 @@ remain canonical in `docs/CONTRACTS.md`, dependency decisions in
 
 ## Unreleased
 
+- Desk approved under Lucca's delegation listing Eon Runtime's `EON-C31`
+  startup trust-dialog check as an `ORB-C17` `ReadVisible` consumer on
+  2026-12-07 (`eon-3872z`). ORBS, ORBF, and management wire protocols are
+  unchanged; Orbit code needs no change.
+
 - Orbit keeps queued scroll previews when a newer frame fits. After a pressure
   eviction it protects the next preview and coalesces pending frames until the
   answer drains. Exact-version ORBS v16 adds `PreviewSuperseded` for a held

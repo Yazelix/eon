@@ -1,0 +1,24 @@
+    1
+    2  ─────────────────────────────────────────────────────────────────────────
+       ↪ ───────────────────────────────────────────────
+    3
+    4   Accessing workspace:
+    5
+    6   /tmp/eon-3872z-cap-4/real-git-repo
+    7
+    8   Quick safety check: Is this a project you created or one you trust? (
+        ↪ Like your own code, a well-known open source
+    9   project, or work from your team). If not, take a moment to review what'
+        ↪ s in this folder first.
+   10
+   11   Claude Code'll be able to read, edit, and execute files here.
+   12
+   13   Security guide
+   14
+   15   ❯ No, exit
+   16     Yes, I trust this folder
+   17
+   18   Enter to confirm · Esc to cancel
+    ~
+ NOR   claude-folder-trust.txt                                       1 sel  1:1
+Loaded 1 file.

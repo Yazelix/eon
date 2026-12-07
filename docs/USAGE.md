@@ -1172,8 +1172,9 @@ session asks before it stops every terminal in it.
 ### Agent sidebar
 
 In full Eon windows the agent sidebar lists, in tab order, the tabs whose
-coding agents report their status. Its card looks like a pane card, with the
-same outline, background and background opacity. Each tab gets a heading such
+coding agents report their status (or display one of the four recognized
+startup trust dialogs with no OSC 7501 status record). Its card looks like a
+pane card, with the same outline, background and background opacity. Each tab gets a heading such
 as `3  site`, then one row per reporting terminal: a popup's row first, then
 the panes' rows in pane order. A row shows:
 
@@ -1205,7 +1206,9 @@ servers or installation layouts, replaced helper executables and Darwin keep
 the raw background behavior. Work inside an exempt REPL itself, without a
 child process, cannot be distinguished by this observation.
 
-A needs-input row adds the agent's question. `+2` counts the terminal's other
+A needs-input row adds the agent's question, or a fixed label while a
+recognized Claude Code, Codex, or Antigravity startup trust dialog is on screen
+with no OSC 7501 status record. `+2` counts the terminal's other
 status records. A dimmed row marked `status stale` has not reported for more
 than 3 seconds. An Agent popup whose agent does not report shows `status
 unavailable`. An agent running in a popup has a window mark larger than the
@@ -1963,11 +1966,15 @@ have already trusted in that agent, as in `eon tab create --dir DIR --no-focus
 trusts. To reach other folders, pass an option such as `--add-dir DIR`, which
 Claude Code and Codex take, rather than starting the agent somewhere broader
 such as your home folder. In a folder it has not trusted, an agent may first ask
-whether you trust the folder, and only you can answer. Current Claude Code asks with
-"No, exit" selected and reports the prompt as needing input, so it appears
-under Alt+G and in the attention inbox. Codex asks in a Git repository it has
-not trusted, with "Trust and continue" selected, and reports nothing while it
-waits, so its pane shows no attention. An agent that starts another waits for
+whether you trust the folder, and only you can answer. While no OSC 7501 status
+record exists on the terminal, Eon recognizes four startup prompts from visible
+screen text — Claude Code folder trust and `--add-dir`, Codex folder trust, and
+Antigravity folder trust — and surfaces them as needing input under Alt+G, in
+the agent sidebar, and in the attention inbox, yielding immediately when the
+agent reports any OSC 7501 status record (including idle), or on the next
+visible check (about a second later) once the prompt leaves the screen. Current
+Claude Code asks with "No, exit" selected, while Codex asks in a Git repository it has not trusted with "Trust and continue"
+selected. An agent that starts another waits for
 its normal input prompt in `eon pane read` before sending text, `--enter` or
 `--key` (right after launch nothing may be drawn yet, and Enter at Codex's
 prompt trusts the folder), and leaves a trust prompt to you. Agents never grant trust
