@@ -489,6 +489,12 @@ pub enum TerminalAccess {
 
 const MAX_TYPING_QUIET_MS: u16 = 60000;
 
+/// Built-in and custom popups each own half of EONW's 32 entries, so a new
+/// built-in never takes a custom popup's ID or slot (EON-C10, EON-C37).
+pub const CUSTOM_POPUP_PREFIX: &str = "user-";
+const MAX_BUILTIN_ENTRIES: usize = 16;
+const MAX_CUSTOM_ENTRIES: usize = MAX_ENTRIES - MAX_BUILTIN_ENTRIES;
+
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct AgentSettings {
@@ -1004,7 +1010,7 @@ fn schema_keys(defaults: &Defaults) -> Result<Vec<ConfigKey>, String> {
                     .push("Required for an enabled custom popup.".into());
             }
             if field == "label" {
-                custom.rules.push(format!("Omitted label uses its ID. IDs are 1-{} ASCII letters, digits, _ or -; at most {} enabled entries.", MAX_ENTRY_ID_BYTES, MAX_ENTRIES));
+                custom.rules.push(format!("Omitted label uses its ID. Custom IDs are {CUSTOM_POPUP_PREFIX} and 1-{} ASCII letters, digits, _ or -; at most {MAX_CUSTOM_ENTRIES} enabled custom entries.", MAX_ENTRY_ID_BYTES - CUSTOM_POPUP_PREFIX.len()));
             }
             keys.push(custom);
             for entry in &defaults.popups.entries {
@@ -1867,10 +1873,20 @@ fn resolve_popups(
     // Popup margins are Eon's fixed values, not configuration (EON-C10).
     let geometry = defaults.popups.geometry;
 
+    let builtins = &defaults.popups.entries;
+    if builtins.len() > MAX_BUILTIN_ENTRIES
+        || builtins
+            .iter()
+            .any(|entry| entry.id.starts_with(CUSTOM_POPUP_PREFIX))
+    {
+        return Err(format!(
+            "Eon supplies at most {MAX_BUILTIN_ENTRIES} built-in popups, none starting with {CUSTOM_POPUP_PREFIX}"
+        ));
+    }
     let mut entries = Vec::new();
     // Whether each entry's key came from the configuration rather than a default.
     let mut configured = Vec::new();
-    for builtin in &defaults.popups.entries {
+    for builtin in builtins {
         let id = builtin.id.as_str();
         let settings = popups.remove(id).unwrap_or_default();
         // Project and Files are the tab's required pair (EON-C18); Editor runs
@@ -1914,8 +1930,18 @@ fn resolve_popups(
         });
     }
 
+    let enabled_builtins = entries.len();
     for (id, settings) in popups {
         validate_popup_id(&id)?;
+        if id
+            .strip_prefix(CUSTOM_POPUP_PREFIX)
+            .is_none_or(str::is_empty)
+        {
+            return Err(format!(
+                "popups.{id} names no built-in popup of this Eon; give a custom popup an ID of {CUSTOM_POPUP_PREFIX} and 1-{} ASCII letters, digits, _ or -, or remove a table for a built-in this build lacks",
+                MAX_ENTRY_ID_BYTES - CUSTOM_POPUP_PREFIX.len()
+            ));
+        }
         if settings.enabled == Some(false) {
             continue;
         }
@@ -1935,6 +1961,11 @@ fn resolve_popups(
                 .unwrap_or(defaults.custom_popup_keep_alive),
             id,
         });
+    }
+    if entries.len() - enabled_builtins > MAX_CUSTOM_ENTRIES {
+        return Err(format!(
+            "popups accepts at most {MAX_CUSTOM_ENTRIES} enabled custom entries"
+        ));
     }
     resolve_popup_entries(&mut entries, &configured)?;
     for entry in &entries {
@@ -2998,7 +3029,7 @@ mod tests {
     }
 
     fn schema_set(document: &mut serde_json::Value, path: &str, value: serde_json::Value) {
-        let path = path.replace("<id>", "schema_fixture");
+        let path = path.replace("<id>", "user-schema_fixture");
         let mut parts = path.split('.').peekable();
         let mut table = document;
         while let Some(part) = parts.next() {
@@ -3196,7 +3227,7 @@ mod tests {
         assert_eq!(resolve("").unwrap().input_lock, defaults.popups.input_lock);
         let configured = resolve(
             "[keys]\ninput_lock = 'shift+alt+p'\nrelease = ['Alt+W']\n\
-             [popups.extra]\nenabled = false\nkeybinding = 'Alt+Shift+P'\n",
+             [popups.user-extra]\nenabled = false\nkeybinding = 'Alt+Shift+P'\n",
         )
         .unwrap();
         assert_eq!(configured.input_lock, shortcut(ALT | SHIFT, "KeyP"));
@@ -3218,18 +3249,18 @@ mod tests {
             );
         }
         let collision =
-            resolve("[popups.take-default]\ncommand = ['sh']\nkeybinding = 'shift+alt+i'\n")
+            resolve("[popups.user-take-default]\ncommand = ['sh']\nkeybinding = 'shift+alt+i'\n")
                 .unwrap_err();
         assert_eq!(
             collision,
-            "keys.input_lock: Alt+Shift+I is bound to popup \"take-default\""
+            "keys.input_lock: Alt+Shift+I is bound to popup \"user-take-default\""
         );
     }
 
     #[test]
     fn configuration_schema_custom_popup_defaults_match_resolution() {
         let mut defaults = crate::fixtures::inputs().defaults;
-        let id = "schema_fixture";
+        let id = "user-schema_fixture";
         let source = format!("[popups.{id}]\ncommand = ['fixture']\nkeybinding = ''");
         let path = Path::new("/absent/config.toml");
         for keep_alive in [false, true] {
@@ -3355,7 +3386,7 @@ mod tests {
             let mut document = json!({});
             if key.path.starts_with("popups.<id>.") {
                 document["popups"] =
-                    json!({"schema_fixture":{"command":["fixture"],"keybinding":""}});
+                    json!({"user-schema_fixture":{"command":["fixture"],"keybinding":""}});
             }
             if key.path.starts_with("bar.cpu_temperature_") {
                 document["bar"] = json!({"cpu_temperature_warning_celsius":30,"cpu_temperature_critical_celsius":120});
@@ -3504,9 +3535,9 @@ mod tests {
                 "popups.project.enabled",
             ),
             (
-                "[popups.one]\ncommand = ['one']\nkeybinding = 'Alt+Shift+B'\n\
-                 [popups.two]\ncommand = ['two']\nkeybinding = 'Alt+Shift+B'",
-                "conflicts with popups.one.keybinding",
+                "[popups.user-one]\ncommand = ['one']\nkeybinding = 'Alt+Shift+B'\n\
+                 [popups.user-two]\ncommand = ['two']\nkeybinding = 'Alt+Shift+B'",
+                "conflicts with popups.user-one.keybinding",
             ),
             ("[shell]\ncommand = []", "shell.command"),
             (
@@ -4381,7 +4412,7 @@ nested = { value = true }
         assert_eq!(f.anima().unwrap().unwrap().duration_seconds, 7);
         assert_eq!(f.popups().unwrap(), f.defaults.popups);
 
-        f.write("[shell]\nzoxide = false\n[terminal]\npane_frames = false\nfont_fallbacks = []\n[anima]\nduration_seconds = 2\n[popup]\nvertical_margin = 0\n[popups.git]\nkeep_alive = false\n[popups.extra]\ncommand = ['supplied-extra']\nkeybinding = 'Alt+Shift+F'\n");
+        f.write("[shell]\nzoxide = false\n[terminal]\npane_frames = false\nfont_fallbacks = []\n[anima]\nduration_seconds = 2\n[popup]\nvertical_margin = 0\n[popups.git]\nkeep_alive = false\n[popups.user-extra]\ncommand = ['supplied-extra']\nkeybinding = 'Alt+Shift+F'\n");
         let shell = f.shell().unwrap();
         assert_eq!(shell.command, f.defaults.shell.command);
         assert!(!shell.starship && !shell.zoxide && shell.atuin && shell.carapace);
@@ -4702,7 +4733,7 @@ label = "Browse"
         ] {
             assert!(
                 f.write(&format!(
-                    "[popups.extra]\ncommand = [\"tool\"]\nkeybinding = \"{keybinding}\"\n"
+                    "[popups.user-extra]\ncommand = [\"tool\"]\nkeybinding = \"{keybinding}\"\n"
                 ))
                 .popups()
                 .unwrap_err()
@@ -4724,13 +4755,13 @@ label = "Browse"
         ] {
             assert!(
                 f.write(&format!(
-                    "[popups.extra]\ncommand = [\"tool\"]\nkeybinding = \"{keybinding}\"\n"
+                    "[popups.user-extra]\ncommand = [\"tool\"]\nkeybinding = \"{keybinding}\"\n"
                 ))
                 .popups()
                 .unwrap()
                 .entries
                 .iter()
-                .any(|entry| entry.id == "extra"),
+                .any(|entry| entry.id == "user-extra"),
                 "{keybinding} was rejected"
             );
         }
@@ -4739,11 +4770,11 @@ label = "Browse"
         for keybinding in ["Alt+H", "alt+j", "Alt+K", "Alt+L"] {
             let catalog = f
                 .write(&format!(
-                    "[popups.extra]\ncommand = [\"tool\"]\nkeybinding = \"{keybinding}\"\n[popups.project]\nkeybinding = \"{keybinding}\"\n"
+                    "[popups.user-extra]\ncommand = [\"tool\"]\nkeybinding = \"{keybinding}\"\n[popups.project]\nkeybinding = \"{keybinding}\"\n"
                 ))
                 .popups()
                 .unwrap();
-            for id in ["extra", "project"] {
+            for id in ["user-extra", "project"] {
                 assert_eq!(
                     catalog
                         .entries
@@ -4757,7 +4788,7 @@ label = "Browse"
             }
             assert_eq!(
                 f.warnings(),
-                ["extra", "project"].map(|id| format!(
+                ["project", "user-extra"].map(|id| format!(
                     "eon: popups.{id}.keybinding {keybinding} in config.toml is reserved for moving focus; popup {id} loads without a key"
                 ))
             );
@@ -4765,20 +4796,20 @@ label = "Browse"
 
         for (source, expected) in [
             (
-                "[popups.extra]\ncommand = [\"tool\"]\nkeybinding = \"Alt+Shift+F\"\n[popups.other]\ncommand = [\"tool\"]\nkeybinding = \"Alt+Shift+F\"\n",
-                "popups.other.keybinding conflicts with popups.extra.keybinding",
+                "[popups.user-extra]\ncommand = [\"tool\"]\nkeybinding = \"Alt+Shift+F\"\n[popups.user-other]\ncommand = [\"tool\"]\nkeybinding = \"Alt+Shift+F\"\n",
+                "popups.user-other.keybinding conflicts with popups.user-extra.keybinding",
             ),
             (
-                "[popups.agent]\nkeybinding = \"Alt+Shift+F\"\n[popups.extra]\ncommand = [\"tool\"]\nkeybinding = \"Alt+Shift+F\"\n",
-                "popups.extra.keybinding conflicts with popups.agent.keybinding",
+                "[popups.agent]\nkeybinding = \"Alt+Shift+F\"\n[popups.user-extra]\ncommand = [\"tool\"]\nkeybinding = \"Alt+Shift+F\"\n",
+                "popups.user-extra.keybinding conflicts with popups.agent.keybinding",
             ),
             (
                 "[popups.project]\nkeybinding = \"Alt+5\"\n",
                 "popups.project.keybinding is reserved for an Eon shortcut",
             ),
             (
-                "[popups.extra]\ncommand = [\"tool\"]\n",
-                "popups.extra.keybinding is required",
+                "[popups.user-extra]\ncommand = [\"tool\"]\n",
+                "popups.user-extra.keybinding is required",
             ),
             (
                 "[popups.project]\ncommand = [\"other\"]\n",
@@ -4790,25 +4821,66 @@ label = "Browse"
     }
 
     #[test]
-    fn retired_workspaces_popup_table_is_an_ordinary_custom_popup() {
-        // The v0.2.0 floor dropped the `[popups.workspaces]` tombstone (eon-57jc3.1).
-        let f = ConfigFixture::new();
-        let expected = "popups.workspaces.command is required";
-        for field in ["label = 'Sessions'", "keybinding = 'Alt+Shift+F'"] {
-            let source = format!("[popups.workspaces]\n{field}\n");
-            let check =
-                super::validate_configuration_text(&source, Path::new("config.toml"), &f.defaults)
-                    .unwrap_err();
-            assert!(check.contains(expected), "{check}");
-            let startup = f.write(&source).popups().unwrap_err();
-            assert!(startup.contains(expected), "{startup}");
+    fn custom_popups_need_the_user_prefix_and_keep_their_own_budget() {
+        use super::{MAX_BUILTIN_ENTRIES, MAX_ENTRIES};
+        // Unprefixed tables, the retired `[popups.workspaces]` included, fail even
+        // while disabled, so a later built-in never takes a custom ID (EON-C10).
+        let mut f = ConfigFixture::new();
+        let long = format!("user-{}", "a".repeat(60));
+        let remedy = "give a custom popup an ID of user- and 1-59 ASCII letters, digits, _ or -, \
+                      or remove a table for a built-in this build lacks";
+        for id in ["workspaces", "user", "user-", "USER-x", &long] {
+            for body in ["command = ['tool']\nkeybinding = ''", "enabled = false"] {
+                let source = format!("[popups.{id}]\n{body}\n");
+                // `popups()` is startup's loader (`supervisor.rs`); `eon config check` agrees.
+                let error = f.write(&source).popups().unwrap_err();
+                let check =
+                    super::validate_configuration_text(&source, Path::new("c"), &f.defaults);
+                assert!(check.unwrap_err().contains(&error));
+                let unknown = format!("popups.{id} names no built-in popup of this Eon; {remedy}");
+                let too_long = id == long && error.starts_with(&format!("popups.{id} id must"));
+                assert!(error == unknown || too_long, "{error}");
+            }
         }
+        // Custom popups never borrow a disabled built-in's slot; disabled ones take none.
+        let custom = |ids: std::ops::Range<usize>| {
+            ids.map(|i| format!("[popups.user-{i}]\ncommand = ['tool']\nkeybinding = ''\n"))
+                .collect::<String>()
+                + "[popups.user-off]\nenabled = false\n"
+        };
+        assert_eq!(
+            f.write(&(custom(0..17) + "[popups.git]\nenabled = false\n"))
+                .popups()
+                .unwrap_err(),
+            "popups accepts at most 16 enabled custom entries"
+        );
+        let builtin = |id: String| PopupDefinition {
+            id,
+            label: "Built-in".into(),
+            shortcut: PopupKey::Unbound,
+            command: PopupCommand::Argv(vec!["tool".into()]),
+            keep_alive: false,
+        };
+        let entries = &mut f.defaults.popups.entries;
+        while entries.len() < MAX_BUILTIN_ENTRIES {
+            entries.push(builtin(format!("builtin-{}", entries.len())));
+        }
+        let widest = format!(
+            "[popups.{}]\ncommand = ['tool']\nkeybinding = ''\n",
+            &long[..64]
+        );
+        let catalog = f.write(&(custom(1..16) + &widest)).popups().unwrap();
+        assert_eq!(catalog.entries.len(), MAX_ENTRIES);
+        let guard = "Eon supplies at most 16 built-in popups, none starting with user-";
+        f.defaults.popups.entries.push(builtin("builtin-16".into()));
+        assert_eq!(f.write("").popups().unwrap_err(), guard);
+        f.defaults.popups.entries.pop();
+        f.defaults.popups.entries[15].id = "user-builtin".into();
+        assert_eq!(f.write("").popups().unwrap_err(), guard);
     }
 
     #[test]
-    fn editor_popup_settings_round_trip_and_count_against_the_catalog_limit() {
-        use eon_workspace_protocol::v51::MAX_ENTRIES;
-
+    fn editor_popup_settings_round_trip() {
         let mut f = ConfigFixture::new();
         let editor = PopupDefinition {
             id: "editor".into(),
@@ -4856,20 +4928,6 @@ label = "Browse"
         ] {
             assert_eq!(f.write(source).popups().unwrap_err(), expected);
         }
-
-        let custom = (0..=MAX_ENTRIES - f.defaults.popups.entries.len())
-            .map(|index| format!("[popups.extra-{index}]\ncommand = ['tool']\nkeybinding = ''\n"))
-            .collect::<String>();
-        assert_eq!(
-            f.write(&custom).popups().unwrap_err(),
-            format!("popups accepts at most {MAX_ENTRIES} enabled entries")
-        );
-        let catalog = f
-            .write(&format!("{custom}\n[popups.editor]\nenabled = false\n"))
-            .popups()
-            .unwrap();
-        assert_eq!(catalog.entries.len(), MAX_ENTRIES);
-        assert!(catalog.entries.iter().all(|entry| entry.id != "editor"));
     }
 
     #[test]
@@ -4890,20 +4948,23 @@ label = "Browse"
             // A custom popup on a built-in default takes it, wherever the
             // built-in sits in the catalog.
             (
-                "[popups.editor]\ncommand = [\"hx\"]\nkeybinding = \"Alt+Shift+M\"\n",
+                "[popups.user-editor]\ncommand = [\"hx\"]\nkeybinding = \"Alt+Shift+M\"\n",
                 vec![
                     (
                         "commands",
-                        overridden(shortcut(ALT | SHIFT, "KeyM"), "editor"),
+                        overridden(shortcut(ALT | SHIFT, "KeyM"), "user-editor"),
                     ),
-                    ("editor", PopupKey::Bound(shortcut(ALT | SHIFT, "KeyM"))),
+                    (
+                        "user-editor",
+                        PopupKey::Bound(shortcut(ALT | SHIFT, "KeyM")),
+                    ),
                 ],
             ),
             (
-                "[popups.extra]\ncommand = [\"tool\"]\nkeybinding = \"Alt+Z\"\n",
+                "[popups.user-extra]\ncommand = [\"tool\"]\nkeybinding = \"Alt+Z\"\n",
                 vec![
-                    ("project", overridden(shortcut(ALT, "KeyZ"), "extra")),
-                    ("extra", PopupKey::Bound(shortcut(ALT, "KeyZ"))),
+                    ("project", overridden(shortcut(ALT, "KeyZ"), "user-extra")),
+                    ("user-extra", PopupKey::Bound(shortcut(ALT, "KeyZ"))),
                 ],
             ),
             // So does a built-in the user moved onto another's default.
@@ -4916,8 +4977,11 @@ label = "Browse"
             ),
             // An empty keybinding leaves any popup without a key.
             (
-                "[popups.project]\nkeybinding = \"\"\n[popups.extra]\ncommand = [\"tool\"]\nkeybinding = \"\"\n",
-                vec![("project", PopupKey::Unbound), ("extra", PopupKey::Unbound)],
+                "[popups.project]\nkeybinding = \"\"\n[popups.user-extra]\ncommand = [\"tool\"]\nkeybinding = \"\"\n",
+                vec![
+                    ("project", PopupKey::Unbound),
+                    ("user-extra", PopupKey::Unbound),
+                ],
             ),
         ] {
             let catalog = f.write(source).popups().unwrap();
@@ -4930,7 +4994,7 @@ label = "Browse"
         f.defaults.popups.entries.last_mut().unwrap().shortcut =
             PopupKey::Bound(shortcut(ALT | SHIFT, "KeyJ"));
         assert!(
-            f.write("[popups.extra]\ncommand = [\"tool\"]\nkeybinding = \"Alt+Shift+J\"\n")
+            f.write("[popups.user-extra]\ncommand = [\"tool\"]\nkeybinding = \"Alt+Shift+J\"\n")
                 .popups()
                 .unwrap_err()
                 .contains("popups.commands.keybinding conflicts with popups.git.keybinding")
@@ -5005,12 +5069,12 @@ label = "Browse"
         );
         assert_eq!(scrollback("[popups.scrollback]\nenabled = false\n"), None);
         assert_eq!(
-            scrollback("[popups.less]\ncommand = ['less']\nkeybinding = 'Alt+Shift+E'\n")
+            scrollback("[popups.user-less]\ncommand = ['less']\nkeybinding = 'Alt+Shift+E'\n")
                 .unwrap()
                 .shortcut,
             PopupKey::Overridden {
                 default: shortcut(ALT | SHIFT, "KeyE"),
-                by: "less".into(),
+                by: "user-less".into(),
             }
         );
         assert_eq!(

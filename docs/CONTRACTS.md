@@ -1378,7 +1378,8 @@ names its socket. CLI JSON names a session `session` and a terminal
     rewriting running shells.
   - An Eon build ignores a configuration key it does not know, with one warning
     naming the key and file, so a newer setting never breaks an older running
-    window. A known key with a wrong type or value still fails.
+    window. A known key with a wrong type or value still fails, and so does a
+    `[popups.<id>]` table that names no built-in and lacks `user-` (EON-C37).
   - An unknown or malformed name in `[bar] widgets` is ignored with a warning
     naming the value and file; known repeated names and wrong types still fail.
     Recognized names include EON-C32's exact Google scope/window selectors,
@@ -1879,6 +1880,12 @@ names its socket. CLI JSON names a session `session` and a terminal
   runtime layout that remote workspaces (`EON-C34`) or host changes need to
   move freely. LOC cost: Rust -6 shipped prod / +8 tooling (`mac-proof`) /
   +20–30 test lines; Doc ~+45 lines.
+  Amended on 2026-12-07 (approved by Lucca via eon-desk 12:59 BRT; owner:
+  Lucca, 2026-12-06, breaking-change audit `eon-g2x6p` MUST #5) by
+  `eon-zj0fh`: custom popup IDs take the reserved `user-` prefix and 16 of the
+  32 entries. User value: a new built-in never takes a custom popup's ID or
+  pushes a valid configuration past 32 entries. LOC cost: Rust +40 prod / +72
+  test lines; Doc +35 lines.
 - **Consumer:** One local CLI or approved composition controlling a live Eon
   supervisor.
 - **Trigger:** The client submits one versioned session or supervisor-lifecycle
@@ -2873,7 +2880,11 @@ names its socket. CLI JSON names a session `session` and a terminal
 - **Configuration:** Eon fixes popup margins at 8 side and 4 vertical logical
   pixels; a `[popup]` table is an unknown key and warns as described in EON-C9.
   `[popups.<id>]` owns direct argv, physical shortcut,
-  label, enabled state and keep-alive lifetime. A configured `keybinding`,
+  label, enabled state and keep-alive lifetime. Eon defines at most 16
+  built-in popups, none with an ID starting `user-`. A custom popup's ID is
+  `user-` and 1 to 59 ASCII letters, digits, `_` or `-`; any other table that
+  names no built-in fails, enabled or not. At most 16 custom popups are
+  enabled; disabled ones take no slot. A configured `keybinding`,
   every custom popup's and a built-in's that the user set, takes its key
   first. A built-in popup's default key applies only while no configured popup
   holds it; otherwise the built-in stays in the catalog without a key,
@@ -2924,8 +2935,9 @@ names its socket. CLI JSON names a session `session` and a terminal
   an established one.
 - **Bounds/failures:** The envelope limit is 2 MiB except for EON-C35's `History`
   response, which carries up to 8 MiB of text plus framing. Preserve 64 tabs,
-  raw Unix directory and endpoint bytes. At most 32 enabled entries and
-  256 combined pane/popup terminals are represented. Reject malformed framing,
+  raw Unix directory and endpoint bytes. At most 32 enabled entries (up to 16
+  built-in and 16 custom `user-` entries from `config.toml`) and 256 combined
+  pane/popup terminals are represented. Reject malformed framing,
   invalid or aliased identities/endpoints, broken selections, duplicate
   entry/chord assignments, invalid geometry and stale popup targets. Both the
   Snapshot encoder and decoder enforce the release and input-lock values
@@ -7405,6 +7417,10 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   interface goes, and an accidental break fails CI before it ships. Cost: 20
   production lines (6 Rust help-text lines, 14 Nix), 49 Rust test lines with
   a 104-line fixture, and 95 documentation lines.
+  Amended on 2026-12-07 (approved by Lucca via eon-desk 12:59 BRT) by
+  `eon-zj0fh` (owner: Lucca, 2026-12-06, breaking-change audit `eon-g2x6p`
+  MUST #5): built-in popups stay out of the `user-` namespace and within 16
+  entries, and the fixture pins them. User value and cost: see EON-C10.
 - **Consumer:** People, scripts and agents that use Eon 0.x on x86_64 Linux on
   native Wayland and upgrade or roll back within 0.x.
 - **Trigger:** Installing a later 0.x release over an earlier one at or above
@@ -7413,7 +7429,13 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   the same meaning or, for a deprecated key, its documented replacement and a
   warning naming it. A removed key warns and never stops startup, unless
   ignoring it would widen access, run something the user did not configure,
-  or lose data. Eon never rewrites `config.toml` on its own. Durable state
+  or lose data. A `[popups.<id>]` table for a built-in popup that a release
+  lacks fails that release's startup instead of warning (EON-C9, EON-C10), so
+  rolling back past the release that added a built-in means removing its
+  table. A built-in popup added at or above v0.2.0 never uses the
+  `user-` prefix and stays within EON-C10's 16 built-ins, so it never takes a
+  custom `[popups.user-*]` ID or pushes a valid configuration past 32 entries.
+  Eon never rewrites `config.toml` on its own. Durable state
   written at or above the floor is read or migrated, and the earlier file
   stays readable by the earlier release, so rollback within the floor loses
   no setting.
@@ -7447,14 +7469,15 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     `runtime/crates/eon-runtime/testdata/compat/v0.2.0.toml` records the
     stable v0.2.0 surface: each command path with its documented flags, the
     `error.code` values whose exit status is not 1 with their statuses, the
-    configuration key paths, and the Nix outputs `packages.default`,
-    `packages.no-helix` and `apps.default` with their names and `eon`
-    program. `eon-test` fails when a command or flag leaves the documented
-    help, an exit-status mapping changes or a key leaves the schema, and the
-    flake checks fail when a Nix output changes; additions pass. Parser
-    acceptance of each pinned flag joins the 1.0 parse corpus (`eon-igae.11`).
-    An entry leaves only in the release that removes it under the deprecation
-    rule.
+    configuration key paths, the built-in popup IDs and the custom popup
+    prefix, and the Nix outputs `packages.default`, `packages.no-helix` and
+    `apps.default` with their names and `eon` program. `eon-test` fails when
+    a command or flag leaves the documented help, an exit-status mapping
+    changes, a key or built-in popup leaves the schema or the prefix
+    changes, and the flake checks fail when a Nix output changes; additions
+    pass. Parser acceptance of each pinned flag joins the 1.0 parse corpus
+    (`eon-igae.11`). An entry leaves only in the release that removes it under
+    the deprecation rule.
 - **Important failures:** A release that fails on, or silently changes the
   meaning of, a configuration that loaded at its floor; deletes migration code
   above its floor; rewrites user configuration without an explicit command;
@@ -7477,12 +7500,14 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
 - **Proof:** `eon-embg6` #4974 records the seeded configuration corpus and
   its check; `eon-57jc3.1` reseeds it at the v0.2.0 floor. `eon-tmw1a` adds
   the compatibility fixture, its `eon-runtime` test and the `compat-v0-2-0`
-  flake check.
+  flake check. `eon-zj0fh` pins the built-in popup IDs and the `user-`
+  prefix: the `eon-runtime` test loads prefixed and unprefixed custom popups,
+  and `eon`'s schema test checks each built-in's `popups.<id>.*` rows.
 - **Open proof:** The durable-state migration corpus, one installed
   skip-version observation (floor release to new release), and one rollback
   observation per minor release. Before v0.2.0, the fixture gains the JSON
-  output (`eon-bilf4`, `eon-jp8kd`), `eon events` frames (`eon-z0w0p`),
-  `config schema --json` version (`eon-nnu42`) and popup keys (`eon-zj0fh`).
+  output (`eon-bilf4`, `eon-jp8kd`), `eon events` frames (`eon-z0w0p`) and
+  `config schema --json` version (`eon-nnu42`).
 
 ## EON-C38 — Persistent workspace identity and host registry
 

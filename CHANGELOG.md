@@ -10,6 +10,13 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Action needed: custom popup IDs start with `user-`; rename `[popups.monitor]`
+  to `[popups.user-monitor]` and `eon popup show monitor` to `user-monitor`.
+  Any other table that names no built-in fails, even when disabled. Up to 16
+  custom popups can be enabled, and built-ins keep 16 entries of their own, so
+  a later built-in never takes a custom popup's ID or slot; `eon import nova`
+  adds the prefix (owner: Lucca, 2026-12-06 breaking-change audit; Rust +40
+  prod / +72 test lines, docs +35; `eon-zj0fh`, EON-C10, EON-C37).
 - From v0.2.0, each documented interface has a stability tier; stable ones
   change only by addition and go only after a `Deprecated:` release and 60
   days, and `eon -h all` and `eon --skill` say so (`eon-tmw1a`, EON-C37,
@@ -46,12 +53,12 @@ names the old key and its replacement.
   (`eon-57jc3.1`, EON-C10, EON-C32, EON-C37). Replace `[bar] show_version`,
   now an unknown setting, with `[bar] widgets`. Move `[workspace]` keys to
   `[session]` and `[popups.workspaces]` keys to `[popups.sessions]`: the old
-  `[workspace]` is an unknown setting, and `[popups.workspaces]` is read as a
-  custom popup. Remove `command`, `enabled = false` and `keep_alive = false`
+  `[workspace]` is an unknown setting, and `[popups.workspaces]` fails as an
+  unknown popup. Remove `command`, `enabled = false` and `keep_alive = false`
   from `[popups.files]`, and `command` and `keep_alive = false` from
   `[popups.editor]`, which Eon now rejects instead of ignoring; run a custom
-  Yazi as its own popup, such as `[popups.yazi] command = ["eon-yazi"]`, and
-  choose Editor's program with `[editor] command`.
+  Yazi as its own popup, such as `[popups.user-yazi] command = ["eon-yazi"]`,
+  and choose Editor's program with `[editor] command`.
 - Migration floor: v0.2.0, the oldest release whose configuration Eon keeps
   reading (EON-C37).
 - Removed pre-v0.2.0 command-line shims (`eon-57jc3.2`, EON-C10):

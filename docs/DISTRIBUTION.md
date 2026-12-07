@@ -97,7 +97,7 @@ something you did not configure, or lose data.
 
 The v0.2.0 migration floor (`eon-57jc3.1`, EON-C37) retired the pre-beta
 aliases and tombstones, so `[bar] show_version` and `[workspace]` warn as
-unknown settings, and `[popups.workspaces]` is read as a custom popup. Warnings
+unknown settings, and `[popups.workspaces]` fails as an unknown popup. Warnings
 that name a replacement apply to keys renamed or removed from v0.2.0 on.
 
 ### Stability tiers

@@ -98,11 +98,11 @@ enabled = false
 label = "Browse"
 keybinding = "Alt+Shift+F"
 
-[popups.monitor]
+[popups.user-monitor]
 command = ["btop"]
 label = "Monitor"
 keybinding = "Alt+Shift+B"
 keep_alive = true
 
-[popups.retired]
+[popups.user-retired]
 enabled = false

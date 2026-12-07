@@ -1,7 +1,9 @@
 //! `eon import nova`: map Nova's root `config.toml` into Eon configuration (EON-C9). Eon
 //! Runtime's parser judges every entry, and no existing file is ever changed.
 
-use eon_runtime::{Defaults, Inputs, configuration_directory, configuration_warnings};
+use eon_runtime::{
+    CUSTOM_POPUP_PREFIX, Defaults, Inputs, configuration_directory, configuration_warnings,
+};
 use serde_json::{Value as Json, json};
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -270,12 +272,6 @@ pub(crate) fn map(nova: &Table, defaults: &Defaults) -> Mapping {
         };
         mapping.offer(&sources, vec![leaf], defaults);
     }
-    let builtins: HashSet<&str> = defaults
-        .popups
-        .entries
-        .iter()
-        .map(|e| e.id.as_str())
-        .collect();
     for (id, popup) in nova
         .get("popups")
         .and_then(Value::as_table)
@@ -294,10 +290,22 @@ pub(crate) fn map(nova: &Table, defaults: &Defaults) -> Mapping {
         let valid_id = id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-        if id.is_empty() || !valid_id || builtins.contains(id.as_str()) {
+        if id.is_empty() || !valid_id {
+            mapping.leave(&base, format!("`{id}` is no Nova popup id"));
+            continue;
+        }
+        let eon_id = format!(
+            "{CUSTOM_POPUP_PREFIX}{}",
+            id.strip_prefix(CUSTOM_POPUP_PREFIX).unwrap_or(id)
+        );
+        if mapping
+            .accepted
+            .get("popups")
+            .is_some_and(|p| p.get(&eon_id).is_some())
+        {
             mapping.leave(
                 &base,
-                format!("`{id}` is an Eon built-in popup or no Nova popup id"),
+                format!("another Nova popup already maps to popups.{eon_id}"),
             );
             continue;
         }
@@ -325,7 +333,7 @@ pub(crate) fn map(nova: &Table, defaults: &Defaults) -> Mapping {
         };
         let leaf = |field: &str, eon: &str, value: Value| Leaf {
             nova: format!("{base}.{field}"),
-            eon: format!("{base}.{eon}"),
+            eon: format!("popups.{eon_id}.{eon}"),
             value,
             note: None,
         };
@@ -702,6 +710,8 @@ mod tests {
             keybindings = { agent = "Ctrl y", git = false, menu = "Ctrl Alt Up", screen = "Alt Shift Esc" }
             bar.widgets = ["codex_usage", "cpu", "term", "cpu"]
             popups.btm = { command = "btm", args = ["--basic"], title = "Monitor", keybinding = "Alt Shift U" }
+            popups.user-btm = { command = "top", keybinding = "Ctrl Alt Shift V" }
+            popups.user-top = { command = "top", keybinding = "Ctrl Alt Shift U" }
             "#,
         );
         let expected: Table = toml::from_str(
@@ -715,12 +725,14 @@ mod tests {
             git.keybinding = ""
             commands.keybinding = "Ctrl+Alt+ArrowUp"
             anima.keybinding = "Alt+Shift+Escape"
-            btm = { command = ["btm", "--basic"], keybinding = "Alt+Shift+U", keep_alive = false, label = "Monitor" }
+            user-btm = { command = ["btm", "--basic"], keybinding = "Alt+Shift+U", keep_alive = false, label = "Monitor" }
+            user-top = { command = ["top"], keybinding = "Ctrl+Alt+Shift+U", keep_alive = false }
             "#,
         )
         .unwrap();
         assert_eq!(mapping.accepted, expected, "{:?}", mapping.unmapped);
-        assert_eq!(mapping.unmapped.len(), 1);
+        assert_eq!(mapping.unmapped.len(), 2);
+        assert!(reason(&mapping, "popups.user-btm").contains("already maps"));
         assert!(reason(&mapping, "bar.widgets[2]").contains("no term widget"));
         let note = |nova: &str| mapping.mapped.iter().find(|l| l.nova == nova)?.note;
         let notes = [
@@ -824,8 +836,13 @@ mod tests {
         );
         // Of two popups on one key, only the first keeps it.
         assert_ne!(refused("popups.three"), refused("popups.four"));
-        assert!(reason(&mapping, "popups.sessions").contains("built-in"));
-        assert!(reason(&mapping, "popups.").contains("built-in"));
+        // A Nova popup named like an Eon built-in maps beside it under user-.
+        let sessions = mapping
+            .mapped
+            .iter()
+            .find(|l| l.nova == "popups.sessions.command");
+        assert_eq!(sessions.unwrap().eon, "popups.user-sessions.command");
+        assert!(reason(&mapping, "popups.").contains("no Nova popup id"));
     }
 
     #[test]

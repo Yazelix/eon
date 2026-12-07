@@ -72,7 +72,7 @@
         "keybinding": "Alt+Shift+G",
         "label": "Tig"
       },
-      "monitor": {
+      "user-monitor": {
         "command": [
           "btop"
         ],

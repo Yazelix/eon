@@ -3288,7 +3288,7 @@ fn launch(scenario: &mut Scenario, log: &mut Log, deadline: Instant) -> Outcome 
         config.join("config.toml"),
         format!(
             "[anima]\nenabled = false\n\n[terminal]\nbackground_opacity = {OPACITY}\n\n\
-             [popups.shell]\ncommand = [\"/bin/sh\"]\nkeybinding = \"Alt+Shift+O\"\n"
+             [popups.user-shell]\ncommand = [\"/bin/sh\"]\nkeybinding = \"Alt+Shift+O\"\n"
         ),
     )
     .map_err(failed)?;
@@ -3903,7 +3903,7 @@ fn admission(scenario: &mut Scenario, log: &mut Log, deadline: Instant) -> Outco
         let workspace = scenario.workspace(log, deadline)?;
         let eon = workspace_socket(&scenario.runtime, scenario.window.as_deref(), &workspace);
         Ok(shown_popup(&workspace)
-            .filter(|popup| popup["entry"] == "shell")
+            .filter(|popup| popup["entry"] == "user-shell")
             .and_then(|popup| {
                 Some((
                     popup["id"].as_str()?.to_owned(),

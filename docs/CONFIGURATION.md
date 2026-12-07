@@ -1618,7 +1618,7 @@ Popup entries use the same file. Popup margins are fixed at 8 logical pixels
 at the sides and 4 above and below; a `[popup]` table is ignored with a warning.
 
 ```toml
-[popups.monitor]
+[popups.user-monitor]
 command = ["btop"]
 keybinding = "Alt+Shift+U"
 label = "Monitor"
@@ -1632,16 +1632,17 @@ Agent's `command` may also be `"auto"`. Anima and Scrollback also accept
 `enabled`, and they reject `command` and `keep_alive = true`. Editor also
 accepts `enabled`. It uses `[editor] command` and keeps running when hidden,
 so it rejects `command` and `keep_alive = false`.
-Editor counts toward the limit of 32 enabled popup entries. If your
-configuration already uses all 32, disable Editor with
-`[popups.editor] enabled = false` or disable another popup.
 Project has no
 command of its own:
 it shows the tab's Files on quick search, and Alt+Z hides it again when quick
 search is already shown. It rejects `command`, `enabled = false` and
 `keep_alive = true`, since it is required. A
 custom popup needs `command` and `keybinding`; its `label` defaults to its ID
-and its `keep_alive` to `true`.
+and its `keep_alive` to `true`. Its ID starts with `user-` followed by 1 to 59
+ASCII letters, digits, `_` or `-`, so a future built-in never takes it; any
+other `[popups.<id>]` that names no built-in is an error, even when disabled.
+Up to 16 custom popups can be enabled, whatever the built-ins use; disabled
+ones do not count. Built-ins have 16 entries of their own.
 On Linux with an agent configuration source, Agent's `auto` command uses the
 supervisor build's `eon agent launch --popup` in the popup's own terminal and
 tab launch directory. Source precedence is the same as [agent commands](#agent-commands).
@@ -1656,7 +1657,7 @@ Files opens Yazi with Eon's own popup keys on Alt+Shift+Y and reads no Yazi
 configuration of yours. It is the tab's directory pair, so it is required and
 rejects `command`, `enabled = false` and `keep_alive = false`. For a Yazi
 that reads the `yazi` directory under Eon's configuration root, add a custom
-popup such as `[popups.yazi]` with `command = ["eon-yazi"]` and a free
+popup such as `[popups.user-yazi]` with `command = ["eon-yazi"]` and a free
 `keybinding`.
 Anima opens a random animation and stops when dismissed or replaced.
 Scrollback opens what the tab shows, its shown popup or else its selected

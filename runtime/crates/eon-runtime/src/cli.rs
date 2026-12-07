@@ -4660,10 +4660,23 @@ mod tests {
         let schema: serde_json::Value =
             serde_json::from_str(&managed_environment::print_schema(&defaults).unwrap()).unwrap();
         let paths = schema["keys"].as_array().unwrap();
-        for key in &section("config")["keys"] {
-            let present = paths.iter().any(|entry| entry["path"] == key.as_str());
+        let config = &fixture["config"];
+        for key in config["keys"].as_array().unwrap() {
+            let present = paths
+                .iter()
+                .any(|entry| entry["path"] == key.as_str().unwrap());
             assert!(present, "{key} left the schema");
         }
+        let prefix = config["custom_popup_prefix"].as_str().unwrap();
+        let custom = |id: &str| {
+            let source = format!("[popups.{id}]\ncommand = ['tool']\nkeybinding = ''\n");
+            managed_environment::validate_configuration_text(&source, Path::new("c"), &defaults)
+        };
+        assert!(
+            custom(&format!("{prefix}compat")).is_ok(),
+            "{prefix} custom popups fail"
+        );
+        assert!(custom("compat").is_err(), "unprefixed custom popups load");
     }
 
     #[test]

@@ -2109,7 +2109,8 @@ composition.
 `$YAZELIX_CONFIG_HOME`, else `yazelix` under `$XDG_CONFIG_HOME` or
 `~/.config`) and maps what Eon has: the shell, Atuin, the editor, the welcome
 animation (Eon's Anima), the agent command, the Agent, Git, Menu (Eon's
-Commands) and Screen (Eon's Anima) keys, bar widgets and custom popups. Nova's
+Commands) and Screen (Eon's Anima) keys, bar widgets and custom popups, whose
+IDs gain Eon's `user-` prefix (`popups.btm` becomes `popups.user-btm`). Nova's
 `Alt Shift U` becomes Eon's `Alt+Shift+U`, and `false` leaves a key unbound.
 Each entry is checked by Eon's own configuration parser first, so the result
 loads without errors or warnings; a value Eon refuses, such as a 45-second

@@ -317,7 +317,8 @@ windows the person asked about.
 
 Use `eon config schema --json` to discover this build's active configuration
 keys, types, defaults, bounds, choices and when changes take effect. Concrete
-popup paths describe built-ins; `popups.<id>.*` describes custom popups. Respect
+popup paths describe built-ins; `popups.<id>.*` describes custom popups, whose
+IDs start with `user-` (at most 16 enabled). Respect
 `eon_owned` and `required`. Paths are unique; allow any row order, extra fields
 and new values. The command works with broken configuration and changes no
 state. Treat `rules` as human guidance; Runtime owns validation.

@@ -444,6 +444,12 @@ fn config_check_reports_validation_and_read_failures_as_data() {
             "[popups.project]\nenabled = false",
             "popups.project.enabled",
         ),
+        (
+            "[popups.monitor]\nenabled = false",
+            "popups.monitor names no built-in popup of this Eon; give a custom popup an ID of \
+             user- and 1-59 ASCII letters, digits, _ or -, or remove a table for a built-in \
+             this build lacks",
+        ),
         ("[keys]\nrelease = 'Alt+M'", "release"),
         (
             "[keys]\nrelease = ['Alt+K']",
@@ -527,6 +533,17 @@ fn config_schema_is_complete_offline_and_uses_config_cli_conventions() {
         "popups.<id>.command",
     ] {
         assert!(paths.contains(path), "{path}");
+    }
+    // EON-C37: the product's v0.2.0 built-in popups stay (the runtime test reads the rest).
+    let compat: toml::Table = toml::from_str(include_str!(
+        "../../../../runtime/crates/eon-runtime/testdata/compat/v0.2.0.toml"
+    ))
+    .unwrap();
+    for id in compat["config"]["popups"].as_array().unwrap() {
+        for field in ["command", "keybinding", "label", "enabled", "keep_alive"] {
+            let path = format!("popups.{}.{field}", id.as_str().unwrap());
+            assert!(paths.contains(path.as_str()), "{path} left the schema");
+        }
     }
     let release = keys
         .iter()
@@ -21150,7 +21167,7 @@ fn neovim_failures_preserve_selection_and_name_the_effective_editor_key() {
         ),
         ("[popups.editor]\nkeybinding = ''", None),
         (
-            "[popups.custom]\ncommand = ['eon-nu']\nkeybinding = 'Alt+Shift+O'",
+            "[popups.user-custom]\ncommand = ['eon-nu']\nkeybinding = 'Alt+Shift+O'",
             None,
         ),
     ] {
@@ -26906,7 +26923,7 @@ fn tutor_consumes_the_real_effective_keymap_projection() {
     for override_tab in [false, true] {
         let files_key = if override_tab { "" } else { "Ctrl+Alt+U" };
         let extra = if override_tab {
-            "\n[popups.take-tab]\ncommand = ['sh']\nkeybinding = 'Alt+Shift+T'\n"
+            "\n[popups.user-take-tab]\ncommand = ['sh']\nkeybinding = 'Alt+Shift+T'\n"
         } else {
             ""
         };
@@ -27066,7 +27083,7 @@ fn keys_cli_errors_and_live_projection() {
     // Live workspace with sidebar disabled, unbound editor popup, fixed-key override (Alt+M),
     // and popup-vs-popup override (Alt+Shift+J on git).
     let (root, mut default) = quit_workspace_with_config(
-        "[keys]\ninput_lock = 'Alt+Shift+P'\nrelease = ['Alt+W', 'Alt+G']\n\n[sidebar]\nenabled = false\n\n[popups.editor]\nkeybinding = \"\"\n\n[popups.custom]\ncommand = [\"sh\"]\nkeybinding = \"Alt+M\"\nlabel = \"Custom\"\n\n[popups.clash]\ncommand = [\"sh\"]\nkeybinding = \"Alt+Shift+J\"\nlabel = \"Clash\"\n",
+        "[keys]\ninput_lock = 'Alt+Shift+P'\nrelease = ['Alt+W', 'Alt+G']\n\n[sidebar]\nenabled = false\n\n[popups.editor]\nkeybinding = \"\"\n\n[popups.user-custom]\ncommand = [\"sh\"]\nkeybinding = \"Alt+M\"\nlabel = \"Custom\"\n\n[popups.user-clash]\ncommand = [\"sh\"]\nkeybinding = \"Alt+Shift+J\"\nlabel = \"Clash\"\n",
     );
     let run = |args: &[&str], caller: Option<&[u8]>| {
         let mut command = quit_command(&root);
@@ -27193,7 +27210,7 @@ fn keys_cli_errors_and_live_projection() {
             "config": "Alt+M",
             "display": display_chord(Platform::CURRENT, ALT, "KeyM"),
             "kind": "popup",
-            "id": "custom",
+            "id": "user-custom",
             "label": "Custom",
         }])
     );
@@ -27204,7 +27221,7 @@ fn keys_cli_errors_and_live_projection() {
     assert!(editor["keybinding"].is_null());
     let git = popups.iter().find(|p| p["id"] == "git").unwrap();
     assert_eq!(git["source"], "overridden");
-    assert_eq!(git["overridden_by"], "clash");
+    assert_eq!(git["overridden_by"], "user-clash");
     assert_eq!(git["overridden_by_label"], "Clash");
 
     let strict = keymap["reserved"]["strict"].as_array().unwrap();

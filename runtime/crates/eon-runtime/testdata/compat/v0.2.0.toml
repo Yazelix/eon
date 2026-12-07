@@ -1,12 +1,13 @@
 # EON-C37: the stable surface at v0.2.0 (docs/DISTRIBUTION.md#stability-tiers).
-# Readers: eon-runtime's v0_2_0_compatibility_fixture_holds and the flake's
-# compat-v0-2-0 check. They require every entry and accept additions.
+# Readers: eon-runtime's v0_2_0_compatibility_fixture_holds, eon's
+# config_schema_is_complete_offline_and_uses_config_cli_conventions (built-in
+# popups, which the product supplies) and the flake's compat-v0-2-0 check.
+# They require every entry and accept additions.
 # An entry leaves only in the release that removes it after a Deprecated:
 # release and at least 60 days (the EON-C37 deprecation rule).
 # Sections added by sibling beads before v0.2.0: [json] (eon-bilf4, eon-jp8kd),
-# [events] (eon-z0w0p), [config] schema version (eon-nnu42), popup key paths
-# (eon-zj0fh). Preview commands (agent, anima, import nova) and preview keys
-# (anima.*) stay out.
+# [events] (eon-z0w0p), [config] schema version (eon-nnu42). Preview commands
+# (agent, anima, import nova) and preview keys (anima.*) stay out.
 
 [shared-flags]  # flags `eon -h all` documents for every session command
 flags = ["--window"]
@@ -97,6 +98,11 @@ keys = [
   "agents.send_typing_quiet_ms", "editor.command", "editor.kind", "editor.open_in",
   "updates.nix_profile", "updates.nix_entry", "updates.bundle_prefix", "updates.allowed_signers",
 ]
+# Built-in popups, each with popups.<id>.{command,keybinding,label,enabled,keep_alive};
+# custom popups are [popups.<prefix><name>] and no other unknown table loads.
+popups = ["project", "git", "agent", "editor", "files", "anima", "commands", "sessions",
+  "scrollback"]
+custom_popup_prefix = "user-"
 
 [nix]  # outputs under packages.<system> and apps.<system>, both systems
 "packages.default" = { name = "eon", program = "eon" }
