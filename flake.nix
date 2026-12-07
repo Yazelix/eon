@@ -261,7 +261,7 @@
             lockFile = ./Cargo.lock;
             outputHashes."dpi-0.1.1" = "sha256-tnOTBQZ4XTh//heuNx/Mq0urSuyErwHXghg491M53xc=";
             outputHashes."libghostty-vt-0.2.1" = "sha256-Wl/JOS2KD/s+fiUz5W2bgXt07gLhwWO9MkPWik/9/gs=";
-            outputHashes."rune-0.0.1" = "sha256-+boDmotIeZT8t51tRXnyoW7iBXDcwQqjXG+cCVyjocw=";
+            outputHashes."rune-0.0.1" = "sha256-Ow9aeCxVUufAvU7d7xxeSVnkUgb5cCKT1Bmuk+6eySQ=";
           };
           venusRuneGraphCheck = let
             winitPatch = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).patch.crates-io.winit;

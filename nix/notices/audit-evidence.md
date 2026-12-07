@@ -54,6 +54,30 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Rune rebase onto upstream `d7e116763c93` (eon-yk31b.4.3)
+
+For `eon-yk31b.4.3` over `edd77ce3`, `Cargo.toml`, `venus/Cargo.toml`,
+`Cargo.lock`, `flake.nix`, and `nix/notices/inputs.nix` move the pinned
+`Yazelix/eon-rune` revision from `870c042c` to `032183c3`
+(`eon-pin-yk31b-4-3`, tree `e4c76354`, 12 fork patches rebased onto upstream
+`d7e116763c93`,
+`outputHashes."rune-0.0.1" = sha256-Ow9aeCxVUufAvU7d7xxeSVnkUgb5cCKT1Bmuk+6eySQ=`).
+The root winit patch stays at `11ebb0da`. `Cargo.lock` changes only the 14
+`eon-rune` source revisions (490 packages, unchanged): no package is added
+or removed, and no version, checksum, edge or feature changes. The root
+`LICENSE` is unchanged: `git diff --quiet 870c042c 032183c3 -- LICENSE`
+exits 0, so the `inputs.nix` hash
+`sha256-sf5pr+L2/giE78iTbatpu986MZs4KKll7hME+9amACE=` still names the new
+pin's file.
+`archive-notices propose-audit-renewal` against realized notice input
+`/nix/store/h9b01i46z44m68vabq4k4lcn4m5hp8rb-eon-archive-notice-input.json`
+exited 0. Its proposal parses JSON-equal to the updated
+`audit-exceptions.json`, with identical exception identities (Eon 12 host /
+2 unselected, Orbit 6 / 1, Venus 20 / 10). It renews only the three workspace
+`graph_sha256` context digests: `4a605480` → `39253b5f` for Eon, `7d6f5ba6`
+→ `170ee40a` for Orbit, and `8d22b5e0` → `94c2394b` for Venus. This records
+no new license decision.
+
 ### `rota-cli` and `eon-boat` move to `toml 1.1.4` (eon-m9s59.2)
 
 For `eon-m9s59.2` over `5ee892ed`, `rota-cli` and `eon-boat` replace

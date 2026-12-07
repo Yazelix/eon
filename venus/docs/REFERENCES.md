@@ -40,14 +40,18 @@ and Salsa's tracked graph were rejected (eon-33cww.1).
 
 ## Rune GPU recovery
 
-Rune owns device replacement, retry and fallback. `a521039c` introduced
-the per-device loss signal. Venus reads it
-before consuming receipts and rebuilds GPU resources with its existing CPU
-fonts. Venus reuses its VEN-C31 attachment resync. Rune's surface skip
+Rune owns device replacement, retry and fallback. Venus reads device loss
+from the frame's `GpuHandle` (`Frame::gpu_handle`), which reports the device
+lost or released, before consuming receipts and rebuilds GPU resources with
+its existing CPU fonts. Upstream #4135 wakes an idle
+`GpuLossPolicy::Recover` window once when its device is lost, so the
+replacement does not wait for another event; it replaces the fork's
+`Frame::device_loss` patch (`a521039c`, dropped by `eon-yk31b.4.3`).
+Venus reuses its VEN-C31 attachment resync. Rune's surface skip
 and adapter-start events alone leave a gap before the next frame, and a
 Venus-owned adapter would produce resources Rune cannot present.
-[Native replacement](https://github.com/Yazelix/eon-rune/blob/a521039c57e61715f0d4eecdee45b94383c003c1/crates/rune/src/window/host/create.rs)
-and [frame signal](https://github.com/Yazelix/eon-rune/blob/a521039c57e61715f0d4eecdee45b94383c003c1/crates/rune/src/compose.rs).
+[Frame GPU handle](https://github.com/Yazelix/eon-rune/blob/032183c3a17686a28c8f5713de93c88b85599365/crates/rune/src/compose.rs#L236-L282)
+and [Recover wake](https://github.com/Yazelix/eon-rune/blob/032183c3a17686a28c8f5713de93c88b85599365/crates/rune/src/render/gpu_loss.rs#L26-L113).
 
 If a device is lost during presentation, Rune accounts for the aborted
 frame in `lost_present`. On Wayland it can paint at the end of the event

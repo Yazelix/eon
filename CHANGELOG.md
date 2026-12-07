@@ -10,9 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
-- Eon's window uses Rune rebased onto upstream `a047e5711b0e`, with Rune's
-  fixes for glyph atlas uploads and for Wayland windows losing the GPU while
-  presenting (`eon-yp6vg.94`).
+- Eon's window uses Rune rebased onto upstream `d7e116763c93` with 12 Eon
+  patches, down from 15 (`eon-yk31b.4.3`), with Rune's fixes for glyph atlas
+  uploads and for Wayland windows losing the GPU while presenting
+  (`eon-yp6vg.94`).
 - On Linux Wayland, a data-control clipboard paste from an owner that stops
   sending ends after 2 s, Rune's read limit, instead of 5 s (the window
   data-device fallback uses a separate 1.5 s pipe deadline; `eon-yp6vg.94`).

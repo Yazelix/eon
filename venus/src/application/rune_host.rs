@@ -13,8 +13,8 @@ use crate::rune_candidate::{
 use NativeClipboard::{Both, Standard};
 use eon_workspace_protocol::SESSION_CLEANUP_TIMEOUT;
 use rune::{
-    App, AppHandle, AppSpec, CloseResponse, Compositor, DeviceLoss, Frame, FrameEncoded,
-    FrameOutcome, FrameSkip, QuitResponse, Tx, WindowBackdrop, WindowGeometry, WindowHandle,
+    App, AppHandle, AppSpec, CloseResponse, Compositor, Frame, FrameEncoded, FrameOutcome,
+    FrameSkip, GpuHandle, QuitResponse, Tx, WindowBackdrop, WindowGeometry, WindowHandle,
     WindowOptions,
 };
 use std::{
@@ -495,7 +495,7 @@ pub(crate) struct Host {
     /// applies them: no frame re-admits input meanwhile.
     raw: Option<Geometry>,
     identity: Option<FrameTarget>,
-    loss: Option<DeviceLoss>,
+    loss: Option<GpuHandle>,
     #[cfg(feature = "gpu-recovery-proof")]
     proof: Option<recovery_probe::Probe>,
     mismatches: [Option<(String, bool)>; PARTS + 1],
@@ -763,7 +763,7 @@ impl Host {
         if self.check_failure() || self.control.exiting.load(Ordering::Acquire) {
             return false;
         }
-        if self.loss.as_ref().is_some_and(DeviceLoss::is_lost) {
+        if self.loss.as_ref().is_some_and(GpuHandle::is_lost) {
             self.withdraw_device();
         }
         self.complete_frame();
@@ -1651,7 +1651,7 @@ impl Compositor<Host> for HostCompositor {
 
     fn render(&mut self, f: &mut Frame<'_, Host>) {
         if let Err(error) = self.render_frame(f) {
-            if f.device_loss().is_some_and(|loss| loss.is_lost()) {
+            if f.gpu_handle().is_some_and(|gpu| gpu.is_lost()) {
                 rune::text::lend(&mut f.rt.text, || f.rt.state.withdraw_device());
             } else {
                 f.rt.state.fail(error.to_string());
@@ -1673,7 +1673,7 @@ impl HostCompositor {
         if let Some(rows) = &self.frames.slot_scenes {
             rows.borrow_mut().clear();
         }
-        let loss = f.device_loss();
+        let loss = f.gpu_handle();
         if f.rt
             .state
             .identity
@@ -1687,7 +1687,7 @@ impl HostCompositor {
         if !cfg!(test) && loss.is_none() {
             return Err("Rune native frame has no device loss signal".into());
         }
-        if loss.as_ref().is_some_and(DeviceLoss::is_lost) {
+        if loss.as_ref().is_some_and(GpuHandle::is_lost) {
             rune::text::lend(&mut f.rt.text, || f.rt.state.withdraw_device());
             return Ok(());
         }

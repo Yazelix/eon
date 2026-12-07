@@ -461,11 +461,11 @@ dependency decision does not establish public-distribution proof.
   `candidate-rune` feature; `v0.1.28` and earlier have no Rune feature.
   `gpu-recovery-proof` enables the isolated native fault-injection harness.
 - **Source:** `https://github.com/Yazelix/eon-rune` at
-  `870c042cf710f9c6bd6dc9e06cfa806c7f33b520` (tree
-  `0ab7d28bb96733741a3e028a0e25d2501a6675f2`, protected branch
-  `eon-pin-yp6vg-94`): 15 fork commits rebased linearly onto upstream
-  `anomalyco/rune` `a047e5711b0e` (eon-yp6vg.94), down from 22 on
-  `59471bc8e`. Each fork patch was re-applied, reduced or dropped where an
+  `032183c3a17686a28c8f5713de93c88b85599365` (tree
+  `e4c763545a002996884d5ebb2003cce3333de40a`, protected branch
+  `eon-pin-yk31b-4-3`): 12 fork commits rebased linearly onto upstream
+  `anomalyco/rune` `d7e116763c93` (eon-yk31b.4.3), down from 15 on
+  `a047e5711b0e`. Each fork patch was re-applied, reduced or dropped where an
   upstream change covers it. Upstream supplies the macOS Quit request and
   reply mechanism (`on_quit_request` and `QuitResponse` from #2310,
   `QuitReason` from #2926). Venus keeps the VEN-C8 policy: it decides when to
@@ -485,9 +485,10 @@ dependency decision does not establish public-distribution proof.
   (#4084), which replaces eon-yp6vg.83's patch. Upstream's #2188 keeps X11
   optional, and #3219 bounds Wayland data-control clipboard pipe reads by its
   2 s `READ_TIMEOUT` (the window data-device fallback has a separate 1.5 s
-  pipe deadline). Venus no longer calls Rune's plain-text clipboard
-  (`eon-yk31b.4.1`; `eon-yk31b.4.3` drops `rune::clipboard::plain` from the
-  fork).
+  pipe deadline). Venus owns its plain-text clipboard (`eon-yk31b.4.1`), so
+  the fork carries no clipboard patch. Upstream #4144 puts Adwaita
+  client-side frames behind the default `wayland-csd-frame` feature, which
+  Venus leaves off, replacing the fork's no-Adwaita patch.
   `rune-text` keeps the eon-91hs6 fast paths: panic-safe zero-alloc `lend` /
   `with_text` / `new_local`, font-table-proven printable-ASCII
   `AsciiLine::max_width`, the cold-glyph path and invalidated fallback
@@ -502,8 +503,11 @@ dependency decision does not establish public-distribution proof.
   `text::pixel_compare`.
   The AccessKit projection supports opt-in clip viewports, read-only scroll
   metadata, and explicit selection and expansion state (eon-yp6vg.79).
-  A native frame carries the per-device GPU loss signal
-  (`Frame::device_loss()`, eon-yp6vg.74).
+  Venus reads GPU loss from upstream's `Frame::gpu_handle()`
+  (`GpuHandle::is_lost`, true once the device is lost or released), and
+  upstream #4135 wakes an idle `GpuLossPolicy::Recover` window when its
+  device is lost; together they replace the fork's `Frame::device_loss()`
+  patch (eon-yp6vg.74).
   Views can mount native accessibility proxies while an assistive client is
   active and delegate Click and Focus through Rune (eon-yp6vg.81).
   Darwin's native Metal recovery proof uses the post-landing `mac-proof`
@@ -511,13 +515,16 @@ dependency decision does not establish public-distribution proof.
   `WindowHandle::request_attention` (eon-yp6vg.78) is the attention-only
   request Venus sends for Present (VEN-C14). Rune makes no focus, raise or
   restore call for it, and on Wayland the compositor decides its effect.
-  Upstream anomalyco/rune has no attention-only request. The patch drops
-  at the weekly rebase once upstream carries one.
+  Upstream `d7e116763c93` has no attention-only request. Upstream #4154's
+  later `WindowHandle::flash` is the candidate replacement at the next
+  rebase, after VEN-C14 native proof.
   Venus uses the `rune` facade for the compositor, input and window lifecycle.
   It pulls the split core, text, GPU, edit, media, image and spell crates from
   that same source. The rebase retains the typed `FrameEncoded::skipped()`
   reasons (`Covered`, `Timeout`, and `Surface`) that Venus handles in
-  eon-yp6vg.7.10. It also retains the no-Adwaita configuration. Rune's
+  eon-yp6vg.7.10. Upstream #4147 later adds the same reasons with a
+  different mapping for CPU frames and pacing, so the next rebase checks it
+  against Venus before dropping the patch. Rune's
   `rune-tiny-skia-path` has a distinct Cargo name at this pin, so the old
   vendoring collision with the registry's `tiny-skia-path` no longer applies.
 - **Features:** `accessibility` is on, because the chrome needs it.
@@ -528,6 +535,8 @@ dependency decision does not establish public-distribution proof.
   - `metal-backend` and `ogg-audio`: refused.
   - `tooling`: debug builds keep upstream's tooling paths.
   - `frame-profile`: frame proofs opt in (eon-yp6vg.7.8).
+  - `wayland-csd-frame`: upstream's Adwaita client-side frames (#4144); Eon
+    draws its own window chrome.
 - **Root patch:** `parley_engine` from the same rev in the root
   `[patch.crates-io]`. Venus reaches it through Rune. Registry
   `parley_engine 0.12.0` lacks `rune-text`'s `line-dictionaries`, and Cargo
@@ -547,7 +556,7 @@ dependency decision does not establish public-distribution proof.
 
   `rune-tiny-skia-path` is vendored from the same rev and carries its own
   BSD-3-Clause license.
-- **Lock:** 496 packages. Rune's source packages add the `stacker`/`psm`
+- **Lock:** 490 packages. Rune's source packages add the `stacker`/`psm`
   chain, with `ar_archive_writer`/`object` as host build dependencies. Existing shared
   package versions and checksums are preserved. The lock retains unselected
   X11 packages through target-specific dependencies, and since the eon-yp6vg.73 rebase
