@@ -1,8 +1,6 @@
 use crate::launch::{Failure, io_failure};
 use crate::slots::private::{self, Access};
-use crate::slots::{SECOND, now_ns};
 use std::io::{self, Read, Write};
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -305,7 +303,7 @@ pub(crate) fn cli(args: &[String], program: &str) -> Result<u8, Failure> {
     let dir = dir.ok_or_else(|| (2, usage.clone()))?;
     let observe = || {
         Ok((
-            now.unwrap_or_else(|| now_ns() / SECOND),
+            now.unwrap_or_else(crate::run::now),
             read_policy(&dir)?,
             read_proc_pressure_from(&proc_root)?,
         ))
@@ -337,15 +335,7 @@ pub(crate) fn cli(args: &[String], program: &str) -> Result<u8, Failure> {
     supervise_loop(
         spinners,
         Duration::from_millis(poll_ms),
-        || {
-            child.try_wait().map(|s| {
-                s.map(|st| {
-                    st.code()
-                        .unwrap_or_else(|| 128 + st.signal().unwrap_or_default())
-                        as u8
-                })
-            })
-        },
+        || child.try_wait().map(|s| s.map(crate::slots::exit_code)),
         observe,
         |_| {},
     )

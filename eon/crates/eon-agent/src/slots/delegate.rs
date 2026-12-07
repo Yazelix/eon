@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -80,9 +79,7 @@ pub(super) fn run(
             program: slots.program,
         })
         .map_err(failure)?;
-    Ok(status
-        .code()
-        .unwrap_or_else(|| 128 + status.signal().unwrap_or_default()) as u8)
+    Ok(super::exit_code(status))
 }
 
 /// Private delegate payload, invoked only after host queue admission.
@@ -124,9 +121,7 @@ pub(crate) fn execute(
     let ownership = fs::File::open(directory.join("consumed.json")).map_err(failure)?;
     ownership.lock().map_err(failure)?;
     let status = command.status().map_err(failure)?;
-    Ok(status
-        .code()
-        .unwrap_or_else(|| 128 + status.signal().unwrap_or_default()) as u8)
+    Ok(super::exit_code(status))
 }
 
 pub(super) fn nested() -> bool {
@@ -153,6 +148,7 @@ mod tests {
     use super::*;
     use crate::config::SlotConfig;
     use crate::slots::route::{Listing, Placement, Remote, Request, Stage};
+    use std::os::unix::process::ExitStatusExt;
     use std::{cell::RefCell, collections::HashSet, process::ExitStatus};
 
     struct Capture(RefCell<Vec<(String, String)>>);

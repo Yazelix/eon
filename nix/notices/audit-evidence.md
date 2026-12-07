@@ -54,6 +54,29 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### `rota-cli` and `eon-boat` move to `toml 1.1.4` (eon-m9s59.2)
+
+For `eon-m9s59.2` over `5ee892ed`, `rota-cli` and `eon-boat` replace
+`toml = "=0.8.23"` with the already-locked `toml 1.1.4+spec-1.1.0`
+(`parse`, `serde`, `std`), and `eon-boat` drops its direct `libc` edge.
+`Cargo.lock` loses exactly six packages, `toml 0.8.23`, `toml_datetime 0.6.11`,
+`toml_edit 0.22.27`, `toml_write 0.1.2`, `serde_spanned 0.6.9` and
+`winnow 0.7.15`, and adds none. Eon's runtime graph loses `indexmap 2.14.0`
+and its `equivalent 1.0.2` and `hashbrown 0.17.1`, which `toml_edit 0.22.27`
+reached. They stay in the normal/build graph only through the host path that
+already covers `toml_edit 0.25.13+spec-1.1.0`: `cargo tree --edges
+normal,build --invert` shows `toml_edit 0.25.13` → `proc-macro-crate 3.5.0`
+→ `zbus_macros 5.19.0` and `zvariant_derive 5.15.1` (proc-macros), and the
+runtime graph (`--edges normal,no-proc-macro`) has none of the three. The
+audited binary still lists them, so Eon's host identities grow from 9 to 12
+(2 unselected unchanged). With that identity edit,
+`archive-notices propose-audit-renewal` against realized notice input
+`/nix/store/l81lxhsngyq6bq31vd21cmz4986f3xxh-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json`, with
+Orbit 6 / 1 and Venus 20 / 10 unchanged, renewing three `graph_sha256` context
+digests: `8c40589b` → `4a605480` for Eon, `422c3065` → `7d6f5ba6` for Orbit
+and `303ffbf3` → `8d22b5e0` for Venus. This records no new license decision.
+
 ### Venus-owned plain-text clipboard (`eon-yk31b.4.1`)
 
 For `eon-yk31b.4.1` over `022cc14b`, `venus/Cargo.toml` adds direct platform
@@ -1136,6 +1159,10 @@ bead records passing reports generated with the accepted keys on the final
 tree; evidence does not depend on a report file claiming its own acceptance.
 
 ## eon
+
+Host identities `equivalent 1.0.2`, `hashbrown 0.17.1` and `indexmap 2.14.0`
+joined for `eon-m9s59.2`; see that section for their only path, through
+`proc-macro-crate 3.5.0`.
 
 Renewed for `eon-e3zjn` to context
 `13a466a38425ce1eef569dfa1e3382f1fe9bc4ec1cc2520eda6085cc45ace63f`

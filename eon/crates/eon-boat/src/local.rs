@@ -2,6 +2,7 @@
 
 use rota::launch::atomic_write;
 use rota::slots::{SECOND, Signals, now_ns};
+use rustix::io::Errno;
 use rustix::process::{Pid, Signal};
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
@@ -55,7 +56,7 @@ fn previous_group(tty: &File) -> io::Result<Option<Pid>> {
     match rustix::termios::tcgetpgrp(tty) {
         Ok(group) => Ok(Some(group)),
         // rustix represents the kernel's successful group-zero reply as OPNOTSUPP.
-        Err(rustix::io::Errno::OPNOTSUPP) => Ok(None),
+        Err(Errno::OPNOTSUPP) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
@@ -70,8 +71,8 @@ impl Foreground {
             Ok(tty) => tty,
             Err(e)
                 if matches!(
-                    e.raw_os_error(),
-                    Some(libc::ENXIO | libc::ENOENT | libc::ENODEV)
+                    Errno::from_io_error(&e),
+                    Some(Errno::NXIO | Errno::NOENT | Errno::NODEV)
                 ) =>
             {
                 return Ok(None);
@@ -208,10 +209,7 @@ pub(crate) fn run(
     receipt["duration_seconds"] = (now_ns() / SECOND).saturating_sub(started).into();
     receipt["output_complete"] = complete.into();
     if let Ok(status) = &status {
-        receipt["exit_code"] = (status
-            .code()
-            .unwrap_or_else(|| 128 + status.signal().unwrap_or_default()))
-        .into();
+        receipt["exit_code"] = rota::slots::exit_code(*status).into();
     }
     if let Err(error) = atomic_write(&receipt_path, &serde_json::to_vec(&receipt)?) {
         let _ = writeln!(
@@ -243,7 +241,7 @@ mod tests {
             previous_group(&tempfile::tempfile().unwrap())
                 .unwrap_err()
                 .raw_os_error(),
-            Some(libc::ENOTTY)
+            Some(Errno::NOTTY.raw_os_error())
         );
     }
 }

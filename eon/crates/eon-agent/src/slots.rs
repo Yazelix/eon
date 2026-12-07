@@ -96,6 +96,13 @@ pub fn parse<'a>(args: &'a [String], program: &str) -> Result<Options<'a>, Failu
     Err(bad())
 }
 
+/// An exit's code, or 128 plus the signal that ended it.
+pub fn exit_code(status: process::ExitStatus) -> u8 {
+    status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or_default()) as u8
+}
+
 /// Wall-clock time in nanoseconds since the Unix epoch (0 before it, saturating).
 pub fn now_ns() -> u64 {
     SystemTime::now()
@@ -120,19 +127,12 @@ fn proc_start(pid: u32) -> io::Result<Option<u64>> {
         }
         Err(e) => return Err(e),
     };
-    // The comm field can contain spaces and parentheses.
-    let fields = stat.rsplit(|byte| *byte == b')').next().unwrap_or_default();
-    let mut fields = std::str::from_utf8(fields)
-        .map_err(io::Error::other)?
-        .split_ascii_whitespace();
-    if matches!(fields.next(), Some("Z" | "X" | "x")) {
-        return Ok(None);
+    match crate::projects::parse_stat(&stat) {
+        Some(('Z' | 'X' | 'x', _)) => Ok(None),
+        start => start
+            .map(|(_, start)| Some(start))
+            .ok_or_else(|| io::Error::other("invalid process start time")),
     }
-    fields
-        .nth(18)
-        .and_then(|field| field.parse().ok())
-        .map(Some)
-        .ok_or_else(|| io::Error::other("invalid process start time"))
 }
 
 fn nix_option_tail<'a>(option: &str, rest: &'a [&'a str]) -> Option<&'a [&'a str]> {
@@ -1198,12 +1198,7 @@ fn run_queued(mut slots: Slots<'_>, options: &RunOptions<'_>) -> Result<u8, Fail
                 }),
                 _ => child.status(),
             }
-            .map(|status| {
-                status
-                    .code()
-                    .unwrap_or_else(|| 128 + status.signal().unwrap_or_default())
-                    as u8
-            })
+            .map(exit_code)
             .map_err(|e| {
                 let failure = io_failure(format!("cannot start {}: {e}", options.argv[0]));
                 if holder.ticket.routed() {

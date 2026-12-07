@@ -1,8 +1,8 @@
 //! Fleet/experimental quiet-slot scheduler (Linux-only; hidden from user help).
-use super::{Slots, now_ns, private};
+use super::{Slots, private};
 use crate::config::{QuietConfig, SlotConfig};
 use crate::launch::{Failure, atomic_write, io_failure};
-use crate::run::random;
+use crate::run::{now, random, rfc3339, utc};
 use private::Access;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -14,7 +14,6 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const OPEN_GAP_S: u64 = 1_800;
 const WINDOW_S: u64 = 7_200;
@@ -181,10 +180,6 @@ struct GrantRecord {
 type Live<'a> = &'a dyn Fn(u32, Option<u64>) -> bool;
 type QInfo = (bool, u64, usize, u64, usize);
 
-fn real_now() -> u64 {
-    now_ns() / super::SECOND
-}
-
 fn live_pid(pid: u32, ps: Option<u64>) -> bool {
     let cur = super::proc_start(pid).ok().flatten();
     cur.is_some_and(|t| ps.is_none_or(|w| w == t))
@@ -211,7 +206,7 @@ pub(super) fn record_job(c: &SlotConfig, ev: &str, h: &super::Holder) -> Result<
     let r = c.quiet.fleet_state_dir.as_deref();
     let r = r.or(c.legacy_dir.as_deref());
     if let Some(r) = r.filter(|r| is_quarry_cwd(c, r, h.ticket.cwd.as_deref())) {
-        let p = (h.ticket.pid, Some(h.process_start), real_now());
+        let p = (h.ticket.pid, Some(h.process_start), now());
         append_quarry(r, ev, &h.ticket.run_key(), p)?;
     }
     Ok(())
@@ -377,13 +372,6 @@ fn choose(
 
 fn grant_key(s: u64, m: u64, a: &str) -> String {
     format!("{:x}", Sha256::digest(format!("{s}:{m}:{a}").as_bytes()))
-}
-
-fn utc_stamp(ts: u64) -> String {
-    let d = OffsetDateTime::from_unix_timestamp(ts as i64).unwrap_or(OffsetDateTime::UNIX_EPOCH);
-    let (y, m, da) = (d.year(), u8::from(d.month()), d.day());
-    let (h, mi, s) = (d.hour(), d.minute(), d.second());
-    format!("{y:04}-{m:02}-{da:02}T{h:02}:{mi:02}:{s:02}Z")
 }
 
 fn valid_id(a: &str, p: &str) -> bool {
@@ -682,7 +670,7 @@ impl Ctx<'_> {
             } else {
                 s.into()
             };
-            u64::try_from(OffsetDateTime::parse(&n, &Rfc3339).ok()?.unix_timestamp()).ok()
+            rfc3339(&n).ok()
         };
         tsv.lines().skip(1).any(|line| {
             let c: Vec<&str> = line.split('\t').collect();
@@ -865,7 +853,7 @@ impl Ctx<'_> {
                 pctx.finish_grant(&path, &mut rec, "expired")?;
                 return Ok(jres(c, s, &key, end, r));
             }
-            let (st_s, until, rd) = (utc_stamp(pctx.now), utc_stamp(end), pctx.root.display());
+            let (st_s, until, rd) = (utc(pctx.now), utc(end), pctx.root.display());
             let tag = format!("[quiet-grant:{key}]");
             let notice = format!(
                 "{st_s} eon-lead: Quiet window granted: start={st_s} expiry={until}. Queue timed runs with HEAVY_QUIET_EXEMPT=1 bash {rd}/heavy.sh; write QUIET DONE to STATUS.md. {tag}"
@@ -1137,7 +1125,7 @@ pub(crate) fn run(slots: Option<&Slots<'_>>, args: &[String]) -> Result<u8, Fail
         Some(d) => Path::new(d),
         None => cfg_root.ok_or_else(|| bad("set fleet_state_dir or legacy_dir"))?,
     };
-    let ts = now_s.map(num).transpose()?.unwrap_or_else(real_now);
+    let ts = now_s.map(num).transpose()?.unwrap_or_else(now);
     match (sub.as_str(), pos.as_slice(), kind) {
         (s @ ("record-start" | "record-end"), [], None) => {
             let rk = key
@@ -1174,7 +1162,7 @@ pub(crate) fn run(slots: Option<&Slots<'_>>, args: &[String]) -> Result<u8, Fail
         cfg: &sc.quiet,
         now: ts,
         alive: &live_pid,
-        clock: now_s.is_none().then_some(&real_now as &dyn Fn() -> u64),
+        clock: now_s.is_none().then_some(&now as &dyn Fn() -> u64),
     };
     match (sub.as_str(), pos.as_slice(), kind) {
         ("book", [a, p, m], Some(k)) => {
@@ -1192,13 +1180,13 @@ pub(crate) fn run(slots: Option<&Slots<'_>>, args: &[String]) -> Result<u8, Fail
         }
         ("list", [], None) => {
             for r in read_rows(&root.join("quiet-slots.txt")).map_err(err)? {
-                let (t, m, a, p) = (utc_stamp(r.start), r.minutes, r.agent, r.pane);
+                let (t, m, a, p) = (utc(r.start), r.minutes, r.agent, r.pane);
                 println!("{t} {m:>3}m {a} ({p}) {} {}", r.state, r.kind);
             }
             Ok(0)
         }
         ("run", [], None) => loop {
-            ctx.now = real_now();
+            ctx.now = now();
             ctx.tick(|| slots.observe_drain()).map_err(err)?;
             if once {
                 return Ok(0);
@@ -1324,7 +1312,7 @@ mod tests {
             root.join("landing-timing.tsv"),
             format!(
                 "b\tt\tr\tp\tg\tu\tf\tk\tn\n{bead}\thigh\t{}\t\t\t\t\t\t\n",
-                utc_stamp(ts)
+                utc(ts)
             ),
         )
         .unwrap();
@@ -1547,8 +1535,8 @@ mod tests {
             let mut tsv = String::from("b\tt\tr\tp\tg\tu\tf\tk\tn\n");
             for &(b, s, g) in &lands {
                 if t >= s {
-                    let gs = if t >= g { utc_stamp(g) } else { String::new() };
-                    tsv.push_str(&format!("{b}\thigh\t{}\t\t{gs}\t\t\t\t\n", utc_stamp(s)));
+                    let gs = if t >= g { utc(g) } else { String::new() };
+                    tsv.push_str(&format!("{b}\thigh\t{}\t\t{gs}\t\t\t\t\n", utc(s)));
                 }
             }
             fs::write(root.join("landing-timing.tsv"), &tsv).unwrap();
@@ -1596,9 +1584,9 @@ mod tests {
         assert_eq!(gcount(), g_before);
         let gtsv = format!(
             "b\tt\tr\tp\tg\tu\tf\tk\tn\neon-wta9f\thigh\t{}\t{}\t{}\t\t\t\t\n",
-            utc_stamp(1_796_374_500),
-            utc_stamp(1_796_399_760),
-            utc_stamp(1_796_402_580)
+            utc(1_796_374_500),
+            utc(1_796_399_760),
+            utc(1_796_402_580)
         );
         fs::write(root.join("landing-timing.tsv"), gtsv).unwrap();
         cx(&root, &cfg, 1_796_402_580).tk();

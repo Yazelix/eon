@@ -6,6 +6,9 @@
 //! status field, and unread candidates shown as not checked), and without the per-backend
 //! `warnings` field (eon-0nn1p.27); the rota host must keep every byte. `eon/crates/eon/tests/agent.rs` holds the `eon agent` twins.
 
+mod common;
+
+use common::normalized;
 use std::{fs, path::Path, process::Command};
 
 fn golden(name: &str) -> String {
@@ -40,22 +43,6 @@ fn rota(root: &Path, args: &[&str]) -> std::process::Output {
         .args(args)
         .output()
         .unwrap()
-}
-
-/// Replaces the scratch root with `<ROOT>` and every decision time with 0.
-fn normalized(root: &Path, bytes: &[u8]) -> String {
-    let text = String::from_utf8(bytes.to_vec())
-        .unwrap()
-        .replace(root.to_str().unwrap(), "<ROOT>");
-    let mut out = String::new();
-    let mut rest = text.as_str();
-    while let Some(at) = rest.find("\"time\":") {
-        let (head, tail) = rest.split_at(at + "\"time\":".len());
-        out += head;
-        out += "0";
-        rest = tail.trim_start_matches(|c: char| c.is_ascii_digit());
-    }
-    out + rest
 }
 
 #[test]

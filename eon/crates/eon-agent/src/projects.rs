@@ -338,7 +338,8 @@ impl Scanner {
     pub fn identity(&self, pid: u32) -> Result<Process, String> {
         let stat = fs::read_to_string(self.proc.join(pid.to_string()).join("stat"))
             .map_err(|e| format!("cannot read process {pid}: {e}"))?;
-        let (_, start_ticks) = parse_stat(&stat).ok_or_else(|| format!("bad stat for {pid}"))?;
+        let (_, start_ticks) =
+            parse_stat(stat.as_bytes()).ok_or_else(|| format!("bad stat for {pid}"))?;
         Ok(Process { pid, start_ticks })
     }
 
@@ -356,20 +357,16 @@ impl Scanner {
         let Some(stat) = read("stat")? else {
             return Ok(State::Gone);
         };
-        let (state, start_ticks) =
-            parse_stat(&stat).ok_or_else(|| format!("cannot parse {}/stat", dir.display()))?;
+        let (state, start_ticks) = parse_stat(stat.as_bytes())
+            .ok_or_else(|| format!("cannot parse {}/stat", dir.display()))?;
         if start_ticks != process.start_ticks || matches!(state, 'Z' | 'X' | 'x') {
             return Ok(State::Gone);
         }
         let Some(status) = read("status")? else {
             return Ok(State::Gone);
         };
-        let euid = status
-            .lines()
-            .find_map(|line| line.strip_prefix("Uid:"))
-            .and_then(|uids| uids.split_whitespace().nth(1))
-            .and_then(|uid| uid.parse::<u32>().ok())
-            .ok_or_else(|| format!("cannot parse {}/status", dir.display()))?;
+        let euid =
+            status_uid(&status).ok_or_else(|| format!("cannot parse {}/status", dir.display()))?;
         Ok(if euid == self.euid {
             State::Live
         } else {
@@ -386,13 +383,20 @@ fn own_pid_ns() -> Result<u64, String> {
 
 /// The state letter and start time (field 22) of a `/proc/PID/stat` line, read after the last
 /// `)` so a command name with spaces or parentheses cannot shift fields.
-fn parse_stat(stat: &str) -> Option<(char, u64)> {
-    let fields: Vec<&str> = stat
-        .get(stat.rfind(')')? + 1..)?
-        .split_whitespace()
-        .collect();
-    let state = fields.first()?.chars().next()?;
-    Some((state, fields.get(19)?.parse().ok()?))
+pub(crate) fn parse_stat(stat: &[u8]) -> Option<(char, u64)> {
+    let tail = &stat[stat.iter().rposition(|b| *b == b')')? + 1..];
+    let mut fields = std::str::from_utf8(tail).ok()?.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    Some((state, fields.nth(18)?.parse().ok()?))
+}
+
+/// The effective UID on a `/proc/PID/status` `Uid:` line.
+pub(crate) fn status_uid(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .and_then(|uids| uids.split_whitespace().nth(1))
+        .and_then(|uid| uid.parse().ok())
 }
 
 /// The live records under `dir`, each holding only its live processes (all of them for a record

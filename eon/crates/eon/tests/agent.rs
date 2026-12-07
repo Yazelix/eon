@@ -1,5 +1,8 @@
 #![cfg(target_os = "linux")]
 
+#[path = "../../eon-agent/tests/common/mod.rs"]
+mod common;
+
 use std::{
     fs,
     path::Path,
@@ -336,6 +339,7 @@ fn agent_config_provenance_preserves_filename_bytes() {
 /// (eon-eon-agent-lr8sx.39.1). The only differences are the host's program name in the listed
 /// message rows, asserted here explicitly.
 mod golden {
+    use super::common::normalized;
     use std::{fs, path::Path, process::Command};
 
     fn golden(name: &str) -> String {
@@ -371,22 +375,6 @@ mod golden {
             .args(args)
             .output()
             .unwrap()
-    }
-
-    /// Replaces the scratch root with `<ROOT>` and every decision time with 0.
-    fn normalized(root: &Path, bytes: &[u8]) -> String {
-        let text = String::from_utf8(bytes.to_vec())
-            .unwrap()
-            .replace(root.to_str().unwrap(), "<ROOT>");
-        let mut out = String::new();
-        let mut rest = text.as_str();
-        while let Some(at) = rest.find("\"time\":") {
-            let (head, tail) = rest.split_at(at + "\"time\":".len());
-            out += head;
-            out += "0";
-            rest = tail.trim_start_matches(|c: char| c.is_ascii_digit());
-        }
-        out + rest
     }
 
     #[test]

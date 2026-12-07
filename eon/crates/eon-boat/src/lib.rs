@@ -16,6 +16,7 @@ use rota::launch::atomic_write;
 use rota::slots::private;
 use rota::slots::{
     Fallback, Kind, Limit, Listing, Local, Placement, Remote, Request, Route, Signals, Stage,
+    exit_code,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,9 +24,9 @@ use std::cell::Cell;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -220,7 +221,7 @@ impl Client {
                 eon_process::Error::TooLarge => "boat-client-output",
                 eon_process::Error::Spawn(_) | eon_process::Error::Io(_) => "boat-client-wait",
             })?;
-            return Ok((code(saved.status), saved.stdout));
+            return Ok((exit_code(saved.status), saved.stdout));
         }
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
@@ -241,7 +242,7 @@ impl Client {
             };
             let result: Result<u8, String> = loop {
                 match child.try_wait() {
-                    Ok(Some(status)) => break Ok(code(status)),
+                    Ok(Some(status)) => break Ok(exit_code(status)),
                     Ok(None) => (),
                     Err(_) => break Err("boat-client-wait".into()),
                 }
@@ -319,13 +320,6 @@ fn raw(mut input: impl Read, mut log: &File, stderr: bool, guard: &attach::Guard
             let _ = io::stdout().write_all(&buffer[..n]);
         }
     }
-}
-
-/// An exit's code, or 128 plus the signal that ended it.
-fn code(status: ExitStatus) -> u8 {
-    status
-        .code()
-        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)) as u8
 }
 
 fn decode(code: u8, bytes: &[u8], operation: &str) -> Result<Value, String> {
@@ -1378,65 +1372,16 @@ fn nix_gate(argv: &[String]) -> bool {
     targets > 0
 }
 
+/// Unix seconds of a `YYYY-MM-DDTHH:MM:SS[.fraction]Z` time: uppercase `T` and `Z`, at most
+/// nanoseconds, no leap second, not before the epoch.
 fn timestamp(value: &Value) -> Option<u64> {
     let text = value.as_str()?;
-    if text.len() < 20 || text.len() > 30 || !text.ends_with('Z') {
-        return None;
-    }
     let bytes = text.as_bytes();
-    if !bytes[..19].iter().enumerate().all(|(i, b)| match i {
-        4 | 7 => *b == b'-',
-        10 => *b == b'T',
-        13 | 16 => *b == b':',
-        _ => b.is_ascii_digit(),
-    }) {
-        return None;
-    }
-    let suffix = &text[19..];
-    if suffix != "Z"
-        && !(suffix.starts_with('.')
-            && suffix.ends_with('Z')
-            && suffix.len() > 2
-            && suffix[1..suffix.len() - 1]
-                .bytes()
-                .all(|b| b.is_ascii_digit()))
-    {
-        return None;
-    }
-    let field = |range: std::ops::Range<usize>| text[range].parse::<u64>().ok();
-    let (year, month, day) = (field(0..4)?, field(5..7)?, field(8..10)?);
-    let (hour, minute, second) = (field(11..13)?, field(14..16)?, field(17..19)?);
-    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-    let months = [
-        31,
-        28 + u64::from(leap),
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    if year < 1970
-        || !(1..=12).contains(&month)
-        || day == 0
-        || day > months[(month - 1) as usize]
-        || hour > 23
-        || minute > 59
-        || second > 59
-    {
-        return None;
-    }
-    let leaps = |year: u64| year / 4 - year / 100 + year / 400;
-    let days = (year - 1970) * 365 + leaps(year - 1) - leaps(1969)
-        + months[..(month - 1) as usize].iter().sum::<u64>()
-        + day
-        - 1;
-    Some(((days * 24 + hour) * 60 + minute) * 60 + second)
+    let strict = (20..=30).contains(&bytes.len())
+        && bytes[10] == b'T'
+        && bytes[17..19] != *b"60"
+        && text.ends_with('Z');
+    strict.then(|| rota::run::rfc3339(text).ok()).flatten()
 }
 
 fn billing_policy(limits: &Value) -> Result<bool, String> {
@@ -1882,6 +1827,7 @@ mod script_tests;
 mod tests {
     use super::*;
     use eon_test_support::poll_until;
+    use rustix::process::Signal;
     use serde_json::json;
 
     /// In-process Boat for the timing tables: a virtual clock behind `now`/`pause` and a
@@ -2087,7 +2033,7 @@ mod tests {
             (CONTROL + 1, 0, [failed, Ok(42)], Ok(42), 2),
             (CONTROL + 1, 0, [failed, gone], refused, 2),
             (CONTROL - 1, 0, [failed, Ok(42)], refused, 1),
-            (1, libc::SIGTERM, [Ok(42), failed], refused, 0),
+            (1, Signal::TERM.as_raw(), [Ok(42), failed], refused, 0),
             (0, 0, [Ok(42), failed], refused, 0),
         ] {
             let now = client.deadline - Duration::from_secs(remaining);
@@ -2533,6 +2479,7 @@ mod tests {
         for (text, seconds) in [
             ("1970-01-01T00:00:00Z", 0),
             ("1970-01-01T00:00:00.123Z", 0),
+            ("1970-01-01T00:00:01.123456789Z", 1),
             ("2000-02-29T00:00:00Z", 951_782_400),
             ("2100-03-01T00:00:00Z", 4_107_542_400),
             ("9999-12-31T23:59:59Z", 253_402_300_799),
@@ -2555,6 +2502,10 @@ mod tests {
             "2026-00-01T00:00:00Z",
             "2026-01-00T00:00:00Z",
             "2026-01-01T00:00:00.１２Z",
+            "2016-12-31T23:59:60Z",
+            "2026-01-01t00:00:00Z",
+            "2026-01-01 00:00:00Z",
+            "2026-01-01T00:00:00z",
         ] {
             assert_eq!(timestamp(&json!(text)), None, "{text}");
         }

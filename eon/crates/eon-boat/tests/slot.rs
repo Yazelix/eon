@@ -506,7 +506,7 @@ fn delegated_terminal_signals_stop_foreground_group_and_keep_input() {
             let _ = self.child.wait();
         }
     }
-    for signal in [libc::SIGTERM, libc::SIGINT] {
+    for signal in [Signal::TERM, Signal::INT] {
         let f = Fixture::boat_fixture();
         delegate(&f, false);
         let helper = f.dir.path().join("fake/local.sh");
@@ -551,16 +551,13 @@ fn delegated_terminal_signals_stop_foreground_group_and_keep_input() {
             .trim()
             .parse()
             .unwrap();
-        let _ = rustix::process::kill_process(
-            Pid::from_raw(wrapper).unwrap(),
-            Signal::from_named_raw(signal).unwrap(),
-        );
+        let _ = rustix::process::kill_process(Pid::from_raw(wrapper).unwrap(), signal);
         let status = until(|| {
             fs::read_to_string(f.dir.path().join("provider/wrapper-status"))
                 .ok()
                 .and_then(|text| text.trim().parse::<i32>().ok())
         });
-        assert_eq!(status, 128 + signal);
+        assert_eq!(status, 128 + signal.as_raw());
         assert_eq!(
             rustix::termios::tcgetpgrp(&master).unwrap().as_raw_pid(),
             _session.child.id() as i32
@@ -580,7 +577,7 @@ fn delegated_terminal_signals_stop_foreground_group_and_keep_input() {
         };
         assert!(
             stopped,
-            "terminal foreground command survived signal {signal}"
+            "terminal foreground command survived signal {signal:?}"
         );
         let lock = File::open(f.dir.path().join("provider/guard-lock")).unwrap();
         assert!(lock.try_lock().is_ok());

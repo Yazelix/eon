@@ -1,6 +1,7 @@
 //! Fleet/experimental structured request inbox (`<state_dir>/inbox/requests.jsonl`, `watched.jsonl`).
 
-use crate::{child, command::fill, config::Config, launch, run::now, session, slots, wait};
+use crate::run::{now, rfc3339, utc};
+use crate::{child, command::fill, config::Config, launch, session, slots, wait};
 use launch::{Failure, atomic_write, io_failure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use slots::private::{Access, lock, lockfile};
@@ -12,7 +13,6 @@ use std::{
     process::Command,
     time::Duration,
 };
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const SCHEMA: u32 = 1;
 const DEFAULT_ALARM_SECONDS: u64 = 900;
@@ -103,17 +103,6 @@ fn ok(cond: bool, msg: &str) -> Result<(), String> {
 }
 fn usage(cond: bool, msg: &str) -> Result<(), Failure> {
     ok(cond, msg).map_err(|e| (2, e))
-}
-fn utc(secs: u64) -> String {
-    let d = OffsetDateTime::from_unix_timestamp(secs.min(i64::MAX as u64) as i64)
-        .unwrap_or(OffsetDateTime::UNIX_EPOCH);
-    let (y, mo, dy) = (d.year(), d.month() as u8, d.day());
-    let (h, mi, s) = (d.hour(), d.minute(), d.second());
-    format!("{y:04}-{mo:02}-{dy:02}T{h:02}:{mi:02}:{s:02}Z")
-}
-fn rfc3339(s: &str) -> Result<u64, String> {
-    let dt = OffsetDateTime::parse(s, &Rfc3339).map_err(|_| format!("invalid RFC3339 {s:?}"))?;
-    u64::try_from(dt.unix_timestamp()).map_err(|_| format!("pre-epoch timestamp {s:?}"))
 }
 fn lbl(s: &str) -> bool {
     !s.is_empty() && s == s.trim() && !s.chars().any(char::is_control)

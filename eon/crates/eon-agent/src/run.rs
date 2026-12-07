@@ -18,6 +18,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 /// How long rota waits after SIGTERM (`grace`), then keeps sending SIGKILL (`kill`), before
 /// it reports the processes still in the run's scope as abandoned.
@@ -526,6 +527,21 @@ pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` for Unix seconds; the epoch when out of range.
+pub(crate) fn utc(secs: u64) -> String {
+    let d = OffsetDateTime::from_unix_timestamp(secs.min(i64::MAX as u64) as i64)
+        .unwrap_or(OffsetDateTime::UNIX_EPOCH);
+    let (y, mo, dy) = (d.year(), d.month() as u8, d.day());
+    let (h, mi, s) = (d.hour(), d.minute(), d.second());
+    format!("{y:04}-{mo:02}-{dy:02}T{h:02}:{mi:02}:{s:02}Z")
+}
+
+/// Unix seconds of an RFC 3339 time, refusing times before the epoch.
+pub fn rfc3339(s: &str) -> Result<u64, String> {
+    let dt = OffsetDateTime::parse(s, &Rfc3339).map_err(|_| format!("invalid RFC3339 {s:?}"))?;
+    u64::try_from(dt.unix_timestamp()).map_err(|_| format!("pre-epoch timestamp {s:?}"))
 }
 
 fn utf8(path: &Path) -> Result<&str, Failure> {

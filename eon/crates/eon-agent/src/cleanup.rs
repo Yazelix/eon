@@ -557,11 +557,7 @@ fn mapped_paths(maps: &[u8]) -> io::Result<Vec<PathBuf>> {
 }
 
 fn process_uid(status: &str) -> io::Result<u32> {
-    status
-        .lines()
-        .find_map(|line| line.strip_prefix("Uid:"))
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|uid| uid.parse().ok())
+    crate::projects::status_uid(status)
         .ok_or_else(|| invalid("cannot determine process effective UID"))
 }
 

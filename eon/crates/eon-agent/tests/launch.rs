@@ -20,7 +20,7 @@ fn shipped_example_commands_preserve_backend_permissions_and_tui_isolation() {
     let root = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(root.path()).unwrap();
     fs::write(root.join("brief"), "example task").unwrap();
-    let mut fixture: toml::Value = example.parse().unwrap();
+    let mut fixture: toml::Value = toml::from_str(example).unwrap();
     let mut backends = fixture["backends"].as_array().unwrap().clone();
     for backend in &mut backends {
         let backend = backend.as_table_mut().unwrap();
