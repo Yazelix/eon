@@ -294,6 +294,26 @@ A test that needs a real display, such as Venus's ignored live regression,
 runs against its own isolated display as `venus/docs/DEVELOPMENT.md`
 describes.
 
+For any flaky test (inspired by Jeffrey Emanuel's `/fix-flaky-tests`):
+1. Measure the baseline failure rate `p` first, and record its failures,
+   trials and conditions (host, harness, test threads, load).
+2. Make it fail every run before fixing by controlling the suspected variable
+   (test order, time/timezone, parallelism, or host load). If control only
+   raises the rate, record that rate `q`.
+3. Decide whose bug it is (test, harness, or a real product bug the flake hides)
+   before editing the test.
+4. Call it fixed only after the step 2 reproducer passes (at a rate `q`: one
+   clean batch of `ceil(ln(0.05) / ln(1 - q))` runs) and one batch of at least
+   `ceil(ln(0.05) / ln(1 - p))` independent runs (about `3 / p`: 1 in 15
+   requires 44 runs; 1 in 50 requires 149) passes under conditions comparable
+   to step 1 (the fleet `heavy.sh` wrapper on Linux, or `nix develop -c
+   eon-test` on an Apple Silicon host for a Darwin flake). Fix each batch's
+   size before it starts: any failure in it means not fixed, so return to
+   steps 2 and 3 and never restart the count. Record every batch's full
+   result and conditions in the flake bead. While no Mac is reachable, a
+   Darwin flake fix may land with its Darwin confirmation owed and tracked
+   on that bead.
+
 ## Git Workflow
 
 Channel order under `AP-PROMOTION-001`: `stable ⊆ main ⊆ edge`. All tracked
