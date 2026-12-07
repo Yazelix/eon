@@ -361,7 +361,8 @@ impl Snapshot {
                 focus,
             };
         }
-        let status_alert = terminal && !self.status.is_empty();
+        // Rune omits CONTENT without a terminal, so its status stays a separate alert.
+        let status_alert = (terminal || self.rune) && !self.status.is_empty();
         let bar = self
             .workspace
             .as_ref()
@@ -404,12 +405,12 @@ impl Snapshot {
                 children.push(STATUS);
             }
             children
-        } else if self.rune && !terminal {
-            Vec::new()
-        } else if status_alert {
-            vec![CONTENT, STATUS]
         } else {
-            vec![CONTENT]
+            let content = (!self.rune || terminal).then_some(CONTENT);
+            content
+                .into_iter()
+                .chain(status_alert.then_some(STATUS))
+                .collect()
         };
         if scrollback.is_some() {
             root_children.push(SCROLLBACK);
@@ -3876,6 +3877,22 @@ mod tests {
     }
 
     #[test]
+    fn rune_status_without_a_terminal_or_workspace_stays_an_assertive_alert() {
+        let snapshot = Snapshot {
+            status: "Orbit connection lost: drop".into(),
+            size: PhysicalSize::new(800, 600),
+            ..Snapshot::rune(false)
+        };
+        let update = snapshot.tree();
+        assert_eq!(node(&update, WINDOW).children(), &[STATUS]);
+        assert_eq!(
+            node(&update, STATUS).live(),
+            Some(accesskit::Live::Assertive)
+        );
+        assert_rune_projection(snapshot, update, 1.0);
+    }
+
+    #[test]
     fn authoritative_selection_uses_accesskit_text_positions() {
         let update = Snapshot {
             title: "shell".into(),
@@ -4163,6 +4180,7 @@ mod tests {
                     scroll_y,
                     scroll_y_min,
                     scroll_y_max,
+                    live,
                 );
                 for action in [
                     Action::Click,

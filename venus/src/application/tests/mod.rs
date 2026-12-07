@@ -350,19 +350,31 @@ pub(super) fn assert_reattach_hides_scene<T>(
         );
         assert!(!check_value || has(text) == shown);
         assert!(has("Eon session tabs"));
+        tree
+    };
+    // Winit names an alert by value, Rune by label.
+    let alerts = |tree: accesskit::TreeUpdate| {
+        let nodes = tree.nodes.into_iter();
+        let alerts = nodes.filter(|(_, n)| n.role() == accesskit::Role::Alert);
+        alerts
+            .map(|(_, n)| n.value().or(n.label()).unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
     };
     app(host).handle_transport(TransportEvent::Server(ServerMessage::Attached));
     app(host).handle_transport(make("old-title", "OLD-SECRET"));
     check(host, "OLD-SECRET", "old-title", true);
     app(host).handle_transport(TransportEvent::RetryableLoss("drop".into()));
+    // The lost attachment has no current Scene, yet its painted notice is the one alert.
+    let tree = check(host, "OLD-SECRET", "old-title", false);
+    assert_eq!(alerts(tree), ["Orbit connection lost: drop"]);
     let _retry = Transport::capture_next();
     let due = app(host).terminal.orbit_retry.deadline.unwrap();
     app(host).retry_orbit(due);
     app(host).handle_transport(TransportEvent::Server(ServerMessage::Attached));
     assert_eq!(app(host).terminal.model.scene().unwrap().revision, 1);
-    check(host, "OLD-SECRET", "old-title", false);
+    assert!(alerts(check(host, "OLD-SECRET", "old-title", false)).is_empty());
     app(host).handle_transport(make("fresh-title", "FRESH-OUTPUT"));
-    check(host, "FRESH-OUTPUT", "fresh-title", true);
+    assert!(alerts(check(host, "FRESH-OUTPUT", "fresh-title", true)).is_empty());
 }
 
 pub(super) fn install_noop_window(app: &mut Application) {
