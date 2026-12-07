@@ -10,6 +10,9 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- On Apple Silicon, Eon.app hands off launch to the selected Eon package and
+  runs its Venus presenter from inside the app bundle. Launch errors are
+  recorded in Eon's state logs under `app-launch.log` (`eon-mac-launch-kz4p.65`).
 - Eon's window uses Rune rebased onto upstream `d7e116763c93` with 12 Eon
   patches, down from 15 (`eon-yk31b.4.3`), with Rune's fixes for glyph atlas
   uploads and for Wayland windows losing the GPU while presenting

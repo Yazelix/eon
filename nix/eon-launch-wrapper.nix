@@ -1,6 +1,6 @@
 # Capture only this composition's mutations; values are never evaluated as shell text.
 { lib, wrapperArgs }:
-{ program, environment }:
+{ program, environment, macosApp ? false }:
 let
   set = environment.set or { };
   unset = environment.unset or [ ];
@@ -24,6 +24,12 @@ let
       fi
     '') names}
     export EON_LAUNCH_FACTS=${lib.escapeShellArg facts}
+  '' + lib.optionalString macosApp ''
+    case "$0" in
+      /*/Contents/Resources/bin/eon)
+        export EON_LAUNCH_APP_VENUS="''${0%/Resources/bin/eon}/MacOS/eon-venus"
+        ;;
+    esac
   '';
   prefixes = lib.mapAttrsToList (name: values: [
     "--run"

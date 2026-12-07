@@ -190,8 +190,11 @@ may have neither variable. Use Nix to upgrade the profile entry. Support for
 this variant in `eon update` is tracked in `eon-igae.17.4`.
 
 On Apple Silicon macOS the same package contains
-`Applications/Eon.app`, with its version, Eon icon and a native launcher for
-the package's exact `eon` command. With a plain Nix profile install, open
+`Applications/Eon.app`, with its version, Eon icon, launch dispatcher and
+the Venus presenter in `Contents/MacOS`. The dispatcher starts the
+selected package's `eon` with the original arguments and watches for an
+early exit for up to 250 ms before handing off the running process.
+With a plain Nix profile install, open
 `~/.nix-profile/Applications` through Finder's **Go > Go to Folder**, then
 open `Eon.app` or drag it to the Dock. Keep the Dock target through the
 profile path so upgrades follow the profile. Nix does not copy profile apps
@@ -211,18 +214,14 @@ The app launcher looks up the account's login shell in macOS's account
 database and asks it for PATH in login/interactive mode. Only PATH is imported;
 shell startup output and other environment changes are discarded. Eon's
 packaged commands are prepended afterward. A five-second safety limit prevents
-a broken startup file from blocking launch: lookup, shell failure or timeout
-appends a diagnostic to `$XDG_STATE_HOME/eon/logs/app-launch.log` (default
-`~/.local/state/eon/logs/app-launch.log`) and retains the launching
-environment's PATH. The supported login-shell modes are Bash, zsh and
-Nushell; another account
-shell uses the same logged fallback. No shell-startup marker or hardcoded
-host-tool directory list supplies the environment. Bundle launch remains
-unproved until the exact candidate's mac-proof and Yu's Dock check pass.
-The current harness supplies launch arguments: it does not prove the
-no-argument Finder/Dock launch or a click while Eon runs. Those are follow-ups
-`eon-mac-launch-kz4p.59` (native reopen/Quit) and `eon-mac-launch-kz4p.60`
-(dispatcher and Venus in the bundle).
+a broken startup file from blocking launch. Lookup failure, unsupported
+shells, startup failure and timeouts retain the launching environment's PATH.
+The supported login shells are Bash, zsh and Nushell.
+`$XDG_STATE_HOME/eon/logs/app-launch.log` (default
+`~/.local/state/eon/logs/app-launch.log`) records PATH fallback, dispatch
+failures and stderr from the launched Eon process. It resets when opened at
+1 MiB or larger. `eon-mac-launch-kz4p.66` tracks native Finder/Dock launch
+without arguments, reopen, detach and Quit proof for the bundle.
 
 The Nix channel follows these boundaries:
 

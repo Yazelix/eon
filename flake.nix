@@ -1318,9 +1318,10 @@
           eonWrapperFragment = tools: eonLaunchWrapper {
             program = "${placeholder "out"}/bin/eon";
             environment = eonEnvironment eonComponents tools (placeholder "out");
+            macosApp = pkgs.stdenv.isDarwin;
           };
           macosApp = import ./nix/macos-app.nix {
-            inherit pkgs nushellPackage bashPackage;
+            inherit pkgs nushellPackage bashPackage venusPackage venusEnvironment wrapperArgs eonLaunchWrapper;
             inherit (eonCargo.package) version;
           };
           composeEon = pname: tools:
@@ -1402,6 +1403,7 @@
               '' + (tools.postInstall or "") + lib.optionalString pkgs.stdenv.isDarwin ''
                 cp -R ${macosApp}/Applications "$out/Applications"
                 chmod -R u+w "$out/Applications"
+                ln -s "$out/bin/eon" "$out/Applications/Eon.app/Contents/Resources/bin/eon"
                 printf '%s' "$out/bin/eon" > "$out/Applications/Eon.app/Contents/Resources/eon-command"
               '';
               postFixup = ''
@@ -1514,8 +1516,10 @@
               grep -qxF 'Name=Open Eon' ${package}/share/applications/eon.desktop \
                 || fail "eon.desktop is not the Open Eon entry"
             '' + lib.optionalString pkgs.stdenv.isDarwin ''
+              test ${package}/Applications/Eon.app/Contents/Resources/bin/eon \
+                -ef ${package}/bin/eon || fail "Eon.app does not launch the checked eon"
               test "$(cat ${package}/Applications/Eon.app/Contents/Resources/eon-command)" \
-                = ${package}/bin/eon || fail "Eon.app does not launch the checked eon"
+                = ${package}/bin/eon || fail "Eon.app does not locate the checked eon package"
             '';
           };
           # The Nix-free archive's exact tree; its relinked programs cannot run here.

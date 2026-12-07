@@ -1002,9 +1002,11 @@ impl Scenario {
             Some(child) => child.try_wait().ok().flatten(),
             None => return Err(Failure::Check("no supervisor was started".to_owned())),
         };
-        check(exited.is_none(), || {
-            format!("the supervisor exited: {}", exited.expect("exited"))
-        })
+        // `open -W` tracks the app dispatcher, which can exit before Venus opens.
+        check(
+            exited.is_none() || (self.app && exited.is_some_and(|status| status.success())),
+            || format!("the supervisor exited: {}", exited.expect("exited")),
+        )
     }
 
     /// `eon session --json`, which answers once the supervisor serves requests.

@@ -543,16 +543,20 @@ CLI/driver scenario runs separately, and `window-lifecycle` checks packaged
 live scale-1 window capture (`capture-geometry.json`, requesting `1280×800`),
 hosted focus before reload, kill + `attach` and `reload` with terminal
 liveness, attention on Present, native Quit of a busy and an idle window, and
-clean stop (native proof pending the post-landing `mac-proof` run). Linux's `macos-app` Nix check builds the
-icon/resources and tests the native launcher's bounded PATH import; it proves
-no LaunchServices behavior.
+clean stop (native proof pending the post-landing `mac-proof` run).
 
-The current automatic step and private guided test app supply `run` arguments;
-neither proves the product bundle's no-argument Finder/Dock launch or a click
-while Eon runs. `eon-mac-launch-kz4p.59` owns native reopen/Quit and
-`eon-mac-launch-kz4p.60` owns the dispatcher and bundled Venus presenter,
-including those missing lifecycle checks. A passing preliminary app step or
-guided item does not close the bundle's EON-C7 proof gap.
+The `macos-app` Nix check builds the bundle and tests the CLI wrapper with a
+relative symlink and a copied wrapper file on Linux and Darwin. The fixture
+checks that each resolves Venus from its own `Contents/MacOS`. Linux also
+tests the 250 ms dispatcher handoff, inherited PATH fallback, argument
+forwarding and late stderr in `app-launch.log`. The log resets on open at
+1 MiB or larger.
+
+The current automatic step and private guided app both supply `run`
+arguments. `eon-mac-launch-kz4p.66` owns native proof of no-argument launch
+from Finder and the Dock, reopen, detach and Quit under EON-C7. That proof
+checks the live Venus executable against the isolated app copy's
+`Contents/MacOS/.eon-venus-wrapped`.
 
 ### Yu's final check
 

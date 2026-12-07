@@ -12,6 +12,13 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let launch = launch::capture();
+    let app_venus = if cfg!(target_os = "macos") && launch.is_ok() {
+        std::env::var_os("EON_LAUNCH_APP_VENUS")
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute())
+    } else {
+        None
+    };
     // SAFETY: no safe API clears the process environment; main is still single-threaded,
     // before product initialization or any worker.
     #[expect(unsafe_code, reason = "startup is single-threaded")]
@@ -30,7 +37,10 @@ fn main() -> ExitCode {
     {
         return ExitCode::from(tutor::initial_picker_header());
     }
-    let inputs = product::inputs(launch);
+    let mut inputs = product::inputs(launch);
+    if let Some(venus) = app_venus {
+        inputs.venus = venus;
+    }
     if product_cli && arguments.get(1).is_some_and(|command| command == "tutor") {
         return ExitCode::from(tutor::run(&arguments[2..]));
     }

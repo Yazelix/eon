@@ -10,7 +10,7 @@ use std::{
         process::CommandExt,
     },
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, ExitCode, Stdio},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -18,6 +18,17 @@ use std::{
 // A safety bound: a broken login startup must not prevent the app from opening.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PATH_BYTES: u64 = 64 * 1024;
+const APP_LOG_BYTES: u64 = 1 << 20;
+// Catch immediate wrapper failures without holding LaunchServices through window startup.
+const HANDOFF_WINDOW: Duration = Duration::from_millis(250);
+
+// O_NOFOLLOW | O_NONBLOCK from Darwin sys/fcntl.h and Linux UAPI asm/fcntl.h.
+#[cfg(target_os = "macos")]
+const LOG_OPEN_FLAGS: i32 = 0x0100 | 0x0004;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const LOG_OPEN_FLAGS: i32 = 0x20000 | 0x0800;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const LOG_OPEN_FLAGS: i32 = 0x8000 | 0x0800;
 
 // SAFETY: these are the C library's `uid_t getuid(void)` and `int kill(pid_t, int)`,
 // with `uid_t` a u32 and `pid_t` an i32 on macOS and Linux. Both take and return
@@ -184,57 +195,113 @@ fn login_path(shell: &Path, scratch: &Path, deadline: Instant) -> io::Result<OsS
     Ok(OsString::from_vec(bytes))
 }
 
-fn append_diagnostic(directory: &Path, message: &str) -> io::Result<()> {
+fn open_diagnostic(directory: &Path) -> io::Result<File> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(directory)?;
-    let metadata = fs::symlink_metadata(directory)?;
+    let log_dir = File::options()
+        .read(true)
+        .custom_flags(LOG_OPEN_FLAGS)
+        .open(directory)?;
+    let metadata = log_dir.metadata()?;
     let uid = getuid();
     if !metadata.is_dir() || metadata.uid() != uid {
         return Err(io::Error::other("app log directory must be owned"));
     }
-    fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
-    let path = directory.join("app-launch.log");
-    match fs::symlink_metadata(&path) {
-        Ok(metadata) if !metadata.is_file() || metadata.uid() != uid => {
-            return Err(io::Error::other("app log must be an owned regular file"));
-        }
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    let mut file = File::options()
+    log_dir.set_permissions(fs::Permissions::from_mode(0o700))?;
+    let file = File::options()
         .create(true)
         .append(true)
         .mode(0o600)
-        .open(path)?;
+        .custom_flags(LOG_OPEN_FLAGS)
+        .open(directory.join("app-launch.log"))?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.uid() != uid || metadata.nlink() != 1 {
+        return Err(io::Error::other(
+            "app log must be an owned regular file with one link",
+        ));
+    }
     file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    writeln!(file, "eon app: {message}")
+    // shortcut: reset on open; cap active writes if a single launch can fill significant disk space.
+    if metadata.len() >= APP_LOG_BYTES {
+        file.set_len(0)?;
+    }
+    Ok(file)
 }
 
-fn diagnostic(message: &str) {
-    eprintln!("eon app: {message}");
+fn diagnostic_directory() -> Option<PathBuf> {
     let absolute = |name| {
         env::var_os(name)
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
     };
-    let directory = absolute("XDG_STATE_HOME")
+    absolute("XDG_STATE_HOME")
         .or_else(|| absolute("HOME").map(|home| home.join(".local/state")))
-        .map(|state| state.join("eon/logs"));
-    if let Some(directory) = directory
-        && let Err(error) = append_diagnostic(&directory, message)
+        .map(|state| state.join("eon/logs"))
+}
+
+fn diagnostic_file() -> Option<File> {
+    let directory = diagnostic_directory()?;
+    open_diagnostic(&directory)
+        .inspect_err(|error| eprintln!("eon app: cannot open app-launch.log: {error}"))
+        .ok()
+}
+
+fn diagnostic(log: Option<&File>, message: &str) {
+    eprintln!("eon app: {message}");
+    if let Some(mut file) = log
+        && let Err(error) = writeln!(file, "eon app: {message}")
     {
         eprintln!("eon app: cannot write app-launch.log: {error}");
     }
 }
 
-fn launch() -> io::Result<()> {
-    let resources = env::current_exe()?.parent().unwrap().join("../Resources");
-    let command = PathBuf::from(OsString::from_vec(fs::read(resources.join("eon-command"))?));
-    if !command.is_absolute() {
-        return Err(io::Error::other("app has no absolute Eon launch input"));
+fn dispatch(command: &mut Command, log: Option<&File>, window: Duration) -> io::Result<()> {
+    if let Some(log) = log {
+        match log.try_clone() {
+            Ok(file) => {
+                command.stderr(file);
+            }
+            Err(error) => diagnostic(Some(log), &format!("cannot attach app-launch.log: {error}")),
+        }
     }
+    let mut child = command.process_group(0).spawn()?;
+    let deadline = Instant::now() + window;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other(format!(
+                    "Eon exited during handoff: {status}"
+                )))
+            };
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            // Runtime owns readiness and its own log once the dispatcher leaves.
+            return Ok(());
+        };
+        thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
+}
+
+fn launch(log: Option<&File>) -> io::Result<()> {
+    let executable = env::current_exe()?;
+    let contents = executable
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| io::Error::other("app launcher is missing its Contents directory"))?;
+    let command = contents.join("Resources/bin/eon");
+    let locator = contents.join("Resources/eon-command");
+    let target = fs::read(&locator)
+        .map(|bytes| PathBuf::from(OsString::from_vec(bytes)))
+        .map_err(|error| io::Error::other(format!("cannot read {}: {error}", locator.display())))?;
+    let package = target
+        .parent()
+        .and_then(Path::parent)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| io::Error::other("app has no absolute Eon package launch input"))?;
     let imported = (|| {
         let scratch = Scratch::new()?;
         let deadline = Instant::now() + LOGIN_TIMEOUT;
@@ -244,32 +311,102 @@ fn launch() -> io::Result<()> {
     let path = match imported {
         Ok(path) => path,
         Err(error) => {
-            diagnostic(&format!("{error}; keeping the launch PATH"));
+            diagnostic(log, &format!("{error}; keeping the launch PATH"));
             env::var_os("PATH").unwrap_or_default()
         }
     };
-    let package = command.parent().unwrap().parent().unwrap();
     let path = env::join_paths(
         [package.join("libexec/eon/bin"), package.join("bin")]
             .into_iter()
             .chain(env::split_paths(&path)),
     )
     .map_err(io::Error::other)?;
-    let mut child = Command::new(command);
+    let mut child = Command::new(&command);
     child.args(env::args_os().skip(1)).env("PATH", path);
-    Err(child.exec())
+    dispatch(&mut child, log, HANDOFF_WINDOW).map_err(|error| {
+        io::Error::other(format!("cannot dispatch {}: {error}", command.display()))
+    })
 }
 
-fn main() {
-    if let Err(error) = launch() {
-        diagnostic(&error.to_string());
-        std::process::exit(1);
+fn report_launch(log: Option<&File>, result: io::Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            diagnostic(log, &error.to_string());
+            ExitCode::FAILURE
+        }
     }
+}
+
+fn main() -> ExitCode {
+    let log = diagnostic_file();
+    report_launch(log.as_ref(), launch(log.as_ref()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn script(path: &Path, body: &str) {
+        // A parallel test's fork must never inherit this script open for writing.
+        let status = Command::new("/bin/sh")
+            .args(["-c", "printf '%s' \"$1\" > \"$0\""])
+            .arg(path)
+            .arg(body)
+            .stdin(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{status}");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn handoff_reports_early_exit_and_preserves_child_stderr() {
+        let scratch = Scratch::new().unwrap();
+        let log = open_diagnostic(&scratch.0).unwrap();
+        let oversized = APP_LOG_BYTES as usize + 1;
+        let result = dispatch(
+            Command::new("/bin/sh").args([
+                "-c",
+                "head -c \"$1\" /dev/zero >&2 && echo 'cannot start presenter' >&2; exit 7",
+                "fixture",
+                &oversized.to_string(),
+            ]),
+            Some(&log),
+            LOGIN_TIMEOUT,
+        );
+        assert_eq!(report_launch(Some(&log), result), ExitCode::FAILURE);
+        let bytes = fs::read(scratch.0.join("app-launch.log")).unwrap();
+        let (stderr, summary) = bytes
+            .split_at_checked(oversized)
+            .expect("the failure summary must preserve the oversized child output");
+        assert!(stderr.iter().all(|&byte| byte == 0));
+        assert_eq!(
+            summary,
+            b"cannot start presenter\neon app: Eon exited during handoff: exit status: 7\n"
+        );
+    }
+
+    #[test]
+    fn child_still_responds_after_dispatch_returns() {
+        use std::os::{fd::OwnedFd, unix::net::UnixStream};
+
+        let (mut dispatcher, child) = UnixStream::pair().unwrap();
+        dispatcher.set_read_timeout(Some(LOGIN_TIMEOUT)).unwrap();
+        dispatch(
+            Command::new("bash")
+                .args(["-c", "read -r -t 15 value && printf '%s' \"$value\""])
+                .stdin(OwnedFd::from(child.try_clone().unwrap()))
+                .stdout(OwnedFd::from(child)),
+            None,
+            HANDOFF_WINDOW,
+        )
+        .unwrap();
+        dispatcher.write_all(b"survived\n").unwrap();
+        let mut reply = String::new();
+        dispatcher.read_to_string(&mut reply).unwrap();
+        assert_eq!(reply, "survived");
+    }
 
     #[test]
     fn commands_use_the_account_shells_syntax() {
@@ -352,11 +489,11 @@ mod tests {
     }
 
     #[test]
-    fn diagnostics_append_privately_and_reject_a_symlink() {
+    fn diagnostics_append_privately_reset_at_the_cap_and_reject_links() {
         let scratch = Scratch::new().unwrap();
         let logs = scratch.0.join("logs");
-        append_diagnostic(&logs, "one").unwrap();
-        append_diagnostic(&logs, "two").unwrap();
+        writeln!(open_diagnostic(&logs).unwrap(), "eon app: one").unwrap();
+        writeln!(open_diagnostic(&logs).unwrap(), "eon app: two").unwrap();
         let path = logs.join("app-launch.log");
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
@@ -366,10 +503,25 @@ mod tests {
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+        open_diagnostic(&logs)
+            .unwrap()
+            .set_len(APP_LOG_BYTES)
+            .unwrap();
+        writeln!(open_diagnostic(&logs).unwrap(), "after the cap").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "after the cap\n");
         fs::remove_file(&path).unwrap();
-        std::os::unix::fs::symlink(scratch.0.join("other"), &path).unwrap();
-        assert!(append_diagnostic(&logs, "no").is_err());
-        assert!(!scratch.0.join("other").exists());
+        let other = scratch.0.join("other");
+        File::create(&other)
+            .unwrap()
+            .set_len(APP_LOG_BYTES)
+            .unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        assert!(open_diagnostic(&logs).is_err());
+        assert_eq!(fs::metadata(&other).unwrap().len(), APP_LOG_BYTES);
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(&other, &path).unwrap();
+        assert!(open_diagnostic(&logs).is_err());
+        assert_eq!(fs::metadata(other).unwrap().len(), APP_LOG_BYTES);
     }
 
     #[test]
@@ -377,16 +529,14 @@ mod tests {
         let scratch = Scratch::new().unwrap();
         let shell = scratch.0.join("bash");
         let done = scratch.0.join("done");
-        fs::write(
+        script(
             &shell,
-            format!(
+            &format!(
                 "#!/bin/sh\n(sleep 0.1; printf done > '{}') &\nprintf '/bin\\n' > '{}'\n",
                 done.display(),
                 scratch.0.join("path").display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         login_path(&shell, &scratch.0, Instant::now() + LOGIN_TIMEOUT).unwrap();
         let deadline = Instant::now() + LOGIN_TIMEOUT;
         while !done.is_file() && Instant::now() < deadline {
@@ -399,23 +549,27 @@ mod tests {
     fn login_import_discards_noise_preserves_path_and_bounds_failure() {
         let scratch = Scratch::new().unwrap();
         let shell = scratch.0.join("zsh");
-        fs::write(&shell, format!("#!/bin/sh\necho noise\necho noise >&2\ntest \"$1 $2 $3\" = '-l -i -c' || exit 1\nprintf '/my tools:/bin\\n' > '{}'\n", scratch.0.join("path").display())).unwrap();
-        fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).unwrap();
+        script(
+            &shell,
+            &format!(
+                "#!/bin/sh\necho noise\necho noise >&2\ntest \"$1 $2 $3\" = '-l -i -c' || exit 1\nprintf '/my tools:/bin\\n' > '{}'\n",
+                scratch.0.join("path").display()
+            ),
+        );
         assert_eq!(
             login_path(&shell, &scratch.0, Instant::now() + LOGIN_TIMEOUT).unwrap(),
             "/my tools:/bin"
         );
-        fs::write(&shell, "#!/bin/sh\nexit 1\n").unwrap();
+        script(&shell, "#!/bin/sh\nexit 1\n");
         assert!(login_path(&shell, &scratch.0, Instant::now() + LOGIN_TIMEOUT).is_err());
         let started = scratch.0.join("started");
-        fs::write(
+        script(
             &shell,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf started > '{}'\nexec sleep 30\n",
                 started.display()
             ),
-        )
-        .unwrap();
+        );
         let start = Instant::now();
         assert_eq!(
             login_path(&shell, &scratch.0, start + Duration::from_millis(30))
