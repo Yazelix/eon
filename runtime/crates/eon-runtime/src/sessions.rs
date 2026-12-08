@@ -2456,6 +2456,12 @@ fn rollback_unleased_orbit(
         .try_wait()
         .map_err(|error| format!("cannot observe terminal rollback: {error}"))?
         .is_some();
+    // An exited Orbit can no longer replace its claim. With the claim's lock
+    // won, no other publisher holds it either, so a claim that still holds
+    // the path, marked or not, is this launch's own dead residue.
+    if exited && claim_error.is_none() && claim.retains_path()? {
+        return cleanup_record(&claim.path, claim.object);
+    }
     let RecordSnapshot { object, record } =
         read_management_record(&claim.path)?.ok_or_else(|| {
             claim_error.unwrap_or_else(|| "terminal Ready record is missing during rollback".into())
@@ -5054,6 +5060,51 @@ pub(crate) mod tests {
             thread::sleep(Duration::from_millis(1));
         }
         assert!(crate::platform::process(pid).unwrap().is_none());
+    }
+
+    /// Orbit marked its claim, then ended before its record replaced it:
+    /// rollback removes the claim only while it holds the claim's lock.
+    #[test]
+    fn soak_a_marked_claim_of_an_exited_start_goes_only_under_its_lock() {
+        const GENERATION: &str = "g1-00000000000000000000000000000001";
+        for locked_elsewhere in [true, false] {
+            let root = TempDir::private();
+            let record = root.join("terminal-5.sock.record");
+            let claim = super::ReadyClaim::create(&record).unwrap();
+            (&claim.file).write_all(b"1").unwrap();
+            let other = fs::File::open(&record).unwrap();
+            if locked_elsewhere {
+                other.try_lock().unwrap();
+            }
+            let mut orbit = Command::new("true").spawn().unwrap();
+            orbit.wait().unwrap();
+            let rollback = super::rollback_unleased_orbit(
+                &mut orbit,
+                &claim,
+                ("marked", GENERATION, &root.join("terminal-5.sock")),
+                Duration::ZERO,
+                &mut |_| panic!("an exited start needs no wait"),
+            );
+            if locked_elsewhere {
+                assert!(rollback.is_err() && record.exists(), "{rollback:?}");
+                continue;
+            }
+            let mut failed = super::FailedStarts(vec![(orbit, claim)]);
+            let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
+            failed.reap(&log);
+            assert!(failed.is_empty(), "an exited start stayed retained");
+            let discovered = super::discover_untracked_runs(
+                &root,
+                super::LaunchMode::Workspace,
+                GENERATION,
+                &[],
+                Instant::now() + SESSION_CLEANUP_TIMEOUT,
+                |_| panic!("an unpublished start reached its endpoint check"),
+            )
+            .map(|runs| runs.len());
+            let reused = super::ReadyClaim::create(&record).map(drop);
+            assert_eq!((rollback, discovered, reused), (Ok(()), Ok(0), Ok(())));
+        }
     }
 
     #[test]

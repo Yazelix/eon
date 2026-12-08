@@ -10,6 +10,13 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- A terminal whose Orbit marks its launch record and exits before publishing
+  it no longer leaves that one-byte record behind, when Orbit has exited by
+  the time the failed start is rolled back and Eon acquires the record's
+  lock. Such a record made `eon window stop`, closing the window's last
+  terminal and supervisor recovery fail until it was deleted by hand. A start
+  whose Orbit exits later, or whose lock Eon cannot acquire, can still leave
+  it (`eon-8303b`, EON-C15).
 - When repeated GPU loss leaves Eon's window drawing with software rendering,
   the window says so in its status line (also read as an accessibility alert)
   whenever nothing more urgent shows, until you next type or click in a
