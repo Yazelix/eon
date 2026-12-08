@@ -187,6 +187,16 @@ ones. Clippy's `allow_attributes_without_reason` checks the reasons.
   platform code (launch, app bundle, `cfg(target_os = "macos")` paths, mac-proof
   routes) and macOS-sensitive code (sockets, paths, temp dirs, platform labels,
   shared memory, temporary file and process APIs; `review-tier rules`).
+- **Linux on `edge`.** The lead looks at a red Linux job of an `edge` push
+  (today `cachix.yml`'s `publish` and `orbit-proofs`) the same day and records
+  the pushed commit and failing job on an open bead labelled `ci` (the
+  known-flake bead when it is one). It blocks the next landing in the area the
+  failing job or test covers until a fix-forward or revert restores green; that
+  fix or revert itself may land. It does not block when the red job's log shows
+  a runner or service failure, not a test or build failure, and a re-run of the
+  same commit is green, or when the failure is already recorded as a known flake
+  with its bead (a test that fails and then passes on a re-run is a flake: it
+  gets its known-flake bead).
 - **High** (the default; `review-tier rules` lists all tier paths, modes and
   tokens): `converge` (`AP-PROOF-001`) with a fresh Opus reviewer and the
   second-lab reviewer (Codex at `xhigh` when it holds the seat).
