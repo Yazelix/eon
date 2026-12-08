@@ -6,7 +6,7 @@ use super::session_registry::{Completion, Operation, Registration, Registry};
 use eon_workspace_protocol::shortcuts::{
     EffectiveBinding, EffectiveKeymap, EffectivePopup, ReservedChord,
 };
-use eon_workspace_protocol::v52::{
+use eon_workspace_protocol::v53::{
     Action, Attention, AttentionKind, AttentionState, BusyTerminal, BusyTerminals, ClaudeQuota,
     ClaudeQuotaState, CloseEnd, CodexQuota, CodexQuotaState, Column as SnapshotColumn, Direction,
     Editing, FILES_ENTRY, Failure, GoogleQuotaState, InputLock, InvokeIntent, MAX_COLUMNS,
@@ -61,9 +61,11 @@ pub(crate) enum SessionEnd {
     Closed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SessionOperation {
     Start {
+        /// Exact candidate topology before the management record can be created.
+        proposal: Option<Box<StartProposal>>,
         session: Session,
         directory: PathBuf,
         command: LaunchCommand,
@@ -222,6 +224,17 @@ impl IdAllocator {
         })
     }
 
+    fn check_pane_start(&self) -> Result<(), Failure> {
+        self.check_pane_identity()?;
+        if self.next_session == usize::MAX {
+            return Err(action_error(
+                "capacity",
+                "session exhausted terminal identities",
+            ));
+        }
+        Ok(())
+    }
+
     fn check_pane_identity(&self) -> Result<(), Failure> {
         if self.next_pane >= self.limit {
             return Err(action_error(
@@ -303,6 +316,7 @@ pub(crate) fn terminal_endpoint(runtime: &Path, number: usize) -> PathBuf {
 /// Supervisor-wide admission, identities and replay protection; topology stays local.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WorkspaceSet {
+    recovery: Option<eon_workspace_protocol::v53::Recovery>,
     registry: Option<Registry>,
     workspaces: Vec<Workspace>,
     shown: usize,
@@ -316,6 +330,90 @@ pub(crate) struct WorkspaceSet {
 }
 
 impl WorkspaceSet {
+    /// A Start may have reserved a new member or slot that no client may use yet.
+    pub(crate) fn with_proposal(&self, proposal: &StartProposal) -> Self {
+        let mut next = self.clone();
+        if let Some(member) = next
+            .workspaces
+            .iter_mut()
+            .find(|m| m.id == proposal.workspace.id)
+        {
+            *member = proposal.workspace.clone();
+        } else {
+            next.recent_workspaces
+                .push_back(proposal.workspace.id.clone());
+            next.workspaces.push(proposal.workspace.clone());
+        }
+        next
+    }
+
+    /// Carry the independently served requests and their acknowledged selections
+    /// into the action's final layout, including when its Start fails.
+    pub(crate) fn merge_start_clients(&mut self, served: &Self, focus: &[(String, String)]) {
+        for id in served
+            .recent_mutations
+            .iter()
+            .chain(&served.recent_inspections)
+        {
+            self.copy_publication_request(served, id);
+        }
+        if focus.is_empty() {
+            return;
+        }
+        for (member, tab_id) in focus {
+            let Some(source) = served.workspaces.iter().find(|w| w.id == *member) else {
+                continue;
+            };
+            let Some(target) = self.workspaces.iter_mut().find(|w| w.id == *member) else {
+                continue;
+            };
+            let Some(old) = source.tabs.iter().find(|t| t.id == *tab_id) else {
+                continue;
+            };
+            let Some(tab) = target.tabs.iter_mut().find(|t| t.id == *tab_id) else {
+                continue;
+            };
+            let selected = old
+                .selected_column
+                .map(|n| &old.columns[n].panes[old.columns[n].expanded].id);
+            if let Some(id) = selected
+                && let Some((column, pane)) = tab.find_pane(|p| &p.id == id)
+            {
+                tab.selected_column = Some(column);
+                tab.columns[column].expanded = pane;
+            }
+            tab.selected_popup = old
+                .selected_popup
+                .clone()
+                .filter(|id| tab.popups.iter().any(|p| p.id == *id));
+            tab.covered_popup = old
+                .covered_popup
+                .clone()
+                .filter(|id| tab.popups.iter().any(|p| p.id == *id));
+            let mut recent = old
+                .recent_popups
+                .iter()
+                .filter(|id| tab.popups.iter().any(|p| p.id == ***id))
+                .cloned()
+                .collect::<Vec<_>>();
+            for id in &tab.recent_popups {
+                if !recent.contains(id) {
+                    recent.push(id.clone());
+                }
+            }
+            tab.recent_popups = recent;
+            if let Some(active) = source.tabs.get(source.active)
+                && let Some(index) = target.tabs.iter().position(|t| t.id == active.id)
+            {
+                target.active = index;
+            }
+        }
+        let shown = &served.workspaces[served.shown].id;
+        if let Some(index) = self.workspaces.iter().position(|w| w.id == *shown) {
+            self.show(index);
+        }
+    }
+
     /// Whether the allocator's initial tab is still pending its first pane.
     pub(crate) fn initial_tab_pending(&self) -> bool {
         self.ids.first_reserved
@@ -327,8 +425,13 @@ impl WorkspaceSet {
     }
 
     pub(super) fn settle_initial_reservation(&mut self) -> bool {
-        self.ids.first_reserved = self.initial_tab_pending();
-        self.ids.first_reserved
+        let pending = self
+            .workspaces
+            .iter()
+            .flat_map(|workspace| &workspace.tabs)
+            .any(|tab| tab.pending && self.ids.is_initial_tab(&tab.id));
+        self.ids.first_reserved &= pending;
+        pending
     }
 
     #[cfg(test)]
@@ -414,6 +517,7 @@ impl WorkspaceSet {
         operate: impl FnMut(SessionOperation) -> Result<(), String>,
     ) -> Result<(Self, Option<String>), String> {
         let mut set = Self {
+            recovery: None,
             registry,
             workspaces: Vec::new(),
             shown: 0,
@@ -437,7 +541,7 @@ impl WorkspaceSet {
     }
 
     fn pending_allowance(&self) -> Result<usize, Failure> {
-        if self.workspaces.len() >= eon_workspace_protocol::v52::MAX_WORKSPACES {
+        if self.workspaces.len() >= eon_workspace_protocol::v53::MAX_WORKSPACES {
             return Err(action_error(
                 "session-limit",
                 "a window holds at most 32 sessions",
@@ -499,6 +603,38 @@ impl WorkspaceSet {
         Ok(unpaired)
     }
 
+    /// C38 already created this ID. Leave its tab addressable so the caller
+    /// can start a pane in this exact session after storage becomes writable.
+    pub(crate) fn retain_failed_registration(&mut self, registration: Registration) {
+        if self
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.persistent_id.as_ref() == Some(&registration.id))
+        {
+            return;
+        }
+        let shown = &self.workspaces[self.shown];
+        let Some(home) = shown.home.clone() else {
+            return;
+        };
+        let mut member = Workspace::pending_member(
+            registration,
+            &self.ids,
+            home.clone(),
+            Some(home),
+            shown.catalog.clone(),
+        );
+        member.tabs[0].pending = false;
+        member
+            .recovered
+            .saved_empty_tabs
+            .insert(member.tabs[0].id.clone());
+        self.ids.next_workspace += 1;
+        self.ids.next_tab += 1;
+        self.recent_workspaces.push_back(member.id.clone());
+        self.workspaces.insert(self.shown + 1, member);
+    }
+
     pub(crate) fn registered_recovered(
         registry: Option<Registry>,
         registration: Option<Registration>,
@@ -512,8 +648,7 @@ impl WorkspaceSet {
             .last()
             .ok_or("cannot recover an empty session")?
             .0
-            .checked_add(1)
-            .ok_or("recovered terminal identity leaves no next terminal identity")?;
+            .saturating_add(1);
         if sessions.len() > ids.limit.saturating_sub(ids.next_pane) {
             return Err("capacity: recovered panes exceed identity range".into());
         }
@@ -530,6 +665,7 @@ impl WorkspaceSet {
         ids.next_session = next_session;
         let recent_workspaces = VecDeque::from([workspace.id.clone()]);
         Ok(Self {
+            recovery: None,
             registry,
             workspaces: vec![workspace],
             shown: 0,
@@ -553,7 +689,7 @@ impl WorkspaceSet {
         match action {
             Action::Workspace(WorkspaceAction::NewWorkspace { name, .. }) => {
                 if let Some(name) = name {
-                    eon_workspace_protocol::v52::validate_workspace_name(name)
+                    eon_workspace_protocol::v53::validate_workspace_name(name)
                         .map_err(|error| action_error("malformed-action", error.to_string()))?;
                 }
                 self.pending_allowance()?;
@@ -568,7 +704,7 @@ impl WorkspaceSet {
             }
             Action::Workspace(WorkspaceAction::RenameWorkspace { workspace, name }) => {
                 if !name.is_empty() {
-                    eon_workspace_protocol::v52::validate_workspace_name(name)
+                    eon_workspace_protocol::v53::validate_workspace_name(name)
                         .map_err(|error| action_error("malformed-action", error.to_string()))?;
                 }
                 let target = workspace
@@ -632,18 +768,33 @@ impl WorkspaceSet {
             return;
         };
         match result {
-            Ok(Some(record)) => {
+            Ok(Some(record))
+                if workspace
+                    .recovered
+                    .expected_registration
+                    .as_ref()
+                    .is_none_or(|id| id == &record.id) =>
+            {
                 workspace.persistent_id = Some(record.id);
                 workspace.name = record.name;
                 workspace.registration_error = None;
             }
-            Ok(None) => {
+            Ok(_) => {
                 workspace.registration_error = Some(action_error(
                     "session-registry",
                     "recovered registration is missing",
                 ))
             }
-            Err(error) => workspace.registration_error = Some(error.into_control()),
+            Err(error) => {
+                if let Some(reserved) = &error.reserved_id {
+                    workspace.recovered.registration_due = true;
+                    workspace
+                        .recovered
+                        .expected_registration
+                        .get_or_insert_with(|| reserved.clone());
+                }
+                workspace.registration_error = Some(error.into_control());
+            }
         }
     }
 
@@ -670,7 +821,7 @@ impl WorkspaceSet {
         ) {
             let operation = self.prepare_registration(request_id, caller, &action)?;
             match self.registry.as_ref().unwrap().perform(operation) {
-                Ok(record) => record,
+                Ok(mut records) => records.pop(),
                 Err(error) => {
                     if error.reserved_id.is_some()
                         || error.publication == super::session_registry::Publication::Uncertain
@@ -710,12 +861,13 @@ impl WorkspaceSet {
             None => self.shown,
         };
         let mut snapshot = self.workspaces[index].snapshot();
+        snapshot.recovery.clone_from(&self.recovery);
         snapshot.input_locked = self.input_locked;
         snapshot.active_workspace = self.workspaces[self.shown].id.clone();
         snapshot.workspaces = self
             .workspaces
             .iter()
-            .map(|workspace| eon_workspace_protocol::v52::WorkspaceInfo {
+            .map(|workspace| eon_workspace_protocol::v53::WorkspaceInfo {
                 id: workspace.id.clone(),
                 persistent_id: workspace
                     .persistent_id
@@ -745,6 +897,7 @@ impl WorkspaceSet {
             .iter()
             .map(|workspace| {
                 let mut snapshot = workspace.snapshot();
+                snapshot.recovery.clone_from(&self.recovery);
                 snapshot.input_locked = self.input_locked;
                 snapshot.active_workspace = shown.clone();
                 snapshot
@@ -753,9 +906,11 @@ impl WorkspaceSet {
     }
 
     pub(crate) fn has_sessions(&self) -> bool {
-        self.workspaces
-            .iter()
-            .any(|workspace| workspace.session_count() != 0)
+        self.workspaces.iter().any(|workspace| {
+            workspace
+                .sessions()
+                .any(|terminal| !terminal.endpoint.as_os_str().is_empty())
+        })
     }
 
     pub(crate) fn pane_sessions(&self) -> Vec<Session> {
@@ -764,6 +919,7 @@ impl WorkspaceSet {
             .flat_map(|workspace| &workspace.tabs)
             .flat_map(|tab| &tab.columns)
             .flat_map(|column| &column.panes)
+            .filter(|pane| !pane.session.endpoint.as_os_str().is_empty())
             .map(|pane| pane.session.clone())
             .collect()
     }
@@ -891,13 +1047,13 @@ impl WorkspaceSet {
         });
         name.chars()
             .map(|character| {
-                if eon_workspace_protocol::v52::pane_label_character(character) {
+                if eon_workspace_protocol::v53::pane_label_character(character) {
                     character
                 } else {
                     '\u{fffd}'
                 }
             })
-            .take(eon_workspace_protocol::v52::MAX_WINDOW_NAME_CHARS)
+            .take(eon_workspace_protocol::v53::MAX_WINDOW_NAME_CHARS)
             .collect()
     }
 
@@ -942,7 +1098,12 @@ impl WorkspaceSet {
         // Keep one owner until the supervisor returns Ended.
         let keep_last = !self.has_sessions();
         self.workspaces.retain(|workspace| {
-            workspace.session_count() != 0 || keep_last && workspace.id == shown
+            workspace.session_count() != 0
+                || workspace
+                    .tabs
+                    .iter()
+                    .any(|tab| workspace.recovered.saved_empty_tabs.contains(&tab.id))
+                || keep_last && workspace.id == shown
         });
         self.recent_workspaces
             .retain(|id| self.workspaces.iter().any(|workspace| workspace.id == *id));
@@ -973,6 +1134,7 @@ impl WorkspaceSet {
             .sessions()
             .map(|session| session.id.clone())
             .collect();
+        self.workspaces[index].recovered.saved_empty_tabs.clear();
         self.remember(request_id, true);
         if sessions.is_empty() {
             self.prune_empty();
@@ -1168,7 +1330,7 @@ impl WorkspaceSet {
             Action::RenamePane { pane, name, tag } => {
                 let name = name.as_deref().map(str::trim);
                 let tag = tag.as_deref().map(str::trim);
-                eon_workspace_protocol::v52::validate_pane_rename(name, tag)
+                eon_workspace_protocol::v53::validate_pane_rename(name, tag)
                     .map_err(|error| action_error("malformed-action", error.to_string()))?;
                 let target = self.workspaces[index]
                     .tabs
@@ -1186,7 +1348,7 @@ impl WorkspaceSet {
             }
             Action::Workspace(WorkspaceAction::NewWorkspace { name, focus }) => {
                 if let Some(name) = &name {
-                    eon_workspace_protocol::v52::validate_workspace_name(name)
+                    eon_workspace_protocol::v53::validate_workspace_name(name)
                         .map_err(|error| action_error("malformed-action", error.to_string()))?;
                 }
                 self.pending_allowance()?;
@@ -1241,7 +1403,7 @@ impl WorkspaceSet {
             }
             Action::Workspace(WorkspaceAction::RenameWorkspace { workspace, name }) => {
                 if !name.is_empty() {
-                    eon_workspace_protocol::v52::validate_workspace_name(&name)
+                    eon_workspace_protocol::v53::validate_workspace_name(&name)
                         .map_err(|error| action_error("malformed-action", error.to_string()))?;
                 }
                 let target = workspace
@@ -1320,6 +1482,9 @@ impl WorkspaceSet {
         self.reject_duplicate(request_id)?;
         let index = self.caller_workspace(caller)?;
         let sessions = self.workspaces[index].prepare_close_tab(tab)?;
+        if sessions.is_empty() {
+            self.prune_empty();
+        }
         self.remember(request_id, true);
         Ok(sessions)
     }
@@ -1346,17 +1511,19 @@ impl WorkspaceSet {
         self.reject_duplicate(request_id)?;
         let index = self.caller_workspace(caller)?;
         let (sessions, whole_tab) = self.workspaces[index].prepare_close_column(caller, pane)?;
-        let end = if !whole_tab {
-            CloseEnd::Column
-        } else if self
+        let another_live = self
             .workspaces
             .iter()
-            .enumerate()
-            .any(|(other, workspace)| other != index && workspace.sessions().next().is_some())
-        {
+            .flat_map(Workspace::sessions)
+            .any(|terminal| {
+                !terminal.endpoint.as_os_str().is_empty() && !sessions.contains(&terminal.id)
+            });
+        let end = if !another_live {
+            CloseEnd::Window
+        } else if whole_tab {
             CloseEnd::Session
         } else {
-            CloseEnd::Window
+            CloseEnd::Column
         };
         self.remember(request_id, true);
         Ok((sessions, end))
@@ -1649,7 +1816,20 @@ impl WorkspaceSet {
         Ok((target, entry.id.clone()))
     }
 
-    fn reject_duplicate(&self, request_id: &str) -> Result<(), Failure> {
+    /// A request served from a retained pre-publication view must stay deduplicated
+    /// whether publication succeeds or rolls back.
+    pub(crate) fn copy_publication_request(&mut self, served: &Self, id: &str) {
+        if self.reject_duplicate(id).is_err() {
+            return;
+        }
+        if served.recent_mutations.iter().any(|seen| seen == id) {
+            self.remember(id, true);
+        } else if served.recent_inspections.iter().any(|seen| seen == id) {
+            self.remember(id, false);
+        }
+    }
+
+    pub(crate) fn reject_duplicate(&self, request_id: &str) -> Result<(), Failure> {
         if self.in_flight.as_deref() == Some(request_id)
             || self
                 .recent_mutations
@@ -1682,6 +1862,7 @@ impl WorkspaceSet {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Workspace {
+    recovered: recovery::SavedWorkspace,
     id: String,
     persistent_id: Option<String>,
     registration_error: Option<Failure>,
@@ -1690,6 +1871,51 @@ struct Workspace {
     home: Option<PathBuf>,
     tabs: Vec<Tab>,
     active: usize,
+}
+
+/// A launch carries its owning workspace, including the reserved slot. The
+/// supervisor resolves run identities from its own leases at admission.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct StartProposal {
+    workspace: Workspace,
+    pub(crate) first_pane_on_initial_tab: bool,
+    // A committed intent consumes the allocated IDs even if Orbit fails to start.
+    committed: std::sync::Arc<std::sync::OnceLock<()>>,
+}
+
+impl StartProposal {
+    pub(crate) fn workspace_id(&self) -> &str {
+        &self.workspace.id
+    }
+    fn new(workspace: Workspace, first_pane_on_initial_tab: bool) -> Self {
+        Self {
+            workspace,
+            first_pane_on_initial_tab,
+            committed: Default::default(),
+        }
+    }
+
+    pub(crate) fn mark_committed(&self) {
+        let _ = self.committed.set(());
+    }
+
+    pub(crate) fn session(
+        &self,
+        run: &dyn Fn(&str) -> Option<crate::checkpoint::Run>,
+    ) -> crate::checkpoint::Result<crate::checkpoint::Session> {
+        self.workspace.recovery_session(run)
+    }
+
+    pub(crate) fn registration_failure(&self) -> Option<Failure> {
+        self.workspace.registration_error.clone().or_else(|| {
+            self.workspace.persistent_id.is_none().then(|| {
+                action_error(
+                    "registry-busy",
+                    "session registration has not been confirmed",
+                )
+            })
+        })
+    }
 }
 
 impl Workspace {
@@ -1705,26 +1931,7 @@ impl Workspace {
         mut prepare: impl FnMut(&PopupCommand, &Path) -> Result<PreparedCommand, String>,
         mut operate: impl FnMut(SessionOperation) -> Result<(), String>,
     ) -> Result<(Self, Option<String>), String> {
-        let mut workspace = Self {
-            id: format!("s{}", ids.next_workspace),
-            persistent_id: Some(registration.id),
-            registration_error: None,
-            name: registration.name,
-            catalog,
-            home,
-            tabs: vec![Tab {
-                id: format!("t{}", ids.next_tab),
-                directory,
-                pending: true,
-                columns: Vec::new(),
-                selected_column: None,
-                popups: Vec::new(),
-                selected_popup: None,
-                recent_popups: Vec::new(),
-                covered_popup: None,
-            }],
-            active: 0,
-        };
+        let mut workspace = Self::pending_member(registration, ids, directory, home, catalog);
         // Without its pair, as for a launch `--dir` (EON-C18), t1 starts its
         // first pane at once; a pair that fails to start does the same, as
         // its dismissal would, and the caller gets why.
@@ -1749,6 +1956,36 @@ impl Workspace {
         Ok((workspace, unpaired))
     }
 
+    fn pending_member(
+        registration: Registration,
+        ids: &IdAllocator,
+        directory: PathBuf,
+        home: Option<PathBuf>,
+        catalog: PopupCatalog,
+    ) -> Self {
+        Self {
+            recovered: Default::default(),
+            id: format!("s{}", ids.next_workspace),
+            persistent_id: Some(registration.id),
+            registration_error: None,
+            name: registration.name,
+            catalog,
+            home,
+            tabs: vec![Tab {
+                id: format!("t{}", ids.next_tab),
+                directory,
+                pending: true,
+                columns: Vec::new(),
+                selected_column: None,
+                popups: Vec::new(),
+                selected_popup: None,
+                recent_popups: Vec::new(),
+                covered_popup: None,
+            }],
+            active: 0,
+        }
+    }
+
     fn with_recovered_sessions(
         registration: Option<Registration>,
         ids: &mut IdAllocator,
@@ -1771,6 +2008,7 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         Self {
+            recovered: Default::default(),
             id: format!("s{}", ids.next_workspace),
             persistent_id: registration.as_ref().map(|record| record.id.clone()),
             registration_error: None,
@@ -1794,6 +2032,8 @@ impl Workspace {
 
     fn snapshot(&self) -> Snapshot {
         Snapshot {
+            checkpoint_failure: None,
+            recovery: None,
             focus: None,
             released_shortcuts: self.catalog.released_shortcuts,
             input_lock: self.catalog.input_lock.clone(),
@@ -1804,7 +2044,7 @@ impl Workspace {
             active_build: String::new(),
             workspace: self.id.clone(),
             active_workspace: self.id.clone(),
-            workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
+            workspaces: vec![eon_workspace_protocol::v53::WorkspaceInfo {
                 id: self.id.clone(),
                 persistent_id: self.persistent_id.as_ref().map(|id| format!("ps-{id}")),
                 registration_error: self.registration_error.clone(),
@@ -1832,6 +2072,12 @@ impl Workspace {
                     id: tab.id.clone(),
                     directory: tab.directory.as_os_str().as_bytes().to_vec(),
                     pending: tab.pending,
+                    inert: !tab.pending
+                        && tab.columns.is_empty()
+                        && tab
+                            .popups
+                            .iter()
+                            .all(|popup| popup.session.endpoint.as_os_str().is_empty()),
                     selected_pane: tab.selected_column.map(|selected| {
                         let column = &tab.columns[selected];
                         column.panes[column.expanded].id.clone()
@@ -1858,7 +2104,8 @@ impl Workspace {
                                     id: pane.id.clone(),
                                     session: pane.session.id.clone(),
                                     endpoint: pane.session.endpoint.as_os_str().as_bytes().to_vec(),
-                                    live: true,
+                                    live: !pane.session.endpoint.as_os_str().is_empty(),
+                                    stopped_reason: self.recovered.reason(&pane.id),
                                     attention: None,
                                 })
                                 .collect(),
@@ -1871,6 +2118,14 @@ impl Workspace {
                         .map(|popup| SnapshotPopup {
                             id: popup.id.clone(),
                             entry: popup.entry.clone(),
+                            saved_label: self.recovered.labels.get(&popup.id).cloned(),
+                            launch_directory: self
+                                .recovered
+                                .labels
+                                .contains_key(&popup.id)
+                                .then(|| popup.launch_directory.as_os_str().as_bytes().to_vec()),
+                            catalog_missing: self.definition(&popup.entry).is_err(),
+                            stopped_reason: self.recovered.reason(&popup.id),
                             session: popup.session.id.clone(),
                             endpoint: popup.session.endpoint.as_os_str().as_bytes().to_vec(),
                             attention: None,
@@ -1916,7 +2171,7 @@ impl Workspace {
             action,
             Action::CreateColumn | Action::CreatePane { .. } | Action::LaunchTab { .. }
         ) {
-            ids.check_pane_identity()?;
+            ids.check_pane_start()?;
         }
         let (target, previous) = match &action {
             Action::RevealFiles { tab, .. } => {
@@ -2367,6 +2622,9 @@ impl Workspace {
             .position(|popup| popup.entry == shown_entry)
         {
             let popup = self.tabs[tab_index].popups[index].clone();
+            if pair {
+                self.require_running_files(&popup)?;
+            }
             if self.retargets(tab_index, &popup, &definition) {
                 let candidate =
                     self.popup_candidate(ids, allowance, tab_index, &definition, true)?;
@@ -2382,7 +2640,7 @@ impl Workspace {
                     .expect("the popup being replaced remains live");
                 if let Err(error) = self
                     .stop_popup(tab_index, index, operate)
-                    .and_then(|()| Self::start_popup(ids, launch, operate))
+                    .and_then(|()| self.start_popup(ids, tab_index, &candidate, launch, operate))
                 {
                     self.remove_empty_tab(tab_index);
                     return Err(error);
@@ -2425,6 +2683,16 @@ impl Workspace {
         self.open_popup(ids, allowance, tab_index, entry, prepare, operate, false)
     }
 
+    fn require_running_files(&self, popup: &Popup) -> Result<(), Failure> {
+        if let Some(reason) = self.recovered.reason(&popup.id) {
+            return Err(action_error(
+                "unavailable",
+                format!("Files {} is stopped: {}", popup.id, reason.as_str()),
+            ));
+        }
+        Ok(())
+    }
+
     fn reveal_files(
         &mut self,
         ids: &mut IdAllocator,
@@ -2444,13 +2712,14 @@ impl Workspace {
             .find(|popup| popup.entry == FILES_ENTRY);
         let fresh = live.is_none();
         let (id, session) = if let Some(popup) = live {
+            self.require_running_files(popup)?;
             (popup.id.clone(), popup.session.clone())
         } else {
             let mut candidate =
                 self.popup_candidate(ids, allowance, tab_index, definition, false)?;
             candidate.launch_directory = target.directory().to_path_buf();
             let launch = self.prepare_launch(tab_index, &candidate, definition, false, prepare)?;
-            Self::start_popup(ids, launch, operate)?;
+            self.start_popup(ids, tab_index, &candidate, launch, operate)?;
             let pair = (candidate.id.clone(), candidate.session.clone());
             self.register_popup(ids, tab_index, candidate);
             pair
@@ -2492,7 +2761,7 @@ impl Workspace {
         if let Some(index) = displaced {
             self.stop_popup(tab_index, index, operate)?;
         }
-        if let Err(error) = Self::start_popup(ids, launch, operate) {
+        if let Err(error) = self.start_popup(ids, tab_index, &candidate, launch, operate) {
             if stops_selected {
                 self.remove_empty_tab(tab_index);
             }
@@ -2522,6 +2791,9 @@ impl Workspace {
             .position(|popup| popup.id == selected)
             .expect("selected popup is live");
         let popup = &tab.popups[index];
+        if self.recovered.labels.contains_key(&popup.id) {
+            return Ok(None);
+        }
         Ok((!self.definition(&popup.entry)?.keep_alive).then_some(index))
     }
 
@@ -2654,6 +2926,7 @@ impl Workspace {
             LaunchCommand::Tool(prepared.argv)
         };
         Ok(SessionOperation::Start {
+            proposal: None,
             session: popup.session.clone(),
             directory: popup.launch_directory.clone(),
             command,
@@ -2670,11 +2943,24 @@ impl Workspace {
     }
 
     fn start_popup(
+        &self,
         ids: &mut IdAllocator,
-        launch: SessionOperation,
+        tab_index: usize,
+        popup: &Popup,
+        mut launch: SessionOperation,
         operate: &mut impl FnMut(SessionOperation) -> Result<(), String>,
     ) -> Result<(), Failure> {
+        let mut candidate = self.clone();
+        candidate.tabs[tab_index].popups.push(popup.clone());
+        let staged = StartProposal::new(candidate, false);
+        let claimed = staged.committed.clone();
+        if let SessionOperation::Start { proposal, .. } = &mut launch {
+            *proposal = Some(Box::new(staged));
+        }
         operate(launch).map_err(|detail| {
+            if claimed.get().is_some() {
+                ids.next_popup += 1;
+            }
             // A start that timed out can still leave its terminal live.
             ids.next_session += 1;
             action_error("popup-start", detail)
@@ -2709,7 +2995,12 @@ impl Workspace {
         // the tab directory (EON-C18).
         let pending = self.tabs[tab_index].pending;
         if pending {
-            ids.check_pane_identity()?;
+            ids.check_pane_start()?;
+        }
+        if popup.session.endpoint.as_os_str().is_empty() || self.definition(&popup.entry).is_err() {
+            self.stop_popup(tab_index, popup_index, operate)?;
+            self.remove_empty_tab(tab_index);
+            return Ok(());
         }
         if self.definition(&popup.entry)?.keep_alive {
             if !pending && self.tabs[tab_index].columns.is_empty() {
@@ -2779,6 +3070,7 @@ impl Workspace {
             })?;
         let tab = &mut self.tabs[tab_index];
         let column = &mut tab.columns[column_index];
+        self.recovered.stopped.remove(&column.panes[pane_index].id);
         column.panes.remove(pane_index);
         if column.panes.is_empty() {
             tab.columns.remove(column_index);
@@ -2859,6 +3151,10 @@ impl Workspace {
     fn prepare_close_tab(&mut self, id: &str) -> Result<Vec<String>, Failure> {
         let index = self.tab_index(id)?;
         let sessions = self.tab_sessions(index);
+        if sessions.is_empty() {
+            self.recovered.saved_empty_tabs.remove(id);
+            self.remove_empty_tab(index);
+        }
         Ok(sessions)
     }
 
@@ -3033,15 +3329,9 @@ impl Workspace {
             id: format!("p{}", ids.next_pane),
             session,
         };
-        operate(SessionOperation::Start {
-            session: pane.session.clone(),
-            directory: directory.to_path_buf(),
-            command,
-            tab: None,
-        })?;
-        ids.next_pane += 1;
-        ids.commit_pane_session(terminal_number, initial);
-        let tab = &mut self.tabs[tab_index];
+        let session = pane.session.clone();
+        let mut candidate = self.clone();
+        let tab = &mut candidate.tabs[tab_index];
         match tab.selected_column {
             Some(selected) if !new_column => {
                 let column = &mut tab.columns[selected];
@@ -3060,6 +3350,30 @@ impl Workspace {
                 tab.selected_column = Some(index);
             }
         }
+        if candidate.tabs[tab_index].pending {
+            let tab = &mut candidate.tabs[tab_index];
+            tab.pending = false;
+            tab.directory = directory.to_owned();
+            tab.selected_popup = None;
+        }
+        let next_tab = candidate.tabs[tab_index].clone();
+        let initial =
+            ids.is_initial_tab(&self.tabs[tab_index].id) && self.tabs[tab_index].columns.is_empty();
+        let staged = StartProposal::new(candidate, initial);
+        let claimed = staged.committed.clone();
+        let launch = operate(SessionOperation::Start {
+            session,
+            proposal: Some(Box::new(staged)),
+            directory: directory.to_path_buf(),
+            command,
+            tab: None,
+        });
+        if launch.is_ok() || claimed.get().is_some() {
+            ids.next_pane += 1;
+            ids.commit_pane_session(terminal_number, initial);
+        }
+        launch?;
+        self.tabs[tab_index] = next_tab;
         Ok(())
     }
 
@@ -3133,16 +3447,7 @@ impl Workspace {
     /// its tab's popup would stop the tab's last terminal and remove the tab.
     fn require_surviving_dismissal(&self, tab_index: usize) -> Result<(), Failure> {
         let tab = &self.tabs[tab_index];
-        let Some(selected) = &tab.selected_popup else {
-            return Ok(());
-        };
-        let transient = tab
-            .popups
-            .iter()
-            .find(|popup| &popup.id == selected)
-            .map(|popup| self.definition(&popup.entry).map(|entry| !entry.keep_alive))
-            .transpose()?
-            .unwrap_or(false);
+        let transient = self.displaced_transient(tab_index, None)?.is_some();
         if transient && tab.columns.is_empty() && tab.popups.len() == 1 {
             return Err(action_error(
                 "unavailable",
@@ -3165,6 +3470,19 @@ impl Workspace {
         let Some(instance) = self.tabs[tab_index].selected_popup.clone() else {
             return Ok(tab_index);
         };
+        // A catalog deletion cannot make an existing durable instance transient.
+        // Moving focus away hides it; only an explicit dismissal closes it.
+        if self.recovered.labels.contains_key(&instance)
+            && self.tabs[tab_index]
+                .popups
+                .iter()
+                .find(|popup| popup.id == instance)
+                .is_some_and(|popup| self.definition(&popup.entry).is_err())
+        {
+            self.tabs[tab_index].selected_popup = None;
+            self.tabs[tab_index].covered_popup = None;
+            return Ok(tab_index);
+        }
         // The action shows a pane, not the popup a transient one covered; a
         // failed dismissal changes nothing, so the tab keeps it.
         let covered = self.tabs[tab_index].covered_popup.take();
@@ -3466,7 +3784,7 @@ impl Workspace {
         if !self.tabs[tab_index].pending {
             return self.retarget(ids, tab_index, directory);
         }
-        ids.check_pane_identity()?;
+        ids.check_pane_start()?;
         // A pick on a pending tab commits it: one first pane at the directory,
         // and the pair hides (EON-C18).
         self.settle_pair(tab_index, operate)?;
@@ -3518,6 +3836,10 @@ impl Workspace {
             id: format!("p{}", ids.next_pane),
             session: popup.session,
         };
+        self.recovered.labels.remove(&popup.id);
+        if let Some(run) = self.recovered.stopped.remove(&popup.id) {
+            self.recovered.stopped.insert(pane.id.clone(), run);
+        }
         ids.next_pane += 1;
         match tab.selected_column {
             Some(selected) => {
@@ -3549,6 +3871,8 @@ impl Workspace {
     fn remove_popup(&mut self, tab_index: usize, popup_index: usize) {
         let tab = &mut self.tabs[tab_index];
         let removed = tab.popups.remove(popup_index);
+        self.recovered.labels.remove(&removed.id);
+        self.recovered.stopped.remove(&removed.id);
         tab.recent_popups.retain(|id| id != &removed.id);
         if tab.selected_popup.as_deref() == Some(&removed.id) {
             tab.selected_popup = None;
@@ -3569,8 +3893,15 @@ impl Workspace {
         operate: &mut impl FnMut(SessionOperation) -> Result<(), String>,
     ) -> Result<(), Failure> {
         let session = self.tabs[tab_index].popups[popup_index].session.id.clone();
-        operate(SessionOperation::Stop(session))
-            .map_err(|detail| action_error("popup-stop", detail))?;
+        if !self.tabs[tab_index].popups[popup_index]
+            .session
+            .endpoint
+            .as_os_str()
+            .is_empty()
+        {
+            operate(SessionOperation::Stop(session))
+                .map_err(|detail| action_error("popup-stop", detail))?;
+        }
         self.remove_popup(tab_index, popup_index);
         Ok(())
     }
@@ -3889,6 +4220,29 @@ pub(crate) fn target_ids(id: &TargetId) -> (Option<&str>, Option<&str>) {
     }
 }
 
+fn describe_recovery(output: &mut String, snapshot: &Snapshot) {
+    if let Some(report) = &snapshot.recovery {
+        let state = match report.state {
+            eon_workspace_protocol::v53::RecoveryState::Restored => "restored",
+            eon_workspace_protocol::v53::RecoveryState::Degraded => "degraded",
+        };
+        output.push_str(&format!(
+            "recovery {state} {} {}\n",
+            report.code,
+            terminal_text(&report.detail)
+        ));
+        if let Some(path) = &report.preserved_path {
+            output.push_str(&format!(
+                "preserved checkpoint {}\n",
+                String::from_utf8_lossy(path).escape_debug()
+            ));
+        }
+    }
+    if let Some(failure) = &snapshot.checkpoint_failure {
+        output.push_str(&failure_human(failure));
+    }
+}
+
 pub(crate) fn human(snapshot: &Snapshot) -> String {
     let mut output = format!(
         "active {}\nsidebar {}\ninput_locked {}\n",
@@ -3896,6 +4250,7 @@ pub(crate) fn human(snapshot: &Snapshot) -> String {
         sidebar_name(snapshot.sidebar),
         snapshot.input_locked,
     );
+    describe_recovery(&mut output, snapshot);
     for tab in &snapshot.tabs {
         output.push_str(&format!(
             "tab {} directory={} selected={} popup={} pending={} active={} attention={}\n",
@@ -3907,6 +4262,9 @@ pub(crate) fn human(snapshot: &Snapshot) -> String {
             tab.id == snapshot.active_tab,
             tab.attention_rollup.map_or("none", attention_name),
         ));
+        if tab.inert {
+            output.push_str("  inert: saved without a live target\n");
+        }
         for (column, expanded, pane) in column_panes(tab) {
             output.push_str(&format!(
                 "  pane {} column={} expanded={} terminal={} live={} label={} {}\n",
@@ -3918,6 +4276,9 @@ pub(crate) fn human(snapshot: &Snapshot) -> String {
                 pane.label.escape_debug(),
                 human_attention(pane.attention.as_ref()),
             ));
+            if let Some(reason) = pane.stopped_reason {
+                output.push_str(&format!("    stopped: {}\n", reason.as_str()));
+            }
         }
         for popup in &tab.popups {
             let entry = snapshot
@@ -3928,7 +4289,7 @@ pub(crate) fn human(snapshot: &Snapshot) -> String {
                 "  popup {} entry={} label={} key={} terminal={} chosen={} {}\n",
                 popup.id,
                 popup.entry,
-                entry.map_or("?", |entry| entry.label.as_str()),
+                popup.display_label(&snapshot.entries),
                 entry.map_or_else(
                     || "?".into(),
                     |entry| entry
@@ -3940,6 +4301,12 @@ pub(crate) fn human(snapshot: &Snapshot) -> String {
                 tab.selected_popup.as_deref() == Some(&popup.id),
                 human_attention(popup.attention.as_ref()),
             ));
+            if let Some(reason) = popup.stopped_reason {
+                output.push_str(&format!("    stopped: {}\n", reason.as_str()));
+            }
+            if popup.catalog_missing {
+                output.push_str("    catalog entry missing\n");
+            }
         }
     }
     if let Some(running) = &snapshot.running {
@@ -4003,15 +4370,23 @@ pub(crate) fn busy_json(terminals: &[BusyTerminal], omitted: u16, names: bool) -
 
 pub(crate) fn pane_json(pane: &SnapshotPane, column: usize, expanded: bool) -> impl Serialize {
     object! {
-        id: &pane.id, column, expanded, terminal: &pane.session, live: pane.live,
-        label: &pane.label, pinned_name: &pane.pinned_name, tag: &pane.tag,
+        id: &pane.id, column, expanded, terminal: &pane.session,
+        live: pane.live, label: &pane.label,
+        pinned_name: &pane.pinned_name, tag: &pane.tag,
+        state: if pane.stopped_reason.is_some() || !pane.live { "stopped" } else { "live" },
+        stopped_reason: pane.stopped_reason.map(|reason| reason.as_str()),
         attention: attention_json(pane.attention.as_ref()),
     }
 }
 
 pub(crate) fn snapshot_popup_json(popup: &SnapshotPopup, chosen: bool) -> impl Serialize {
     object! {
-        id: &popup.id, entry: &popup.entry, terminal: &popup.session, chosen,
+        id: &popup.id, entry: &popup.entry, terminal: &popup.session,
+        chosen,
+        state: if popup.stopped_reason.is_some() { "stopped" } else { "live" },
+        stopped_reason: popup.stopped_reason.map(|reason| reason.as_str()),
+        catalog_state: if popup.catalog_missing { "missing" } else { "present" },
+        label: &popup.saved_label, launch_directory: popup.launch_directory.as_deref().map(path_json),
         attention: attention_json(popup.attention.as_ref()),
     }
 }
@@ -4019,6 +4394,8 @@ pub(crate) fn snapshot_popup_json(popup: &SnapshotPopup, chosen: bool) -> impl S
 pub(crate) fn tab_json(tab: &SnapshotTab) -> impl Serialize {
     object! {
         id: &tab.id, directory: path_json(&tab.directory), pending: tab.pending,
+        content_state: if tab.inert { "inert" } else { "normal" },
+        inert_reason: tab.inert.then_some("saved-without-live-target"),
         selected_pane: &tab.selected_pane, selected_popup: &tab.selected_popup,
         attention_rollup: tab.attention_rollup.map(attention_name),
         panes: column_panes(tab)
@@ -4032,8 +4409,17 @@ pub(crate) fn tab_json(tab: &SnapshotTab) -> impl Serialize {
     }
 }
 
+pub(crate) fn recovery_json(recovery: &eon_workspace_protocol::v53::Recovery) -> impl Serialize {
+    use eon_workspace_protocol::v53::RecoveryState;
+    object! {
+        state: match recovery.state { RecoveryState::Restored => "restored", RecoveryState::Degraded => "degraded" },
+        reason: object! { code: &recovery.code, detail: &recovery.detail },
+        preserved_path: recovery.preserved_path.as_deref().map(path_json),
+    }
+}
+
 pub(crate) fn json_inventory(
-    hosts: &[eon_workspace_protocol::v52::TerminalInventory],
+    hosts: &[eon_workspace_protocol::v53::TerminalInventory],
 ) -> serde_json::Value {
     serde_json::Value::Array(hosts.iter().map(|host| serde_json::json!({
         "terminal": host.terminal, "run": host.run, "origin_build": host.origin_build,
@@ -4059,6 +4445,8 @@ pub(crate) fn json(snapshot: &Snapshot) -> impl Serialize {
     });
     object! {
         focus, created_build: &snapshot.created_build, active_build: &snapshot.active_build,
+        recovery: snapshot.recovery.as_ref().map(recovery_json),
+        checkpoint_failure: snapshot.checkpoint_failure.as_ref().map(failure_object),
         active_tab: &snapshot.active_tab, input_locked: snapshot.input_locked,
         geometry: object! {
             side_margin: snapshot.geometry.side_margin,
@@ -4100,8 +4488,8 @@ pub(crate) fn json(snapshot: &Snapshot) -> impl Serialize {
     }
 }
 
-fn window_state(state: eon_workspace_protocol::v52::WindowState) -> &'static str {
-    use eon_workspace_protocol::v52::WindowState;
+fn window_state(state: eon_workspace_protocol::v53::WindowState) -> &'static str {
+    use eon_workspace_protocol::v53::WindowState;
     match state {
         WindowState::Live => "live",
         WindowState::Incompatible => "incompatible",
@@ -4110,7 +4498,7 @@ fn window_state(state: eon_workspace_protocol::v52::WindowState) -> &'static str
 }
 
 fn window_json(
-    entry: &eon_workspace_protocol::v52::WindowEntry,
+    entry: &eon_workspace_protocol::v53::WindowEntry,
     include_state: bool,
 ) -> impl Serialize {
     let window = super::windows::canonical_window_id(entry.window.as_deref(), &entry.generation);
@@ -4211,7 +4599,7 @@ fn quota_failure_json(failure: QuotaFailure) -> impl Serialize {
 
 /// The window's sessions in order, one line each (`eon session ls`).
 pub(crate) fn list_human(snapshot: &Snapshot) -> String {
-    snapshot
+    let mut output: String = snapshot
         .workspaces
         .iter()
         .map(|workspace| {
@@ -4228,12 +4616,14 @@ pub(crate) fn list_human(snapshot: &Snapshot) -> String {
                     .map_or_else(|| "none".into(), |name| format!("{name:?}")),
             )
         })
-        .collect()
+        .collect();
+    describe_recovery(&mut output, snapshot);
+    output
 }
 
 /// One session object, shared by inspection and event output.
 pub(crate) fn workspace_json(
-    workspace: &eon_workspace_protocol::v52::WorkspaceInfo,
+    workspace: &eon_workspace_protocol::v53::WorkspaceInfo,
     shown: bool,
 ) -> impl Serialize {
     object! {
@@ -4244,7 +4634,7 @@ pub(crate) fn workspace_json(
 }
 
 pub(crate) fn registration_json(
-    workspace: &eon_workspace_protocol::v52::WorkspaceInfo,
+    workspace: &eon_workspace_protocol::v53::WorkspaceInfo,
 ) -> impl Serialize {
     object! {
         persistent_id: &workspace.persistent_id,
@@ -4257,6 +4647,8 @@ pub(crate) fn registration_json(
 pub(crate) fn list_json(snapshot: &Snapshot) -> impl Serialize {
     object! {
         created_build: &snapshot.created_build, active_build: &snapshot.active_build,
+        recovery: snapshot.recovery.as_ref().map(recovery_json),
+        checkpoint_failure: snapshot.checkpoint_failure.as_ref().map(failure_object),
         sessions: snapshot.workspaces.iter()
             .map(|workspace| workspace_json(workspace, workspace.id == snapshot.active_workspace))
             .collect::<Vec<_>>(),
@@ -4433,11 +4825,24 @@ pub(crate) fn required_effects(
 }
 
 pub(crate) fn failure_human(failure: &Failure) -> String {
-    format!(
+    let mut output = format!(
         "error {}: {}\n",
         failure.code,
         terminal_text(&failure.detail)
-    )
+    );
+    if let Some(effect) = &failure.checkpoint {
+        output.push_str(&format!("durability: {}\n", effect.durability.as_str()));
+        for (label, ids) in [
+            ("started", &effect.started),
+            ("stopped", &effect.stopped),
+            ("registrations", &effect.registrations),
+        ] {
+            if !ids.is_empty() {
+                output.push_str(&format!("{label}: {}\n", ids.join(", ")));
+            }
+        }
+    }
+    output
 }
 
 /// Text for a terminal: control and other unprintable characters are escaped,
@@ -4470,7 +4875,13 @@ pub fn error_json(code: &str, detail: &str) -> String {
 }
 
 pub(crate) fn failure_object(failure: &Failure) -> impl Serialize {
-    object! { code: &failure.code, detail: &failure.detail }
+    object! {
+        code: &failure.code, detail: &failure.detail,
+        #[serde(flatten)] effect: failure.checkpoint.as_ref().map(|effect| object! {
+            durability: effect.durability.as_str(),
+            started: &effect.started, stopped: &effect.stopped, registrations: &effect.registrations,
+        }),
+    }
 }
 
 /// Whether `a` and `b` name the same directory, whatever their spelling
@@ -4580,7 +4991,7 @@ pub(crate) fn resolve_target<'a>(
         WorkspaceTarget::LocalId(id) => local_id(id, "s"),
         WorkspaceTarget::PersistentId(id) => persistent_session(id).is_some(),
         WorkspaceTarget::Name(name) => {
-            eon_workspace_protocol::v52::validate_workspace_name(name).is_ok()
+            eon_workspace_protocol::v53::validate_workspace_name(name).is_ok()
         }
     };
     if !valid {
@@ -4627,12 +5038,13 @@ pub(crate) fn resolve_target<'a>(
 
 fn action_error(code: &'static str, detail: impl Into<String>) -> Failure {
     Failure {
+        checkpoint: None,
         code: code.into(),
         detail: detail.into(),
     }
 }
 
-fn shortcut_text(shortcut: &eon_workspace_protocol::v52::Shortcut) -> String {
+fn shortcut_text(shortcut: &eon_workspace_protocol::v53::Shortcut) -> String {
     eon_workspace_protocol::shortcuts::config_chord(shortcut.modifiers, &shortcut.key)
 }
 
@@ -4896,6 +5308,7 @@ pub(crate) fn keys_human(
 }
 
 pub(crate) mod checkpoint;
+mod recovery;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -5072,7 +5485,7 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(f.code == "terminal-start" && f.detail.contains("cannot inspect"));
     }
-    use eon_workspace_protocol::v52::{ALT, PopupGeometry, QuotaFailureReason, Shortcut};
+    use eon_workspace_protocol::v53::{ALT, PopupGeometry, QuotaFailureReason, Shortcut};
 
     fn c38_set(root: &Path) -> (Registry, WorkspaceSet) {
         let registry = Registry::in_test_directory(root.join("sessions"));
@@ -5502,6 +5915,7 @@ pub(crate) mod tests {
                         directory,
                         command,
                         tab,
+                        ..
                     } = operation
                     {
                         if matches!(command, LaunchCommand::Files { .. }) {
@@ -6023,8 +6437,8 @@ pub(crate) mod tests {
             ("s1", "s3")
         );
         assert_eq!(caller_view.tabs, original);
-        eon_workspace_protocol::v52::encode_response(
-            &eon_workspace_protocol::v52::Response::Snapshot(wire_snapshot(caller_view)),
+        eon_workspace_protocol::v53::encode_response(
+            &eon_workspace_protocol::v53::Response::Snapshot(wire_snapshot(caller_view)),
         )
         .unwrap();
 
@@ -6034,7 +6448,7 @@ pub(crate) mod tests {
                 "ambiguous",
                 None,
                 Action::Workspace(WorkspaceAction::SwitchWorkspace {
-                    workspace: eon_workspace_protocol::v52::WorkspaceTarget::Name("work".into()),
+                    workspace: eon_workspace_protocol::v53::WorkspaceTarget::Name("work".into()),
                 }),
                 prepared,
                 |_| panic!("a switch starts nothing"),
@@ -6047,7 +6461,7 @@ pub(crate) mod tests {
             "same",
             None,
             Action::Workspace(WorkspaceAction::SwitchWorkspace {
-                workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId("s3".into()),
+                workspace: eon_workspace_protocol::v53::WorkspaceTarget::LocalId("s3".into()),
             }),
             prepared,
             |_| panic!("a switch starts nothing"),
@@ -6120,7 +6534,7 @@ pub(crate) mod tests {
             .code,
             "malformed-action"
         );
-        while set.workspaces.len() < eon_workspace_protocol::v52::MAX_WORKSPACES {
+        while set.workspaces.len() < eon_workspace_protocol::v53::MAX_WORKSPACES {
             set.dispatch(
                 &format!("new-{}", set.workspaces.len()),
                 None,
@@ -6269,8 +6683,8 @@ pub(crate) mod tests {
         )
         .unwrap();
         let snapshot = set.snapshot();
-        eon_workspace_protocol::v52::encode_response(
-            &eon_workspace_protocol::v52::Response::Snapshot(wire_snapshot(snapshot.clone())),
+        eon_workspace_protocol::v53::encode_response(
+            &eon_workspace_protocol::v53::Response::Snapshot(wire_snapshot(snapshot.clone())),
         )
         .unwrap();
         assert_eq!(snapshot.workspaces.len(), 1);
@@ -6345,8 +6759,8 @@ pub(crate) mod tests {
         assert_eq!(error.code, "terminal-start");
         assert_eq!(error.detail, "start failed");
         let snapshot = set.snapshot();
-        eon_workspace_protocol::v52::encode_response(
-            &eon_workspace_protocol::v52::Response::Snapshot(wire_snapshot(snapshot.clone())),
+        eon_workspace_protocol::v53::encode_response(
+            &eon_workspace_protocol::v53::Response::Snapshot(wire_snapshot(snapshot.clone())),
         )
         .unwrap();
         assert_eq!(snapshot.workspace, "s1");
@@ -6412,7 +6826,7 @@ pub(crate) mod tests {
         );
         for (request, workspace) in [("third", "s3"), ("second", "s2")] {
             let switch = Action::Workspace(WorkspaceAction::SwitchWorkspace {
-                workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId(workspace.into()),
+                workspace: eon_workspace_protocol::v53::WorkspaceTarget::LocalId(workspace.into()),
             });
             set.dispatch(request, None, switch, prepared, |_| Ok(()))
                 .unwrap();
@@ -6593,7 +7007,7 @@ pub(crate) mod tests {
             "switch",
             None,
             Action::Workspace(WorkspaceAction::SwitchWorkspace {
-                workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId("s2".into()),
+                workspace: eon_workspace_protocol::v53::WorkspaceTarget::LocalId("s2".into()),
             }),
             prepared,
             |_| Ok(()),
@@ -6613,7 +7027,7 @@ pub(crate) mod tests {
             "show-second",
             None,
             Action::Workspace(WorkspaceAction::SwitchWorkspace {
-                workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId("s2".into()),
+                workspace: eon_workspace_protocol::v53::WorkspaceTarget::LocalId("s2".into()),
             }),
             prepared,
             |_| Ok(()),
@@ -7006,7 +7420,7 @@ pub(crate) mod tests {
             focus: false,
         });
         let switch = Action::Workspace(WorkspaceAction::SwitchWorkspace {
-            workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId("s2".into()),
+            workspace: eon_workspace_protocol::v53::WorkspaceTarget::LocalId("s2".into()),
         });
         set.dispatch("create", None, create.clone(), prepared, |_| Ok(()))
             .unwrap();
@@ -7139,6 +7553,10 @@ pub(crate) mod tests {
     fn caller_output_finds_a_popup_and_omits_an_absent_terminal() {
         let mut snapshot = two_workspace_set(|_| Ok(())).snapshot();
         snapshot.tabs[0].popups.push(super::SnapshotPopup {
+            stopped_reason: None,
+            catalog_missing: false,
+            launch_directory: None,
+            saved_label: None,
             id: "u9".into(),
             entry: "project".into(),
             session: "terminal-9".into(),
@@ -7326,7 +7744,7 @@ pub(crate) mod tests {
 
     #[test]
     fn cli_json_carries_running_windows() {
-        use eon_workspace_protocol::v52::{RunningWindows, WindowEntry, WindowState};
+        use eon_workspace_protocol::v53::{RunningWindows, WindowEntry, WindowState};
         let mut snapshot = one_terminal_set().snapshot();
         let this = WindowEntry {
             created_build: Some("g1-00000000000000000000000000000001".into()),
@@ -7388,7 +7806,7 @@ pub(crate) mod tests {
 
     #[test]
     fn cli_json_pins_session_list_failure_and_busy_bytes() {
-        use eon_workspace_protocol::v52::{BusyTerminal, BusyTerminals, Focus};
+        use eon_workspace_protocol::v53::{BusyTerminal, BusyTerminals, Focus};
         let target = |id| TerminalTarget {
             workspace: "s1".into(),
             tab: "t1".into(),
@@ -7409,14 +7827,14 @@ pub(crate) mod tests {
             json(&snapshot),
             concat!(
                 r#"{"focus":{"target":{"pane":"p2","popup":null,"session":"s1","tab":"t1","terminal":"terminal-2"},"#,
-                r#""window_focused":true},"created_build":"","active_build":"","active_tab":"t1","#,
+                r#""window_focused":true},"created_build":"","active_build":"","recovery":null,"checkpoint_failure":null,"active_tab":"t1","#,
                 r#""input_locked":false,"geometry":{"side_margin":8.5,"vertical_margin":4},"#,
                 r#""entries":[{"id":"project","label":"Agent\u001b\u007f","keybinding":"Alt+Z","#,
                 r#""overridden_by":null,"default_keybinding":null}],"tabs":[{"id":"t1","#,
-                r#""directory":[47,114,117,110,47,255],"pending":false,"selected_pane":"p1","#,
+                r#""directory":[47,114,117,110,47,255],"pending":false,"content_state":"normal","inert_reason":null,"selected_pane":"p1","#,
                 r#""selected_popup":null,"attention_rollup":null,"panes":[{"id":"p1","column":1,"#,
                 r#""expanded":true,"terminal":"terminal-1","live":true,"label":"p1  unavailable","#,
-                r#""pinned_name":null,"tag":null,"attention":null}],"popups":[]}],"sidebar":"off","codex_quota":null,"#,
+                r#""pinned_name":null,"tag":null,"state":"live","stopped_reason":null,"attention":null}],"popups":[]}],"sidebar":"off","codex_quota":null,"#,
                 r#""claude_quota":null,"google_quota":null,"codex_quota_failure":null,"claude_quota_failure":null,"#,
                 r#""google_quota_failure":null,"attention_queue":[],"running":null,"busy":null}"#,
                 "\n"
@@ -7428,7 +7846,7 @@ pub(crate) mod tests {
                 "ID"
             ),
             concat!(
-                r#"{"created_build":"","active_build":"","sessions":[{"id":"s1","persistent_id":"ID","#,
+                r#"{"created_build":"","active_build":"","recovery":null,"checkpoint_failure":null,"sessions":[{"id":"s1","persistent_id":"ID","#,
                 r#""registration_error":null,"name":null,"shown":true,"tabs":1,"attention":null,"recency":0}]}"#,
                 "\n"
             )
@@ -7472,7 +7890,7 @@ pub(crate) mod tests {
 
     #[test]
     fn cli_json_carries_the_full_attention_record_and_quotas_but_human_output_does_not() {
-        use eon_workspace_protocol::v52::{
+        use eon_workspace_protocol::v53::{
             AttentionKind, AttentionRecord, ClaudeQuota, ClaudeQuotaState, CodexQuota,
             CodexQuotaState, GoogleQuota, QuotaWindow,
         };
@@ -7525,6 +7943,10 @@ pub(crate) mod tests {
             }),
         });
         snapshot.tabs[0].popups.push(SnapshotPopup {
+            stopped_reason: None,
+            catalog_missing: false,
+            launch_directory: None,
+            saved_label: None,
             id: "popup-1".into(),
             entry: "agent".into(),
             session: "terminal-4".into(),
@@ -7599,7 +8021,7 @@ pub(crate) mod tests {
             reason: QuotaFailureReason::Start,
         });
         snapshot.attention_queue = vec![
-            eon_workspace_protocol::v52::QueueEntry {
+            eon_workspace_protocol::v53::QueueEntry {
                 workspace: "s1".into(),
                 tab: "t1".into(),
                 target: "p1".into(),
@@ -7608,7 +8030,7 @@ pub(crate) mod tests {
                     .clone()
                     .unwrap(),
             },
-            eon_workspace_protocol::v52::QueueEntry {
+            eon_workspace_protocol::v53::QueueEntry {
                 workspace: "s2".into(),
                 tab: "t\"2".into(),
                 target: "p\\2".into(),
@@ -7630,7 +8052,7 @@ pub(crate) mod tests {
             "{output}"
         );
         assert!(output.contains(
-            r#""label":"p2  unavailable","pinned_name":null,"tag":null,"attention":null}"#
+            r#""label":"p2  unavailable","pinned_name":null,"tag":null,"state":"live","stopped_reason":null,"attention":null}"#
         ));
         assert!(output.contains(
             r#""attention":{"state":"working","app":null,"name":null,"kind":null,"progress":null,"title":null,"message":null,"changed_at":1720000000456,"stale":false,"others":0}}"#
@@ -7822,7 +8244,7 @@ pub(crate) mod tests {
         assert_eq!(zero.limit, next.next_popup);
         assert_eq!(zero.limit - 1, IDS_PER_SUPERVISOR);
         assert!(IdAllocator::new("/runtime".into(), usize::MAX / IDS_PER_SUPERVISOR).is_err());
-        for kind in 0..4 {
+        for kind in 0..5 {
             let mut set = WorkspaceSet::with_recovered_sessions(
                 "/runtime".into(),
                 "/".into(),
@@ -7850,12 +8272,16 @@ pub(crate) mod tests {
                     set.ids.next_popup = set.ids.limit - 1;
                     invoke("t1", "git")
                 }
-                _ => {
+                3 => {
                     set.ids.next_workspace = set.ids.limit - 1;
                     Action::Workspace(WorkspaceAction::NewWorkspace {
                         name: None,
                         focus: true,
                     })
+                }
+                _ => {
+                    set.ids.next_session = usize::MAX - 1;
+                    new_pane(true)
                 }
             };
             set.dispatch("last-identity", None, action.clone(), prepared, |_| Ok(()))
@@ -8428,6 +8854,37 @@ pub(crate) mod tests {
             before.tabs[0].selected_popup
         );
         assert_eq!(snapshot.tabs[0].popups[0].session, started.id);
+        let mut stopped = set.clone();
+        let member = &mut stopped.workspaces[0];
+        let popup = &mut member.tabs[0].popups[0];
+        popup.session.endpoint.clear();
+        member.recovered.stopped.insert(
+            popup.id.clone(),
+            crate::checkpoint::Run {
+                kind: crate::checkpoint::RunKind::StartIntent,
+                terminal_id: started.id.clone(),
+                run_id: "saved-run".into(),
+            },
+        );
+        let unchanged = stopped.snapshot();
+        let show = Action::InvokePopup {
+            tab: unchanged.active_tab.clone(),
+            entry: FILES_ENTRY.into(),
+            expected_instance: Some(unchanged.tabs[0].popups[0].id.clone()),
+            intent: InvokeIntent::Toggle,
+        };
+        for (id, action) in [
+            ("show-stopped", show),
+            ("reveal-stopped", reveal(None, &file)),
+        ] {
+            let error = stopped
+                .dispatch(id, None, action, prepared, |_| {
+                    panic!("sent a command to stopped Files")
+                })
+                .unwrap_err();
+            assert!(error.detail.contains("start-unconfirmed"), "{error:?}");
+            assert_eq!(stopped.snapshot(), unchanged);
+        }
         let mut ended = set.clone();
         ended
             .session_ended(&started.id, SessionEnd::Exited, |_| {
@@ -9041,8 +9498,8 @@ pub(crate) mod tests {
                 &plain,
                 None,
                 Action::SendTerminal {
-                    target: eon_workspace_protocol::v52::SendTarget::Id(p.clone()),
-                    input: eon_workspace_protocol::v52::TerminalInput::Enter,
+                    target: eon_workspace_protocol::v53::SendTarget::Id(p.clone()),
+                    input: eon_workspace_protocol::v53::TerminalInput::Enter,
                     force: false,
                 },
                 governed(&[Send]),
@@ -9612,8 +10069,8 @@ pub(crate) mod tests {
         let after = workspace.snapshot();
         assert_eq!(after.tabs.len(), 1);
         assert_eq!(after.tabs[0].columns.len(), MAX_COLUMNS);
-        eon_workspace_protocol::v52::encode_response(
-            &eon_workspace_protocol::v52::Response::Snapshot(wire_snapshot(after)),
+        eon_workspace_protocol::v53::encode_response(
+            &eon_workspace_protocol::v53::Response::Snapshot(wire_snapshot(after)),
         )
         .unwrap();
     }
@@ -9780,7 +10237,7 @@ pub(crate) mod tests {
         assert_eq!(before.tabs[1].selected_pane.as_deref(), Some("p4"));
         let popup = before.tabs[1].selected_popup.clone();
         assert!(popup.is_some());
-        let ids = |tab: &eon_workspace_protocol::v52::Tab, column: usize| {
+        let ids = |tab: &eon_workspace_protocol::v53::Tab, column: usize| {
             tab.columns[column]
                 .panes
                 .iter()
@@ -11070,6 +11527,31 @@ pub(crate) mod tests {
             [agent.clone(), git.clone()]
         );
 
+        let mut recovered = workspace.clone();
+        let member = &mut recovered.workspaces[0];
+        let run = |terminal: &str| crate::checkpoint::Run {
+            kind: crate::checkpoint::RunKind::Confirmed,
+            terminal_id: terminal.to_owned(),
+            run_id: format!("run-{terminal}"),
+        };
+        member.tabs[0].popups[0].session.endpoint.clear();
+        member
+            .recovered
+            .stopped
+            .insert(agent.id.clone(), run(&agent.session));
+        recovered
+            .dispatch("park-stopped", None, retarget(&new), prepared, |_| {
+                panic!("parking a stopped Agent must not touch a process")
+            })
+            .unwrap();
+        let parked = recovered
+            .recovery_core(1, &|id| (id != agent.session).then(|| run(id)))
+            .unwrap();
+        assert_eq!(
+            parked.sessions[0].tabs[0].columns[0].panes[1].run,
+            run(&agent.session)
+        );
+
         // Git, opened over the Agent and then hidden, leaves the Agent hidden: it
         // parks collapsed at the end of the selected column.
         workspace
@@ -11445,7 +11927,7 @@ pub(crate) mod tests {
         };
         let switch = |workspace: &str| {
             Action::Workspace(WorkspaceAction::SwitchWorkspace {
-                workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId(workspace.into()),
+                workspace: eon_workspace_protocol::v53::WorkspaceTarget::LocalId(workspace.into()),
             })
         };
         // Opens the picker over the shown terminal and returns its terminal.
@@ -11537,6 +12019,13 @@ pub(crate) mod tests {
         assert_eq!(tab.popups.len(), 1);
     }
 
+    pub(crate) fn launch_effect(mut operation: SessionOperation) -> SessionOperation {
+        if let SessionOperation::Start { proposal, .. } = &mut operation {
+            *proposal = None;
+        }
+        operation
+    }
+
     /// A pick on a pending tab (EON-C18) commits it atomically: a refused
     /// directory or a failed first pane changes nothing, and a success starts
     /// exactly one first pane at the directory, hides the pair, keeps it as
@@ -11554,7 +12043,7 @@ pub(crate) mod tests {
             catalog(),
             prepared,
             |operation| {
-                launches.push(operation);
+                launches.push(launch_effect(operation));
                 Ok(())
             },
         )
@@ -11563,6 +12052,7 @@ pub(crate) mod tests {
         assert_eq!(
             launches,
             [SessionOperation::Start {
+                proposal: None,
                 session: Session {
                     id: "terminal-2".into(),
                     endpoint: root.join("terminal-2.sock"),
@@ -11606,6 +12096,7 @@ pub(crate) mod tests {
             pending,
         };
         let first_pane = SessionOperation::Start {
+            proposal: None,
             session: Session {
                 id: "terminal-1".into(),
                 endpoint: root.join("orbit.sock"),
@@ -11625,7 +12116,7 @@ pub(crate) mod tests {
                 pick(&selected),
                 prepared,
                 |operation| {
-                    operations.push(operation.clone());
+                    operations.push(launch_effect(operation.clone()));
                     match operation {
                         SessionOperation::MarkPair { .. } => Err("cannot clear".into()),
                         _ => Ok(()),
@@ -11647,7 +12138,7 @@ pub(crate) mod tests {
         assert_eq!(
             workspace
                 .dispatch("pick-fails", None, pick(&selected), prepared, |operation| {
-                    operations.push(operation.clone());
+                    operations.push(launch_effect(operation.clone()));
                     match operation {
                         SessionOperation::Start { .. } => Err("start failed".into()),
                         _ => Ok(()),
@@ -11683,7 +12174,7 @@ pub(crate) mod tests {
         let mut operations = Vec::new();
         workspace
             .dispatch("pick", None, pick(&selected), prepared, |operation| {
-                operations.push(operation);
+                operations.push(launch_effect(operation));
                 Ok(())
             })
             .unwrap();
@@ -11724,7 +12215,7 @@ pub(crate) mod tests {
             let pair = workspace.snapshot().tabs[0].popups[0].clone();
             let mut operations = Vec::new();
             let operate = |operation| {
-                operations.push(operation);
+                operations.push(launch_effect(operation));
                 Ok(())
             };
             if exited {
@@ -11746,6 +12237,7 @@ pub(crate) mod tests {
                     .unwrap();
             }
             let start = SessionOperation::Start {
+                proposal: None,
                 session: Session {
                     id: "terminal-1".into(),
                     endpoint: "/runtime/orbit.sock".into(),
@@ -12473,8 +12965,8 @@ pub(crate) mod tests {
             .unwrap_err();
         assert_eq!(error.code, "terminal-start");
         assert_eq!(workspace.snapshot(), initial);
-        eon_workspace_protocol::v52::encode_response(
-            &eon_workspace_protocol::v52::Response::Snapshot(wire_snapshot(workspace.snapshot())),
+        eon_workspace_protocol::v53::encode_response(
+            &eon_workspace_protocol::v53::Response::Snapshot(wire_snapshot(workspace.snapshot())),
         )
         .unwrap();
 
@@ -12536,8 +13028,8 @@ pub(crate) mod tests {
             assert!(json(&state).contains(
                 r#"{"id":"agent","label":"Agent","keybinding":"Alt+A","overridden_by":null,"default_keybinding":null}"#
             ));
-            eon_workspace_protocol::v52::encode_response(
-                &eon_workspace_protocol::v52::Response::Snapshot(wire_snapshot(state)),
+            eon_workspace_protocol::v53::encode_response(
+                &eon_workspace_protocol::v53::Response::Snapshot(wire_snapshot(state)),
             )
             .unwrap();
         }
@@ -13590,7 +14082,7 @@ pub(crate) mod tests {
                 label: "Agent".into(),
                 shortcut: PopupKey::Overridden {
                     default: Shortcut {
-                        modifiers: ALT | eon_workspace_protocol::v52::SHIFT,
+                        modifiers: ALT | eon_workspace_protocol::v53::SHIFT,
                         key: "KeyL".into(),
                     },
                     by: "pane-maker".into(),

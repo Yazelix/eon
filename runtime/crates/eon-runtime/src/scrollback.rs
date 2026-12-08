@@ -81,7 +81,7 @@ impl Snapshots {
     ) -> Self {
         let mut store = Self::new(runtime);
         let adopted = adopted.into_iter().collect::<Vec<_>>();
-        if let Err(error) = store.adopt_directories(&adopted) {
+        if let Err(error) = store.adopt_directories(&adopted, false) {
             log.record(&format!("cannot sweep stale scrollback snapshots: {error}"));
         }
         store
@@ -105,7 +105,11 @@ impl Snapshots {
         }
     }
 
-    fn adopt_directories(&mut self, adopted: &[&str]) -> Result<(), String> {
+    pub(crate) fn retire(runtime: &Path) -> Result<(), String> {
+        Self::new(runtime).adopt_directories(&[], true)
+    }
+
+    fn adopt_directories(&mut self, adopted: &[&str], retiring: bool) -> Result<(), String> {
         let entries = match fs::read_dir(&self.root) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             entries => {
@@ -136,10 +140,13 @@ impl Snapshots {
             let name = entry.file_name().to_string_lossy().into_owned();
             match self.own_number(&name) {
                 Some(number) => highest = highest.max(Some(number)),
-                None if writer_running(&name) => continue,
+                None if writer_running(&name).unwrap_or(retiring) => continue,
                 None => {}
             }
-            match owner(&path) {
+            if retiring && validate_private_directory(&path).is_err() {
+                continue;
+            }
+            match (!retiring).then(|| owner(&path)).flatten() {
                 Some(terminal) if adopted.contains(&terminal.as_str()) => {
                     self.owned.push((terminal, path, None));
                 }
@@ -323,20 +330,16 @@ fn contents(history: &HistoryText) -> String {
 /// Whether the supervisor a snapshot directory's `<pid>-<start>-<n>` name
 /// records is still running. An unreadable identity counts as running, so
 /// the sweep keeps what it cannot judge.
-fn writer_running(name: &str) -> bool {
+fn writer_running(name: &str) -> Option<bool> {
     let mut parts = name.splitn(3, '-');
-    let (Some(Ok(pid)), Some(Ok(start)), Some(_)) = (
-        parts.next().map(str::parse::<u32>),
-        parts.next().map(str::parse::<u64>),
-        parts.next(),
-    ) else {
-        return false;
-    };
-    match platform::process(pid) {
+    let pid = parts.next()?.parse::<u32>().ok()?;
+    let start = parts.next()?.parse::<u64>().ok()?;
+    parts.next()?.parse::<u64>().ok()?;
+    Some(match platform::process(pid) {
         Ok(Some(process)) => process.start == start && !process.ended,
         Ok(None) => false,
         Err(_) => true,
-    }
+    })
 }
 
 /// The terminal a snapshot directory's record names, if it has one.

@@ -10,7 +10,7 @@ use crate::{
     supervisor::window_runtime_directory,
     windows::{Window, default_namespace_id, missing_default, select_routed_window},
 };
-use eon_workspace_protocol::v52::{Action, Response, Runtime, WorkspaceAction};
+use eon_workspace_protocol::v53::{Action, Response, Runtime, WorkspaceAction};
 
 #[derive(Clone, Default)]
 pub(crate) struct WorkspaceTarget {

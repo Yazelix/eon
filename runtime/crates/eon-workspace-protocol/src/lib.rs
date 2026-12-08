@@ -8,7 +8,7 @@ pub mod launch;
 pub mod shortcuts;
 pub mod stop;
 pub mod update;
-pub mod v52;
+pub mod v53;
 
 use std::time::Duration;
 

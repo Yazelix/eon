@@ -37,6 +37,7 @@ pub(super) struct DiagnosticLog {
 }
 
 struct Sink {
+    path: PathBuf,
     file: File,
     written: u64,
     truncated: bool,
@@ -108,6 +109,20 @@ impl DiagnosticLog {
         self.append(format!("{} {message}\n", timestamp()).as_bytes(), true);
     }
 
+    /// Where the full line was written, for a diagnostic that exceeds a wire bound.
+    pub(super) fn record_location(&self, message: &str) -> Option<PathBuf> {
+        let bytes = format!("{} {message}\n", timestamp());
+        if self.append(bytes.as_bytes(), true) {
+            self.sink
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .map(|s| s.path.clone())
+        } else {
+            None
+        }
+    }
+
     /// Records a supervisor diagnostic and prints it on stderr.
     pub(super) fn note(&self, message: &str) {
         self.record(message);
@@ -172,13 +187,13 @@ impl DiagnosticLog {
         self.append(bytes, false);
     }
 
-    fn append(&self, bytes: &[u8], record: bool) {
+    fn append(&self, bytes: &[u8], record: bool) -> bool {
         let mut sink = self.sink.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(sink) = sink.as_mut() else {
-            return;
+            return false;
         };
         if !record && sink.truncated {
-            return;
+            return false;
         }
         let limit = if record {
             LOG_BYTES
@@ -188,6 +203,7 @@ impl DiagnosticLog {
         if sink.written + bytes.len() as u64 <= limit {
             if sink.file.write_all(bytes).is_ok() {
                 sink.written += bytes.len() as u64;
+                return true;
             }
         } else if !record {
             sink.truncated = true;
@@ -201,6 +217,7 @@ impl DiagnosticLog {
                 sink.written += marker.len() as u64;
             }
         }
+        false
     }
 }
 
@@ -306,7 +323,7 @@ fn create_at(directory: &Path, generation: &str, start: u64) -> Result<Sink, Str
         })
         .max()
         .unwrap_or(0);
-    let file = (0..REOPENS)
+    let (file, path) = (0..REOPENS)
         .find_map(|attempt| {
             let sequence = start_sequence.saturating_add(attempt);
             let name = if sequence == 0 {
@@ -316,7 +333,7 @@ fn create_at(directory: &Path, generation: &str, start: u64) -> Result<Sink, Str
             };
             let path = directory.join(name);
             match crate::private_file::create_io(&path) {
-                Ok(file) => Some(Ok(file)),
+                Ok(file) => Some(Ok((file, path))),
                 Err(error)
                     if attempt + 1 < REOPENS && error.kind() == io::ErrorKind::AlreadyExists =>
                 {
@@ -336,6 +353,7 @@ fn create_at(directory: &Path, generation: &str, start: u64) -> Result<Sink, Str
     };
     prune(directory, keep, launch);
     Ok(Sink {
+        path,
         file,
         written: 0,
         truncated: false,

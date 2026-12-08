@@ -13,7 +13,7 @@ use crate::{
     private_file::PrivateLock,
     supervisor::{effective_uid, request_id},
 };
-use eon_workspace_protocol::v52::Failure as ControlFailure;
+use eon_workspace_protocol::v53::Failure as ControlFailure;
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsStr,
@@ -84,7 +84,7 @@ pub(super) struct Failure {
 
 impl Failure {
     pub(super) fn into_control(self) -> ControlFailure {
-        self.bounded(eon_workspace_protocol::v52::MAX_DETAIL_BYTES, false)
+        self.bounded(eon_workspace_protocol::v53::MAX_DETAIL_BYTES, false)
     }
 
     /// Bound control details while keeping `tail()`. Cutting a human path can split a byte escape.
@@ -102,6 +102,7 @@ impl Failure {
             detail = crate::workspace::inline_text(&detail);
         }
         ControlFailure {
+            checkpoint: None,
             code: if self.publication == Publication::Uncertain {
                 "registry-uncertain"
             } else if self.busy {
@@ -1115,7 +1116,7 @@ pub(super) fn validate_id(id: &str) -> Result<(), Failure> {
 
 fn validate_name(name: Option<&str>) -> Result<(), Failure> {
     if let Some(name) = name {
-        eon_workspace_protocol::v52::validate_workspace_name(name)
+        eon_workspace_protocol::v53::validate_workspace_name(name)
             .map_err(|error| Failure::new(error.to_string()))?;
     }
     Ok(())

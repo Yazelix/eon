@@ -457,7 +457,7 @@ fn replacement_peer_helper() {
 
 #[test]
 fn visible_pane_role_swaps_preserve_endpoint_pin_and_retry_state() {
-    use eon_workspace_protocol::v52::Response::Snapshot;
+    use eon_workspace_protocol::v53::Response::Snapshot;
     let peer = OrbitPeer::new("col");
     let p1 = b"/tmp/p1.sock".to_vec();
     let p2 = peer.socket.as_os_str().as_encoded_bytes().to_vec();

@@ -15,7 +15,7 @@ use super::{
 use LeaveStep::{Done, Expired, Reopen, Wait};
 use eon_workspace_protocol::TERMINAL_START_TIMEOUT;
 use eon_workspace_protocol::launch::FILES_DDS_VARIABLE;
-use eon_workspace_protocol::v52::{InvokeIntent, PROJECT_ENTRY};
+use eon_workspace_protocol::v53::{InvokeIntent, PROJECT_ENTRY};
 use orbit_protocol::{
     management::LeaseInput,
     session::{Modifiers, PhysicalKey},

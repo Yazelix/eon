@@ -320,10 +320,12 @@ fn clipping_test_fonts() -> FontSetup {
 }
 
 fn retained_frame_text_clip(size: PhysicalSize<u32>) -> (WorkspaceScene, SceneRect) {
-    use eon_workspace_protocol::v52::{Column, Pane, PopupGeometry, Sidebar, Snapshot, Tab};
+    use eon_workspace_protocol::v53::{Column, Pane, PopupGeometry, Sidebar, Snapshot, Tab};
 
     let metrics = CellMetrics::for_scale(1.0);
     let snapshot = Snapshot {
+        checkpoint_failure: None,
+        recovery: None,
         focus: None,
         released_shortcuts: Default::default(),
         input_locked: false,
@@ -333,7 +335,7 @@ fn retained_frame_text_clip(size: PhysicalSize<u32>) -> (WorkspaceScene, SceneRe
         active_build: "g1-00000000000000000000000000000001".into(),
         workspace: "s1".into(),
         active_workspace: "s1".into(),
-        workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
+        workspaces: vec![eon_workspace_protocol::v53::WorkspaceInfo {
             id: "s1".into(),
             persistent_id: Some(format!("ps-{:048x}", 1)),
             registration_error: None,
@@ -344,6 +346,7 @@ fn retained_frame_text_clip(size: PhysicalSize<u32>) -> (WorkspaceScene, SceneRe
         }],
         active_tab: "t1".into(),
         tabs: vec![Tab {
+            inert: false,
             id: "t1".into(),
             directory: b"/tmp".to_vec(),
             pending: false,
@@ -351,6 +354,7 @@ fn retained_frame_text_clip(size: PhysicalSize<u32>) -> (WorkspaceScene, SceneRe
             selected_popup: None,
             columns: vec![Column {
                 panes: vec![Pane {
+                    stopped_reason: None,
                     label: "p1".into(),
                     pinned_name: None,
                     tag: None,
@@ -424,9 +428,11 @@ fn retained_frame_text_clip(size: PhysicalSize<u32>) -> (WorkspaceScene, SceneRe
 
 fn fractional_card_workspace(scale: f64, scroll: f32) -> WorkspaceScene {
     use crate::scene::{EonBar, ShortcutHintsScene};
-    use eon_workspace_protocol::v52::{Column, Pane, PopupGeometry, Sidebar, Snapshot, Tab};
+    use eon_workspace_protocol::v53::{Column, Pane, PopupGeometry, Sidebar, Snapshot, Tab};
 
     let snapshot = Snapshot {
+        checkpoint_failure: None,
+        recovery: None,
         focus: None,
         released_shortcuts: Default::default(),
         input_locked: false,
@@ -436,7 +442,7 @@ fn fractional_card_workspace(scale: f64, scroll: f32) -> WorkspaceScene {
         active_build: "g1-00000000000000000000000000000001".into(),
         workspace: "s1".into(),
         active_workspace: "s1".into(),
-        workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
+        workspaces: vec![eon_workspace_protocol::v53::WorkspaceInfo {
             id: "s1".into(),
             persistent_id: Some(format!("ps-{:048x}", 1)),
             registration_error: None,
@@ -447,6 +453,7 @@ fn fractional_card_workspace(scale: f64, scroll: f32) -> WorkspaceScene {
         }],
         active_tab: "t1".into(),
         tabs: vec![Tab {
+            inert: false,
             id: "t1".into(),
             directory: b"/tmp".to_vec(),
             pending: false,
@@ -455,6 +462,7 @@ fn fractional_card_workspace(scale: f64, scroll: f32) -> WorkspaceScene {
             columns: vec![Column {
                 panes: (0..80)
                     .map(|index| Pane {
+                        stopped_reason: None,
                         label: format!("p{index}"),
                         pinned_name: None,
                         tag: None,

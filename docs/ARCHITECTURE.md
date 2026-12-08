@@ -148,14 +148,15 @@ CLI is their front end, and the Sessions picker (`eon-sessions`,
 Alt+Shift+S) and the Commands session entries run that CLI as the popup's
 caller.
 `RenamePane` targets an explicit pane in that addressed workspace.
-Runtime's independent read-only ORBS observers cover every pane, including
-background tabs and hidden sessions. They supply title/directory display data;
+Runtime's independent read-only ORBS observers cover live panes, including
+those in background tabs and hidden sessions. A stopped placeholder has no
+process to observe. The live observers supply title/directory display data;
 Runtime combines it with its pane pin and launch-directory context into `label`.
 The pin is separate from terminal title and attention, follows the pane object,
-and is absent after supervisor recovery. Venus consumes the label without a
+and returns with that object on exact checkpoint recovery. Venus consumes the label without a
 second metadata observer or naming policy.
 
-EONW v52 is the current Eon source boundary. The CLI and codec share one
+EONW v53 is the current Eon source boundary. The CLI and codec share one
 grammar for window, generation, session, tab, pane and popup IDs.
 Session targets and subscription filters distinguish names, local IDs and
 persistent IDs in tagged fields. Persistent IDs use `ps-` on the wire and
@@ -252,7 +253,7 @@ lifecycle stay out of EONW and Venus. v7 also permits distinct pending Project
 pickers in separate tabs. Eon provides no version negotiation layer. Existing
 live supervisors retain their generation until explicitly stopped; the updated
 executable starts a separate generation. Composed activation requires an exact
-v52 Venus consumer.
+v53 Venus consumer.
 
 The optional Claude observation adds only bounded presentation facts. Under
 EON-C27, pinned CodexBar collects it; Runtime owns bounded subprocesses,
@@ -375,7 +376,8 @@ retains its registration.
 
 A window's `sN` maps explicitly to its persistent ID. The registry stores no
 membership, layout, PID or liveness. Reconnecting to the same supervisor keeps
-its mapping. Merged recovery after a restart stays usable by its local handle
+its mapping. Checkpoint recovery looks up the original registered IDs. Extras share a
+fresh Recovered member. This member stays usable by its local handle
 while registration is pending or failed: `persistent_id` is null and
 `registration_error` carries any failure. Confirmation assigns a fresh ID to
 the same member and emits `session-registered`; failure emits
@@ -462,7 +464,7 @@ them. Invalid graph or package inputs fail at their required boundary.
 |---|---|
 | Eon | Product contracts/version/default values, actual executable and exit/error mapping, canonical component graph and `eon-manifest`, assets, component selection, Nix translation and distribution |
 | `eon-runtime` | The `attention`, `cli`, `quota`, `control`, `generation`, `managed_environment`, `running`, `sessions`, `supervisor`, `windows` and `workspace` mechanisms, private state/invariants and one strict config parser |
-| `eon-workspace-protocol` in `runtime/crates/` | Canonical EONW package/API/codec v52 (package `0.1.0`, Rust `1.95`, Apache-2.0) |
+| `eon-workspace-protocol` in `runtime/crates/` | Canonical EONW package/API/codec v53 (package `0.1.0`, Rust `1.95`, Apache-2.0) |
 | Orbit and Venus | Their terminal and native-client authority |
 
 Eon calls one concrete library entry point. Runtime handles invocation selection,
@@ -566,7 +568,7 @@ the user activates an implementation bead and its prerequisite proofs exist. The
 active Eon slice launches one accepted Venus and Orbit pair, supplies the
 accepted managed environment, preserves Eon component and native shell
 configuration boundaries, reports component identity through one Nix-managed
-path, and exposes its live sessions through EONW v52. Venus consumes a new EONW
+path, and exposes its live sessions through EONW v53. Venus consumes a new EONW
 version only after Eon Runtime's producer proof; the graph's interface versions
 change only after Venus's consumer proof exists. Later slices earn their scope
 through dogfooding. Direct distribution has its own activation gate.
