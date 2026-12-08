@@ -43,6 +43,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "../../../../runtime/crates/eon-runtime/src/cli/compat_cases_tests.rs"]
+mod compat_cases_tests;
 mod process;
 mod workspace_fixture;
 
@@ -1422,6 +1424,33 @@ fn version_prints_one_line_without_preparing_anything() {
     assert!(!runtime.exists());
     assert_eq!(fs::read_dir(&config).unwrap().count(), 1);
     fs::remove_dir_all(root).unwrap();
+}
+
+// EON-C37: the built `eon` still accepts every other line v0.2.0 pins. Each runs with no
+// supervisor, a private home and a PATH of failing stubs, so none reaches the caller's Eon.
+#[test]
+fn v0_2_0_pinned_inline_cli_accepts() {
+    let root = tempfile::tempdir().unwrap();
+    for tool in ["infocmp", "nix", "curl", "eon-install"] {
+        executable(&root.path().join(tool), "#!/bin/sh\nexit 1\n");
+    }
+    for line in compat_cases_tests::cases("binary") {
+        let output = Command::new(env!("CARGO_BIN_EXE_eon"))
+            .args(line.split_whitespace())
+            .env_clear()
+            .env("PATH", root.path())
+            .env("HOME", root.path())
+            .env("EON_RUNTIME_DIR", root.path().join("runtime"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        println!("{line}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
+        let usage = stderr.contains("usage:") || stderr.contains("--help for help");
+        assert!(!usage && output.status.code().unwrap_or(2) != 2, "{line}");
+        let json = serde_json::from_slice::<serde_json::Value>(&output.stdout).is_ok();
+        assert!(json || !line.contains("--json"), "{line}");
+    }
 }
 
 fn doctor_result(output: &Output, id: &str) -> serde_json::Value {

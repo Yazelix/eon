@@ -2590,6 +2590,9 @@ fn rfc3339(time: SystemTime) -> String {
 }
 
 #[cfg(test)]
+#[path = "../../../../runtime/crates/eon-runtime/src/cli/compat_cases_tests.rs"]
+mod compat_cases_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     static SIGNAL_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -2849,6 +2852,16 @@ mod tests {
             (&["eon", "versions", "--check"], false),
         ] {
             assert_eq!(wanted(&words(line)), wanted_here, "{line:?}");
+        }
+    }
+
+    // EON-C37: each `eon update` line v0.2.0 pins still reaches the product and parses.
+    #[test]
+    fn v0_2_0_pinned_update_cli_parses() {
+        for line in compat_cases_tests::cases("update") {
+            let line = words(&format!("eon {line}").split_whitespace().collect::<Vec<_>>());
+            let parsed = (wanted(&line), parse(&line[2..]).selection.err());
+            assert_eq!(parsed, (true, None), "{line:?}");
         }
     }
 

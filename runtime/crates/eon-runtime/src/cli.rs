@@ -4339,6 +4339,8 @@ const UNICODE_18_0_GRAPHEME_EXTEND: &[(u32, u32)] = &[
 ];
 
 #[cfg(test)]
+mod compat_cases_tests;
+#[cfg(test)]
 mod parity;
 
 #[cfg(test)]
@@ -4813,6 +4815,48 @@ mod tests {
                 let value = key.split('.').try_fold(&json, |value, key| value.get(key));
                 assert!(value.is_some(), "{reply} dropped {key}");
             }
+        }
+    }
+
+    // EON-C37: each launch, quit, events and control line v0.2.0 pins still parses, in
+    // `execute`'s order, and `--window` becomes its target. The lines reach the parsers
+    // directly, so `execute`'s own matches on the launch flags and `events` stay unproven.
+    #[test]
+    fn v0_2_0_pinned_runtime_cli_parses() {
+        let control = |line: &[OsString], window: &Option<String>| {
+            let (arguments, target) = parse_workspace_target_arguments(line)?;
+            let send = parse_pane_send_arguments(&arguments)?;
+            if send.is_none()
+                && parse_popup_show_arguments(&arguments)?.is_none()
+                && parse_popup_hide_arguments(&arguments)?.is_none()
+                && parse_sidebar_arguments(&arguments)?.is_none()
+                && parse_keys_arguments(&arguments)?.is_none()
+                && parse_close_arguments(&arguments)?.is_none()
+            {
+                parse_control_arguments(&arguments)?;
+            }
+            // `send_terminal` refuses a send with no TEXT, `--enter` or `--key`.
+            let empty = |s: PaneSend| !s.enter && s.keys.is_empty() && s.text == SendText::None;
+            Ok::<_, Error>(target.window == *window && !send.is_some_and(empty))
+        };
+        for text in compat_cases_tests::cases("runtime") {
+            let words: Vec<&str> = text.split_whitespace().collect();
+            let line: Vec<OsString> = words.iter().map(Into::into).collect();
+            let window = text.contains("--window").then(|| "default".to_owned());
+            let launch = |from: usize, child: &[&str]| {
+                parse_launch_options(&line[from..]).map(|(_, rest)| rest == child)
+            };
+            let parsed = match words.as_slice() {
+                ["quit", ..] => parse_quit_arguments(&line).map(|quit| quit.is_some()),
+                ["events", ..] => events::parse(&line).map(|events| events.target.window == window),
+                [word, ..] if control_command(word.as_ref()) => control(&line, &window),
+                // The launches `execute` matches: only `run` keeps a child command after `--`.
+                [] | ["--dir" | "--no-anima", ..] => launch(0, &[]),
+                ["run", ..] => launch(1, &["--", "true"]),
+                ["window", "new", ..] => launch(2, &[]),
+                _ => Ok(false),
+            };
+            assert_eq!(parsed.map_err(|error| error.message), Ok(true), "{text}");
         }
     }
 
