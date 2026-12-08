@@ -2,7 +2,7 @@
 use super::model::{RULES_FILES, Record, SOURCE_PREFIX, sha256_hex};
 use crate::Result;
 use crate::classify::{self, Change};
-use crate::git::Git;
+use crate::git::{self, Git};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,20 +59,16 @@ pub fn tracker_at(git: &Git, revision: &str) -> Result<String> {
     if git.rev_parse(&path).is_err() {
         return Ok(String::new());
     }
-    text(git.run(&["cat-file", "blob", &path])?)
+    git::text(git.run(&["cat-file", "blob", &path])?)
 }
 
 pub fn blob_text(git: &Git, revision: &str, path: &str) -> Result<String> {
-    text(git.run(&["cat-file", "blob", &format!("{revision}:{path}")])?)
-}
-
-fn text(bytes: Vec<u8>) -> Result<String> {
-    String::from_utf8(bytes).map_err(|_| "git printed non-UTF-8 output".into())
+    git::text(git.run(&["cat-file", "blob", &format!("{revision}:{path}")])?)
 }
 
 /// `commit`, `tree`, `blob` or an error when git does not have the object.
 pub fn object_type(git: &Git, id: &str) -> Result<String> {
-    let kind = text(git.run(&["cat-file", "-t", id])?)?;
+    let kind = git::text(git.run(&["cat-file", "-t", id])?)?;
     Ok(kind.trim_end().to_string())
 }
 
@@ -227,7 +223,7 @@ pub fn is_ancestor(git: &Git, ancestor: &str, commit: &str) -> Result<bool> {
 }
 
 pub fn subject_names_bead(git: &Git, commit: &str, bead: &str) -> Result<bool> {
-    let subject = text(git.run(&["show", "-s", "--format=%s", commit])?)?;
+    let subject = git::text(git.run(&["show", "-s", "--format=%s", commit])?)?;
     let mut starts = Vec::new();
     for (index, marker) in subject.match_indices(['(', ')']) {
         if marker == "(" {
@@ -245,7 +241,7 @@ pub fn subject_names_bead(git: &Git, commit: &str, bead: &str) -> Result<bool> {
 
 pub fn tracker_history(git: &Git, landed: &str, tip: &str) -> Result<String> {
     let range = format!("{landed}..{tip}");
-    text(git.run(&[
+    git::text(git.run(&[
         "rev-list",
         "--first-parent",
         "--reverse",
@@ -263,7 +259,7 @@ pub fn landing_commit(
     base: &str,
     tip: &str,
 ) -> Result<std::result::Result<String, String>> {
-    let listing = text(git.run(&[
+    let listing = git::text(git.run(&[
         "rev-list",
         "--first-parent",
         "--reverse",

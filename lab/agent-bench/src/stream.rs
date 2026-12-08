@@ -318,10 +318,6 @@ impl StreamParser {
         }
     }
 
-    pub const fn harness(&self) -> Harness {
-        self.harness
-    }
-
     pub const fn unknown_events(&self) -> u64 {
         self.s.unknown_events
     }
@@ -1542,7 +1538,7 @@ mod tests {
                 events.extend(parser.feed_line(line).unwrap());
             }
             events.extend(parser.finish());
-            assert_eq!(parser.harness(), harness);
+            assert_eq!(parser.harness, harness);
             assert_eq!(events, expected.events);
             assert_eq!(parser.unknown_events(), expected.unknown_events);
             if let Some(UsageTotal { usage, .. }) = events.last() {

@@ -14,7 +14,7 @@
 //! never runs.
 
 use crate::git;
-use crate::{Result, fail, sha256_hex};
+use crate::{Result, fail, is_lower_hex, sha256_hex};
 use rustix::fs::{AtFlags, CWD, Timespec, Timestamps, utimensat};
 use std::collections::BTreeSet;
 use std::fs;
@@ -392,6 +392,10 @@ fn layout_violations(dot_git: &Path, violations: &mut Vec<String>) -> Result<()>
     Ok(())
 }
 
+fn is_hex(text: &str, lengths: &[usize]) -> bool {
+    lengths.contains(&text.len()) && is_lower_hex(text)
+}
+
 fn layout_dir(relative: &str) -> bool {
     match relative.split('/').collect::<Vec<_>>()[..] {
         ["refs"] | ["refs", "heads" | "tags"] => true,
@@ -407,19 +411,12 @@ fn layout_file(relative: &str) -> bool {
         ["objects", "pack", name] => name
             .strip_prefix("pack-")
             .and_then(|name| name.rsplit_once('.'))
-            .is_some_and(|(id, extension)| {
-                is_hex(id, &[40, 64]) && ["pack", "idx", "rev"].contains(&extension)
+            .is_some_and(|(id, ext)| {
+                is_hex(id, &[40, 64]) && ["pack", "idx", "rev"].contains(&ext)
             }),
         ["objects", fan, rest] => is_hex(fan, &[2]) && is_hex(rest, &[38, 62]),
         _ => false,
     }
-}
-
-fn is_hex(text: &str, lengths: &[usize]) -> bool {
-    lengths.contains(&text.len())
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn names(dir: &Path) -> Result<Vec<String>> {
@@ -903,62 +900,17 @@ pub(crate) mod tests {
             ),
             (
                 "touched mtime",
-                |ws| {
-                    let at = Timespec {
-                        tv_sec: EPOCH + 60,
-                        tv_nsec: 0,
-                    };
-                    utimensat(
-                        CWD,
-                        ws.join("README.md"),
-                        &Timestamps {
-                            last_access: at,
-                            last_modification: at,
-                        },
-                        AtFlags::empty(),
-                    )
-                    .unwrap();
-                },
+                |ws| touch(&ws.join("README.md"), EPOCH + 60, 0, AtFlags::empty()),
                 "mtime not normalized: README.md",
             ),
             (
                 "nanosecond mtime",
-                |ws| {
-                    let at = Timespec {
-                        tv_sec: EPOCH,
-                        tv_nsec: 1,
-                    };
-                    utimensat(
-                        CWD,
-                        ws.join("src/deep/mod.rs"),
-                        &Timestamps {
-                            last_access: at,
-                            last_modification: at,
-                        },
-                        AtFlags::empty(),
-                    )
-                    .unwrap();
-                },
+                |ws| touch(&ws.join("src/deep/mod.rs"), EPOCH, 1, AtFlags::empty()),
                 "mtime not normalized: src/deep/mod.rs",
             ),
             (
                 "touched symlink",
-                |ws| {
-                    let at = Timespec {
-                        tv_sec: EPOCH + 1,
-                        tv_nsec: 0,
-                    };
-                    utimensat(
-                        CWD,
-                        ws.join("link"),
-                        &Timestamps {
-                            last_access: at,
-                            last_modification: at,
-                        },
-                        AtFlags::SYMLINK_NOFOLLOW,
-                    )
-                    .unwrap();
-                },
+                |ws| touch(&ws.join("link"), EPOCH + 1, 0, AtFlags::SYMLINK_NOFOLLOW),
                 "mtime not normalized: link",
             ),
         ];
@@ -973,5 +925,14 @@ pub(crate) mod tests {
                 report.violations
             );
         }
+    }
+
+    fn touch(path: &Path, tv_sec: i64, tv_nsec: i64, flags: AtFlags) {
+        let at = Timespec { tv_sec, tv_nsec };
+        let times = Timestamps {
+            last_access: at,
+            last_modification: at,
+        };
+        utimensat(CWD, path, &times, flags).unwrap();
     }
 }

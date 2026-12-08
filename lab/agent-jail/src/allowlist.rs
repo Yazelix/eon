@@ -116,11 +116,6 @@ pub fn is_dns_name(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::{Digest, Sha256};
-
-    fn digest(text: &str) -> String {
-        crate::hex(&Sha256::digest(text.as_bytes()))
-    }
 
     #[test]
     fn canonical_lists_parse() {
@@ -128,7 +123,8 @@ mod tests {
         assert!(list.allows("api.anthropic.com"));
         assert!(!list.allows("API.anthropic.com"));
         assert!(!list.allows("anthropic.com"));
-        assert_eq!(list.sha256(), digest("api.anthropic.com\nchatgpt.com\n"));
+        let sha = "ff6fc8fd5be989a34ec88a71e310b5d93a7c6eafc8195787cb6e6bc3ecb145c3";
+        assert_eq!(list.sha256(), sha);
     }
 
     #[test]

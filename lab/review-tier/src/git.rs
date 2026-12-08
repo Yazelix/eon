@@ -42,7 +42,7 @@ impl Git {
             .args(["rev-parse", "--show-toplevel"])
             .output()
             .map_err(|error| format!("cannot run git: {error}"))?;
-        let root = text(&checked(&["rev-parse", "--show-toplevel"], output)?)?;
+        let root = text(checked(&["rev-parse", "--show-toplevel"], output)?)?;
         Ok(Self {
             root: PathBuf::from(root.trim_end_matches('\n')),
         })
@@ -90,7 +90,7 @@ impl Git {
     }
 
     fn line(&self, args: &[&str]) -> Result<String> {
-        Ok(text(&self.run(args)?)?.trim_end_matches('\n').into())
+        Ok(text(self.run(args)?)?.trim_end_matches('\n').into())
     }
 
     /// Resolves a user-supplied revision to a commit id.
@@ -168,7 +168,7 @@ impl Git {
         if output.status.code() == Some(1) {
             return Ok(BTreeSet::new());
         }
-        text(&checked(&args, output)?)?
+        text(checked(&args, output)?)?
             .split_terminator('\0')
             .map(|path| {
                 path.strip_prefix(&prefix)
@@ -266,8 +266,8 @@ fn failure(args: &[&str], output: &Output) -> String {
     format!("git {first} failed ({}): {}", output.status, stderr.trim())
 }
 
-fn text(bytes: &[u8]) -> Result<String> {
-    String::from_utf8(bytes.to_vec()).map_err(|_| "git printed non-UTF-8 output".into())
+pub fn text(bytes: Vec<u8>) -> Result<String> {
+    String::from_utf8(bytes).map_err(|_| "git printed non-UTF-8 output".into())
 }
 
 #[cfg(test)]

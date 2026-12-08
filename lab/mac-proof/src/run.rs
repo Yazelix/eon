@@ -355,16 +355,6 @@ fn resolve_appkit_env(
     Ok((orbit_bin, font_dirs))
 }
 
-fn failure_msg(e: Failure) -> String {
-    match e {
-        Failure::Timeout => "timed out".into(),
-        Failure::Command(m)
-        | Failure::Check(m)
-        | Failure::Unavailable(m)
-        | Failure::NotApplicable(m) => m,
-    }
-}
-
 fn is_appkit_process(name: &str) -> bool {
     is_eon_process(name) || name == "mac-proof" || name.starts_with("mac_proof-")
 }
@@ -402,7 +392,7 @@ fn cleanup_appkit_root(run_root: &Path, life: RunLife, log: &mut Log) -> Result<
     let end = Instant::now() + Duration::from_secs(2);
     loop {
         let lim = Instant::now() + Duration::from_secs(10);
-        match scenario::listing(log, lim).map_err(failure_msg) {
+        match scenario::listing(log, lim).map_err(Failure::into_message) {
             Ok(all) => {
                 let left: Vec<_> = all
                     .into_iter()
@@ -491,7 +481,7 @@ fn run_appkit_step(
         (Err(e), Ok(())) => return Err(e),
         (Ok(_), Err(c)) => return Err(Failure::Check(format!("appkit cleanup: {c}"))),
         (Err(e), Err(c)) => {
-            return Err(Failure::Check(format!("{} (cleanup: {c})", failure_msg(e))));
+            return Err(Failure::Check(format!("{} (cleanup: {c})", e.message())));
         }
     }
     if recovery {

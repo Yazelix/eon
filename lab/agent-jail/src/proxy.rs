@@ -64,7 +64,7 @@ struct LogLine {
     #[serde(skip_serializing_if = "Option::is_none")]
     port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    peer_pid: Option<i32>,
+    peer_pid: Option<u32>,
     #[serde(skip_serializing_if = "String::is_empty")]
     detail: String,
     up: u64,
@@ -117,13 +117,15 @@ impl Proxy {
         }
     }
 
-    fn handle(&self, mut client: UnixStream) {
+    fn handle(&self, client: UnixStream) {
+        let peer_pid = eon_process::peer_pid(&client).ok();
+        self.handle_peer(client, peer_pid);
+    }
+
+    fn handle_peer(&self, mut client: UnixStream, peer_pid: Option<u32>) {
         let started = Instant::now();
-        let peer_pid = rustix::net::sockopt::socket_peercred(&client)
-            .ok()
-            .map(|cred| cred.pid.as_raw_nonzero().get());
         let init = self.init_pid.load(Ordering::SeqCst);
-        if init == 0 || peer_pid != i32::try_from(init).ok() {
+        if init == 0 || peer_pid != Some(init) {
             self.write_log(LogLine {
                 verdict: "deny-peer",
                 peer_pid,
@@ -575,6 +577,20 @@ mod tests {
             "{lines:?}"
         );
         assert_eq!(lines[1]["peer_pid"], std::process::id());
+    }
+
+    #[test]
+    fn missing_and_zero_peer_credentials_are_denied() {
+        let (proxy, _, log, _) = fixture(Limits::default());
+        for (init, peer) in [(u32::MAX, None), (std::process::id(), None), (0, Some(0))] {
+            proxy.set_init_pid(init);
+            proxy.handle_peer(UnixStream::pair().unwrap().0, peer);
+        }
+        let lines = log_lines(&log);
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|line| line["verdict"] == "deny-peer"));
+        assert!(lines[0].get("peer_pid").is_none() && lines[1].get("peer_pid").is_none());
+        assert_eq!(lines[2]["peer_pid"], 0);
     }
 
     #[test]

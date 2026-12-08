@@ -2011,11 +2011,6 @@ where
         })
     }
 
-    /// Number of currently reserved or launched runs tracked by this gate instance.
-    pub fn active_run_count(&self) -> usize {
-        self.active_runs.len()
-    }
-
     /// Runs all pre-start checks for `req` and, if admitted, returns a [`GateReservation`].
     ///
     /// Does not start `req`'s wall-cap clock; callers acquire the external lane slot from the lane
@@ -4117,7 +4112,7 @@ claude-gpt\tweek\t40%
                 ..
             }
         ));
-        assert_eq!(gate.active_run_count(), 0);
+        assert_eq!(gate.active_runs.len(), 0);
 
         // Once the competing fleet lock drops, acquire_slot succeeds and wall cap starts at t=700.
         drop(fleet_holder);
@@ -4458,7 +4453,7 @@ claude-gpt\tweek\t40%
                 },
             }
         );
-        assert_eq!(gate.active_run_count(), 0);
+        assert_eq!(gate.active_runs.len(), 0);
 
         // Case 2: Competing fleet run grabs the lane lock AND blocks the lane owner from t=100
         // until t=400. Wall cap must start at t=400 (slot confirmation), not t=100, and
@@ -4524,7 +4519,7 @@ claude-gpt\tweek\t40%
                 },
             }
         );
-        assert_eq!(gate.active_run_count(), 0);
+        assert_eq!(gate.active_runs.len(), 0);
     }
 
     #[test]
@@ -5019,7 +5014,7 @@ claude-gpt\tweek\t40%
                 .0
                 .contains("different RunGate")
         );
-        assert_eq!(gate_b.active_run_count(), 1);
+        assert_eq!(gate_b.active_runs.len(), 1);
         let res_a2 = match gate_a
             .try_reserve(req("a2", TrialRole::Builder, "lane-b"))
             .unwrap()
@@ -5034,7 +5029,7 @@ claude-gpt\tweek\t40%
                 .0
                 .contains("different RunGate")
         );
-        assert_eq!(gate_b.active_run_count(), 1);
+        assert_eq!(gate_b.active_runs.len(), 1);
 
         // Passing gate_b's grant into gate_a is refused without mutating gate_a's rate limits or
         // active runs.
@@ -5050,7 +5045,7 @@ claude-gpt\tweek\t40%
                 .0
                 .contains("different RunGate")
         );
-        assert_eq!(gate_a.active_run_count(), 2);
+        assert_eq!(gate_a.active_runs.len(), 2);
         assert!(
             gate_a
                 .shared_state
@@ -5090,7 +5085,7 @@ claude-gpt\tweek\t40%
                 .0
                 .contains("unknown or already consumed")
         );
-        assert_eq!(gate_a.active_run_count(), 2);
+        assert_eq!(gate_a.active_runs.len(), 2);
         assert!(
             gate_a
                 .shared_state
@@ -5159,7 +5154,7 @@ claude-gpt\tweek\t40%
         usage.set_result("usage-a", Err(Error("usage probe timeout".into())));
         live.bump("lane-a", -1);
         let out2 = gate.finish(grant2, RunCompletion::Completed).unwrap();
-        assert_eq!(gate.active_run_count(), 0);
+        assert_eq!(gate.active_runs.len(), 0);
         assert!(out2.pool_reading.before.is_some());
         assert!(out2.pool_reading.after.is_none());
         assert!(
@@ -5715,7 +5710,7 @@ claude-gpt\tweek\t40%
             }
         );
         live.bump("lane-a", -1);
-        assert_eq!(gate.active_run_count(), 0);
+        assert_eq!(gate.active_runs.len(), 0);
 
         // Case 2: Sibling 429 extends cooldown while a post-cooldown retry reservation is pending
         // -> confirm_slot holds on the extended cooldown and restores CoolingDown.

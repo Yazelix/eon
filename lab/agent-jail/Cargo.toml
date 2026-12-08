@@ -6,17 +6,17 @@ rust-version = "1.95"
 license = "Apache-2.0"
 publish = false
 
-[dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 serde = { version = "=1.0.229", features = ["derive"] }
 # Profiles' allowlists, manifests, records and the hook protocols.
 serde_json = "=1.0.151"
 # Pins, manifest and allowlist digests.
 sha2 = "=0.10.9"
 toml = { version = "=1.1.4", default-features = false, features = ["parse", "serde", "std"] }
-# `capture`: deadline, output cap and process-group cleanup for hooks and probes.
+# `capture` (deadline, output cap, process-group cleanup) and `peer_pid` (`SO_PEERCRED`).
 eon-process = { path = "../../eon/crates/eon-process" }
-# Peer credentials on the proxy socket, statvfs for the guard, waitpid for init.
-rustix = { version = "=1.1.4", default-features = false, features = ["fs", "mount", "net", "process", "std", "thread"] }
+# statvfs/flock for fs checks, mount/unshare for seal, waitpid for init.
+rustix = { version = "=1.1.4", default-features = false, features = ["fs", "mount", "process", "std", "thread"] }
 
 [lints]
 workspace = true

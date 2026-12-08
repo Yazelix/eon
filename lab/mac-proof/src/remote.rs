@@ -1,5 +1,6 @@
 //! `remote`: sends a tree to the Mac, runs `run` there and fetches the evidence.
 
+use crate::scenario::quote;
 use crate::step::{self, Log, POLL, format_duration, progress};
 use std::{
     fs::{self, File},
@@ -54,10 +55,6 @@ impl Host {
             }
         }
     }
-}
-
-fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 fn git(root: &Path, log: &mut Log, arguments: &[&str]) -> Result<String, String> {

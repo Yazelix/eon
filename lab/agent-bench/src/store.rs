@@ -11,7 +11,7 @@ use crate::record::{self, Hashed, Kind, Record};
 use crate::{Result, fail, sha256_hex};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub struct Store {
     root: PathBuf,
@@ -20,10 +20,6 @@ pub struct Store {
 impl Store {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
     }
 
     /// Validates, hashes and stores a record; storing an identical record again is a no-op.

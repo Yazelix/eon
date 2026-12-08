@@ -1356,8 +1356,7 @@ impl Scenario {
             if now >= end {
                 return Err("the evidence budget is spent".to_owned());
             }
-            probe(log, command, end.min(now + share), logged)
-                .map_err(|failure| cause(&failure).to_owned())
+            probe(log, command, end.min(now + share), logged).map_err(Failure::into_message)
         };
         let missing = |log: &mut Log, what: &str, why: &str| {
             log.line(&format!(
@@ -1837,17 +1836,6 @@ fn ours(listing: &[Process], roots: &[u32], markers: &[String]) -> Vec<Process> 
         .filter(|process| chosen.contains(&process.pid))
         .cloned()
         .collect()
-}
-
-/// Why `failure` happened, in a few words.
-fn cause(failure: &Failure) -> &str {
-    match failure {
-        Failure::Timeout => "timed out",
-        Failure::Command(message)
-        | Failure::Check(message)
-        | Failure::Unavailable(message)
-        | Failure::NotApplicable(message) => message,
-    }
 }
 
 /// Whether `eon session --json` shows one pane and no busy terminal: the
@@ -2878,7 +2866,7 @@ fn window_lifecycle_body(
                     }
                     rep.resize_err = Some(msg);
                 }
-                Err(e) => rep.resize_err = Some(format!("osascript {rw}x{rh}: {}", cause(&e))),
+                Err(e) => rep.resize_err = Some(format!("osascript {rw}x{rh}: {}", e.message())),
             }
             if let Some(e) = &rep.resize_err {
                 log.line(&format!("mac-proof: {e}"));
@@ -2896,7 +2884,7 @@ fn window_lifecycle_body(
             rep.px = Some(png_dimensions(&bytes).map_err(Failure::Check)?);
             Ok(())
         })()
-        .inspect_err(|e| rep.cap_err = Some(cause(e).to_owned()))
+        .inspect_err(|e| rep.cap_err = Some(e.message().to_owned()))
     } else {
         Ok(())
     };
@@ -2929,7 +2917,7 @@ fn window_lifecycle_body(
                 Ok((st, _)) if st.success() => attach_err = None,
                 Ok((st, _)) => attach_err = Some(format!("window attach {id} exited {st}")),
                 Err(Failure::Timeout) => return Err(Failure::Timeout),
-                Err(e) => attach_err = Some(format!("window attach {id}: {}", cause(&e))),
+                Err(e) => attach_err = Some(format!("window attach {id}: {}", e.message())),
             }
             Ok(None)
         })
@@ -4660,10 +4648,11 @@ mod tests {
         ] {
             let text = format!("❯ hx\n{diagnostic}\n❯ ");
             let failure = helix_command(&text, false).expect_err("command failed");
-            assert!(cause(&failure).contains(&text), "{}", cause(&failure));
+            assert!(failure.message().contains(&text), "{}", failure.message());
             let personal = helix_command(&text, true).expect_err("command failed");
-            assert!(cause(&personal).contains("pane text left out on a personal Mac"));
-            assert!(!cause(&personal).contains(&text));
+            let msg = personal.message();
+            assert!(msg.contains("pane text left out on a personal Mac"));
+            assert!(!msg.contains(&text));
         }
         for text in ["", "❯ hx", "Helix 25.07\nNORMAL"] {
             assert!(helix_command(text, false).is_ok(), "{text}");
@@ -5145,7 +5134,7 @@ mod tests {
                 .find(|result| !matches!(result, Ok(false)))
                 .expect("one of two polls timed out");
             let error = failed_while(waiting, result.expect_err("probe timed out"));
-            assert_eq!(cause(&error), expected);
+            assert_eq!(error.message(), expected);
         }
     }
 

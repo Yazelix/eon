@@ -357,14 +357,8 @@ fn writable(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn failure(failure: Failure) -> String {
-    match failure {
-        Failure::Timeout => "timed out".to_owned(),
-        Failure::Command(message)
-        | Failure::Check(message)
-        | Failure::Unavailable(message)
-        | Failure::NotApplicable(message) => message,
-    }
+fn is_ascii_hex(text: &str) -> bool {
+    text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn archive_path(out: &Path) -> PathBuf {
@@ -395,7 +389,7 @@ fn archive(out: &Path) -> Result<PathBuf, String> {
         Instant::now() + 10 * MINUTE,
         false,
     )
-    .map_err(failure)?;
+    .map_err(Failure::into_message)?;
     fs::set_permissions(&archive, fs::Permissions::from_mode(0o600))
         .map_err(|error| error.to_string())?;
     Ok(archive)
@@ -448,7 +442,7 @@ impl Redaction {
         let names = sorted(names).into_iter().filter(|name| {
             let reserved = matches!(name.to_ascii_lowercase().as_str(),
                 "pass" | "fail" | "skip" | "unanswered" | "not-run" | "yes" | "no" | "dirty" | "true" | "false" | "null" | "planned" | "skipped" | "timeout" | "not-applicable" | "left for yu"
-            ) || (name.len() >= 7 && name.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            ) || (name.len() >= 7 && is_ascii_hex(name));
             if reserved {
                 progress(&format!("mac-proof: account name {name:?} matches a status word or hash; it may appear in the archive"));
             }
@@ -829,7 +823,7 @@ fn ring(log: &mut Log) {
         Instant::now() + MINUTE,
         false,
     ) {
-        log.line(&format!("notification: {}", failure(error)));
+        log.line(&format!("notification: {}", error.message()));
     }
 }
 
@@ -869,11 +863,16 @@ fn capture(
     log: &mut Log,
 ) -> Result<String, String> {
     let deadline = Instant::now() + MINUTE;
-    let venus = match scenario.venus(log, deadline).map_err(failure)? {
+    let venus = match scenario
+        .venus(log, deadline)
+        .map_err(Failure::into_message)?
+    {
         Some(venus) => venus,
         None => {
             progress("Venus is gone; re-attaching Eon once.");
-            scenario.reattach(log, deadline).map_err(failure)?
+            scenario
+                .reattach(log, deadline)
+                .map_err(Failure::into_message)?
         }
     };
     let (windows, _) = mac::windows(venus)?;
@@ -898,7 +897,7 @@ fn capture(
     );
     if let Err(error) = result {
         let _ = fs::remove_file(path);
-        return Err(format!("capture: {}", failure(error)));
+        return Err(format!("capture: {}", error.message()));
     }
     if !path.is_file() {
         return Err("screencapture wrote no file".to_owned());
@@ -977,7 +976,7 @@ fn manual(
     input: &mut impl BufRead,
 ) {
     let mut scenario = Scenario::new(package.clone(), out.join("manual"), Environment::User, true);
-    let launched = (|| {
+    let launched = (|| -> Result<(), Failure> {
         scenario.prepare()?;
         fs::write(
             scenario.work().join("glyphs.txt"),
@@ -1062,7 +1061,7 @@ fn manual(
             }
         }
         Err(error) => {
-            let reason = format!("Eon failed to launch: {}", failure(error));
+            let reason = format!("Eon failed to launch: {}", error.message());
             log.line(&reason);
             progress(&reason);
             bundle.items = records("not-run", &reason);
@@ -1074,7 +1073,7 @@ fn manual(
         Instant::now() + MINUTE,
         true,
     )
-    .map_err(failure)
+    .map_err(Failure::into_message)
     .and_then(|bytes| {
         fs::write(out.join("versions.txt"), bytes).map_err(|error| error.to_string())
     });
@@ -1091,7 +1090,7 @@ fn manual(
         bundle.errors.push(format!("displays: {error}"));
     }
     if let Err(error) = scenario::stop(&mut scenario, log, Instant::now() + 2 * MINUTE) {
-        let reason = format!("stop: {}", failure(error));
+        let reason = format!("stop: {}", error.message());
         log.line(&reason);
         bundle.errors.push(reason);
         scenario.clean(log);
@@ -1126,10 +1125,10 @@ pub fn final_check(options: Options) -> Result<bool, String> {
             .map_err(|error| error.to_string())?,
     );
     let tree = run::source_tree(&source.0, &mut source_log, Instant::now() + 10 * MINUTE)
-        .map_err(failure)?;
+        .map_err(Failure::into_message)?;
     let rev = match std::env::var("MAC_PROOF_REV") {
         Ok(rev) if !rev.is_empty() && rev != "dirty" => {
-            if !rev.chars().all(|c| c.is_ascii_hexdigit()) {
+            if !is_ascii_hex(&rev) {
                 return Err("MAC_PROOF_REV must be a Git revision hash or dirty".to_owned());
             }
             rev.chars().take(12).collect()
@@ -1188,7 +1187,7 @@ pub fn final_check(options: Options) -> Result<bool, String> {
             false,
         ) {
             Ok((status, _)) => status.to_string(),
-            Err(error) => failure(error),
+            Err(error) => error.into_message(),
         };
         let present = screen_access.is_file();
         let cleanup = discard_screen_capture(&screen_access);
@@ -1208,7 +1207,7 @@ pub fn final_check(options: Options) -> Result<bool, String> {
             false,
         ) {
             Ok((status, _)) => status.to_string(),
-            Err(error) => failure(error),
+            Err(error) => error.into_message(),
         };
         log.line(&format!("system-events automation probe: {automation}"));
         line(

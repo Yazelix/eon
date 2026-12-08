@@ -40,6 +40,13 @@ use git::Git;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+pub(crate) fn is_lower_hex(text: &str, len: usize) -> bool {
+    text.len() == len
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// This crate's path in the repository, which `classify` requires to match
 /// the edge commit.
 const SOURCE: &str = "lab/review-tier";

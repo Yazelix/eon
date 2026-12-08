@@ -82,16 +82,9 @@ pub fn id_problems(record: &Record) -> Vec<String> {
         ("candidate.tree", &record.candidate.tree),
     ]
     .into_iter()
-    .filter(|(_, id)| !is_hex(id))
+    .filter(|(_, id)| !crate::is_lower_hex(id, 40))
     .map(|(name, id)| format!("{name} {id:?} is not a full 40-hex object ID"))
     .collect()
-}
-
-fn is_hex(text: &str) -> bool {
-    text.len() == 40
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// Every problem with `record`; empty when it is valid.

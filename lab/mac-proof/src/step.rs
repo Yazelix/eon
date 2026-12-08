@@ -61,6 +61,23 @@ pub enum Failure {
     NotApplicable(String),
 }
 
+impl Failure {
+    /// Why this failure happened, in a few words.
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Timeout => "timed out",
+            Self::Command(message)
+            | Self::Check(message)
+            | Self::Unavailable(message)
+            | Self::NotApplicable(message) => message,
+        }
+    }
+
+    pub fn into_message(self) -> String {
+        self.message().to_owned()
+    }
+}
+
 pub type Outcome = Result<(), Failure>;
 
 pub fn check(condition: bool, message: impl FnOnce() -> String) -> Outcome {

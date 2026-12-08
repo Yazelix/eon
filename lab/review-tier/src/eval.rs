@@ -173,11 +173,7 @@ fn parse_rulings(text: &str, cases: &[Case]) -> Result<Vec<Ruling>> {
 }
 
 fn validate_hex(sha: &str, len: usize) -> std::result::Result<(), String> {
-    if !(sha.len() == len
-        && sha
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
-    {
+    if !crate::is_lower_hex(sha, len) {
         return Err(format!("{sha:?} is not {len} lowercase hex digits"));
     }
     Ok(())
