@@ -255,7 +255,9 @@
               ./launcher
             ]
             # Darwin's eonRust check runs nextest, which reads its test groups here.
-            ++ lib.optional pkgs.stdenv.isDarwin ./.config/nextest.toml);
+            ++ lib.optional pkgs.stdenv.isDarwin ./.config/nextest.toml
+            # Linux build identity tracks the Vulkan driver slice (docs/CONTRACTS.md EON-C15/EON-C23).
+            ++ lib.optional pkgs.stdenv.isLinux ./nix/venus-vulkan-drivers.nix);
           };
           workspaceCargoLock = {
             lockFile = ./Cargo.lock;
@@ -692,11 +694,14 @@
             EON_VENUS_TEST_SANS_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf";
             EON_VENUS_TEST_FONT_COLLECTION = "${pkgs.noto-fonts-cjk-sans}/share/fonts/opentype/noto-cjk/NotoSansCJK-VF.otf.ttc";
           };
+          venusVulkanDrivers = lib.optionalAttrs pkgs.stdenv.isLinux (
+            import ./nix/venus-vulkan-drivers.nix { inherit pkgs; }
+          );
           venusEnvironment = {
             set = venusFontEnvironment;
             prefix = lib.optionalAttrs pkgs.stdenv.isLinux {
               LD_LIBRARY_PATH = map (package: "${lib.getLib package}/lib") venusRuntimeLibraries;
-              XDG_DATA_DIRS = [ "${pkgs.mesa}/share" ];
+              XDG_DATA_DIRS = [ "${venusVulkanDrivers.drivers}/share" ];
             };
           };
           venusPackage =
@@ -1600,6 +1605,7 @@
                 --unset EON_SESSION_BIN \
                 --prefix TERMINFO_DIRS : "${orbitPackage}/share/terminfo"
             '';
+          eonClosure = pkgs.closureInfo { rootPaths = [ eonPackage ]; };
           eonbaseClosure = pkgs.closureInfo { rootPaths = [ eonbasePackage ]; };
           coinstalledProducts = pkgs.buildEnv {
             name = "eon-products-profile-check";
@@ -1628,6 +1634,13 @@
                 exit 1
               fi
             done
+            ${lib.optionalString pkgs.stdenv.isLinux ''
+              for forbidden in ${lib.escapeShellArgs venusVulkanDrivers.forbiddenPaths}; do
+                for paths in ${eonbaseClosure}/store-paths ${eonClosure}/store-paths; do
+                  if ${pkgs.gnugrep}/bin/grep -Fx "$forbidden" "$paths"; then exit 1; elif test $? != 1; then exit 1; fi
+                done
+              done
+            ''}
             test ! -e ${eonbasePackage}/libexec/eon
             ${pkgs.gnugrep}/bin/grep -F 'unset EON_SESSION_BIN' ${eonbasePackage}/bin/eonbase
             if ${pkgs.gnugrep}/bin/grep -F '/libexec/eon/bin' ${eonbasePackage}/bin/eonbase; then
@@ -1735,11 +1748,11 @@
                     pkgs.grim
                     pkgs.git
                   ]} \
-                  --set-default EON_BENCH_VULKAN ${pkgs.mesa}/share/vulkan/icd.d \
+                  --set-default EON_BENCH_VULKAN ${venusVulkanDrivers.drivers}/share/vulkan/icd.d \
                   --set-default EON_BENCH_GBM ${pkgs.mesa}/lib/gbm \
                   --set-default EON_BENCH_DRI ${pkgs.mesa}/lib/dri \
                   --set-default EON_BENCH_EGL ${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json \
-                  --set-default EON_BENCH_LAVAPIPE ${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.x86_64.json \
+                  --set-default EON_BENCH_LAVAPIPE ${venusVulkanDrivers.drivers}/share/vulkan/icd.d/lvp_icd.x86_64.json \
                   --set-default EON_BENCH_FCITX5 ${pkgs.fcitx5}/bin/fcitx5 \
                   --set-default EON_BENCH_MAGICK ${pkgs.imagemagick}/bin/magick \
                   --set-default EON_BENCH_SH ${pkgs.runtimeShell} \
@@ -1754,6 +1767,7 @@
           installerPackage = import ./nix/installer.nix { inherit pkgs; };
           bundleRelink = import ./nix/bundle-relink.nix {
             inherit pkgs eonPackage wrapperArgs;
+            venusDrivers = venusVulkanDrivers.drivers;
             installer = installerPackage;
             wrappers = [
               {
@@ -2065,6 +2079,7 @@
           } // lib.optionalAttrs pkgs.stdenv.isLinux {
             eon-update-launch-environment = updateLaunchEnvironmentCheck;
             eon-tests = eonTests;
+            venus-vulkan-drivers = import ./nix/venus-vulkan-drivers-check.nix { inherit pkgs venusVulkanDrivers venusPackage; };
             bundle-relink = bundleRelink.tree;
             bundle-launch = bundleRelink.launch;
           } // orbitChecks;

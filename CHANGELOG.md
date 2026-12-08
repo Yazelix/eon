@@ -13,6 +13,11 @@ names the old key and its replacement.
 - On macOS, `eon events` writing to a pseudo-terminal (not `/dev/tty`) exits 0
   as soon as that terminal closes, without waiting for its next event
   (`eon-k9ocb`, EON-C39).
+- On `x86_64-linux`, Venus now ships a Vulkan-only Mesa driver slice (`intel`,
+  `intel_hasvk`, `radeon`, `nouveau`, `virtio`, `lvp`, implicit layers, and
+  `drirc.d`) plus a standalone `libLLVM.so` instead of all of Mesa, reducing
+  the Nix closure of `.#default` by ~659 MiB and `.#eonbase` by ~665 MiB to
+  ~481 MiB (`eon-r59ap`).
 - `eon pane send --json` replies carry `delivery_uncertain`: `true` when the
   paste, Enter or key that failed may have arrived all the same, so read the
   pane before retrying; `false` otherwise (`eon-jp8kd`, EON-C36).

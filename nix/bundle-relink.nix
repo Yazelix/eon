@@ -16,10 +16,10 @@
 #
 # Each substitute ships a rebuild of a closure path under that path's name, for a
 # library the floor would otherwise reject.
-{ pkgs, eonPackage, installer, wrappers, wrapperArgs, fallbacks }:
+{ pkgs, eonPackage, installer, wrappers, wrapperArgs, fallbacks, venusDrivers }:
 let
   inherit (pkgs) lib;
-  excluded = [ pkgs.glibc pkgs.mesa pkgs.wayland ];
+  excluded = [ pkgs.glibc venusDrivers pkgs.wayland ];
   glibcFloor = "2.39";
   substitutes = [
     {
