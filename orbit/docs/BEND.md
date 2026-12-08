@@ -14,7 +14,8 @@ want, as *precise types* - and the AI does the coding, and then *proves that it
 is correct*" ([post][brand]). Orbit splits the work the same way:
 `LAWS.bend` holds the human's claims and `PROOF.bend` holds the AI's proofs.
 The `orbit-laws` proof check is one of Orbit's required local checks and runs
-in Linux pull-request CI. Bend trades speed of writing for
+in Linux CI on pull requests and on pushes to `edge`
+([limits](DEVELOPMENT.md#ci)). Bend trades speed of writing for
 correctness on purpose: "it is *always* a good trade to make the model slower
 yet more correct" ([post][trade]).
 

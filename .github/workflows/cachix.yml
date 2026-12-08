@@ -132,3 +132,26 @@ jobs:
             assert require (same base source && base.package != source.package) "Rust source probe";
             assert require (same base standalone && base.orbit == standalone.orbit) "standalone manifest probe";
             require (base.release != lock.release && base.test != lock.test && base.macRelease != lock.macRelease) "root lock probe"'
+
+  # Orbit's Bend proofs and their mutation self-test, scheduled on edge pushes
+  # only: tags and manual dispatches skip it, so it never holds the release
+  # group. Separate from publish: no environment, secret or cache write. Always
+  # built, never substituted from eon-yazelix.
+  orbit-proofs:
+    if: >-
+      github.repository == 'Yazelix/eon' && github.event.repository.private == false
+      && github.event_name == 'push' && github.ref == 'refs/heads/edge'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31
+        with:
+          extra_nix_config: accept-flake-config = false
+      - name: Check Orbit's laws and their sensitivity
+        run: >-
+          nix build --print-build-logs --no-link --keep-going
+          .#checks.x86_64-linux.orbit-laws
+          .#checks.x86_64-linux.orbit-laws-sensitivity

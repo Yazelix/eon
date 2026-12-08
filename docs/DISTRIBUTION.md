@@ -461,7 +461,10 @@ publish.
 The Linux workflow runs on every push to `edge`, every `v*` tag push and every
 manual dispatch. It pushes the `x86_64-linux` packages `default`, `eonbase` and
 `no-helix`, their shared `eon-rust` output, the `eon-tests` check output and
-`helix-grammar-sources`, each with its runtime closure. The Darwin workflow runs
+`helix-grammar-sources`, each with its runtime closure. On `edge` pushes the
+workflow also schedules a separate `orbit-proofs` job for Orbit's proof checks
+([limits](../orbit/docs/DEVELOPMENT.md#ci)); it has no access to the `cachix`
+environment and pushes nothing. The Darwin workflow runs
 on `v*` tag pushes and manual dispatches, and uploads only while the repository
 variable `EON_DARWIN_CACHE_PUSH` is `true`. It pushes the `aarch64-darwin`
 packages `default` and `helix-grammar-sources` with their closures. Manual
@@ -586,19 +589,21 @@ Publishing uses the cache owner's per-cache write token, which a repository
 maintainer stores as the `CACHIX_AUTH_TOKEN` secret of the `cachix` Actions
 environment rather than as a repository secret. The environment's
 deployment rules allow only the `edge` branch and `v*` tags, and both Cachix
-workflows run their jobs in it, so a dispatch from any other branch fails before
-a step runs and a branch-modified workflow never receives the token. While a
+workflows run their publishing jobs in it, so a dispatch from any other branch
+fails before a step runs and a branch-modified workflow never receives the
+token. While a
 repository-level `CACHIX_AUTH_TOKEN` secret also exists, a modified workflow can
 skip the environment and read it, so delete the repository secret once the
 environment secret is set. Never put
 the token in Git, an issue, or a pull request. Cache reads are public; the
 credential check, upload and release-pin steps receive the token. A missing secret
-fails before installing tools or building the package. To build the Apple Silicon
+fails the publishing job before it installs tools or builds the package. To
+build the Apple Silicon
 package from another branch without credentials, dispatch
 `.github/workflows/darwin-build.yml`.
 
-A push to `edge`, a `v*` tag push or a manual dispatch first runs the pinned
-Helix grammar check.
+A push to `edge`, a `v*` tag push or a manual dispatch starts the `publish`
+job, which first runs the pinned Helix grammar check.
 The check rejects all five evaluator source-fetch builtins (`fetchTree`,
 `fetchGit`, `fetchMercurial`, `fetchTarball` and `fetchurl`) and compiles every
 selected grammar through Helix's builder. The job then builds
@@ -625,8 +630,11 @@ No pull-request event runs the workflow, and forks cannot publish through it.
 Maintain repository write access carefully: trusted workflow editors can expose
 Actions secrets.
 
-Each run uses one standard `ubuntu-24.04` GitHub-hosted runner, with a 90-minute
-job timeout. Runs on `edge` cancel superseded runs on the same ref; release-tag
+Each run uses one standard `ubuntu-24.04` GitHub-hosted runner for the `publish`
+job, with a 90-minute job timeout. A run for an `edge` push also uses a second
+one for the `orbit-proofs` job, with a 15-minute timeout; tag pushes and manual
+dispatches skip that job. Runs on `edge` cancel superseded runs on the same
+ref; release-tag
 runs share one concurrency group and queue without cancelling an active run.
 GitHub may replace an older pending run in a group, so a missing release result
 needs an explicit rerun. Frequency is
@@ -635,10 +643,14 @@ public upstream
 repository: standard public-runner minutes are free and do not draw from the
 organization's private-repository allowance. No larger runner,
 Actions artifact, or Actions cache is used. GitHub paid runner spend is zero;
-Cachix storage and retention remain with bioinformatist. Remove or revisit this
-job if builds repeatedly exceed the timeout, the cache donation ends, or free
-public-runner eligibility changes. Local `nix build .#default .#eonbase` remains
-canonical.
+Cachix storage and retention remain with bioinformatist. Remove or revisit the
+`publish` job if builds repeatedly exceed the timeout, the cache donation ends,
+or free public-runner eligibility changes. For `orbit-proofs`: move the
+sensitivity check to the nightly workflow if the job's run time repeatedly
+passes 10 minutes; give the job its own workflow with a per-commit concurrency
+group if cancelled runs leave more than one push in ten without a verdict; and
+remove it if landing moves to pull requests, where `pr-checks.yml` builds the
+same checks. Local `nix build .#default .#eonbase` remains canonical.
 
 To verify publication, check both exact product outputs' `.narinfo` records at
 the cache URL. Check that `helix-grammar-sources-<helix rev>` points to the source
