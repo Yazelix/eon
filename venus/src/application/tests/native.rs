@@ -55,40 +55,6 @@ fn renderer_failure_uses_non_gpu_diagnostics_until_success() {
 }
 
 #[test]
-fn cursor_animation_deadline_stops_when_inactive_unfocused_or_occluded() {
-    let now = Instant::now();
-    let mut deadline = None;
-
-    assert!(!update_animation_deadline(true, true, &mut deadline, now));
-    assert_eq!(deadline, Some(now + ANIMATION_FRAME_INTERVAL));
-    assert!(update_animation_deadline(
-        true,
-        true,
-        &mut deadline,
-        now + ANIMATION_FRAME_INTERVAL,
-    ));
-    assert_eq!(
-        deadline,
-        Some(now + ANIMATION_FRAME_INTERVAL.saturating_mul(2))
-    );
-
-    for (active, focused, occluded) in [
-        (false, true, false),
-        (true, false, false),
-        (true, true, true),
-    ] {
-        let allowed = cursor_animation_allowed(focused, occluded);
-        assert!(!update_animation_deadline(
-            active,
-            allowed,
-            &mut deadline,
-            now,
-        ));
-        assert_eq!(deadline, None);
-    }
-}
-
-#[test]
 fn presentation_control_emits_complete_commands_then_exit() {
     let mut events = Vec::new();
 

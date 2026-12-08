@@ -27,7 +27,7 @@ accesskit = "=0.25.2"
 eon-process = { path = "../eon/crates/eon-process" }
 eon-workspace-protocol = { path = "../runtime/crates/eon-workspace-protocol" }
 glyphon = "=0.12.0"
-jiff = { version = "=0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+jiff = { version = "=0.2.38", default-features = false, features = ["tz-system", "tzdb-zoneinfo"] }
 orbit-protocol = { path = "../orbit/crates/protocol" }
 pollster = { version = "=1.0.1", default-features = false }
 # Only `accessibility`, which the chrome needs. Off: embedded-fonts (Venus registers its own),
@@ -37,13 +37,13 @@ pollster = { version = "=1.0.1", default-features = false }
 rune = { git = "https://github.com/Yazelix/eon-rune", rev = "032183c3a17686a28c8f5713de93c88b85599365", default-features = false, features = ["accessibility"] }
 serde_json = "=1.0.151"
 unicode-script = "=0.5.8"
-winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
+# Types only; Rune requests the windowing backend features it hosts.
+winit = { version = "=0.30.13", default-features = false }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "=1.1.4", default-features = false, features = ["event", "fs", "param", "std", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-winit = { version = "=0.30.13", default-features = false, features = ["wayland", "wayland-dlopen"] }
 wl-clipboard-rs = { version = "=0.9.3", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]

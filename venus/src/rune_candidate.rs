@@ -105,7 +105,6 @@ impl Entry {
     }
 
     /// (cycle, step, name) of the current step.
-    #[cfg(test)]
     pub(crate) fn position(&self) -> (u64, usize, &'static str) {
         (self.cycle, self.step, fixtures::STEPS[self.step])
     }
@@ -211,17 +210,14 @@ pub(crate) struct Failure(Arc<Mutex<Option<String>>>);
 
 impl Failure {
     pub(crate) fn set(&self, message: impl Into<String>) {
-        let mut slot = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let mut slot = crate::lock(&self.0);
         if slot.is_none() {
             *slot = Some(message.into());
         }
     }
 
     pub(crate) fn get(&self) -> Option<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
+        crate::lock(&self.0).clone()
     }
 
     pub(crate) fn into_result(self) -> Result {
@@ -235,16 +231,15 @@ impl Failure {
 pub(crate) mod rune_host {
     use super::*;
     #[cfg(test)]
-    use rune::{AppHandle, Compositor, Cx, El, effect, el, render::EffectSite};
+    use rune::{Compositor, Cx, El, effect, el, render::EffectSite};
     use rune::{Frame, compose::DeviceKey, wgpu};
 
     pub(crate) type FrameTarget = (DeviceKey, wgpu::TextureFormat);
 
-    /// Rune's app state: the entry, and the step the compositor last drew.
+    /// Rune's app state: the entry and its renderer.
     #[cfg(test)]
     pub(crate) struct State {
         pub(crate) entry: Entry,
-        pub(crate) drawn: Option<(u64, usize)>,
         renderer: Option<Renderer>,
     }
 
@@ -253,7 +248,6 @@ pub(crate) mod rune_host {
         pub(crate) fn new(entry: Entry) -> Self {
             Self {
                 entry,
-                drawn: None,
                 renderer: None,
             }
         }
@@ -271,7 +265,6 @@ pub(crate) mod rune_host {
         target: Option<FrameTarget>,
         prepared: Option<SlotGeometry>,
         failure: Failure,
-        quit: Option<AppHandle<State>>,
         /// Effect-slot hook calls in the last frame, for the proofs.
         pub(crate) hook_calls: u32,
         /// Whether the last frame's hook drew the grid.
@@ -280,26 +273,14 @@ pub(crate) mod rune_host {
 
     #[cfg(test)]
     impl GridCompositor {
-        pub(crate) fn new(
-            fonts: FontSetup,
-            failure: Failure,
-            quit: Option<AppHandle<State>>,
-        ) -> Self {
+        pub(crate) fn new(fonts: FontSetup, failure: Failure) -> Self {
             Self {
                 fonts: Some(fonts),
                 target: None,
                 prepared: None,
                 failure,
-                quit,
                 hook_calls: 0,
                 drew: false,
-            }
-        }
-
-        fn fail(&mut self, message: String) {
-            self.failure.set(message);
-            if let Some(quit) = &self.quit {
-                quit.quit();
             }
         }
 
@@ -309,7 +290,7 @@ pub(crate) mod rune_host {
             let (geometry, target) = match preflight(f, self.target) {
                 Ok(preflight) => preflight,
                 Err(message) => {
-                    self.fail(message);
+                    self.failure.set(message);
                     return None;
                 }
             };
@@ -321,7 +302,7 @@ pub(crate) mod rune_host {
                         self.target = Some(target);
                     }
                     Err(message) => {
-                        self.fail(message);
+                        self.failure.set(message);
                         return None;
                     }
                 }
@@ -341,7 +322,7 @@ pub(crate) mod rune_host {
                 "",
                 "",
             ) {
-                self.fail(error.to_string());
+                self.failure.set(error.to_string());
                 return None;
             }
             self.prepared = Some(geometry);
@@ -352,7 +333,6 @@ pub(crate) mod rune_host {
     #[cfg(test)]
     impl Compositor<State> for GridCompositor {
         fn render(&mut self, f: &mut Frame<'_, State>) {
-            f.rt.state.drawn = None;
             let prepared = self.prepare(f);
             let mut renderer = f.rt.state.renderer.take();
             let drawn = draw_slot(f, renderer.as_ref().zip(prepared));
@@ -364,16 +344,12 @@ pub(crate) mod rune_host {
                     .zip(drawn.moved)
                     .map(|(prepared, at)| at.moved_from(prepared))
             }) {
-                self.fail(refusal);
+                self.failure.set(refusal);
             }
             if let Some(renderer) = renderer.as_mut() {
                 renderer.end_frame_hosted();
             }
             f.rt.state.renderer = renderer;
-            if self.drew {
-                let entry = &f.rt.state.entry;
-                f.rt.state.drawn = Some((entry.cycle, entry.step));
-            }
         }
     }
 
@@ -458,7 +434,6 @@ pub(crate) mod rune_host {
         pub(crate) refusal: Option<String>,
         /// Where the slot moved after preparation, causing the grid to be skipped.
         pub(crate) moved: Option<SlotGeometry>,
-        #[cfg(test)]
         pub(crate) clip: Option<[f32; 4]>,
     }
 
@@ -480,7 +455,6 @@ pub(crate) mod rune_host {
         let mut moved = None;
         let mut calls = 0;
         let mut slot = None;
-        #[cfg(test)]
         let mut clip = None;
         f.ui.draw_with(f.encoder, f.target, RUNE_CLEAR, &mut |pass,
                                                               site: &EffectSite<
@@ -511,7 +485,6 @@ pub(crate) mod rune_host {
                 Ok(()) => slot = Some(at),
                 Err(error) => refusal = Some(error.to_string()),
             }
-            #[cfg(test)]
             if slot == Some(at) {
                 clip = Some(site.instance.clip);
             }
@@ -521,7 +494,6 @@ pub(crate) mod rune_host {
             slot,
             refusal,
             moved,
-            #[cfg(test)]
             clip,
         }
     }

@@ -134,7 +134,7 @@ fn only_supervised_orbit_busy_is_retryable() {
         app.handle_transport(TransportEvent::Server(ServerMessage::Busy));
         app.handle_column_transport(0, TransportEvent::Server(ServerMessage::Busy));
 
-        let status = app.status_for(false, app.presentation_candidate(None));
+        let status = app.status_for(false, app.presentation_candidate());
         let column = &app.column_views[0];
         assert_eq!(app.terminal.orbit_retry.deadline.is_some(), supervised);
         assert_eq!(column.orbit_retry.deadline.is_some(), supervised);

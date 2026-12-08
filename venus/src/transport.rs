@@ -532,10 +532,7 @@ impl SlowWatch {
 
     /// Runs while the worker unwinds too, so it never panics on a poisoned lock.
     fn stop(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stopped = true;
+        crate::lock(&self.state).stopped = true;
         self.changed.notify_all();
     }
 
@@ -1159,6 +1156,7 @@ impl Transport {
     }
 
     /// Connect on a worker thread, queue decoded server messages, and wake the event loop.
+    #[cfg(test)]
     #[must_use]
     pub fn start(socket: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> Self {
         Self::start_pinned(socket, None, wake)

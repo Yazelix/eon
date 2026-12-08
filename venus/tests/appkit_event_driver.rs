@@ -129,6 +129,16 @@ impl Drop for TraceCollector {
     }
 }
 
+fn host_platform() -> &'static str {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "aarch64-darwin"
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        "x86_64-darwin"
+    } else {
+        "unknown-darwin"
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "--list") {

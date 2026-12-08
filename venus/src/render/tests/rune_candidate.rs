@@ -441,8 +441,7 @@ fn rune_hosted_grid_matches_the_venus_parent() {
         rt.window_focus(true);
         let mut ui = rune_renderer(&gpu);
         let failure = Failure::default();
-        let mut compositor =
-            rune_host::GridCompositor::new(packaged_fonts(), failure.clone(), None);
+        let mut compositor = rune_host::GridCompositor::new(packaged_fonts(), failure.clone());
         let mut parent = probe_terminal(&gpu, OFFSCREEN, size, f64::from(scale));
         // Warming (at startup and DPI resize) must clear its vertices so draw_into paints only clear.
         let clean = rune::render::Offscreen::new(&gpu.device, size.0, size.1);
@@ -528,7 +527,7 @@ fn rune_hosted_grid_matches_the_venus_parent() {
     let mut rt = candidate_runtime(inset_view, points, 1.0);
     let mut ui = rune_renderer(&gpu);
     let failure = Failure::default();
-    let mut compositor = rune_host::GridCompositor::new(packaged_fonts(), failure.clone(), None);
+    let mut compositor = rune_host::GridCompositor::new(packaged_fonts(), failure.clone());
     rt.frame(0.0);
     let candidate = candidate_frame(&gpu, &mut ui, &mut rt, size, |f| compositor.render(f));
     assert_eq!(failure.get(), None);

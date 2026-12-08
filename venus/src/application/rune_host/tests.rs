@@ -1300,7 +1300,6 @@ fn skips_withdraw_only_the_input_their_reason_requires() {
         cancelled: false,
     });
     host.app.links.unshifted = true;
-    host.app.next_animation = Some(Instant::now());
     assert!(
         host.frames
             .report(FrameOutcome::Skipped, Some(FrameSkip::Covered))
@@ -1320,7 +1319,6 @@ fn skips_withdraw_only_the_input_their_reason_requires() {
         })
     );
     assert!(!host.app.links.unshifted);
-    assert!(host.app.next_animation.is_none());
 
     host.app.presentation.publish(receipt);
     host.app.presentation.popup_close = Some(PopupClose::Ready);
@@ -2577,7 +2575,6 @@ fn hosted_cursor_tail_follows_the_frame_clock() {
     );
     assert!(draw(&mut rt, 0.016, Some("cursor-motion.png"), false));
     poll(&mut rt.state, 0.0, &mut tx);
-    assert!(rt.state.app.next_animation.is_none());
     assert!(!draw(&mut rt, 0.05, Some("cursor-rest.png"), false));
     // The window-level notice of GPU recovery's software fallback, at 1280×800.
     rt.state.app.software_notice = true;
@@ -3365,7 +3362,7 @@ impl<'a> Readback<'a> {
     fn venus(&self, parent: &mut Renderer, app: &Application, revision: u64) -> Vec<u8> {
         let workspace = app.workspace_scene().unwrap();
         let columns = column_scenes(&app.workspace_model, &app.column_views, Some(&workspace));
-        let status = app.status_for(true, app.presentation_candidate(Some(&workspace)));
+        let status = app.status_for(true, app.presentation_candidate());
         parent.set_scrollback_label(app.visible_scrollback_label(Some(&workspace)));
         parent
             .prepare_workspace_slots(
@@ -4692,9 +4689,8 @@ fn scroll_back(host: &mut Host, name: &str) -> (Peer, UnixStream) {
 /// Sends fixture `step` to the attached terminal `rows_from_live` rows back from live output.
 fn scroll(peer: &Peer, stream: &UnixStream, host: &mut Host, step: usize, rows_from_live: u64) {
     let app = &host.app;
-    let workspace = app.workspace_scene();
     let window = app.window.as_ref().unwrap();
-    let screen = window.grid_screen(workspace.as_deref()).unwrap();
+    let screen = window.grid_screen().unwrap();
     let mut grid = grid_fixture(
         step,
         surface_size(screen, window.renderer.metrics()).unwrap(),

@@ -5,6 +5,13 @@ pub const MAX_LINK_BYTES: usize = 4096;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// Locks `mutex`, keeping its data when another thread panicked while holding it.
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Runs the native Venus client with Rune.
 #[doc(hidden)]
 pub fn run_venus() -> Result {
@@ -67,37 +74,47 @@ mod scene;
 mod system;
 mod transport;
 
+// The library serves the `eon-venus` binary and its integration tests: they use the `pub` items.
 #[cfg(test)]
 pub(crate) use accessibility::Accessibility;
-pub use accessibility::AccessibilityTarget;
-pub use input::InputState;
+pub(crate) use accessibility::AccessibilityTarget;
+pub(crate) use input::InputState;
 pub use model::{
     ClipboardEffect, ConnectionState, ImageKey, ImageResource, LocalNoticeSource, ModelEffect,
-    ModelError, SessionModel, WorkspaceModel, active_popup, attention_only_change,
-    focused_terminal, labels_only_change,
+    ModelError, SessionModel, WorkspaceModel,
 };
-pub use native_command::{WindowCommand, external_command};
+pub(crate) use model::{active_popup, attention_only_change, focused_terminal, labels_only_change};
+pub(crate) use native_command::{WindowCommand, external_command};
+// `FontSetup`, `PaletteContrast` and `Renderer` stay `pub` until eon-m9s59.4 settles their
+// test-only entry points.
 pub use render::{
-    CellMetrics, FontSettings, FontSetup, FrameTimings, ImageResync, PaddingColor, Palette,
-    PaletteContrast, PaletteMode, PanelHeading, PresentOutcome, RenderError, RenderTimings,
-    Renderer, contrast_ratio, read_eon_icon,
+    CellMetrics, FontSetup, Palette, PaletteContrast, PaletteMode, Renderer, contrast_ratio,
+};
+pub(crate) use render::{
+    FontSettings, FrameTimings, ImageResync, PaddingColor, PanelHeading, PresentOutcome,
+    read_eon_icon,
+};
+#[cfg(test)]
+pub(crate) use scene::SceneGraphics;
+pub(crate) use scene::{
+    AttentionFilter, BarItem, CellText, DialogKind, DialogScene, DialogText, DrawCell, DrawCursor,
+    DrawRow, DrawStyle, GlyphRun, HeaderText, HeadingAction, HintSection, Hyperlink, LocalClock,
+    PaneHeaderAction, ReleaseStage, ShortcutGroup, ShortcutHint, ShortcutHintsScene, ShortcutRow,
+    SidebarRow, WindowMenuAction, WorkspaceFocus, WorkspaceHeaderControl, WorkspacePane,
+    attention_inbox_hints, shown_workspace, validate_copy_uri, validate_open_uri,
+    workspace_column_width, wrapped_lines,
 };
 pub use scene::{
-    AttentionFilter, AttentionFilterChip, BarItem, CellText, Color, DialogKind, DialogScene,
-    DialogText, DrawCell, DrawCursor, DrawRow, DrawStyle, EonBar, GlyphRun, HeaderText,
-    HeadingAction, HintSection, Hyperlink, LocalClock, PaneHeaderAction, QuotaPaceHistory,
-    ReleaseStage, Scene, SceneGraphics, ScenePlacement, ScenePreview, SceneRect, ShortcutGroup,
-    ShortcutHint, ShortcutHintsScene, ShortcutRow, SidebarRow, SidebarView, WindowMenuAction,
-    WorkspaceColumn, WorkspaceFocus, WorkspaceHeaderControl, WorkspaceHit, WorkspacePane,
-    WorkspaceScene, WorkspaceTab, attention_inbox_hints, shown_workspace, validate_copy_uri,
-    validate_open_uri, window_summary, workspace_column_width, wrapped_lines,
+    Color, EonBar, Scene, ScenePlacement, ScenePreview, SceneRect, SidebarView, WorkspaceHit,
+    WorkspaceScene,
 };
 pub(crate) use system::Load;
 pub use system::{
     BarLoad, CpuReadings, CpuTimes, CpuUse, DEFAULT_LOAD, DiskUse, GpuDevice, GpuStatus, GpuUse,
     RamUse,
 };
-pub use transport::{
+pub use transport::bench_trace;
+pub(crate) use transport::{
     BenchTrace, Outgoing, SendError, Transport, TransportEvent, WorkspaceEvent, WorkspaceTransport,
-    bench_trace, bench_tracing, frame_elapsed, frame_time, read_workspace_response,
+    bench_tracing, frame_elapsed, frame_time, read_workspace_response,
 };

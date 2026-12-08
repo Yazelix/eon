@@ -1,8 +1,4 @@
 //! Shared pure trace parsing, verdict evaluation, and receipt formatting for AppKit event proofs.
-#![allow(
-    dead_code,
-    reason = "driver and judge tests use different parts of this module"
-)]
 
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,16 +21,6 @@ pub const SETTLE_MS: u64 = 300;
 pub const TOGGLES: u64 = 20;
 pub const MODES: u64 = 10;
 pub const MODIFIER_PAIRS: u64 = 200;
-
-pub fn host_platform() -> &'static str {
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        "aarch64-darwin"
-    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-        "x86_64-darwin"
-    } else {
-        "unknown-darwin"
-    }
-}
 
 pub fn has_driver_flag(args: &[String]) -> bool {
     const F: &str = "--out --host --orbit --mac-proof --only --deadline";

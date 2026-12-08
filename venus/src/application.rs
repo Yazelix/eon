@@ -123,11 +123,6 @@ impl Drop for BenchInput {
         bench_trace("input_end", "");
     }
 }
-fn trace_resized(hosted: bool, s: PhysicalSize<u32>, g: u64) {
-    if !hosted {
-        bench_trace("resized", format_args!("{}x{} g={g}", s.width, s.height));
-    }
-}
 
 fn modifier_key(key: PhysicalKey) -> bool {
     matches!(
@@ -575,7 +570,6 @@ enum UserEvent {
 /// Operations chosen by Venus policy; native hosts execute them without interpreting consent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NativeRequest {
-    Present,
     Redraw,
     Exit,
 }
@@ -583,7 +577,6 @@ enum NativeRequest {
 /// Fixed pending work, drained at every native callback and synchronously at workspace catch-up.
 #[derive(Default)]
 struct NativeRequests {
-    present: bool,
     redraw: bool,
     exit: bool,
 }
@@ -592,7 +585,6 @@ impl NativeRequests {
     /// Marks `request` pending, for a host that applies requests only after its callback.
     fn request(&mut self, request: NativeRequest) {
         *match request {
-            NativeRequest::Present => &mut self.present,
             NativeRequest::Redraw => &mut self.redraw,
             NativeRequest::Exit => &mut self.exit,
         } = true;
@@ -600,7 +592,6 @@ impl NativeRequests {
 
     fn take(&mut self) -> Option<NativeRequest> {
         for (pending, request) in [
-            (&mut self.present, NativeRequest::Present),
             (&mut self.redraw, NativeRequest::Redraw),
             (&mut self.exit, NativeRequest::Exit),
         ] {
@@ -634,7 +625,7 @@ struct WindowState {
 type PhysicalCaretArea = (PhysicalPosition<f64>, PhysicalSize<f64>);
 
 impl WindowState {
-    fn grid_screen(&self, _workspace: Option<&WorkspaceScene>) -> Option<PhysicalSize<u32>> {
+    fn grid_screen(&self) -> Option<PhysicalSize<u32>> {
         self.native
             .layout
             .borrow()
@@ -890,11 +881,7 @@ impl RuneWindow {
         }
     }
 
-    fn terminal_pointer(
-        &self,
-        at: PhysicalPosition<f64>,
-        _screen: Option<PhysicalSize<u32>>,
-    ) -> bool {
+    fn terminal_pointer(&self, at: PhysicalPosition<f64>) -> bool {
         self.layout
             .borrow()
             .selected()
@@ -1836,7 +1823,6 @@ struct Application {
     blink_visible: bool,
     next_blink: Option<Instant>,
     next_spinner: Option<Instant>,
-    next_animation: Option<Instant>,
     /// The image marker deadline a redraw was last requested for, so a redraw that never derives
     /// the next one, as after a renderer failure, wakes Venus once rather than on every turn.
     marker_wake: Option<Instant>,
@@ -2025,7 +2011,6 @@ impl Application {
             next_gpu: None,
             gpu_reading: false,
             gpu_busy_since: None,
-            next_animation: None,
             window_focused: false,
             focus_reporter: None,
             window_occluded: false,
@@ -2103,7 +2088,6 @@ impl Application {
     }
 
     fn reset_cursor_animation(&mut self) {
-        self.next_animation = None;
         if let Some(state) = &mut self.window {
             state.renderer.reset_cursor_animation();
         }
@@ -2128,9 +2112,8 @@ impl Application {
 
     fn drive_terminal_scroll(&mut self) {
         let pending = self.terminal.pending_viewport;
-        let hosted = self.window.as_ref().is_some();
         if matches!(pending, Some(PendingViewportRequest::SelectionTick(_)))
-            || hosted && self.presented_revision().is_none()
+            || self.window.is_some() && self.presented_revision().is_none()
         {
             return;
         }
@@ -2289,7 +2272,8 @@ impl Application {
 
     /// The open dialog, using the cached Rune layout for hosted dialogs.
     fn dialog_scene(&self) -> Option<Rc<DialogScene>> {
-        if self.rune_dialog_open() && self.window.as_ref().is_some() {
+        // Without a window `dialog_text` is none, so the fallback would return `self.dialog` too.
+        if self.rune_dialog_open() {
             return self.dialog.clone();
         }
         self.dialog
@@ -2680,14 +2664,9 @@ impl Application {
             return None;
         }
         let scene = self.dialog_scene()?;
-        let bounds = if self.window.as_ref().is_some() {
-            {
-                self.presented_rune_dialog(DialogKindTag::WindowMenu)?
-                    .bounds
-            }
-        } else {
-            scene.bounds
-        };
+        let bounds = self
+            .presented_rune_dialog(DialogKindTag::WindowMenu)?
+            .bounds;
         Some((scene, bounds))
     }
 
@@ -3362,17 +3341,17 @@ impl Application {
         {
             return None;
         }
-        self.window.as_ref()?.grid_screen(self.workspace.as_deref())
+        self.window.as_ref()?.grid_screen()
     }
 
     fn scene_matches_grid(scene: &Scene, size: SurfaceSize) -> bool {
         (scene.columns, scene.rows) == (size.cols, size.rows)
     }
 
-    fn scrollback_label(&self, workspace: Option<&WorkspaceScene>) -> Option<String> {
+    fn scrollback_label(&self) -> Option<String> {
         let state = self.window.as_ref()?;
         let scene = self.terminal.model.scene()?;
-        let size = surface_size(state.grid_screen(workspace)?, state.renderer.metrics())?;
+        let size = surface_size(state.grid_screen()?, state.renderer.metrics())?;
         if !Self::scene_matches_grid(scene, size) {
             return None;
         }
@@ -3380,7 +3359,7 @@ impl Application {
     }
 
     fn visible_scrollback_label(&self, workspace: Option<&WorkspaceScene>) -> Option<String> {
-        self.scrollback_label(workspace).filter(|_| {
+        self.scrollback_label().filter(|_| {
             workspace.is_some_and(|workspace| workspace.popup_label().is_none())
                 || (!self.input.pointer_busy()
                     && self.links.focus.is_none()
@@ -3394,10 +3373,7 @@ impl Application {
 
     fn scrollback_rect(&self, workspace: Option<&WorkspaceScene>) -> Option<SceneRect> {
         self.visible_scrollback_label(workspace)?;
-        if !self
-            .presentation
-            .is_current(self.presentation_candidate(workspace))
-        {
+        if !self.presentation.is_current(self.presentation_candidate()) {
             return None;
         }
         let window = self.window.as_ref()?;
@@ -3411,10 +3387,10 @@ impl Application {
         window.renderer.presented_scrollback_rect()
     }
 
-    fn presentation_candidate(&self, workspace: Option<&WorkspaceScene>) -> PresentationIdentity {
+    fn presentation_candidate(&self) -> PresentationIdentity {
         let revision = self.terminal.model.current_scene().and_then(|scene| {
             let state = self.window.as_ref()?;
-            surface_size(state.grid_screen(workspace)?, state.renderer.metrics())
+            surface_size(state.grid_screen()?, state.renderer.metrics())
                 .filter(|&size| Self::scene_matches_grid(scene, size))
                 .map(|_| scene.revision)
         });
@@ -3925,7 +3901,6 @@ impl Application {
             && (self.terminal.model.scene().is_none()
                 || self.terminal.model.current_scene().is_some())
         {
-            self.next_animation = None;
             if let Some(state) = &mut self.window {
                 state.renderer.suspend_cursor_animation();
             }
@@ -4585,7 +4560,6 @@ impl Application {
         [
             self.next_blink,
             self.next_spinner,
-            self.next_animation,
             self.next_clock,
             self.next_age,
             quota_deadline,
@@ -4629,12 +4603,12 @@ impl Application {
             }
             self.handle_workspace(event);
         }
-        if self.window.is_none() {
-            if self.workspace_model.snapshot().is_some() {
-            } else if let Some(notice) = self.workspace_model.notice() {
-                self.fatal_error = Some(notice.to_owned());
-                self.native_requests.exit = true;
-            }
+        if self.window.is_none()
+            && self.workspace_model.snapshot().is_none()
+            && let Some(notice) = self.workspace_model.notice()
+        {
+            self.fatal_error = Some(notice.to_owned());
+            self.native_requests.exit = true;
         }
     }
 
@@ -5803,11 +5777,8 @@ impl Application {
                         self.terminal.active_endpoint.as_deref(),
                         self.terminal.model.scene(),
                     );
-                    if awaiting_frame {
-                        self.next_animation = None;
-                        if let Some(state) = &mut self.window {
-                            state.renderer.attach_cursor_animation();
-                        }
+                    if awaiting_frame && let Some(state) = &mut self.window {
+                        state.renderer.attach_cursor_animation();
                     }
                     let geometry = self
                         .terminal
@@ -5937,13 +5908,12 @@ impl Application {
         if !self.link_surface_available(self.links.unshifted) {
             return None;
         }
-        let workspace = self.workspace_scene();
-        let identity = self.presentation_candidate(workspace.as_deref());
+        let identity = self.presentation_candidate();
         self.visible_link(self.links.unshifted, identity)
             .filter(|_| self.presented(focus, identity))
     }
 
-    fn link_viewport(&self, _workspace: Option<&WorkspaceScene>) -> Option<(SceneRect, SceneRect)> {
+    fn link_viewport(&self) -> Option<(SceneRect, SceneRect)> {
         let window = &self.window.as_ref()?.native;
         let layout = window.layout.borrow();
         let slot = layout.selected()?;
@@ -5958,10 +5928,10 @@ impl Application {
         if !self.links.pointer_inside || self.input.pointer_busy() {
             return None;
         }
-        let identity = self.presentation_candidate(workspace);
+        let identity = self.presentation_candidate();
         let scene = self.visible_link_scene(unshifted, identity)?;
         let state = self.window.as_ref()?;
-        let (origin, visible) = self.link_viewport(workspace)?;
+        let (origin, visible) = self.link_viewport()?;
         let x = self.cursor.x as f32;
         let y = self.cursor.y as f32;
         if !visible.contains(x, y) {
@@ -6074,9 +6044,8 @@ impl Application {
         if !self.link_surface_available(self.links.unshifted) {
             return;
         }
-        let workspace = self.workspace_scene();
         let Some(uri) = self
-            .link_scene(self.presentation_candidate(workspace.as_deref()))
+            .link_scene(self.presentation_candidate())
             .and_then(|scene| scene.hyperlink_at(row, column, self.detect_local_hosts))
             .map(|link| link.uri.into_owned())
         else {
@@ -6150,7 +6119,7 @@ impl Application {
         if button != MouseButton::Left {
             return false;
         }
-        let identity = self.presentation_candidate(workspace);
+        let identity = self.presentation_candidate();
         if state == ElementState::Released
             && let Some(pressed) = self.links.pressed.take()
         {
@@ -6239,15 +6208,14 @@ impl Application {
                 &self.terminal,
             ));
         }
-        let hosted = self.window.as_ref().is_some();
-
-        if hosted {
-            self.prepare_rune_dialog();
-        }
         // The compositor measures held Rune dialogs at draw.
-        let dialog = (!hosted).then(|| self.prepare_dialog()).flatten();
+        if self.window.is_some() {
+            self.prepare_rune_dialog();
+        } else {
+            self.prepare_dialog();
+        }
         let workspace = self.workspace_scene();
-        let candidate = self.presentation_candidate(workspace.as_deref());
+        let candidate = self.presentation_candidate();
         if !self.link_surface_available(self.links.unshifted) {
             self.links.pressed = None;
         }
@@ -6271,7 +6239,7 @@ impl Application {
         #[cfg(test)]
         let status = self.status_for(self.links.unshifted, candidate);
         #[cfg(test)]
-        let scrollback_label = self.scrollback_label(workspace.as_deref());
+        let scrollback_label = self.scrollback_label();
         let scrollback_rect = self.scrollback_rect(workspace.as_deref());
         #[cfg(test)]
         let projected_focus = self.projected_focus();
@@ -6279,11 +6247,7 @@ impl Application {
         if !ime_allowed || self.input_locked() || self.window.is_none() {
             self.paste_target = None;
         }
-        let pointer_icon = self.pointer_icon(
-            dialog.is_some() || hosted && self.dialog_open(),
-            scrollback_rect,
-        );
-        let Some(state) = &mut self.window else {
+        let Some(state) = &self.window else {
             return;
         };
         state.native.set_title(window_title(
@@ -6323,13 +6287,15 @@ impl Application {
                 )
             });
         window.sync_ime(ime_allowed, caret.filter(|_| ime_allowed));
-        window.cursor.set(Some(pointer_icon));
+        window
+            .cursor
+            .set(Some(self.pointer_icon(self.dialog_open(), scrollback_rect)));
         #[cfg(test)]
         if let Some(accessibility) = &window.accessibility {
             accessibility.update(
                 self.terminal.model.current_scene(),
                 workspace.as_deref(),
-                dialog.as_deref(),
+                None,
                 projected_focus,
                 &status,
                 scrollback_label.as_deref(),
@@ -6733,11 +6699,7 @@ impl Application {
 
     #[cfg(test)]
     fn status(&self) -> String {
-        let workspace = self.workspace_scene();
-        self.status_for(
-            self.links.unshifted,
-            self.presentation_candidate(workspace.as_deref()),
-        )
+        self.status_for(self.links.unshifted, self.presentation_candidate())
     }
 
     fn status_for(&self, unshifted: bool, identity: PresentationIdentity) -> String {
@@ -6979,7 +6941,7 @@ impl Application {
         let dialog = self.prepare_dialog();
         #[cfg(test)]
         let scene_ns = crate::frame_elapsed(scene_started);
-        let candidate = self.presentation_candidate(workspace.as_deref());
+        let candidate = self.presentation_candidate();
         // The frame drawn now carries its own hover, so output does not blink the highlight.
         let _hover_changed = self.hover_link(unshifted, workspace.as_deref());
         let shown = self
@@ -7212,7 +7174,6 @@ impl Application {
             self.presentation.popup_close = None;
         }
         PendingClose::on_window(&mut self.pending_close, &event);
-        let hosted = self.window.as_ref().is_some();
         let dialog_open = self.dialog_open();
         let presentation_current = self.presentation.has_presented_geometry();
         let presented_revision = self.presentation.presented_revision();
@@ -7225,14 +7186,11 @@ impl Application {
             let outside_menu = window_menu_scene.as_ref().is_some_and(|(_, bounds)| {
                 !bounds.contains(self.cursor.x as f32, self.cursor.y as f32)
             });
-            let target = window_menu_scene
-                .as_ref()
-                .filter(|_| hosted || presentation_current)
-                .and_then(|(dialog, _)| {
-                    dialog
-                        .menu_target_at(self.cursor.x as f32, self.cursor.y as f32)
-                        .cloned()
-                });
+            let target = window_menu_scene.as_ref().and_then(|(dialog, _)| {
+                dialog
+                    .menu_target_at(self.cursor.x as f32, self.cursor.y as f32)
+                    .cloned()
+            });
             if self.handle_window_menu_button(*button, *state, outside_menu, target) {
                 return;
             }
@@ -7248,7 +7206,6 @@ impl Application {
                 self.native_requests.exit = true;
             }
             WindowEvent::Resized(size) => {
-                self.next_animation = None;
                 self.input.reset_scroll();
                 self.terminal
                     .terminal_scroll
@@ -7259,14 +7216,12 @@ impl Application {
                 self.reveal_workspace_selection();
                 self.attention_inbox.reveal = self.attention_inbox.open;
                 self.presentation.withdraw();
-                trace_resized(hosted, size, self.presentation.generation);
                 self.send_resize();
                 self.refresh_client_view();
             }
             WindowEvent::Occluded(occluded) => {
                 self.window_occluded = occluded;
                 self.next_gpu = None;
-                self.next_animation = None;
                 self.terminal
                     .terminal_scroll
                     .cancel(&mut self.terminal.pending_viewport);
@@ -7337,7 +7292,6 @@ impl Application {
             }
             WindowEvent::Focused(focused) => {
                 self.window_focused = focused;
-                self.next_animation = None;
                 self.terminal
                     .terminal_scroll
                     .cancel(&mut self.terminal.pending_viewport);
@@ -7379,7 +7333,7 @@ impl Application {
                 let workspace = self.workspace_scene();
                 let scrollback_rect = self.scrollback_rect(workspace.as_deref());
                 let state = self.window.as_ref().expect("native event has a window");
-                let screen = state.grid_screen(workspace.as_deref());
+                let screen = state.grid_screen();
                 let chrome_at = |position: PhysicalPosition<f64>| {
                     workspace.as_deref().and_then(|scene| {
                         state
@@ -7446,7 +7400,7 @@ impl Application {
                         self.terminal.pending_viewport,
                     );
                 } else if presented_revision.is_some()
-                    && state.native.terminal_pointer(position, screen)
+                    && state.native.terminal_pointer(position)
                     && workspace.as_deref().is_none_or(|workspace| {
                         matches!(
                             state.native.workspace_hit(
@@ -7531,10 +7485,10 @@ impl Application {
                     return;
                 }
                 let workspace = self.workspace_scene();
-                let candidate = self.presentation_candidate(workspace.as_deref());
+                let candidate = self.presentation_candidate();
                 let scrollback_rect = self.scrollback_rect(workspace.as_deref());
                 let state = self.window.as_mut().expect("native event has a window");
-                let screen = state.grid_screen(workspace.as_deref());
+                let screen = state.grid_screen();
                 if button_state == ElementState::Pressed {
                     let scrolling = self
                         .terminal
@@ -7569,7 +7523,7 @@ impl Application {
                     }
                 }
                 let metrics = state.renderer.metrics();
-                let terminal_pointer = state.native.terminal_pointer(self.cursor, screen);
+                let terminal_pointer = state.native.terminal_pointer(self.cursor);
                 if button == MouseButton::Left && button_state == ElementState::Pressed {
                     self.header_press = None;
                 }
@@ -7731,17 +7685,15 @@ impl Application {
                     workspace.is_some(),
                     matches!(hit, Some(WorkspaceHit::Terminal)),
                     button_state,
-                    presentation_current
-                        || !hosted && button == MouseButton::Left && candidate.revision.is_some(),
+                    presentation_current,
                 ) {
                     if button_state == ElementState::Pressed {
                         bench_trace("input_rejected", "non-terminal-or-unpublished-geometry");
                     }
                     return;
                 }
-                if hosted
-                    && (presented_revision.is_none() && !self.input.is_selecting()
-                        || button_state == ElementState::Pressed && !terminal_pointer)
+                if presented_revision.is_none() && !self.input.is_selecting()
+                    || button_state == ElementState::Pressed && !terminal_pointer
                 {
                     if button_state == ElementState::Released {
                         self.input.commit_mouse_button(button_state, button);
@@ -7784,7 +7736,6 @@ impl Application {
                 self.terminal.scrollback_press = None;
                 let workspace = self.workspace_scene();
                 let state = self.window.as_mut().expect("native event has a window");
-                let screen = state.grid_screen(workspace.as_deref());
                 let metrics = state.renderer.metrics();
                 let hit = workspace.as_deref().and_then(|workspace| {
                     state.native.workspace_hit(
@@ -7807,7 +7758,7 @@ impl Application {
                     }
                 }
                 if chrome_drawn
-                    && (!hosted || presentation_current)
+                    && presentation_current
                     && let Some(scroll) = workspace
                         .as_ref()
                         .and_then(|scene| sidebar_wheel(scene, self.cursor, delta, metrics))
@@ -7843,9 +7794,7 @@ impl Application {
                 if workspace.is_some() && !matches!(hit, Some(WorkspaceHit::Terminal)) {
                     return;
                 }
-                if presented_revision.is_none()
-                    || !state.native.terminal_pointer(self.cursor, screen)
-                {
+                if presented_revision.is_none() || !state.native.terminal_pointer(self.cursor) {
                     return;
                 }
                 let _ = move_terminal_pointer(&mut self.input, self.cursor, workspace.as_deref());
@@ -7933,11 +7882,8 @@ impl Application {
             UserEvent::Exit => {
                 self.native_requests.exit = true;
             }
-            UserEvent::Present => {
-                if present_admitted(self.window_focused, self.window.is_some()) {
-                    self.native_requests.present = true;
-                }
-            }
+            // The control thread handles Present itself (`Control::control`, VEN-C14).
+            UserEvent::Present => {}
             UserEvent::Transport => self.drain_transport_events(&mut native),
             UserEvent::Workspace => {
                 let events = self.drain_workspace_events();
@@ -8225,24 +8171,6 @@ fn update_spinner(spinning: bool, deadline: &mut Option<Instant>, now: Instant) 
 
 fn cursor_animation_allowed(focused: bool, occluded: bool) -> bool {
     focused && !occluded
-}
-
-#[cfg(test)]
-fn update_animation_deadline(
-    active: bool,
-    allowed: bool,
-    deadline: &mut Option<Instant>,
-    now: Instant,
-) -> bool {
-    if !active || !allowed {
-        *deadline = None;
-    } else if deadline.is_none() {
-        *deadline = Some(now + ANIMATION_FRAME_INTERVAL);
-    } else if deadline.is_some_and(|next| now >= next) {
-        *deadline = Some(now + ANIMATION_FRAME_INTERVAL);
-        return true;
-    }
-    false
 }
 
 fn retry_is_allowed(
@@ -9361,7 +9289,7 @@ impl Drop for FocusReporter {
 
 impl FocusMailbox {
     fn lock(&self) -> MutexGuard<'_, PendingFocus> {
-        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock(&self.pending)
     }
 
     /// Waits for the next focus to send; none once the reporter is gone.

@@ -27,7 +27,7 @@ use std::{
     ops::{Range, RangeInclusive},
     os::unix::ffi::OsStrExt,
     path::Path,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
 };
 use winit::dpi::PhysicalSize;
 
@@ -3450,9 +3450,7 @@ impl Eq for QuotaPaceHistory {}
 
 impl QuotaPaceHistory {
     pub(crate) fn time_changed(&self, now: Option<&jiff::Zoned>) -> bool {
-        self.rendered
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        crate::lock(&self.rendered)
             .iter()
             .any(|((provider, _, _, window, _, before), _)| {
                 *before != quota_time(*provider, window.as_ref(), now)
@@ -4153,12 +4151,7 @@ impl WorkspaceScene {
         );
         let google_markers = google_scope_markers(bar.items);
         let google_markers = &google_markers;
-        let quota_cache = bar.quota_pace.map(|history| {
-            history
-                .rendered
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-        });
+        let quota_cache = bar.quota_pace.map(|history| crate::lock(&history.rendered));
         let mut rendered = Vec::new();
         let mut text = |provider, state, observed_at, window: Option<&QuotaWindow>, rebase| {
             let build = || quota_text(provider, state, observed_at, window, rebase, bar.now);

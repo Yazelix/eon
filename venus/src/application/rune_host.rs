@@ -218,7 +218,7 @@ impl<L: Lane> Control<L> {
     }
 
     fn lane(&self) -> std::sync::MutexGuard<'_, Option<L>> {
-        self.lane.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock(&self.lane)
     }
 
     /// The session window's lane, from Rune's `on_window`. Requests sent on a Rune handle before
@@ -566,8 +566,6 @@ impl Host {
     fn apply(&mut self, request: NativeRequest) {
         match request {
             // Rune makes its window when it runs.
-            // Present comes from the control thread, never from Application's queue here.
-            NativeRequest::Present => {}
             NativeRequest::Redraw => {
                 if let Some(window) = self.rune_window() {
                     window.request_redraw();
@@ -1084,7 +1082,8 @@ impl Host {
         let failed = !self.begin();
         let finish = failed || changed;
         if let WindowEvent::Resized(s) = *event {
-            super::trace_resized(false, s, self.app.presentation.generation);
+            let g = self.app.presentation.generation;
+            bench_trace("resized", format_args!("{}x{} g={g}", s.width, s.height));
         }
         let outcome = match (self.raw != raw, applied && !failed && kind != Kind::Moved) {
             (true, _) => Effect::Productive,
