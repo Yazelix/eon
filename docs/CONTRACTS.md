@@ -1647,7 +1647,14 @@ names its socket. CLI JSON names a session `session` and a terminal
   - Eon Runtime commands, `eon doctor`, and `eon import nova` emit
     `{"schema_version":1,"error":{"code":...,"detail":...}}` with no stderr,
     or their documented richer versioned root carrying `error: {code, detail}`
-    (`column close`, `pane send` partial failure, `config check`, `import nova`);
+    (`column close`, `config check`, `import nova`);
+  - `eon pane send` emits
+    `{"schema_version":1,"delivery_uncertain":BOOL,"error":{"code":...,"detail":...}}`
+    for send-specific failures with zero acknowledgments. On partial failure
+    the versioned progress root carries both `delivery_uncertain` and
+    `error` alongside the target and progress fields (EON-C36). Parser,
+    selector and stdin I/O failures use the generic EON-C10 error object.
+    Each of these complete JSON errors leaves stderr empty;
   - Bulk Stop (`eon window stop ID|default|previous|all --json` and
     `eon quit --all --json`) uses the top-level error for syntax, unresolved
     targets and caller failures. Window and generation failures use
@@ -7210,6 +7217,10 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   by `eon-30skm` (S2): the target names its `session`; `eon session --json`.
   Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
   by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-12-07 by `eon-jp8kd`. Owner Lucca scoped it on 2026-12-06
+  in pre-beta breaking-change audit `eon-g2x6p` SHOULD #7. Agents can identify
+  when a retry may duplicate input. Estimated net cost is 38 Rust production,
+  91 Rust test, 8 fixture and 18 documentation lines.
 - **Consumer:** An agent or script running as the person's user, in an Eon
   terminal or outside one.
 - **Trigger:**
@@ -7281,8 +7292,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   - On success the command exits 0. JSON carries:
     - the target: `session`, `tab`, `pane` or `popup`, and `terminal`;
     - `caller`, `generation` and `window`, as EON-C35;
-    - `bytes`: TEXT's length, 0 when no TEXT was sent;
-    - `bracketed`: a bool, null when no TEXT was sent;
+    - `bytes`: the acknowledged TEXT's length, or 0;
+    - `bracketed`: a bool, null without acknowledged TEXT;
     - `enter`: true when `--enter` was acknowledged, false when `--enter`
       was not given or was not acknowledged (including a post-dispatch
       uncertain failure);
@@ -7290,7 +7301,11 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
       given. An acknowledged key request means Orbit accepted it into its
       ordered PTY write path (its encoding may be empty in the active
       keyboard mode, and its bytes may still wait in Orbit's PTY write
-      queue, which discards queued bytes if the PTY closes).
+      queue, which discards queued bytes if the PTY closes);
+    - `delivery_uncertain: false` when every operation was acknowledged. On
+      failure, false requires proof that the failed operation sent nothing.
+      Any ambiguity yields true. EON-C11 Routing keeps the selected
+      launcher's output. Without a complete reply, delivery may be unknown.
   - `[agents] terminal_access`
     ([Configuration](CONFIGURATION.md#configuration-behavior)) governs it:
     `"window"` allows it; `"none"` refuses every send (including `--key`)
@@ -7302,14 +7317,14 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   - Structured command failures before any request is acknowledged (exit 2
     codes `invalid-text`, `invalid-key`, `input-too-large`, `unread-stdin`
     and `malformed-action`, plus exit 1, 3, 4 and 5 failures) emit the
-    EON-C10 error JSON object `{"schema_version":1,"error":{"code":...,"detail":...}}` on
-    stdout when `--json` is given (without `keys: 0`). In this build, CLI
-    parser usage errors (none of TEXT, `--enter` or `--key`, missing `--key`
-    operand, combining `--key` with TEXT, `--stdin` or `--enter`, or other
-    invalid arguments) also emit that EON-C10 JSON error (`invalid-arguments`,
-    exit 2) once `--json` is recognized under EON-C10; a reachable older EONW
-    v50 launcher rejecting `--key` after EON-C11 Routing retains plain-text
-    stderr exit 2 and writes no JSON.
+    send-specific EON-C10 JSON object on stdout with `--json`. It carries
+    `schema_version: 1`, `delivery_uncertain` and `error: {code, detail}` only.
+    This covers validation, target, refusal (including exit 5 `person-typing`)
+    and transport failures. CLI parser and selector errors (`invalid-arguments`,
+    exit 2) and failures reading `--stdin` (`command-failed`, exit 1) use
+    the generic EON-C10 error object once `--json` is recognized. An older v50
+    launcher rejecting `--key` after EON-C11 Routing keeps its usage exit 2
+    and writes no JSON.
   - Exit 2, with nothing submitted:
     - `invalid-text`: TEXT is not UTF-8, or contains ESC, another C0 control
       except tab, line feed and carriage return, DEL, or a C1 control. Eon
@@ -7338,10 +7353,10 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
       before Orbit, writing nothing;
     - `terminal-ended`: the terminal has exited, its PTY has closed (even
       while the child and Orbit management lease remain live), or its Orbit
-      management lease closed. When refused before sending or by Orbit's
-      stopped reply, nothing is queued or written. When Orbit returns an
-      explicit closed-PTY refusal (`Refusal::Closed`), nothing is queued or
-      written, and `detail` reports that the terminal's PTY is closed without
+      management lease closed. A confirmed pre-send refusal writes nothing.
+      A stop tombstone in place of the reply or a legacy ended reply without
+      pre-send evidence leaves delivery uncertain. An explicit closed-PTY
+      refusal (`Refusal::Closed`) writes nothing and reports PTY closure without
       claiming child exit or lease closure. When the lease closes before the
       complete ORBM request frame is written (while draining a prior request
       or with drainer remaining bytes nonempty), nothing is queued or written
@@ -7359,12 +7374,11 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
       Runtime's local lease drainer failed before returning a usable reply
       (`detail` reports uncertain delivery without attributing a lease closure
       to Orbit);
-    - `unrepresentable-state`: a complete EONW request received a valid but
-      unexpected response (`detail` reports that the request was sent to the
-      supervisor and delivery is uncertain).
+    - `unrepresentable-state`: the supervisor could not encode the result or
+      returned an unexpected result type after the complete EONW request.
   - Exit 5: `person-typing`, refused by Orbit before any PTY write (writes
     nothing). This applies to a refused paste, to Enter alone, or to the
-    first `--key` (error-only JSON when `--json` is given).
+    first `--key` (zero acknowledgments, `delivery_uncertain: false` in JSON).
   - Exit 1 also when the paste succeeds and the Enter then fails, or when
     `k >= 1` `--key` requests have been acknowledged and key `k + 1` fails
     (including `person-typing`, `window-unfocused`, `terminal-unfocused`,
@@ -7374,42 +7388,41 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     carries `enter: false` (meaning Enter was not acknowledged, not a
     guarantee that Enter never arrived on a post-dispatch uncertain failure)
     or `keys: k` (count of acknowledged key requests, for `--key`) plus
-    `error`. A confirmed refusal or incomplete send on Enter or key `k + 1`
-    (Supervisor refusal before Orbit, pre-dispatch `terminal-ended`,
-    pre-connect or incomplete-write `supervisor-unavailable`, incompatible
-    EONW version, pre-send drainer-start or prior-request drain failure,
-    incomplete ORBM request write before lease close, or an explicit Orbit
-    refusal or stopped reply before any PTY write such as `person-typing`,
+    `error` and `delivery_uncertain`. A confirmed refusal or incomplete send
+    on Enter or key `k + 1` (supervisor refusal before Orbit, pre-send
+    `terminal-ended`, pre-connect or incomplete-write `supervisor-unavailable`,
+    pre-send drainer-start or prior-request drain failure, incomplete ORBM
+    write, or an explicit Orbit refusal before any PTY write such as `person-typing`,
     `InputFull`, `Busy` or closed-PTY refusal, which reports that the PTY is
     closed without claiming child exit or lease closure) confirms that
-    operation wrote nothing; human stderr keeps `the text was pasted; Enter
-    was not sent` for paste+Enter and reports key `k + 1` was not sent for
-    `--key`. A post-dispatch failure where an in-flight or complete request
-    lacked a usable reply across either reply boundary — ORBM 2 s timeout,
+    operation wrote nothing (`delivery_uncertain: false`). Human stderr
+    keeps `the text was pasted; Enter was not sent` for paste+Enter and says
+    key `k + 1` was not sent for `--key`. A post-dispatch failure where an
+    in-flight or complete request lacked a usable reply across either boundary
+    — ORBM 2 s timeout,
     invalid/wrong reply or local lease-drainer failure (`terminal-unavailable`,
     without attributing a lease closure to Orbit on drainer failure), ORBM
     lease close after the complete request frame was written
     (`terminal-ended`, describing the lease closing without claiming child
-    exit), lost, corrupt or timed-out EONW reply after a complete request
-    write (`supervisor-unavailable`), or a valid but unexpected EONW response
-    (`unrepresentable-state`) — leaves that operation's delivery uncertain
-    (`enter: false` for paste+Enter, not
-    counted in `keys` for `--key`), carrying dispatch uncertainty in JSON
-    `error.detail` and reporting uncertain delivery on stderr (never
-    claiming `Enter was not sent` or `was not sent`), guaranteeing only that
-    keys strictly after key `k + 1` were never submitted. Earlier
+    exit), an unpaired stop tombstone or legacy ended reply without pre-send
+    evidence, a lost, corrupt, wrong-version or timed-out reply after a
+    complete EONW send write, or an unrepresentable EONW result — leaves
+    delivery uncertain (`enter: false` for paste+Enter, excluded from `keys`
+    for `--key`). JSON carries `delivery_uncertain: true`. Human stderr also
+    reports uncertain delivery. Keys after `k + 1` were never submitted. Earlier
     acknowledged input may already have reached the program (or wait in
     Orbit's PTY write queue, which discards queued bytes on close, or have
     had an empty key encoding); retrying the whole command may duplicate
-    earlier input.
-  - Exit 3: a missing or stale target, generation or window.
-  - Exit 4: a missing supervisor (`missing-supervisor`, nothing submitted) or
-    an unreachable supervisor, including one that speaks another EONW version
-    when EON-C11 Routing cannot execute its recorded build, an incomplete
-    EONW request write (nothing dispatched), or a lost, corrupt or timed-out
-    EONW reply after a complete request frame was written
-    (`supervisor-unavailable`; only once the complete request frame is
-    written does `detail` report that delivery is uncertain).
+    earlier input. Inspect the terminal before retrying uncertain input.
+    `eon-36k23` owns any future replay-key guarantee.
+  - Exit 3: a missing or stale target or window.
+  - Exit 4: `missing-supervisor` or `supervisor-unavailable`. Discovery runs
+    before the first send. A routing marker whose generation disappeared or
+    an incompatible EONW version that EON-C11 Routing cannot resolve returns
+    `supervisor-unavailable` with `delivery_uncertain: false`. A failed connect
+    or incomplete send write also sends nothing. A lost, corrupt, wrong-version
+    or timed-out reply after a complete EONW send write yields
+    `supervisor-unavailable` with `delivery_uncertain: true`.
   - No failure changes focus or session state.
 - **Owner:**
   - Eon Runtime: policy, TEXT and `--key` validation, target resolution, the

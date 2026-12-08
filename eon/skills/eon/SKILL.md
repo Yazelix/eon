@@ -270,8 +270,9 @@ for long material, write a file and send its path. A line break never submits,
 and Eon refuses control characters (`invalid-text`), more than 64 KiB
 (`input-too-large`) and, when the program lacks bracketed paste, line breaks
 (`unbracketed-newline`); nothing is sent then. With `enter: false` and exit 1,
-the text arrived but Enter did not, including when the error is `person-typing`.
-Do not resend the text; later send `--enter` alone. Send only what the person
+the text arrived: never resend it. `delivery_uncertain: false` means Enter was
+not sent (also for `person-typing`), so later send `--enter` alone; `true`
+means it may have arrived, so read the pane first. Send only what the person
 asked for, and read the pane again to see the result.
 
 To answer a prompt that needs keys, such as a menu, run

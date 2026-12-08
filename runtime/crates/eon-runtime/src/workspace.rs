@@ -3793,19 +3793,27 @@ pub(crate) fn terminal_editing_json(editing: &Editing) -> impl Serialize {
 /// `eon pane send --json` without the generation and window the CLI puts in
 /// front (EON-C36): what reached the target, `keys` acknowledged `--key`
 /// requests, and the failure of the Enter after the paste or of the key after
-/// `keys`. No bytes means no paste, so `bracketed` is null.
+/// `keys` with whether that one may have arrived. No bytes means no paste, so
+/// `bracketed` is null.
 pub(crate) fn terminal_sent_json<'a>(
     sent: &'a Sent,
     bytes: usize,
     enter: bool,
     keys: usize,
-    error: Option<&'a Failure>,
+    failed: Option<&'a (Failure, bool)>,
 ) -> impl Serialize {
     object! {
         #[serde(flatten)] target: terminal_json(&sent.target, sent.caller.as_ref()),
         bytes, bracketed: (bytes != 0).then_some(sent.bracketed), enter, keys,
-        #[serde(flatten)] error: error.map(|error| object! { error: failure_object(error) }),
+        delivery_uncertain: failed.is_some_and(|(_, uncertain)| *uncertain),
+        #[serde(flatten)] error: failed.map(|(error, _)| object! { error: failure_object(error) }),
     }
+}
+
+/// `eon pane send --json` when nothing was acknowledged (EON-C36): the error,
+/// and whether the failed operation may have been delivered all the same.
+pub(crate) fn send_failure_json(failure: &Failure, delivery_uncertain: bool) -> String {
+    json_line(&object! { schema_version: 1, delivery_uncertain, error: failure_object(failure) })
 }
 
 /// A target's `session`, `tab`, `pane`, `popup` and `terminal`, then the
@@ -6892,28 +6900,42 @@ pub(crate) mod tests {
         };
         let target = "\"session\":\"s2\",\"tab\":\"t3\",\"pane\":\"p4\",\"popup\":null,\
                       \"terminal\":\"terminal-5\",\"caller\":null";
-        let json = |bytes, enter, keys, error| {
-            json_line(&super::terminal_sent_json(&sent, bytes, enter, keys, error))
+        let json = |bytes, enter, keys, fail: Option<&(Failure, bool)>| {
+            json_line(&super::terminal_sent_json(&sent, bytes, enter, keys, fail))
         };
+        let outcome = |uncertain: bool| format!("\"delivery_uncertain\":{uncertain}");
         assert_eq!(
             json(0, true, 0, None),
-            format!("{{{target},\"bytes\":0,\"bracketed\":null,\"enter\":true,\"keys\":0}}\n")
+            format!(
+                "{{{target},\"bytes\":0,\"bracketed\":null,\"enter\":true,\"keys\":0,{}}}\n",
+                outcome(false)
+            )
         );
         let failure = crate::control::failure("terminal-ended", "terminal \"x\" has ended");
         let error = r#""error":{"code":"terminal-ended","detail":"terminal \"x\" has ended"}"#;
-        assert_eq!(
-            json(5, false, 0, Some(&failure)),
-            format!(
-                "{{{target},\"bytes\":5,\"bracketed\":false,\"enter\":false,\"keys\":0,{error}}}\n"
-            )
-        );
-        // Keys after the first failed: one was acknowledged.
-        assert_eq!(
-            json(0, false, 1, Some(&failure)),
-            format!(
-                "{{{target},\"bytes\":0,\"bracketed\":null,\"enter\":false,\"keys\":1,{error}}}\n"
-            )
-        );
+        // The Enter after a paste failed, and may have arrived or did not.
+        for uncertain in [true, false] {
+            let failed = (failure.clone(), uncertain);
+            let outcome = format!("{},{error}", outcome(uncertain));
+            assert_eq!(
+                json(5, false, 0, Some(&failed)),
+                format!(
+                    "{{{target},\"bytes\":5,\"bracketed\":false,\"enter\":false,\"keys\":0,{outcome}}}\n"
+                )
+            );
+            // Keys after the first failed: one was acknowledged.
+            assert_eq!(
+                json(0, false, 1, Some(&failed)),
+                format!(
+                    "{{{target},\"bytes\":0,\"bracketed\":null,\"enter\":false,\"keys\":1,{outcome}}}\n"
+                )
+            );
+            // Nothing was acknowledged: the error and the outcome alone.
+            assert_eq!(
+                super::send_failure_json(&failure, uncertain),
+                format!("{{\"schema_version\":1,{outcome}}}\n")
+            );
+        }
     }
 
     #[test]

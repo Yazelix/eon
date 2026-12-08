@@ -5116,10 +5116,7 @@ fn edit_terminal_history(
         .iter_mut()
         .find(|session| session.id == target.terminal)
     else {
-        return Err(failure(
-            "terminal-ended",
-            format!("terminal {} has ended", target.terminal),
-        ));
+        return Err(sessions::ended(&target.terminal, false));
     };
     let history = sessions::read_history(session, &state.log)?;
     let (TargetId::Pane(source) | TargetId::Popup(source)) = &target.id;
@@ -5374,10 +5371,8 @@ fn terminal_access(request: Request, state: &mut SupervisorState) -> Result<Resp
         .iter_mut()
         .find(|session| session.id == target.terminal)
     else {
-        return Err(failure(
-            "terminal-ended",
-            format!("terminal {} has ended", target.terminal),
-        ));
+        let unsent = matches!(operation, Operation::Send(..));
+        return Err(sessions::ended(&target.terminal, unsent));
     };
     let screen = |screen| match screen {
         OrbitScreen::Primary => Screen::Primary,
@@ -9773,6 +9768,27 @@ mod tests {
         );
         state.sessions.push(popup);
         peer
+    }
+
+    /// EON-C36: a send to a pane whose terminal no longer runs is refused
+    /// before Orbit, and its failure proves that nothing was sent.
+    #[test]
+    fn missing_running_session_confirms_no_terminal_send() {
+        use eon_workspace_protocol::v51::{SendTarget, TerminalInput};
+        let root = TempDir::new();
+        let (mut state, _peer, pane) = leased_window(&root);
+        state.sessions.clear();
+        let action = Action::SendTerminal {
+            target: SendTarget::Id(pane),
+            input: TerminalInput::Enter,
+            force: true,
+        };
+        let (id, caller) = ("send".into(), None);
+        let request = super::Request { id, caller, action };
+        let failure = super::terminal_access(request, &mut state).unwrap_err();
+        assert_eq!(failure.code, "terminal-ended", "{failure:?}");
+        assert!(failure.detail.ends_with("has ended; nothing was sent"));
+        assert!(!sessions::delivery_uncertain(&failure), "{failure:?}");
     }
 
     #[test]

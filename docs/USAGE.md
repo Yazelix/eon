@@ -1804,11 +1804,14 @@ A send refuses, with nothing sent:
 
 It also exits 1 with `terminal-ended` once the program has exited, and with
 `terminal-unavailable` when the terminal's Orbit refuses or does not answer
-within 2 s. A send that timed out may still arrive. When the paste lands and
-the Enter then fails, the command exits 1, the text stays in the program, and
-the JSON reply carries `enter: false` and the Enter's `error`, including
-`person-typing`. Do not retry the paste: it would duplicate the text. An unknown
-target exits 3 (`unknown-target`).
+within 2 s. The JSON reply carries `delivery_uncertain`: `false` on success
+and when the paste, Enter or key that failed sent nothing, `true` when it may
+have arrived, as after a timeout or a lost reply; read the pane before sending
+it again. Usage errors and a failed `--stdin` read carry `error` alone. When
+the paste lands and the Enter then fails, the command exits 1, the text stays
+in the program, and the reply carries `enter: false` and the Enter's `error`,
+including `person-typing`. Do not retry the paste: it would duplicate the
+text. An unknown target exits 3 (`unknown-target`).
 
 ### Sending keys
 
@@ -1841,8 +1844,8 @@ Every KEY is checked before the first is sent: an invalid one exits 2 with
 for `focused`, every key after the first needs the same focused terminal. The
 JSON reply adds `keys`, the number of keys Orbit accepted. If a later key
 fails, the command stops, sends no further key and exits 1 with `keys` and the
-`error`; when the failure left that key's delivery uncertain, `error.detail`
-says so. Key transport is not trust: never use it, or `--enter`, to accept a
+`error`; `delivery_uncertain` says whether that key may have arrived all the
+same. Key transport is not trust: never use it, or `--enter`, to accept a
 folder-trust or approval prompt on a person's behalf.
 
 A loop that presses Enter in several panes can hand `eon` its own input: a

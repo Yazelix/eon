@@ -316,10 +316,11 @@ fn send_prepared_action(
 ) -> Result<ControlResponse, EndpointFailure> {
     let deadline = deadline.unwrap_or_else(|| Instant::now() + timeout);
     write_until(&mut stream, &request, deadline)?;
-    // A supervisor carries out only a whole frame of its own version, so a
-    // failure from here on may follow the request's effect.
+    // A supervisor carries out only a whole frame, so a failure from here on
+    // may follow the request's effect: a reply in another version does not
+    // say the request was refused.
     read_response(stream, lifecycle, deadline).map_err(|mut error| {
-        error.dispatched = error.kind != EndpointFailureKind::Incompatible;
+        error.dispatched = true;
         error
     })
 }
@@ -1624,8 +1625,8 @@ mod tests {
         }
     }
 
-    /// EON-C36: only a failure after the whole request was written may follow
-    /// its effect; an unwritten request or a refused version never does.
+    /// EON-C36: a failure after the whole request was written may follow its
+    /// effect, whatever the reply; an unwritten request never does.
     #[test]
     fn a_failure_is_dispatched_only_after_the_whole_request_is_written() {
         let request = || {
@@ -1667,7 +1668,7 @@ mod tests {
                 super::EndpointFailureKind::Corrupt
             };
             assert_eq!(failure.kind, expected_kind, "{}", failure.detail);
-            assert_eq!(failure.dispatched, !incompatible, "{}", failure.detail);
+            assert!(failure.dispatched, "{}", failure.detail);
         }
     }
 

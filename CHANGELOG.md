@@ -10,6 +10,9 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- `eon pane send --json` replies carry `delivery_uncertain`: `true` when the
+  paste, Enter or key that failed may have arrived all the same, so read the
+  pane before retrying; `false` otherwise (`eon-jp8kd`, EON-C36).
 - Action needed: in scripts that read `eon events --json`, rename these keys.
   Every frame gains `schema_version: 1`. In events, the ID strings `session`,
   `tab`, `pane` and `popup` become `session_id`, `tab_id`, `pane_id` and

@@ -1616,7 +1616,8 @@ fn terminal_request(
     let deadline = Instant::now() + TERMINAL_DEADLINE;
     loop {
         if session.is_finished() || session.stop_sent {
-            return Err(ended(session));
+            let unsent = matches!(message, ManagementClientMessage::Input { .. });
+            return Err(ended(&session.id, unsent));
         }
         match &mut session.request {
             None => break,
@@ -1674,10 +1675,10 @@ fn terminal_request(
     match management::decode_server_message(&reply) {
         // A stopped Orbit's unsolicited result (ORB-C12) came in the reply's
         // place; the EOF probe finds the lease closed after it.
-        Ok(ManagementServerMessage::Stopped(_)) => Err(ended(session)),
+        Ok(ManagementServerMessage::Stopped(_)) => Err(ended(&session.id, false)),
         Ok(ManagementServerMessage::Refused(Refusal::Closed)) => Err(failure(
             "terminal-ended",
-            format!("terminal {}'s PTY is closed; nothing was sent", session.id),
+            format!("terminal {}'s PTY is closed{NOTHING_SENT}", session.id),
         )),
         Ok(ManagementServerMessage::Refused(Refusal::UnbracketedNewline)) => Err(failure(
             "unbracketed-newline",
@@ -1718,10 +1719,13 @@ fn terminal_request(
     }
 }
 
-fn ended(session: &RunningSession) -> Failure {
+/// `terminal` has ended. `unsent` says a send was refused before Orbit had any
+/// of it; without that, an ended send's delivery stays open (EON-C36).
+pub(super) fn ended(terminal: &str, unsent: bool) -> Failure {
+    let unsent = if unsent { NOTHING_SENT } else { "" };
     failure(
         "terminal-ended",
-        format!("terminal {} has ended", session.id),
+        format!("terminal {terminal} has ended{unsent}"),
     )
 }
 
@@ -1747,7 +1751,7 @@ fn await_reply(
             }
             ReplyProgress::WouldBlock => {
                 let detail = match input {
-                    true => "Orbit did not answer within 2 s; the input may still arrive",
+                    true => MAY_ARRIVE,
                     false => "Orbit did not answer within 2 s",
                 };
                 return Err(unavailable(session, detail));
@@ -1797,6 +1801,10 @@ const DRAIN_FAILED: &str =
     "the local lease reader failed while draining a previous request; nothing was sent";
 /// How a failure says Orbit may have taken input that it did not answer.
 const MAY_BE_DELIVERED: &str = "the input may have been delivered";
+/// How a failure says Orbit may yet take the input it has not answered.
+const MAY_ARRIVE: &str = "Orbit did not answer within 2 s; the input may still arrive";
+/// How a failure ends when it proves that the send wrote nothing.
+const NOTHING_SENT: &str = "; nothing was sent";
 
 /// Whether `send_input` failed only for now: a person is typing in the
 /// terminal, or its input queue is full. Nothing was written.
@@ -1804,10 +1812,37 @@ pub(super) fn input_refused_for_now(failure: &Failure) -> bool {
     failure.code == "person-typing" || failure.detail.ends_with(INPUT_FULL)
 }
 
-/// Whether a failed send may still have delivered its input: Orbit took the
-/// whole request but no usable reply came (EON-C36).
+/// Whether a failed send may still have delivered its input (EON-C36). Only
+/// proof that nothing was sent says no: an ended terminal that says so (a
+/// stop tombstone in the reply's place and an older supervisor's reply do
+/// not), an unavailable one whose reply was not lost, or a known refusal.
 pub(super) fn delivery_uncertain(failure: &Failure) -> bool {
-    failure.detail.ends_with(MAY_BE_DELIVERED) || failure.detail.ends_with("may still arrive")
+    let detail = &failure.detail;
+    match failure.code.as_str() {
+        "terminal-ended" => !detail.ends_with(NOTHING_SENT),
+        "terminal-unavailable" => {
+            detail.ends_with(MAY_BE_DELIVERED) || detail.ends_with(MAY_ARRIVE)
+        }
+        // Refusals that the supervisor or Orbit makes before any PTY write.
+        "malformed-action"
+        | "unsupported-version"
+        | "session-unavailable"
+        | "stop-incomplete"
+        | "terminal-access-off"
+        | "duplicate-request"
+        | "unknown-caller"
+        | "unknown-target"
+        | "supervisor-unavailable"
+        | "window-unfocused"
+        | "terminal-unfocused"
+        | "focus-changed"
+        | "person-typing"
+        | "unbracketed-newline"
+        | "invalid-key"
+        | "invalid-text" => false,
+        // Any other code, such as a result that could not be encoded.
+        _ => true,
+    }
 }
 
 /// How a failure says Orbit refused input because the PTY input queue is full.
@@ -5402,8 +5437,6 @@ pub(crate) mod tests {
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         let (mut session, peer, tombstone) =
             tombstoned_session(&root, 1, TerminationReason::NaturalExit);
-        let code =
-            |result: Result<bool, eon_workspace_protocol::v51::Failure>| result.unwrap_err().code;
         let paste = || LeaseInput::Paste("zq7".into());
 
         let orbit = answer(
@@ -5629,13 +5662,7 @@ pub(crate) mod tests {
             thread::sleep(Duration::from_millis(1));
         }
 
-        // A stopping or closed terminal has ended, and nothing is sent.
-        session.stop_sent = true;
-        assert_eq!(
-            code(super::send_input(&mut session, paste(), 2000, &log)),
-            "terminal-ended"
-        );
-        session.stop_sent = false;
+        // A closed terminal has ended.
         drop(late);
         drop(peer);
         assert_eq!(
@@ -5653,7 +5680,8 @@ pub(crate) mod tests {
     fn lease_failures_say_whether_the_input_was_sent() {
         let root = TempDir::new();
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
-        let (mut session, peer, _) = tombstoned_session(&root, 1, TerminationReason::NaturalExit);
+        let (mut session, peer, tombstone) =
+            tombstoned_session(&root, 1, TerminationReason::NaturalExit);
         let key = || LeaseInput::key(orbs::PhysicalKey::ARROW_LEFT, orbs::Modifiers::SHIFT);
         let expect = |failure: eon_workspace_protocol::v51::Failure, code, detail, uncertain| {
             assert_eq!(failure.code, code, "{failure:?}");
@@ -5691,6 +5719,22 @@ pub(crate) mod tests {
             expect(failure, code, detail, uncertain);
             orbit.join().unwrap();
         }
+        // A stop tombstone in the reply's place says nothing of the input; a
+        // terminal that is already stopping takes none, and says so.
+        let orbit = answer(&peer, vec![ManagementServerMessage::Stopped(tombstone)]);
+        let stopped = super::send_input(&mut session, key(), 0, &log).unwrap_err();
+        orbit.join().unwrap();
+        session.stop_sent = true;
+        let stopping = super::send_input(&mut session, key(), 0, &log).unwrap_err();
+        session.stop_sent = false;
+        for (failure, uncertain) in [(stopped, true), (stopping, false)] {
+            assert_eq!(failure.code, "terminal-ended", "{failure:?}");
+            let said = super::delivery_uncertain(&failure);
+            assert_eq!(said, uncertain, "{failure:?}");
+        }
+        // A code that Eon does not know proves nothing about the input.
+        let unknown = crate::control::failure("later-code", "refused");
+        assert!(super::delivery_uncertain(&unknown));
         // Orbit reads the whole request, then the lease closes.
         let orbit = {
             let mut peer = peer;

@@ -24674,6 +24674,7 @@ fn pane_send_keys_deliver_in_order_and_say_what_was_sent() {
         (&sent["generation"], sent.get("error")),
         (&id.as_str().into(), None)
     );
+    assert_eq!(sent["delivery_uncertain"], false, "{sent}");
     assert_eq!(
         keys,
         [
@@ -24715,6 +24716,9 @@ fn pane_send_keys_deliver_in_order_and_say_what_was_sent() {
     ] {
         let (output, keys) = send(&[], arguments);
         json_error(&output, code, 2);
+        let field = json(&output).get("delivery_uncertain").cloned();
+        let unsent = (code != "invalid-arguments").then_some(false.into());
+        assert_eq!(field, unsent, "{code}");
         assert!(keys.is_empty(), "{code}");
     }
     let (output, keys) = send(&[], &["p1"]);
@@ -24745,33 +24749,40 @@ fn pane_send_keys_deliver_in_order_and_say_what_was_sent() {
         .stdin(fs::File::open(&held_input).unwrap())
         .output()
         .unwrap();
-    assert_eq!(unread.status.code(), Some(2), "{unread:?}");
-    assert_eq!(json(&unread)["error"]["code"], "unread-stdin");
+    json_error(&unread, "unread-stdin", 2);
+    assert_eq!(json(&unread)["delivery_uncertain"], false, "{unread:?}");
     assert!(received.lock().unwrap().is_empty());
 
-    // A failed first key is the command's failure, with its own exit.
+    // A failed first key is the command's failure: a refusal sent nothing, any other may have.
     let typing = "a person is typing in terminal terminal-1; use --force";
     let first = ["focused", "--key", "a", "--key", "b", "--json"];
-    for (code, status) in [
-        ("person-typing", 5),
-        ("window-unfocused", 1),
-        ("terminal-unfocused", 1),
+    let ended = "terminal terminal-1 has ended";
+    for (code, scripted, status, uncertain) in [
+        ("person-typing", None, 5, false),
+        ("window-unfocused", None, 1, false),
+        ("terminal-unfocused", None, 1, false),
+        ("stop-incomplete", None, 1, false),
+        ("supervisor-unavailable", None, 4, false),
+        ("session-unavailable", None, 1, false),
+        ("duplicate-request", None, 1, false),
+        ("unknown-caller", None, 3, false),
+        ("terminal-ended", None, 1, true),
+        ("unrepresentable-state", None, 1, true),
+        ("unrepresentable-state", Some(Reply::Wrong), 1, true),
+        ("supervisor-unavailable", Some(Reply::Lost), 4, true),
     ] {
-        let detail = if code == "person-typing" {
-            typing
-        } else {
-            "not focused"
-        };
-        let (output, keys) = send(&[Reply::Fail(code, detail)], &first);
-        assert_eq!(output.status.code(), Some(status), "{output:?}");
-        let error =
-            serde_json::json!({"schema_version": 1, "error": {"code": code, "detail": detail}});
-        assert_eq!(json(&output), error);
+        let reply = scripted.unwrap_or(Reply::Fail(code, ended));
+        let (output, keys) = send(&[reply], &first);
+        json_error(&output, code, status);
+        let sent = json(&output);
+        assert_eq!(sent["delivery_uncertain"], uncertain, "{sent}");
+        assert_eq!(sent.as_object().unwrap().len(), 3, "{sent}");
+        assert!(scripted.is_some() || sent["error"]["detail"] == ended);
         assert_eq!(keys.len(), 1, "{code}");
     }
 
     // A failed later key: exit 1, one key sent, the third never submitted, and
-    // whether the second may have arrived, which these details carry.
+    // whether the second may have arrived.
     let uncertain_lease = "Orbit closed the management lease for terminal terminal-1 before \
                            replying; the input may have been delivered";
     for (reply, code, uncertain) in [
@@ -24828,11 +24839,7 @@ fn pane_send_keys_deliver_in_order_and_say_what_was_sent() {
             (&sent["keys"], &sent["error"]["code"]),
             (&1.into(), &code.into())
         );
-        let detail = sent["error"]["detail"].as_str().unwrap();
-        let may_have =
-            detail.ends_with("may have been delivered") || detail.ends_with("may still arrive");
-        assert_eq!(may_have, uncertain, "{detail}");
-        assert!(!detail.contains("has ended"), "{detail}");
+        assert_eq!(sent["delivery_uncertain"], uncertain, "{sent}");
         assert_eq!(keys.len(), 2, "{code}: the third key was submitted");
         let (human, keys) = send(&replies, &three);
         let next = match uncertain {
@@ -24861,10 +24868,13 @@ fn pane_send_keys_deliver_in_order_and_say_what_was_sent() {
         let replies = [Reply::Sent, Reply::Fail("terminal-unavailable", detail)];
         let (output, _) = send(&replies, &[&["p1", "--json"][..], &paste[1..]].concat());
         assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let sent = json(&output);
         assert_eq!(
-            (&json(&output)["enter"], &json(&output)["error"]["detail"]),
+            (&sent["enter"], &sent["error"]["detail"]),
             (&false.into(), &detail.into())
         );
+        assert_eq!(sent["bytes"], 2, "the paste stays acknowledged: {sent}");
+        assert_eq!(sent["delivery_uncertain"], detail == lost, "{sent}");
         let (human, keys) = send(&replies, &paste);
         assert!(
             String::from_utf8_lossy(&human.stderr).contains(said),
@@ -24910,7 +24920,15 @@ fn pane_send_pastes_then_waits_for_enter_and_exits_by_failure() {
             "bracketed": bracketed,
             "enter": enter,
             "keys": 0,
+            "delivery_uncertain": false,
         })
+    };
+    // A refused send that acknowledged nothing: its error, and that nothing was sent.
+    let unsent = |output: &Output, code: &str, status| {
+        json_error(output, code, status);
+        let root = json(output);
+        assert_eq!(root["delivery_uncertain"], false, "{root}");
+        assert_eq!(root.as_object().unwrap().len(), 3, "{root}");
     };
 
     let paste = run(&["pane", "send", "p1", "--json", "--", "echo hi"]);
@@ -25079,8 +25097,7 @@ fn pane_send_pastes_then_waits_for_enter_and_exits_by_failure() {
         for (case, output) in refused.iter().enumerate() {
             assert_eq!(output.status.code(), Some(2), "{case} {json}");
             let message = if json {
-                assert!(output.stderr.is_empty());
-                assert!(stdout(output).contains("\"code\":\"unread-stdin\""));
+                unsent(output, "unread-stdin", 2);
                 stdout(output).to_owned()
             } else {
                 assert!(output.stdout.is_empty());
@@ -25165,18 +25182,23 @@ fn pane_send_pastes_then_waits_for_enter_and_exits_by_failure() {
                     String::from_utf8_lossy(&output.stderr).starts_with(&format!("error {code}: ")),
                     "{arguments:?}"
                 ),
-                (Some(code), false) => assert!(
-                    stdout(&output).contains(&format!("\"code\":\"{code}\"")),
-                    "{arguments:?}"
-                ),
+                (Some(code), false) => unsent(&output, code, status),
                 (None, true) => assert!(output.stdout.is_empty(), "{arguments:?}"),
                 (None, false) => json_error(&output, "invalid-arguments", 2),
             }
         }
     }
     let missing = run(&["pane", "send", "p99", "--json", "--", "x"]);
-    assert_eq!(missing.status.code(), Some(3));
-    assert!(stdout(&missing).contains("\"code\":\"unknown-target\""));
+    unsent(&missing, "unknown-target", 3);
+    // A failed --stdin read, here of a directory, is the generic error: no delivery field.
+    let unreadable = eon(&root)
+        .args(["pane", "send", "p1", "--stdin", "--json"])
+        .stdin(fs::File::open(&root).unwrap())
+        .output()
+        .unwrap();
+    json_error(&unreadable, "command-failed", 1);
+    let error = stdout(&unreadable);
+    assert!(error.contains("cannot read stdin") && !error.contains("delivery"));
     // Orbit's refusals exit 1, with nothing sent.
     for (script, text, code) in [
         ("unbracketed", "a\nb", "unbracketed-newline"),
@@ -25188,11 +25210,7 @@ fn pane_send_pastes_then_waits_for_enter_and_exits_by_failure() {
         assert_eq!(human.status.code(), Some(1), "{script}");
         assert!(String::from_utf8_lossy(&human.stderr).starts_with(&format!("error {code}: ")));
         let output = run(&["pane", "send", "p1", "--enter", "--json", "--", text]);
-        assert_eq!(output.status.code(), Some(1), "{script}");
-        assert!(
-            stdout(&output).contains(&format!("\"code\":\"{code}\"")),
-            "{script}"
-        );
+        unsent(&output, code, 1);
     }
     assert_eq!(sent(), log);
     fs::write(root.join("orbit-reply"), "typing").unwrap();
@@ -25206,7 +25224,7 @@ fn pane_send_pastes_then_waits_for_enter_and_exits_by_failure() {
                     String::from_utf8_lossy(&output.stderr).starts_with("error person-typing: ")
                 );
             } else {
-                assert_eq!(json(&output)["error"]["code"], "person-typing");
+                unsent(&output, "person-typing", 5);
             }
         }
     }
@@ -25297,9 +25315,11 @@ fn pane_send_pastes_then_waits_for_enter_and_exits_by_failure() {
     assert_eq!(stable_workspace_json(&run(&["session", "--json"])), before);
     fs::write(&supervisor.stop, "").unwrap();
     wait_for_successful_exit(&mut supervisor.child);
-    let gone = run(&["pane", "send", "p1", "--json", "--", "x"]);
-    assert_eq!(gone.status.code(), Some(4));
-    assert!(stdout(&gone).contains("\"code\":\"missing-supervisor\""));
+    // A send, of an operand or of --stdin, that finds no supervisor sent nothing.
+    for text in [&["--json", "--", "x"][..], &["--stdin", "--json"]] {
+        let gone = run(&[&["pane", "send", "p1"][..], text].concat());
+        unsent(&gone, "missing-supervisor", 4);
+    }
     fs::remove_dir_all(&root).unwrap();
 
     let off = temporary_directory();
@@ -25311,8 +25331,7 @@ fn pane_send_pastes_then_waits_for_enter_and_exits_by_failure() {
         ])
         .output()
         .unwrap();
-    assert_eq!(refused.status.code(), Some(1));
-    assert!(stdout(&refused).contains("\"code\":\"terminal-access-off\""));
+    unsent(&refused, "terminal-access-off", 1);
     assert!(!off.join("input.log").exists());
     fs::write(&supervisor.stop, "").unwrap();
     wait_for_successful_exit(&mut supervisor.child);

@@ -5,7 +5,6 @@
 # They require every entry and accept additions.
 # An entry leaves only in the release that removes it after a Deprecated:
 # release and at least 60 days (the EON-C37 deprecation rule).
-# Sections added by sibling beads before v0.2.0: [json] entries (eon-jp8kd).
 # Preview commands (agent, anima, import nova) and preview keys (anima.*) stay
 # out; a pin marked preview is the one exception.
 
@@ -111,6 +110,15 @@ custom_popup_prefix = "user-"
 "window ls" = ["windows"]
 "window stop" = ["windows"]
 "session registry" = ["registrations"]
+
+[json.pane_send_outcome]  # EON-C36: `field` in each outcome; `progress` only in a progress root
+field = "delivery_uncertain"
+success = false
+refused = false
+uncertain = true
+partial_refused = false
+partial_uncertain = true
+progress = ["bytes", "bracketed", "enter", "keys"]
 
 [events.kinds]  # `eon events --json` (EON-C39): kind = the `event` names it carries
 session = ["session-created", "session-renamed", "session-closed", "session-shown",

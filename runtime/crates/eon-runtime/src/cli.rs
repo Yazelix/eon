@@ -3,7 +3,8 @@ mod events;
 use super::{
     control::{
         ControlResponse, EndpointFailure, EndpointFailureKind, Error, STDOUT, failure,
-        report_failure, send_action_from, send_action_from_until, validate_action, write_stdout,
+        failure_status, report_failure, send_action_from, send_action_from_until, validate_action,
+        write_stdout,
     },
     generation::{
         Ask, WorkspaceTarget, attach_generation, confirm, current_generation, generations_command,
@@ -20,7 +21,7 @@ use super::{
     workspace::{
         failure_human, find_caller, human as human_output, json as json_output, json_line,
         json_text, keys_human, keys_json, list_human, list_json, object, path_json,
-        registration_json, resolve_target, tab_number, terminal_editing_json,
+        registration_json, resolve_target, send_failure_json, tab_number, terminal_editing_json,
         terminal_history_json, terminal_sent_json, terminal_text_json,
     },
 };
@@ -2363,9 +2364,18 @@ fn reply_json(generation: &str, window: Option<&str>, body: impl Serialize) -> S
 /// asked, or sends each key in order. Empty TEXT counts as none.
 fn send_terminal(inputs: &Inputs, send: PaneSend, target: WorkspaceTarget) -> Result<i32, Error> {
     let json = send.json;
+    // A send's own failure with nothing acknowledged says in JSON whether the
+    // failed operation may have been delivered all the same (EON-C36).
+    let refuse = |failure: &Failure, uncertain| -> Result<i32, Error> {
+        if json {
+            write_stdout(send_failure_json(failure, uncertain))?;
+            return Ok(failure_status(&failure.code).into());
+        }
+        Ok(report_failure(failure, false)?)
+    };
     if send.keys.len() > MAX_SEND_KEYS {
         let detail = format!("more than {MAX_SEND_KEYS} --key flags; send at most {MAX_SEND_KEYS}");
-        return Ok(report_failure(&failure("input-too-large", detail), json)?);
+        return refuse(&failure("input-too-large", detail), false);
     }
     let mut keys = Vec::with_capacity(send.keys.len());
     for operand in &send.keys {
@@ -2375,7 +2385,7 @@ fn send_terminal(inputs: &Inputs, send: PaneSend, target: WorkspaceTarget) -> Re
             .and_then(parse_terminal_key);
         match key {
             Ok(key) => keys.push(key),
-            Err(detail) => return Ok(report_failure(&failure("invalid-key", detail), json)?),
+            Err(detail) => return refuse(&failure("invalid-key", detail), false),
         }
     }
     let action = |input, expected_terminal| Action::SendTerminal {
@@ -2402,14 +2412,14 @@ fn send_terminal(inputs: &Inputs, send: PaneSend, target: WorkspaceTarget) -> Re
             let detail = "standard input holds text, so nothing was sent; add --stdin to send \
                           that text, or give empty input to press Enter alone or send keys: \
                           </dev/null, or null | eon ... in Nushell";
-            return Ok(report_failure(&failure("unread-stdin", detail), json)?);
+            return refuse(&failure("unread-stdin", detail), false);
         }
         SendText::None => Vec::new(),
         SendText::Operand(text) => text.into_vec(),
         SendText::Stdin => {
             match resolve() {
                 Ok(resolved) => resolved_first = Some(resolved),
-                Err(error) => return Ok(report_failure(&error, json)?),
+                Err(error) => return refuse(&error, false),
             }
             let mut text = Vec::new();
             std::io::stdin()
@@ -2430,23 +2440,23 @@ fn send_terminal(inputs: &Inputs, send: PaneSend, target: WorkspaceTarget) -> Re
     } else if text.len() > MAX_PASTE_BYTES {
         let detail =
             format!("TEXT is over the {MAX_PASTE_BYTES}-byte limit; send a file's path instead");
-        return Ok(report_failure(&failure("input-too-large", detail), json)?);
+        return refuse(&failure("input-too-large", detail), false);
     } else {
         match String::from_utf8(text) {
             Ok(text) if validate_paste(&text).is_ok() => Some(text),
             _ => {
                 let detail = "TEXT must be UTF-8 without control characters other than tab, \
                               line feed and carriage return";
-                return Ok(report_failure(&failure("invalid-text", detail), json)?);
+                return refuse(&failure("invalid-text", detail), false);
             }
         }
     };
     let (caller, resolved) = match resolved_first.map_or_else(resolve, Ok) {
         Ok(resolved) => resolved,
-        Err(error) => return Ok(report_failure(&error, json)?),
+        Err(error) => return refuse(&error, false),
     };
-    // A failure carries whether the input may have been delivered anyway:
-    // the supervisor or Orbit took the whole request but gave no usable reply.
+    // A failure carries whether the input may have been delivered anyway: no
+    // usable reply to the whole request, or one that does not prove no send.
     const SENT: &str = "the request was sent to the supervisor and may have been delivered";
     let request = |input, expected| match send_action_from(
         Ok(&resolved.socket),
@@ -2488,7 +2498,7 @@ fn send_terminal(inputs: &Inputs, send: PaneSend, target: WorkspaceTarget) -> Re
                 .map(|sent| sent.target.terminal.clone());
             match request(TerminalInput::Key(key), expected) {
                 Ok(sent) => (acknowledged, count) = (Some(sent), count + 1),
-                Err((failure, _)) if count == 0 => return Ok(report_failure(&failure, json)?),
+                Err((failure, uncertain)) if count == 0 => return refuse(&failure, uncertain),
                 Err(error) => {
                     failed = Some(error);
                     break;
@@ -2496,9 +2506,9 @@ fn send_terminal(inputs: &Inputs, send: PaneSend, target: WorkspaceTarget) -> Re
             }
         }
         let sent = acknowledged.expect("the first key either failed or was acknowledged");
-        let error = failed.as_ref().map(|(failure, _)| failure);
         if json {
-            write_stdout(reply(terminal_sent_json(&sent, 0, false, count, error)))?;
+            let sent = terminal_sent_json(&sent, 0, false, count, failed.as_ref());
+            write_stdout(reply(sent))?;
         } else if let Some((failure, uncertain)) = &failed {
             let next = match uncertain {
                 true => "whether the next key arrived is uncertain",
@@ -2518,10 +2528,10 @@ fn send_terminal(inputs: &Inputs, send: PaneSend, target: WorkspaceTarget) -> Re
     let (sent, mut enter_failure) = match text {
         None => match request(TerminalInput::Enter, None) {
             Ok(sent) => (sent, None),
-            Err((failure, _)) => return Ok(report_failure(&failure, json)?),
+            Err((failure, uncertain)) => return refuse(&failure, uncertain),
         },
         Some(text) => match request(TerminalInput::Paste(text), None) {
-            Err((failure, _)) => return Ok(report_failure(&failure, json)?),
+            Err((failure, uncertain)) => return refuse(&failure, uncertain),
             Ok(pasted) if send.enter => {
                 thread::sleep(Duration::from_millis(pasted.enter_delay_ms.into()));
                 let enter_failure =
@@ -2540,8 +2550,8 @@ fn send_terminal(inputs: &Inputs, send: PaneSend, target: WorkspaceTarget) -> Re
     }
     let enter = send.enter && enter_failure.is_none();
     if json {
-        let error = enter_failure.as_ref().map(|(failure, _)| failure);
-        write_stdout(reply(terminal_sent_json(&sent, bytes, enter, 0, error)))?;
+        let sent = terminal_sent_json(&sent, bytes, enter, 0, enter_failure.as_ref());
+        write_stdout(reply(sent))?;
     } else if let Some((failure, uncertain)) = &enter_failure {
         let enter = match uncertain {
             true => "whether Enter arrived is uncertain",
@@ -4801,7 +4811,44 @@ mod tests {
         );
         assert!(custom("compat").is_err(), "unprefixed custom popups load");
         let failed = crate::control::failure("stop-failed", "detail");
-        for (reply, keys) in section("json") {
+        let target = eon_workspace_protocol::v51::TerminalTarget {
+            workspace: "s1".into(),
+            tab: "t1".into(),
+            id: TargetId::Pane("p1".into()),
+            terminal: "terminal-1".into(),
+        };
+        let (caller, bracketed, enter_delay_ms) = (None, true, 0);
+        let sent = Sent {
+            target,
+            caller,
+            bracketed,
+            enter_delay_ms,
+        };
+        // EON-C36: each send outcome's serializer says what the fixture pins.
+        let (unsent, unsure) = ((failed.clone(), false), (failed.clone(), true));
+        let pane_send =
+            |failed| reply_json("g", None, terminal_sent_json(&sent, 1, false, 0, failed));
+        let mut replies = fixture["json"].as_table().unwrap().clone();
+        let outcome = replies.remove("pane_send_outcome").unwrap();
+        for (name, json) in [
+            ("success", pane_send(None)),
+            ("refused", send_failure_json(&failed, false)),
+            ("uncertain", send_failure_json(&failed, true)),
+            ("partial_refused", pane_send(Some(&unsent))),
+            ("partial_uncertain", pane_send(Some(&unsure))),
+        ] {
+            let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(json["schema_version"], 1, "{name}");
+            let pinned = outcome[name].as_bool().unwrap();
+            assert_eq!(json[outcome["field"].as_str().unwrap()], pinned, "{name}");
+            let acknowledged = !matches!(name, "refused" | "uncertain");
+            for key in outcome["progress"].as_array().unwrap() {
+                let kept = json.get(key.as_str().unwrap()).is_some();
+                assert_eq!(kept, acknowledged, "{name} {key}");
+            }
+        }
+        for (reply, keys) in replies {
+            let keys: Vec<String> = keys.try_into().unwrap();
             let json = match reply.as_str() {
                 "error" => crate::workspace::error_json("code", "detail"),
                 "session" => reply_json("g", None, serde_json::json!({})),
