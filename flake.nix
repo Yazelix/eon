@@ -2045,6 +2045,16 @@
             darwin-clippy-wrappers = darwinClippyWrappersCheck;
             eon-test-stress = eonTest.passthru.stressCheck;
             pin-latest-release = pinLatestReleaseCheck;
+            # `cargo fmt --all --check` over the root and `lab/` workspaces (pull request checks).
+            fmt = pkgs.runCommand "eon-fmt" { nativeBuildInputs = [ rustToolchain ]; } ''
+              cd ${lib.fileset.toSource {
+                root = ./.;
+                fileset = lib.fileset.fileFilter (file: file.hasExt "rs"
+                  || lib.elem file.name [ "Cargo.toml" "rustfmt.toml" ".rustfmt.toml" ]) ./.;
+              }}
+              xargs -n 1 cargo fmt --all --check --manifest-path <<< "Cargo.toml lab/Cargo.toml"
+              touch "$out"
+            '';
             # The pair's quick search plugin behavior against a slow stand-in fzf (EON-C18),
             # its marker removed before fzf starts and after it ends, and a pick or Esc
             # reported while Yazi is still hidden. Packaged keymap freedom against

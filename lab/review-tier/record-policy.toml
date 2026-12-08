@@ -46,6 +46,7 @@ attrs = [
   ".#checks.x86_64-linux.orbit-governance",
   ".#checks.x86_64-linux.unsafe-policy",
   ".#checks.x86_64-linux.lint",
+  ".#checks.x86_64-linux.fmt",
   ".#checks.x86_64-linux.pin-latest-release",
   ".#checks.x86_64-linux.eon-update-launch-environment",
   ".#checks.x86_64-linux.quick-search-guard",
