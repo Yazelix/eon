@@ -653,11 +653,6 @@
           ];
           venusBuildInputs = lib.optionals pkgs.stdenv.isLinux [
             pkgs.fontconfig
-            pkgs.freetype
-            pkgs.libx11
-            pkgs.libxcursor
-            pkgs.libxi
-            pkgs.libxrandr
             pkgs.libxkbcommon
             pkgs.wayland
           ];
@@ -816,7 +811,12 @@
             ${pkgs.gnutar}/bin/tar -xOf ${bashPackage.src} bash-5.3/COPYING > "$out"
           '';
 
-          desktopEntry = {
+          desktopItem = pkgs.makeDesktopItem {
+            name = "eon";
+            startupWMClass = "eon-venus";
+            desktopName = "Open Eon";
+            comment = "Open an Eon window with persistent terminals";
+            exec = "eon";
             icon = "eon";
             terminal = false;
             categories = [
@@ -829,18 +829,11 @@
               "session"
               "workspace"
             ];
-          };
-          desktopItem = pkgs.makeDesktopItem (desktopEntry // {
-            name = "eon";
-            startupWMClass = "eon-venus";
-            desktopName = "Open Eon";
-            comment = "Open an Eon window with persistent terminals";
-            exec = "eon";
             actions.NewWindow = {
               name = "New Eon Window";
               exec = "eon window new";
             };
-          });
+          };
           # The real fzf, Yazi, Zoxide and Files configuration that Eon Runtime's quick
           # search tests compose under a real Orbit (EON-C18): the Linux eon-tests check and
           # Darwin's eonRust check set them, and eon-test passes the dev shell's through.
@@ -1748,7 +1741,7 @@
                   --set-default EON_BENCH_TAR ${pkgs.gnutar}/bin/tar \
                   --set-default EON_BENCH_ZSTD ${pkgs.zstd}/bin/zstd \
                   --set-default EON_BENCH_FAKE_CURL ${import ./nix/fake-curl.nix { inherit pkgs; }}/bin/eon-fake-curl \
-                  ${lib.concatStringsSep " " (lib.mapAttrsToList (name: value: "--set-default ${name} ${lib.escapeShellArg value}") benchTerminals.environment)} \
+                  ${lib.concatStringsSep " " (lib.mapAttrsToList (name: value: "--set-default ${name} ${lib.escapeShellArg value}") benchTerminals)} \
                 ''} \
                 --set-default EON_BENCH_KITTEN ${pkgs.kitty.kitten}/bin/kitten
             '';
@@ -1765,19 +1758,17 @@
                 relocated.prefix.TERMINFO_DIRS = [ "${pkgs.ncurses}/share/terminfo" ];
                 relocated.set.EON_INSTALLER = "${installerPackage}/bin/eon-install";
               }
-            ] ++ map (program: {
-              inherit program;
-              environment = venusEnvironment;
-              # libxkbcommon's keymap and Compose data.
-              relocated.setDefault = {
-                XKB_CONFIG_ROOT = "${pkgs.xkeyboard_config}/etc/X11/xkb";
-                XLOCALEDIR = "${pkgs.libx11}/share/X11/locale";
-              };
-              # The host's GPU driver shares Venus's gcc runtime, so both come from the host.
-              hostRuntime = true;
-            }) [
-              "${venusPackage}/bin/eon-venus"
-            ] ++ [
+              {
+                program = "${venusPackage}/bin/eon-venus";
+                environment = venusEnvironment;
+                # libxkbcommon's keymap and Compose data.
+                relocated.setDefault = {
+                  XKB_CONFIG_ROOT = "${pkgs.xkeyboard_config}/etc/X11/xkb";
+                  XLOCALEDIR = "${pkgs.libx11}/share/X11/locale";
+                };
+                # The host's GPU driver shares Venus's gcc runtime, so both come from the host.
+                hostRuntime = true;
+              }
               {
                 program = "${codexbarPackage}/bin/CodexBarCLI";
                 environment = codexbarEnvironment;
@@ -1796,7 +1787,7 @@
           archiveNotices = import ./nix/notices/inputs.nix {
             inherit pkgs manifest noticeTool bundleRelink helix yazi ghostty ghosttyDeps bend anima
             zig rustToolchain system githubSource codexbarIdentity
-            animaIdentity helixIdentity venusFonts venusBuildInputs venusRuntimeLibraries
+            animaIdentity helixIdentity venusFonts venusRuntimeLibraries
             venusFontsConf filesPopupConfig eonRust eonPackage orbitPackage venusPackage
             installerPackage
             animaPackage nushellPackage bashPackage starshipPackage zoxidePackage fzfPackage

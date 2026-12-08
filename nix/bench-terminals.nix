@@ -51,18 +51,15 @@ let
   };
 in
 {
-  inherit herdr;
-  environment = {
-    EON_BENCH_FONTCONFIG = "${fontsConf}";
-    EON_BENCH_FRAMES_FONTCONFIG = "${framesFontsConf}";
-    EON_BENCH_PRODUCT_FONTCONFIG = "${venusFontsConf}";
-    EON_BENCH_FOOT = "${pkgs.foot}/bin/foot";
-    EON_BENCH_ALACRITTY = "${pkgs.alacritty}/bin/alacritty";
-    EON_BENCH_KITTY = "${pkgs.kitty}/bin/kitty";
-    EON_BENCH_GHOSTTY = "${pkgs.ghostty}/bin/ghostty";
-    EON_BENCH_WEZTERM = "${pkgs.wezterm}/bin/wezterm";
-    EON_BENCH_HERDR_APP = "${herdr}/bin/herdr-app";
-    EON_BENCH_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSansMono.ttf";
-    EON_BENCH_FC_MATCH = "${pkgs.fontconfig}/bin/fc-match";
-  };
+  EON_BENCH_FONTCONFIG = "${fontsConf}";
+  EON_BENCH_FRAMES_FONTCONFIG = "${framesFontsConf}";
+  EON_BENCH_PRODUCT_FONTCONFIG = "${venusFontsConf}";
+  EON_BENCH_FOOT = "${pkgs.foot}/bin/foot";
+  EON_BENCH_ALACRITTY = "${pkgs.alacritty}/bin/alacritty";
+  EON_BENCH_KITTY = "${pkgs.kitty}/bin/kitty";
+  EON_BENCH_GHOSTTY = "${pkgs.ghostty}/bin/ghostty";
+  EON_BENCH_WEZTERM = "${pkgs.wezterm}/bin/wezterm";
+  EON_BENCH_HERDR_APP = "${herdr}/bin/herdr-app";
+  EON_BENCH_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSansMono.ttf";
+  EON_BENCH_FC_MATCH = "${pkgs.fontconfig}/bin/fc-match";
 }

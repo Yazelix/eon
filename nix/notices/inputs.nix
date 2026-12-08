@@ -1,6 +1,6 @@
 { pkgs, manifest, noticeTool, bundleRelink, helix, yazi, ghostty, ghosttyDeps, bend, anima, nixpkgsSource
 , zig, rustToolchain, system, githubSource, codexbarIdentity
-, animaIdentity, helixIdentity, venusFonts, venusBuildInputs, venusRuntimeLibraries
+, animaIdentity, helixIdentity, venusFonts, venusRuntimeLibraries
 , venusFontsConf, filesPopupConfig, eonRust, eonPackage, orbitPackage, venusPackage
 , installerPackage
 , animaPackage, nushellPackage, bashPackage, starshipPackage, zoxidePackage, fzfPackage
@@ -198,7 +198,9 @@ import ./default.nix {
     pkgs.bash pkgs.curlMinimal pkgs.cacert pkgs.bc pkgs.iana-etc pkgs.mailcap pkgs.tzdata
     pkgs.xkeyboard_config
     pkgs.dejavu_fonts.minimal pkgs.stdenv.cc.cc
-  ] ++ venusFonts ++ venusBuildInputs ++ venusRuntimeLibraries;
+  ] ++ venusFonts
+    # freetype and libx11 (XLOCALEDIR) stay with fontconfig ahead of venusRuntimeLibraries for stable notice IDs.
+    ++ [ pkgs.fontconfig pkgs.freetype pkgs.libx11 ] ++ venusRuntimeLibraries;
   auditToolchain = { nixpkgs = toString nixpkgsSource; rust = toString rustToolchain; };
   rustProducers = map (producer: producer // {
     auditExceptions = lib.concatMap (exception: map (package: {
