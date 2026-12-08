@@ -5,9 +5,9 @@
 # They require every entry and accept additions.
 # An entry leaves only in the release that removes it after a Deprecated:
 # release and at least 60 days (the EON-C37 deprecation rule).
-# Sections added by sibling beads before v0.2.0: [json] entries (eon-jp8kd),
-# [events] (eon-z0w0p). Preview commands (agent, anima, import nova) and
-# preview keys (anima.*) stay out; a pin marked preview is the one exception.
+# Sections added by sibling beads before v0.2.0: [json] entries (eon-jp8kd).
+# Preview commands (agent, anima, import nova) and preview keys (anima.*) stay
+# out; a pin marked preview is the one exception.
 
 [shared-flags]  # flags `eon -h all` documents for every session command
 flags = ["--window"]
@@ -111,6 +111,56 @@ custom_popup_prefix = "user-"
 "window ls" = ["windows"]
 "window stop" = ["windows"]
 "session registry" = ["registrations"]
+
+[events.kinds]  # `eon events --json` (EON-C39): kind = the `event` names it carries
+session = ["session-created", "session-renamed", "session-closed", "session-shown",
+  "session-registered", "session-registration-failed"]
+tab = ["tab-created", "tab-moved", "tab-directory", "tab-closed", "tab-activated"]
+pane = ["pane-created", "pane-moved", "pane-renamed", "pane-ended", "pane-closed",
+  "pane-selected"]
+popup = ["popup-created", "popup-shown", "popup-hidden", "popup-closed"]
+attention = ["attention"]
+queue = ["queue"]
+busy = ["busy"]
+
+# A line that contains a key has "schema_version": 1 and each PATH=TYPE under that key:
+# string, integer, boolean, array, object or null, with `|` for either.
+[events.fields]
+'"type":"snapshot"' = ["stream=string", "seq=integer", "resumed=boolean", "generation=string",
+  "window=string", "caller=object|null"]
+'"resumed":false' = ["created_build=string", "active_build=string", "sessions=array",
+  "tabs=array", "tabs.0.session_id=string", "attention_queue=array",
+  "attention_queue.0.session_id=string", "attention_queue.0.tab_id=string",
+  "attention_queue.0.target=string", "attention_queue.0.state=string", "busy=object|null"]
+'"resumed":true' = ["created_build=null", "active_build=null", "sessions=null",
+  "tabs=null", "attention_queue=null", "busy=null"]
+'"type":"gap"' = ["seq=integer", "reason=string", "snapshot.generation=string",
+  "snapshot.window=string", "snapshot.created_build=string", "snapshot.active_build=string",
+  "snapshot.sessions=array", "snapshot.tabs=array", "snapshot.tabs.0.session_id=string",
+  "snapshot.attention_queue=array", "snapshot.busy=object|null"]
+'"type":"end"' = ["reason=string"]
+'"reason":"ended"' = ["generation=string"]
+'"reason":"targets-gone"' = []
+'"reason":"too-slow"' = []
+'"reason":"updating"' = []
+'"type":"refusal"' = ["error.code=string", "error.detail=string"]
+'"type":"event"' = ["seq=integer", "kind=string", "event=string"]
+'"kind":"session"' = ["session_id=string", "session=object", "session.tabs=integer"]
+'"kind":"tab"' = ["session_id=string", "tab_id=string", "tab=object", "tab.directory=string|array"]
+'"event":"tab-created"' = ["tab_ids=array", "tab_ids.0=string"]
+'"event":"tab-moved"' = ["tab_ids=array", "tab_ids.0=string"]
+'"event":"tab-closed"' = ["tab_ids=array", "tab_ids.0=string"]
+'"kind":"pane"' = ["session_id=string", "tab_id=string", "pane_id=string", "terminal=string",
+  "pane=object", "columns=array", "columns.0.panes=array", "columns.0.expanded=string"]
+'"kind":"popup"' = ["session_id=string", "tab_id=string", "popup_id=string", "terminal=string",
+  "popup=object"]
+'"kind":"attention"' = ["session_id=string", "tab_id=string", "terminal=string",
+  "pane_id=string|null", "popup_id=string|null", "previous=string|null",
+  "attention=object|null"]
+'"kind":"queue"' = ["attention_queue=array"]
+'"kind":"busy"' = ["session_id=string", "tab_id=string", "terminal=string", "pane_id=string|null",
+  "popup_id=string|null", "is_busy=boolean"]
+'"is_busy":true' = ["name=string"]
 
 [nix]  # outputs under packages.<system> and apps.<system>, both systems
 "packages.default" = { name = "eon", program = "eon" }

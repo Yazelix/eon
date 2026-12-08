@@ -3818,7 +3818,7 @@ fn terminal_json<'a>(
 }
 
 /// A target's `session`, `tab`, `pane`, `popup` and `terminal`.
-pub(crate) fn target_json(target: &TerminalTarget) -> impl Serialize {
+fn target_json(target: &TerminalTarget) -> impl Serialize {
     let (pane, popup) = target_ids(&target.id);
     object! {
         session: &target.workspace, tab: &target.tab, pane, popup, terminal: &target.terminal,
@@ -3832,7 +3832,7 @@ pub(crate) fn caller_json(caller: &TerminalTarget) -> impl Serialize {
 }
 
 /// `pane` and `popup`, one of them null.
-fn target_ids(id: &TargetId) -> (Option<&str>, Option<&str>) {
+pub(crate) fn target_ids(id: &TargetId) -> (Option<&str>, Option<&str>) {
     match id {
         TargetId::Pane(id) => (Some(id), None),
         TargetId::Popup(id) => (None, Some(id)),
@@ -4062,8 +4062,9 @@ fn window_json(
     entry: &eon_workspace_protocol::v51::WindowEntry,
     include_state: bool,
 ) -> impl Serialize {
+    let window = super::windows::canonical_window_id(entry.window.as_deref(), &entry.generation);
     object! {
-        window: &entry.window, generation: &entry.generation,
+        window, generation: &entry.generation,
         created_build: &entry.created_build, active_build: &entry.active_build, name: &entry.name,
         started_at: entry.started_at, live_terminals: entry.live_terminals,
         // Read here from the window's own root, not from the EONW entry (eon-yp6vg.7.4).
@@ -4703,7 +4704,7 @@ pub(crate) fn keys_json(
     let output = serde_json::json!({
         "schema_version": 1,
         "generation": generation,
-        "window": window,
+        "window": super::windows::canonical_window_id(window, generation),
         "platform": keymap.platform.name(),
         "sidebar": sidebar_name(keymap.sidebar),
         "number_keys": keymap.number_keys,
@@ -7052,7 +7053,7 @@ pub(crate) mod tests {
         }]);
         snapshot.running.as_mut().unwrap().omitted = 7;
         assert!(json(&snapshot).contains(concat!(
-            r#""running":{"this":{"window":null,"generation":"g1-00000000000000000000000000000001","#,
+            r#""running":{"this":{"window":"00000000000000000000000000000001","generation":"g1-00000000000000000000000000000001","#,
             r#""created_build":"g1-00000000000000000000000000000001","#,
             r#""active_build":"g1-00000000000000000000000000000001","#,
             r#""name":"a\"\n🦀","started_at":123,"live_terminals":1,"client":"shipping"},"#,
@@ -13265,10 +13266,11 @@ pub(crate) mod tests {
             ),
         );
         let parsed: serde_json::Value =
-            serde_json::from_str(&keys_json("g1-test", None, &keymap, false)).unwrap();
+            serde_json::from_str(&keys_json(&format!("g1-{:032x}", 7), None, &keymap, false))
+                .unwrap();
         assert_eq!(
             parsed.as_object().unwrap().get("window"),
-            Some(&serde_json::Value::Null)
+            Some(&format!("{:032x}", 7).into())
         );
         let group_titles: Vec<&str> = parsed["groups"]
             .as_array()

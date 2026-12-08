@@ -1526,10 +1526,11 @@ pub(super) fn window_json(
     record: &GenerationRecord,
     id: &str,
     short_id: &str,
+    default: bool,
     labels: bool,
 ) -> String {
     json_text(&object! {
-        id, short_id, name: record.name.as_deref().filter(|_| labels),
+        id, short_id, default, name: record.name.as_deref().filter(|_| labels),
         current: record.current(), generation: &record.id, state: record.state,
         compatible: record.compatible(), eon_version: &record.eon_version,
         workspace_protocol: record.workspace_protocol, started_at: record.started_at,
@@ -2657,7 +2658,7 @@ mod tests {
             assert_eq!(shown, state == "live", "{human}");
             for json in [
                 super::generations_json(std::slice::from_ref(&record)),
-                super::window_json(&record, "1111", "1111", true),
+                super::window_json(&record, "1111", "1111", false, true),
             ] {
                 assert!(json.contains(&format!(r#""terminals":{terms},"#)), "{json}");
                 assert!(json.contains(&format!(r#""terminal_inventory":{terms},"#)));
@@ -2687,7 +2688,7 @@ mod tests {
         });
         let window = |name: &str, busy_name: &str| {
             format!(
-                "{{\"id\":\"default\",\"short_id\":\"default\",\"name\":{name},\"current\":true,\
+                "{{\"id\":\"1a2b\",\"short_id\":\"default\",\"default\":true,\"name\":{name},\"current\":true,\
                  \"generation\":\"g1\",\"state\":\"live\",\"compatible\":false,\"eon_version\":null,\
                  \"workspace_protocol\":null,\"started_at\":null,\"terminals\":null,\"venus\":null,\
                  \"created_build\":null,\"active_build\":null,\"terminal_inventory\":null,\
@@ -2698,11 +2699,11 @@ mod tests {
             )
         };
         assert_eq!(
-            super::window_json(&record, "default", "default", true),
+            super::window_json(&record, "1a2b", "default", true, true),
             window(r#""client-acme-window""#, r#","name":"p3  ~/client-acme""#)
         );
         assert_eq!(
-            super::window_json(&record, "default", "default", false),
+            super::window_json(&record, "1a2b", "default", true, false),
             window("null", "")
         );
     }
@@ -3015,7 +3016,7 @@ mod tests {
             };
             let human = super::generations_human(std::slice::from_ref(&rec));
             let gj = super::generations_json(std::slice::from_ref(&rec));
-            let wj = super::window_json(&rec, "1111", "1111", true);
+            let wj = super::window_json(&rec, "1111", "1111", false, true);
             assert_eq!(rec.state, st, "{case}");
             assert_eq!(super::window_cells(&rec, "fixture")[3], cell, "{case}");
             assert!(human.contains(h), "{human}");

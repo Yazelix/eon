@@ -10,6 +10,21 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Action needed: in scripts that read `eon events --json`, rename these keys.
+  Every frame gains `schema_version: 1`. In events, the ID strings `session`,
+  `tab`, `pane` and `popup` become `session_id`, `tab_id`, `pane_id` and
+  `popup_id` (`session`, `tab`, `pane` and `popup` now always hold objects),
+  the tab order `tabs` becomes `tab_ids`, and the busy flag `busy` becomes
+  `is_busy`. In snapshots and gaps, `tabs[].session` becomes
+  `tabs[].session_id`; there and in `queue` events, queue items
+  `{session, tab, ...}` become `{session_id, tab_id, ...}`. A refused stream's
+  line gains `"type":"refusal"` beside `error`: test `type`. Handle an `end`
+  as the first line, and exit 4 after a snapshot as a lost connection.
+- Action needed: in scripts that read window IDs from `--json`, `window` is
+  never `null` for the default window: session, keys, reload and event
+  replies carry its 32-digit ID. In `eon window ls --json` the default row's
+  `id` is that ID, not `"default"`: select it with `.default == true`, and
+  match rows to replies by `(id, generation)`. Stop keeps `"default"`.
 - `eon events` exits 1, not 4, for `ambiguous-window`, as every other command
   does (`eon-z5sny`, EON-C23).
 - A window that ends while another window inspects it no longer stays listed

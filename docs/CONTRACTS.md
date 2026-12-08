@@ -2089,8 +2089,10 @@ names its socket. CLI JSON names a session `session` and a terminal
     runtime namespace applies. If `EON_TERMINAL` is set, the selected supervisor
     must validate that caller; explicit targeting does not waive caller
     validation. Session CLI results name the described `generation` and
-    `window`, with `window` null for the default namespace, and identify the
-    projected session through shn4.3's workspace discriminator.
+    `window`, and identify the projected session through shn4.3's workspace
+    discriminator. In JSON produced by this build, including final-close
+    replies, `window` is the non-null EON-C23 window ID for that generation.
+    EON-C11 Routing passes through the selected launcher's reply.
   - `eon session` run from an Eon terminal also names that calling terminal. In JSON, `caller`
     holds its `terminal` (`terminal-N`), its `tab`, and its `pane`, or its `popup` with `pane` null.
     The human output prints a matching `caller` line. Without `EON_TERMINAL`, JSON `caller` is null
@@ -2152,7 +2154,7 @@ names its socket. CLI JSON names a session `session` and a terminal
     `toggle_sidebar`, `toggle_input_lock`, `copy`, `paste`, and `open_link`.
 
     With `--json`, stdout is one JSON object containing: `generation` (string),
-    `window` (string or null, null for the default namespace), `platform`
+    `window` (this build's non-null EON-C23 window ID), `platform`
     (`"linux"` or `"macos"`), `sidebar` (`"open"`, `"closed"`, or `"off"`),
     `number_keys` (boolean), `number_keys_source` (`"config"`, stating
     `[session] number_keys` came from `config.toml` on disk), `running`
@@ -3728,7 +3730,9 @@ popup or automatic tutorial launch.
     working directory, environment, standard input, standard output and standard
     error pass through, except that `EON_ROUTED` is set to the selected
     generation. That build's output, including JSON, and exit status are the
-    command's. Routing occurs before consuming command input or sending a
+    command's. The JSON contracts for this build's workspace, events and reload
+    output apply only when this build produces the reply or stream.
+    Routing occurs before consuming command input or sending a
     mutation; it does not replay a command after an uncertain reply. No Eon
     build interprets another EONW version's workspace payloads.
 
@@ -3943,7 +3947,10 @@ popup or automatic tutorial launch.
     clears that override, so the next Present uses the supervisor's own Venus.
     Runtime inspection and `eon window ls --json` carry `venus`, its actual
     presenting executable path or null while detached. Reload success JSON
-    is `{"window":ID,"generation":GENERATION,"venus":PATH,"accepted":true,"replaced":null,"config_reloaded":null}`.
+    produced by this build is
+    `{"schema_version":1,"window":ID,"generation":GENERATION,"venus":PATH,"accepted":true,"replaced":null,"config_reloaded":null}`,
+    where `window` is the non-null EON-C23 ID of the accepted generation.
+    A routed reply follows the selected launcher's contract.
     `accepted:true` confirms that the supervisor accepted the request. On
     EONW v44, `replaced:null` and `config_reloaded:null` mean this reply does
     not confirm Venus replacement or configuration rereading; neither null
@@ -5070,6 +5077,12 @@ popup or automatic tutorial launch.
   Amended on 2026-12-05 (approved by eon-chief under LOCAL) by `eon-wfh4z`: non-live `eon window ls` rows print `-` for live terminals and emit `null` for `terminals` and `terminal_inventory`.
   Amended on 2026-12-06 (approved by Lucca under eon-57jc3; Chief ruling 2026-12-06 19:24 BRT) by `eon-57jc3.3`: `default`, `previous` and `all` send no Stop to a window whose product EON-C11 cannot establish.
   Amended on 2026-12-07 (approved by Lucca on 2026-12-07) by `eon-bilf4`: `eon window ls --json`, `eon window stop ... --json`, and `eon quit --all --json` emit EON-C10's versioned root `{"schema_version":1,"windows":[...]}`.
+  Amended on 2026-12-07 by `eon-z0w0p` (owner: Lucca, 2026-12-06,
+  breaking-change audit `eon-g2x6p` MUST #4; approved by Lucca on
+  2026-12-07), also covering EON-C10, EON-C11 and EON-C39. Users and
+  agents can correlate window and generation across CLI replies and decode
+  versioned event frames with separate entity IDs and objects. Shared net
+  cost: +26 prod / +210 Rust test / +50 fixture / +85 doc lines.
 - **Consumer:** A full-Eon user on native x86_64 Linux Wayland.
 - **Trigger:** `eon window new [--dir DIR] [--no-anima]`, the desktop
   launcher's New Eon Window action, or Venus's Alt+Shift+N shortcut.
@@ -5077,47 +5090,49 @@ popup or automatic tutorial launch.
   EON-C18) opens in a second native window with its own Eon supervisor, tabs,
   focus, and durable Orbit terminals. The original
   window and its terminals remain unchanged. `window new` reports a stable ID;
-  `eon window ls` lists it and `eon window stop ID` stops only its
-  terminals. `eon window attach ID` presents the window's selected lifetime,
+  `eon window ls` lists it. Stop acts only on the namespace or lifetime the
+  selector resolves below. `eon window attach ID` presents the selected lifetime,
   through its active controlling build. When this `eon` cannot present it (another
   EONW version or component graph), the command runs the `eon` of the build
   controlling it, as that lifetime recorded it, to present it. When no such
   record exists, it exits 1 and names the window, the versions it
   reports, and that its active build can attach it; any Eon build
   of EONW 37 or later stops a window of EONW 37 or later.
-  **Window IDs.** Every running full-Eon window has one ID as seen by the
-  invoked CLI. An independent window's ID is its eight-hex-digit ID. In the
-  default namespace,
-  `default` selects the sole running lifetime whose active build equals this
-  build, otherwise the namespace's only running lifetime. The selected window
-  is listed as `default`, even when another build controls it. Other windows
-  there have the 32 hex digits of their lifetimes as their IDs. Multiple active
-  matches, or several lifetimes with no active match, make `default` fail with `ambiguous-window`
-  (exit 1), names each candidate's listed ID, and sends no action; no row is
-  `default`. Compatibility does not change this preference; EON-C11's
-  admission, Routing and Delegation apply to the selected generation. Wherever
-  `eon` takes a window ID (`eon window attach`, `eon window stop` and
-  `--window`), the exact ID or any prefix of at least 4 characters selects a
-  window. It must begin the ID of exactly one running window: an independent
-  window's ID and the hex digits of default-namespace generations share one
-  space, so a whole ID that also begins another window's ID selects neither.
-  One that begins several fails with `ambiguous-window-id` (exit 3) and names
-  each match. One that begins none fails with `unknown-window` (exit 3). An ID
-  or prefix that is shorter than 4 characters, or that is neither lowercase
-  hex nor a prefix of `default`, is invalid syntax (exit 2).
-  `default` also answers to the hex digits of its generation, exactly or by
-  a prefix of at least 4: the form that the detach notice (EON-C8) and the
-  log line after Eon Desktop exits print, so that exact window remains
-  addressable when another running generation becomes `default`. An argument
-  that begins both those digits and another window's ID fails with
-  `ambiguous-window-id`. Short IDs never
-  begin them, and `eon window ls` still shows `default`.
-  Matching only selects among existing windows, and the command then acts on
-  the full ID and selected generation. With no running generation in the
-  default namespace, `default` selects its absent current generation:
-  attaching it then exits 4, and stopping it stops nothing. An independent
-  window's exact ID that no running window answers to also selects that
-  window when it is not running. A complete default-namespace lifetime ID can
+  **Window IDs.** For valid generations, this build's CLI JSON identifies a
+  default-namespace window by its 32 lowercase lifetime hex digits and an
+  independent window by its eight lowercase namespace hex digits. Compare
+  `(id, generation)` in listings with `(window, generation)` in workspace
+  replies, running summaries, reload replies and event snapshots. Independent
+  rows can share an ID across generations. EON-C11 Routing passes older
+  launchers' output through verbatim.
+
+  `default` selects the sole running default-namespace lifetime whose active
+  build equals this build, otherwise that namespace's only running lifetime.
+  The selected row has `short_id: "default"` and `default: true`, even when
+  another build controls it. Multiple active matches, or several lifetimes
+  with no active match, make `default` fail with `ambiguous-window` (exit 1);
+  it names the candidates and sends no action. Compatibility does not change
+  the preference. EON-C11 admission, Routing and Delegation still apply.
+  With no running generation in the default namespace, `default` selects its
+  absent current generation: attaching it exits 4 and stopping it stops nothing.
+
+  **Selectors.** Apart from `default` and the 32-digit direct path below,
+  selection uses bounded inventory and prefix matching. An argument must be
+  4 to 32 lowercase hex digits or a prefix of `default` of at least four
+  characters (invalid syntax exits 2). The preferred window answers to both
+  `default` and its lifetime hex digits. A prefix matching distinct IDs
+  fails with `ambiguous-window-id` (exit 3), even when it is an independent
+  window's full eight-digit ID. A missing match fails with `unknown-window`
+  (exit 3), except an existing independent namespace is selectable by its
+  full ID with no matching running row. Independent selectors address the
+  namespace: workspace control, attach and reload select a lifetime under
+  their current-build, sole-lifetime and caller or routing rules, and can
+  refuse ambiguity. Stop by independent ID covers the namespace's generations.
+  A damaged row can carry a diagnostic raw name that fails selector syntax.
+  A syntactically valid exact damaged default-namespace name fails with
+  `unknown-window`, as does a prefix whose only match is a damaged default-
+  namespace entry. Damage can also make a prefix ambiguous or block inventory.
+  A complete default-namespace lifetime ID can
   select a retained valid record for exact recovery under EON-C11/C15; no
   different lifetime substitutes for it. Dormant records are not running rows.
   A complete 32-digit lowercase lifetime hex ID selects its exact default-
@@ -5131,7 +5146,7 @@ popup or automatic tutorial launch.
   validated active launcher may execute under those normal one-hop rules;
   corrupt metadata never authorizes it. The fallback grants no direct Orbit
   management or signaling authority.
-  Questions and results name the selected window as `eon window ls` shows it,
+  Human questions and results name the selected window as `eon window ls` shows it,
   even when the whole ID was typed. For the complete lifetime hex form, displayed
   labels alone try normal bounded discovery: on success show the usual default
   or shortest-prefix label; on failure or overflow show the complete lifetime ID.
@@ -5145,8 +5160,11 @@ popup or automatic tutorial launch.
   `live`), and whether this `eon`
   presents and controls it directly (`yes`, or `no` with the reason). For
   each window this `eon` cannot stop, a line after the table says why.
-  `--json` prints `{"schema_version":1,"windows":[...]}`. Each window holds `id` (the full ID),
-  `short_id`, `name`, `current` (whether its active build equals this `eon`'s build),
+  This build's `--json` prints `{"schema_version":1,"windows":[...]}`. Each row
+  holds `id` (as above, or the raw diagnostic name for a damaged default-
+  namespace entry), `short_id` (the human label), `default` (boolean, true
+  only on the preferred valid default-namespace row), `name`,
+  `current` (whether its active build equals this `eon`'s build),
   `generation`, `state` (`live`, `incompatible`, `unreachable` or `corrupt`),
   `compatible`, `eon_version`, `workspace_protocol`, `started_at`,
   `terminals` (their `terminal-N` IDs, `[]` when `live` and empty, or `null`
@@ -5157,9 +5175,11 @@ popup or automatic tutorial launch.
   through, else null), `detail` and `component_report`. A value that is not
   known is null.
   Each full-Eon window keeps a running-windows summary. `this` names the
-  window: its window ID (null in the default namespace), generation, name, the
-  Unix millisecond time its supervisor started, and its live terminals, which
-  are the terminals Stop would end. `others` lists every other live full-Eon
+  window: its window ID, generation, name, the Unix millisecond start time
+  and its live terminals. CLI JSON produced by this build uses the window ID
+  above in `this.window` and `others[].window`. EONW retains null for the
+  default namespace. The live terminals are the terminals Stop would end.
+  `others` lists every other live full-Eon
   supervisor of this user under the same runtime directory, in either
   namespace, with the same fields and a `state`. A window's name is its shown
   session's name, else the last component of that session's active tab
@@ -5202,7 +5222,12 @@ popup or automatic tutorial launch.
   later windows, one answer per prompt. With `--json`, `eon window stop` asks
   for no confirmation and prints `{"schema_version":1,"windows":[...]}` with
   one `{"window": ID, "results": [...]}` object per reported window, in stop
-  order. `results` holds that window's EON-C11 Stop results or its namespace
+  order. Stop uses `window: "default"` for a target it treats as the
+  preferred, absent or uninspectable default, the lifetime hex ID for
+  other exact default-namespace targets, the namespace ID for independent
+  windows, or a damaged row's diagnostic name in bulk results. A successful
+  `results[].stopped.generation` identifies the stopped lifetime. `results`
+  holds that window's EON-C11 Stop results or its namespace
   inspection failure under EON-C10. It exits with the highest reported status.
 - **Important failures:** Identity collision, unsafe runtime path, failed
   startup, or stale target neither replaces an existing window nor stops or
@@ -5227,8 +5252,8 @@ popup or automatic tutorial launch.
   have independent sessions; no terminal, tab, pane, or focus state is shared.
   The eight-hex-digit ID is unique by atomic directory reservation, not a
   secret. This does not establish macOS or another distribution channel.
-  A window ID prefix is a convenience for typing, not an identity: scripts
-  keep the full `id` from `eon window ls --json`.
+  Scripts correlate with `id` and `generation` from `eon window ls --json`.
+  Selector success still depends on the rules above.
 - **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`, `eon-monorepo-2oko.6`.
   - **Qualification:** The evidence at
     `795d735a8f61ef439c56d68e1cc4d3929af0dfcf` predates the Bend Orbit import
@@ -7578,10 +7603,11 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   and `eon`'s schema test checks each built-in's `popups.<id>.*` rows.
   `eon-bilf4` adds its `[json]` reply keys, checked against their serializers.
   `eon-nnu42` pins the preview `config schema --json` version the same way.
+  `eon-z0w0p` adds its `[events]` kinds and fields, checked the same way.
 - **Open proof:** The durable-state migration corpus, one installed
   skip-version observation (floor release to new release), and one rollback
   observation per minor release. Before v0.2.0, the fixture gains further JSON
-  output (`eon-jp8kd`) and `eon events` frames (`eon-z0w0p`).
+  output (`eon-jp8kd`).
 
 ## EON-C38 — Persistent workspace identity and host registry
 
@@ -7854,6 +7880,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   see the failure state. A Registered event requires a confirmed ID, and a
   RegistrationFailed event requires a diagnostic.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: current EONW for subscriptions.
+  Amended on 2026-12-07 by `eon-z0w0p`; owner, approval, user value and
+  shared cost are recorded in EON-C23.
 - **Consumer:** An agent or script running as the person's user, in an Eon
   terminal or outside one, that must notice session and attention changes
   without polling: an overseer answering its tab's questions (`eon-ciwn.4`),
@@ -7883,25 +7911,45 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     message thus fits EON-C10's 2 MiB frame ceiling, and the CLI joins a
     snapshot's messages into one snapshot line. Every message is one
     length-delimited EONW frame; EOF never frames a message.
-  - **Snapshot, then events.** The first JSON line is
-    `{"type":"snapshot","stream","seq","resumed","generation","created_build","active_build","window",
-    "caller","sessions","tabs","attention_queue","busy"}`. It covers every
-    session of the window that the filters admit:
+  - **JSON stdout.** For `eon events` with recognized `--json` and output
+    produced by this build, stdout consists of complete newline-delimited
+    JSON objects, subject to the output failures below. Its complete output
+    is one EON-C10 error (`{"schema_version":1,"error":{"code":...,"detail":...}}`)
+    for argument or pre-frame transport failure, one `refusal`, one `end`
+    during initial tab assembly, or one `snapshot` followed by zero or more
+    `event` or `gap` frames and a final `end` on orderly termination.
+    After a snapshot, connection loss ends the prefix with exit 4 and stderr. Interrupt or closed stdout
+    may also end any prefix, including empty stdout. Output write failure
+    can truncate the last line. EON-C11 Routing passes other launchers'
+    stdout, stderr and status through verbatim.
+  - **Snapshot, then events.** The five frame types carry integer
+    `schema_version: 1` and a string `type`. A `snapshot` frame has
+    `stream`, `seq`, `resumed`, `generation`, `window`, `caller`,
+    `created_build`, `active_build`, `sessions`, `tabs`, `attention_queue`
+    and `busy`. Its non-null `window` is the EON-C23 ID. The state covers
+    every session the filters admit:
     - `sessions` holds each session as `eon session ls --json` lists it,
       plus its `active_tab`;
     - `tabs` holds each tab as `eon session --json` writes it, with its
-      panes, popups and attention objects, plus its `session`;
-    - `attention_queue` holds the window's queue in its EON-C31 order, each
-      entry `{session, tab, target, state}`;
-    - `busy` holds the EON-C11 busy terminals of the sessions, tabs and
-      targets the filters admit, as `eon session --json` writes them but
-      without its 32-terminal bound (`omitted` is 0), and without the
-      calling terminal.
+      panes, popups and attention objects, plus its string `session_id`;
+    - `attention_queue` holds the EON-C31 queue in order as
+      `{session_id, tab_id, target, state}`, all strings;
+    - `caller` is null or `{terminal, tab, pane, popup}`. The first two
+      fields are strings and exactly one of `pane` and `popup` is a string;
+      the other is null.
+    - `busy` is null or `{terminals, omitted}`, with `omitted` equal to 0
+      and no calling terminal or 32-terminal bound. Each item at
+      `busy.terminals[]` or `snapshot.busy.terminals[]` holds string
+      `session`, `tab`, `terminal` and `name`, and `pane` and `popup`
+      with one string and one null as in `caller`.
 
-    `active_tab`, the tab's `session` and the queue entry's `state` in
-    place of its `attention` are the only differences from those commands'
-    objects. Each later line is `{"type":"event","seq","kind","event",...}`
-    with the event's payload. `seq` is the supervisor's event counter and
+    `tabs[].directory`, `snapshot.tabs[].directory` and tab events'
+    `tab.directory` hold a UTF-8 string or, for a non-UTF-8 Unix path, its
+    ordered array of byte integers (0–255), as in EON-C10. The shared pane
+    and popup projections omit Orbit endpoints. Event entity objects and
+    scalar identities use separate keys at the event root. Each `event`
+    frame carries `seq`, `kind`, and the event name in `event`, along
+    with its payload. `seq` is the supervisor's event counter and
     rises by one per event before filtering, so a filtered stream skips
     numbers without losing events.
   - **Applying events.** For a stream without filters, or filtered only by
@@ -7925,23 +7973,25 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     supervisor loop turn coalesce, and EON-C31 already coalesces attention
     between polls.
   - **Events.**
-    - `session`: `session-created`, `session-renamed`,
-      `session-closed` and `session-shown`, each with the session as
-      the snapshot lists it.
+    - `session`: `session-created`, `session-renamed`, `session-closed`,
+      `session-shown`, `session-registered` and `session-registration-failed`,
+      each with `session_id` and a `session` object as in the snapshot.
     - `tab`: `tab-created`, `tab-moved`, `tab-directory`, `tab-closed` and
-      `tab-activated`, each with its `session` and the tab.
-      `tab-created`, `tab-moved` and `tab-closed` also carry `tabs`, the
-      session's tab IDs in order.
+      `tab-activated`, each with `session_id`, `tab_id` and a `tab` object.
+      `tab-created`, `tab-moved` and `tab-closed` also carry `tab_ids`, the
+      session's ordered array of string tab IDs.
     - `pane`: `pane-created`, `pane-moved`, `pane-renamed`, `pane-ended`,
-      `pane-closed` and `pane-selected`, each with its `session`, `tab`
-      and the pane, including EON-C10's nullable `tag`. A change to the pane's
+      `pane-closed` and `pane-selected`, each with `session_id`, `tab_id`,
+      `pane_id`, `terminal` and a `pane` object including EON-C10's
+      nullable `tag`. A change to the pane's
       label, pin or tag emits `pane-renamed`, including a tag-only change.
       Each `pane` event, `pane-renamed` included, also carries `columns`, the
       tab's columns in order as `{panes, expanded}` with pane IDs.
     - `popup`: `popup-created`, `popup-shown`, `popup-hidden` and
-      `popup-closed`, each with its `session`, `tab` and the popup.
-    - `attention`: the terminal's `session`, `tab`, `pane` or `popup` (the
-      other null), `terminal`, `previous` state (null when it had none) and
+      `popup-closed`, each with `session_id`, `tab_id`, `popup_id`,
+      `terminal` and a `popup` object.
+    - `attention`: `session_id`, `tab_id`, `pane_id` and `popup_id`
+      (one null), `terminal`, `previous` state (null when it had none) and
       its full EON-C31 `attention` object (null when it has none). It is
       sent at most once per terminal per supervisor loop turn, when any
       field of that object changes: a poll reply, a focus or attaching
@@ -7951,8 +8001,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
       popup is parked into a pane.
     - `queue`: the whole queue, as the snapshot carries it, when any entry
       changes: its order, its membership or an entry's state.
-    - `busy`: a terminal's EON-C11 busy state, with its `session`, `tab`,
-      `pane` or `popup`, `terminal`, `busy` and, while busy, its `name`. It
+    - `busy`: `session_id`, `tab_id`, `pane_id` and `popup_id` (one null),
+      `terminal`, boolean `is_busy` and string `name` present only while busy.
+      These IDs and the other event identity fields are strings when non-null. It
       is sent when the terminal becomes busy or idle, and while it stays busy
       when its `name`, pane or popup changes. The calling terminal is never
       reported, as EON-C11 excludes it.
@@ -7976,22 +8027,23 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     - `session` and `queue` events pass a `--tab` or `--target` filter
       only when `--kind` names them.
     - When every session, tab and target that the filters name is gone,
-      the stream ends with `{"type":"end","reason":"targets-gone"}`.
+      the stream ends with `{"schema_version":1,"type":"end","reason":"targets-gone"}`.
   - **Gaps.** A subscriber may hold 1 MiB of pending event output; snapshot,
     `TABS` and gap frames do not count against it. When pending events pass
     that bound, the Runtime drops them. Once the subscriber reads again, the
-    Runtime sends one `{"type":"gap","seq","reason":"overflow",
-    "snapshot":{...}}`, with `seq` the current event counter and the
-    snapshot holding the `sessions`, `tabs`, `attention_queue` and `busy`
-    that a non-resumed snapshot line carries, then live events. Events are never
-    skipped silently.
+    Runtime sends a gap the CLI prints as `{"schema_version":1,"type":"gap",
+    "seq","reason":"overflow","snapshot":{...}}`. Its `seq` is the current
+    event counter. Its `snapshot` holds the same `generation`, `window`,
+    build IDs and state keys as a fresh snapshot. Live events follow.
+    Events are never skipped silently.
   - **Resume.** `--after STREAM:SEQ` resumes when STREAM names this supervisor
     process, SEQ is not above its current event counter, and the events it
     retains still hold every event after SEQ. It retains its last 1024 events,
     or fewer while those take more than 8 MiB as EONW frames. The snapshot
-    line then carries `"resumed":true`, `seq` equal to SEQ and no state, and
-    the matching events after SEQ follow. Otherwise the first line is a full
-    snapshot with `"resumed":false`. STREAM identifies one supervisor execution,
+    line carries `"resumed":true`, `seq` equal to SEQ, and null
+    `created_build`, `active_build`, `sessions`, `tabs`, `attention_queue`
+    and `busy`. The matching events after SEQ follow. Otherwise the snapshot
+    carries `"resumed":false`. STREAM identifies one supervisor execution,
     not a PID or generation. A restarted or recovered supervisor under the same
     generation (EON-C15) begins a new STREAM. Planned Update also begins a new
     STREAM even with unchanged PID/generation.
@@ -8001,7 +8053,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     preservation and native transition are planned under `eon-t3fyd.10/.11`;
     `pane wait` remains subject to its own implementation. Those outcomes are
     not proved by S2a's codec tests.
-  - **End.** The stream ends with `{"type":"end","reason",...}` and EOF.
+  - **End.** An orderly close prints `{"schema_version":1,"type":"end","reason",...}`
+    and EOF. If END arrives while collecting the initial or gap tab messages,
+    the CLI prints the end without the incomplete snapshot or gap.
     Its reasons are:
     - `ended`, with `generation`: Stop, quit or the window's final close;
       the CLI exits 0;
@@ -8038,11 +8092,13 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     or popup selection, shown session or popup, or desktop focus, and
     never count as an attached Venus, so they never make a raise seen.
 - **Important failures:**
-  - Refusals come as an EONW `Failure` reply before any snapshot:
-    - exit 1: `subscriber-limit` (a 33rd subscriber of one supervisor),
-      and `ambiguous-session` (EON-C33);
-    - exit 3: a missing or stale session, tab, target, generation or
-      window named when subscribing, and `unknown-caller` (EON-C10).
+  - Local caller or target resolution failures and EONW `Failure` replies
+    during subscription setup produce one
+    `{"schema_version":1,"type":"refusal","error":{"code":...,"detail":...}}`
+    on stdout with empty stderr: exit 1 for `subscriber-limit`,
+    `ambiguous-session` and `ambiguous-window`, exit 3 for EON-C10's
+    missing/stale failures (including `unknown-caller` and
+    `ambiguous-window-id`), exit 4 otherwise.
   - Exit 1 after subscribing:
     - `too-slow`: when a subscriber's pending output has not moved for
       30 s, the Runtime drops its unsent whole frames, writes what it can
@@ -8057,11 +8113,14 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     holds, except under `--until ended`, which then succeeds. It is distinct
     from a target missing when subscribing, which is EON-C10's missing or
     stale failure.
-  - Exit 2: invalid arguments, including a malformed `--after`.
-  - Exit 4: a missing or unreachable supervisor, one that speaks another
-    EONW version, and a connection lost without a complete `end`.
-  - Exit 130: interrupt. A closed standard output ends the CLI quietly with
-    exit 0.
+  - Exit 2: invalid arguments, including a malformed `--after`. If JSON is
+    recognized under EON-C10, stdout holds its `invalid-arguments` object.
+  - Exit 4: unreachable or incompatible supervisor, or connection loss or
+    invalid EONW before a complete `end`. Transport failures before any
+    frame use EON-C10's `supervisor-unavailable` object. After a snapshot,
+    they write the diagnostic to stderr and append no stdout frame.
+  - Exit 130: interrupt. Closed stdout exits 0 quietly. Other stdout
+    failures exit 1 with a stderr diagnostic and no additional stdout write.
   - A slow or stalled subscriber never delays a request, another
     subscriber, the attention poller or Stop.
 - **Owner:** Eon Runtime: the event projection, sequence, retained events,

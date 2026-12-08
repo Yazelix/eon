@@ -9073,9 +9073,7 @@ fn stop_other_window(
     for window in windows {
         let listed_id = window["id"].as_str().ok_or_else(refuse)?;
         let generation = window["generation"].as_str().ok_or_else(refuse)?;
-        if listed_id == id
-            || (peer.window.is_none() && listed_id == "default" && generation == peer.generation)
-        {
+        if listed_id == id {
             matching += 1;
             if generation != peer.generation {
                 return Err(refuse());

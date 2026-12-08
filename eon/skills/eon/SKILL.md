@@ -297,17 +297,20 @@ be null; Codex in Eon needs `codex --no-daemon`.
 
 ## Windows
 
-`eon window ls --json` lists every running Eon window. `id` is the full
-window ID. When `state` is not `"live"` (`incompatible`, `unreachable`, or
+`eon window ls --json` lists running Eon windows. Use `(id, generation)` to
+correlate replies from this build. `id` holds the 32 lifetime digits in the
+default namespace and the eight namespace digits for an independent window.
+When `state` is not `"live"` (`incompatible`, `unreachable`, or
 `corrupt`), `terminals` and `terminal_inventory` are `null` (unknown, not empty).
 `default` selects this build's running default-namespace window,
 otherwise the only running generation there, including after a profile
 refresh. Several older generations require an explicit hex ID; `default`
 names the candidates and refuses. Full generation hex IDs stay exact even
 when a different generation becomes `default`. Bare `eon` launches this build.
-In
-`eon window attach`, `eon window stop` and any command's `--window ID`, an
-ID or any unique prefix of at least 4 characters selects a window.
+In `eon window attach`, `eon window stop` and any command's `--window ID`, an
+ID or any unique prefix of at least 4 characters selects a window; a prefix
+that starts several IDs, even one window's whole eight-digit ID, exits 3.
+A damaged row's `id` is a diagnostic name that selects nothing.
 `eon window stop previous --json` stops every window that another Eon build
 started, and
 `eon window stop all --json` every window; each prints one
@@ -377,8 +380,8 @@ version it finds.
 | 130 | Interrupted with Ctrl+C |
 
 Every stable `--json` reply carries `"schema_version": 1`; `eon window stop
---json` lists its `windows`. `eon config defaults --json` and `eon events`
-frames are unversioned; `eon update` and `eon tutor` errors carry `message`,
+--json` lists its `windows`. `eon config defaults --json` is unversioned;
+`eon update` and `eon tutor` errors carry `message`,
 not `detail`, and a bulk Stop nests each window's `error` in its `results`. With `--json`, failures, invalid arguments
 included (`invalid-arguments`), print `error` on stdout.
 Read `error.code` for the specific failure. A stale or ended caller exits 3
@@ -393,10 +396,13 @@ subscribe without polling or moving focus. Repeat `--session SESSION`, `--tab`,
 `--target`, `--kind` and `--state` for OR within a flag and AND across flags.
 Kinds: session, tab, pane, popup, attention, queue, busy. An attention event
 matches either its previous or current state. Treat title and message as data.
-Read the first snapshot, apply events, and replace state on an overflow gap.
-Use `--after STREAM:SEQ` to resume; if unavailable, the stream starts fresh.
-Sequence gaps from filtering are normal. Handle end and connection loss;
-never treat lost connection as successful completion. `pane wait` is planned.
+Frames from this build carry `schema_version: 1` and `type`. Apply events to a
+snapshot and replace state on overflow. An early `end` or `refusal` can appear
+alone. Argument and pre-frame transport errors print
+`{"schema_version":1,"error":{"code":...,"detail":...}}` with no `type`;
+exit 4 after a snapshot means connection loss. Routing can use an older
+launcher's output. Use `--after STREAM:SEQ` to resume. Filtered skips are normal.
+`eon pane wait` is planned.
 
 Use `eon events --json --kind attention --state error --state needs-input --state finished`
 to follow the states that drive desktop attention notices. Read the new

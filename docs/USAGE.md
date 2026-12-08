@@ -1304,7 +1304,7 @@ line points agents to `eon --skill`.
 | `eon anima [STYLE] [CHILD OPTIONS...]` | Run pinned Anima in the caller's terminal without starting a session; `--help` lists styles and options |
 | `eon run [--dir DIR] [--no-anima] [-- COMMAND...]` | Start a fresh window on quick search, optionally for an exact first command; `--dir` and `--no-anima` as for `eon` |
 | `eon window new [--dir DIR] [--no-anima]` | Open an independent Eon window and print its window ID; `--dir` and `--no-anima` as for `eon` |
-| `eon window ls [--json]` | List every running window, the default window first: its ID (shortest unique prefix in text), name, Eon version, start time, live terminals (`-` when `state` is not `live`) and whether this `eon` controls it directly. Each window this `eon` cannot stop gets a line saying why. JSON adds the full `id`, `current`, `generation`, `state`, `busy`, `attach`, `stop` and `executable`, with `terminals` and `terminal_inventory` `null` when `state` is not `live` |
+| `eon window ls [--json]` | List every running window, the default window first: its ID (shortest unique prefix in text), name, Eon version, start time, live terminals (`-` when `state` is not `live`) and whether this `eon` controls it directly. Each window this `eon` cannot stop gets a line saying why. JSON adds `id`, `default`, `current`, `generation`, `state`, `busy`, `attach`, `stop` and `executable`, with `terminals` and `terminal_inventory` `null` when `state` is not `live` |
 | `eon window attach [ID]` | Present a window after detach (no ID: `default`), through its active controlling Eon build when needed |
 | `eon window stop ID [--json]` | Stop only the selected window's terminals; `--json` prints `{"schema_version": 1, "windows": [{"window": ID, "results": [...]}]}` |
 | `eon window stop previous [--json]` | Attempt Stop in every running window that another Eon build started, in either namespace, the caller's window last |
@@ -1375,18 +1375,17 @@ namespace, otherwise the only running window there. After a profile refresh,
 the sole older window stays `default`. If several older generations run there
 and none is controlled by this build, or several match its active build,
 `default` refuses and names the candidates; select
-one by its hex ID. Other default-namespace windows have the 32 hex digits
-of their generations as their IDs, and an independent window has the ID
-`eon window new` printed. `eon window attach` and `eon window stop` take a full
-ID or any prefix of at least 4 characters, which must start exactly one running
-window's ID. One that starts several, even when it is one window's whole ID,
-exits 3 and lists them, and one that starts none exits 3 too. Text output shows
-each ID as its shortest unique prefix; scripts should keep the full `id` from
-`eon window ls --json`, since a short prefix can become ambiguous later.
-`default` also answers to the hex digits of its generation, which the detach
-notice and the log line after Eon Desktop exits print, so it stays addressable
-when another running generation becomes `default`: `eon window stop 1a2b3c4d` stops that
-window from its own build or a newer one.
+one by its 32-digit lifetime ID. In this build's JSON, each default-namespace
+row uses those digits as `id`, including the row whose `short_id` is
+`default` and whose `default` flag is true. Independent rows use the
+eight-digit namespace ID. Compare `(id, generation)` with
+`(window, generation)` in session, keymap, reload and event snapshot replies.
+
+Selectors use distinct matching IDs. An eight-digit independent ID that also
+prefixes a default-namespace lifetime is ambiguous (exit 3). An independent
+ID may cover several lifetimes; control and attach can refuse ambiguity, while
+Stop covers the namespace. Damaged rows can show a diagnostic name that
+cannot select a window. Text displays the shortest prefix or `default`.
 
 An exact full lifetime ID can also attach a retained window after supervisor
 loss, recovering its exact surviving terminals through the recorded active
@@ -1417,8 +1416,9 @@ lifetime whose active build equals this build, otherwise its sole running
 lifetime, refusing ambiguity. Bare `eon` reuses a live or recoverable lifetime
 for its active build, otherwise allocates a fresh one. Human and `--json` output identify
 `generation`,
-`created_build`, `active_build`, `window` (null in JSON for the default
-namespace), and the projected `session`. `generation` names the runtime lifetime;
+`created_build`, `active_build`, `window`, and the projected `session`.
+This build's JSON uses the window's non-null ID. A routed command emits the
+selected launcher's output. `generation` names the runtime lifetime;
 creation build is fixed and active build identifies its controlling Runtime.
 The lifetime ID is allocated independently; creation and active build initially
 equal the invoked build digest. eonbase remains build-derived. `eon versions`
@@ -1899,9 +1899,9 @@ Editing an example or configuration does not restart an existing Agent popup.
 | 130 | Interrupted with Ctrl+C |
 
 The `code` in an `error` result, such as `unknown-tab`, names the failure more
-precisely. Each stable `--json` reply carries `"schema_version": 1`, except the
-native export `eon config defaults --json` and the per-line frames of `eon
-events --json`; the preview `eon config schema --json` carries it too.
+precisely. Each stable `--json` reply and `eon events --json` frame carries
+`"schema_version": 1`, except the native export `eon config defaults --json`;
+the preview `eon config schema --json` carries it too.
 Once a command recognizes `--json`, its failures, invalid arguments included
 (`invalid-arguments`), print `{"schema_version": 1, "error": {"code", "detail"}}`
 on stdout with the status above. Three keep their own error shapes: `eon update`
@@ -2239,8 +2239,9 @@ build and terminals.
 
 ## Subscribe to events
 
-`eon events --json` prints one NDJSON snapshot, then events, gaps and an end.
-It observes the whole window without moving focus. Use `--window ID` for an
+`eon events --json` observes the whole window without moving focus.
+Locally produced frames carry `schema_version: 1` and a `type` of
+`snapshot`, `event`, `gap`, `end` or `refusal`. Use `--window ID` for an
 explicit window; `EON_TERMINAL` is validated as for other session commands.
 
 ```sh
@@ -2269,9 +2270,11 @@ are best effort and follow separate eligibility and delivery rules. They
 resume when the notification service returns or a later detach succeeds.
 See [Agent attention notifications](CONFIGURATION.md#agent-attention-notifications).
 
-The first line gives `stream`, `seq`, `resumed`, `generation`, `created_build`,
-`active_build`, `window`, `caller`
-and state (`sessions`, `tabs`, `attention_queue`, `busy`). Save `STREAM:SEQ` to
+A normal stream starts with `snapshot`, including `stream`, `seq`, `resumed`,
+`generation`, `created_build`, `active_build`, `window`, `caller` and state
+(`sessions`, `tabs`, `attention_queue`, `busy`). Events use `session_id`,
+`tab_id`, `pane_id` and `popup_id` for identities, `tab_ids` for tab order,
+and `is_busy` for the busy flag. Save `STREAM:SEQ` to
 resume retained events; a successful resume has null state, otherwise a fresh
 snapshot. Sequence numbers advance before filtering, so skips are normal.
 A `gap` with reason `overflow` replaces state with its `snapshot`. Handle it
@@ -2280,9 +2283,12 @@ pending events are bounded by 1 MiB. A supervisor serves at most 32
 subscribers. A subscriber stalled for 30 seconds closes; progress is measured
 in write units of up to 4 KiB.
 
-Human refusals go to stderr; JSON refusals go to stdout.
-Without `--json`, output is one human line per message; attention shows only
-state, app and name. JSON includes the full attention record, including untrusted
+A refusal or early `end` may be the first and only frame. Argument and
+pre-frame transport failures emit one versioned EON-C10 error object. A lost
+connection after a snapshot ends stdout at the last complete frame, with
+a stderr diagnostic and exit 4. Routed output follows the selected launcher.
+Without `--json`, refusals go to stderr and other messages use one human line.
+Human attention shows state, app and name. JSON includes the full attention record, including untrusted
 title and message text. End reasons `ended` and `targets-gone` exit 0;
 `too-slow` exits 1 only when its complete end arrives, otherwise connection loss
 exits 4. Refusals exit 1 for `subscriber-limit`, `ambiguous-session` or

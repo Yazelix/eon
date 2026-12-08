@@ -4,10 +4,11 @@ use eon_workspace_protocol::v51::{
     Action as ProtocolAction, Availability, CTRL, Change, Direction, End, Ended,
     Failure as ProtocolFailure, Filter, HEADER_BYTES, InvokeIntent, LifecycleResponse,
     MAX_SESSIONS, Popup, PopupTarget, Request, Response, Runtime, SHIFT, Screen, SendTarget, Sent,
-    Snapshot, SubscriptionMessage, Tab, TabChange, TargetId, TerminalHistory, TerminalInput,
-    TerminalKey, TerminalTarget, TerminalText, VERSION, WorkspaceAction as Action,
+    Snapshot, Subscribed, SubscriptionMessage, Tab, TabChange, TargetId, TerminalHistory,
+    TerminalInput, TerminalKey, TerminalTarget, TerminalText, VERSION, WorkspaceAction as Action,
     declared_message_len, decode_lifecycle_response, decode_request, decode_response,
     decode_subscription_message, encode_lifecycle_response, encode_request, encode_response,
+    encode_subscription_message,
 };
 use orbit_protocol::management::{
     self as management, ClientMessage as ManagementClientMessage, EndpointIdentity, Failure,
@@ -8176,6 +8177,8 @@ fn events_cli_streams_resumes_interrupts_and_exits_on_closed_stdout() {
     };
     let first: serde_json::Value = serde_json::from_str(&wait_for_lines(&log, 1)[0]).unwrap();
     assert_eq!(first["type"], "snapshot");
+    assert_eq!(first["schema_version"], 1);
+    assert_eq!(first["window"], first["generation"].as_str().unwrap()[3..]);
     let versions = invoke(binary, &runtime, &config, &["versions"]);
     let build = stdout(&versions).split_whitespace().nth(2).unwrap();
     assert_eq!(first["created_build"], build);
@@ -8233,7 +8236,7 @@ fn events_cli_streams_resumes_interrupts_and_exits_on_closed_stdout() {
     assert_eq!(filtered_lines.len(), 2, "excluded tab produced a line");
     let admitted: serde_json::Value = serde_json::from_str(&filtered_lines[1]).unwrap();
     assert_eq!(admitted["event"], "tab-directory");
-    assert_eq!(admitted["tab"]["id"], "t1");
+    assert_eq!([&admitted["tab_id"], &admitted["tab"]["id"]], ["t1"; 2]);
     let created = invoke(
         binary,
         &runtime,
@@ -8252,6 +8255,7 @@ fn events_cli_streams_resumes_interrupts_and_exits_on_closed_stdout() {
     let event: serde_json::Value = serde_json::from_str(&lines[1]).unwrap();
     assert_eq!(event["event"], "session-created");
     assert_eq!(event["session"]["name"], "event-proof");
+    assert_eq!(event["session_id"], event["session"]["id"]);
     let cursor = format!("{}:{}", first["stream"].as_str().unwrap(), first["seq"]);
     let resumed_log = root.join("resumed");
     let mut resumed = TestProcess {
@@ -8311,6 +8315,8 @@ fn events_cli_streams_resumes_interrupts_and_exits_on_closed_stdout() {
         .output()
         .unwrap();
     assert_eq!(refused.status.code(), Some(3));
+    let refusal = r#"{"schema_version":1,"type":"refusal","error":{"code":"unknown-caller","#;
+    assert!(stdout(&refused).starts_with(refusal), "{refused:?}");
     let human_refused = eon_command(binary)
         .args(["events", "--target", "p9999"])
         .env("EON_RUNTIME_DIR", &runtime)
@@ -8347,6 +8353,8 @@ fn events_cli_streams_resumes_interrupts_and_exits_on_closed_stdout() {
     assert!(cancelled.stderr.is_empty());
     let invalid = stream_command().args(["--after", "bad"]).output().unwrap();
     assert_eq!(invalid.status.code(), Some(2));
+    let error = r#"{"schema_version":1,"error":{"code":"invalid-arguments","#;
+    assert!(stdout(&invalid).starts_with(error), "{invalid:?}");
     let stopped = invoke(
         binary,
         &runtime,
@@ -11347,7 +11355,7 @@ fn workspace_control_follows_the_exact_caller_across_generations() {
     );
     let previous_id = previous_runtime.file_name().unwrap().to_str().unwrap();
     assert_eq!(described["generation"], previous_id);
-    assert_eq!(described["window"], serde_json::Value::Null);
+    assert_eq!(described["window"], previous_id[3..]);
     assert_eq!(described["session"], "s1");
     let older = generation_listener(&runtime, "g1-00000000000000000000000000000002");
     let older = thread::spawn(move || {
@@ -12843,11 +12851,11 @@ fn closing_the_final_tab_ends_the_window_and_its_terminals() {
         &["tab", "close", "t1", "--yes", "--json"],
     );
     assert!(closed.status.success(), "{}", stdout(&closed));
-    let generation_id = generation.file_name().unwrap().to_str().unwrap();
+    let window = &generation.file_name().unwrap().to_str().unwrap()[3..];
     assert_eq!(
         stdout(&closed),
         format!(
-            "{{\"schema_version\":1,\"ended\":{{\"generation\":\"{generation_id}\"}},\"generation\":\"{generation_id}\",\"window\":null}}\n"
+            "{{\"schema_version\":1,\"generation\":\"g1-{window}\",\"window\":\"{window}\",\"ended\":{{\"generation\":\"g1-{window}\"}}}}\n"
         )
     );
     wait_for_successful_exit(&mut supervisor.child);
@@ -13730,7 +13738,7 @@ fn active_lifetime_launch_keeps_old_eonw_windows_selectable() {
     let listed = window.eon(&["window", "ls", "--json"]);
     assert!(listed.status.success(), "{listed:?}");
     let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
-    assert_eq!(listed["windows"][0]["id"], "default");
+    assert_eq!(listed["windows"][0]["id"], old[3..]);
     assert_eq!(listed["windows"][0]["generation"], old);
     for target in ["default", &old[3..]] {
         let session = window.eon(&["--window", target, "session", "--json"]);
@@ -13751,7 +13759,7 @@ fn active_lifetime_launch_keeps_old_eonw_windows_selectable() {
     let listed = window.eon(&["window", "ls", "--json"]);
     let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
     assert_eq!(listed["windows"].as_array().unwrap().len(), 2, "{listed}");
-    assert_eq!(listed["windows"][0]["id"], "default", "{listed}");
+    assert_eq!(listed["windows"][0]["id"], lifetime[3..], "{listed}");
     assert_eq!(listed["windows"][0]["generation"], lifetime);
     assert_eq!(listed["windows"][0]["active_build"], build);
     let session = window.eon(&["session", "--json"]);
@@ -16512,7 +16520,7 @@ fn only_inspected_peer(others: &serde_json::Value, window: Option<&str>) -> bool
     };
     let expected_window = match window {
         Some(id) => peer["window"] == id,
-        None => peer.get("window").is_some_and(serde_json::Value::is_null),
+        None => peer["window"].as_str() == peer["generation"].as_str().and_then(|g| g.get(3..)),
     };
     expected_window
         && peer["state"] == "live"
@@ -16529,7 +16537,7 @@ fn running_window_peer_readiness_requires_inspected_metadata() {
     let window = Some("0a1b2c3d");
     let mut others = json!([{
         "window": window,
-        "generation": "0123456789abcdef0123456789abcdef",
+        "generation": "g1-0123456789abcdef0123456789abcdef",
         "state": "unreachable",
         "name": null,
         "started_at": null,
@@ -16561,7 +16569,7 @@ fn running_window_peer_readiness_requires_inspected_metadata() {
         assert!(!only_inspected_peer(&invalid, window), "accepted {field}");
     }
 
-    others[0]["window"] = Value::Null;
+    others[0]["window"] = json!("0123456789abcdef0123456789abcdef");
     assert!(!only_inspected_peer(&others, window));
     assert!(only_inspected_peer(&others, None));
     others[0].as_object_mut().unwrap().remove("window");
@@ -16632,8 +16640,9 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
         assert!(output.status.success(), "{output:?}");
     };
     let single = count(&control, None, 0);
-    assert!(single["this"]["window"].is_null());
-    assert_eq!(single["this"]["live_terminals"], 1);
+    let this = &single["this"];
+    assert_eq!(this["window"], this["generation"].as_str().unwrap()[3..]);
+    assert_eq!(this["live_terminals"], 1);
     assert_eq!(
         single["this"]["name"],
         root.file_name().unwrap().to_str().unwrap()
@@ -16680,6 +16689,8 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
     let a = inspected(&control, None, Some(&second));
     let b = inspected(&second_control, Some(&second), None);
     assert_eq!(a["others"][0]["generation"], b["this"]["generation"]);
+    assert_eq!(a["others"][0]["window"], b["this"]["window"]);
+    assert_eq!(b["others"][0]["window"], a["this"]["window"]);
     assert_eq!(a["others"][0]["started_at"], b["this"]["started_at"]);
     assert_eq!(b["others"][0]["name"], a["this"]["name"]);
     assert!(matches!(
@@ -16785,8 +16796,7 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
     let default_state = |running: &serde_json::Value, state| {
         assert!(
             running["others"].as_array().unwrap().iter().any(|entry| {
-                entry.get("window").is_some_and(serde_json::Value::is_null)
-                    && entry["state"] == state
+                entry["window"].as_str().is_some_and(|id| id.len() == 32) && entry["state"] == state
             }),
             "{running}"
         );
@@ -17174,9 +17184,9 @@ fn window_ls_lists_the_default_and_an_independent_window_and_one_stop_form_stops
     let windows = listed();
     assert_eq!(windows.len(), 2, "{windows:?}");
     let window = &windows[0];
-    assert_eq!(window["id"], "default", "{window}");
+    assert_eq!(window["id"], default_generation[3..], "{window}");
     assert_eq!(window["short_id"], "default", "{window}");
-    assert_eq!(window["current"], true, "{window}");
+    assert_eq!([&window["default"], &window["current"]], [true, true]);
     assert_eq!(window["compatible"], true, "{window}");
     assert_eq!(window["state"], "live", "{window}");
     assert_eq!(
@@ -17199,7 +17209,7 @@ fn window_ls_lists_the_default_and_an_independent_window_and_one_stop_form_stops
     let short = window["short_id"].as_str().unwrap().to_owned();
     assert!(short.len() >= 4 && first.starts_with(&short), "{window}");
     assert_eq!(window["generation"], first_generation.as_str(), "{window}");
-    assert_eq!(window["current"], true, "{window}");
+    assert_eq!([&window["default"], &window["current"]], [false, true]);
 
     // The text table shows the JSON's windows, in its order.
     let human = run(&["window", "ls"]);
@@ -17244,7 +17254,7 @@ fn window_ls_lists_the_default_and_an_independent_window_and_one_stop_form_stops
     ));
     let windows = listed();
     assert_eq!(windows.len(), 1, "{windows:?}");
-    assert_eq!(windows[0]["id"], "default");
+    assert_eq!(windows[0]["id"], default_generation[3..]);
 
     // The same form stops the default window.
     let stopped = run(&["window", "stop", "default", "--json"]);
@@ -17452,7 +17462,7 @@ fn window_id_prefixes_select_one_window_and_refuse_ambiguous_unknown_or_short_on
     assert_eq!(field(&windows, "short_id"), ["abcd1", "abcd2", "abcd3"]);
     for window in &windows {
         assert_eq!(window["current"], false, "{window}");
-        assert_eq!(window["compatible"], false, "{window}");
+        assert_eq!([&window["compatible"], &window["default"]], [false; 2]);
     }
     let human = run(&["window", "ls"]);
     let rows = window_rows(&human);
@@ -17532,8 +17542,9 @@ fn window_id_prefixes_select_one_window_and_refuse_ambiguous_unknown_or_short_on
         b.as_str()
     );
     let windows = listed();
-    assert_eq!(field(&windows, "id"), ["default", "abcd3000"]);
+    assert_eq!(field(&windows, "id"), [&a[3..], "abcd3000"]);
     assert_eq!(field(&windows, "short_id"), ["default", "abcd3"]);
+    assert_eq!(windows[0]["default"], true, "{windows:?}");
     let stopped = run(&["window", "stop", &a[3..], "--json"]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     let stopped = collection(&stopped, "windows");
@@ -18321,14 +18332,17 @@ fn read_request(stream: &mut UnixStream) -> Vec<u8> {
 /// Reload distinguishes acceptance from unconfirmed effects and from refusal.
 #[test]
 fn window_reload_reports_acceptance_with_unconfirmed_effects_or_refusal() {
-    for (independent, json, refuse, old_marker) in [
-        (false, true, false, false),
-        (false, false, false, false),
-        (true, false, false, false),
-        (true, true, false, false),
-        (true, true, false, true),
-        (false, true, true, false),
-        (false, false, true, false),
+    // `default`, a prefix and the whole lifetime ID reload the same default-namespace window.
+    let lifetime = format!("{:032x}", 17);
+    for (prefix, json, refuse, old_marker) in [
+        ("default", true, false, false),
+        (&lifetime[..], true, false, false),
+        ("0000", false, false, false),
+        ("abcd", false, false, false),
+        ("abcd", true, false, false),
+        ("abcd", true, false, true),
+        ("default", true, true, false),
+        ("0000", false, true, false),
     ] {
         let root = temporary_directory();
         let runtime = root.join("r");
@@ -18337,15 +18351,11 @@ fn window_reload_reports_acceptance_with_unconfirmed_effects_or_refusal() {
         for directory in [&runtime, &windows] {
             fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let id = format!("g1-{:032x}", 17);
-        let (owner, prefix, full_id) = if independent {
-            (windows.join("abcd3000"), "abcd", "abcd3000".to_owned())
+        let id = format!("g1-{lifetime}");
+        let (owner, full_id) = if prefix == "abcd" {
+            (windows.join("abcd3000"), "abcd3000")
         } else {
-            (
-                runtime.clone(),
-                if json { "default" } else { "0000" },
-                "default".to_owned(),
-            )
+            (runtime.clone(), &lifetime[..])
         };
         let listener = generation_listener(&owner, &id);
         if old_marker {
@@ -18734,6 +18744,18 @@ fn default_alias_fixture(
                         ProtocolAction::Workspace(Action::ReloadPresentation { .. }) => {
                             encode_lifecycle_response(&LifecycleResponse::Runtime(record.clone()))
                         }
+                        // A subscription whose connection ends after its first message.
+                        ProtocolAction::Subscribe { .. } => {
+                            let message = SubscriptionMessage::Subscribed(Subscribed {
+                                stream: "stream".into(),
+                                seq: 0,
+                                generation: record.generation.clone(),
+                                window: None,
+                                caller: None,
+                                snapshot: None,
+                            });
+                            encode_subscription_message(&message)
+                        }
                         action => panic!("unexpected default-alias action {action:?}"),
                     };
                     stream.write_all(&response.unwrap()).unwrap();
@@ -18753,6 +18775,20 @@ fn default_alias_fixture(
     fs::remove_dir_all(root).unwrap();
 }
 
+// EON-C39: once the snapshot is out, a lost connection ends stdout at that whole frame.
+#[test]
+fn events_report_a_connection_lost_after_the_snapshot_on_stderr_alone() {
+    default_alias_fixture(false, 1, |root, ids, _| {
+        let mut events = quit_command(root);
+        let lost = events.args(["events", "--json"]).output().unwrap();
+        assert_eq!(lost.status.code(), Some(4), "{lost:?}");
+        let snapshot: serde_json::Value = serde_json::from_str(stdout(&lost)).unwrap();
+        assert_eq!(snapshot["type"], "snapshot");
+        assert_eq!(snapshot["window"], ids[0][3..]);
+        assert!(!lost.stderr.is_empty(), "{lost:?}");
+    });
+}
+
 #[test]
 fn default_alias_lists_the_sole_older_generation() {
     default_alias_fixture(false, 1, |root, ids, _| {
@@ -18763,9 +18799,9 @@ fn default_alias_lists_the_sole_older_generation() {
         let windows: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
         let window = &windows["windows"][0];
         assert_eq!(window["generation"], ids[0], "{windows}");
-        assert_eq!(window["compatible"], true, "{windows}");
+        assert_eq!([&window["compatible"], &window["default"]], [true; 2]);
         assert_eq!(window["current"], false, "{windows}");
-        assert_eq!(window["id"], "default", "{windows}");
+        assert_eq!(window["id"], ids[0][3..], "{windows}");
         assert_eq!(window["short_id"], "default", "{windows}");
         let listed = quit_command(root).args(["window", "ls"]).output().unwrap();
         assert_eq!(window_rows(&listed)[0][0], "default");
@@ -18785,7 +18821,7 @@ fn default_alias_controls_the_sole_older_generation() {
             assert!(output.status.success(), "{args:?}: {output:?}");
             let session: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(session["generation"], ids[0], "{session}");
-            assert!(session["window"].is_null(), "{session}");
+            assert_eq!(session["window"], ids[0][3..], "{session}");
         }
         assert_eq!(fs::read_dir(root.join("r/generations")).unwrap().count(), 1);
     });
@@ -18859,7 +18895,7 @@ fn default_alias_prefers_current_over_an_older_generation() {
             .output()
             .unwrap();
         let windows: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
-        assert_eq!(windows["windows"][0]["id"], "default", "{windows}");
+        assert_eq!(windows["windows"][0]["id"], ids[1][3..], "{windows}");
         assert_eq!(windows["windows"][0]["generation"], ids[1], "{windows}");
         assert_eq!(
             windows["windows"][0]["created_build"],
@@ -18870,6 +18906,7 @@ fn default_alias_prefers_current_over_an_older_generation() {
             session["active_build"]
         );
         assert_eq!(windows["windows"][1]["id"], &ids[0][3..], "{windows}");
+        assert_eq!(windows["windows"][1]["default"], false, "{windows}");
     });
 }
 
@@ -23545,7 +23582,7 @@ fn pane_history_edit_opens_its_target_in_scrollback_in_the_active_tab_only() {
         serde_json::json!({
             "schema_version": 1,
             "generation": value["generation"],
-            "window": null,
+            "window": value["generation"].as_str().unwrap()[3..],
             "session": "s1",
             "tab": "t1",
             "pane": "p1",
@@ -23908,7 +23945,7 @@ fn pane_read_prints_the_text_or_json_and_exits_by_failure() {
         serde_json::json!({
             "schema_version": 1,
             "generation": id,
-            "window": null,
+            "window": id[3..],
             "session": "s1",
             "tab": "t1",
             "pane": "p1",
@@ -24054,7 +24091,7 @@ fn pane_history_prints_the_text_or_json_and_names_what_the_bound_left_out() {
         serde_json::json!({
             "schema_version": 1,
             "generation": id,
-            "window": null,
+            "window": id[3..],
             "session": "s1",
             "tab": "t1",
             "pane": "p1",
@@ -24862,7 +24899,7 @@ fn pane_send_pastes_then_waits_for_enter_and_exits_by_failure() {
         serde_json::json!({
             "schema_version": 1,
             "generation": id,
-            "window": null,
+            "window": id[3..],
             "session": "s1",
             "tab": "t1",
             "pane": "p1",
@@ -26552,11 +26589,11 @@ fn cli_close_preserves_workspace_scope_and_final_close_results() {
         &["pane", "close", "p1", "--yes", "--json"],
     );
     assert_eq!(ended.status.code(), Some(0), "{ended:?}");
-    let generation_id = generation.file_name().unwrap().to_str().unwrap();
+    let window = &generation.file_name().unwrap().to_str().unwrap()[3..];
     assert_eq!(
         stdout(&ended),
         format!(
-            "{{\"schema_version\":1,\"ended\":{{\"generation\":\"{generation_id}\"}},\"generation\":\"{generation_id}\",\"window\":null}}\n"
+            "{{\"schema_version\":1,\"generation\":\"g1-{window}\",\"window\":\"{window}\",\"ended\":{{\"generation\":\"g1-{window}\"}}}}\n"
         )
     );
     wait_for_successful_exit(&mut default.child);
@@ -27279,10 +27316,14 @@ fn keys_cli_errors_and_live_projection() {
     let keymap: serde_json::Value = serde_json::from_slice(&json_output.stdout).unwrap();
     let session_after = presented(&run(&["session", "--json"], None));
     assert_eq!(session_before, session_after);
+    // The reply's window ID selects the same window (EON-C23).
+    let window = session_after["window"].as_str().unwrap();
+    let exact = run(&["keys", "--window", window, "--json"], None);
+    assert_eq!(stdout(&exact), stdout(&json_output), "{exact:?}");
 
     assert_eq!(keymap["platform"], Platform::CURRENT.name());
     assert!(keymap["generation"].as_str().is_some_and(|g| !g.is_empty()));
-    assert!(keymap["window"].is_null());
+    assert_eq!(keymap["window"], session_after["window"]);
     assert_eq!(keymap["sidebar"], "off");
     assert_eq!(keymap["number_keys"], true);
     assert_eq!(keymap["number_keys_source"], "config");

@@ -1602,7 +1602,7 @@ Declining a confirmation at a terminal exits 0. When a command reads consent
 from nonterminal stdin, an answer other than yes exits 1 (not-confirmed).
 Where shown, --json prints JSON without reading confirmations. Consent rules
 and result fields depend on the command. Session results name generation,
-created_build, active_build, window (null for default), and session.
+created_build, active_build, window, and session.
 
 Stability
 From v0.2.0, stable commands, flags, --json fields and exit statuses change
@@ -2219,10 +2219,11 @@ pub(crate) fn send_control(
         ControlResponse::Workspace(Response::Failure(failure)) => report_failure(&failure, json),
         ControlResponse::Workspace(Response::Ended(ended)) => {
             write(if json {
-                json_line(&object! {
-                    schema_version: 1, ended: object! { generation: &ended.generation },
-                    generation, window,
-                })
+                reply_json(
+                    generation,
+                    window,
+                    object! { ended: object! { generation: &ended.generation } },
+                )
             } else {
                 format!("Eon window {} closed\n", resolved.label)
             })?;
@@ -2351,9 +2352,9 @@ fn newest<T>(
     })
 }
 
-/// A reply's `generation` and `window` (its ID, or null for the default
-/// namespace), then `body`'s keys.
+/// A reply's `generation` and `window` (its EON-C23 ID), then `body`'s keys.
 fn reply_json(generation: &str, window: Option<&str>, body: impl Serialize) -> String {
+    let window = windows::canonical_window_id(window, generation);
     json_line(&object! { schema_version: 1, generation, window, #[serde(flatten)] body })
 }
 
@@ -4814,6 +4815,46 @@ mod tests {
             for key in keys {
                 let value = key.split('.').try_fold(&json, |value, key| value.get(key));
                 assert!(value.is_some(), "{reply} dropped {key}");
+            }
+        }
+        // EON-C39: this build prints every pinned event name, and each line that contains a
+        // pinned fragment carries that fragment's typed fields.
+        let lines = events::tests::samples();
+        let events = |name: &str| -> BTreeMap<String, Vec<String>> {
+            fixture["events"][name].clone().try_into().unwrap()
+        };
+        for (kind, names) in events("kinds") {
+            for name in names {
+                let line = lines.iter().find(|line| line["event"] == *name);
+                assert_eq!(line.expect(&name)["kind"], *kind, "{name}");
+            }
+        }
+        let json_type = |value: &serde_json::Value| match value {
+            serde_json::Value::Null => "null",
+            serde_json::Value::Bool(_) => "boolean",
+            serde_json::Value::Number(number) if number.is_u64() => "integer",
+            serde_json::Value::Number(_) => "number",
+            serde_json::Value::String(_) => "string",
+            serde_json::Value::Array(_) => "array",
+            serde_json::Value::Object(_) => "object",
+        };
+        for (fragment, fields) in events("fields") {
+            let lines = lines
+                .iter()
+                .filter(|line| line.to_string().contains(&fragment));
+            let mut lines = lines.peekable();
+            assert!(lines.peek().is_some(), "no line has {fragment}");
+            for line in lines {
+                assert_eq!(line["schema_version"], 1, "{line}");
+                for field in &fields {
+                    let (path, types) = field.split_once('=').unwrap();
+                    let found = line.pointer(&format!("/{}", path.replace('.', "/")));
+                    let found = found.map(json_type).unwrap_or_default();
+                    assert!(
+                        types.split('|').any(|kind| kind == found),
+                        "{field}: {line}"
+                    );
+                }
             }
         }
     }

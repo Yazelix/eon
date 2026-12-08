@@ -137,15 +137,29 @@ struct Uninspectable {
     error: String,
 }
 
-/// The full ID of default-namespace `generation` (EON-C23): `default` for
-/// the preferred generation, else its 32 hex digits; damaged entries keep their names.
+impl Listed {
+    /// Its `eon window ls --json` row: `default` marks the row that `default` selects.
+    fn json(&self, labels: bool) -> String {
+        let default = self.id == DEFAULT_WINDOW && valid_generation(&self.record.id);
+        let id = canonical_window_id((!default).then_some(self.id.as_str()), &self.record.id);
+        window_json(&self.record, id, &self.short_id, default, labels)
+    }
+}
+
+/// The window ID this build's CLI JSON gives `generation` (EON-C23): independent `window`'s
+/// ID, else the default namespace's 32 lifetime hex digits; a damaged entry keeps its name.
+pub(super) fn canonical_window_id<'a>(window: Option<&'a str>, generation: &'a str) -> &'a str {
+    let lifetime = || generation.get(3..).filter(|_| valid_generation(generation));
+    window.or_else(lifetime).unwrap_or(generation)
+}
+
+/// The ID that selects default-namespace `generation` (EON-C23): `default` for the
+/// preferred generation, else its JSON ID.
 pub(super) fn default_namespace_id(generation: &str, preferred: &str) -> String {
     if generation == preferred {
         DEFAULT_WINDOW.into()
-    } else if valid_generation(generation) {
-        generation[3..].to_owned()
     } else {
-        generation.to_owned()
+        canonical_window_id(None, generation).to_owned()
     }
 }
 
@@ -896,12 +910,8 @@ pub(super) fn reload_window(
         Err(error) => return Ok(report_failure(&error, json)?),
     };
     let base = base_runtime_directory("eon");
-    let (root, generation, full_id) = match window {
-        Window::Default(generation) => (base, generation, DEFAULT_WINDOW.to_owned()),
-        Window::Other(generation) => {
-            let full_id = generation[3..].to_owned();
-            (base, generation, full_id)
-        }
+    let (root, generation, window) = match window {
+        Window::Default(generation) | Window::Other(generation) => (base, generation, None),
         Window::Independent { root, id } => {
             let generation = match routed_generation(&root, None) {
                 Ok(Some(generation)) => generation,
@@ -920,7 +930,7 @@ pub(super) fn reload_window(
                 },
                 Err(error) => return Ok(report_failure(&error, json)?),
             };
-            (root, generation, id)
+            (root, generation, Some(id))
         }
     };
     if let Err(error) = routed_generation(&root, Some(&generation)) {
@@ -988,7 +998,8 @@ pub(super) fn reload_window(
         {
             if json {
                 write_stdout(json_line(&object! {
-                    schema_version: 1, window: &full_id, generation: &runtime.generation, venus: &runtime.venus,
+                    schema_version: 1, window: canonical_window_id(window.as_deref(), &generation),
+                    generation: &runtime.generation, venus: &runtime.venus,
                     accepted: true, replaced: (), config_reloaded: (),
                 }))?;
             } else {
@@ -1163,7 +1174,7 @@ pub(super) fn listed_window(
         caller_build: caller
             .and_then(|caller| window.record.caller_build(caller))
             .map(str::to_owned),
-        json: window_json(&window.record, &window.id, &window.short_id, false),
+        json: window.json(false),
     }))
 }
 
@@ -1312,10 +1323,7 @@ pub(super) fn stop_windows(inputs: &Inputs, bulk: Bulk, json: bool) -> Result<i3
 pub(super) fn list_windows(inputs: &Inputs, json: bool) -> Result<i32, String> {
     let windows = running_windows(inputs, Default::default())?;
     if json {
-        let windows: Vec<String> = windows
-            .iter()
-            .map(|window| window_json(&window.record, &window.id, &window.short_id, true))
-            .collect();
+        let windows: Vec<String> = windows.iter().map(|window| window.json(true)).collect();
         write_stdout(format!("{WINDOWS_ROOT}{}]}}\n", windows.join(",")))?;
         return Ok(0);
     }

@@ -368,7 +368,7 @@ fn new_window_shortcut_invokes_the_supplied_eon_command() {
     assert!(error.contains("window|new"), "{error}");
     let peer = script(
         "peer",
-        "#!/bin/sh\nif [ \"$#|$1|$2|$3\" = '3|window|ls|--json' ]; then printf '%s' '{\"windows\":[{\"id\":\"01234567\",\"generation\":\"g1-11111111111111111111111111111111\"},{\"id\":\"default\",\"generation\":\"g1-11111111111111111111111111111111\"}]}'; exit 0; fi\nprintf '%s|%s|%s|%s' \"$1\" \"$2\" \"$3\" \"$4\" >&2\nexit 7\n",
+        "#!/bin/sh\nif [ \"$#|$1|$2|$3\" = '3|window|ls|--json' ]; then printf '%s' '{\"windows\":[{\"id\":\"01234567\",\"generation\":\"g1-11111111111111111111111111111111\"},{\"id\":\"11111111111111111111111111111111\",\"generation\":\"g1-11111111111111111111111111111111\"}]}'; exit 0; fi\nprintf '%s|%s|%s|%s' \"$1\" \"$2\" \"$3\" \"$4\" >&2\nexit 7\n",
     );
     let mut snapshot = super::chrome::quit_snapshot();
     let mut window = snapshot.running.as_ref().unwrap().this.clone();
