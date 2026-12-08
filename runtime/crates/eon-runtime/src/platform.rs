@@ -2,6 +2,8 @@
 
 #[cfg(target_vendor = "apple")]
 use rustix::event::kqueue::{Event, EventFilter, EventFlags, kevent};
+#[cfg(target_vendor = "apple")]
+use std::mem::MaybeUninit;
 use std::{
     fs::{File, TryLockError},
     io,
@@ -609,8 +611,9 @@ pub(crate) fn terminal_queue(device: Option<BorrowedFd<'_>>) -> io::Result<Optio
     let read = EventFilter::Read(fd.as_raw_fd());
     let flags = EventFlags::ADD | EventFlags::CLEAR;
     let change = [Event::new(read, flags, std::ptr::null_mut())];
-    match kevent_now(&queue, &change, &mut Vec::new()) {
-        Ok(()) => Ok(Some(queue)),
+    // Zero slots keep registration errors in errno and pending read events queued.
+    match kevent_now(&queue, &change, &mut []) {
+        Ok(_) => Ok(Some(queue)),
         Err(rustix::io::Errno::INVAL) => Ok(None),
         Err(error) => Err(error.into()),
     }
@@ -619,21 +622,26 @@ pub(crate) fn terminal_queue(device: Option<BorrowedFd<'_>>) -> io::Result<Optio
 /// Whether a `terminal_queue`'s terminal hung up; reading the queue reports it only once.
 #[cfg(target_vendor = "apple")]
 pub(crate) fn terminal_hung_up(queue: impl AsFd) -> io::Result<bool> {
-    let mut events = Vec::with_capacity(1);
-    kevent_now(queue, &[], &mut events)?;
-    Ok(events.iter().any(|e| e.flags().contains(EventFlags::EOF)))
+    kevent_now(queue, &[], &mut [MaybeUninit::uninit()]).map_err(Into::into)
 }
 
-/// `kevent` without waiting, retried when interrupted.
+/// `kevent` without waiting, retried when interrupted, reporting any returned EOF.
 #[cfg(target_vendor = "apple")]
-fn kevent_now(kq: impl AsFd, add: &[Event], out: &mut Vec<Event>) -> rustix::io::Result<()> {
+fn kevent_now(
+    kq: impl AsFd,
+    add: &[Event],
+    out: &mut [MaybeUninit<Event>],
+) -> rustix::io::Result<bool> {
     let now = Some(Duration::ZERO);
     loop {
         // SAFETY: a queue registers only its terminal, and closing a descriptor removes its
         // registrations (xnu `knote_fdclose`), so no event names a closed or reused descriptor.
-        match unsafe { kevent(&kq, add, rustix::buffer::spare_capacity(out), now) } {
+        match unsafe { kevent(&kq, add, &mut *out, now) } {
             Err(rustix::io::Errno::INTR) => {}
-            result => return result.map(drop),
+            result => {
+                return result
+                    .map(|(events, _)| events.iter().any(|e| e.flags().contains(EventFlags::EOF)));
+            }
         }
     }
 }

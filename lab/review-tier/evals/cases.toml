@@ -9,7 +9,7 @@
 #   2. Contract drift (rule 1): R19 (also class = "contract-drift": R39)
 #   3. Companion code left behind: R02, R05, R12* (also class = "companion-code": R04, R33, R34, R37, R42, R43)
 #   4. False success: R11
-#   5. macOS portability visible in the diff: R06, R14, R16, R18* (also class = "macos-portability": R31, R36, R40, R41)
+#   5. macOS portability visible in the diff: R06, R14, R16, R18* (also class = "macos-portability": R31, R36, R40, R41, R45)
 #   6. Racy or load-bound tests: R15, R21*, R27*, R28* (also class = "racy-test": R20, R29, R30, R44)
 #   7. Gates that cannot fail: R20* (eon-uxgal inventory `! grep` under errexit; distinct from cases.toml R20 listing-fixture race)
 #   8. Release flips outside the cut: R01
@@ -619,6 +619,27 @@ mechanism = [["exists()", "path exists", "pathname", "file exists", "fixture::st
 [[case.expect]]
 file = "runtime/crates/eon-runtime/src/supervisor/update/handoff/tests.rs"
 lines = [466, 473]
+
+# REVIEW.md: macOS portability visible in the diff (untagged; class = "macos-portability")
+[[case]]
+id = "R45"
+kind = "fix-forward"
+commit = "d17fd199155dcb04f7d06cfe32b4db9a88ee1796"
+# Placeholder null SHA because R45 lands in the eon-iw9h2 fix commit itself.
+fixed_by = "0000000000000000000000000000000000000000"
+class = "macos-portability"
+tier = "high"
+summary = "Registering the Darwin terminal watch passes an empty Vec to rustix spare_capacity. Its debug assertion panics before kevent can register the read filter."
+evidence = "d17fd199 (eon-k9ocb) calls kevent_now with Vec::new() at platform.rs:612, then wraps it with spare_capacity at line 634. Native mac-proof run 48107384204 on edge c9b0ae19 failed two eon-runtime events tests and one eon workspace_control test at the rustix 1.1.4 buffer.rs:267 assertion. The change-only registration needs a zero-length event list to receive errno directly."
+mechanism = [["vec::new", "zero capacity", "zero-capacity", "empty vec"], ["spare_capacity", "spare capacity"], ["assert", "panic"]]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/platform.rs"
+lines = [612, 612]
+
+[[case.expect]]
+file = "runtime/crates/eon-runtime/src/platform.rs"
+lines = [634, 634]
 
 # Exact Darwin levels and legs for the whole first-parent diff.
 [[darwin]]
