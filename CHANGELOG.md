@@ -10,6 +10,9 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- A window that ends while another window inspects it no longer stays listed
+  as unreachable in other windows' running-windows summaries (`running` in
+  `eon session --json`) until something else changes (`eon-4d3nd`, EON-C23).
 - `eon config check` warns about each setting key Eon ignores, such as a typo:
   a line on stderr, or `warnings` (`code` `unknown-key`, `key`, `detail`) with
   `--json`, at an unchanged exit status. `eon config schema --json` carries

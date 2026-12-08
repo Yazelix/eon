@@ -334,6 +334,14 @@ pub(super) mod tests {
         /// `Running::start` calls on this thread, counted on entry.
         pub(super) static STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         pub(super) static FAIL_NEXT_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Called with each peer lock a scan on this thread finds held.
+        static FOUND_HELD: std::cell::RefCell<Option<Hook>> = Default::default();
+    }
+
+    type Hook = Box<dyn FnMut(&Path)>;
+
+    pub(crate) fn found_held(lock: &Path) {
+        FOUND_HELD.with(|hook| hook.borrow_mut().as_mut().map(|hook| hook(lock)));
     }
 
     /// How often this thread entered `Running::start`.
@@ -350,6 +358,50 @@ pub(super) mod tests {
     use crate::supervisor::lock_supervisor_lifecycle;
     use crate::test_support::TempDir;
     use std::os::unix::fs::DirBuilderExt;
+
+    /// A peer that ends while a scan checks its lock, alone or beside a live
+    /// peer, is rescanned at the next gate and then left out (EON-C23).
+    #[test]
+    fn a_peer_ending_during_a_scan_is_rescanned() {
+        for peers in [1, 2] {
+            let base = TempDir::private();
+            let log = DiagnosticLog::open_in(Ok(base.join("logs")), "test", "test");
+            let id = "g1-11111111111111111111111111111111";
+            let mut locks: Vec<_> = (0..peers)
+                .map(|index| {
+                    let root = base.join(format!("w/{index:08x}"));
+                    fs::DirBuilder::new()
+                        .recursive(true)
+                        .mode(0o700)
+                        .create(generation_directory(&root, id))
+                        .unwrap();
+                    let lock = supervisor_lock_path(&root, id);
+                    (Some(lock_supervisor_lifecycle(&lock).unwrap()), lock, root)
+                })
+                .collect();
+            let (mut held, ending, root) = locks.pop().unwrap();
+            FOUND_HELD.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |lock: &Path| {
+                    if lock == ending
+                        && let Some(held) = held.take()
+                    {
+                        held.unlock().unwrap();
+                        fs::remove_dir(generation_directory(&root, id)).unwrap();
+                    }
+                }))
+            });
+            let scan = || {
+                live_supervisors(&base, &base, "g1-00000000000000000000000000000001", &log).unwrap()
+            };
+            let (raced, fingerprint) = scan();
+            FOUND_HELD.with(|hook| hook.borrow_mut().take());
+            assert_eq!(raced.entries.len(), peers);
+            // `Running::tick` rescans when the cached fingerprint differs.
+            let now = Fingerprint::read(&base, &raced.observed).unwrap();
+            assert_ne!(fingerprint, now, "{peers}: no rescan after a peer ended");
+            assert_eq!(scan().0.entries.len(), peers - 1);
+        }
+    }
 
     #[test]
     fn window_directory_scan_is_bounded_and_reports_truncation() {

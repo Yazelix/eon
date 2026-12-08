@@ -1027,7 +1027,6 @@ pub(super) fn live_supervisors(
     log: &super::diagnostics::DiagnosticLog,
 ) -> Result<(SupervisorInventory, super::running::Fingerprint), String> {
     let (roots, _) = super::running::window_roots(base, Some(log))?;
-    let mut candidates = Vec::new();
     let mut observed = Vec::new();
     for root in roots {
         let generations = match generation_candidates(&root) {
@@ -1040,43 +1039,49 @@ pub(super) fn live_supervisors(
                 continue;
             }
         };
-        for (id, runtime) in generations {
+        for (id, _) in generations {
             let Some(id) = id.to_str().filter(|id| valid_generation(id)) else {
                 continue;
             };
-            if root == self_root && id == generation {
-                continue;
-            }
-            observed.push((root.clone(), id.to_owned()));
-            let lock = supervisor_lock_path(&root, id);
-            let held = match super::running::supervisor_held(&lock) {
-                Ok(held) => held,
-                Err(error) => {
-                    log.note_once(&format!("skipping running Eon generation: {error}"));
-                    continue;
-                }
-            };
-            if held {
-                let window = (root != base)
-                    .then(|| root.file_name().unwrap().to_string_lossy().into_owned());
-                candidates.push((
-                    WindowEntry {
-                        created_build: None,
-                        active_build: None,
-                        window,
-                        generation: id.into(),
-                        name: None,
-                        started_at: None,
-                        live_terminals: None,
-                        state: WindowState::Unreachable,
-                    },
-                    runtime,
-                    lock,
-                ));
+            if root != self_root || id != generation {
+                observed.push((root.clone(), id.to_owned()));
             }
         }
     }
+    // Read before the locks: a peer that ends after this read changes the next
+    // tick's fingerprint, so a scan that raced its end is repeated (EON-C23).
     let fingerprint = super::running::Fingerprint::read(base, &observed)?;
+    let mut candidates = Vec::new();
+    for (root, id) in &observed {
+        let lock = supervisor_lock_path(root, id);
+        let held = match super::running::supervisor_held(&lock) {
+            Ok(held) => held,
+            Err(error) => {
+                log.note_once(&format!("skipping running Eon generation: {error}"));
+                continue;
+            }
+        };
+        if held {
+            #[cfg(test)]
+            super::running::tests::found_held(&lock);
+            let window =
+                (root != base).then(|| root.file_name().unwrap().to_string_lossy().into_owned());
+            candidates.push((
+                WindowEntry {
+                    created_build: None,
+                    active_build: None,
+                    window,
+                    generation: id.clone(),
+                    name: None,
+                    started_at: None,
+                    live_terminals: None,
+                    state: WindowState::Unreachable,
+                },
+                generation_directory(root, id),
+                lock,
+            ));
+        }
+    }
     let mut candidates = candidates.into_iter();
     let mut entries = Vec::new();
     loop {
