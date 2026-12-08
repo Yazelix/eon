@@ -381,7 +381,18 @@ For a release, use the lead's `land-darwin-ci.sh dispatch-release BEAD REV`
 and `release-check BEAD REV` before tagging or promoting. The release check
 requires green workspace tests, package build and mac-proof on the exact
 release tree. It also checks the outstanding post-landing Darwin results
-and the P0 beads they opened.
+and the P0 beads they opened. Then confirm the `orbit-proofs` job that
+[`REVIEW.md`](../REVIEW.md#required-evidence) requires; only an `edge` push
+runs it, so push the release commit as its own `edge` tip with no skip
+instruction. Re-run within 30 days ([GitHub](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs))
+and while `edge` is quiet: the later of a re-run and another `edge` run
+cancels the earlier. A commit that cannot get that green job is not released.
+
+```sh
+run=$(gh run list --repo Yazelix/eon --workflow cachix.yml --event push --branch edge --commit REV --json databaseId --jq '.[0].databaseId')
+gh run view "$run" --repo Yazelix/eon --json jobs --jq '.jobs[] | select(.name == "orbit-proofs") | "\(.databaseId) \(.status) \(.conclusion)"'
+gh run rerun --repo Yazelix/eon --job JOB_ID  # if cancelled
+```
 
 The `build` job keeps the strict Nix package gate and read-only cache access.
 With `legs=both`, the jobs use separate Apple Silicon runners and finish

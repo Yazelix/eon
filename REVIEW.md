@@ -161,6 +161,7 @@ result blocks landing.
 | an edge change marked `darwin: ci` or `darwin: proof` | no red native run on the reviewed candidate unless shown to be a runner failure, and no open Darwin P0 whose failing job or test covers the change (the fix-forward or revert itself may land); no landing waits for a native run to finish | lead before landing |
 | an edge change marked `darwin: ci` or `darwin: proof` | immediately dispatch the listed `darwin-build.yml` jobs, including `workspace-tests`, on the exact landed `edge` commit, with `mac-proof.yml` for `darwin: proof` | lead after landing |
 | promotion to `main` or creation of a release tag | green `darwin-build.yml` workspace tests and package build, and green `mac-proof.yml`, all on the exact release tree | lead before promotion or tagging |
+| promotion to `main` or creation of a release tag | a release commit that headed an `edge` push, with a finished green `orbit-proofs` job in the `edge`-push `cachix.yml` run of that exact commit; a cancelled job is re-run, not waived | lead before promotion or tagging |
 | a visible surface | a 1280×800 capture | author |
 | an output or render path | the eon-bench gate from the Verification table | author |
 
