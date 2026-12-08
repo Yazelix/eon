@@ -130,7 +130,7 @@ fn endpoint(dir: &Path, accepts: impl Fn(&fs::DirEntry) -> bool) -> Result<Optio
 
 #[cfg(target_os = "linux")]
 fn view(tree: &Value, size: OutputSize) -> bool {
-    terminals::find_window(tree, &|node| {
+    terminals::find_window(tree, &mut |node| {
         (node.get("app_id")?.as_str()? == "aquamarine"
             && node.get("focused")?.as_bool()?
             && node.get("visible")?.as_bool()?

@@ -13,11 +13,11 @@ use std::{
 use crate::{
     child::publish,
     environment,
-    json::Value,
+    json::{Value, object},
     orbit::{Client, connect_new, procfs},
     pty,
     result::{Cell, Grid, RunResult, Sample, utc_timestamp},
-    sha256::Sha256,
+    sha256,
     stats::Summary,
     suite::{self, Settings},
 };
@@ -260,11 +260,6 @@ pub(crate) fn zellij_layout(args: &[String]) -> String {
     )
 }
 
-fn hash(bytes: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(bytes);
-    h.hex()
-}
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -1054,10 +1049,6 @@ pub(crate) fn verify_screen(screen: &str) -> Result {
     Ok(())
 }
 
-fn object(entries: Vec<(&str, Value)>) -> Value {
-    Value::Object(entries.into_iter().map(|(k, v)| (k.into(), v)).collect())
-}
-
 /// A separate, explicitly diagnostic process. It holds one canonical-codec
 /// connection and discard thread per terminal; no terminal state or rendering.
 fn client(dir: &Path) -> Result {
@@ -1176,11 +1167,7 @@ pub fn run_inner(options: &Options) -> Result {
         if !path.as_os_str().is_empty() {
             tools.push((
                 name.into(),
-                format!(
-                    "{} sha256:{}",
-                    path.display(),
-                    hash(&fs::read(path).map_err(error)?)
-                ),
+                format!("{} sha256:{}", path.display(), sha256::file_hex(path)?),
             ));
         }
     }
@@ -1215,7 +1202,7 @@ pub fn run_inner(options: &Options) -> Result {
                 .into_iter()
                 .map(|workload| Cell {
                     workload: workload.into(),
-                    corpus_sha256: hash(
+                    corpus_sha256: sha256::hex(
                         if [
                             "server-start",
                             "empty-terminal",
@@ -1596,7 +1583,7 @@ pub fn workspace_workload() -> Result {
             .map_err(error)?,
     );
     let terminal = std::env::var("EON_TERMINAL").map_err(error)?;
-    let dir = root.join(hash(terminal.as_bytes()));
+    let dir = root.join(sha256::hex(terminal.as_bytes()));
     fs::create_dir(&dir).map_err(error)?;
     fs::write(dir.join("identity"), terminal).map_err(error)?;
     let args = child_args(

@@ -215,7 +215,7 @@ fn capture(launch: &Headless, deadline: Instant, cell: &Cell, name: &str) -> Res
             path.to_str().ok_or("non-UTF8 capture")?,
         ],
     )?;
-    hash(&path)
+    sha256::file_hex(&path)
 }
 fn retained_lines(history: &Value) -> Result<u64> {
     if history.get("screen").and_then(Value::as_str) != Some("primary")
@@ -640,7 +640,7 @@ impl Session {
                 "venus_executable",
                 venus_executable.display().to_string().into(),
             ),
-            ("venus_sha256", hash(&venus_executable)?.into()),
+            ("venus_sha256", sha256::file_hex(&venus_executable)?.into()),
             ("setup_revision", setup_revision.into()),
             ("completion_revision", completion_revision.into()),
             ("outputs", outputs),
@@ -779,7 +779,7 @@ fn font(launch: &Headless, deadline: Instant, pattern: &str, point: u32) -> Resu
     Ok(object([
         ("pattern", pattern.into()),
         ("path", file.into()),
-        ("sha256", hash(Path::new(file))?.into()),
+        ("sha256", sha256::file_hex(Path::new(file))?.into()),
     ]))
 }
 
@@ -906,7 +906,10 @@ pub(super) fn run(options: &Options) -> Result {
                             "candidate_path",
                             candidate.path.display().to_string().into(),
                         ),
-                        ("candidate_sha256", hash(&candidate.path)?.into()),
+                        (
+                            "candidate_sha256",
+                            sha256::file_hex(&candidate.path)?.into(),
+                        ),
                         ("workload", cell.workload.as_str().into()),
                         ("columns", cell.columns.into()),
                         ("output_width", cell.width.into()),
@@ -936,7 +939,10 @@ pub(super) fn run(options: &Options) -> Result {
                             }
                             .into(),
                         ),
-                        ("sample_sha256", hash(&dir.join("sample.json"))?.into()),
+                        (
+                            "sample_sha256",
+                            sha256::file_hex(&dir.join("sample.json"))?.into(),
+                        ),
                     ]));
                     if let Some(e) = error_message {
                         return Err(format!("{e}; see {}", dir.display()));
@@ -1059,7 +1065,7 @@ pub(super) fn write_manifest(dir: &Path) -> Result {
             {
                 lines.push(format!(
                     "{}  {}",
-                    hash(&entry.path())?,
+                    sha256::file_hex(&entry.path())?,
                     entry.path().strip_prefix(root).map_err(error)?.display()
                 ));
             }
@@ -1183,6 +1189,18 @@ mod tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn native_pid_prunes_invalid_eon_subtrees_before_valid_sibling() {
+        let tree = Value::parse(
+            r#"{"nodes":[
+                {"app_id":"eon","pid":5000000000,"nodes":[{"app_id":"eon","pid":111}]},
+                {"app_id":"eon","floating_nodes":[{"app_id":"eon","pid":112}]},
+                {"app_id":"eon","pid":222}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(native_pid(&tree), Some(222));
     }
     #[test]
     fn fixture_is_identical_and_history_must_exceed_the_full_scroll_bound() {

@@ -1,5 +1,11 @@
 //! SHA-256 (FIPS 180-4), std-only, for the corpus checksums.
 
+use std::{
+    fs,
+    io::{self, Read},
+    path::Path,
+};
+
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -65,6 +71,33 @@ impl Sha256 {
             .map(|word| format!("{word:08x}"))
             .collect()
     }
+}
+
+/// The SHA-256 digest of `bytes` as 64 lowercase hex digits.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher.hex()
+}
+
+/// Streams `path` through SHA-256 and returns its 64 lowercase hex digits.
+pub(crate) fn file(path: &Path) -> io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0; 65536];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return Ok(hasher.hex()),
+            Ok(read) => hasher.update(&buffer[..read]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Streams `path` through SHA-256, formatting any I/O error with `Display`.
+pub(crate) fn file_hex(path: &Path) -> Result<String, String> {
+    file(path).map_err(|error| error.to_string())
 }
 
 fn compress(state: &mut [u32; 8], block: &[u8; 64]) {

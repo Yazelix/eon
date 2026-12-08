@@ -7,15 +7,17 @@ use crate::{
 };
 #[cfg(any(target_os = "linux", test))]
 use crate::{environment, stats::Summary};
-use crate::{isolation, json::Value, launcher::Renderer, suite, terminals};
+use crate::{
+    isolation,
+    json::{Value, object},
+    launcher::Renderer,
+    sha256, suite, terminals,
+};
+use std::{collections::BTreeMap, fs, os::unix::fs::DirBuilderExt, path::PathBuf, time::Duration};
 #[cfg(target_os = "linux")]
-use std::time::{Instant, SystemTime};
 use std::{
-    collections::BTreeMap,
-    fs,
-    os::unix::fs::DirBuilderExt,
-    path::{Path, PathBuf},
-    time::Duration,
+    path::Path,
+    time::{Instant, SystemTime},
 };
 #[cfg(any(target_os = "linux", test))]
 mod diagnostics;
@@ -30,26 +32,9 @@ type Result<T = ()> = std::result::Result<T, String>;
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
-fn object(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
-    Value::Object(entries.into_iter().map(|(k, v)| (k.into(), v)).collect())
-}
 #[cfg(target_os = "linux")]
 fn read(path: &Path) -> Result<Value> {
     Value::parse(&fs::read_to_string(path).map_err(error)?)
-}
-fn hash(path: &Path) -> Result<String> {
-    use std::io::Read;
-
-    let mut file = fs::File::open(path).map_err(error)?;
-    let mut hash = crate::sha256::Sha256::new();
-    let mut bytes = [0; 65536];
-    loop {
-        let n = file.read(&mut bytes).map_err(error)?;
-        if n == 0 {
-            return Ok(hash.hex());
-        }
-        hash.update(&bytes[..n]);
-    }
 }
 const USAGE: &str = "eon-bench frames --eon LABEL=PATH --revision LABEL=COMMIT --candidate-tree LABEL=TREE --source-tree BENCH_TREE --out NEW_DIR [OPTIONS]";
 const WORKLOADS: [&str; 10] = [
@@ -484,7 +469,10 @@ fn isolate(
         .map_err(error)?;
         fs::write(
             out.join("SHA256SUMS"),
-            format!("{}  result.json\n", hash(&out.join("result.json"))?),
+            format!(
+                "{}  result.json\n",
+                sha256::file_hex(&out.join("result.json"))?
+            ),
         )
         .map_err(error)?;
     }

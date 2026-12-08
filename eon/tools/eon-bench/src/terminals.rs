@@ -1,12 +1,12 @@
 //! Render-enabled terminal throughput on the shared private compositor.
 use crate::{
     child, corpus, environment, isolation,
-    json::Value,
+    json::{Value, object},
     kitten,
     launcher::{BusPolicy, Headless, Renderer, WindowMode},
     memory,
     result::{Cell, Grid, RunResult, Sample, utc_timestamp},
-    sha256::Sha256,
+    sha256,
     stats::Summary,
     suite, writer,
 };
@@ -220,16 +220,8 @@ pub fn run(args: &[String], options: &Options) -> Result {
     outcome
 }
 
-fn object(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
-    Value::Object(entries.into_iter().map(|(k, v)| (k.into(), v)).collect())
-}
 fn read(path: &Path) -> Result<Value> {
     Value::parse(&fs::read_to_string(path).map_err(error)?)
-}
-fn hash(path: &Path) -> Result<String> {
-    let mut hash = Sha256::new();
-    hash.update(&fs::read(path).map_err(error)?);
-    Ok(hash.hex())
 }
 pub(crate) fn tool(name: &str) -> Result<PathBuf> {
     let key = format!("EON_BENCH_{}", name.to_uppercase().replace('-', "_"));
@@ -290,7 +282,7 @@ pub(crate) fn fixed_tools(
     Ok(vec![
         (
             "font-file".into(),
-            format!("{} sha256:{}", font.display(), hash(font)?),
+            format!("{} sha256:{}", font.display(), sha256::file_hex(font)?),
         ),
         ("font-px".into(), "16".into()),
         (
@@ -300,7 +292,11 @@ pub(crate) fn fixed_tools(
         ),
         (
             "kitten".into(),
-            format!("{} sha256:{}", kitten_path.display(), hash(kitten_path)?),
+            format!(
+                "{} sha256:{}",
+                kitten_path.display(),
+                sha256::file_hex(kitten_path)?
+            ),
         ),
         ("kitten-repetitions".into(), repetitions.to_string()),
     ])
@@ -588,14 +584,14 @@ pub fn run_inner(options: &Options) -> Result {
         };
         match path {
             Ok(path) => {
-                let identity = format!("{} sha256:{}", path.display(), hash(&path)?);
+                let identity = format!("{} sha256:{}", path.display(), sha256::file_hex(&path)?);
                 tools.push((name.clone(), identity.clone()));
                 subjects.push((name.clone(), path, identity));
                 if let Some(mux) = name.strip_prefix("foot-") {
                     let mux = tool(mux)?;
                     tools.push((
                         name.clone() + "-mux",
-                        format!("{} sha256:{}", mux.display(), hash(&mux)?),
+                        format!("{} sha256:{}", mux.display(), sha256::file_hex(&mux)?),
                     ));
                 }
             }
@@ -620,7 +616,7 @@ pub fn run_inner(options: &Options) -> Result {
             cells.push(Cell {
                 workload: workload.clone(),
                 corpus_sha256: if workload.starts_with("memory-") {
-                    hash(&settings.out.join(format!("{workload}.vt")))?
+                    sha256::file_hex(&settings.out.join(format!("{workload}.vt")))?
                 } else {
                     corpus.map_or(String::new(), |c| c.sha256.into())
                 },
@@ -849,7 +845,7 @@ pub(crate) fn sway(launch: &Headless, deadline: Instant, args: &[&str]) -> Resul
     Value::parse(&call(launch, deadline, Path::new("swaymsg"), args)?)
 }
 pub(crate) fn window(tree: &Value) -> Option<(u64, i64, i64)> {
-    find_window(tree, &|node| {
+    find_window(tree, &mut |node| {
         node.get("app_id")?.as_str()?;
         let rect = node.get("rect")?;
         Some((
@@ -860,7 +856,10 @@ pub(crate) fn window(tree: &Value) -> Option<(u64, i64, i64)> {
     })
 }
 
-pub(crate) fn find_window<T>(tree: &Value, select: &impl Fn(&Value) -> Option<T>) -> Option<T> {
+pub(crate) fn find_window<'a, T>(
+    tree: &'a Value,
+    select: &mut impl FnMut(&'a Value) -> Option<T>,
+) -> Option<T> {
     select(tree).or_else(|| {
         ["nodes", "floating_nodes"].into_iter().find_map(|key| {
             tree.get(key)?

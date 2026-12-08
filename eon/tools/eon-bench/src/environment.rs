@@ -9,7 +9,7 @@ use eon_process::die_with_parent;
 
 use crate::{
     result::{Build, Source},
-    sha256::Sha256,
+    sha256,
 };
 
 /// Nanoseconds on the system's monotonic clock, which every process reads
@@ -215,9 +215,7 @@ pub fn governor(cpus: &[u64]) -> Option<String> {
 /// now, with untracked files ignored.
 pub fn build() -> Result<Build, String> {
     let path = std::env::current_exe().map_err(|error| format!("eon-bench's path: {error}"))?;
-    let binary = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let mut hasher = Sha256::new();
-    hasher.update(&binary);
+    let sha256 = sha256::file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let source = match option_env!("EON_BENCH_REVISION").filter(|revision| !revision.is_empty()) {
         Some(revision) => Some(Source {
             commit: revision.trim_end_matches("-dirty").to_owned(),
@@ -228,7 +226,7 @@ pub fn build() -> Result<Build, String> {
     };
     Ok(Build {
         path: path.display().to_string(),
-        sha256: hasher.hex(),
+        sha256,
         profile: if cfg!(debug_assertions) {
             "debug"
         } else {

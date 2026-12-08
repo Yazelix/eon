@@ -5,7 +5,10 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{json::Value, stats::Summary};
+use crate::{
+    json::{Value, object},
+    stats::Summary,
+};
 
 pub const SCHEMA: u64 = 1;
 const TOOL: &str = "eon-bench";
@@ -360,15 +363,6 @@ impl Cell {
                 .collect::<Result<_, String>>()?,
         })
     }
-}
-
-fn object<const N: usize>(entries: [(&str, Value); N]) -> Value {
-    Value::Object(
-        entries
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value))
-            .collect(),
-    )
 }
 
 fn summary(summary: Summary) -> Value {

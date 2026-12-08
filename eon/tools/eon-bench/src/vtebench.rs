@@ -15,7 +15,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use crate::{pty, sha256::Sha256};
+use crate::{pty, sha256};
 
 /// The benchmarks of vtebench's `benchmarks/` directory at the pinned
 /// revision.
@@ -79,14 +79,12 @@ pub fn generate(
                 std::fs::write(path, bytes)
                     .map_err(|error| format!("{}: {error}", path.display()))?;
             }
-            let mut hasher = Sha256::new();
-            hasher.update(&bytes);
             Ok(Workload {
                 id: format!("{PREFIX}{name}"),
                 setup,
                 path: file,
                 length: bytes.len() as u64,
-                sha256: hasher.hex(),
+                sha256: sha256::hex(&bytes),
             })
         })
         .collect()

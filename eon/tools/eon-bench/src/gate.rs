@@ -8,7 +8,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::{environment, json::Value, result::RunResult, sha256::Sha256, stats::Summary};
+use crate::{
+    environment,
+    json::{Value, object},
+    result::RunResult,
+    sha256,
+    stats::Summary,
+};
 
 #[cfg(test)]
 mod checks;
@@ -101,9 +107,6 @@ pub fn options(args: &[String]) -> Result<Options> {
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
-fn object(fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
-    Value::Object(fields.into_iter().map(|(k, v)| (k.into(), v)).collect())
-}
 fn field<'a>(v: &'a Value, k: &str) -> Result<&'a Value> {
     v.get(k).ok_or(format!("missing {k}"))
 }
@@ -114,9 +117,7 @@ fn read(path: &Path) -> Result<Value> {
     Value::parse(&fs::read_to_string(path).map_err(error)?)
 }
 fn machine() -> Result<String> {
-    let mut hash = Sha256::new();
-    hash.update(&fs::read("/etc/machine-id").map_err(|e| format!("local machine-id: {e}"))?);
-    Ok(hash.hex())
+    sha256::file(Path::new("/etc/machine-id")).map_err(|e| format!("local machine-id: {e}"))
 }
 
 #[derive(Debug, PartialEq)]

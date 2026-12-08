@@ -9,7 +9,7 @@ use std::{
     process::Command,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread,
@@ -18,12 +18,12 @@ use std::{
 
 use crate::{
     environment::{self, monotonic_ns},
-    json::Value,
+    json::{Value, object},
     launcher::{BusPolicy, Headless, WindowMode, live_identity},
     picture::{Picture, Rect},
     pressure::{self, Pressure, Settings},
     result::utc_timestamp,
-    sha256::Sha256,
+    sha256,
     stats::Summary,
 };
 
@@ -119,14 +119,6 @@ pub fn options(arguments: &[String]) -> Result<Options> {
 
 fn failure(error: impl std::fmt::Display) -> String {
     error.to_string()
-}
-fn object(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
-    Value::Object(
-        entries
-            .into_iter()
-            .map(|(key, value)| (key.into(), value))
-            .collect(),
-    )
 }
 
 #[derive(Clone, Debug)]
@@ -331,7 +323,7 @@ impl Picture {
 pub(crate) struct Collector {
     receiver: mpsc::Receiver<Event>,
     alive: Arc<AtomicBool>,
-    errors: Arc<AtomicU64>,
+    failed: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
 }
 impl Collector {
@@ -341,8 +333,8 @@ impl Collector {
             .map_err(failure)?;
         let (sender, receiver) = mpsc::sync_channel(65536);
         let alive = Arc::new(AtomicBool::new(true));
-        let errors = Arc::new(AtomicU64::new(0));
-        let (running, failed) = (Arc::clone(&alive), Arc::clone(&errors));
+        let failed = Arc::new(AtomicBool::new(false));
+        let (running, had_error) = (Arc::clone(&alive), Arc::clone(&failed));
         let thread = thread::spawn(move || {
             let mut file = std::io::BufWriter::new(file);
             let mut bytes = [0; 4097];
@@ -361,11 +353,11 @@ impl Collector {
                         match event {
                             Ok(event) => {
                                 if sender.try_send(event).is_err() {
-                                    failed.fetch_add(1, Ordering::Relaxed);
+                                    had_error.store(true, Ordering::Relaxed);
                                 }
                             }
                             Err(_) => {
-                                failed.fetch_add(1, Ordering::Relaxed);
+                                had_error.store(true, Ordering::Relaxed);
                             }
                         }
                     }
@@ -380,19 +372,19 @@ impl Collector {
                         }
                     }
                     Err(_) => {
-                        failed.fetch_add(1, Ordering::Relaxed);
+                        had_error.store(true, Ordering::Relaxed);
                         break;
                     }
                 }
             }
             if file.flush().is_err() {
-                failed.fetch_add(1, Ordering::Relaxed);
+                had_error.store(true, Ordering::Relaxed);
             }
         });
         Ok(Self {
             receiver,
             alive,
-            errors,
+            failed,
             thread: Some(thread),
         })
     }
@@ -422,7 +414,7 @@ impl Collector {
                 return Ok(visible);
             }
         }
-        if self.errors.load(Ordering::Relaxed) != 0 {
+        if self.failed.load(Ordering::Relaxed) {
             return Err("trace collector lost records or could not write its log".into());
         }
         Err(format!(
@@ -435,7 +427,7 @@ impl Collector {
         if let Some(thread) = self.thread.take() {
             thread.join().map_err(|_| "trace collector panicked")?;
         }
-        if self.errors.load(Ordering::Relaxed) != 0 {
+        if self.failed.load(Ordering::Relaxed) {
             return Err("trace collector lost records or could not write its log".into());
         }
         Ok(())
@@ -526,7 +518,7 @@ impl Session {
             }
             self.events.push(event);
         }
-        if self.collector.errors.load(Ordering::Relaxed) != 0 {
+        if self.collector.failed.load(Ordering::Relaxed) {
             return Err("trace collector failed".into());
         }
         Ok(())
@@ -658,21 +650,11 @@ impl Session {
         self.wait(0, &format!("{}={target}", if tab { "tab" } else { "pane" }))
     }
     fn verify_focus(&mut self) -> Result {
-        fn focused(value: &Value) -> Option<&Value> {
-            if value.get("focused").and_then(Value::as_bool) == Some(true) {
-                return Some(value);
-            }
-            for key in ["nodes", "floating_nodes"] {
-                for node in value.get(key).and_then(Value::as_array).unwrap_or(&[]) {
-                    if let Some(node) = focused(node) {
-                        return Some(node);
-                    }
-                }
-            }
-            None
-        }
         let tree = Value::parse(&self.call("swaymsg", &["-t", "get_tree", "-r"])?)?;
-        let node = focused(&tree).ok_or("private compositor has no focused surface")?;
+        let node = crate::terminals::find_window(&tree, &mut |value| {
+            (value.get("focused").and_then(Value::as_bool) == Some(true)).then_some(value)
+        })
+        .ok_or("private compositor has no focused surface")?;
         let pid = node
             .get("pid")
             .and_then(Value::as_u64)
@@ -1826,7 +1808,7 @@ pub fn run(options: &Options) -> Result {
                         .into(),
                 ),
                 ("eon", eon.display().to_string().into()),
-                ("eon_sha256", hash(&eon)?.into()),
+                ("eon_sha256", sha256::file_hex(&eon)?.into()),
             ]),
         ),
         (
@@ -1863,7 +1845,9 @@ pub fn run(options: &Options) -> Result {
                         ),
                         (
                             "sha256",
-                            path.as_ref().and_then(|path| hash(path).ok()).into(),
+                            path.as_ref()
+                                .and_then(|path| sha256::file(path).ok())
+                                .into(),
                         ),
                     ])
                 })
@@ -1887,11 +1871,6 @@ pub fn run(options: &Options) -> Result {
     ]);
     fs::write(options.out.join("result.json"), result.to_pretty()).map_err(failure)?;
     outcome
-}
-fn hash(path: &Path) -> Result<String> {
-    let mut hash = Sha256::new();
-    hash.update(&fs::read(path).map_err(failure)?);
-    Ok(hash.hex())
 }
 
 /// The private fixture: deterministic text plus an independently decoded visible counter.

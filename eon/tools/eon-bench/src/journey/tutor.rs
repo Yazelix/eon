@@ -3,7 +3,7 @@
 use std::{os::unix::net::UnixDatagram, path::Path, time::Duration};
 
 use super::{CALL_LIMIT, Journey, Probe, Receipt, Result, Value, error, fs, object, path_text};
-use crate::{environment, launcher, picture::Picture, response::Collector, sha256::Sha256};
+use crate::{environment, launcher, picture::Picture, response::Collector, sha256};
 
 const STARTUP: Duration = Duration::from_secs(45);
 const WAIT: Duration = Duration::from_secs(10);
@@ -267,22 +267,16 @@ fn sway(journey: &Journey, request: &str) -> Result<Value> {
     Value::parse(std::str::from_utf8(&bytes).map_err(error)?)
 }
 
-fn eon_windows<'a>(node: &'a Value, windows: &mut Vec<&'a Value>) {
-    if node.get("app_id").and_then(Value::as_str) == Some("eon") {
-        windows.push(node);
-    }
-    for key in ["nodes", "floating_nodes"] {
-        for child in node.get(key).and_then(Value::as_array).unwrap_or(&[]) {
-            eon_windows(child, windows);
-        }
-    }
-}
-
 fn wait_window(journey: &mut Journey, visible: bool) -> Result<Value> {
     journey.wait(WAIT, |journey, _, _| {
         let tree = sway(journey, "get_tree")?;
         let mut windows = Vec::new();
-        eon_windows(&tree, &mut windows);
+        crate::terminals::find_window(&tree, &mut |node| {
+            if node.get("app_id").and_then(Value::as_str) == Some("eon") {
+                windows.push(node);
+            }
+            None::<()>
+        });
         if visible {
             if let [window] = windows.as_slice()
                 && window.get("focused").and_then(Value::as_bool) == Some(true)
@@ -619,14 +613,13 @@ pub(super) fn run(journey: &mut Journey, receipt: &mut Receipt<'_>) -> Result {
     })?;
     let catalog = receipt.produce("catalog", "cli", || {
         let catalog = eon(journey, &["tutor", "list", "--json"])?;
-        let mut hash = Sha256::new();
-        hash.update(
+        let digest = sha256::hex(
             array(&catalog, "lessons")
                 .map(|lessons| Value::Array(lessons.to_vec()))?
                 .to_pretty()
                 .as_bytes(),
         );
-        let evidence = object([("sha256", hash.hex().into()), ("catalog", catalog.clone())]);
+        let evidence = object([("sha256", digest.into()), ("catalog", catalog.clone())]);
         Ok((catalog, evidence))
     })?;
     let lessons = array(&catalog, "lessons")?;

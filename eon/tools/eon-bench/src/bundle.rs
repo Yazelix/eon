@@ -1568,9 +1568,7 @@ mod tests {
             .expect("extraction must read the archive once")
             .unwrap();
         feed.join().unwrap().unwrap();
-        let mut hasher = Sha256::new();
-        hasher.update(&bytes);
-        assert_eq!(bundle.sha256, hasher.hex());
+        assert_eq!(bundle.sha256, crate::sha256::hex(&bytes));
         assert_eq!(bundle.bytes, bytes.len() as u64);
         assert_eq!(bundle.glibc_floor, "2.39");
 

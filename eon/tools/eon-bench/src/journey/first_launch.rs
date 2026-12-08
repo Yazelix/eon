@@ -157,7 +157,7 @@ fn picker(journey: &mut Journey, snapshot: &Value, deadline: Instant) -> Result<
     let mut observation = object([("session", snapshot.clone()), ("screen", screen)]);
     if found {
         let tree = crate::terminals::sway(&journey.launch, deadline, &["-t", "get_tree", "-r"])?;
-        if let Some(id) = crate::terminals::find_window(&tree, &|node| {
+        if let Some(id) = crate::terminals::find_window(&tree, &mut |node| {
             node.get("app_id")?.as_str().map(str::to_owned)
         }) {
             let desktop = journey.product_root.join("share/applications/eon.desktop");

@@ -41,7 +41,7 @@ use crate::{
     json::Value,
     kitten,
     result::{Cell, Grid, RunResult, Sample, utc_timestamp},
-    sha256::Sha256,
+    sha256,
     stats::Summary,
     suite::{self, Settings},
     vtebench,
@@ -327,7 +327,8 @@ fn run_suite(options: &Options) -> Result<(), String> {
     let load_start = environment::load()?;
     let kernel = environment::kernel();
     let build = environment::build()?;
-    let orbit_sha256 = file_sha256(&options.orbit)?;
+    let orbit_sha256 = sha256::file(&options.orbit)
+        .map_err(|error| format!("{}: {error}", options.orbit.display()))?;
     let mut tools = vec![
         ("eon-bench".to_owned(), env!("CARGO_PKG_VERSION").to_owned()),
         (
@@ -483,13 +484,6 @@ fn run_suite(options: &Options) -> Result<(), String> {
     println!("{}", table(&written));
     println!("result: {}", settings.out.join("result.json").display());
     Ok(())
-}
-
-fn file_sha256(path: &Path) -> Result<String, String> {
-    let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    Ok(hasher.hex())
 }
 
 fn kitten_version(path: &Path) -> Result<String, String> {
@@ -1453,9 +1447,7 @@ pub(crate) mod procfs {
 
     #[cfg(target_os = "linux")]
     pub fn peer_pid(stream: &UnixStream) -> Result<u32, String> {
-        let credentials =
-            rustix::net::sockopt::socket_peercred(stream).map_err(|error| error.to_string())?;
-        u32::try_from(credentials.pid.as_raw_pid()).map_err(|error| error.to_string())
+        eon_process::peer_pid(stream).map_err(|error| error.to_string())
     }
 
     #[cfg(not(target_os = "linux"))]

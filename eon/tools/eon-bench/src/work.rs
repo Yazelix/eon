@@ -77,7 +77,6 @@ pub(crate) fn scale_counter(v: u64, e: u64, r: u64) -> Option<u64> {
     match (e, r) {
         (0, _) => Some(0),
         (_, r) if r >= e => Some(v),
-        (_, 0) => None,
         _ if u128::from(r) * 10 < u128::from(e) * 9 => None,
         _ => u64::try_from(u128::from(v) * u128::from(e) / u128::from(r)).ok(),
     }
@@ -87,8 +86,7 @@ pub(crate) fn scale_counter(v: u64, e: u64, r: u64) -> Option<u64> {
     allow(dead_code, reason = "process rusage deltas are Darwin-only")
 )]
 pub(crate) fn sum_deltas(before: &[(u32, u64)], after: impl Fn(u32) -> Option<u64>) -> Option<u64> {
-    let init = (!before.is_empty()).then_some(0u64)?;
-    let sum = before.iter().try_fold(init, |a, &(p, s)| {
+    let sum = before.iter().try_fold(0u64, |a, &(p, s)| {
         a.checked_add(after(p)?.saturating_sub(s))
     })?;
     (sum > 0).then_some(sum)

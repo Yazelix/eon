@@ -15,7 +15,7 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::{Read, Write},
+    io::Write,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Output,
@@ -29,7 +29,7 @@ use super::{
 use crate::{
     bundle::{self, Bundle, Expect, HostSet},
     launcher::{self, Headless, WindowMode},
-    sha256::Sha256,
+    sha256,
 };
 
 /// The installer's host programs besides curl, which the fake replaces.
@@ -276,20 +276,6 @@ fn fetched(requests: &[(String, String)], delivered: &[String], absent: &[String
     Ok(())
 }
 
-fn sha256_file(path: &Path) -> Result<String> {
-    let mut file =
-        fs::File::open(path).map_err(|reason| format!("{}: {reason}", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0; 1 << 20];
-    loop {
-        match file.read(&mut buffer) {
-            Ok(0) => return Ok(hasher.hex()),
-            Ok(read) => hasher.update(&buffer[..read]),
-            Err(reason) => return Err(format!("{}: {reason}", path.display())),
-        }
-    }
-}
-
 /// One prefix entry, read without following links.
 #[derive(Clone, Debug, PartialEq)]
 enum Entry {
@@ -313,7 +299,10 @@ fn snapshot(root: &Path) -> Result<Snapshot> {
         } else if meta.is_dir() {
             Entry::Dir(mode)
         } else if meta.is_file() {
-            Entry::File(mode, sha256_file(path)?)
+            Entry::File(
+                mode,
+                sha256::file(path).map_err(|reason| format!("{}: {reason}", path.display()))?,
+            )
         } else {
             Entry::Other(mode)
         })
@@ -958,7 +947,8 @@ fn release<'a>(
             describe(&tested)
         ));
     }
-    let tampered_sha256 = sha256_file(&tampered_archive)?;
+    let tampered_sha256 = sha256::file(&tampered_archive)
+        .map_err(|reason| format!("{}: {reason}", tampered_archive.display()))?;
 
     let size = |path: &Path| fs::metadata(path).map(|meta| meta.len()).map_err(error);
     let listing = listing(&[

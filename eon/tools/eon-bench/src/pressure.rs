@@ -26,7 +26,7 @@ use eon_process::die_with_parent;
 
 use crate::{
     environment::{self, monotonic_ns},
-    json::Value,
+    json::{Value, object},
 };
 
 type Result<T = ()> = std::result::Result<T, String>;
@@ -185,15 +185,6 @@ impl Settings {
             ("metadata_file_bytes", (METADATA_FILE as u64).into()),
         ])
     }
-}
-
-fn object(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
-    Value::Object(
-        entries
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value))
-            .collect(),
-    )
 }
 
 fn failure(error: impl std::fmt::Display) -> String {
