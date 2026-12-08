@@ -330,7 +330,7 @@ fn refuse(
         let _ = errors.flush();
     }
     Ok(match failure.code.as_str() {
-        "subscriber-limit" | "ambiguous-session" => 1,
+        "subscriber-limit" | "ambiguous-session" | "ambiguous-window" => 1,
         code if endpoint::failure_status(code) == 3 => 3,
         _ => 4,
     })
@@ -1031,6 +1031,7 @@ mod tests {
             ("subscriber-limit", 1),
             ("unknown-caller", 3),
             ("ambiguous-session", 1),
+            ("ambiguous-window", 1),
             ("stop-incomplete", 4),
             ("unavailable", 4),
             ("malformed-action", 4),

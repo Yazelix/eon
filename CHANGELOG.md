@@ -10,6 +10,8 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- `eon events` exits 1, not 4, for `ambiguous-window`, as every other command
+  does (`eon-z5sny`, EON-C23).
 - A window that ends while another window inspects it no longer stays listed
   as unreachable in other windows' running-windows summaries (`running` in
   `eon session --json`) until something else changes (`eon-4d3nd`, EON-C23).

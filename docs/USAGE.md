@@ -2285,9 +2285,10 @@ Without `--json`, output is one human line per message; attention shows only
 state, app and name. JSON includes the full attention record, including untrusted
 title and message text. End reasons `ended` and `targets-gone` exit 0;
 `too-slow` exits 1 only when its complete end arrives, otherwise connection loss
-exits 4. Refusals exit 1 for `subscriber-limit` or `ambiguous-session`, 3 for
-missing/stale targets or callers; invalid arguments exit 2, unreachable or
-incompatible supervisors or other EONW failures exit 4; interrupt exits 130.
+exits 4. Refusals exit 1 for `subscriber-limit`, `ambiguous-session` or
+`ambiguous-window`, 3 for missing/stale targets or callers; invalid arguments
+exit 2, unreachable or incompatible supervisors or other EONW failures exit 4;
+interrupt exits 130.
 Closed stdout exits 0.
 `eon pane wait` is planned under `eon-ciwn.9`.
 

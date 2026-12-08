@@ -18811,6 +18811,8 @@ fn default_alias_refuses_multiple_older_generations() {
         for args in [
             vec!["--window", "default", "session", "--json"],
             vec!["session", "--json"],
+            vec!["--window", "default", "events", "--json"],
+            vec!["events", "--json"],
             vec!["window", "attach", "default"],
             vec!["window", "attach"],
         ] {
