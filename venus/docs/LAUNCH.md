@@ -355,7 +355,9 @@ private modes, and stdin and stdout share one private bounded presentation
 stream. The `stdin-ready-focus-v2` mode consumes one current canonical EONW
 startup snapshot for workspace launches, then reports `ready-v1` on stdout
 after admitting fonts and the actual window's initial native geometry, before
-terminal attachment. Eon bounds that exchange and starts new commands only
+terminal attachment. Restored workspaces can contain inert tabs and stopped
+slots, so Venus skips the usual pane-or-popup check and forwards no input to
+stopped slots. Eon bounds that exchange and starts new commands only
 after readiness. The `stdin-focus-v2` mode has no startup exchange. Any other
 value leaves Venus unsupervised. In both modes stdout is reserved for this
 stream: anything else Venus writes there would corrupt it.
@@ -370,7 +372,7 @@ ERROR`. eonbase and standalone Venus report no focus.
 | Phase | Bytes | Meaning |
 | --- | --- | --- |
 | Admission only, first | `ready-v1` | Startup readiness |
-| After admission, or at once without it | Canonical EONW v51 focus-report frame | Native focus and optional terminal identity |
+| After admission, or at once without it | Canonical EONW v52 focus-report frame | Native focus and optional terminal identity |
 
 The canonical frame is bounded by `MAX_FOCUS_REPORT_BYTES`. Chrome, dialogs
 and unavailable attachments report no terminal. Runtime validates topology

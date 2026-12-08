@@ -437,6 +437,11 @@ frames off, Stack and Agents labels remain plain; popup and dialog frames follow
 the selected position. The setting applies when a window opens, reopens or
 reloads with `eon window reload ID`.
 
+A recovered tab without a live target is labelled Saved. A stopped terminal
+heading shows whether the run ended or its Start was unconfirmed. A surviving
+popup whose catalog entry disappeared keeps its saved title with a missing
+catalog label. The accessibility tree exposes the same recovery states.
+
 Popup and Agents headings have one Hide button (`–`) at the right, with the
 name to its left. In the notch position, the button sits in a second notch
 mirroring the title's. The popup's
@@ -756,7 +761,7 @@ Venus                   -> native presentation, interaction, client failure UX
 Orbit                   -> PTYs, terminal state, session lifetime, wire authority
 ```
 
-Venus consumes EONW v51 through the in-tree `eon-workspace-protocol` 0.1.0
+Venus consumes EONW v52 through the in-tree `eon-workspace-protocol` 0.1.0
 crate. Eon supplies popup definitions,
 commands and geometry defaults. The runtime validates configuration and owns
 live session and popup state, Session mappings, and provider quota collection

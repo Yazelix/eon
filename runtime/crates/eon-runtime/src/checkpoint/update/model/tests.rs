@@ -9,7 +9,7 @@ use crate::sessions::tests::{finish, rerun, tombstoned_session};
 use crate::workspace::checkpoint::tests::{Source, source_a, source_b_in_range};
 use crate::workspace::tests::{catalog, invoke, new_pane, prepared};
 use crate::workspace::{SessionEnd, SessionOperation};
-use eon_workspace_protocol::v51::{Action, WorkspaceAction};
+use eon_workspace_protocol::v52::{Action, WorkspaceAction};
 use orbit_protocol::management::TerminationReason;
 use std::io::Read;
 use std::os::unix::{ffi::OsStrExt, net::UnixStream};
@@ -306,8 +306,15 @@ fn creates_the_same_ids(source: &Source, original: &mut WorkspaceSet, restored: 
         let (result, operations) = recorded(restored, request, action.clone());
         assert_eq!(result, Ok(()), "{request}");
         assert_eq!(
-            recorded(original, request, action).1,
-            operations,
+            recorded(original, request, action)
+                .1
+                .into_iter()
+                .map(crate::workspace::tests::launch_effect)
+                .collect::<Vec<_>>(),
+            operations
+                .into_iter()
+                .map(crate::workspace::tests::launch_effect)
+                .collect::<Vec<_>>(),
             "{request}"
         );
     }

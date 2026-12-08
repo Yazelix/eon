@@ -7,7 +7,7 @@ use super::{
     *,
 };
 use crate::{DrawRow, EonBar, ImageResource, ModelEffect, SessionModel, WorkspaceModel};
-use eon_workspace_protocol::v51 as wire;
+use eon_workspace_protocol::v52 as wire;
 use orbit_protocol::{
     CellWidth, CursorShape, CursorViewport, Dimensions, Frame, Graphics, PlacementState, Screen,
     SourceRect, StyleColor,

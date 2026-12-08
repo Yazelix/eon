@@ -5,11 +5,11 @@
 //! `eon window stop` and `eon quit`.
 
 use super::*;
-use eon_workspace_protocol::v51::{Filter, InvokeIntent, TerminalInput, TerminalKey};
+use eon_workspace_protocol::v52::{Filter, InvokeIntent, TerminalInput, TerminalKey};
 
 /// How `--key` spells `key`, from the tables the parser reads.
 pub(super) fn cli_spelling(key: &TerminalKey) -> String {
-    use eon_workspace_protocol::v51::{ALT, CTRL, SUPER};
+    use eon_workspace_protocol::v52::{ALT, CTRL, SUPER};
     let names = [
         (SHIFT, "shift+"),
         (CTRL, "ctrl+"),
@@ -167,8 +167,8 @@ fn cli_path(action: &Action) -> CliPath {
             force,
         } => {
             let target = match target {
-                eon_workspace_protocol::v51::SendTarget::Id(id) => id.as_str(),
-                eon_workspace_protocol::v51::SendTarget::Focused { .. } => "focused",
+                eon_workspace_protocol::v52::SendTarget::Id(id) => id.as_str(),
+                eon_workspace_protocol::v52::SendTarget::Focused { .. } => "focused",
             };
             let mut arguments = words(&["pane", "send", target]);
             if *force {
@@ -279,7 +279,7 @@ fn every_eonw_action_has_a_cli_path_or_a_named_exception() {
         WorkspaceAction::Present { workspace: true },
         WorkspaceAction::ReloadPresentation {
             venus: "/nix/store/fixture/bin/venus".into(),
-            eonw: eon_workspace_protocol::v51::VERSION,
+            eonw: eon_workspace_protocol::v52::VERSION,
             orbs: 14,
             orbf: 3,
         },
@@ -417,30 +417,30 @@ fn every_eonw_action_has_a_cli_path_or_a_named_exception() {
         Action::ReadTerminalHistory { target: text("u1") },
         Action::EditTerminalHistory { target: text("p1") },
         Action::SendTerminal {
-            target: eon_workspace_protocol::v51::SendTarget::Id(text("u1")),
+            target: eon_workspace_protocol::v52::SendTarget::Id(text("u1")),
             force: false,
             input: TerminalInput::Paste(text("echo hi")),
         },
         Action::SendTerminal {
-            target: eon_workspace_protocol::v51::SendTarget::Id(text("p1")),
+            target: eon_workspace_protocol::v52::SendTarget::Id(text("p1")),
             force: true,
             input: TerminalInput::Enter,
         },
         Action::SendTerminal {
-            target: eon_workspace_protocol::v51::SendTarget::Id(text("p1")),
+            target: eon_workspace_protocol::v52::SendTarget::Id(text("p1")),
             force: true,
             input: TerminalInput::Key(TerminalKey {
-                modifiers: eon_workspace_protocol::v51::SHIFT,
+                modifiers: eon_workspace_protocol::v52::SHIFT,
                 key: text("ArrowLeft"),
             }),
         },
         Action::SendTerminal {
-            target: eon_workspace_protocol::v51::SendTarget::Id(text("p1")),
+            target: eon_workspace_protocol::v52::SendTarget::Id(text("p1")),
             force: true,
             input: TerminalInput::Paste(text("hi")),
         },
         Action::SendTerminal {
-            target: eon_workspace_protocol::v51::SendTarget::Focused {
+            target: eon_workspace_protocol::v52::SendTarget::Focused {
                 expected_terminal: None,
             },
             force: false,
@@ -539,11 +539,11 @@ fn every_eonw_action_has_a_cli_path_or_a_named_exception() {
                 assert_eq!(
                     Action::SendTerminal {
                         target: if send.target == "focused" {
-                            eon_workspace_protocol::v51::SendTarget::Focused {
+                            eon_workspace_protocol::v52::SendTarget::Focused {
                                 expected_terminal: None,
                             }
                         } else {
-                            eon_workspace_protocol::v51::SendTarget::Id(send.target)
+                            eon_workspace_protocol::v52::SendTarget::Id(send.target)
                         },
                         force: send.force,
                         input

@@ -1,11 +1,11 @@
 //! EON-C39 event subscriptions: each subscriber's connection, its bounded
-//! nonblocking writer and the EONW v51 messages it reads.
+//! nonblocking writer and the EONW v52 messages it reads.
 
 use super::events::{
     ColumnOrder, Event, Events, Filter, FilterSpec, Kind, PaneChange, PopupChange, Projection,
     QueueItem, SnapshotState, TabChange, WorkspaceChange, WorkspaceItem,
 };
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     self as eonw, Change, End, EventKind, Failure, Gap, GapReason, Resume, Subscribed,
     SubscriptionMessage, Tabs, WindowSnapshot, WorkspaceEntry, WorkspaceInfo,
     encode_subscription_message,
@@ -492,6 +492,7 @@ fn peer_closed(stream: &mut UnixStream) -> bool {
 
 fn failure(code: &str, detail: String) -> Failure {
     Failure {
+        checkpoint: None,
         code: code.into(),
         detail,
     }
@@ -527,13 +528,15 @@ fn filter_spec(filter: &eonw::Filter) -> FilterSpec {
                 EventKind::Attention => Kind::Attention,
                 EventKind::Queue => Kind::Queue,
                 EventKind::Busy => Kind::Busy,
+                EventKind::Recovery => Kind::Recovery,
+                EventKind::Checkpoint => Kind::Checkpoint,
             })
             .collect(),
         states: filter.states.clone(),
     }
 }
 
-/// A subscription snapshot as EONW v51 carries it: the head's snapshot and
+/// A subscription snapshot as EONW v52 carries it: the head's snapshot and
 /// one `TABS` message per workspace with admitted tabs.
 fn window_snapshot(state: &SnapshotState) -> (WindowSnapshot, Vec<Tabs>) {
     let tabs: Vec<_> = state
@@ -545,6 +548,8 @@ fn window_snapshot(state: &SnapshotState) -> (WindowSnapshot, Vec<Tabs>) {
         })
         .collect();
     let snapshot = WindowSnapshot {
+        recovery: state.recovery.clone(),
+        checkpoint_failure: state.checkpoint_failure.clone(),
         created_build: state.created_build.clone(),
         active_build: state.active_build.clone(),
         workspaces: state.workspaces.iter().map(workspace_entry).collect(),
@@ -586,7 +591,7 @@ fn column_order(column: &ColumnOrder) -> eonw::ColumnOrder {
     }
 }
 
-/// An event as EONW v51 carries it; the filter-only `hidden` and queue
+/// An event as EONW v52 carries it; the filter-only `hidden` and queue
 /// `previous` stay behind.
 fn event_message(seq: u64, event: &Event) -> SubscriptionMessage {
     let change = match event {
@@ -651,6 +656,8 @@ fn event_message(seq: u64, event: &Event) -> SubscriptionMessage {
             attention: attention.clone(),
         },
         Event::Queue { queue, .. } => Change::Queue(queue.iter().map(queue_item).collect()),
+        Event::RecoveryDegraded(r) => Change::RecoveryDegraded(r.clone()),
+        Event::CheckpointFailed(f) => Change::CheckpointFailed(f.clone()),
         Event::Busy { target, busy, name } => Change::Busy {
             target: target.clone(),
             busy: *busy,
@@ -664,7 +671,7 @@ fn event_message(seq: u64, event: &Event) -> SubscriptionMessage {
 pub(crate) mod tests {
     use super::*;
     use crate::events::tests::{attention, base, pane_mut, tab_mut};
-    use eon_workspace_protocol::v51::{
+    use eon_workspace_protocol::v52::{
         AttentionState as State, HEADER_BYTES, declared_message_len, decode_subscription_message,
     };
     use std::cell::Cell;

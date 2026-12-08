@@ -14,11 +14,16 @@
 # supervisor and gives the suites a fresh private HOME, TMPDIR and runtime
 # root. Without arguments it runs the workspace suites and the mac-proof guard;
 # the installer is Linux-only.
-{ pkgs, rustToolchain }:
+{ pkgs, rustToolchain, r9BaselineCli, r9CompatFilter }:
 let
   testTools = import ./test-tools.nix { inherit pkgs; };
   tests = runner: installer: ''
     case "''${1:-}" in
+      r9-compat)
+        sha256sum -- "$EON_R9_BASELINE_CLI"
+        ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest run --locked --offline \
+          -p eon-runtime --no-tests=fail --no-capture -E '${r9CompatFilter}'
+        ;;
       list)
         shift
         ${runner} ${testTools.cargoNextest}/bin/cargo-nextest nextest list --locked --offline "$@"
@@ -113,7 +118,7 @@ let
           OBJCOPY | OBJDUMP | RANLIB | READELF | SIZE | STRINGS | STRIP | \
           BEND_* | EON_VENUS_FONT_DIRS | EON_VENUS_TEST_* | \
           SDKROOT* | DEVELOPER_DIR* | MACOSX_DEPLOYMENT_TARGET* | \
-          ORBIT_* | MISMATCHED_WORKER | EON_TEST_QUICK_* | \
+          ORBIT_* | MISMATCHED_WORKER | EON_TEST_QUICK_* | EON_R9_BASELINE_CLI | \
           LANG | LC_ALL | USER | LOGNAME | SOURCE_DATE_EPOCH)
           environment+=("$entry")
           ;;
@@ -141,7 +146,9 @@ let
   eonTestBin = pkgs.writeShellApplication {
     name = "eon-test";
     runtimeInputs = testTools.eonTestOnly ++ testTools.common;
-    text = if pkgs.stdenv.isLinux then ''
+    text = ''
+      export EON_R9_BASELINE_CLI=${r9BaselineCli}
+    '' + (if pkgs.stdenv.isLinux then ''
     if ! pkg-config --exists libghostty-vt-static 2>/dev/null || [ -z "''${FONTCONFIG_FILE:-}" ] || ! command -v cargo >/dev/null; then
       echo "eon-test: the dev shell toolchain is missing; run it as nix develop -c eon-test" >&2
       exit 1
@@ -256,7 +263,7 @@ let
         CARGO_* | RUST* | NIX_* | PKG_CONFIG* | CC | CXX | AR | AS | LD | NM | \
           OBJCOPY | OBJDUMP | RANLIB | READELF | SIZE | STRINGS | STRIP | \
           BEND_* | FONTCONFIG_FILE | EON_VENUS_TEST_* | \
-          ORBIT_* | MISMATCHED_WORKER | EON_TEST_QUICK_* | \
+          ORBIT_* | MISMATCHED_WORKER | EON_TEST_QUICK_* | EON_R9_BASELINE_CLI | \
           LANG | LC_ALL | USER | LOGNAME | SOURCE_DATE_EPOCH)
           environment+=(--setenv "$name" "''${entry#*=}")
           ;;
@@ -343,7 +350,7 @@ let
     fi
 
     ${tests "sandbox" true}
-  '' else macos;
+  '' else macos);
   };
   stressCheck = pkgs.runCommand "eon-test-stress" {
     nativeBuildInputs = [ testTools.cargoNextest rustToolchain ];

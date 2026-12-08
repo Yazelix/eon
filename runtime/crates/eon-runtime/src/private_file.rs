@@ -11,6 +11,44 @@ use std::{
     time::Instant,
 };
 
+pub(crate) struct Directory<'a> {
+    pub(crate) path: &'a Path,
+    pub(crate) file: File,
+    identity: SocketIdentity,
+}
+
+impl<'a> Directory<'a> {
+    pub(crate) fn open(path: &'a Path) -> Result<Self, String> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+        if !owned(&metadata, Kind::Directory) {
+            return Err(format!("unsafe private directory {}", path.display()));
+        }
+        let identity = socket_identity_from(&metadata);
+        revalidate_directory(path, Some(identity))?;
+        Ok(Self {
+            path,
+            file,
+            identity,
+        })
+    }
+
+    pub(crate) fn check(&self) -> Result<(), String> {
+        revalidate_directory(self.path, Some(self.identity))
+    }
+
+    pub(crate) fn sync(&self) -> Result<(), String> {
+        self.check()?;
+        self.file
+            .sync_all()
+            .map_err(|e| format!("cannot sync {}: {e}", self.path.display()))
+    }
+}
+
 pub(crate) enum Kind {
     File,
     Socket,
@@ -191,6 +229,33 @@ pub(super) fn read(
     path: &Path,
     maximum: usize,
 ) -> Result<Option<(Vec<u8>, SocketIdentity)>, String> {
+    Ok(read_pinned(path, maximum)?.map(|read| (read.bytes, read.object)))
+}
+
+pub(super) struct ReadFile {
+    pub(super) bytes: Vec<u8>,
+    pub(super) object: SocketIdentity,
+    pub(super) file: File,
+}
+
+pub(super) fn read_pinned(path: &Path, maximum: usize) -> Result<Option<ReadFile>, String> {
+    let file = read_prefix_pinned(path, maximum.saturating_add(1))?;
+    if file.as_ref().is_some_and(|read| read.bytes.len() > maximum) {
+        return Err(format!("{} exceeds {maximum} bytes", path.display()));
+    }
+    Ok(file)
+}
+
+/// Read at most `limit` bytes, retaining the verified file and directory
+/// identity checks even when the caller only examines a format header.
+pub(super) fn read_prefix(
+    path: &Path,
+    limit: usize,
+) -> Result<Option<(Vec<u8>, SocketIdentity)>, String> {
+    Ok(read_prefix_pinned(path, limit)?.map(|read| (read.bytes, read.object)))
+}
+
+fn read_prefix_pinned(path: &Path, limit: usize) -> Result<Option<ReadFile>, String> {
     let directory = path.parent().ok_or("private file has no parent")?;
     // A missing directory holds no file.
     let Some(parent) = object(directory)? else {
@@ -202,62 +267,115 @@ pub(super) fn read(
     };
     let mut bytes = Vec::new();
     (&file)
-        .take(maximum as u64 + 1)
+        .take(limit as u64)
         .read_to_end(&mut bytes)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    if bytes.len() > maximum {
-        return Err(format!("{} exceeds {maximum} bytes", path.display()));
-    }
     if validate(&file, path, effective_uid())? != expected {
         return Err(format!("{} changed while it was read", path.display()));
     }
     revalidate_directory(directory, Some(parent))?;
-    Ok(Some((bytes, expected)))
+    Ok(Some(ReadFile {
+        bytes,
+        object: expected,
+        file,
+    }))
 }
 
 /// Publishes through this publisher's fixed temp, which the caller's lock serializes.
 pub(super) fn publish(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    publish_sync(path, bytes, false, File::sync_all)
+    publish_with(path, bytes, PublishMode::Replace, |_| Ok(()))
+        .map(drop)
+        .map_err(PublishError::into_detail)
 }
 
 /// Publishes through a temp of its own, for writers no lock serializes: the
 /// last rename wins and replaces whatever entry `path` held.
 pub(super) fn publish_unique(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    publish_sync(path, bytes, true, File::sync_all)
+    publish_with(path, bytes, PublishMode::Unserialized, |_| Ok(()))
+        .map(drop)
+        .map_err(PublishError::into_detail)
 }
 
-fn publish_sync(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stage {
+    Write,
+    FileSync,
+    Rename,
+    DirectorySync,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum PublishError {
+    Failed(String),
+    Uncertain(String),
+    Cancelled,
+}
+
+impl From<String> for PublishError {
+    fn from(detail: String) -> Self {
+        Self::Failed(detail)
+    }
+}
+
+impl PublishError {
+    pub(super) fn into_detail(self) -> String {
+        match self {
+            Self::Failed(detail) | Self::Uncertain(detail) => detail,
+            Self::Cancelled => "publication cancelled before rename".into(),
+        }
+    }
+}
+
+/// Under the publisher's lifecycle lock, settle its private fixed temp after a crash.
+pub(crate) fn settle_temp(directory: &Directory<'_>, temporary: &Path) -> Result<(), String> {
+    if let Some((file, identity)) = open(temporary)? {
+        if file.metadata().map_err(|e| e.to_string())?.nlink() != 1 {
+            return Err(format!("unsafe publisher temp {}", temporary.display()));
+        }
+        directory.check()?;
+        revalidate(temporary, Some(identity))?;
+        fs::remove_file(temporary)
+            .map_err(|error| format!("cannot settle {}: {error}", temporary.display()))?;
+    }
+    Ok(())
+}
+
+pub(super) enum PublishMode {
+    Replace,
+    Unserialized,
+    NoReplace,
+}
+
+/// Returns the open staged object after publishing and syncing it.
+pub(super) fn publish_with(
     path: &Path,
     bytes: &[u8],
-    unique: bool,
-    sync_directory: impl FnOnce(&File) -> std::io::Result<()>,
-) -> Result<(), String> {
-    let directory = path.parent().ok_or("private file has no parent")?;
-    validate_private_directory(directory)?;
-    let parent = object(directory)?;
-    let directory_file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(directory)
-        .map_err(|error| format!("cannot open {}: {error}", directory.display()))?;
-    let expected = if unique {
-        None
-    } else {
+    mode: PublishMode,
+    mut before: impl FnMut(Stage) -> Result<(), PublishError>,
+) -> Result<File, PublishError> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| "private file has no parent".to_owned())?;
+    let handle = Directory::open(directory)?;
+    let expected = if matches!(mode, PublishMode::Replace) {
         Some(open(path)?.map(|(_, identity)| identity))
+    } else {
+        None
     };
+    let name = path
+        .file_name()
+        .ok_or("private file has no name".to_owned())?;
+    let unique = matches!(mode, PublishMode::Unserialized);
     let mut temporary_name = std::ffi::OsString::from(".");
-    temporary_name.push(path.file_name().ok_or("private file has no name")?);
+    temporary_name.push(name);
     temporary_name.push(if unique {
         format!(".{}", crate::supervisor::request_id())
     } else {
         ".tmp".into()
     });
-    let temporary = directory.join(temporary_name);
-    // The lifecycle lock settles this publisher's fixed temp after a crash.
-    if !unique && let Some((_, identity)) = open(&temporary)? {
-        revalidate(&temporary, Some(identity))?;
-        fs::remove_file(&temporary)
-            .map_err(|error| format!("cannot settle {}: {error}", temporary.display()))?;
+    let temporary = directory.join(&temporary_name);
+    if !unique {
+        settle_temp(&handle, &temporary)?;
     }
     let mut file = OpenOptions::new()
         .write(true)
@@ -269,28 +387,46 @@ fn publish_sync(
     validate(&file, &temporary, effective_uid())?;
     let mut published = false;
     let result = (|| {
+        before(Stage::Write)?;
         file.write_all(bytes)
-            .and_then(|()| file.sync_all())
             .map_err(|error| format!("cannot write {}: {error}", temporary.display()))?;
-        revalidate_directory(directory, parent)?;
+        before(Stage::FileSync)?;
+        file.sync_all()
+            .map_err(|error| format!("cannot write {}: {error}", temporary.display()))?;
+        handle.check()?;
         if let Some(expected) = expected {
             revalidate(path, expected)?;
         }
         validate(&file, &temporary, effective_uid())?;
-        fs::rename(&temporary, path)
-            .map_err(|error| format!("cannot publish {}: {error}", path.display()))?;
-        published = true;
-        sync_directory(&directory_file).map_err(|error| {
-            format!(
-                "{} publication is uncertain after rename: {error}",
-                path.display()
+        before(Stage::Rename)?;
+        let rename = if matches!(mode, PublishMode::NoReplace) {
+            rustix::fs::renameat_with(
+                &handle.file,
+                &temporary_name,
+                &handle.file,
+                name,
+                rustix::fs::RenameFlags::NOREPLACE,
             )
-        })
+            .map_err(io::Error::from)
+        } else {
+            fs::rename(&temporary, path)
+        };
+        rename.map_err(|error| format!("cannot publish {}: {error}", path.display()))?;
+        published = true;
+        before(Stage::DirectorySync)
+            .map_err(PublishError::into_detail)
+            .and_then(|()| handle.sync())
+            .map_err(|detail| {
+                PublishError::Uncertain(format!(
+                    "{} publication is uncertain after rename: {detail}",
+                    path.display()
+                ))
+            })
     })();
     if !published && validate(&file, &temporary, effective_uid()).is_ok() {
         let _ = fs::remove_file(&temporary);
     }
-    result
+    result.map(|()| file)
 }
 
 #[cfg(test)]
@@ -333,10 +469,19 @@ mod tests {
         });
         assert_eq!(read(&path, 100).unwrap().unwrap().0, b"unique");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
-        let error = publish_sync(&path, b"committed but uncertain", false, |_| {
-            Err(std::io::Error::other("injected sync failure"))
-        })
-        .unwrap_err();
+        let error = publish_with(
+            &path,
+            b"committed but uncertain",
+            PublishMode::Replace,
+            |stage| {
+                if stage == Stage::DirectorySync {
+                    return Err("injected sync failure".to_owned().into());
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err()
+        .into_detail();
         assert!(error.contains("uncertain after rename"), "{error}");
         assert_eq!(
             read(&path, 100).unwrap().unwrap().0,

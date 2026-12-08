@@ -3,7 +3,7 @@ use crate::supervisor::prepare_runtime;
 use crate::test_support::TempDir;
 use std::os::unix::{
     ffi::OsStringExt,
-    fs::{PermissionsExt, symlink},
+    fs::{MetadataExt, PermissionsExt, symlink},
 };
 
 const G: &str = "g1-11111111111111111111111111111111";
@@ -124,6 +124,29 @@ fn namespace_overflow_sweeps_host_free_entries_before_launch_selection() {
     assert_eq!(lock.select(A).unwrap(), None);
     assert_eq!(generation_inventory(&root).unwrap().count, 0);
     drop(lock);
+}
+
+#[test]
+fn namespace_overflow_keeps_a_malformed_identity_and_its_archive() {
+    let (root, runtime) = runtime();
+    let truncated = b"EONI\x01\x00";
+    write_identity(&runtime, truncated);
+    let archive = runtime.join(recovery_stop::archive_name(1));
+    crate::private_file::publish(&archive, b"preserved").unwrap();
+    for index in 0..MAX_GENERATIONS {
+        prepare_runtime(&generation_directory(&root, &format!("g1-{index:032x}"))).unwrap();
+    }
+    assert_eq!(
+        generation_inventory(&root).unwrap().count,
+        MAX_GENERATIONS + 1
+    );
+
+    let lock = NamespaceLock::acquire(&root).unwrap();
+    let error = lock.select(A).unwrap_err();
+    assert!(error.contains("invalid private identity"), "{error}");
+    assert_eq!(generation_inventory(&root).unwrap().count, 1);
+    assert_eq!(fs::read(runtime.join("identity")).unwrap(), truncated);
+    assert_eq!(fs::read(archive).unwrap(), b"preserved");
 }
 
 #[test]

@@ -221,7 +221,7 @@ fn fresh_source(root: &Path, mut inputs: Inputs) {
         &[
             "/bin/sh".into(),
             "-c".into(),
-            r#"printf '%s\n' "${WAYLAND_SOCKET-unset}" > "$EON_TEST_HANDOFF_ROOT/orbit-display"; IFS= read -r answer"#.into(),
+            r#"printf '%s\n' "${WAYLAND_SOCKET-unset}" > "$EON_TEST_HANDOFF_ROOT/orbit-display"; while IFS= read -r answer; do printf '%s\n' "$answer" > "$EON_TEST_HANDOFF_ROOT/orbit-input"; done"#.into(),
         ],
         false,
         false,
@@ -341,6 +341,7 @@ fn source(root: &Path, inputs: &Inputs) {
     .map(|(number, action)| {
         let command = format!("echo \"$$\" > \"$EON_TEST_HANDOFF_ROOT/pty-{number}\"; {action}");
         sessions::start_orbit(
+            &crate::supervisor::request_id(),
             inputs,
             root,
             &crate::workspace::terminal_endpoint(&runtime, number),
@@ -444,12 +445,41 @@ fn source(root: &Path, inputs: &Inputs) {
     state.attention = Some(attention);
     let control = ControlListener::bind(&runtime.join("eon.sock")).unwrap();
     state.start_pump = control.start_pump(Arc::clone(&log));
+    if env::var_os("EON_TEST_HANDOFF_CHECKPOINT").is_some() {
+        let header = crate::checkpoint::Header {
+            namespace: root.to_str().unwrap().into(),
+            generation: LIFE.into(),
+            created_build: state.created_build.clone(),
+            active_build: state.active_build.clone(),
+        };
+        let mut old = crate::checkpoint::Checkpoint {
+            header: header.clone(),
+            core: state
+                .workspaces
+                .as_ref()
+                .unwrap()
+                .recovery_core(7, &|id| {
+                    crate::supervisor::durability::live_run(&state.sessions, id)
+                })
+                .unwrap(),
+            sections: vec![],
+        };
+        // Reserve one unused terminal number as a vanished popup can.
+        old.core.terminal_id_high_water += 1;
+        state
+            .workspaces
+            .as_mut()
+            .unwrap()
+            .advance_recovered_allocator(old.core.terminal_id_high_water)
+            .unwrap();
+        crate::private_file::publish(&runtime.join("recovery.checkpoint"), &old.encode().unwrap())
+            .unwrap();
+        state.start_pump.open_checkpoint(header, Some(old)).unwrap();
+    }
+
     let listener = UpdateListener::bind(&runtime, &log).unwrap();
     drop(namespace);
-    let _cleanup = GenerationCleanup {
-        runtime: &runtime,
-        log: &log,
-    };
+    let cleanup = GenerationCleanup::new(&runtime, &log);
     let foreign = update::fault("foreign-fd").then(|| {
         let file = File::create(root.join("foreign")).unwrap();
         rustix::io::fcntl_setfd(&file, rustix::io::FdFlags::empty()).unwrap();
@@ -459,6 +489,7 @@ fn source(root: &Path, inputs: &Inputs) {
         inputs,
         root,
         &lifecycle,
+        &cleanup,
         &runtime,
         LIFE,
         LaunchMode::Workspace,
@@ -536,7 +567,11 @@ struct Fixture {
 
 impl Fixture {
     fn start(fault: Option<&str>, pause: bool, attached: bool) -> Self {
-        Self::start_with_display(fault, pause, attached, None)
+        Self::start_with_display(fault, pause, attached, None, false)
+    }
+
+    fn start_persistent(fault: Option<&str>) -> Self {
+        Self::start_with_display(fault, false, false, None, true)
     }
 
     fn start_with_display(
@@ -544,6 +579,7 @@ impl Fixture {
         pause: bool,
         attached: bool,
         display: Option<OwnedFd>,
+        checkpoint: bool,
     ) -> Self {
         let temporary = temporary_directory();
         let suffix = temporary
@@ -567,7 +603,11 @@ impl Fixture {
         wrapper(&root, "a", &original);
         wrapper(&root, "b", &image);
         crate::fixtures::make_fifo(&root.join("exit-gate"));
-        fs::write(root.join("config.toml"), "[bar]\nwidgets = []\n").unwrap();
+        fs::write(
+            root.join("config.toml"),
+            "[bar]\nwidgets = []\n[shell]\ncommand = [\"/bin/sh\"]\n",
+        )
+        .unwrap();
         if pause {
             fs::write(root.join("pause"), b"").unwrap();
         }
@@ -608,8 +648,20 @@ done
             .stdin(Stdio::null())
             .stdout(output.try_clone().unwrap())
             .stderr(output);
+        if checkpoint {
+            command.env("EON_TEST_HANDOFF_CHECKPOINT", "1");
+        }
         if let Some(fault) = fault {
             command.env("EON_UPDATE_TEST_FAULT", fault);
+            if matches!(fault, "checkpoint-writer-gate" | "checkpoint-rename-gate") {
+                command.env("EON_TEST_STOP_WRITER_GATE", root.join("worker.sock"));
+            }
+            if fault == "checkpoint-unlink-sync" {
+                command.env(
+                    "EON_TEST_STOP_FAIL_DIR_SYNC",
+                    generation_directory(&root, LIFE),
+                );
+            }
             let helper = match fault {
                 "held-zoxide" | "unkillable-zoxide" => Some(("zoxide", "zoxide", "")),
                 "hung-zoxide" => Some(("zoxide", "zoxide", "sleep 1\n")),
@@ -874,27 +926,72 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn update_isolates_descriptors_at_fresh_launch() {
+fn fresh_launch_isolates_descriptors_and_persistent_update_refuses_before_handoff() {
     let mut fixture = Fixture::start(Some("fresh-launch-fd"), false, true);
     let child = fixture.fresh_child();
     let before = fixture.inspect();
     let request = fixture.request(11);
-    fixture.preflight(&request);
-    let reply = fixture.read(fixture.commit(&request));
+    let preflight = fixture.preflight(&request);
+    assert_eq!(preflight.request, request.request);
+    let path = fixture.path("recovery.checkpoint");
+    let checkpoint = fs::read(&path).unwrap();
+    let header = crate::checkpoint::Header {
+        namespace: fixture.root.to_str().unwrap().into(),
+        generation: LIFE.into(),
+        created_build: before.created_build.clone(),
+        active_build: before.active_build.clone(),
+    };
+    crate::checkpoint::Checkpoint::decode(&checkpoint, &header, &[]).unwrap();
+    let identity_path = fixture.path("identity");
+    let identity = fs::read(&identity_path).unwrap();
+    let host = fixture.live_host(1);
+
+    let bytes = fixture.read(fixture.commit(&request));
+    assert_eq!(&bytes[..eonu::PREFIX_BYTES], b"EONU\x01\x00");
+    let refused = Refused::decode(&bytes, eonu::Direction::Reply).unwrap();
+    assert_eq!(refused.request, request.request);
+    assert_eq!(refused.code, Code::TargetRefused);
     assert!(
-        reply.is_empty(),
-        "{:?}\n{}",
-        Refused::decode(&reply, eonu::Direction::Reply),
-        fixture.transcript()
+        refused
+            .detail
+            .contains("target checkpoint save cannot be confirmed"),
+        "{refused:?}"
     );
     let after = fixture.inspect();
     assert_eq!(after.pid, before.pid);
-    assert_eq!(after.active_build, request.target_build);
+    assert_eq!(after.active_build, before.active_build);
     let outcome = after.last.unwrap();
     assert_eq!(outcome.request, request.request);
     assert_eq!(outcome.operation, Operation::Commit);
-    assert_eq!(outcome.refusal, None);
-    assert!(fixture.root.join("verified-child").exists());
+    assert_eq!(outcome.refusal, Some(refused.code));
+    assert_eq!(outcome.detail, refused.detail);
+    assert_eq!(fs::read(&path).unwrap(), checkpoint);
+    assert_eq!(fs::read(identity_path).unwrap(), identity);
+    assert!(!fixture.root.join("entered-b").exists());
+
+    use crate::control::{ControlResponse::Workspace, send_action};
+    use eon_workspace_protocol::v52::{Action, Response, TerminalInput};
+    let input = "original terminal still accepts input";
+    for input in [TerminalInput::Paste(input.into()), TerminalInput::Enter] {
+        let response = send_action(
+            &fixture.path("eon.sock"),
+            Action::SendTerminal {
+                target: "p1".into(),
+                input,
+                force: true,
+            },
+        )
+        .unwrap();
+        assert!(
+            matches!(response, Workspace(Response::Sent(_))),
+            "{response:?}"
+        );
+    }
+    until("input reached the original shell", || {
+        fs::read_to_string(fixture.root.join("orbit-input"))
+            .is_ok_and(|seen| seen.trim_end() == input)
+    });
+    assert_eq!(fixture.live_host(1), host);
     assert_eq!(child, "isolated");
     let sentinel = fixture.sentinel.as_ref().unwrap();
     assert_eq!(
@@ -928,7 +1025,7 @@ fn fresh_launch_passes_the_display_only_to_initial_venus() {
         (None, "isolated"),
     ] {
         let mut fixture =
-            Fixture::start_with_display(Some("fresh-launch-display"), false, true, display);
+            Fixture::start_with_display(Some("fresh-launch-display"), false, true, display, false);
         assert_eq!(fixture.fresh_child(), expected);
         if expected == "display" {
             compositor.set_read_timeout(Some(START)).unwrap();
@@ -1349,7 +1446,7 @@ fn update_cannot_audit_while_an_observer_is_between_socket_and_cloexec() {
 /// another EONW before dispatch. The Stop after it is the window's one Stop.
 #[test]
 fn update_drains_a_held_lease_and_leaves_queued_clients_to_their_owner() {
-    use eon_workspace_protocol::v51::{
+    use eon_workspace_protocol::v52::{
         Action, Request, Response, VERSION, WorkspaceAction, decode_response, encode_request,
     };
     use rustix::process::{Pid, Signal, kill_process};
@@ -1390,7 +1487,7 @@ fn update_drains_a_held_lease_and_leaves_queued_clients_to_their_owner() {
         Response::Snapshot(snapshot) => snapshot,
         other => panic!("{other:?}\n{}", fixture.transcript()),
     };
-    let names = |snapshot: &eon_workspace_protocol::v51::Snapshot| {
+    let names = |snapshot: &eon_workspace_protocol::v52::Snapshot| {
         snapshot
             .workspaces
             .iter()
@@ -1457,3 +1554,5 @@ fn update_drains_a_held_lease_and_leaves_queued_clients_to_their_owner() {
     assert_eq!(fixture.live_host(1), host);
     fixture.stop();
 }
+
+mod recovery_stop;

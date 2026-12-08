@@ -79,19 +79,20 @@ pub(super) struct Failure {
 }
 
 impl Failure {
-    pub(super) fn into_control(self) -> eon_workspace_protocol::v51::Failure {
-        self.bounded(eon_workspace_protocol::v51::MAX_DETAIL_BYTES)
+    pub(super) fn into_control(self) -> eon_workspace_protocol::v52::Failure {
+        self.bounded(eon_workspace_protocol::v52::MAX_DETAIL_BYTES)
     }
 
     /// The control failure with its detail cut to `bound` bytes, keeping `tail()`.
-    pub(super) fn bounded(self, bound: usize) -> eon_workspace_protocol::v51::Failure {
+    pub(super) fn bounded(self, bound: usize) -> eon_workspace_protocol::v52::Failure {
         let mut detail = self.to_string();
         if detail.len() > bound {
             let tail = format!("...{}", self.tail());
             detail.truncate(detail.floor_char_boundary(bound - tail.len()));
             detail.push_str(&tail);
         }
-        eon_workspace_protocol::v51::Failure {
+        eon_workspace_protocol::v52::Failure {
+            checkpoint: None,
             code: if self.publication == Publication::Uncertain {
                 "registry-uncertain"
             } else if self.busy {
@@ -190,7 +191,9 @@ struct Locked {
 
 #[derive(Debug, Clone)]
 pub(super) enum Operation {
+    List,
     Register,
+    Lookup(String),
     Create { name: Option<String> },
     Rename { id: String, name: Option<String> },
 }
@@ -200,11 +203,20 @@ pub(super) type Completion = Result<Option<Registration>, Failure>;
 /// One operation at a time; the supervisor only submits and polls.
 pub(super) struct Worker {
     sender: SyncSender<Operation>,
-    receiver: Receiver<Completion>,
+    receiver: Receiver<Result<Vec<Registration>, Failure>>,
     in_flight: bool,
 }
 
 impl Worker {
+    #[cfg(test)]
+    pub(crate) fn disconnected() -> Self {
+        Self {
+            sender: mpsc::sync_channel(1).0,
+            receiver: mpsc::sync_channel(1).1,
+            in_flight: false,
+        }
+    }
+
     /// Whether no operation awaits its completion.
     pub(super) fn is_idle(&self) -> bool {
         !self.in_flight
@@ -260,7 +272,7 @@ impl Worker {
         Ok(())
     }
 
-    pub(super) fn poll(&mut self) -> Option<Completion> {
+    pub(super) fn poll(&mut self) -> Option<Result<Vec<Registration>, Failure>> {
         if !self.in_flight {
             return None;
         }
@@ -353,11 +365,17 @@ pub(crate) fn worker_starts() -> usize {
 }
 
 impl Registry {
-    pub(super) fn perform(&self, operation: Operation) -> Completion {
+    pub(super) fn perform(&self, operation: Operation) -> Result<Vec<Registration>, Failure> {
         match operation {
-            Operation::Register => self.retry_busy(|| self.create(None)).map(Some),
-            Operation::Create { name } => self.create(name.as_deref()).map(Some),
-            Operation::Rename { id, name } => self.rename(&id, name.as_deref()),
+            Operation::List => self.retry_busy(|| self.list()),
+            Operation::Register => self.retry_busy(|| self.create(None)).map(|r| vec![r]),
+            Operation::Lookup(id) => self
+                .retry_busy(|| self.lookup(&id))
+                .map(|r| r.into_iter().collect()),
+            Operation::Create { name } => self.create(name.as_deref()).map(|r| vec![r]),
+            Operation::Rename { id, name } => self
+                .rename(&id, name.as_deref())
+                .map(|r| r.into_iter().collect()),
         }
     }
     /// `operation`, retried while another holder makes the registry busy, for
@@ -1089,7 +1107,7 @@ pub(super) fn validate_id(id: &str) -> Result<(), Failure> {
 
 fn validate_name(name: Option<&str>) -> Result<(), Failure> {
     if let Some(name) = name {
-        eon_workspace_protocol::v51::validate_workspace_name(name)
+        eon_workspace_protocol::v52::validate_workspace_name(name)
             .map_err(|error| Failure::new(error.to_string()))?;
     }
     Ok(())

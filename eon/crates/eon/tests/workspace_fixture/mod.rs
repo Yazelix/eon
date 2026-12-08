@@ -84,7 +84,7 @@ pub(super) struct PairWindow {
     xdg: PathBuf,
     pub(super) stop: PathBuf,
     pub(super) venus_pid: PathBuf,
-    lease_released: PathBuf,
+    pub(super) lease_released: PathBuf,
     pub(super) fail_stop_once: PathBuf,
     pub(super) files_log: PathBuf,
     pub(super) ya_log: PathBuf,

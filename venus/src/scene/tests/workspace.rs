@@ -2,9 +2,11 @@ use super::*;
 
 #[test]
 fn compact_pane_headers_share_title_height_and_full_row_targets() {
-    use eon_workspace_protocol::v51::{Column, PopupGeometry};
+    use eon_workspace_protocol::v52::{Column, PopupGeometry};
 
     let snapshot = Snapshot {
+        checkpoint_failure: None,
+        recovery: None,
         focus: None,
         released_shortcuts: Default::default(),
         input_locked: false,
@@ -14,7 +16,7 @@ fn compact_pane_headers_share_title_height_and_full_row_targets() {
         active_build: "g1-00000000000000000000000000000001".into(),
         workspace: "s1".into(),
         active_workspace: "s1".into(),
-        workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+        workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
             id: "s1".into(),
             persistent_id: Some("s1".into()),
             registration_error: None,
@@ -25,6 +27,7 @@ fn compact_pane_headers_share_title_height_and_full_row_targets() {
         }],
         active_tab: "t1".into(),
         tabs: vec![Tab {
+            inert: false,
             id: "t1".into(),
             directory: b"/tmp/eon".to_vec(),
             pending: false,
@@ -33,6 +36,7 @@ fn compact_pane_headers_share_title_height_and_full_row_targets() {
             columns: vec![Column {
                 panes: (1..=4)
                     .map(|n| Pane {
+                        stopped_reason: None,
                         label: format!("p{n}"),
                         pinned_name: None,
                         tag: None,
@@ -116,7 +120,7 @@ fn compact_pane_headers_share_title_height_and_full_row_targets() {
             );
         }
         if scale <= 1.3 {
-            use eon_workspace_protocol::v51::{CodexQuota, CodexQuotaState};
+            use eon_workspace_protocol::v52::{CodexQuota, CodexQuotaState};
             let mut snapshot = snapshot.clone();
             snapshot.codex_quota = Some(CodexQuota {
                 state: CodexQuotaState::Unknown,
@@ -321,7 +325,7 @@ fn band_space_keeps_one_terminal_height_whichever_pane_is_expanded() {
                 let tab = &mut snapshot.tabs[0];
                 let pane = tab.columns[0].panes[0].clone();
                 tab.columns[0].panes = (1..=4)
-                    .map(|n| eon_workspace_protocol::v51::Pane {
+                    .map(|n| eon_workspace_protocol::v52::Pane {
                         label: format!("p{n}"),
                         id: format!("p{n}"),
                         ..pane.clone()
@@ -399,11 +403,13 @@ fn band_space_keeps_one_terminal_height_whichever_pane_is_expanded() {
 
 #[test]
 fn popup_outer_chrome_reuses_the_pane_stack_rectangle() {
-    use eon_workspace_protocol::v51::{
+    use eon_workspace_protocol::v52::{
         ALT, Pane, Popup, PopupEntry, PopupGeometry, PopupKey, Shortcut, Tab,
     };
 
     let mut snapshot = Snapshot {
+        checkpoint_failure: None,
+        recovery: None,
         focus: None,
         released_shortcuts: Default::default(),
         input_locked: false,
@@ -413,7 +419,7 @@ fn popup_outer_chrome_reuses_the_pane_stack_rectangle() {
         active_build: "g1-00000000000000000000000000000001".into(),
         workspace: "s1".into(),
         active_workspace: "s1".into(),
-        workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+        workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
             id: "s1".into(),
             persistent_id: Some("s1".into()),
             registration_error: None,
@@ -436,13 +442,15 @@ fn popup_outer_chrome_reuses_the_pane_stack_rectangle() {
             }),
         }],
         tabs: vec![Tab {
+            inert: false,
             id: "t1".into(),
             directory: b"/work".to_vec(),
             pending: false,
             selected_pane: Some("p1".into()),
             selected_popup: None,
-            columns: vec![eon_workspace_protocol::v51::Column {
+            columns: vec![eon_workspace_protocol::v52::Column {
                 panes: vec![Pane {
+                    stopped_reason: None,
                     label: "p1".into(),
                     pinned_name: None,
                     tag: None,
@@ -455,6 +463,10 @@ fn popup_outer_chrome_reuses_the_pane_stack_rectangle() {
                 expanded: "p1".into(),
             }],
             popups: vec![Popup {
+                stopped_reason: None,
+                catalog_missing: false,
+                launch_directory: None,
+                saved_label: None,
                 id: "u1".into(),
                 entry: "agent".into(),
                 session: "terminal-2".into(),
@@ -471,7 +483,7 @@ fn popup_outer_chrome_reuses_the_pane_stack_rectangle() {
         claude_quota_failure: None,
         running: None,
         busy: None,
-        sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+        sidebar: eon_workspace_protocol::v52::Sidebar::Open,
         attention_queue: Vec::new(),
     };
     // Even the smallest windows keep terminal padding; only the gaps and empty grid yield.
@@ -669,7 +681,7 @@ fn popup_outer_chrome_reuses_the_pane_stack_rectangle() {
                     let id = format!("p{}", index + 1);
                     let mut column = column.clone();
                     column.panes[0].id.clone_from(&id);
-                    column.panes[0].attention = Some(eon_workspace_protocol::v51::Attention {
+                    column.panes[0].attention = Some(eon_workspace_protocol::v52::Attention {
                         state: AttentionState::Unavailable,
                         record: None,
                     });
@@ -850,8 +862,9 @@ fn popup_outer_chrome_reuses_the_pane_stack_rectangle() {
     for index in 2..=3 {
         columns.tabs[0]
             .columns
-            .push(eon_workspace_protocol::v51::Column {
+            .push(eon_workspace_protocol::v52::Column {
                 panes: vec![Pane {
+                    stopped_reason: None,
                     label: format!("p{index}"),
                     pinned_name: None,
                     tag: None,
@@ -1187,6 +1200,7 @@ fn shortcut_viewer_clamps_scroll_and_keeps_fixed_dismissal_space() {
 
     // The close prompt fits its rows: header labels, then popup entry labels.
     let pane = |id: &str| Pane {
+        stopped_reason: None,
         label: id.into(),
         pinned_name: None,
         tag: None,
@@ -1197,16 +1211,21 @@ fn shortcut_viewer_clamps_scroll_and_keeps_fixed_dismissal_space() {
         attention: None,
     };
     let tab = Tab {
+        inert: false,
         id: "t1".into(),
         directory: b"/tmp".to_vec(),
         pending: false,
         selected_pane: Some("p1".into()),
         selected_popup: None,
-        columns: vec![eon_workspace_protocol::v51::Column {
+        columns: vec![eon_workspace_protocol::v52::Column {
             panes: vec![pane("p1"), pane("p2")],
             expanded: "p1".into(),
         }],
-        popups: vec![eon_workspace_protocol::v51::Popup {
+        popups: vec![eon_workspace_protocol::v52::Popup {
+            stopped_reason: None,
+            catalog_missing: false,
+            launch_directory: None,
+            saved_label: None,
             id: "u1".into(),
             entry: "agent".into(),
             session: "popup-session".into(),
@@ -1218,8 +1237,8 @@ fn shortcut_viewer_clamps_scroll_and_keeps_fixed_dismissal_space() {
     let entries = [PopupEntry {
         id: "agent".into(),
         label: "Agent".into(),
-        shortcut: eon_workspace_protocol::v51::PopupKey::Bound(
-            eon_workspace_protocol::v51::Shortcut {
+        shortcut: eon_workspace_protocol::v52::PopupKey::Bound(
+            eon_workspace_protocol::v52::Shortcut {
                 modifiers: ALT | SHIFT,
                 key: "KeyL".into(),
             },
@@ -1319,7 +1338,7 @@ fn shortcut_viewer_clamps_scroll_and_keeps_fixed_dismissal_space() {
 
 #[test]
 fn quit_prompt_words_counts_and_lists_busy_terminals() {
-    use eon_workspace_protocol::v51::{BusyTerminal, BusyTerminals, TargetId, TerminalTarget};
+    use eon_workspace_protocol::v52::{BusyTerminal, BusyTerminals, TargetId, TerminalTarget};
 
     let busy = |id: TargetId, name: &str| BusyTerminal {
         target: TerminalTarget {
@@ -1412,7 +1431,7 @@ fn quit_prompt_words_counts_and_lists_busy_terminals() {
 /// A one-tab snapshot of columns holding `counts` panes each, numbered `p1` onward, with the
 /// first pane of column `selected` selected and no sidebar.
 fn stack_columns_snapshot(counts: &[usize], selected: usize) -> Snapshot {
-    use eon_workspace_protocol::v51::{Column, PopupGeometry};
+    use eon_workspace_protocol::v52::{Column, PopupGeometry};
 
     let mut next = 1;
     let columns = counts
@@ -1423,6 +1442,7 @@ fn stack_columns_snapshot(counts: &[usize], selected: usize) -> Snapshot {
             Column {
                 panes: (first..first + count)
                     .map(|n| Pane {
+                        stopped_reason: None,
                         label: format!("p{n}"),
                         pinned_name: None,
                         tag: None,
@@ -1438,6 +1458,8 @@ fn stack_columns_snapshot(counts: &[usize], selected: usize) -> Snapshot {
         })
         .collect::<Vec<_>>();
     Snapshot {
+        checkpoint_failure: None,
+        recovery: None,
         focus: None,
         released_shortcuts: Default::default(),
         input_locked: false,
@@ -1447,7 +1469,7 @@ fn stack_columns_snapshot(counts: &[usize], selected: usize) -> Snapshot {
         active_build: "g1-00000000000000000000000000000001".into(),
         workspace: "s1".into(),
         active_workspace: "s1".into(),
-        workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+        workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
             id: "s1".into(),
             persistent_id: Some("s1".into()),
             registration_error: None,
@@ -1458,6 +1480,7 @@ fn stack_columns_snapshot(counts: &[usize], selected: usize) -> Snapshot {
         }],
         active_tab: "t1".into(),
         tabs: vec![Tab {
+            inert: false,
             id: "t1".into(),
             directory: b"/tmp/eon".to_vec(),
             pending: false,
@@ -1608,17 +1631,21 @@ fn stack_close_targets_sit_in_the_stack_band_and_hide_while_zoomed() {
         // A shown popup covers the columns: only its own Hide remains.
         let mut popup = stack_columns_snapshot(&[1, 1], 0);
         popup.tabs[0].selected_popup = Some("u1".into());
-        popup.tabs[0].popups = vec![eon_workspace_protocol::v51::Popup {
+        popup.tabs[0].popups = vec![eon_workspace_protocol::v52::Popup {
+            stopped_reason: None,
+            catalog_missing: false,
+            launch_directory: None,
+            saved_label: None,
             id: "u1".into(),
             entry: "files".into(),
             session: "popup".into(),
             endpoint: b"/tmp/popup.sock".to_vec(),
             attention: None,
         }];
-        popup.entries = vec![eon_workspace_protocol::v51::PopupEntry {
+        popup.entries = vec![eon_workspace_protocol::v52::PopupEntry {
             id: "files".into(),
             label: "Files".into(),
-            shortcut: eon_workspace_protocol::v51::PopupKey::Unbound,
+            shortcut: eon_workspace_protocol::v52::PopupKey::Unbound,
         }];
         let covered = project(&popup, (1400, 900), metrics, false);
         assert_eq!(
@@ -1630,7 +1657,7 @@ fn stack_close_targets_sit_in_the_stack_band_and_hide_while_zoomed() {
 
 #[test]
 fn close_stack_prompt_words_each_end_and_lists_every_terminal() {
-    use eon_workspace_protocol::v51::{
+    use eon_workspace_protocol::v52::{
         CloseEnd, CloseScope, CloseTerminal, TargetId, TerminalTarget, UntrackedRun,
     };
 
@@ -1710,6 +1737,10 @@ fn close_stack_prompt_words_each_end_and_lists_every_terminal() {
     assert_eq!(dialog.kind.title(), "Close Stack?");
     assert_eq!(dialog.kind.subtitle(), "This stops 1 terminal.");
     assert_eq!(rows(&dialog), [row("Pane", "p1")]);
+    let stopped = scope(CloseEnd::Column, vec![], vec![]);
+    let dialog = prompt(&stopped, None, None, false);
+    assert_eq!(dialog.kind.subtitle(), "This removes the stopped Stack.");
+    assert_eq!(dialog.kind.footer(), ["Enter Close · Esc Cancel"]);
     // An answer that replaces a consented one says so first.
     assert_eq!(
         prompt(&one, None, None, true).kind.subtitle(),
@@ -1765,11 +1796,12 @@ fn close_stack_prompt_words_each_end_and_lists_every_terminal() {
 
 #[test]
 fn stack_bands_label_columns_yield_whole_and_clip_scrolled_headers() {
-    use eon_workspace_protocol::v51::{Column, PopupGeometry};
+    use eon_workspace_protocol::v52::{Column, PopupGeometry};
 
     let column = |first: usize, count: usize| Column {
         panes: (first..first + count)
             .map(|n| Pane {
+                stopped_reason: None,
                 label: format!("p{n}"),
                 pinned_name: None,
                 tag: None,
@@ -1783,6 +1815,8 @@ fn stack_bands_label_columns_yield_whole_and_clip_scrolled_headers() {
         expanded: format!("p{first}"),
     };
     let snapshot = |columns: Vec<Column>| Snapshot {
+        checkpoint_failure: None,
+        recovery: None,
         focus: None,
         released_shortcuts: Default::default(),
         input_locked: false,
@@ -1792,7 +1826,7 @@ fn stack_bands_label_columns_yield_whole_and_clip_scrolled_headers() {
         active_build: "g1-00000000000000000000000000000001".into(),
         workspace: "s1".into(),
         active_workspace: "s1".into(),
-        workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+        workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
             id: "s1".into(),
             persistent_id: Some("s1".into()),
             registration_error: None,
@@ -1803,6 +1837,7 @@ fn stack_bands_label_columns_yield_whole_and_clip_scrolled_headers() {
         }],
         active_tab: "t1".into(),
         tabs: vec![Tab {
+            inert: false,
             id: "t1".into(),
             directory: b"/tmp/eon".to_vec(),
             pending: false,
@@ -1872,17 +1907,21 @@ fn stack_bands_label_columns_yield_whole_and_clip_scrolled_headers() {
         // A popup covers the columns with its own card and no Stack band.
         let mut popup = snapshot(vec![column(1, 1)]);
         popup.tabs[0].selected_popup = Some("u1".into());
-        popup.tabs[0].popups = vec![eon_workspace_protocol::v51::Popup {
+        popup.tabs[0].popups = vec![eon_workspace_protocol::v52::Popup {
+            stopped_reason: None,
+            catalog_missing: false,
+            launch_directory: None,
+            saved_label: None,
             id: "u1".into(),
             entry: "files".into(),
             session: "popup".into(),
             endpoint: b"/tmp/popup.sock".to_vec(),
             attention: None,
         }];
-        popup.entries = vec![eon_workspace_protocol::v51::PopupEntry {
+        popup.entries = vec![eon_workspace_protocol::v52::PopupEntry {
             id: "files".into(),
             label: "Files".into(),
-            shortcut: eon_workspace_protocol::v51::PopupKey::Unbound,
+            shortcut: eon_workspace_protocol::v52::PopupKey::Unbound,
         }];
         let covered = project(&popup, 900, metrics, 0.0);
         assert_eq!(labels(&covered), [None]);

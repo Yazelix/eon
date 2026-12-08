@@ -55,9 +55,11 @@ pub enum EventKind {
     Attention,
     Queue,
     Busy,
+    Recovery,
+    Checkpoint,
 }
 
-const EVENT_KINDS: [EventKind; 7] = [
+const EVENT_KINDS: [EventKind; 9] = [
     EventKind::Workspace,
     EventKind::Tab,
     EventKind::Pane,
@@ -65,6 +67,8 @@ const EVENT_KINDS: [EventKind; 7] = [
     EventKind::Attention,
     EventKind::Queue,
     EventKind::Busy,
+    EventKind::Recovery,
+    EventKind::Checkpoint,
 ];
 
 /// What a subscription admits. Different fields combine with AND, entries
@@ -108,6 +112,8 @@ pub struct QueueItem {
 /// A snapshot's state apart from its tabs, which follow in `TABS` messages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowSnapshot {
+    pub recovery: Option<super::Recovery>,
+    pub checkpoint_failure: Option<super::Failure>,
     pub created_build: String,
     pub active_build: String,
     pub workspaces: Vec<WorkspaceEntry>,
@@ -193,6 +199,8 @@ pub struct ColumnOrder {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
+    RecoveryDegraded(super::Recovery),
+    CheckpointFailed(super::Failure),
     Workspace {
         change: WorkspaceChange,
         workspace: WorkspaceEntry,
@@ -250,6 +258,8 @@ impl Change {
             Self::Attention { .. } => EventKind::Attention,
             Self::Queue(_) => EventKind::Queue,
             Self::Busy { .. } => EventKind::Busy,
+            Self::RecoveryDegraded(_) => EventKind::Recovery,
+            Self::CheckpointFailed(_) => EventKind::Checkpoint,
         }
     }
 }
@@ -439,6 +449,12 @@ fn validate_queue(queue: &[QueueItem]) -> Result<()> {
 }
 
 fn validate_snapshot(snapshot: &WindowSnapshot) -> Result<()> {
+    if let Some(error) = &snapshot.checkpoint_failure {
+        super::validate_error(error)?;
+    }
+    if let Some(recovery) = &snapshot.recovery {
+        super::validate_recovery(recovery)?;
+    }
     generation_identity("created build", &snapshot.created_build)?;
     generation_identity("active build", &snapshot.active_build)?;
     let workspaces = &snapshot.workspaces;
@@ -557,6 +573,8 @@ fn encode_snapshot(encoder: &mut Encoder, snapshot: &WindowSnapshot) {
     encoder.count(snapshot.tab_messages);
     encoder.string(&snapshot.created_build);
     encoder.string(&snapshot.active_build);
+    super::encode_recovery(encoder, snapshot.recovery.as_ref());
+    encoder.optional(snapshot.checkpoint_failure.as_ref(), super::write_failure);
 }
 
 fn decode_snapshot(decoder: &mut Decoder<'_>) -> Result<WindowSnapshot> {
@@ -567,6 +585,8 @@ fn decode_snapshot(decoder: &mut Decoder<'_>) -> Result<WindowSnapshot> {
         tab_messages: decoder.count("tab messages", MAX_WORKSPACES)?,
         created_build: decoder.string("created build", 35)?,
         active_build: decoder.string("active build", 35)?,
+        recovery: super::decode_recovery(decoder)?,
+        checkpoint_failure: decoder.optional("checkpoint failure", super::decode_failure)?,
     })
 }
 
@@ -615,14 +635,25 @@ fn validate_order(change: TabChange, tab: &str, tabs: Option<&Vec<String>>) -> R
 
 fn validate_pane(pane: &Pane) -> Result<()> {
     identity("surface id", &pane.id)?;
-    validate_surface_payload(&pane.session, &pane.endpoint, pane.attention.as_ref())?;
+    validate_surface_payload(
+        &pane.session,
+        &pane.endpoint,
+        pane.attention.as_ref(),
+        pane.stopped_reason,
+    )?;
     validate_pane_label(pane)
 }
 
 fn validate_popup(popup: &Popup) -> Result<()> {
     identity("surface id", &popup.id)?;
+    super::validate_saved_popup(popup)?;
     entry_id(&popup.entry)?;
-    validate_surface_payload(&popup.session, &popup.endpoint, popup.attention.as_ref())
+    validate_surface_payload(
+        &popup.session,
+        &popup.endpoint,
+        popup.attention.as_ref(),
+        popup.stopped_reason,
+    )
 }
 
 /// Checks a pane event's `columns`, and its pane's `column` and `expanded`
@@ -739,6 +770,13 @@ fn validate_change(change: &Change) -> Result<()> {
             Ok(())
         }
         Change::Queue(queue) => validate_queue(queue),
+        Change::RecoveryDegraded(r) if r.state == super::RecoveryState::Degraded => {
+            super::validate_recovery(r)
+        }
+        Change::RecoveryDegraded(_) => Err(Error::InvalidValue {
+            field: "degraded recovery",
+        }),
+        Change::CheckpointFailed(f) => super::validate_error(f),
         Change::Busy { target, busy, name } => match name {
             Some(name) if *busy => validate_busy_terminal(target, name),
             None if !*busy => validate_target(target),
@@ -817,6 +855,8 @@ fn encode_change(encoder: &mut Encoder, change: &Change) -> Result<()> {
             encode_state(encoder, *previous);
             encode_attention(encoder, attention.as_ref());
         }
+        Change::RecoveryDegraded(r) => super::write_recovery_detail(encoder, r),
+        Change::CheckpointFailed(f) => super::write_failure(encoder, f),
         Change::Queue(queue) => encode_queue(encoder, queue),
         Change::Busy { target, busy, name } => {
             encode_target(encoder, target);
@@ -900,6 +940,11 @@ fn decode_change(decoder: &mut Decoder<'_>) -> Result<Change> {
             previous: decode_state(decoder, "previous state")?,
             attention: decode_attention(decoder)?,
         },
+        EventKind::Recovery => Change::RecoveryDegraded(super::read_recovery_detail(
+            decoder,
+            super::RecoveryState::Degraded,
+        )?),
+        EventKind::Checkpoint => Change::CheckpointFailed(super::decode_failure(decoder)?),
         EventKind::Queue => Change::Queue(decode_queue(decoder)?),
         EventKind::Busy => Change::Busy {
             target: decode_target(decoder)?,
@@ -1085,6 +1130,7 @@ mod tests {
 
     fn tab(id: &str, panes: &[&str]) -> Tab {
         Tab {
+            inert: false,
             id: id.into(),
             directory: b"/".to_vec(),
             pending: false,
@@ -1142,6 +1188,8 @@ mod tests {
 
     fn window_snapshot() -> WindowSnapshot {
         WindowSnapshot {
+            checkpoint_failure: None,
+            recovery: None,
             created_build: "g1-00000000000000000000000000000001".into(),
             active_build: "g1-00000000000000000000000000000001".into(),
             workspaces: vec![entry(
@@ -1245,6 +1293,7 @@ mod tests {
             SubscriptionMessage::End(End::TargetsGone),
             SubscriptionMessage::End(End::TooSlow),
             SubscriptionMessage::Failure(Failure {
+                checkpoint: None,
                 code: "subscriber-limit".into(),
                 detail: "a supervisor serves at most 32 subscribers".into(),
             }),
@@ -1264,6 +1313,7 @@ mod tests {
         let mut failed = entry("s2", "0123456789abcdef0123456789abcdef0000000000000002", 1);
         failed.workspace.persistent_id = None;
         failed.workspace.registration_error = Some(Failure {
+            checkpoint: None,
             code: "registry-busy".into(),
             detail: "held".into(),
         });
@@ -1444,7 +1494,7 @@ mod tests {
         // The tail is: kind count, kind, state count, state, resume flag.
         let tail = base.len() - 7;
         assert_eq!(hex(&base[tail..]), "010006010007".to_string() + "00");
-        for (offset, value) in [(2, 7), (5, 0), (5, 8), (6, 2)] {
+        for (offset, value) in [(2, 9), (5, 0), (5, 8), (6, 2)] {
             let mut forged = base.clone();
             forged[tail + offset] = value;
             assert!(decode_request(&forged).is_err(), "{offset} {value}");
@@ -1523,6 +1573,7 @@ mod tests {
         let mut snapshot = window_snapshot();
         snapshot.workspaces[0].workspace.persistent_id = None;
         snapshot.workspaces[0].workspace.registration_error = Some(Failure {
+            checkpoint: None,
             code: "registry-busy".into(),
             detail: "held".into(),
         });
@@ -1875,7 +1926,7 @@ mod tests {
         }))
         .unwrap();
         for (offset, value) in [
-            (HEADER_BYTES + 8, 7),
+            (HEADER_BYTES + 8, 9),
             (busy.len() - 2, 2),
             (busy.len() - 1, 2),
         ] {
@@ -1891,6 +1942,7 @@ mod tests {
         let mut failed = confirmed.clone();
         failed.workspace.persistent_id = None;
         failed.workspace.registration_error = Some(Failure {
+            checkpoint: None,
             code: "registry-busy".into(),
             detail: "held".into(),
         });
@@ -1898,12 +1950,12 @@ mod tests {
             (
                 WorkspaceChange::Registered,
                 confirmed,
-                "454f4e5733008a001c0000002a000000000000000004020073310101007200000100000002007431",
+                "454f4e5734008a001c0000002a000000000000000004020073310101007200000100000002007431",
             ),
             (
                 WorkspaceChange::RegistrationFailed,
                 failed,
-                "454f4e5733008a002e0000002a0000000000000000050200733100010d0072656769737472792d62757379040068656c64000100000002007431",
+                "454f4e5734008a002e0000002a0000000000000000050200733100010d0072656769737472792d62757379040068656c64000100000002007431",
             ),
         ] {
             let message = event(Change::Workspace { change, workspace });
@@ -1926,7 +1978,7 @@ mod tests {
         );
         assert_eq!(
             hex(&encode_request(&request).unwrap()),
-            "454f4e57330001002d00000002007231002801000200733201000200743101000200703101000401000101040067312e370500000000000000"
+            "454f4e57340001002d00000002007231002801000200733201000200743101000200703101000401000101040067312e370500000000000000"
         );
         let attention_event = event(Change::Attention {
             target: target("s1", "t1", TargetId::Pane("p1".into())),
@@ -1952,53 +2004,53 @@ mod tests {
         for (message, expected) in [
             (
                 subscribed(None),
-                "454f4e573300880042000000100067312e313730303030303030303030302900000000000000230067312d3030303030303030303030303030303030303030303030303030303030303031000000",
+                "454f4e573400880042000000100067312e313730303030303030303030302900000000000000230067312d3030303030303030303030303030303030303030303030303030303030303031000000",
             ),
             (
                 subscribed(Some(window_snapshot())),
-                "454f4e5733008800e1000000100067312e313730303030303030303030302900000000000000230067312d303030303030303030303030303030303030303030303030303030303030303100000101000200733101300030313233343536373839616263646566303132333435363738396162636465663030303030303030303030303030303100000100000002007431010002007331020074310200703101000100230067312d3030303030303030303030303030303030303030303030303030303030303031230067312d3030303030303030303030303030303030303030303030303030303030303031",
+                "454f4e5734008800e3000000100067312e313730303030303030303030302900000000000000230067312d303030303030303030303030303030303030303030303030303030303030303100000101000200733101300030313233343536373839616263646566303132333435363738396162636465663030303030303030303030303030303100000100000002007431010002007331020074310200703101000100230067312d3030303030303030303030303030303030303030303030303030303030303031230067312d30303030303030303030303030303030303030303030303030303030303030310000",
             ),
             (
                 carried_tabs("s1", vec![tab("t1", &["p1"])]),
-                "454f4e5733008900350000000200733101000100010000000200743101002f00010200703100010002007031030073703103002f70310102007031000000000000",
+                "454f4e5734008900370000000200733101000100010000000200743101002f0000010200703100010002007031030073703103002f7031010200703100000000000000",
             ),
             (
                 attention_event,
-                "454f4e5733008a00400000002a00000000000000040200733102007431000200703102007331040102ff0600636c6175646500000900436f6e74696e75653f00000700000000000000000000",
+                "454f4e5734008a00400000002a00000000000000040200733102007431000200703102007331040102ff0600636c6175646500000900436f6e74696e75653f00000700000000000000000000",
             ),
             (
                 tab_event,
-                "454f4e5733008a00470000002a000000000000000101020073310100010000000200743201002f00010200703300010002007033030073703303002f7033010200703300000000000002000200743202007431",
+                "454f4e5734008a00490000002a000000000000000101020073310100010000000200743201002f0000010200703300010002007033030073703303002f703301020070330000000000000002000200743202007431",
             ),
             (
                 pane_event,
-                "454f4e5733008a00380000002a000000000000000201020073310200743102007032030073703203002f7032010200703200000001010100020002007031020070320100",
+                "454f4e5734008a00390000002a000000000000000201020073310200743102007032030073703203002f703201020070320000000001010100020002007031020070320100",
             ),
             (
                 popup_event,
-                "454f4e5733008a00290000002a00000000000000030102007331020074310200753105006167656e74030073753103002f75310001",
+                "454f4e5734008a002d0000002a00000000000000030102007331020074310200753105006167656e74030073753103002f7531000000000001",
             ),
             (
                 busy_event,
-                "454f4e5733008a00250000002a00000000000000060200733102007431000200703102007331010107007031202076696d",
+                "454f4e5734008a00250000002a00000000000000060200733102007431000200703102007331010107007031202076696d",
             ),
             (
                 gap_message(90, window_snapshot()),
-                "454f4e5733008b00a80000005a000000000000000001000200733101300030313233343536373839616263646566303132333435363738396162636465663030303030303030303030303030303100000100000002007431010002007331020074310200703101000100230067312d3030303030303030303030303030303030303030303030303030303030303031230067312d3030303030303030303030303030303030303030303030303030303030303031",
+                "454f4e5734008b00aa0000005a000000000000000001000200733101300030313233343536373839616263646566303132333435363738396162636465663030303030303030303030303030303100000100000002007431010002007331020074310200703101000100230067312d3030303030303030303030303030303030303030303030303030303030303031230067312d30303030303030303030303030303030303030303030303030303030303030310000",
             ),
             (
                 SubscriptionMessage::End(End::Ended {
                     generation: "g1".into(),
                 }),
-                "454f4e5733008c00050000000002006731",
+                "454f4e5734008c00050000000002006731",
             ),
             (
                 SubscriptionMessage::End(End::TargetsGone),
-                "454f4e5733008c000100000001",
+                "454f4e5734008c000100000001",
             ),
             (
                 SubscriptionMessage::End(End::TooSlow),
-                "454f4e5733008c000100000002",
+                "454f4e5734008c000100000002",
             ),
         ] {
             assert_eq!(
@@ -2041,6 +2093,16 @@ mod tests {
             + attention_bytes;
         let popup_bytes =
             id + 2 + MAX_ENTRY_ID_BYTES + id + 2 + MAX_ENDPOINT_BYTES + attention_bytes;
+        let pane_bytes = pane_bytes + 2;
+        let popup_bytes = popup_bytes
+            + 2
+            + 1
+            + 1
+            + 2
+            + super::super::MAX_LABEL_BYTES
+            + 1
+            + 2
+            + super::super::MAX_RECOVERED_SOCKET_BYTES;
         let surface = pane_bytes.max(popup_bytes);
         // A tab's layout and own fields.
         let tab_bytes =
@@ -2070,6 +2132,8 @@ mod tests {
         // A window holds one tab per terminal, so its tabs cannot share one
         // frame: hence one TABS message per workspace.
         assert!(MAX_SESSIONS * (tab_bytes + surface) > MAX_MESSAGE_BYTES);
+        let snapshot_bytes = snapshot_bytes + super::super::tests::recovery_fields_bound() + 2 * 37;
+        let tab_bytes = tab_bytes + 1;
         let tabs_bound = HEADER_BYTES + id + 2 + MAX_TABS * tab_bytes + MAX_SESSIONS * surface;
         let subscribed_bound =
             HEADER_BYTES + id + 8 + id + 1 + id + 1 + target_bytes + 1 + snapshot_bytes;
@@ -2081,7 +2145,8 @@ mod tests {
             event_head + 1 + 2 * id + pane_bytes + 2 + 2 + MAX_COLUMNS * 4 + MAX_SESSIONS * id;
         let queue_event_bound = event_head + queue_bytes;
         let other_event_bound = event_head
-            + (1 + workspace_bytes)
+            + super::super::tests::recovery_fields_bound()
+                .max(1 + workspace_bytes)
                 .max(1 + 2 * id + popup_bytes + 1)
                 .max(target_bytes + 1 + attention_bytes)
                 .max(target_bytes + 1 + 1 + 2 + MAX_PANE_LABEL_BYTES);
@@ -2110,6 +2175,7 @@ mod tests {
                 })
                 .collect();
             Tab {
+                inert: false,
                 id: padded_name("t", t, MAX_ID_BYTES),
                 directory: vec![b'/'; MAX_DIRECTORY_BYTES],
                 pending: false,
@@ -2150,6 +2216,8 @@ mod tests {
             terminal: padded_name("s", n, MAX_ID_BYTES),
         };
         let snapshot = WindowSnapshot {
+            checkpoint_failure: None,
+            recovery: None,
             created_build: "g1-00000000000000000000000000000001".into(),
             active_build: "g1-00000000000000000000000000000001".into(),
             workspaces: (1..=MAX_WORKSPACES)
@@ -2260,7 +2328,7 @@ mod tests {
     #[test]
     fn updating_has_exact_bytes_and_rejects_unknown_or_partial_endings() {
         let message = SubscriptionMessage::End(End::Updating);
-        let bytes = [0x45, 0x4f, 0x4e, 0x57, 51, 0, 140, 0, 1, 0, 0, 0, 3];
+        let bytes = [0x45, 0x4f, 0x4e, 0x57, 52, 0, 140, 0, 1, 0, 0, 0, 3];
         assert_eq!(encode_subscription_message(&message).unwrap(), bytes);
         assert_eq!(decode_subscription_message(&bytes).unwrap(), message);
         let mut unknown = bytes;

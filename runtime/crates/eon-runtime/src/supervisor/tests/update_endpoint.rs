@@ -41,13 +41,16 @@ impl Drop for Window {
 }
 
 fn snapshot_pending_reason(
-    snapshot: &eon_workspace_protocol::v51::Snapshot,
+    snapshot: &eon_workspace_protocol::v52::Snapshot,
 ) -> Result<Option<&'static str>, String> {
     let workspaces = &snapshot.workspaces;
     if let Some(error) = workspaces
         .iter()
         .find_map(|w| w.registration_error.as_ref())
     {
+        if error.code == "registry-busy" {
+            return Ok(Some("recovered session registration never settled"));
+        }
         return Err(format!("recovered session registration failed: {error:?}"));
     }
     if workspaces.is_empty() || !workspaces.iter().all(|w| w.persistent_id.is_some()) {
@@ -56,7 +59,7 @@ fn snapshot_pending_reason(
     if snapshot.running.as_ref().is_none_or(|r| r.others.is_none()) {
         return Ok(Some("running windows scan never settled"));
     }
-    let settled = |pane: &eon_workspace_protocol::v51::Pane| {
+    let settled = |pane: &eon_workspace_protocol::v52::Pane| {
         pane.live
             && ![
                 "  connecting",
@@ -82,7 +85,7 @@ impl Window {
     /// passed to the child as `EON_UPDATE_TEST_FAULT`.
     fn start(root: &Path, prepare: impl FnOnce(&Path), fault: Option<&str>) -> Self {
         let generation = current_generation(&crate::fixtures::inputs()).unwrap();
-        let runtime = root.join("a").join(&generation);
+        let runtime = crate::generation::generation_directory(root, &generation);
         prepare_runtime(&runtime).unwrap();
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(root.join("config.toml"), "[bar]\nwidgets = []\n").unwrap();
@@ -94,6 +97,7 @@ impl Window {
         crate::generation::record_launcher(&inputs, &runtime).unwrap();
         let log = DiagnosticLog::open_in(Ok(root.join("orbit-logs")), &generation, "eon");
         let live = super::super::start_orbit(
+            &crate::supervisor::request_id(),
             &inputs,
             root,
             &runtime.join("orbit.sock"),
@@ -156,7 +160,7 @@ impl Window {
     }
 
     /// Fetches a workspace snapshot over `eon.sock`, if the supervisor answers.
-    fn snapshot(&self) -> Option<eon_workspace_protocol::v51::Snapshot> {
+    fn snapshot(&self) -> Option<eon_workspace_protocol::v52::Snapshot> {
         match control::send_action(
             &self.runtime.join("eon.sock"),
             Action::Workspace(WorkspaceAction::Inspect),
@@ -178,7 +182,7 @@ impl Window {
     fn state(
         &self,
     ) -> (
-        eon_workspace_protocol::v51::Snapshot,
+        eon_workspace_protocol::v52::Snapshot,
         Option<Vec<u8>>,
         Vec<std::ffi::OsString>,
     ) {
@@ -326,7 +330,7 @@ fn a_real_window_answers_inspect_and_keeps_serving_eonw() {
         .unwrap_or_else(|refusal| panic!("{refusal}"));
     assert_eq!(inspected.lifetime, window.generation);
     assert_eq!(inspected.pid, window.pid());
-    assert_eq!(inspected.eonw, eon_workspace_protocol::v51::VERSION);
+    assert_eq!(inspected.eonw, eon_workspace_protocol::v52::VERSION);
     assert_eq!(inspected.eonr, crate::checkpoint::VERSION);
     assert!(
         inspected
@@ -341,14 +345,27 @@ fn a_real_window_answers_inspect_and_keeps_serving_eonw() {
     assert!(before.0.codex_quota.is_none() && before.0.codex_quota_failure.is_none());
     assert!(before.0.claude_quota.is_none() && before.0.claude_quota_failure.is_none());
     assert!(before.0.google_quota.is_none() && before.0.google_quota_failure.is_none());
-    // A request this slice does not serve, and EONW bytes on the wrong socket.
-    for (kind, code) in [(2, Code::Malformed), (3, Code::Unsupported)] {
-        let mut request = b"EONU\x01\x00\x00\x00\x10\x00\x00\x00".to_vec();
-        request[6] = kind;
-        request.extend_from_slice(&[4; 16]);
-        let reply = Refused::decode(&window.send_raw(&request), Direction::Reply).unwrap();
-        assert_eq!((reply.code, reply.request), (code, [4; 16]));
-    }
+    let mut malformed = b"EONU\x01\x00\x02\x00\x10\x00\x00\x00".to_vec();
+    malformed.extend_from_slice(&[4; 16]);
+    let reply = Refused::decode(&window.send_raw(&malformed), Direction::Reply).unwrap();
+    assert_eq!((reply.code, reply.request), (Code::Malformed, [4; 16]));
+    let commit = eonu::Preflight {
+        request: [5; 16],
+        lifetime: inspected.lifetime,
+        expected_active_build: inspected.active_build,
+        target_wrapper: b"/unused/bin/eon".to_vec(),
+        target_build: "g1-00000000000000000000000000000002".into(),
+        caller: None,
+    };
+    let reply = window.send_raw(&commit.encode_commit().unwrap());
+    assert_eq!(&reply[..eonu::PREFIX_BYTES], b"EONU\x01\x00");
+    let reply = Refused::decode(&reply, Direction::Reply).unwrap();
+    assert_eq!(
+        (reply.code, reply.request),
+        (Code::Unsupported, commit.request)
+    );
+
+    // EONW bytes on the wrong socket.
     let reply = window.send_raw(b"EONW\x2f\x00\x01\x00\x00\x00\x00\x00");
     assert_eq!(
         Refused::decode(&reply, Direction::Reply).unwrap().code,

@@ -1,6 +1,6 @@
 use eon_test_support::{poll_until, wait_unix_connect};
 use eon_workspace_protocol::stop;
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     Action as ProtocolAction, Availability, CTRL, Change, Direction, End, Ended,
     Failure as ProtocolFailure, Filter, HEADER_BYTES, InvokeIntent, LifecycleResponse,
     MAX_SESSIONS, Popup, PopupTarget, Request, Response, Runtime, SHIFT, Screen, SendTarget, Sent,
@@ -251,7 +251,7 @@ fn configure_mock_desktop(config: &Path) {
 
 #[test]
 fn private_update_validation_reads_eonu_before_starting_runtime() {
-    use eon_workspace_protocol::update::{Code, Direction, Refused, TargetCheck};
+    use eon_workspace_protocol::update::{Code, Direction, PREFIX_BYTES, Refused, TargetCheck};
     use std::os::unix::net::UnixDatagram;
 
     const LIFETIME: &str = "g1-00000000000000000000000000000001";
@@ -286,7 +286,8 @@ fn private_update_validation_reads_eonu_before_starting_runtime() {
         hosts: Vec::new(),
         checkpoint: Vec::new(),
     };
-    let refused = validate(&check.encode().unwrap());
+    let check = check.encode().unwrap();
+    let refused = validate(&check);
     assert_eq!(
         (refused.request, refused.code),
         ([0; 16], Code::TargetRefused)
@@ -297,6 +298,12 @@ fn private_update_validation_reads_eonu_before_starting_runtime() {
         (other_version.request, other_version.code),
         ([0; 16], Code::Version)
     );
+    assert!(
+        other_version
+            .detail
+            .contains("move the window by hand once")
+    );
+    assert_eq!(validate(&check[..PREFIX_BYTES]).code, Code::Malformed);
     assert_eq!(validate(b"EONW\x2f\x00").code, Code::Malformed);
     assert_eq!(
         trace.recv(&mut [0; 1024]).unwrap_err().kind(),
@@ -2492,6 +2499,7 @@ fn report_inside_eon_never_asks_a_supervisor_about_its_caller() {
                     )))
                 }
                 _ => encode_response(&Response::Failure(ProtocolFailure {
+                    checkpoint: None,
                     code: "unknown-caller".into(),
                     detail: "not this supervisor's terminal".into(),
                 })),
@@ -3755,9 +3763,12 @@ fn managed_orbit_helper() {
         }
 
         let child_status = child.as_mut().and_then(|child| child.0.try_wait().unwrap());
-        let initial_exit = presentation.file_name() == Some(OsStr::new("orbit.sock"))
-            && std::env::var_os("EON_TEST_EXIT_INITIAL")
-                .is_some_and(|path| Path::new(&path).exists());
+        let initial_exit = std::env::var_os("EON_TEST_EXIT_INITIAL")
+            .and_then(|path| fs::read(path).ok())
+            .is_some_and(|target| {
+                presentation.file_name() == Some(OsStr::new("orbit.sock"))
+                    || target == identity.run_id.as_bytes()
+            });
         let requested_exit =
             std::env::var_os("EON_TEST_STOP").is_some_and(|path| Path::new(&path).exists());
         if child_status.is_some() || initial_exit || requested_exit {
@@ -5016,16 +5027,25 @@ fn initial_command_survives_only_a_retryable_start_on_its_own_tab() {
             }
             _ => {
                 run(if row == "dismiss" { &hide } else { &first_pick });
-                let args = process::cmdline(live_identity(&initial).process_id);
+                let snapshot = window.inspect("initial-tab-pane");
+                let tab = snapshot.tabs.iter().find(|tab| tab.id == "t1").unwrap();
+                let pane = &tab.columns[0].panes[0];
+                let live = live_identity(Path::new(OsStr::from_bytes(&pane.endpoint)));
+                let args = process::cmdline(live.process_id);
                 assert_eq!(args.ends_with(b"sleep\x00300\x00"), row != "post-spawn");
+                if matches!(row, "pick" | "post-spawn") {
+                    assert_ne!(
+                        pane.session, "terminal-1",
+                        "the original durable intent consumed this ID"
+                    );
+                }
+                if row == "post-spawn" {
+                    fs::write(&exit, live.run_id.as_bytes()).unwrap();
+                    wait_for_snapshot(&window.control(), "reaped-initial", |snapshot| {
+                        !snapshot_sessions(snapshot).contains(&pane.session)
+                    });
+                }
             }
-        }
-        if row == "post-spawn" {
-            fs::write(&exit, "").unwrap();
-            wait_for_snapshot(&window.control(), "reaped-initial", |snapshot| {
-                let sessions = snapshot_sessions(snapshot);
-                !sessions.iter().any(|id| id == "terminal-1")
-            });
         }
         run(&["window", "stop", "default", "--json"]);
         let expected = if row == "post-spawn" { 7 } else { 0 };
@@ -5598,6 +5618,7 @@ fn recovery_refuses_saved_popup_pane_tab_and_session_ids() {
         let old_pane = before.tabs[0].panes().next().unwrap().id.clone();
         let old_popup = before.tabs[0].popups[0].id.clone();
         window.crash(&mut supervisor);
+        fs::remove_file(window.generation().join("recovery.checkpoint")).unwrap();
         // Dropping an old guard signals every stub; retain it until the final Stop.
         retired.push(std::mem::replace(&mut supervisor, window.spawn(&[])));
         let recovered = window.inspect(&format!("recovered-{attempt}"));
@@ -5646,6 +5667,541 @@ fn recovery_refuses_saved_popup_pane_tab_and_session_ids() {
 }
 
 #[test]
+fn checkpoint_restores_original_ids_and_keeps_a_pending_picker_as_a_live_extra() {
+    // A sole picker has no saved slot. Either its actual number or a higher
+    // previously reserved number can determine the replacement's next Start.
+    for (pending, saved_upper) in [(false, None), (true, Some(1u64)), (true, Some(8u64))] {
+        let window = PairWindow::new();
+        let mut first = window.spawn(&[]);
+        if !pending {
+            assert!(
+                window
+                    .eon(&[
+                        "tab",
+                        "directory",
+                        "t1",
+                        "--",
+                        window.home.to_str().unwrap()
+                    ])
+                    .status
+                    .success()
+            );
+        }
+        let before = window.inspect("original");
+        let picker = live_identity(&window.generation().join("terminal-2.sock"));
+        let panes = fs::read(&window.panes_log).unwrap_or_default();
+        window.crash(&mut first);
+        if let Some(high) = saved_upper {
+            let path = window.generation().join("recovery.checkpoint");
+            let mut bytes = fs::read(&path).unwrap();
+            assert_eq!(&bytes[..6], b"EONR\x01\x00");
+            let namespace_bytes = u16::from_le_bytes(bytes[6..8].try_into().unwrap()) as usize;
+            let length_at = 8 + namespace_bytes + 3 * 35;
+            let core_bytes =
+                u32::from_le_bytes(bytes[length_at..length_at + 4].try_into().unwrap()) as usize;
+            let end = length_at + 4 + core_bytes;
+            bytes[end - 8..end].copy_from_slice(&high.to_le_bytes());
+            fs::write(&path, &bytes).unwrap();
+        }
+        // On the second crash the extra member is already in EONR with a null
+        // registration. Hold the global registry lock across both recoveries.
+        let held = (saved_upper == Some(8)).then(|| {
+            let file =
+                fs::File::open(window.root.join("state/eon/sessions/registry.lock")).unwrap();
+            file.try_lock().unwrap();
+            file
+        });
+        let mut replacement = window.spawn(&[]);
+        let _retired = if held.is_some() {
+            let first_restore = window.inspect("unregistered-extra");
+            assert_eq!(first_restore.workspaces.len(), 2);
+            assert!(
+                first_restore
+                    .workspaces
+                    .iter()
+                    .all(|w| w.persistent_id.is_none())
+            );
+            window.crash(&mut replacement);
+            poll_until("extra terminal lease released", WAIT, |_| {
+                log_lines(&window.lease_released)
+                    .iter()
+                    .any(|s| s == "terminal-2")
+                    .then_some(())
+                    .ok_or_else(|| "waiting for picker".to_owned())
+            })
+            .unwrap();
+            let dead = std::mem::replace(&mut replacement, window.spawn(&[]));
+            let second_restore = window.inspect("second-unregistered-extra");
+            assert_eq!(second_restore.workspaces.len(), 2);
+            assert!(
+                second_restore
+                    .workspaces
+                    .iter()
+                    .all(|w| w.persistent_id.is_none())
+            );
+            Some(dead)
+        } else {
+            None
+        };
+        if let Some(held) = held {
+            let observe = |phase: &str, ready: &dyn Fn(&Snapshot) -> bool| {
+                poll_until(phase, Duration::from_secs(30), |remaining| {
+                    let state = window.inspect(&format!("{phase}-{}", remaining.as_nanos()));
+                    ready(&state)
+                        .then_some(state)
+                        .ok_or_else(|| "waiting for registration state".to_owned())
+                })
+                .unwrap()
+            };
+            let list_failed = observe("registry-list-failed", &|state| {
+                state.workspaces.iter().all(|member| {
+                    member.persistent_id.is_none()
+                        && member
+                            .registration_error
+                            .as_ref()
+                            .is_some_and(|error| error.detail.contains("no change was published"))
+                })
+            });
+            assert_eq!(list_failed.workspace, before.workspace);
+            assert!(
+                window
+                    .logs()
+                    .contains("cannot list recovered session registrations")
+            );
+            let saved = &list_failed.workspaces[0].id;
+            let extra = &list_failed.workspaces[1].id;
+            let saved_id = before.workspaces[0].persistent_id.as_deref().unwrap();
+            let prefix = |id: &str| format!("recovered session {id}: registry worker accepted ");
+            let attempts = || {
+                let logs = window.logs();
+                (
+                    logs.matches(&prefix(saved)).count(),
+                    logs.matches(&prefix(extra)).count(),
+                )
+            };
+            let request = std::cell::Cell::new(0);
+            let inspect = |phase| {
+                request.set(request.get() + 1);
+                window.inspect(&format!("{phase}-{}", request.get()))
+            };
+            let switch = |id| {
+                let result = window.eon(&["session", "switch", id, "--json"]);
+                assert!(result.status.success(), "{result:?}");
+                assert_eq!(inspect("selected-member").workspace, id);
+            };
+            let refuses_start = || {
+                let prior = inspect("before-refused-start");
+                let blocked = window.eon(&["pane", "create", "--json"]);
+                assert_eq!(blocked.status.code(), Some(1), "{blocked:?}");
+                let json: serde_json::Value = serde_json::from_slice(&blocked.stdout).unwrap();
+                assert_eq!(json["error"]["code"], "registry-busy");
+                assert!(
+                    json["error"]["detail"]
+                        .as_str()
+                        .unwrap()
+                        .contains("registration is still in progress; retry in a few seconds"),
+                    "{blocked:?}"
+                );
+                assert_eq!(
+                    snapshot_sessions(&inspect("after-refused-start")),
+                    snapshot_sessions(&prior)
+                );
+            };
+
+            drop(held);
+            switch(saved);
+            assert_eq!(attempts(), (0, 0));
+            refuses_start();
+            observe("saved-member-confirmed", &|state| {
+                state.workspaces[0].persistent_id.as_deref() == Some(saved_id)
+            });
+            assert_eq!(attempts(), (1, 0));
+            assert!(
+                window
+                    .logs()
+                    .contains(&format!("{}Lookup({saved_id:?})", prefix(saved)))
+            );
+
+            switch(extra);
+            let registry = window.root.join("state/eon/sessions");
+            let allocator = registry.join("allocator.json");
+            let before_register = fs::read(&allocator).unwrap();
+            let held = fs::File::open(registry.join("registry.lock")).unwrap();
+            held.try_lock().unwrap();
+            refuses_start();
+            observe("extra-register-failed", &|state| {
+                let extra = &state.workspaces[1];
+                extra.persistent_id.is_none()
+                    && extra.registration_error.as_ref().is_some_and(|error| {
+                        error.detail.contains("no change was published")
+                            && !error.detail.contains("reserved persistent_id")
+                    })
+            });
+            assert_eq!(fs::read(&allocator).unwrap(), before_register);
+            assert_eq!(attempts(), (1, 1));
+            assert!(
+                window
+                    .logs()
+                    .contains(&format!("{}Register", prefix(extra)))
+            );
+
+            drop(held);
+            // Two subsequent turns can run with the worker idle. Only Start may retry.
+            switch(saved);
+            switch(extra);
+            let idle = window.inspect("extra-awaits-explicit-retry");
+            assert!(idle.workspaces[1].persistent_id.is_none());
+            assert_eq!(attempts(), (1, 1));
+            refuses_start();
+            observe("extra-member-confirmed", &|state| {
+                state.workspaces[1].persistent_id.is_some()
+            });
+            assert_eq!(attempts(), (1, 2));
+            switch(saved);
+        }
+        let after = poll_until("restored registrations", WAIT, |remaining| {
+            let state = window.inspect(&format!("restored-reg-{}", remaining.as_nanos()));
+            state
+                .workspaces
+                .iter()
+                .all(|w| w.persistent_id.is_some())
+                .then_some(state)
+                .ok_or_else(|| "registration is pending".to_owned())
+        })
+        .unwrap();
+        assert_eq!(before.workspace, after.workspace);
+        assert_eq!(before.tabs[0].id, after.tabs[0].id);
+        assert_eq!(
+            before.workspaces[0].persistent_id,
+            after.workspaces[0].persistent_id
+        );
+        if pending {
+            assert!(after.tabs[0].inert);
+            assert_eq!(after.workspaces.len(), 2);
+            assert!(
+                window
+                    .eon(&["session", "switch", &after.workspaces[1].id, "--json"])
+                    .status
+                    .success()
+            );
+            assert_eq!(snapshot_sessions(&window.inspect("extra")), ["terminal-2"]);
+        } else {
+            assert_eq!(after.workspaces.len(), 1);
+            assert_eq!(after.tabs[0].selected_pane, before.tabs[0].selected_pane);
+            assert_eq!(after.tabs[0].popups[0].id, before.tabs[0].popups[0].id);
+        }
+        assert_eq!(
+            live_identity(&window.generation().join("terminal-2.sock")),
+            picker
+        );
+        assert_eq!(fs::read(&window.panes_log).unwrap_or_default(), panes);
+        if let Some(high) = saved_upper {
+            let created = window.eon(&["pane", "create", "--json"]);
+            assert!(created.status.success(), "{}", stdout(&created));
+            assert!(
+                snapshot_sessions(&window.inspect("allocated"))
+                    .contains(&format!("terminal-{}", high.max(2) + 1))
+            );
+        }
+        window.stop_generation(&mut replacement);
+    }
+}
+
+#[test]
+fn damaged_checkpoint_keeps_real_runs_and_reopens_start_on_registration() {
+    for damage in ["corrupt", "missing", "generation", "foreign-run", "exact"] {
+        let window = PairWindow::new();
+        let mut first = window.spawn(&[]);
+        if matches!(damage, "exact" | "foreign-run") {
+            assert!(
+                window
+                    .eon(&[
+                        "tab",
+                        "directory",
+                        "t1",
+                        "--",
+                        window.home.to_str().unwrap()
+                    ])
+                    .status
+                    .success()
+            );
+        }
+        let original = window.inspect("original-member").workspaces[0]
+            .persistent_id
+            .clone()
+            .unwrap();
+        let picker = live_identity(&window.generation().join("terminal-2.sock"));
+        let previous_launches = fs::read(&window.panes_log).unwrap_or_default();
+        window.crash(&mut first);
+        let path = window.generation().join("recovery.checkpoint");
+        match damage {
+            "exact" => {}
+            "foreign-run" => {
+                let mut bytes = fs::read(&path).unwrap();
+                let id = picker.run_id.as_bytes();
+                let at = bytes.windows(id.len()).position(|w| w == id).unwrap() + id.len() - 1;
+                bytes[at] = if bytes[at] == b'0' { b'1' } else { b'0' };
+                fs::write(&path, bytes).unwrap();
+            }
+            "corrupt" => fs::write(&path, b"not a checkpoint").unwrap(),
+            "missing" => fs::remove_file(&path).unwrap(),
+            _ => {
+                let mut bytes = fs::read(&path).unwrap();
+                let namespace = u16::from_le_bytes(bytes[6..8].try_into().unwrap()) as usize;
+                // The fixed-width generation follows the length-prefixed namespace.
+                let digit = &mut bytes[8 + namespace + 3];
+                *digit = if *digit == b'1' { b'2' } else { b'1' };
+                fs::write(&path, bytes).unwrap();
+            }
+        }
+        let damaged = fs::read(&path).ok();
+        let lock = fs::File::open(window.root.join("state/eon/sessions/registry.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let mut replacement = window.spawn(&[]);
+        let restored = window.inspect("damaged-member");
+        let reason = restored.recovery.as_ref().unwrap();
+        if damage == "exact" {
+            assert_eq!(reason.code, "checkpoint-restored");
+            assert!(reason.preserved_path.is_none());
+        } else {
+            assert_eq!(
+                reason.state,
+                eon_workspace_protocol::v52::RecoveryState::Degraded
+            );
+            assert_eq!(
+                reason.code,
+                if damage == "missing" {
+                    "absent"
+                } else {
+                    "invalid"
+                }
+            );
+            if damage == "generation" {
+                assert!(reason.detail.contains("generation"), "{reason:?}");
+            }
+            if damage == "foreign-run" {
+                assert!(
+                    reason.detail.contains("disagree on terminal identity"),
+                    "{reason:?}"
+                );
+            }
+            assert_eq!(
+                reason
+                    .preserved_path
+                    .as_ref()
+                    .map(|path| fs::read(OsStr::from_bytes(path)).unwrap()),
+                damaged
+            );
+        }
+        assert_eq!(restored.workspaces.len(), 1);
+        assert_eq!(restored.workspaces[0].persistent_id, None);
+        assert!(restored.workspaces[0].registration_error.is_some());
+        let live = snapshot_sessions(&restored);
+        assert!(live.contains(&"terminal-2".to_string()));
+        assert!(fs::read(path).unwrap().starts_with(b"EONR"));
+        assert_eq!(
+            live_identity(&window.generation().join("terminal-2.sock")),
+            picker
+        );
+        let launches = fs::read(&window.panes_log).unwrap_or_default();
+        assert_eq!(launches, previous_launches);
+        let blocked = window.eon(&["pane", "create", "--json"]);
+        assert_eq!(blocked.status.code(), Some(1), "{blocked:?}");
+        assert_eq!(fs::read(&window.panes_log).unwrap_or_default(), launches);
+        drop(lock);
+        poll_until("registered recovered member can Start", WAIT, |_| {
+            let attempt = window.eon(&["pane", "create", "--json"]);
+            attempt
+                .status
+                .success()
+                .then_some(())
+                .ok_or_else(|| stdout(&attempt).to_owned())
+        })
+        .unwrap();
+        let confirmed = window.inspect("confirmed-new-member");
+        let id = confirmed.workspaces[0].persistent_id.as_ref().unwrap();
+        assert_eq!(id == &original, damage == "exact");
+        assert!(
+            fs::read_dir(window.root.join("state/eon/sessions"))
+                .unwrap()
+                .filter_map(Result::ok)
+                .any(|entry| entry.file_name().to_string_lossy().contains(&original))
+        );
+        assert_eq!(snapshot_sessions(&confirmed).len(), live.len() + 1);
+        window.stop_generation(&mut replacement);
+    }
+}
+
+#[test]
+fn missing_pane_and_catalog_entry_survive_until_explicit_close_or_last_live_exit() {
+    use eon_workspace_protocol::v52::StoppedReason;
+    for mode in ["ended", "start-intent", "column"] {
+        let start_intent = mode == "start-intent";
+        let window = PairWindow::new();
+        let config = window.config.join("config.toml");
+        let base = fs::read_to_string(&config).unwrap();
+        fs::write(
+            &config,
+            format!("{base}\n[popups.git]\ncommand = ['eon-nu']\nlabel = 'Saved Git'\n"),
+        )
+        .unwrap();
+        let exit = window.root.join("initial-exits");
+        let mut command = window.command(&[]);
+        command.env("EON_TEST_EXIT_INITIAL", &exit);
+        let mut first = window.start_ready(command);
+        assert!(
+            window
+                .eon(&[
+                    "tab",
+                    "directory",
+                    "t1",
+                    "--",
+                    window.home.to_str().unwrap()
+                ])
+                .status
+                .success()
+        );
+        assert!(
+            window
+                .eon(&["popup", "show", "git", "--json"])
+                .status
+                .success()
+        );
+        let before = window.inspect("before");
+        let git = before.tabs[0]
+            .popups
+            .iter()
+            .find(|popup| popup.entry == "git")
+            .unwrap()
+            .clone();
+        let git_host = live_identity(&window.generation().join("terminal-3.sock"));
+        let pane_pid = live_identity(&window.generation().join("orbit.sock")).process_id;
+        window.crash(&mut first);
+        fs::write(&exit, b"exit").unwrap();
+        wait_for_process_removal(pane_pid, "initial pane did not exit");
+        let path = window.generation().join("recovery.checkpoint");
+        if start_intent {
+            let mut bytes = fs::read(&path).unwrap();
+            let terminal = b"\x0a\x00terminal-1";
+            let at = bytes
+                .windows(terminal.len())
+                .position(|value| value == terminal)
+                .unwrap();
+            assert_eq!(bytes[at - 1], 1);
+            bytes[at - 1] = 0;
+            fs::write(&path, bytes).unwrap();
+        }
+        fs::write(&config, format!("{base}\n[popups.git]\nenabled = false\n")).unwrap();
+        let mut replacement = window.spawn(&[]);
+        let restored = window.inspect("stopped-and-missing");
+        let p = restored.tabs[0].panes().next().unwrap();
+        assert_eq!(
+            p.stopped_reason,
+            Some(if start_intent {
+                StoppedReason::StartUnconfirmed
+            } else {
+                StoppedReason::Ended
+            })
+        );
+        assert!(p.endpoint.is_empty() && !p.live);
+        let popup = restored.tabs[0]
+            .popups
+            .iter()
+            .find(|p| p.id == git.id)
+            .unwrap();
+        assert!(popup.catalog_missing);
+        assert_eq!(popup.saved_label.as_deref(), Some("Saved Git"));
+        assert_eq!(
+            popup.launch_directory.as_deref(),
+            Some(window.home.as_os_str().as_bytes())
+        );
+        assert_eq!(
+            live_identity(&window.generation().join("terminal-3.sock")),
+            git_host
+        );
+        assert!(window.eon(&["focus", &git.id, "--json"]).status.success());
+        fs::write(window.root.join("files-exit.terminal-2"), b"exit").unwrap();
+        poll_until("sibling exit preserves placeholder", WAIT, |elapsed| {
+            let snapshot = window.inspect(&format!("after-exit-{}", elapsed.as_nanos()));
+            (snapshot.tabs[0].popups.len() == 1
+                && snapshot.tabs[0]
+                    .panes()
+                    .next()
+                    .unwrap()
+                    .stopped_reason
+                    .is_some())
+            .then_some(())
+            .ok_or_else(|| format!("{snapshot:?}"))
+        })
+        .unwrap();
+        if mode == "column" {
+            // A stopped-only tab coexists with the window's final live column.
+            let parsed = |output: &Output| {
+                serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+            };
+            assert!(window.eon(&["focus", &p.id, "--json"]).status.success());
+            let added = window.eon(&[
+                "tab",
+                "create",
+                "--no-focus",
+                "--dir",
+                window.home.to_str().unwrap(),
+                "--json",
+            ]);
+            assert!(added.status.success(), "{added:?}");
+            let live_pane = parsed(&added)["tabs"][1]["panes"][0]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert!(
+                window
+                    .eon(&["popup", "hide", &git.id, "--json"])
+                    .status
+                    .success()
+            );
+            let refused = window.eon(&["column", "close", &p.id, "--json"]);
+            assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+            let scope = parsed(&refused);
+            assert_eq!(scope["error"]["code"], "not-confirmed");
+            assert_eq!(scope["close"]["end"], "column");
+            assert_eq!(scope["close"]["terminals"].as_array().unwrap().len(), 0);
+            assert_eq!(
+                window.inspect("still-stopped").tabs[0]
+                    .panes()
+                    .next()
+                    .unwrap()
+                    .id,
+                p.id
+            );
+            let last = window.eon(&["column", "close", &live_pane, "--json"]);
+            assert_eq!(last.status.code(), Some(1), "{last:?}");
+            assert_eq!(parsed(&last)["close"]["end"], "window");
+            let accepted = window.eon(&["column", "close", &p.id, "--yes", "--json"]);
+            assert!(accepted.status.success(), "{accepted:?}");
+            let surviving = window.inspect("after-consented-empty-close");
+            assert_eq!(surviving.tabs.len(), 1);
+            assert_eq!(surviving.tabs[0].panes().next().unwrap().id, live_pane);
+            let end = window.eon(&["column", "close", &live_pane, "--yes", "--json"]);
+            assert!(end.status.success(), "{end:?}");
+            wait_for_exit(&mut replacement.child);
+            continue;
+        }
+        if !start_intent {
+            assert!(window.eon(&["focus", &p.id, "--json"]).status.success());
+            let closed = window.eon(&["pane", "close", &p.id, "--yes", "--json"]);
+            assert!(closed.status.success(), "{closed:?}");
+            assert_eq!(
+                live_identity(&window.generation().join("terminal-3.sock")),
+                git_host
+            );
+        }
+        let closed = window.eon(&["popup", "hide", &git.id, "--json"]);
+        assert!(closed.status.success(), "{closed:?}");
+        wait_for_exit(&mut replacement.child);
+    }
+}
+
+#[test]
 fn a_fresh_lifetime_after_clean_stop_can_start_its_local_ids_at_one() {
     let window = PairWindow::new();
     let mut first = window.spawn(&[]);
@@ -5664,7 +6220,7 @@ fn a_fresh_lifetime_after_clean_stop_can_start_its_local_ids_at_one() {
 }
 
 #[test]
-fn recovery_stops_a_pending_pair_and_keeps_a_committed_files() {
+fn degraded_recovery_preserves_a_pending_pair_or_committed_files() {
     for committed in [false, true] {
         let window = PairWindow::new();
         let mut first = window.spawn(&[]);
@@ -5688,6 +6244,7 @@ fn recovery_stops_a_pending_pair_and_keeps_a_committed_files() {
             live_identity(&generation.join("orbit.sock"));
         }
         window.crash(&mut first);
+        fs::remove_file(generation.join("recovery.checkpoint")).unwrap();
 
         let mut replacement = window.spawn(&[]);
         let recovered = window.inspect("recovered");
@@ -5698,18 +6255,12 @@ fn recovery_stops_a_pending_pair_and_keeps_a_committed_files() {
             .map(|pane| pane.session.as_str())
             .collect::<Vec<_>>();
         if committed {
-            // A committed tab's Files recovers as today's Files does, as a pane.
             assert_eq!(sessions, ["terminal-1", "terminal-2"]);
-            assert!(process::exists(pair.process_id));
         } else {
-            // A still-pending pair is stopped and the launch directory's pane starts.
-            assert_eq!(sessions, ["terminal-1"]);
-            wait_for_process_removal(pair.process_id, "the pending pair was adopted");
-            assert!(
-                wait_for_lines(&window.panes_log, 1)
-                    .contains(&format!("terminal-1|{}", window.launch.display()))
-            );
+            assert_eq!(sessions, ["terminal-2"]);
+            assert!(!generation.join("orbit.sock").exists());
         }
+        assert_eq!(live_identity(&generation.join("terminal-2.sock")), pair);
         assert!(!artifact_path(&generation.join("terminal-2.sock"), ".pending").exists());
         window.stop_generation(&mut replacement);
     }
@@ -5760,11 +6311,8 @@ fn a_pick_that_cannot_clear_the_pair_marker_changes_nothing_and_a_later_pick_sur
 
     let mut replacement = window.spawn(&[]);
     let recovered = window.inspect("recovered");
-    let sessions = recovered.tabs[0]
-        .panes()
-        .map(|pane| pane.session.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(sessions, ["terminal-1", "terminal-2"]);
+    assert_eq!(snapshot_sessions(&recovered), ["terminal-1", "terminal-2"]);
+    assert_eq!(recovered.tabs[0].popups[0].session, "terminal-2");
     assert_eq!(
         live_identity(&generation.join("terminal-2.sock")).process_id,
         pair.process_id
@@ -5773,7 +6321,7 @@ fn a_pick_that_cannot_clear_the_pair_marker_changes_nothing_and_a_later_pick_sur
 }
 
 #[test]
-fn a_pending_pair_left_by_a_failed_rollback_is_stopped_by_recovery() {
+fn a_live_pending_pair_left_by_failed_rollback_survives_recovery() {
     let window = PairWindow::new();
     // The pair publishes Ready after its start and rollback deadlines, so its
     // failed start cannot confirm that rollback stopped it.
@@ -5794,6 +6342,7 @@ fn a_pending_pair_left_by_a_failed_rollback_is_stopped_by_recovery() {
     let marked = marker.exists();
 
     window.crash(&mut first);
+    fs::remove_file(generation.join("recovery.checkpoint")).unwrap();
     let mut replacement = window.spawn(&[]);
     let recovered = window.inspect("recovered");
     assert_eq!(recovered.tabs.len(), 1);
@@ -5803,10 +6352,9 @@ fn a_pending_pair_left_by_a_failed_rollback_is_stopped_by_recovery() {
             .panes()
             .map(|pane| pane.session.as_str())
             .collect::<Vec<_>>(),
-        ["terminal-1"],
-        "recovery adopted the failed pair as a pane"
+        ["terminal-1", "terminal-2"],
     );
-    wait_for_process_removal(pair.process_id, "recovery left the failed pair running");
+    assert_eq!(live_identity(&generation.join("terminal-2.sock")), pair);
     assert!(marked, "the failed start cleared the pair's marker");
     assert!(!marker.exists());
     window.stop_generation(&mut replacement);
@@ -9857,7 +10405,7 @@ fn workspace_requests_project_callers_and_close_only_the_target_workspace() {
         &control,
         "switch",
         Action::SwitchWorkspace {
-            workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("original".into()),
+            workspace: eon_workspace_protocol::v52::WorkspaceTarget::Selector("original".into()),
         },
     ));
     assert_eq!(switched.workspace, "s1");
@@ -9867,7 +10415,7 @@ fn workspace_requests_project_callers_and_close_only_the_target_workspace() {
                 &control,
                 "same",
                 Action::SwitchWorkspace {
-                    workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s1".into())
+                    workspace: eon_workspace_protocol::v52::WorkspaceTarget::Selector("s1".into())
                 }
             ))
             .tabs
@@ -9878,7 +10426,7 @@ fn workspace_requests_project_callers_and_close_only_the_target_workspace() {
         &control,
         "back",
         Action::SwitchWorkspace {
-            workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s2".into()),
+            workspace: eon_workspace_protocol::v52::WorkspaceTarget::Selector("s2".into()),
         },
     ));
     let inspected = snapshot(protocol_action_from(
@@ -9893,7 +10441,7 @@ fn workspace_requests_project_callers_and_close_only_the_target_workspace() {
     // The first confirmed stop is pruned; the failing terminal and workspace remain.
     fs::write(&fail, "terminal-2").unwrap();
     assert!(
-        matches!(workspace_action(&control, "close-fails", Action::CloseWorkspace { workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s1".into()) }), Response::Failure(error) if error.code == "session-close-failed" && error.detail.contains("injected stop failure"))
+        matches!(workspace_action(&control, "close-fails", Action::CloseWorkspace { workspace: eon_workspace_protocol::v52::WorkspaceTarget::Selector("s1".into()) }), Response::Failure(error) if error.code == "session-close-failed" && error.detail.contains("injected stop failure"))
     );
     let remaining = snapshot(protocol_action_from(
         &control,
@@ -9911,14 +10459,14 @@ fn workspace_requests_project_callers_and_close_only_the_target_workspace() {
     );
     assert_eq!(remaining.active_workspace, "s2");
     assert!(
-        matches!(workspace_action(&control, "close-fails", Action::CloseWorkspace { workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s1".into()) }), Response::Failure(error) if error.code == "duplicate-request")
+        matches!(workspace_action(&control, "close-fails", Action::CloseWorkspace { workspace: eon_workspace_protocol::v52::WorkspaceTarget::Selector("s1".into()) }), Response::Failure(error) if error.code == "duplicate-request")
     );
     let closed = snapshot(protocol_action_from(
         &control,
         "retry-close",
         Some(&second),
         ProtocolAction::Workspace(Action::CloseWorkspace {
-            workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s1".into()),
+            workspace: eon_workspace_protocol::v52::WorkspaceTarget::Selector("s1".into()),
         }),
     ));
     assert_eq!(
@@ -9940,7 +10488,7 @@ fn workspace_requests_project_callers_and_close_only_the_target_workspace() {
             &control,
             "last",
             Action::CloseWorkspace {
-                workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s2".into())
+                workspace: eon_workspace_protocol::v52::WorkspaceTarget::Selector("s2".into())
             }
         ),
         Response::Ended(_)
@@ -11171,6 +11719,7 @@ fn workspace_control_follows_the_exact_caller_across_generations() {
         let (mut stream, _) = older.accept().unwrap();
         read_request(&mut stream);
         let mut response = encode_response(&Response::Failure(ProtocolFailure {
+            checkpoint: None,
             code: "unsupported-version".into(),
             detail: "older unrelated build".into(),
         }))
@@ -12785,7 +13334,7 @@ fn a_workspace_final_close_shows_the_recent_one_and_attach_keeps_it() {
         &control,
         "back",
         Action::SwitchWorkspace {
-            workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s1".into()),
+            workspace: eon_workspace_protocol::v52::WorkspaceTarget::Selector("s1".into()),
         },
     ));
     assert_eq!(first.tabs.len(), 1);
@@ -12867,7 +13416,7 @@ fn a_workspace_final_close_shows_the_recent_one_and_attach_keeps_it() {
 }
 
 #[test]
-fn launch_overlapping_last_session_exit_starts_a_fresh_session() {
+fn launch_overlapping_last_session_exit_does_not_replay_into_a_retained_lifetime() {
     let root = temporary_directory();
     let runtime = root.join("runtime");
     let config = root.join("config");
@@ -12926,7 +13475,7 @@ fn launch_overlapping_last_session_exit_starts_a_fresh_session() {
         Err(fs::TryLockError::WouldBlock)
     ));
     drop(lifecycle_lock);
-    let first_orbit = live_identity(&generation.join("orbit.sock")).process_id;
+    let original = live_identity(&generation.join("orbit.sock"));
     // Retained metadata makes this a same-lifetime replacement, not a new window.
     fs::write(generation.join("retained"), b"fixture residue").unwrap();
 
@@ -12972,60 +13521,49 @@ fn launch_overlapping_last_session_exit_starts_a_fresh_session() {
     );
     wait_for_successful_exit(&mut first.child);
 
-    fs::remove_file(generation.join("retained")).unwrap();
-    let generation = generation_runtime(&runtime);
-    let control = generation.join("eon.sock");
-    let record = artifact_path(&generation.join("orbit.sock"), ".record");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let second_orbit = loop {
-        if let Ok(bytes) = fs::read(&record)
-            && let Ok(ManagementRecord::Live(identity)) = management::decode_record(&bytes)
-            && identity.process_id != first_orbit
-        {
-            break identity.process_id;
-        }
-        assert!(
-            second.child.try_wait().unwrap().is_none(),
-            "replacement launch exited instead of becoming the new supervisor: {}",
-            fs::read_to_string(root.join("second-stderr")).unwrap()
-        );
-        assert!(Instant::now() < deadline, "fresh Session did not start");
-        thread::sleep(Duration::from_millis(10));
-    };
-    assert_ne!(second_orbit, first_orbit);
-    assert_eq!(fs::read_to_string(&orbit_log).unwrap().lines().count(), 2);
-    wait_for_ready(&control);
-
-    let stopped = invoke(
-        &binary,
-        &runtime,
-        &config,
-        &["window", "stop", "default", "--json"],
+    assert_eq!(wait_for_exit(&mut second.child).code(), Some(1));
+    let stderr = fs::read_to_string(root.join("second-stderr")).unwrap();
+    // The launching client can see the old owner during teardown, or acquire
+    // the retained lifetime itself after the old owner releases the lock.
+    assert!(
+        stderr.contains("the window's last terminal ended") || stderr.contains("no live recovery"),
+        "{stderr}"
     );
-    assert!(stopped.status.success(), "{}", stdout(&stopped));
-    wait_for_successful_exit(&mut second.child);
-    assert!(!generation.exists());
+    assert!(!control.exists());
+    assert!(generation.join("identity").is_file());
+    assert!(generation.join("retained").is_file());
+    assert!(!process::exists(original.process_id));
+    assert_eq!(fs::read_to_string(&orbit_log).unwrap().lines().count(), 1);
     fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
-fn replacement_reconciles_exact_tombstone_endpoints_without_deleting_replacements() {
+fn replacement_reconciles_tombstone_and_recovery_markers_before_fresh_launch() {
     let root = temporary_directory();
     let runtime = root.join("runtime");
     let config = root.join("config");
     configure_mock_desktop(&config);
     let stop = root.join("stop");
     let orbit_log = root.join("orbit.log");
+    let argv_log = root.join("orbit-argv");
     let orbit = root.join("orbit");
+    let helper = root.join("orbit-helper");
     let venus = root.join("venus");
-    managed_orbit_executable(&orbit);
+    managed_orbit_executable(&helper);
+    executable(
+        &orbit,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nexec '{}' \"$@\"\n",
+            argv_log.display(),
+            helper.display(),
+        ),
+    );
     admitting_venus_executable(&venus);
 
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
     let replacement = || {
         let mut command = eon_command(&binary);
         command
-            .arg("run")
             .env("EON_RUNTIME_DIR", &runtime)
             .env("EON_CONFIG_HOME", &config)
             .env("EON_ORBIT", &orbit)
@@ -13037,7 +13575,10 @@ fn replacement_reconciles_exact_tombstone_endpoints_without_deleting_replacement
         command
     };
     let mut first = TestProcess {
-        child: replacement().spawn().unwrap(),
+        child: replacement()
+            .args(["run", "--", "echo", "original launch"])
+            .spawn()
+            .unwrap(),
         stop: stop.clone(),
     };
     let generation = generation_runtime(&runtime);
@@ -13049,6 +13590,19 @@ fn replacement_reconciles_exact_tombstone_endpoints_without_deleting_replacement
     wait_for(&orbit_log);
     let identity = live_identity(&presentation);
 
+    let snapshots = generation.join("snapshots");
+    let old_writer = first.child.id();
+    let stale = snapshots.join(format!(
+        "{old_writer}-{}-1",
+        process::start_identity(old_writer)
+    ));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&stale)
+        .unwrap();
+    fs::write(stale.join("p1-scrollback.txt"), b"old history\n").unwrap();
+    fs::write(stale.join(".terminal"), b"terminal-1").unwrap();
     first.child.kill().unwrap();
     assert!(!first.child.wait().unwrap().success());
     // The test owns this exact managed-Orbit process identity.
@@ -13123,27 +13677,252 @@ fn replacement_reconciles_exact_tombstone_endpoints_without_deleting_replacement
     fs::remove_file(&management).unwrap();
     drop(management_listener);
 
-    let mut recovered = TestProcess {
-        child: replacement().spawn().unwrap(),
-        stop: stop.clone(),
-    };
-    wait_for_ready(&control);
-    assert_ne!(live_identity(&presentation).run_id, reconciled.run_id);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while fs::read_to_string(&orbit_log).unwrap().lines().count() != 2 {
-        assert!(Instant::now() < deadline, "fresh Session count changed");
-        thread::sleep(Duration::from_millis(10));
+    let saved = fs::read(generation.join("recovery.checkpoint")).unwrap();
+    let identity = fs::read(generation.join("identity")).unwrap();
+    let build = std::str::from_utf8(&identity[76..111]).unwrap();
+    let editor = generation.join(EDITOR_SOCKET_DIRECTORY);
+    fs::DirBuilder::new().mode(0o700).create(&editor).unwrap();
+    drop(UnixListener::bind(editor.join("terminal-2.sock")).unwrap());
+    for (name, mode) in [
+        ("terminal-2.sock.pending", 0o600),
+        ("terminal-2.quick", 0o644),
+        ("terminal-2.quick.1-2-3.pending", 0o644),
+    ] {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(generation.join(name))
+            .unwrap();
     }
-    let stopped = invoke(
-        &binary,
-        &runtime,
-        &config,
-        &["window", "stop", "default", "--json"],
+    let refused = replacement().output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let detail = String::from_utf8_lossy(&refused.stderr);
+    assert!(detail.contains("no live recovery"), "{detail}");
+    assert!(
+        detail.contains("the next launch will open a new window"),
+        "{detail}"
     );
-    assert!(stopped.status.success(), "{}", stdout(&stopped));
-    wait_for_successful_exit(&mut recovered.child);
-    assert!(!generation.exists());
+    for entry in [&record, &presentation, &management, &control] {
+        assert!(!entry.exists(), "{}", entry.display());
+    }
+    let archives: Vec<_> = fs::read_dir(&generation)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(archives.len(), 1, "{archives:?}");
+    assert!(
+        archives[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("recovery.checkpoint.preserved.")
+    );
+    assert_eq!(fs::read(&archives[0]).unwrap(), saved);
+    assert_eq!(fs::read_to_string(&orbit_log).unwrap().lines().count(), 1);
+    let mut fresh = TestProcess::spawn(&mut replacement(), stop.clone());
+    let next = generation_runtime_for_build(&runtime, build);
+    assert_ne!(next, generation);
+    wait_for_ready(&next.join("eon.sock"));
+    assert_eq!(fs::read_to_string(&orbit_log).unwrap().lines().count(), 2);
+    assert_eq!(
+        fs::read_to_string(argv_log)
+            .unwrap()
+            .lines()
+            .filter(|arg| *arg == "original launch")
+            .count(),
+        1
+    );
+    fs::write(&stop, "").unwrap();
+    wait_for_exit(&mut fresh.child);
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn three_registered_sessions_keep_their_layout_and_running_terminals_after_owner_loss() {
+    let window = PairWindow::new();
+    let orbit = std::env::var_os("ORBIT_BIN").expect("eon-test supplies real Orbit");
+    executable(
+        &window.root.join("session-bin/eon-nu"),
+        r#"#!/bin/sh
+id=${EON_TERMINAL%%.*}
+echo "$id" >> "$EON_TEST_PANES_LOG"
+while [ ! -e "$EON_TEST_STOP" ]; do
+    printf . >> "$EON_TEST_PANES_LOG.$id"
+    sleep 0.1
+done
+"#,
+    );
+    let directory = window.launch.to_str().unwrap();
+    let launch = |args: &[&str]| {
+        let mut command = window.command_with_arguments(args);
+        command.env("EON_ORBIT", &orbit);
+        command
+    };
+    let mut supervisor = window.start_ready(launch(&["--dir", directory]));
+    let cli = |args: &[&str]| {
+        let mut cmd = window.command_with_arguments(args);
+        let result = cmd
+            .arg("--json")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{args:?}: {result:?}");
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+    };
+
+    cli(&["session", "rename", "one"]);
+    cli(&["pane", "create"]);
+    cli(&["pane", "move", "right"]);
+    cli(&["tab", "create", "--dir", directory]);
+    cli(&["popup", "show", "files"]);
+    for name in ["two", "three"] {
+        let state = cli(&["session", "new", "--name", name]);
+        let tab = state["active_tab"].as_str().unwrap();
+        let result = window.eon(&["tab", "directory", tab, "--json", "--", directory]);
+        assert!(result.status.success(), "{result:?}");
+    }
+    cli(&["session", "switch", "s1"]);
+    // A structural save checkpoints the final selection before either signal.
+    cli(&["pane", "rename", "p1", "kept-name", "--tag", "kept-tag"]);
+
+    let layout = || {
+        use eon_workspace_protocol::v52::WorkspaceTarget;
+        let shown = window.inspect("shown");
+        let sessions = shown
+            .workspaces
+            .into_iter()
+            .map(|w| {
+                let id = w.persistent_id.expect("registered workspace");
+                let action = Action::InspectWorkspace {
+                    workspace: WorkspaceTarget::PersistentId(id.clone()),
+                };
+                let response =
+                    workspace_action(&window.control(), &format!("inspect-{}", w.id), action);
+                let Response::Snapshot(mut s) = response else {
+                    panic!("could not inspect {id}: {response:?}")
+                };
+                // Fresh Files exposes its catalog label and logs its launch directory.
+                // Recovery carries both in the saved popup descriptor.
+                for tab in &mut s.tabs {
+                    for popup in &mut tab.popups {
+                        let label = popup.display_label(&s.entries).to_owned();
+                        popup.saved_label.get_or_insert(label);
+                        popup.launch_directory.get_or_insert_with(|| {
+                            window
+                                .pair_launch(&popup.session)
+                                .directory
+                                .into_os_string()
+                                .into_encoded_bytes()
+                        });
+                    }
+                }
+                (w.id, id, w.name, s.active_tab, s.tabs)
+            })
+            .collect::<Vec<_>>();
+        (shown.active_workspace, sessions)
+    };
+    let expected = layout();
+    assert_eq!(expected.1.len(), 3);
+    let first = window.inspect("first");
+    assert_eq!(first.tabs.len(), 2);
+    assert_eq!(first.tabs[0].columns.len(), 2);
+    assert!(first.tabs.iter().any(|t| t.selected_popup.is_some()));
+    let pinned = first.tabs[0].panes().find(|p| p.id == "p1").unwrap();
+    assert_eq!(pinned.pinned_name.as_deref(), Some("kept-name"));
+    assert_eq!(pinned.tag.as_deref(), Some("kept-tag"));
+
+    let generation = window.generation();
+    let hosts = || {
+        fs::read_dir(&generation)
+            .unwrap()
+            .map(Result::unwrap)
+            .map(|entry| entry.path())
+            .filter(|p| p.extension() == Some(OsStr::new("record")))
+            .map(|p| {
+                let id = live_identity(&p.with_extension(""));
+                assert_eq!(process::start_identity(id.process_id), id.process_start);
+                (id.session_id.clone(), id)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let original = hosts();
+    assert_eq!(original.len(), 8);
+    // Each pane's command logs its launch once and keeps a counter in its own PTY.
+    let (panes, files) = poll_until("five panes and three Files hosts started", WAIT, |_| {
+        let panes = log_lines(&window.panes_log);
+        let files = log_lines(&window.files_log);
+        if panes.len() == 5 && files.len() == 3 {
+            Ok((panes, files))
+        } else {
+            Err(format!("panes: {panes:?}, Files: {files:?}"))
+        }
+    })
+    .unwrap();
+    let pane_ids = expected
+        .1
+        .iter()
+        .flat_map(|(_, _, _, _, tabs)| tabs)
+        .flat_map(Tab::panes)
+        .map(|pane| &pane.session)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        panes.iter().collect::<std::collections::BTreeSet<_>>(),
+        pane_ids
+    );
+    let counters = || {
+        panes
+            .iter()
+            .map(|id| {
+                fs::metadata(artifact_path(&window.panes_log, &format!(".{id}")))
+                    .map_or(0, |m| m.len())
+            })
+            .collect::<Vec<_>>()
+    };
+    let progressed = |prior: &[u64]| {
+        poll_until("original PTY counters advance", WAIT, |_| {
+            let now = counters();
+            if now.iter().zip(prior).all(|(a, b)| a > b) {
+                Ok(now)
+            } else {
+                Err(format!("{prior:?} -> {now:?}"))
+            }
+        })
+        .unwrap()
+    };
+    for signal in [Signal::KILL, Signal::TERM] {
+        let before = progressed(&counters());
+        rustix::process::kill_process(Pid::from_child(&supervisor.child), signal).unwrap();
+        assert_eq!(
+            supervisor.child.wait().unwrap().signal(),
+            Some(signal.as_raw())
+        );
+        let absent = progressed(&before);
+        assert_eq!(hosts(), original);
+        supervisor.child = launch(&[]).spawn().unwrap();
+        wait_for_ready(&window.control());
+        poll_until(
+            "all recovered registration IDs confirmed",
+            WAIT,
+            |remaining| {
+                let s = window.inspect(&format!("registration-{}", remaining.as_nanos()));
+                s.workspaces
+                    .iter()
+                    .all(|m| m.persistent_id.is_some())
+                    .then_some(())
+                    .ok_or_else(|| "registration pending".to_owned())
+            },
+        )
+        .unwrap();
+        assert_eq!(layout(), expected);
+        assert_eq!(hosts(), original);
+        let after = progressed(&absent);
+        eprintln!("{signal:?}: original PTY counters {before:?} -> {absent:?} -> {after:?}");
+        assert_eq!(log_lines(&window.panes_log), panes);
+        assert_eq!(log_lines(&window.files_log), files);
+    }
+    window.stop_generation(&mut supervisor);
 }
 
 #[test]
@@ -13312,6 +14091,8 @@ fn replacement_eon_adopts_exact_runs_and_projects_numeric_workspace() {
         );
     }
 
+    // Exercise the synthetic layout when no checkpoint remains.
+    fs::remove_file(generation.join("recovery.checkpoint")).unwrap();
     let mut replacement = TestProcess {
         child: launch(),
         stop: fallback_stop.clone(),
@@ -13510,8 +14291,14 @@ fn identity_record_retains_build_derived_launch_facts() {
     refused(&wrong_active);
     fs::write(&identity, &retained).unwrap();
     fs::remove_file(runtime.join("eon")).unwrap();
+    let conflicted = fs::read(runtime.join("recovery.checkpoint")).unwrap();
     let mut recovered = launch();
     let snapshot = window.inspect("retained-identity");
+    let report = snapshot.recovery.as_ref().unwrap();
+    assert_eq!(report.code, "invalid");
+    assert!(report.detail.contains("created_build"));
+    let archive = PathBuf::from(OsStr::from_bytes(report.preserved_path.as_ref().unwrap()));
+    assert_eq!(fs::read(&archive).unwrap(), conflicted);
     assert_eq!(snapshot.created_build.as_bytes(), creation);
     assert_eq!(snapshot.active_build.as_bytes(), generation);
     assert_eq!(fs::read(&identity).unwrap(), retained);
@@ -13523,8 +14310,15 @@ fn identity_record_retains_build_derived_launch_facts() {
     let lifetime = runtime.file_name().unwrap().to_str().unwrap();
     let stopped = window.eon(&["window", "stop", &lifetime[3..], "--json"]);
     assert!(stopped.status.success(), "{stopped:?}");
+    let result: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    assert_eq!(
+        result[0]["results"][0]["stopped"]["checkpoint_cleared"],
+        false
+    );
     wait_for_successful_exit(&mut recovered.child);
-    assert!(!runtime.exists(), "hostless shutdown leaked identity");
+    assert!(!identity.exists(), "hostless shutdown leaked identity");
+    assert!(!runtime.join("eon").exists());
+    assert_eq!(fs::read(archive).unwrap(), conflicted);
 }
 
 #[test]
@@ -14041,8 +14835,6 @@ fn stop_confirmation_refuses_a_replacement_supervisor() {
     let generation = generation_runtime(&runtime);
     let control = generation.join("eon.sock");
     wait_for(&control);
-    // Preserve the lifetime record so confirmation observes an endpoint replacement.
-    fs::write(generation.join("retained"), b"fixture residue").unwrap();
 
     let mut confirmation = TestProcess {
         child: eon_command(&binary)
@@ -14058,14 +14850,9 @@ fn stop_confirmation_refuses_a_replacement_supervisor() {
     };
     wait_for(&prompt);
 
-    let stopped_first = invoke(
-        &binary,
-        &runtime,
-        &config,
-        &["window", "stop", "default", "--json"],
-    );
-    assert!(stopped_first.status.success(), "{}", stdout(&stopped_first));
-    wait_for_successful_exit(&mut first.child);
+    // Preserve the live host, so the next supervisor recovers this same lifetime.
+    first.child.kill().unwrap();
+    first.child.wait().unwrap();
 
     let mut second = TestProcess {
         child: launch(&second_stop),
@@ -15682,6 +16469,7 @@ fn quit_reports_unknown_counts_and_preserves_unavailable_discovery() {
                 ProtocolAction::Workspace(Action::InspectPresentation | Action::InspectRuntime)
             ));
             let mut failure = encode_response(&Response::Failure(ProtocolFailure {
+                checkpoint: None,
                 code: "unsupported-version".into(),
                 detail: format!("unsupported EONW version {VERSION}"),
             }))
@@ -16388,7 +17176,7 @@ fn running_window_peer_readiness_requires_inspected_metadata() {
 
 #[test]
 fn running_windows_name_each_other_and_refresh_on_start_and_end() {
-    use eon_workspace_protocol::v51::{WindowEntry, WindowState};
+    use eon_workspace_protocol::v52::{WindowEntry, WindowState};
 
     let root = short_window("er");
     let runtime = root.join("r");
@@ -16483,7 +17271,7 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
         bound_fixture_read(&stream, Some(remaining)).unwrap();
         let response = read_request(&mut stream);
         assert!(matches!(
-            eon_workspace_protocol::v51::decode_lifecycle_response(&response).unwrap(),
+            eon_workspace_protocol::v52::decode_lifecycle_response(&response).unwrap(),
             LifecycleResponse::Runtime(_)
         ));
     }
@@ -17362,7 +18150,7 @@ fn window_id_prefixes_select_one_window_and_refuse_ambiguous_unknown_or_short_on
     assert_eq!(stopped[0]["window"], "abcd3000", "{stopped}");
     assert_eq!(
         stopped[0]["results"],
-        serde_json::json!([{"stopped": {"generation": c, "terminals": ["terminal-1"]}}])
+        serde_json::json!([{"stopped": {"generation": c, "terminals": ["terminal-1"], "checkpoint_cleared": false}}])
     );
     assert_eq!(listed(), Vec::<serde_json::Value>::new());
 
@@ -18090,6 +18878,7 @@ fn owning_supervisor(
                 }
                 ProtocolAction::Workspace(Action::Inspect) => {
                     encode_response(&Response::Failure(ProtocolFailure {
+                        checkpoint: None,
                         code: "unknown-caller".into(),
                         detail: "not this supervisor's terminal".into(),
                     }))
@@ -18201,6 +18990,7 @@ fn window_reload_reports_acceptance_with_unconfirmed_effects_or_refusal() {
                 info.venus = Some(requested.to_str().unwrap().into());
                 let response = if reload && refuse {
                     LifecycleResponse::Failure(ProtocolFailure {
+                        checkpoint: None,
                         code: "reload-refused".into(),
                         detail: "invalid configuration".into(),
                     })
@@ -18333,7 +19123,7 @@ fn previous_runtime(id: &str) -> Runtime {
     Runtime {
         created_build: OTHER_BUILD.into(),
         active_build: OTHER_BUILD.into(),
-        terminal_inventory: vec![eon_workspace_protocol::v51::TerminalInventory {
+        terminal_inventory: vec![eon_workspace_protocol::v52::TerminalInventory {
             terminal: "terminal-1".into(),
             run: "fixture-run".into(),
             origin_build: None,
@@ -18473,7 +19263,7 @@ fn default_alias_fixture(
             snapshot.active_build = record.active_build.clone();
             snapshot.running = None;
             if current && id == ids.last().unwrap() {
-                use eon_workspace_protocol::v51::{RunningWindows, WindowEntry, WindowState};
+                use eon_workspace_protocol::v52::{RunningWindows, WindowEntry, WindowState};
                 snapshot.running = Some(RunningWindows {
                     this: WindowEntry {
                         window: None,
@@ -18980,6 +19770,7 @@ fn a_peer_predating_the_reserved_stop_is_offered_it_and_never_idly_probed() {
                 server_probes.fetch_add(1, Ordering::SeqCst);
             }
             let mut failure = encode_response(&Response::Failure(ProtocolFailure {
+                checkpoint: None,
                 code: "unsupported-version".into(),
                 detail: format!("unsupported EONW version {VERSION}"),
             }))
@@ -19139,6 +19930,7 @@ fn other_eonw_supervisor(
                 return;
             }
             let mut failure = encode_response(&Response::Failure(ProtocolFailure {
+                checkpoint: None,
                 code: "unsupported-version".into(),
                 detail: format!("unsupported EONW version {VERSION}"),
             }))
@@ -19334,7 +20126,7 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
     };
     assert_eq!(
         result(hex),
-        serde_json::json!({"stopped": {"generation": newer, "terminals": ["terminal-1"]}})
+        serde_json::json!({"stopped": {"generation": newer, "terminals": ["terminal-1"], "checkpoint_cleared": false}})
     );
     assert_eq!(&result(&unknown[3..])["error"]["code"], "stop-unavailable");
 
@@ -19573,7 +20365,7 @@ fn session_commands_run_the_build_of_a_window_of_another_eonw() {
     stream.read_to_end(&mut reply).unwrap();
     assert_eq!(
         decode_response(&reply),
-        Err(eon_workspace_protocol::v51::Error::UnsupportedVersion {
+        Err(eon_workspace_protocol::v52::Error::UnsupportedVersion {
             version: VERSION - 1
         })
     );
@@ -19946,6 +20738,7 @@ fn window_attach_runs_the_build_that_started_its_generation() {
             }
             read_request(&mut stream);
             let mut failure = encode_response(&Response::Failure(ProtocolFailure {
+                checkpoint: None,
                 code: "unsupported-version".into(),
                 detail: format!("unsupported EONW version {VERSION}"),
             }))
@@ -20581,7 +21374,7 @@ fn terminal_reads_and_sends_reach_a_hidden_workspace_and_change_nothing() {
             &control,
             id,
             ProtocolAction::SendTerminal {
-                target: eon_workspace_protocol::v51::SendTarget::Id(pane.id.clone()),
+                target: eon_workspace_protocol::v52::SendTarget::Id(pane.id.clone()),
                 force: false,
                 input,
             },
@@ -21928,8 +22721,9 @@ fn editor_popup_recovery_preserves_a_listener_that_has_yet_to_bind() {
         let recovered = window.inspect("recovered-editor");
         assert!(
             recovered.tabs[0]
-                .panes()
-                .any(|pane| pane.session == starting.session)
+                .popups
+                .iter()
+                .any(|popup| popup.id == starting.id && popup.session == starting.session)
         );
         assert!(!unrelated.exists());
         assert!(directory.is_dir(), "the adopted editor has yet to bind");
@@ -22661,10 +23455,16 @@ fn recovery_adopts_a_live_scrollback_snapshot_and_sweeps_stale_ones() {
 
     let mut replacement = window.spawn_scrollback();
     let recovered = window.inspect("recovered");
+    assert_eq!(recovered.workspaces.len(), 2);
     assert!(
-        recovered.tabs[0]
-            .panes()
-            .any(|pane| pane.session == popup.session)
+        window
+            .eon(&["session", "switch", &recovered.workspaces[1].id])
+            .status
+            .success()
+    );
+    assert_eq!(
+        snapshot_sessions(&window.inspect("extras")),
+        [popup.session]
     );
     assert!(!stale.exists());
     assert!(file.exists());
@@ -22931,7 +23731,7 @@ fn popup_show_scrollback_access_precedes_stale_and_replay_checks() {
         protocol_action(
             &window.control(),
             "hide",
-            ProtocolAction::DismissPopup(eon_workspace_protocol::v51::PopupTarget {
+            ProtocolAction::DismissPopup(eon_workspace_protocol::v52::PopupTarget {
                 tab: "t1".into(),
                 instance: popup.id
             })
@@ -23072,7 +23872,7 @@ fn popup_show_refusals_precede_history_pair_and_input_effects() {
     protocol_action(
         &window.control(),
         "hide-scrollback",
-        ProtocolAction::DismissPopup(eon_workspace_protocol::v51::PopupTarget {
+        ProtocolAction::DismissPopup(eon_workspace_protocol::v52::PopupTarget {
             tab: "t1".into(),
             instance: popup.id,
         }),
@@ -23196,7 +23996,7 @@ fn popup_show_background_scrollback_uses_target_terminal_and_preserves_selection
     protocol_action(
         &window.control(),
         "hide-background",
-        ProtocolAction::DismissPopup(eon_workspace_protocol::v51::PopupTarget {
+        ProtocolAction::DismissPopup(eon_workspace_protocol::v52::PopupTarget {
             tab: target.id.clone(),
             instance: popup.id.clone(),
         }),
@@ -23264,7 +24064,7 @@ fn popup_show_background_scrollback_uses_target_terminal_and_preserves_selection
         &window.control(),
         "hide-hidden",
         Some(&caller),
-        ProtocolAction::DismissPopup(eon_workspace_protocol::v51::PopupTarget {
+        ProtocolAction::DismissPopup(eon_workspace_protocol::v52::PopupTarget {
             tab: target.id.clone(),
             instance: hidden_popup.id.clone(),
         }),
@@ -23589,11 +24389,15 @@ fn a_recovery_adopts_the_snapshot_of_an_unconfirmed_scrollback_start() {
 
     window.crash(&mut first);
     let mut replacement = window.spawn_scrollback();
+    let recovered = window.inspect("recovered");
+    assert_eq!(recovered.workspaces.len(), 2);
     assert!(
-        window.inspect("recovered").tabs[0]
-            .panes()
-            .any(|pane| pane.session == session)
+        window
+            .eon(&["session", "switch", &recovered.workspaces[1].id])
+            .status
+            .success()
     );
+    assert_eq!(snapshot_sessions(&window.inspect("extras")), [session]);
     assert!(file.exists());
     fs::write(window.root.join("editor-release"), "").unwrap();
     wait_for_removal(file.parent().unwrap());
@@ -24017,7 +24821,7 @@ fn pane_history_prints_the_text_or_json_and_names_what_the_bound_left_out() {
 
 #[test]
 fn focused_send_reports_the_persons_terminal_and_guards_enter() {
-    use eon_workspace_protocol::v51::{FocusReport, encode_focus_report};
+    use eon_workspace_protocol::v52::{FocusReport, encode_focus_report};
     let root = temporary_directory();
     let fifo = root.join("focus-reports");
     assert!(
@@ -24220,7 +25024,7 @@ fn focused_send_reports_the_persons_terminal_and_guards_enter() {
     let before = sent();
     assert!(
         matches!(protocol_action(&control, "guarded-old-pane", ProtocolAction::SendTerminal {
-        target: eon_workspace_protocol::v51::SendTarget::Focused { expected_terminal: Some("terminal-1".into()) },
+        target: eon_workspace_protocol::v52::SendTarget::Focused { expected_terminal: Some("terminal-1".into()) },
         force: true, input: TerminalInput::Enter,
     }), Response::Failure(failure) if failure.code == "focus-changed")
     );
@@ -24390,6 +25194,7 @@ fn pane_send_keys_deliver_in_order_and_say_what_was_sent() {
                             enter_delay_ms: 0,
                         }),
                         Reply::Fail(code, detail) => Response::Failure(ProtocolFailure {
+                            checkpoint: None,
                             code: code.into(),
                             detail: detail.into(),
                         }),
@@ -26394,7 +27199,7 @@ fn a_confirmed_close_inspects_first_and_a_failed_inspection_closes_nothing() {
                     encode_lifecycle_response(&LifecycleResponse::Runtime(Runtime {
                         created_build: "g1-00000000000000000000000000000001".into(),
                         active_build: "g1-00000000000000000000000000000001".into(),
-                        terminal_inventory: vec![eon_workspace_protocol::v51::TerminalInventory {
+                        terminal_inventory: vec![eon_workspace_protocol::v52::TerminalInventory {
                             terminal: "terminal-1".into(),
                             run: "fixture-run".into(),
                             origin_build: None,
@@ -26426,6 +27231,7 @@ fn a_confirmed_close_inspects_first_and_a_failed_inspection_closes_nothing() {
                 _ => {
                     server_received.lock().unwrap().push(action);
                     encode_response(&Response::Failure(ProtocolFailure {
+                        checkpoint: None,
                         code: "unavailable".into(),
                         detail: "test supervisor".into(),
                     }))
@@ -27378,7 +28184,7 @@ fn google_collection_never_executes_agy_planted_in_the_supervisor_start_director
     );
     assert_eq!(
         failure.reason,
-        eon_workspace_protocol::v51::QuotaFailureReason::Start
+        eon_workspace_protocol::v52::QuotaFailureReason::Start
     );
     window.stop_generation(&mut supervisor);
     assert!(
@@ -27759,10 +28565,10 @@ fn native_quota_deadline_bounds_the_window_and_leaves_time_for_the_store() {
         let id = format!("g1-{:032x}", 151);
         write_native_quota_config(&root);
         let mut snapshot = inspected_snapshot();
-        snapshot.codex_quota = Some(eon_workspace_protocol::v51::CodexQuota {
-            state: eon_workspace_protocol::v51::CodexQuotaState::Fresh,
+        snapshot.codex_quota = Some(eon_workspace_protocol::v52::CodexQuota {
+            state: eon_workspace_protocol::v52::CodexQuotaState::Fresh,
             observed_at: 1,
-            windows: vec![eon_workspace_protocol::v51::QuotaWindow {
+            windows: vec![eon_workspace_protocol::v52::QuotaWindow {
                 duration_minutes: 300,
                 remaining_percent: 80,
                 resets_at: None,
@@ -28176,10 +28982,10 @@ fn native_quota_fills_only_the_providers_the_window_lacks_from_the_store() {
     let id = format!("g1-{:032x}", 156);
     let now = unix_seconds();
     let mut snapshot = inspected_snapshot();
-    snapshot.codex_quota = Some(eon_workspace_protocol::v51::CodexQuota {
-        state: eon_workspace_protocol::v51::CodexQuotaState::Fresh,
+    snapshot.codex_quota = Some(eon_workspace_protocol::v52::CodexQuota {
+        state: eon_workspace_protocol::v52::CodexQuotaState::Fresh,
         observed_at: now - 5,
-        windows: vec![eon_workspace_protocol::v51::QuotaWindow {
+        windows: vec![eon_workspace_protocol::v52::QuotaWindow {
             duration_minutes: 300,
             remaining_percent: 90,
             resets_at: None,

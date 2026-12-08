@@ -990,6 +990,7 @@ fn c38_readers_share_the_lock_and_initial_registration_retries_busy() {
         || worker.poll(),
     )
     .unwrap()
+    .pop()
     .unwrap();
     assert!(registered.id.ends_with("0000000000000002"));
     assert_eq!(registry.list().unwrap().len(), 2);
@@ -1680,7 +1681,7 @@ fn c38_set_aside_hint_scoping() {
     let registry = fixture.registry();
     assert!(!registry.lookup("bad").unwrap_err().hint);
     assert!(!registry.create(Some("")).unwrap_err().hint);
-    let bound = eon_workspace_protocol::v51::MAX_DETAIL_BYTES;
+    let bound = eon_workspace_protocol::v52::MAX_DETAIL_BYTES;
     let mut failure = Failure::at(&Path::new("/").join("d".repeat(bound)), "damaged");
     failure.hint = true;
     let control = failure.into_control();

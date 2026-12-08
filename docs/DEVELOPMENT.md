@@ -204,6 +204,20 @@ retries. Executable-test counts appear in nextest's
 belong to the separate doctest step. Executable test failures exit 100; build
 failures exit 101. Use the exit status to decide whether the run passed.
 
+On Linux, `checks.x86_64-linux.eon-tests` runs the regular packaged tests
+and produces the test inventory that the Linux product packages require.
+`checks.x86_64-linux.eon-r9-compat` runs the single R9 case that exercises
+the Stop reservation with the historical CLI. To run both packaged checks:
+
+```sh
+nix build --no-link .#checks.x86_64-linux.eon-tests .#checks.x86_64-linux.eon-r9-compat
+```
+
+Both `eon-test` and Darwin's `workspace-tests` job run the full R9 coverage.
+They supply the CLI built from the pinned old source and its Cargo lock
+automatically. Product builds and installations have no historical CLI
+dependency.
+
 Stress runs (`--stress-count`, `--stress-duration`) invoke the pinned patched
 `cargo-nextest` directly with `--no-fail-fast`, printing `Summary [...] ...
 stress run iterations: P passed[, F failed]` on stderr. They exit non-zero

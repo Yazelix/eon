@@ -10,6 +10,15 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- A replacement supervisor on the same boot restores the sessions, tabs, pane
+  labels and persistent popups of a local window. It verifies surviving Orbit
+  runs before attaching and shows stopped slots for missing runs. Inspect and
+  session listings report recovery damage. A crash with no surviving terminals
+  releases the old window for the next launch once its residue is safe to
+  clean. An unsafe checkpoint reports its path and how to recover. After
+  repair, Start can continue in the same window. Window Stop reports
+  checkpoint clearance in JSON.
+
 - Startup folder-trust and `--add-dir` prompts from Claude Code, Codex, and
   Antigravity now surface as `needs-input` (`permission`) across the sidebar,
   `Alt+Q` inbox, `Alt+G` attention walk, and Linux desktop notices while the

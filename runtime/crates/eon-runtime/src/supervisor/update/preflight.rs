@@ -123,15 +123,20 @@ impl PreflightState {
                 }
             };
             let internal = |detail| refusal(id, Code::Internal, detail);
-            if commit.is_some() && request.target_build == request.expected_active_build {
-                let result = Err(refusal(
-                    id,
-                    Code::TargetRefused,
-                    "the target build is already active".into(),
-                ));
-                self.last = Some(handoff::commit_outcome(id, &result));
-                reply.commit(result);
-                return;
+            if commit.is_some() {
+                let reason = if request.target_build == request.expected_active_build {
+                    Some("the target build is already active")
+                } else if state.start_pump.checkpoint_enabled() {
+                    Some("the target checkpoint save cannot be confirmed before handoff")
+                } else {
+                    None
+                };
+                if let Some(reason) = reason {
+                    let result = Err(refusal(id, Code::TargetRefused, reason.into()));
+                    self.last = Some(handoff::commit_outcome(id, &result));
+                    reply.commit(result);
+                    return;
+                }
             }
             let prepare = |state: &mut SupervisorState, request: &Preflight| {
                 let launch = inputs
@@ -732,7 +737,7 @@ fn validate_check(
         .map_err(|error| failed(error.to_string()))?;
     Ok(TargetVerdict {
         target_build,
-        eonw: eon_workspace_protocol::v51::VERSION,
+        eonw: eon_workspace_protocol::v52::VERSION,
         update_schema: checkpoint::update::SCHEMA,
     })
 }

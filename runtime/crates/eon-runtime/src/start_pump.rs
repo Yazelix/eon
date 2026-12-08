@@ -13,7 +13,7 @@ use super::{
     control::{self, Client, ControlResponse, Incoming, PendingReplies},
     diagnostics::DiagnosticLog,
 };
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     Action, BusyTerminals, LifecycleResponse, Request, Response, WorkspaceAction,
 };
 use std::{
@@ -81,6 +81,7 @@ impl Capture {
 /// The control socket's server while a start waits; see the module text.
 #[derive(Default)]
 pub(super) struct StartPump {
+    pub(crate) durability: crate::supervisor::durability::Durability,
     /// A clone of the supervisor's non-blocking control listener; `None`
     /// before it exists and in unit fixtures, where waiting only sleeps.
     listener: Option<UnixListener>,
@@ -127,6 +128,29 @@ impl StartPump {
     /// Flushes queued control replies and reports whether none remain.
     pub(super) fn replies_idle(&self) -> bool {
         self.pending.flush_len() == 0
+    }
+
+    /// Takes an admitted connection, leaving deferred structural requests in order.
+    pub(super) fn publication_client(&self) -> Option<Client> {
+        self.pending.flush_len();
+        if self.held.len() >= HELD_LIMIT {
+            return None;
+        }
+        let (stream, _) = self.listener.as_ref()?.accept().ok()?;
+        self.pending.admit_client(control::read_client(stream)?)
+    }
+
+    pub(super) fn reply(&self, client: Client, reply: Option<ControlResponse>) {
+        // Publication already checked capacity and may have applied the action.
+        control::dispatch_client(client, |_, _| (reply.unwrap(), false), Some(&self.pending));
+    }
+
+    pub(super) fn has_deferred_clients(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    pub(super) fn defer_client(&mut self, client: Client) {
+        self.held.push_back(client);
     }
 
     /// The oldest held client, which the loop serves before any new one.
@@ -190,10 +214,16 @@ impl StartPump {
         let now = Instant::now();
         let reply = match &client.incoming {
             Ok(Incoming::Request(req)) => self.capture.as_ref().and_then(|c| c.answer(req, now)),
-            _ => None,
+            Ok(Incoming::Stop(generation)) => {
+                self.observe_stop_while_writing(generation);
+                None
+            }
+            Err(_) => None,
         };
         if reply.is_some() || client.incoming.is_err() {
-            control::serve_client(client, |_, _| (reply.unwrap(), false), Some(&self.pending));
+            if let Some(client) = self.pending.admit_client(client) {
+                self.reply(client, reply);
+            }
         } else {
             self.pending.flush_len();
             self.held.push_back(client);
@@ -208,7 +238,7 @@ mod tests {
         control::{Incoming, failure},
         test_support::TempDir,
     };
-    use eon_workspace_protocol::v51::{
+    use eon_workspace_protocol::v52::{
         Action, HEADER_BYTES, Request, Response, WorkspaceAction, declared_message_len,
         decode_response, encode_request,
     };
@@ -368,7 +398,7 @@ mod tests {
         let log = crate::diagnostics::DiagnosticLog::open_in(Ok(root.join("logs")), "g1-0", "eon");
         let mut pump = c.start_pump(log);
         let full = test_history(1 << 20);
-        let expected = eon_workspace_protocol::v51::encode_response(&full).unwrap();
+        let expected = eon_workspace_protocol::v52::encode_response(&full).unwrap();
         let mut slow = send(&root, "slow", None, WorkspaceAction::Inspect);
         assert!(
             c.accept(|_, _| (ControlResponse::Workspace(full), false))

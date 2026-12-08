@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Venus reads recovered workspace state over EONW v52. Stopped panes and
+  popups receive no terminal input. A recovered popup whose configuration
+  entry was removed keeps its saved label.
 - VEN-C1: `eon-venus` no longer accepts `--cursor-effect-v1` or
   `--cursor-trail-color-v1`; `--cursor-trail-duration-v1 0` keeps the cursor
   static (approved by Lucca 2026-12-06 under `eon-57jc3`, `eon-57jc3.2`).

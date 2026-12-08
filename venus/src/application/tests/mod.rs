@@ -1,5 +1,5 @@
 use super::*;
-use eon_workspace_protocol::v51::{Popup, PopupKey, Shortcut, Snapshot};
+use eon_workspace_protocol::v52::{Popup, PopupKey, Shortcut, Snapshot};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::os::unix::{fs::DirBuilderExt, net::UnixListener};
 
@@ -15,11 +15,13 @@ pub(super) const GENERATION_G7: &str = "g1-00000000000000000000000000000007";
 /// A workspace snapshot whose one window, g7, is running with p1 (at `endpoint`) busy: a close
 /// request asks before it quits (VEN-C8).
 pub(super) fn busy_window_snapshot(endpoint: Vec<u8>) -> Snapshot {
-    use eon_workspace_protocol::v51::{
+    use eon_workspace_protocol::v52::{
         self as workspace, BusyTerminal, BusyTerminals, Pane, RunningWindows, Tab, TargetId,
         TerminalTarget, WindowEntry, WindowState,
     };
     workspace::Snapshot {
+        checkpoint_failure: None,
+        recovery: None,
         focus: None,
         released_shortcuts: Default::default(),
         input_locked: false,
@@ -45,6 +47,7 @@ pub(super) fn busy_window_snapshot(endpoint: Vec<u8>) -> Snapshot {
         },
         entries: vec![],
         tabs: vec![Tab {
+            inert: false,
             id: "t1".into(),
             directory: b"/tmp".to_vec(),
             pending: false,
@@ -52,6 +55,7 @@ pub(super) fn busy_window_snapshot(endpoint: Vec<u8>) -> Snapshot {
             selected_popup: None,
             columns: vec![workspace::Column {
                 panes: vec![Pane {
+                    stopped_reason: None,
                     label: "p1".into(),
                     pinned_name: None,
                     tag: None,
@@ -135,7 +139,7 @@ pub(super) fn show_test_popup(snapshot: &mut Snapshot) {
             id: "project".into(),
             label: "Quick search".into(),
             shortcut: PopupKey::Bound(Shortcut {
-                modifiers: eon_workspace_protocol::v51::ALT,
+                modifiers: eon_workspace_protocol::v52::ALT,
                 key: "KeyZ".into(),
             }),
         },
@@ -143,12 +147,16 @@ pub(super) fn show_test_popup(snapshot: &mut Snapshot) {
             id: "files".into(),
             label: "Files".into(),
             shortcut: PopupKey::Bound(Shortcut {
-                modifiers: eon_workspace_protocol::v51::ALT | eon_workspace_protocol::v51::SHIFT,
+                modifiers: eon_workspace_protocol::v52::ALT | eon_workspace_protocol::v52::SHIFT,
                 key: "KeyY".into(),
             }),
         },
     ];
     snapshot.tabs[0].popups = vec![Popup {
+        stopped_reason: None,
+        catalog_missing: false,
+        launch_directory: None,
+        saved_label: None,
         id: "u1".into(),
         entry: "files".into(),
         session: "popup-session".into(),

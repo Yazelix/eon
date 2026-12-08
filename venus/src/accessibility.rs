@@ -1426,7 +1426,7 @@ impl Projection<'_> {
 mod tests {
     #[test]
     fn window_menu_accessibility_preserves_targets_through_peer_refresh() {
-        use eon_workspace_protocol::v51::{RunningWindows, WindowEntry, WindowState};
+        use eon_workspace_protocol::v52::{RunningWindows, WindowEntry, WindowState};
         let size = PhysicalSize::new(1200, 720);
         let metrics = CellMetrics::for_scale(1.0);
         let peer = |id: &str| WindowEntry {
@@ -1447,7 +1447,7 @@ mod tests {
             omitted: 0,
         };
         let mut data = crate::scene::tests::bar::one_pane_snapshot();
-        data.sidebar = eon_workspace_protocol::v51::Sidebar::Off;
+        data.sidebar = eon_workspace_protocol::v52::Sidebar::Off;
         data.running = Some(running.clone());
         let scene = WorkspaceScene::from_snapshot_with_bar(
             &data,
@@ -1558,7 +1558,7 @@ mod tests {
     use crate::{
         Color, DrawCell, DrawRow, DrawStyle, EonBar, SceneGraphics, ShortcutGroup, ShortcutRow,
     };
-    use eon_workspace_protocol::v51::{
+    use eon_workspace_protocol::v52::{
         ClaudeQuota, ClaudeQuotaState, CodexQuota, CodexQuotaState, CodexQuotaWindow, Pane, Popup,
         PopupEntry, PopupGeometry, PopupKey, Shortcut, Snapshot as WorkspaceSnapshot, Tab,
     };
@@ -1566,16 +1566,18 @@ mod tests {
 
     fn workspace_tab(id: &str, panes: &[&str], selected_pane: &str) -> Tab {
         Tab {
+            inert: false,
             pending: false,
             selected_popup: None,
             popups: Vec::new(),
             id: id.into(),
             directory: format!("/tmp/{id}").into_bytes(),
             selected_pane: Some(selected_pane.into()),
-            columns: vec![eon_workspace_protocol::v51::Column {
+            columns: vec![eon_workspace_protocol::v52::Column {
                 panes: panes
                     .iter()
                     .map(|id| Pane {
+                        stopped_reason: None,
                         label: format!("{id}  unavailable"),
                         pinned_name: None,
                         tag: None,
@@ -1651,6 +1653,8 @@ mod tests {
     fn workspace_scene(active_tab: &str, tabs: Vec<Tab>) -> WorkspaceScene {
         WorkspaceScene::from_snapshot(
             &WorkspaceSnapshot {
+                checkpoint_failure: None,
+                recovery: None,
                 focus: None,
                 released_shortcuts: Default::default(),
                 input_locked: false,
@@ -1660,7 +1664,7 @@ mod tests {
                 active_build: "g1-00000000000000000000000000000001".into(),
                 workspace: "s1".into(),
                 active_workspace: "s1".into(),
-                workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+                workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                     id: "s1".into(),
                     persistent_id: Some("s1".into()),
                     registration_error: None,
@@ -1671,7 +1675,7 @@ mod tests {
                 }],
                 active_tab: active_tab.into(),
                 tabs,
-                geometry: eon_workspace_protocol::v51::PopupGeometry {
+                geometry: eon_workspace_protocol::v52::PopupGeometry {
                     side_margin: 8.0,
                     vertical_margin: 4.0,
                 },
@@ -1684,7 +1688,7 @@ mod tests {
                 claude_quota_failure: None,
                 running: None,
                 busy: None,
-                sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+                sidebar: eon_workspace_protocol::v52::Sidebar::Open,
                 attention_queue: Vec::new(),
             },
             PhysicalSize::new(800, 600),
@@ -1800,6 +1804,8 @@ mod tests {
                 for tab_count in [1, 10] {
                     for providers in 0..4 {
                         let snapshot = WorkspaceSnapshot {
+                            checkpoint_failure: None,
+                            recovery: None,
                             focus: None,
                             released_shortcuts: Default::default(),
                             input_locked: false,
@@ -1809,7 +1815,7 @@ mod tests {
                             active_build: "g1-00000000000000000000000000000001".into(),
                             workspace: "s1".into(),
                             active_workspace: "s1".into(),
-                            workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+                            workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                                 id: "s1".into(),
                                 persistent_id: Some("s1".into()),
                                 registration_error: None,
@@ -1847,7 +1853,7 @@ mod tests {
                                     scope: None,
                                 }],
                             }),
-                            sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+                            sidebar: eon_workspace_protocol::v52::Sidebar::Open,
                             attention_queue: Vec::new(),
                             google_quota: None,
                             google_quota_failure: None,
@@ -2001,6 +2007,8 @@ mod tests {
         ] {
             let workspace = WorkspaceScene::from_snapshot_with_bar(
                 &WorkspaceSnapshot {
+                    checkpoint_failure: None,
+                    recovery: None,
                     focus: None,
                     released_shortcuts: Default::default(),
                     input_locked: false,
@@ -2010,7 +2018,7 @@ mod tests {
                     active_build: "g1-00000000000000000000000000000001".into(),
                     workspace: "s1".into(),
                     active_workspace: "s1".into(),
-                    workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+                    workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                         id: "s1".into(),
                         persistent_id: Some("s1".into()),
                         registration_error: None,
@@ -2034,7 +2042,7 @@ mod tests {
                     claude_quota_failure: None,
                     running: None,
                     busy: None,
-                    sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+                    sidebar: eon_workspace_protocol::v52::Sidebar::Open,
                     attention_queue: Vec::new(),
                 },
                 EonBar {
@@ -2085,6 +2093,8 @@ mod tests {
                             }]
                         };
                         let snapshot = WorkspaceSnapshot {
+                            checkpoint_failure: None,
+                            recovery: None,
                             focus: None,
                             released_shortcuts: Default::default(),
                             input_locked: false,
@@ -2094,7 +2104,7 @@ mod tests {
                             active_build: "g1-00000000000000000000000000000001".into(),
                             workspace: "s1".into(),
                             active_workspace: "s1".into(),
-                            workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+                            workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                                 id: "s1".into(),
                                 persistent_id: Some("s1".into()),
                                 registration_error: None,
@@ -2122,7 +2132,7 @@ mod tests {
                                 observed_at: 1,
                                 windows: window(),
                             }),
-                            sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+                            sidebar: eon_workspace_protocol::v52::Sidebar::Open,
                             attention_queue: Vec::new(),
                             google_quota: None,
                             google_quota_failure: None,
@@ -2284,6 +2294,8 @@ mod tests {
         );
         let metrics = CellMetrics::for_scale(1.25);
         let snapshot = WorkspaceSnapshot {
+            checkpoint_failure: None,
+            recovery: None,
             focus: None,
             released_shortcuts: Default::default(),
             input_locked: false,
@@ -2293,7 +2305,7 @@ mod tests {
             active_build: "g1-00000000000000000000000000000001".into(),
             workspace: "s1".into(),
             active_workspace: "s1".into(),
-            workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+            workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                 id: "s1".into(),
                 persistent_id: Some("s1".into()),
                 registration_error: None,
@@ -2326,7 +2338,7 @@ mod tests {
             claude_quota_failure: None,
             running: None,
             busy: None,
-            sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+            sidebar: eon_workspace_protocol::v52::Sidebar::Open,
             attention_queue: Vec::new(),
         };
         let mut items = crate::BarItem::DEFAULT.to_vec();
@@ -2511,6 +2523,8 @@ mod tests {
             }]
         };
         let snapshot = WorkspaceSnapshot {
+            checkpoint_failure: None,
+            recovery: None,
             focus: None,
             released_shortcuts: Default::default(),
             input_locked: false,
@@ -2520,7 +2534,7 @@ mod tests {
             active_build: "g1-00000000000000000000000000000001".into(),
             workspace: "s1".into(),
             active_workspace: "s1".into(),
-            workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+            workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                 id: "s1".into(),
                 persistent_id: Some("s1".into()),
                 registration_error: None,
@@ -2546,7 +2560,7 @@ mod tests {
                 observed_at: 1,
                 windows: windows(),
             }),
-            sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+            sidebar: eon_workspace_protocol::v52::Sidebar::Open,
             attention_queue: Vec::new(),
             google_quota: None,
             google_quota_failure: None,
@@ -2762,6 +2776,8 @@ mod tests {
 
         for (name, codex_quota, expected) in cases {
             let workspace_snapshot = WorkspaceSnapshot {
+                checkpoint_failure: None,
+                recovery: None,
                 focus: None,
                 released_shortcuts: Default::default(),
                 input_locked: false,
@@ -2771,7 +2787,7 @@ mod tests {
                 active_build: "g1-00000000000000000000000000000001".into(),
                 workspace: "s1".into(),
                 active_workspace: "s1".into(),
-                workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+                workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                     id: "s1".into(),
                     persistent_id: Some("s1".into()),
                     registration_error: None,
@@ -2795,7 +2811,7 @@ mod tests {
                 claude_quota_failure: None,
                 running: None,
                 busy: None,
-                sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+                sidebar: eon_workspace_protocol::v52::Sidebar::Open,
                 attention_queue: Vec::new(),
             };
             let metrics = CellMetrics::for_scale(1.0);
@@ -2969,7 +2985,7 @@ mod tests {
 
     #[test]
     fn two_provider_chips_share_layout_without_losing_identity_or_freshness() {
-        use eon_workspace_protocol::v51::{ClaudeQuota, ClaudeQuotaState};
+        use eon_workspace_protocol::v52::{ClaudeQuota, ClaudeQuotaState};
         let five_hour = CodexQuotaWindow {
             duration_minutes: 300,
             remaining_percent: 98,
@@ -3017,6 +3033,8 @@ mod tests {
                     for scale in [1.0, 1.25, 2.0] {
                         let metrics = CellMetrics::for_scale(scale);
                         let snapshot = WorkspaceSnapshot {
+                            checkpoint_failure: None,
+                            recovery: None,
                             focus: None,
                             released_shortcuts: Default::default(),
                             input_locked: false,
@@ -3026,7 +3044,7 @@ mod tests {
                             active_build: "g1-00000000000000000000000000000001".into(),
                             workspace: "s1".into(),
                             active_workspace: "s1".into(),
-                            workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+                            workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                                 id: "s1".into(),
                                 persistent_id: Some("s1".into()),
                                 registration_error: None,
@@ -3065,7 +3083,7 @@ mod tests {
                                 observed_at: 1000,
                                 windows: windows.clone(),
                             }),
-                            sidebar: eon_workspace_protocol::v51::Sidebar::Closed,
+                            sidebar: eon_workspace_protocol::v52::Sidebar::Closed,
                             attention_queue: Vec::new(),
                             google_quota: None,
                             google_quota_failure: None,
@@ -3338,11 +3356,13 @@ mod tests {
     #[test]
     fn attention_inbox_names_filters_rows_and_highlight() {
         use crate::AttentionFilter;
-        use eon_workspace_protocol::v51::{
+        use eon_workspace_protocol::v52::{
             Attention, AttentionRecord, AttentionState, QueueEntry, Sidebar, WorkspaceInfo,
         };
         let size = PhysicalSize::new(1400, 700);
         let mut workspace = WorkspaceSnapshot {
+            checkpoint_failure: None,
+            recovery: None,
             focus: None,
             released_shortcuts: Default::default(),
             input_locked: false,
@@ -4220,6 +4240,8 @@ mod tests {
     fn workspace_accessibility_uses_visible_intersections() {
         let columns = 4;
         let workspace_snapshot = WorkspaceSnapshot {
+            checkpoint_failure: None,
+            recovery: None,
             focus: None,
             released_shortcuts: Default::default(),
             input_locked: false,
@@ -4229,7 +4251,7 @@ mod tests {
             active_build: "g1-00000000000000000000000000000001".into(),
             workspace: "s1".into(),
             active_workspace: "s1".into(),
-            workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+            workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                 id: "s1".into(),
                 persistent_id: Some("s1".into()),
                 registration_error: None,
@@ -4248,7 +4270,7 @@ mod tests {
                 workspace_tab("t2", &["pane-7"], "pane-7"),
                 workspace_tab("t3", &["pane-8"], "pane-8"),
             ],
-            geometry: eon_workspace_protocol::v51::PopupGeometry {
+            geometry: eon_workspace_protocol::v52::PopupGeometry {
                 side_margin: 8.0,
                 vertical_margin: 4.0,
             },
@@ -4261,7 +4283,7 @@ mod tests {
             claude_quota_failure: None,
             running: None,
             busy: None,
-            sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+            sidebar: eon_workspace_protocol::v52::Sidebar::Open,
             attention_queue: Vec::new(),
         };
         for scale in [1.0, 1.25, 1.5, 2.0] {
@@ -4394,7 +4416,7 @@ mod tests {
 
     #[test]
     fn stack_close_buttons_are_accessible_targets() {
-        use eon_workspace_protocol::v51::CloseEnd;
+        use eon_workspace_protocol::v52::CloseEnd;
 
         // Three one-pane Stacks with the middle one selected, so a column's position is never
         // its place in the scene's selected-first list.
@@ -4519,10 +4541,10 @@ mod tests {
 
     #[test]
     fn agent_sidebar_region_follows_the_header_and_names_its_empty_state() {
-        use eon_workspace_protocol::v51::{AttentionState, Sidebar};
+        use eon_workspace_protocol::v52::{AttentionState, Sidebar};
 
         let mut workspace = WorkspaceSnapshot {
-            workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+            workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                 id: "s1".into(),
                 persistent_id: Some("s1".into()),
                 registration_error: None,
@@ -4594,9 +4616,9 @@ mod tests {
         // Attention replaces the empty state with each tab's heading and its rows, which are
         // named buttons that take focus and jump.
         workspace.tabs[0].columns[0].panes[0].attention =
-            Some(eon_workspace_protocol::v51::Attention {
+            Some(eon_workspace_protocol::v52::Attention {
                 state: AttentionState::NeedsInput,
-                record: Some(eon_workspace_protocol::v51::AttentionRecord {
+                record: Some(eon_workspace_protocol::v52::AttentionRecord {
                     kind: None,
                     progress: None,
                     app: "claude-code".into(),
@@ -4738,6 +4760,8 @@ mod tests {
         let size = PhysicalSize::new(800, 600);
         let metrics = CellMetrics::for_scale(1.0);
         let workspace = WorkspaceSnapshot {
+            checkpoint_failure: None,
+            recovery: None,
             focus: None,
             released_shortcuts: Default::default(),
             input_locked: false,
@@ -4747,7 +4771,7 @@ mod tests {
             active_build: "g1-00000000000000000000000000000001".into(),
             workspace: "s1".into(),
             active_workspace: "s1".into(),
-            workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+            workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                 id: "s1".into(),
                 persistent_id: Some("s1".into()),
                 registration_error: None,
@@ -4771,7 +4795,7 @@ mod tests {
             claude_quota_failure: None,
             running: None,
             busy: None,
-            sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+            sidebar: eon_workspace_protocol::v52::Sidebar::Open,
             attention_queue: Vec::new(),
         };
         let hint = |modifiers: &str, names: &str, key: &str, action: &str| crate::ShortcutHint {
@@ -4953,6 +4977,8 @@ mod tests {
         // A configured popup on Alt+Shift+T takes New tab's key, so its name drops the chord.
         let taken = WorkspaceScene::from_snapshot(
             &WorkspaceSnapshot {
+                checkpoint_failure: None,
+                recovery: None,
                 focus: None,
                 released_shortcuts: Default::default(),
                 input_locked: false,
@@ -4962,7 +4988,7 @@ mod tests {
                 active_build: "g1-00000000000000000000000000000001".into(),
                 workspace: "s1".into(),
                 active_workspace: "s1".into(),
-                workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+                workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                     id: "s1".into(),
                     persistent_id: Some("s1".into()),
                     registration_error: None,
@@ -4981,8 +5007,8 @@ mod tests {
                     id: "files".into(),
                     label: "Files".into(),
                     shortcut: PopupKey::Bound(Shortcut {
-                        modifiers: eon_workspace_protocol::v51::ALT
-                            | eon_workspace_protocol::v51::SHIFT,
+                        modifiers: eon_workspace_protocol::v52::ALT
+                            | eon_workspace_protocol::v52::SHIFT,
                         key: "KeyT".into(),
                     }),
                 }],
@@ -4994,7 +5020,7 @@ mod tests {
                 claude_quota_failure: None,
                 running: None,
                 busy: None,
-                sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+                sidebar: eon_workspace_protocol::v52::Sidebar::Open,
                 attention_queue: Vec::new(),
             },
             PhysicalSize::new(800, 600),
@@ -5021,6 +5047,8 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let snapshot = |names: &[Option<&str>], shown: &str| WorkspaceSnapshot {
+            checkpoint_failure: None,
+            recovery: None,
             focus: None,
             released_shortcuts: Default::default(),
             input_locked: false,
@@ -5033,7 +5061,7 @@ mod tests {
             workspaces: names
                 .iter()
                 .enumerate()
-                .map(|(index, name)| eon_workspace_protocol::v51::WorkspaceInfo {
+                .map(|(index, name)| eon_workspace_protocol::v52::WorkspaceInfo {
                     id: format!("s{}", index + 1),
                     persistent_id: Some(format!("s{}", index + 1)),
                     registration_error: None,
@@ -5058,7 +5086,7 @@ mod tests {
             claude_quota_failure: None,
             running: None,
             busy: None,
-            sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+            sidebar: eon_workspace_protocol::v52::Sidebar::Open,
             attention_queue: Vec::new(),
         };
         let picker = "Sessions — Alt+Shift+S";
@@ -5134,18 +5162,18 @@ mod tests {
         // Another workspace that needs input badges the label's corner, with the sidebar open,
         // and moves neither the label nor the tabs; the shown one's own attention badges nothing.
         let mut own = two.clone();
-        own.workspaces[1].attention = Some(eon_workspace_protocol::v51::AttentionState::NeedsInput);
+        own.workspaces[1].attention = Some(eon_workspace_protocol::v52::AttentionState::NeedsInput);
         assert_eq!(project(&own, 1200, Some(picker), 0.0), scene);
         let mut waiting = two.clone();
         waiting.workspaces[0].attention =
-            Some(eon_workspace_protocol::v51::AttentionState::NeedsInput);
+            Some(eon_workspace_protocol::v52::AttentionState::NeedsInput);
         let badged = project(&waiting, 1200, Some(picker), 0.0);
         assert!(badged.sidebar().is_some());
         let badged_label = badged.workspace_label.as_ref().unwrap();
         let badge = badged_label.badge.unwrap();
         assert_eq!(
             badge.state,
-            eon_workspace_protocol::v51::AttentionState::NeedsInput
+            eon_workspace_protocol::v52::AttentionState::NeedsInput
         );
         assert!(badge.rect.right() > badged_label.rect.right() - badge.rect.width);
         assert_eq!(badged_label.rect, label.rect);
@@ -5228,6 +5256,8 @@ mod tests {
     fn workspace_accessibility_order_matches_tabs_then_one_expanded_pane() {
         let workspace = WorkspaceScene::from_snapshot_with_bar(
             &WorkspaceSnapshot {
+                checkpoint_failure: None,
+                recovery: None,
                 focus: None,
                 released_shortcuts: Default::default(),
                 input_locked: false,
@@ -5237,7 +5267,7 @@ mod tests {
                 active_build: "g1-00000000000000000000000000000001".into(),
                 workspace: "s1".into(),
                 active_workspace: "s1".into(),
-                workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+                workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                     id: "s1".into(),
                     persistent_id: Some("s1".into()),
                     registration_error: None,
@@ -5249,15 +5279,17 @@ mod tests {
                 active_tab: "t1".into(),
                 tabs: vec![
                     Tab {
+                        inert: false,
                         pending: false,
                         selected_popup: None,
                         popups: Vec::new(),
                         id: "t1".into(),
                         directory: b"/tmp/eon".to_vec(),
                         selected_pane: Some("p2".into()),
-                        columns: vec![eon_workspace_protocol::v51::Column {
+                        columns: vec![eon_workspace_protocol::v52::Column {
                             panes: vec![
                                 Pane {
+                                    stopped_reason: None,
                                     label: "p1  offline".into(),
                                     pinned_name: None,
                                     tag: None,
@@ -5268,6 +5300,7 @@ mod tests {
                                     attention: None,
                                 },
                                 Pane {
+                                    stopped_reason: None,
                                     label: "p2  Review · ../repo".into(),
                                     pinned_name: None,
                                     tag: None,
@@ -5283,14 +5316,16 @@ mod tests {
                         attention_rollup: None,
                     },
                     Tab {
+                        inert: false,
                         pending: false,
                         selected_popup: None,
                         popups: Vec::new(),
                         id: "t2".into(),
                         directory: b"/tmp/nova".to_vec(),
                         selected_pane: Some("p3".into()),
-                        columns: vec![eon_workspace_protocol::v51::Column {
+                        columns: vec![eon_workspace_protocol::v52::Column {
                             panes: vec![Pane {
+                                stopped_reason: None,
                                 label: "p3".into(),
                                 pinned_name: None,
                                 tag: None,
@@ -5298,9 +5333,9 @@ mod tests {
                                 session: "terminal-3".into(),
                                 endpoint: b"/run/eon/three.sock".to_vec(),
                                 live: false,
-                                attention: Some(eon_workspace_protocol::v51::Attention {
-                                    state: eon_workspace_protocol::v51::AttentionState::Finished,
-                                    record: Some(eon_workspace_protocol::v51::AttentionRecord {
+                                attention: Some(eon_workspace_protocol::v52::Attention {
+                                    state: eon_workspace_protocol::v52::AttentionState::Finished,
+                                    record: Some(eon_workspace_protocol::v52::AttentionRecord {
                                         kind: None,
                                         progress: None,
                                         app: "claude-code".into(),
@@ -5316,11 +5351,11 @@ mod tests {
                             expanded: "p3".into(),
                         }],
                         attention_rollup: Some(
-                            eon_workspace_protocol::v51::AttentionState::Finished,
+                            eon_workspace_protocol::v52::AttentionState::Finished,
                         ),
                     },
                 ],
-                geometry: eon_workspace_protocol::v51::PopupGeometry {
+                geometry: eon_workspace_protocol::v52::PopupGeometry {
                     side_margin: 8.0,
                     vertical_margin: 4.0,
                 },
@@ -5333,7 +5368,7 @@ mod tests {
                 claude_quota_failure: None,
                 running: None,
                 busy: None,
-                sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+                sidebar: eon_workspace_protocol::v52::Sidebar::Open,
                 attention_queue: Vec::new(),
             },
             EonBar::default(),
@@ -5406,6 +5441,8 @@ mod tests {
     fn zoomed_tab_names_the_zoom_and_lists_only_its_pane() {
         let tab = workspace_tab("t1", &["p1", "p2", "p3"], "p2");
         let state = WorkspaceSnapshot {
+            checkpoint_failure: None,
+            recovery: None,
             focus: None,
             released_shortcuts: Default::default(),
             input_locked: false,
@@ -5415,7 +5452,7 @@ mod tests {
             active_build: "g1-00000000000000000000000000000001".into(),
             workspace: "s1".into(),
             active_workspace: "s1".into(),
-            workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+            workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                 id: "s1".into(),
                 persistent_id: Some("s1".into()),
                 registration_error: None,
@@ -5426,7 +5463,7 @@ mod tests {
             }],
             active_tab: "t1".into(),
             tabs: vec![tab],
-            geometry: eon_workspace_protocol::v51::PopupGeometry {
+            geometry: eon_workspace_protocol::v52::PopupGeometry {
                 side_margin: 8.0,
                 vertical_margin: 4.0,
             },
@@ -5439,7 +5476,7 @@ mod tests {
             claude_quota_failure: None,
             running: None,
             busy: None,
-            sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+            sidebar: eon_workspace_protocol::v52::Sidebar::Open,
             attention_queue: Vec::new(),
         };
         let project = |zoom| {
@@ -5494,6 +5531,8 @@ mod tests {
     fn popup_and_pending_attachment_expose_only_visible_accessibility_targets() {
         let size = PhysicalSize::new(800, 600);
         let mut state = WorkspaceSnapshot {
+            checkpoint_failure: None,
+            recovery: None,
             focus: None,
             released_shortcuts: Default::default(),
             input_locked: false,
@@ -5503,7 +5542,7 @@ mod tests {
             active_build: "g1-00000000000000000000000000000001".into(),
             workspace: "s1".into(),
             active_workspace: "s1".into(),
-            workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+            workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                 id: "s1".into(),
                 persistent_id: Some("s1".into()),
                 registration_error: None,
@@ -5521,11 +5560,12 @@ mod tests {
                 id: "files".into(),
                 label: "Files".into(),
                 shortcut: PopupKey::Bound(Shortcut {
-                    modifiers: eon_workspace_protocol::v51::ALT,
+                    modifiers: eon_workspace_protocol::v52::ALT,
                     key: "KeyY".into(),
                 }),
             }],
             tabs: vec![Tab {
+                inert: false,
                 id: "t1".into(),
                 directory: b"/tmp/t1".to_vec(),
                 pending: true,
@@ -5533,6 +5573,10 @@ mod tests {
                 columns: Vec::new(),
                 selected_popup: Some("u1".into()),
                 popups: vec![Popup {
+                    stopped_reason: None,
+                    catalog_missing: false,
+                    launch_directory: None,
+                    saved_label: None,
                     id: "u1".into(),
                     entry: "files".into(),
                     session: "s1".into(),
@@ -5549,7 +5593,7 @@ mod tests {
             claude_quota_failure: None,
             running: None,
             busy: None,
-            sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+            sidebar: eon_workspace_protocol::v52::Sidebar::Open,
             attention_queue: Vec::new(),
         };
         let workspace = WorkspaceScene::from_snapshot(
@@ -5837,7 +5881,7 @@ mod google_quota_tests {
             })
             .collect::<Vec<_>>();
         let project =
-            |snapshot: &eon_workspace_protocol::v51::Snapshot, items: &[BarItem], width| {
+            |snapshot: &eon_workspace_protocol::v52::Snapshot, items: &[BarItem], width| {
                 WorkspaceScene::from_snapshot_with_bar(
                     snapshot,
                     EonBar {
@@ -5863,13 +5907,13 @@ mod google_quota_tests {
         let mut mixed = snapshot.clone();
         let mut window = mixed.google_quota.as_ref().unwrap().windows[0].clone();
         window.scope = None;
-        mixed.codex_quota = Some(eon_workspace_protocol::v51::CodexQuota {
-            state: eon_workspace_protocol::v51::CodexQuotaState::Fresh,
+        mixed.codex_quota = Some(eon_workspace_protocol::v52::CodexQuota {
+            state: eon_workspace_protocol::v52::CodexQuotaState::Fresh,
             observed_at: 1_000_000,
             windows: vec![window.clone()],
         });
-        mixed.claude_quota = Some(eon_workspace_protocol::v51::ClaudeQuota {
-            state: eon_workspace_protocol::v51::ClaudeQuotaState::Fresh,
+        mixed.claude_quota = Some(eon_workspace_protocol::v52::ClaudeQuota {
+            state: eon_workspace_protocol::v52::ClaudeQuotaState::Fresh,
             observed_at: 1_000_000,
             windows: vec![window],
         });

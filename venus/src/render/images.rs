@@ -1658,7 +1658,7 @@ mod tests {
             FontSettings, FontSetup, HOSTED_LOOK, HostedLook, PresentOutcome, Renderer,
         };
         use crate::{WorkspaceFocus, WorkspaceScene};
-        use eon_workspace_protocol::v51::{
+        use eon_workspace_protocol::v52::{
             ALT, Column, Pane, Popup, PopupEntry, PopupGeometry, PopupKey, Shortcut, Sidebar,
             Snapshot, Tab, WorkspaceInfo,
         };
@@ -1682,6 +1682,8 @@ mod tests {
 
         fn snapshot(popup: bool) -> Snapshot {
             Snapshot {
+                checkpoint_failure: None,
+                recovery: None,
                 focus: None,
                 released_shortcuts: Default::default(),
                 input_locked: false,
@@ -1702,6 +1704,7 @@ mod tests {
                 }],
                 active_tab: "t1".into(),
                 tabs: vec![Tab {
+                    inert: false,
                     id: "t1".into(),
                     directory: b"/tmp".to_vec(),
                     pending: false,
@@ -1709,6 +1712,7 @@ mod tests {
                     selected_popup: popup.then(|| "u1".into()),
                     columns: vec![Column {
                         panes: vec![Pane {
+                            stopped_reason: None,
                             label: "p1".into(),
                             pinned_name: None,
                             tag: None,
@@ -1721,6 +1725,10 @@ mod tests {
                         expanded: "p1".into(),
                     }],
                     popups: vec![Popup {
+                        stopped_reason: None,
+                        catalog_missing: false,
+                        launch_directory: None,
+                        saved_label: None,
                         id: "u1".into(),
                         entry: "files".into(),
                         session: "files".into(),

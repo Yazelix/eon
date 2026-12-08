@@ -19,7 +19,7 @@ use crate::checkpoint::{
 };
 use crate::managed_environment::{PopupCatalog, PopupDefinition};
 use crate::session_registry::Registry;
-use eon_workspace_protocol::v51::Failure;
+use eon_workspace_protocol::v52::Failure;
 use std::{
     collections::VecDeque,
     ffi::OsString,
@@ -69,27 +69,7 @@ impl WorkspaceSet {
                         "the pending tab has no Files pair; choose its directory",
                     ));
                 }
-                let columns = tab
-                    .columns
-                    .iter()
-                    .map(|column| {
-                        Ok(checkpoint::Column {
-                            panes: column
-                                .panes
-                                .iter()
-                                .map(|pane| {
-                                    Ok(checkpoint::Pane {
-                                        id: pane.id.clone(),
-                                        pinned_name: pane.pinned_name.clone(),
-                                        tag: pane.tag.clone(),
-                                        run: slot(&pane.session)?,
-                                    })
-                                })
-                                .collect::<Result<_>>()?,
-                            expanded: column.panes[column.expanded].id.clone(),
-                        })
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let columns = tab.saved_columns(|pane| slot(&pane.session))?;
                 let mut popups = Vec::new();
                 let mut extra_popups = Vec::new();
                 for popup in &tab.popups {
@@ -251,9 +231,11 @@ impl WorkspaceSet {
                 tabs.push(restore_tab(tab, extra, &runtime, &catalog)?);
             }
             workspaces.push(Workspace {
+                recovered: Default::default(),
                 id: session.id.clone(),
                 persistent_id: session.persistent_id.clone(),
                 registration_error: extra.registration_error.as_ref().map(|error| Failure {
+                    checkpoint: None,
                     code: error.code.clone(),
                     detail: error.detail.clone(),
                 }),
@@ -278,6 +260,7 @@ impl WorkspaceSet {
         ids.next_popup = counter(allocator.next_popup)?;
         ids.first_reserved = allocator.first_reserved;
         Ok(Self {
+            recovery: None,
             registry,
             shown: index(&core.sessions, core.shown_session.as_deref(), |session| {
                 &session.id

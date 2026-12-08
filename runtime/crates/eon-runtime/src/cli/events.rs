@@ -2,7 +2,7 @@ use super::super::{
     control as endpoint, sessions::bound_io, supervisor::request_id, workspace as projection,
 };
 use super::*;
-use eon_workspace_protocol::v51::{self as wire, EventKind, Filter, Resume};
+use eon_workspace_protocol::v52::{self as wire, EventKind, Filter, Resume};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::os::fd::{AsFd, BorrowedFd};
 
@@ -53,6 +53,8 @@ pub(super) fn parse(arguments: &[OsString]) -> Result<Options, Error> {
                 "attention" => EventKind::Attention,
                 "queue" => EventKind::Queue,
                 "busy" => EventKind::Busy,
+                "recovery" => EventKind::Recovery,
+                "checkpoint" => EventKind::Checkpoint,
                 _ => return Err(usage()),
             }),
             Some("--state") => options.filter.states.push(match value {
@@ -589,6 +591,8 @@ fn state_json<'a>(
     object! {
         created_build: snapshot.map(|snapshot| &snapshot.created_build),
         active_build: snapshot.map(|snapshot| &snapshot.active_build),
+        recovery: snapshot.and_then(|s| s.recovery.as_ref()).map(projection::recovery_json),
+        checkpoint_failure: snapshot.and_then(|s| s.checkpoint_failure.as_ref()).map(projection::failure_object),
         sessions: snapshot
             .map(|snapshot| snapshot.workspaces.iter().map(entry_json).collect::<Vec<_>>()),
         tabs: snapshot.map(|_| tabs.iter()
@@ -650,6 +654,8 @@ fn event_line(event: &wire::Event, json: bool) -> String {
         Change::Attention { .. } => ("attention", "attention"),
         Change::Queue(_) => ("queue", "queue"),
         Change::Busy { .. } => ("busy", "busy"),
+        Change::RecoveryDegraded(_) => ("recovery", "recovery-degraded"),
+        Change::CheckpointFailed(_) => ("checkpoint", "checkpoint-failed"),
     };
     if json {
         return event_json(event, kind, name);
@@ -692,6 +698,12 @@ fn event_line(event: &wire::Event, json: bool) -> String {
             output.push_str(&human_attention(attention.as_ref()));
         }
         Change::Queue(queue) => output.push_str(&format!(" targets={}", queue.len())),
+        Change::RecoveryDegraded(r) => {
+            output.push_str(&format!(" {} {}", r.code, r.detail.escape_debug()))
+        }
+        Change::CheckpointFailed(f) => {
+            output.push_str(&format!(" {} {}", f.code, f.detail.escape_debug()))
+        }
         Change::Busy { target, busy, name } => {
             target_fields(&mut output, target);
             output.push_str(&format!(" busy={busy}"));
@@ -754,6 +766,12 @@ fn event_json(event: &wire::Event, kind: &str, name: &str) -> String {
         }),
         Change::Queue(queue) => json_text(&object! {
             #[serde(flatten)] head, attention_queue: queue_json(queue),
+        }),
+        Change::RecoveryDegraded(r) => json_text(&object! {
+            #[serde(flatten)] head, recovery: projection::recovery_json(r),
+        }),
+        Change::CheckpointFailed(f) => json_text(&object! {
+            #[serde(flatten)] head, error: projection::failure_object(f),
         }),
         Change::Busy { target, busy, name } => json_text(&object! {
             #[serde(flatten)] head, #[serde(flatten)] target: target_json(target), busy,
@@ -892,6 +910,8 @@ mod tests {
         };
         tabs.tabs[0].columns[0].panes[0].tag = Some("work \"🦀\"".into());
         let snapshot = wire::WindowSnapshot {
+            checkpoint_failure: None,
+            recovery: None,
             created_build: "g1-00000000000000000000000000000002".into(),
             active_build: "g1-00000000000000000000000000000003".into(),
             workspaces: vec![entry],
@@ -914,14 +934,14 @@ mod tests {
         assert_eq!(status, 0);
         let state = concat!(
             r#""created_build":"g1-00000000000000000000000000000002","#,
-            r#""active_build":"g1-00000000000000000000000000000003","sessions":[{"id":"s1","#,
+            r#""active_build":"g1-00000000000000000000000000000003","recovery":null,"checkpoint_failure":null,"sessions":[{"id":"s1","#,
             r#""persistent_id":"0123456789abcdef0123456789abcdef0000000000000001","#,
             r#""registration_error":null,"name":"a\"b","shown":true,"tabs":1,"attention":null,"#,
             r#""recency":0,"active_tab":"t1"}],"tabs":[{"id":"t1","directory":"/home","#,
-            r#""pending":false,"selected_pane":"p1","selected_popup":null,"attention_rollup":null,"#,
+            r#""pending":false,"content_state":"normal","inert_reason":null,"selected_pane":"p1","selected_popup":null,"attention_rollup":null,"#,
             r#""panes":[{"id":"p1","column":1,"expanded":true,"terminal":"terminal-1","#,
             r#""endpoint":"/runtime/terminal-1.sock","live":true,"label":"p1","pinned_name":null,"#,
-            r#""tag":"work \"🦀\"","attention":null}],"popups":[],"session":"s1"}],"#,
+            r#""tag":"work \"🦀\"","state":"live","stopped_reason":null,"attention":null}],"popups":[],"session":"s1"}],"#,
             r#""attention_queue":[],"busy":{"terminals":[],"omitted":0}"#
         );
         let generation = r#""generation":"g1-00000000000000000000000000000001""#;
