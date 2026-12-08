@@ -6,8 +6,8 @@
 # An entry leaves only in the release that removes it after a Deprecated:
 # release and at least 60 days (the EON-C37 deprecation rule).
 # Sections added by sibling beads before v0.2.0: [json] entries (eon-jp8kd),
-# [events] (eon-z0w0p), [config] schema version (eon-nnu42). Preview commands
-# (agent, anima, import nova) and preview keys (anima.*) stay out.
+# [events] (eon-z0w0p). Preview commands (agent, anima, import nova) and
+# preview keys (anima.*) stay out; a pin marked preview is the one exception.
 
 [shared-flags]  # flags `eon -h all` documents for every session command
 flags = ["--window"]
@@ -80,6 +80,7 @@ flags = ["--window"]
 "5" = ["person-typing"]
 
 [config]  # input key paths in `eon config schema --json`
+schema_version = 1  # preview pin (EON-C44): follows preview change rules, not the 60-day rule
 keys = [
   "bar.ram_notice_percent", "bar.ram_warning_percent", "bar.ram_critical_percent",
   "bar.cpu_notice_percent", "bar.cpu_warning_percent", "bar.cpu_critical_percent",

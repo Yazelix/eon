@@ -8,11 +8,12 @@ startup or during later use. It needs no running Eon and changes no state; a
 missing file uses this build's defaults. It exits 0 when valid, 1 on read or
 validation failure, and 2 for invalid arguments. Errors name the file and the
 key or source location when available. `eon config check --json` returns
-`{path, valid, error}`, with `error` null or `{code, detail}`; see
-[Exit status](USAGE.md#exit-status) for the error codes. Success does not mean
-every key was recognised: unknown/ignored settings retain their usual behavior,
-and this command reports no warnings. It does not check availability of external
-programs, files or services.
+`{path, valid, error, warnings}`, with `error` null or `{code, detail}`; see
+[Exit status](USAGE.md#exit-status) for the error codes. Once every value
+parses with the right type, it warns about each setting key Eon ignores, such
+as a typo, on stderr or in `warnings` as `{code, key, detail}`, without
+changing the exit status. It does not check availability of external programs,
+files or services.
 
 This example chooses a font, cursor preset and 100x30 grid; it is not the
 empty-configuration default:
@@ -712,7 +713,8 @@ rules are not preferences. eonbase creates no identity record.
 
 `eon config schema --json` describes this build's active configuration keys,
 types, defaults (null when unset), bounds, choices, descriptions and when changes
-take effect. It also identifies Eon-owned and required built-in popup fields;
+take effect, as `keys` beside `schema_version` (1), which versions this preview
+metadata. It also identifies Eon-owned and required built-in popup fields;
 `popups.<id>.*` rows describe custom popups only. It reads no user configuration
 and works with a broken `config.toml`. Paths are unique; row order is unspecified.
 Consumers allow extra fields and new values. `rules` is human-readable guidance;

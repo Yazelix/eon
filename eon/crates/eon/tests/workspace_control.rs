@@ -327,11 +327,10 @@ fn config_check_validates_offline_without_changing_state() {
             .output()
             .unwrap()
     };
-    let check = |config: &Path| {
+    let check = |config: &Path, unknown: &[&str]| {
         let path = config.join("config.toml");
         let human = run(config, &["config", "check"]);
         assert_eq!(human.status.code(), Some(0), "{human:?}");
-        assert!(human.stderr.is_empty());
         assert!(stdout(&human).contains(path.to_string_lossy().as_ref()));
         let json = run(config, &["config", "check", "--json"]);
         assert_eq!(json.status.code(), Some(0), "{json:?}");
@@ -340,32 +339,44 @@ fn config_check_validates_offline_without_changing_state() {
         assert_eq!(value["path"], path.to_string_lossy().as_ref());
         assert_eq!(value["valid"], true);
         assert!(value["error"].is_null());
+        let warnings = config_check_warnings(&human, &value, unknown);
+        assert_eq!(human.stderr.len(), warnings, "{human:?}");
     };
     // macOS filesystems reject non-UTF-8 names; the absent path still tests lossy output.
     let malformed = root.join(OsStr::from_bytes(b"config-\xff"));
-    check(&malformed);
+    check(&malformed, &[]);
     assert!(!malformed.exists());
     let config = root.join("config ü");
     let path = config.join("config.toml");
-    check(&config);
+    check(&config, &[]);
     assert!(!config.exists());
     fs::create_dir(&config).unwrap();
-    check(&config);
+    check(&config, &[]);
     assert!(!path.exists());
     let defaults = run(&config, &["config", "defaults"]);
     assert!(defaults.status.success());
-    for source in [
-        "",
-        stdout(&defaults),
-        "[panels]\nheading = 'connected'\n",
-        "[panels]\nheading = 'notch'\n",
-        "[terminal]\nfont_size = 18\n[bar]\ncpu_warning_percent = 85\n",
-        "[terminal]\nfont_sise = 18\n",
-        "[keys]\nrelease = ['Alt+M', 'Alt+W', 'Alt+Q', 'Alt+G']\n",
-        "[keys]\ninput_lock = 'Alt+Shift+P'\n",
-    ] {
+    let sources: [(&str, &[&str]); 8] = [
+        ("", &[]),
+        (stdout(&defaults), &[]),
+        ("[panels]\nheading = 'connected'\n", &[]),
+        ("[panels]\nheading = 'notch'\n", &[]),
+        (
+            "[terminal]\nfont_size = 18\n[bar]\ncpu_warning_percent = 85\n",
+            &[],
+        ),
+        (
+            "\"a\\tb\" = 1\n[terminal]\nfont_sise = 18\n",
+            &["a\tb", "terminal.font_sise"],
+        ),
+        (
+            "[keys]\nrelease = ['Alt+M', 'Alt+W', 'Alt+Q', 'Alt+G']\n",
+            &[],
+        ),
+        ("[keys]\ninput_lock = 'Alt+Shift+P'\n", &[]),
+    ];
+    for (source, unknown) in sources {
         fs::write(&path, source).unwrap();
-        check(&config);
+        check(&config, unknown);
         assert_eq!(fs::read_to_string(&path).unwrap(), source);
         assert_eq!(fs::read_dir(&config).unwrap().count(), 1);
     }
@@ -409,7 +420,7 @@ fn config_check_reports_validation_and_read_failures_as_data() {
         }
         command.output().unwrap()
     };
-    let check = |code: &str, detail: &str, discover: bool| {
+    let check = |code: &str, detail: &str, discover: bool, unknown: &[&str]| {
         let human = run(false, discover);
         let json = run(true, discover);
         assert_eq!(human.status.code(), Some(1), "{human:?}");
@@ -421,7 +432,8 @@ fn config_check_reports_validation_and_read_failures_as_data() {
         assert_eq!(value["error"]["code"], code);
         let diagnostic = value["error"]["detail"].as_str().unwrap();
         assert!(diagnostic.contains(detail), "{value}");
-        assert!(String::from_utf8_lossy(&human.stderr).contains(diagnostic));
+        let warnings = config_check_warnings(&human, &value, unknown);
+        assert!(String::from_utf8_lossy(&human.stderr[warnings..]).contains(diagnostic));
         if discover {
             assert_eq!(value["path"], path.to_str().unwrap());
             assert!(diagnostic.contains(path.to_str().unwrap()), "{value}");
@@ -471,15 +483,21 @@ fn config_check_reports_validation_and_read_failures_as_data() {
         ),
     ] {
         fs::write(&path, source).unwrap();
-        check("invalid-configuration", detail, true);
+        check("invalid-configuration", detail, true, &[]);
         assert_eq!(fs::read_to_string(&path).unwrap(), source);
     }
+    // A typo is reported beside a resolver failure, and not when the typed parse fails.
+    fs::write(&path, "[terminal]\nfont_size = 0\nfont_sise = 18").unwrap();
+    let typo = &["terminal.font_sise"];
+    check("invalid-configuration", "terminal.font_size", true, typo);
+    fs::write(&path, "[terminal]\nfont_size = 'large'\nfont_sise = 18").unwrap();
+    check("invalid-configuration", "font_size", true, &[]);
     fs::write(&path, [0xff]).unwrap();
-    check("unreadable-configuration", "cannot read", true);
+    check("unreadable-configuration", "cannot read", true, &[]);
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
-    check("unreadable-configuration", "cannot read", true);
-    check("unreadable-configuration", "are unset", false);
+    check("unreadable-configuration", "cannot read", true, &[]);
+    check("unreadable-configuration", "are unset", false, &[]);
     assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
     fs::remove_dir_all(root).unwrap();
 }
@@ -506,6 +524,7 @@ fn config_schema_is_complete_offline_and_uses_config_cli_conventions() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(output.stderr.is_empty());
     let schema: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(schema["schema_version"], 1);
     let keys = schema["keys"].as_array().unwrap();
     assert!(!keys.is_empty());
     let mut paths = std::collections::HashSet::new();
@@ -7826,6 +7845,25 @@ fn usage_error(output: &Output, json: bool) {
     }
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+/// `eon config check` reports each `unknown` setting key of the checked file (EON-C9): `json`
+/// lists them raw, and `human`'s stderr begins with one escaped line each, whose length returns.
+fn config_check_warnings(human: &Output, json: &serde_json::Value, unknown: &[&str]) -> usize {
+    let file = json["path"].as_str().unwrap_or_default().escape_debug();
+    let detail = |key: &&str| {
+        let key = key.escape_debug();
+        format!("eon: ignoring unknown setting {key} in {file}")
+    };
+    let expected = unknown
+        .iter()
+        .map(|key| serde_json::json!({"code": "unknown-key", "key": key, "detail": detail(key)}));
+    assert_eq!(json["warnings"], expected.collect::<serde_json::Value>());
+    let lines: String = unknown.iter().map(|key| detail(key) + "\n").collect();
+    let stderr = String::from_utf8_lossy(&human.stderr);
+    assert!(stderr.starts_with(&lines), "{human:?}");
+    assert_eq!(stderr.matches("ignoring unknown").count(), unknown.len());
+    lines.len()
 }
 
 /// A JSON error reply: `code` on stdout, nothing on stderr, and `status` (EON-C10).

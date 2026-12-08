@@ -115,7 +115,7 @@ experimental one may also go without deprecation; an internal one carries no
 promise. Read JSON leniently: ignore fields and values you do not know. The
 compatibility fixture
 `runtime/crates/eon-runtime/testdata/compat/v0.2.0.toml` holds the stable
-surface in the test suite and flake checks.
+surface, and one marked preview pin, in the test suite and flake checks.
 
 | Interface | Tier | Platforms |
 | --- | --- | --- |

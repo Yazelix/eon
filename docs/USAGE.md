@@ -1353,8 +1353,8 @@ line points agents to `eon --skill`.
 | `eon config path` | Create the configuration root and print the full path of its settings file, `config.toml`, which need not exist yet |
 | `eon config dir` | Create and print the configuration root |
 | `eon config defaults [--json]` | Print built-in defaults as commented TOML or a nested JSON object, without reading user configuration |
-| `eon config schema --json` | Describe active configuration keys, types, defaults, bounds, choices and when changes take effect, without reading user configuration |
-| `eon config check [--json]` | Check config.toml for settings Eon would reject, without starting Eon or changing state |
+| `eon config schema --json` | Describe active configuration keys, types, defaults, bounds, choices and when changes take effect, as `keys` beside `schema_version`, without reading user configuration |
+| `eon config check [--json]` | Check config.toml for settings Eon would reject and warn about setting keys it ignores, without starting Eon or changing state |
 | `eon import nova [--from PATH] [--dry-run] [--json]` | Map Nova's `config.toml` into Eon settings that load cleanly. With no Eon `config.toml` it writes one; otherwise, or with `--dry-run`, it prints the TOML to paste and changes nothing. It lists each Nova setting it leaves out with a reason and names Nova's native files without touching them; see [Coming from Nova](#coming-from-nova) |
 | `eon --skill` | Print the `eon` agent skill this build ships, without starting a session or reading configuration |
 | `eon -V`, `eon --version` | Print this build's Eon version as `eon VERSION`, without starting a session or reading configuration |
@@ -1900,8 +1900,8 @@ Editing an example or configuration does not restart an existing Agent popup.
 
 The `code` in an `error` result, such as `unknown-tab`, names the failure more
 precisely. Each stable `--json` reply carries `"schema_version": 1`, except the
-native exports `eon config defaults --json` and `eon config schema --json`
-(versioned later by `eon-nnu42`) and the per-line frames of `eon events --json`.
+native export `eon config defaults --json` and the per-line frames of `eon
+events --json`; the preview `eon config schema --json` carries it too.
 Once a command recognizes `--json`, its failures, invalid arguments included
 (`invalid-arguments`), print `{"schema_version": 1, "error": {"code", "detail"}}`
 on stdout with the status above. Three keep their own error shapes: `eon update`
@@ -1911,13 +1911,15 @@ window's failure as an `error` in its `results`. After editing configuration, ru
 Eon would reject at startup or during later use, using this build's defaults.
 It needs no supervisor and creates no directories; a missing `config.toml` uses
 the defaults. It exits 0 when valid or 1 on a read or validation failure;
-invalid arguments exit 2. `--json` prints `{path, valid, error}` on stdout with
-no stderr: `path` is the absolute file path (null if root discovery failed),
-and `error` is null or `{code, detail}`. `invalid-configuration` means a parser
-or settings error; `unreadable-configuration` means discovery or reading failed.
-Consumers allow additional fields. Success does not mean every key was recognised:
-unknown/ignored settings keep their usual behavior, and this command reports no
-warnings. It does not check availability of external programs, files or services.
+invalid arguments exit 2. `--json` prints `{path, valid, error, warnings}` on
+stdout with no stderr: `path` is the absolute file path (null if root discovery
+failed), and `error` is null or `{code, detail}`. `invalid-configuration` means a
+parser or settings error; `unreadable-configuration` means discovery or reading
+failed. Once every value parses with the right type, each setting key Eon
+ignores, such as a typo, adds a warning without changing the exit status, even
+beside a value Eon then rejects: a line on stderr, or `{code, key, detail}` in
+`warnings` (`code` `unknown-key`). Consumers allow additional fields and warning
+codes. It does not check availability of external programs, files or services.
 
 `eon update --install` exits 0 for installed, unchanged or a human
 decline; 1 for failed checks/builds/selection, invalid configuration or absent

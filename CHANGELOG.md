@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- `eon config check` warns about each setting key Eon ignores, such as a typo:
+  a line on stderr, or `warnings` (`code` `unknown-key`, `key`, `detail`) with
+  `--json`, at an unchanged exit status. `eon config schema --json` carries
+  `"schema_version": 1` beside `keys` (`eon-nnu42`, EON-C9, EON-C44).
 - A terminal whose Orbit marks its launch record and exits before publishing
   it no longer leaves that one-byte record behind, when Orbit has exited by
   the time the failed start is rolled back and Eon acquires the record's

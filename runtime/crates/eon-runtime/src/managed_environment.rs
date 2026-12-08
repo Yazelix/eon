@@ -1056,7 +1056,8 @@ fn schema_keys(defaults: &Defaults) -> Result<Vec<ConfigKey>, String> {
 }
 
 pub(crate) fn print_schema(defaults: &Defaults) -> Result<String, String> {
-    serde_json::to_string_pretty(&serde_json::json!({"keys": schema_keys(defaults)?}))
+    let schema = serde_json::json!({"schema_version": 1, "keys": schema_keys(defaults)?});
+    serde_json::to_string_pretty(&schema)
         .map(|text| text + "\n")
         .map_err(|error| error.to_string())
 }
@@ -2751,15 +2752,30 @@ fn read_config(root: &Path, log: Option<&DiagnosticLog>) -> Result<EonConfig, St
 
 type ConfigurationError = (&'static str, String);
 
+/// An unknown setting key that `eon config check` reports (EON-C9).
+#[derive(Serialize)]
+pub(super) struct ConfigurationWarning {
+    code: &'static str,
+    key: String,
+    pub(super) detail: String,
+}
+
+/// The path, the validation result, and the warnings of a configuration that parsed.
 pub(super) fn check_configuration(
     defaults: &Defaults,
-) -> (Result<PathBuf, String>, Result<(), ConfigurationError>) {
+) -> (
+    Result<PathBuf, String>,
+    Result<(), ConfigurationError>,
+    Vec<ConfigurationWarning>,
+) {
     let (path, config) = read_configuration_for_check();
+    let mut warnings = Vec::new();
     let result = config.and_then(|config| {
-        validate_config(config, path.as_ref().unwrap(), defaults)
-            .map_err(|detail| ("invalid-configuration", detail))
+        let path = path.as_ref().unwrap();
+        warnings.extend(unknown_key_warnings(&config, path));
+        validate_config(config, path, defaults).map_err(|detail| ("invalid-configuration", detail))
     });
-    (path, result)
+    (path, result, warnings)
 }
 
 /// Additional observations from the same parsed configuration used for validation.
@@ -2832,17 +2848,28 @@ fn read_configuration_for_check() -> (
     (path, result)
 }
 
+/// One warning per unknown key of the configuration read from `path`.
+fn unknown_key_warnings(
+    config: &EonConfig,
+    path: &Path,
+) -> impl Iterator<Item = ConfigurationWarning> {
+    let path = path.to_string_lossy().escape_debug().to_string();
+    config.unknown_keys().into_iter().map(move |key| {
+        let detail = format!(
+            "eon: ignoring unknown setting {} in {path}",
+            key.escape_debug()
+        );
+        let code = "unknown-key";
+        ConfigurationWarning { code, key, detail }
+    })
+}
+
 /// One warning per unknown key of the configuration read from `path`,
 /// and per popup it configures on a focus key.
 fn config_warnings(config: &EonConfig, path: &Path) -> Vec<String> {
+    let unknown = unknown_key_warnings(config, path).map(|warning| warning.detail);
     let path = path.to_string_lossy();
     let path = path.escape_debug();
-    let unknown = config.unknown_keys().into_iter().map(|key| {
-        format!(
-            "eon: ignoring unknown setting {} in {path}",
-            key.escape_debug()
-        )
-    });
     let widgets = config
         .bar
         .widgets

@@ -1319,9 +1319,15 @@ names its socket. CLI JSON names a session `session` and a terminal
     with a diagnostic on stderr; a closed pipe retains the validation exit status
     without a diagnostic. Checking configuration does not establish availability
     of external programs, files or services used at runtime. It checks settings
-    Eon would reject at startup or during later use; success does not mean every
-    key was recognised. Unknown/ignored settings retain the parser policy, and
-    this command does not report warnings.
+    Eon would reject at startup or during later use. After a successful typed
+    parse, it reports one warning per unknown setting key, even if a resolver
+    rejects a known value. Root-discovery, read and typed-parse failures yield
+    no warnings. Warnings leave the exit status unchanged.
+    Human mode writes each warning to stderr before any validation error.
+    Each JSON validation report (`path`, `valid`, `error`) includes `warnings`,
+    an array of objects with `code` (`unknown-key`), `key` (the dotted setting
+    name) and `detail` (the human warning, including the file). Consumers allow
+    new warning codes; invalid arguments use EON-C10's error-only envelope.
   - `eon config path` creates the configuration root if it is missing and
     prints the absolute path of the settings file `config.toml` inside it,
     without creating or reading that file. `eon config dir` creates the root
@@ -1623,7 +1629,7 @@ names its socket. CLI JSON names a session `session` and a terminal
   Every stable Eon-owned single-object CLI `--json` reply emitted by this build
   carries integer `"schema_version": 1` at the top level. Excluded from this
   versioned-root rule: native config-tree export (`eon config defaults --json`,
-  EON-C9), `eon config schema --json` (`eon-nnu42`, EON-C44), NDJSON stream frames (`eon events --json`, EON-C39, whose typed
+  EON-C9), NDJSON stream frames (`eon events --json`, EON-C39, whose typed
   `schema_version: 1` frames including pre-snapshot `type: "refusal"` are
   tracked under `eon-z0w0p`), and EON-C11 Routing pass-through of an older live
   generation's recorded `eon` launcher. `eon session registry --json` wraps its
@@ -7543,10 +7549,12 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     pass. Parser acceptance of each pinned flag joins the 1.0 parse corpus
     (`eon-igae.11`). An entry leaves only in the release that removes it under
     the deprecation rule.
+    Preview pins explicitly marked in the fixture (such as `config schema --json`'s
+    `schema_version`) follow preview change rules rather than the 60-day deprecation rule.
 - **Important failures:** A release that fails on, or silently changes the
   meaning of, a configuration that loaded at its floor; deletes migration code
   above its floor; rewrites user configuration without an explicit command;
-  or removes or changes a stable interface or fixture entry in a patch
+  or removes or changes a stable interface or stable fixture entry in a patch
   release or without the deprecation above.
 - **Owner:** Eon owns the promise, the release review against it, each
   release's declared migration floor and the compatibility fixture. Eon
@@ -7569,11 +7577,11 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   prefix: the `eon-runtime` test loads prefixed and unprefixed custom popups,
   and `eon`'s schema test checks each built-in's `popups.<id>.*` rows.
   `eon-bilf4` adds its `[json]` reply keys, checked against their serializers.
+  `eon-nnu42` pins the preview `config schema --json` version the same way.
 - **Open proof:** The durable-state migration corpus, one installed
   skip-version observation (floor release to new release), and one rollback
   observation per minor release. Before v0.2.0, the fixture gains further JSON
-  output (`eon-jp8kd`), `eon events` frames (`eon-z0w0p`) and
-  `config schema --json` version (`eon-nnu42`).
+  output (`eon-jp8kd`) and `eon events` frames (`eon-z0w0p`).
 
 ## EON-C38 — Persistent workspace identity and host registry
 
@@ -9853,11 +9861,17 @@ reference to existing pane creation, not by the unapproved targeting beads.
   Lucca's auto-decide delegation): fixed choices plus machine-readable
   parameterized array elements; schema status remains Candidate.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: eleven fixed Bar widget names.
+  Amended on 2026-12-07 (approved by Lucca) by `eon-nnu42`. Owner: Lucca,
+  2026-12-06, pre-beta breaking-change audit `eon-g2x6p` SHOULD #8.
+  Editors and agents can identify the schema format and find ignored keys in
+  offline checks (EON-C9). Net LOC (measured): 31 production Rust, 40 test
+  Rust plus 1 fixture line, and 24 documentation lines.
 - **Consumer:** Agents and Eon's future Ratconfig host inspecting/editing
   configuration without duplicating Runtime's metadata or validation.
 - **Trigger:** `eon config schema --json`; later explicit get/set/unset of a
   named key.
-- **Result — schema (Candidate):** `eon config schema --json` prints one JSON object with
+- **Result — schema (Candidate, preview metadata):** `eon config schema --json`
+  prints one JSON object with integer `schema_version` equal to `1` and
   `keys`, an array of row objects for this build's active configuration keys
   only. Deprecated and removed names are absent. Each built-in popup field has
   a concrete path; exactly five `popups.<id>.<field>` paths describe custom
@@ -9930,9 +9944,11 @@ reference to existing pane creation, not by the unapproved targeting beads.
   human-readable rules. The command reads no user configuration, creates no
   directories,
   contacts no supervisor and starts no children; broken config still works.
-  Success exits 0 with JSON stdout and no stderr. Invalid arguments exit 2.
-  Serialization or stdout write failures exit 1 with a diagnostic on stderr;
-  a closed pipe exits 0 with no stderr, through `write_stdout`.
+  Success exits 0 with JSON stdout and no stderr. Invalid arguments exit 2 and
+  serialization failures exit 1, following EON-C10's CLI error rules.
+  Stdout write failures exit 1 with a diagnostic on stderr. For successful
+  schema output, a closed pipe exits 0 with no stderr, through `write_stdout`
+  (invalid arguments and serialization failures preserve exit 2 and exit 1).
 - **Result — named-key editing (Planned):** get reads one named key. Set/unset are the
   only configuration-writing triggers in this contract: change only that key,
   preserve unrelated text/comments, validate the whole candidate through Runtime

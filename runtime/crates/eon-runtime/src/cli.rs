@@ -1364,7 +1364,7 @@ fn print_config_path(file: bool) -> Result<i32, String> {
 }
 
 fn check_configuration(inputs: &Inputs, json: bool) -> Result<i32, String> {
-    let (path, result) = managed_environment::check_configuration(&inputs.defaults);
+    let (path, result, warnings) = managed_environment::check_configuration(&inputs.defaults);
     let valid = result.is_ok();
     if json {
         let error = result
@@ -1375,9 +1375,13 @@ fn check_configuration(inputs: &Inputs, json: bool) -> Result<i32, String> {
             "path": path.as_ref().ok().map(|path| path.to_string_lossy()),
             "valid": valid,
             "error": error,
+            "warnings": warnings,
         });
         write_stdout(format!("{output}\n"))?;
     } else {
+        for warning in warnings {
+            let _ = writeln!(std::io::stderr(), "{}", warning.detail);
+        }
         result.map_err(|(_, detail)| detail)?;
         write_stdout(format!("Valid Eon configuration: {}\n", path?.display()))?;
     }
@@ -4775,6 +4779,8 @@ mod tests {
             serde_json::from_str(&managed_environment::print_schema(&defaults).unwrap()).unwrap();
         let paths = schema["keys"].as_array().unwrap();
         let config = &fixture["config"];
+        let version = config["schema_version"].as_integer().unwrap();
+        assert_eq!(schema["schema_version"].as_i64(), Some(version));
         for key in config["keys"].as_array().unwrap() {
             let present = paths
                 .iter()

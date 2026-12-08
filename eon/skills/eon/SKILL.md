@@ -317,25 +317,25 @@ windows the person asked about.
 ## Check configuration after edits
 
 Use `eon config schema --json` to discover this build's active configuration
-keys, types, defaults, bounds, choices and when changes take effect. Concrete
-popup paths describe built-ins; `popups.<id>.*` describes custom popups, whose
-IDs start with `user-` (at most 16 enabled). Respect
-`eon_owned` and `required`. Paths are unique; allow any row order, extra fields
-and new values. The command works with broken configuration and changes no
-state. Treat `rules` as human guidance; Runtime owns validation.
+keys, types, defaults, bounds, choices and when changes take effect: `keys`
+beside `schema_version` (1). Concrete popup paths describe built-ins;
+`popups.<id>.*` describes custom popups, whose IDs start with `user-` (at most
+16 enabled). Respect `eon_owned` and `required`. Paths are unique; allow any row
+order, extra fields and new values. The command works with broken configuration
+and changes no state. Treat `rules` as human guidance; Runtime owns validation.
 
 After editing Eon's `config.toml`, run `eon config check --json` before calling
 the edit done. It checks settings Eon would reject at startup or during later
-use without a running supervisor or state changes. Read `path`, `valid` and
-`error`: `error` is null on success or `{code, detail}` on failure.
+use without a running supervisor or state changes. Read `path`, `valid`, `error`
+and `warnings`: `error` is null on success or `{code, detail}` on failure.
 `invalid-configuration` identifies a parser or settings error;
 `unreadable-configuration` identifies discovery or read failure, with `path`
 null only if root discovery failed. Fix the reported error and check again.
 Exit 0 means valid, 1 means checking failed, and 2 means invalid arguments.
-A missing file uses this build's defaults. Success does not mean every key was
-recognised: unknown/ignored settings retain their usual behavior and this command
-reports no warnings. It does not check availability of external programs, files
-or services. Allow additional JSON fields.
+A missing file uses this build's defaults. Read `warnings` even at exit 0: each
+`{code, key, detail}` with `code` `unknown-key` names a setting key Eon ignores,
+usually a typo to fix. It does not check availability of external programs,
+files or services. Allow additional JSON fields and warning codes.
 
 To bring over a Nova setup, run `eon import nova --dry-run --json` first: read
 `mapped`, `unmapped` (each with a `reason`) and `toml`. Without `--dry-run` it
@@ -377,7 +377,7 @@ version it finds.
 | 130 | Interrupted with Ctrl+C |
 
 Every stable `--json` reply carries `"schema_version": 1`; `eon window stop
---json` lists its `windows`. `eon config defaults|schema --json` and `eon events`
+--json` lists its `windows`. `eon config defaults --json` and `eon events`
 frames are unversioned; `eon update` and `eon tutor` errors carry `message`,
 not `detail`, and a bulk Stop nests each window's `error` in its `results`. With `--json`, failures, invalid arguments
 included (`invalid-arguments`), print `error` on stdout.
