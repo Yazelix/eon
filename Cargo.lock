@@ -963,6 +963,8 @@ dependencies = [
 name = "eon-runtime"
 version = "0.1.0"
 dependencies = [
+ "async-io",
+ "async-trait",
  "eon-process",
  "eon-test-support",
  "eon-workspace-protocol",

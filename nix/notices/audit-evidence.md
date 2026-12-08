@@ -54,6 +54,52 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Notification session-bus descriptor receive (eon-2abtu)
+
+For `eon-2abtu` over `1aed72e8`, the Linux Runtime declares its existing
+`async-io 2.6.0` and `async-trait 0.1.91` transitive dependencies directly.
+The lockfile adds their two edges under `eon-runtime` with the same package
+versions, sources and checksums.
+
+Inspected the realized input
+`/nix/store/hn5w096ps2d40k6np3874r1rgs16rd1r-eon-archive-notice-input.json`
+from `96147986` (tree `e3150f97c470d5a971b7fa073fd14204851a707b`).
+For Eon, Orbit, and Venus, `inspect-audit` used each report's context, lock,
+runtime and native inventories and the producer's real binary directory.
+`cmp` reproduced every candidate `graph.json` byte for byte. Repeating
+inspection with `git show 1aed72e8:Cargo.lock` restored each previously
+accepted SHA-256 exactly.
+
+| Producer | Previous context SHA-256 | Candidate context SHA-256 |
+| --- | --- | --- |
+| Eon | `7b55ba4fa085546f68ef505757fd6810b33de3d2c10db131bc1e3ae666d10440` | `0971b7379159eaf10977841193cd0d6ba1429988f9a215c3ccab206cd4a74a55` |
+| Orbit | `d5906415d6bfa34b64f65ef450ae968bdbaa0db3164e9d4e3125c3873bec3391` | `26d4ba155a7b4c78ffd7b3da8bc0460020e4b7e8c69fd6f41990857d61aa3744` |
+| Venus | `7354a6a913c5f9aaaad7a1589331b643b783efc08122198a8615b92de38dfb12` | `8004b5db09e39c658cc9fe33db0ef8de3549001e11a346abd8b63c62e4268836` |
+
+For all three graphs, `schema` and `context` are identical, including the
+target, build flags and toolchain. `lock` gains the two dependency names.
+`runtime`, `native` (including selected features) and `audits` are identical.
+The `shipped` and `missing` observation sets also match. The exact
+`x86_64-unknown-linux-gnu` inventories retain 84 runtime / 100 normal-build
+entries for Eon, 9 / 17 for Orbit and 257 / 296 for Venus. Every host exception
+remains in the normal/build inventory only, and both inventories exclude
+every unselected exception. The individual producer build logs show no
+compilation of an unselected identity. The shared workspace dependency build
+covers multiple roots and cannot attribute compiled crates to one producer.
+
+- Eon observation
+  `/nix/store/b2xhlalcjhnacc1n7zdl80kxr2d770f0-eon-cargo-notices-0.1.29/audit/observation.json`.
+- Orbit observation
+  `/nix/store/1zqn95b1gd7ilndpm1hwm6kqar1wc16i-orbit-cargo-notices-0.1.0/audit/observation.json`.
+- Venus observation
+  `/nix/store/mxj2l3shk3zvgvn2amn3vwnqf1zydx9l-venus-cargo-notices-0.1.0/audit/observation.json`.
+
+`archive-notices propose-audit-renewal` exited 0 against the realized
+input. The proposal parses JSON-equal to `audit-exceptions.json`. It renews
+only the digests above and retains Eon's 12 host / 2 unselected, Orbit's
+6 / 1, and Venus's 20 / 10 exact exception identities. Existing license
+decisions apply.
+
 ### Root-patched Rune `wgpu-hal` (eon-yp6vg.95)
 
 For `eon-yp6vg.95` over `af6257e0`, the root `[patch.crates-io]` takes

@@ -387,10 +387,19 @@ mod linux {
         NoticeWindow, Notification, SERVICE, Signal, Sound,
     };
     use crate::{AttentionNotifications, diagnostics::DiagnosticLog};
+    use async_io::Async;
+    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, recvmsg};
     use std::{
         cell::Cell,
         collections::HashMap,
         future::Future,
+        io::{self, IoSliceMut},
+        mem::MaybeUninit,
+        os::{
+            fd::{AsFd, BorrowedFd, OwnedFd},
+            linux::net::SocketAddrExt,
+            unix::net::{SocketAddr, UnixStream},
+        },
         pin::pin,
         sync::{
             Arc, Mutex, MutexGuard,
@@ -402,8 +411,13 @@ mod linux {
         time::Duration,
     };
     use zbus::{
-        Message,
+        Address, Message,
+        address::transport::{Transport, UnixSocket},
         blocking::{Connection, MessageIterator},
+        connection::{
+            Builder,
+            socket::{ReadHalf, Split, WriteHalf},
+        },
         message::Type,
         zvariant::Value,
     };
@@ -970,9 +984,10 @@ mod linux {
         reader: BusReader,
     }
 
-    /// zbus 5.19 receives ancillary descriptors without MSG_CMSG_CLOEXEC.
-    /// Drive its executor here so Commit can exclude all socket reads
-    /// during audit and exec and keep the connection for rollback.
+    /// Drives the connection's executor here so Update Commit can exclude
+    /// all socket reads during its audit and exec and keep the connection
+    /// for rollback. Receives are close-on-exec at the source
+    /// ([`CloexecReader`]).
     struct BusReader {
         stopped: Arc<Mutex<bool>>,
         worker: thread::JoinHandle<()>,
@@ -1029,18 +1044,16 @@ mod linux {
         /// returns. A server that never answers fails a call after D-Bus's
         /// usual 25-second timeout and holds only the worker.
         fn connect(application_id: &str, inputs: InputSender) -> zbus::Result<Box<dyn Server>> {
-            let builder =
-                zbus::connection::Builder::session()?.method_timeout(Duration::from_secs(25));
-            Ok(Box::new(Self::connect_on(builder, application_id, inputs)?))
+            let connection = open(Address::session()?, Duration::from_secs(25))?;
+            let bus = Self::connect_on(connection, application_id, inputs)?;
+            Ok(Box::new(bus))
         }
 
         fn connect_on(
-            builder: zbus::connection::Builder<'_>,
+            connection: zbus::Connection,
             application_id: &str,
             inputs: InputSender,
         ) -> zbus::Result<Self> {
-            let connection = builder.internal_executor(false).build();
-            let connection = zbus::block_on(connection)?;
             let reader = BusReader::start(connection.clone())
                 .map_err(|error| zbus::Error::Failure(error.to_string()))?;
             let connection = Connection::from(connection);
@@ -1084,6 +1097,118 @@ mod linux {
                     detail: error.to_string(),
                 })
         }
+    }
+
+    /// Connects to the bus at `address` with zbus's executor left to
+    /// [`BusReader`]. An `ibus:` address resolves one level, as zbus's own
+    /// does, and a GUID the address names must match the server's.
+    fn open(address: Address, timeout: Duration) -> zbus::Result<zbus::Connection> {
+        let address = match address.transport() {
+            Transport::Ibus(_) => ibus_address()?,
+            _ => address,
+        };
+        let builder = bus_builder(&address)?
+            .method_timeout(timeout)
+            .internal_executor(false);
+        let connection = zbus::block_on(builder.build())?;
+        match address.guid() {
+            Some(guid) if connection.server_guid() != guid => Err(zbus::Error::Handshake(format!(
+                "Server GUID mismatch: expected {guid}, got {}",
+                connection.server_guid()
+            ))),
+            _ => Ok(connection),
+        }
+    }
+
+    /// The address `ibus address` prints, as zbus 5.19's private resolver
+    /// takes it.
+    fn ibus_address() -> zbus::Result<Address> {
+        let output = std::process::Command::new("ibus").arg("address").output()?;
+        if !output.status.success() {
+            return Err(zbus::Error::Address(format!("ibus: {}", output.status)));
+        }
+        let address =
+            String::from_utf8(output.stdout).map_err(|e| zbus::Error::Address(e.to_string()));
+        address?.trim().parse()
+    }
+
+    /// Unix sockets read through [`CloexecReader`]. TCP and `unixexec`'s
+    /// stdio pipes cannot carry descriptors, so zbus keeps them. Every other
+    /// transport, including one a later zbus adds, is refused.
+    fn bus_builder(address: &Address) -> zbus::Result<Builder<'static>> {
+        let socket = match address.transport() {
+            Transport::Unix(unix) => match unix.path() {
+                UnixSocket::File(path) => SocketAddr::from_pathname(path)?,
+                UnixSocket::Abstract(name) => {
+                    SocketAddr::from_abstract_name(name.as_encoded_bytes())?
+                }
+                _ => return Err(zbus::Error::Unsupported),
+            },
+            Transport::Tcp(_) | Transport::Unixexec(_) => return Builder::address(address.clone()),
+            _ => return Err(zbus::Error::Unsupported),
+        };
+        let stream = UnixStream::connect_addr(&socket)
+            .map_err(|error| zbus::Error::Connection(Arc::new(error), address.clone()))?;
+        let stream = Arc::new(Async::new(stream)?);
+        let read: Box<dyn ReadHalf> = Box::new(CloexecReader(Arc::clone(&stream)));
+        let write: Box<dyn WriteHalf> = Box::new(stream);
+        Ok(Builder::socket(Split::new(read, write)))
+    }
+
+    /// zbus 5.19 and 6.5 receive SCM_RIGHTS with empty flags: a child spawned
+    /// before zbus drops the message inherits its descriptors. This read half
+    /// receives with MSG_CMSG_CLOEXEC, as sd-bus and libdbus do, and zbus
+    /// keeps the rest. Delete it once the pinned zbus does the same.
+    #[derive(Debug)]
+    struct CloexecReader(Arc<Async<UnixStream>>);
+
+    #[async_trait::async_trait]
+    impl ReadHalf for CloexecReader {
+        async fn recvmsg(&mut self, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
+            self.0
+                .read_with(|stream| receive(stream.as_fd(), buf))
+                .await
+        }
+
+        fn can_pass_unix_fd(&self) -> bool {
+            true
+        }
+    }
+
+    /// zbus's `fd_recvmsg` with MSG_CMSG_CLOEXEC. It fails on MSG_CTRUNC, as
+    /// the kernel then has dropped descriptors that the message counts.
+    fn receive(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
+        /// zbus's `FDS_MAX`.
+        const MAX_DESCRIPTORS: usize = 1024;
+        let invalid = |detail| io::Error::new(io::ErrorKind::InvalidData, detail);
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_DESCRIPTORS))];
+        let mut ancillary = RecvAncillaryBuffer::new(&mut space);
+        let mut iov = [IoSliceMut::new(buf)];
+        let received = loop {
+            match recvmsg(fd, &mut iov, &mut ancillary, RecvFlags::CMSG_CLOEXEC) {
+                Err(rustix::io::Errno::INTR) => {}
+                result => break result?,
+            }
+        };
+        // Own every installed descriptor before any error returns.
+        let (mut fds, mut unexpected) = (Vec::new(), false);
+        for message in ancillary.drain() {
+            match message {
+                RecvAncillaryMessage::ScmRights(rights) => fds.extend(rights),
+                RecvAncillaryMessage::ScmCredentials(_) => {}
+                _ => unexpected = true,
+            }
+        }
+        if unexpected {
+            return Err(invalid("unexpected ancillary message"));
+        }
+        if received.flags.contains(ReturnFlags::CTRUNC) {
+            return Err(invalid("the kernel truncated the received descriptors"));
+        }
+        if received.bytes == 0 {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        Ok((received.bytes, fds))
     }
 
     /// The reply's body and the unique name that sent it.
@@ -1493,7 +1618,9 @@ mod linux {
 
         #[test]
         fn update_park_stops_and_resumes_the_real_notification_bus_reader() {
-            use std::{fs, os::unix::net::UnixStream, process::Stdio};
+            use std::{
+                fs, os::unix::fs::PermissionsExt, os::unix::net::UnixStream, process::Stdio,
+            };
 
             const BUS_ADDRESS: &str = "EON_TEST_PRIVATE_NOTIFICATION_BUS";
             if let Ok(address) = std::env::var(BUS_ADDRESS) {
@@ -1503,21 +1630,31 @@ mod linux {
             let root = crate::supervisor::temporary_directory();
             let socket = root.join("bus");
             let address = format!("unix:path={}", socket.display());
+            let abstract_address = format!("unix:abstract={}", root.join("abstract").display());
+            // The re-exec'd child resolves `ibus:` to the abstract socket here.
+            let bin = root.join("bin");
+            fs::create_dir(&bin).unwrap();
+            let ibus = format!("#!/bin/sh\necho '{abstract_address}'\n");
+            fs::write(bin.join("ibus"), ibus).unwrap();
+            fs::set_permissions(bin.join("ibus"), fs::Permissions::from_mode(0o755)).unwrap();
+            let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
             let config = root.join("dbus.conf");
             // Use an isolated bus with no activation directories or host services.
             fs::write(
                 &config,
-                "<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>
-                 <auth>EXTERNAL</auth><policy context='default'>
-                 <allow send_destination='*'/><allow receive_sender='*'/><allow own='*'/>
-                 </policy></busconfig>",
+                format!(
+                    "<busconfig><type>session</type>
+                     <listen>{address}</listen><listen>{abstract_address}</listen>
+                     <auth>EXTERNAL</auth><policy context='default'>
+                     <allow send_destination='*'/><allow receive_sender='*'/><allow own='*'/>
+                     </policy></busconfig>"
+                ),
             )
             .unwrap();
             let mut daemon = PrivateBus {
                 child: std::process::Command::new("dbus-daemon")
                     .arg("--nofork")
                     .arg(format!("--config-file={}", config.display()))
-                    .arg(format!("--address={address}"))
                     .stdin(Stdio::null())
                     .spawn()
                     .unwrap(),
@@ -1542,6 +1679,7 @@ mod linux {
                     "--nocapture",
                 ])
                 .env(BUS_ADDRESS, address)
+                .env("PATH", path)
                 .stdin(Stdio::null())
                 .spawn()
                 .unwrap();
@@ -1578,10 +1716,10 @@ mod linux {
                 notify: true,
                 notify_names: true,
             });
+            let production = address.clone();
             notices.connect = Arc::new(move |application_id, inputs| {
-                let builder =
-                    zbus::connection::Builder::address(address.as_str())?.method_timeout(WAIT);
-                let bus = DBus::connect_on(builder, application_id, inputs)?;
+                let connection = open(production.parse()?, WAIT)?;
+                let bus = DBus::connect_on(connection, application_id, inputs)?;
                 client_tx.send(bus.connection.clone()).unwrap();
                 Ok(Box::new(bus))
             });
@@ -1614,6 +1752,19 @@ mod linux {
             notices.close();
             expect_call(BusCall::Close(1));
 
+            check_received_descriptor(&client, &server);
+            let guid = client.server_guid().to_owned();
+            let other = "0".repeat(32);
+            assert_ne!(guid, other);
+            let open_with = |guid: &str| open(format!("{address},guid={guid}").parse()?, WAIT);
+            assert!(open_with(&guid).is_ok());
+            assert!(matches!(open_with(&other), Err(zbus::Error::Handshake(_))));
+            // `open` leaves zbus's executor to a `BusReader`.
+            let ibus = Connection::from(open("ibus:".parse().unwrap(), WAIT).unwrap());
+            let reader = BusReader::start(ibus.inner().clone()).unwrap();
+            check_received_descriptor(&ibus, &server);
+            drop(reader);
+
             let park = notices.park().unwrap();
             assert!(park.ready.as_ref().unwrap().recv_timeout(WAIT).unwrap());
             let (reply, received) = mpsc::channel();
@@ -1645,6 +1796,78 @@ mod linux {
             );
             expect_call(BusCall::Notify(0, Vec::new()));
             notices.close_and_wait(WAIT);
+        }
+
+        /// Sends `client` a pipe descriptor from the service and checks the
+        /// one `recvmsg` installed while its message holds it: same pipe,
+        /// close-on-exec, and absent from an ordinary child spawned meanwhile.
+        fn check_received_descriptor(client: &Connection, server: &Connection) {
+            use rustix::io::{FdFlags, fcntl_getfd};
+            use std::{fs, io::Read, io::Write, os::unix::fs::MetadataExt, process::Stdio};
+
+            let identity = |fd: BorrowedFd<'_>| {
+                let stat = rustix::fs::fstat(fd).unwrap();
+                (stat.st_dev, stat.st_ino)
+            };
+            // Subscribed before the send, so the signal cannot pass it by.
+            let messages = MessageIterator::from(client);
+            let (pipe, _writer) = std::io::pipe().unwrap();
+            let destination = client.unique_name().map(|name| name.as_str());
+            let body = zbus::zvariant::Fd::from(&pipe);
+            server
+                .emit_signal(
+                    destination,
+                    "/eon/test",
+                    "org.eon.Test",
+                    "Descriptor",
+                    &body,
+                )
+                .unwrap();
+            let descriptor = |m: &Message| m.header().member().is_some_and(|m| m == "Descriptor");
+            let message = messages.map(Result::unwrap).find(descriptor).unwrap();
+            let received = message.data().fds()[0].as_fd();
+            assert_eq!(identity(received), identity(pipe.as_fd()));
+
+            let mut child = std::process::Command::new("cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut input = child.stdin.take().unwrap();
+            // A byte back means `cat` runs, past exec, whatever spawn path std took.
+            input.write_all(b"x").unwrap();
+            child.stdout.take().unwrap().read_exact(&mut [0]).unwrap();
+            let inherited: Vec<_> = fs::read_dir(format!("/proc/{}/fd", child.id()))
+                .unwrap()
+                .map(|fd| fs::metadata(fd.unwrap().path()).unwrap())
+                .map(|fd| (fd.dev(), fd.ino()))
+                .collect();
+            assert!(inherited.contains(&identity(input.as_fd())));
+            assert!(
+                !inherited.contains(&identity(received)),
+                "an ordinary child inherited the received descriptor"
+            );
+            assert!(fcntl_getfd(received).unwrap().contains(FdFlags::CLOEXEC));
+            drop(input);
+            assert!(child.wait().unwrap().success());
+        }
+
+        #[test]
+        fn session_bus_refuses_transports_that_bypass_the_cloexec_reader() {
+            for (address, reaches_zbus) in [
+                ("unix:dir=/eon-test", false),
+                ("unix:tmpdir=/eon-test", false),
+                ("ibus:", false),
+                ("tcp:host=localhost,port=1", true),
+                ("nonce-tcp:host=localhost,port=1,noncefile=/eon-test", true),
+                ("unixexec:path=/bin/true", true),
+            ] {
+                match bus_builder(&address.parse().unwrap()) {
+                    Ok(_) => assert!(reaches_zbus, "{address} must be refused"),
+                    Err(zbus::Error::Unsupported) => assert!(!reaches_zbus, "{address} refused"),
+                    Err(error) => panic!("{address}: {error}"),
+                }
+            }
         }
 
         #[test]
