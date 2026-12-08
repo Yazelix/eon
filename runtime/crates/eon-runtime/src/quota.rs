@@ -2020,7 +2020,7 @@ mod tests {
         drop(quotas);
     }
 
-    /// Virtual time for the provider workers of one `Quotas`: it moves only when a test calls
+    /// Virtual time for the provider workers of a test: it moves only when a test calls
     /// `advance_to`, and `settle` returns once every worker has evaluated its schedule at the
     /// current time and parked, so no read can start until the next advance.
     pub(super) struct ManualClock {
@@ -2036,7 +2036,7 @@ mod tests {
     }
 
     impl ManualClock {
-        fn starting_at(now: u64) -> Arc<Self> {
+        pub(super) fn starting_at(now: u64) -> Arc<Self> {
             Arc::new(Self {
                 state: Mutex::new(ManualState {
                     now,
@@ -2113,7 +2113,7 @@ mod tests {
         }
 
         /// Waits until every live worker is parked past the current time.
-        fn settle(&self) {
+        pub(super) fn settle(&self) {
             let deadline = Instant::now() + Duration::from_secs(30);
             let mut state = self.lock();
             loop {
@@ -2182,7 +2182,7 @@ mod tests {
     }
 
     /// The manual clock's start, in milliseconds.
-    const T0: u64 = NOW * 1000;
+    pub(super) const T0: u64 = NOW * 1000;
 
     #[test]
     fn update_resume_floor_uses_local_time_and_leaves_unusable_schedules_untouched() {
@@ -2248,20 +2248,19 @@ mod tests {
         drop(quotas);
     }
 
-    /// Advances to each `(seconds after T0, Claude reads, Codex reads)` and checks the counts
-    /// once every worker has settled there.
-    fn expect_reads(
+    pub(super) fn count_reads(path: &Path) -> usize {
+        fs::read_to_string(path).unwrap().lines().count()
+    }
+
+    /// Checks the counts at each offset in seconds after T0, once every worker has settled.
+    pub(super) fn expect_reads<T: PartialEq + std::fmt::Debug>(
         clock: &ManualClock,
-        reads: &impl Fn() -> (usize, usize),
-        steps: &[(u64, usize, usize)],
+        reads: &impl Fn() -> T,
+        steps: &[(u64, T)],
     ) {
-        for &(at, claude, codex) in steps {
+        for (at, expected) in steps {
             clock.advance_to(T0 + at * 1000);
-            assert_eq!(
-                reads(),
-                (claude, codex),
-                "(Claude, Codex) reads at T0+{at} s"
-            );
+            assert_eq!(&reads(), expected, "reads at T0+{at} s");
         }
     }
 
@@ -2293,20 +2292,20 @@ mod tests {
                 &clock,
                 &reads,
                 &[
-                    (59, 1, 1),
-                    (60, 1, 2),
-                    (120, 1, 3),
-                    (299, 1, 4),
-                    (360, 2, 5),
-                    (2159, 2, 6),
-                    (2160, 3, 6),
-                    (5759, 3, 7),
-                    (5760, 4, 7),
+                    (59, (1, 1)),
+                    (60, (1, 2)),
+                    (120, (1, 3)),
+                    (299, (1, 4)),
+                    (360, (2, 5)),
+                    (2159, (2, 6)),
+                    (2160, (3, 6)),
+                    (5759, (3, 7)),
+                    (5760, (4, 7)),
                 ],
             );
             // With every chip hidden, nothing is read, though Codex is due.
             quotas.show(&[]);
-            expect_reads(&clock, &reads, &[(9360, 4, 7)]);
+            expect_reads(&clock, &reads, &[(9360, (4, 7))]);
             // Shown again, Codex is due; Claude still waits 24 intervals from its last read.
             quotas.show(&widgets);
             clock.settle();
@@ -2333,134 +2332,72 @@ mod tests {
         assert_eq!(reads(), (1, 1));
         assert_eq!(quotas.claude.failure().unwrap().reason, Failure::ExitStatus);
         assert!(quotas.codex.failure().is_none());
-        expect_reads(&clock, &reads, &[(299, 1, 2), (300, 2, 2)]);
+        expect_reads(&clock, &reads, &[(299, (1, 2)), (300, (2, 2))]);
         // Switched from the 5h to the 7d chip while hidden, Claude still waits 300 s from its
         // last read.
         quotas.show(&["codex_quota_5h"].map(String::from));
-        expect_reads(&clock, &reads, &[(359, 2, 3)]);
+        expect_reads(&clock, &reads, &[(359, (2, 3))]);
         quotas.show(&["codex_quota_5h", "claude_quota_7d"].map(String::from));
-        expect_reads(&clock, &reads, &[(359, 2, 3), (599, 2, 4), (600, 3, 4)]);
+        expect_reads(
+            &clock,
+            &reads,
+            &[(359, (2, 3)), (599, (2, 4)), (600, (3, 4))],
+        );
         drop(quotas);
     }
 
     #[test]
     fn claude_is_read_once_across_supervisors_and_backs_off_after_provider_errors() {
         let root = TempDir::private();
-        let program = root.join("backend");
         let mode = root.join("mode");
         let calls = root.join("calls");
         let store = root.join("quota");
         fs::write(&mode, "ok").unwrap();
         let (fixture, _) = fresh("claude");
-        script(
-            &program,
+        logging_backend(
+            &root,
             &format!(
-                "[ \"$3\" = claude ] || exit 1\nmode=$(cat '{}')\n: > '{}'/\"$mode.$$\"\nprintf '%s %s\\n' \"$mode\" \"$$\" >> '{}'\nif [ \"$mode\" = error ]; then\nprintf '%s' '[{{\"provider\":\"claude\",\"source\":\"oauth\",\"error\":{{\"code\":3,\"message\":\"Claude OAuth usage endpoint is rate limited by Anthropic right now.\",\"kind\":\"provider\"}}}}]'\nexit 3\nfi\nprintf '%s' '{}'",
+                "[ \"$3\" = claude ] || exit 1\nif [ \"$(cat '{}')\" = error ]; then\nprintf '%s' '[{{\"provider\":\"claude\",\"source\":\"oauth\",\"error\":{{\"code\":3,\"message\":\"Claude OAuth usage endpoint is rate limited by Anthropic right now.\",\"kind\":\"provider\"}}}}]'\nexit 3\nfi\nprintf '%s' '{fixture}'",
                 mode.display(),
-                root.display(),
-                calls.display(),
-                fixture
             ),
         );
-        let unit = Duration::from_millis(2);
+        let clock = ManualClock::starting_at(T0);
         let quotas = (0..3)
             .map(|_| {
-                Quotas::start_every(
-                    &program,
-                    unit,
+                Quotas::start_with_clock(
+                    &root.join("backend"),
+                    Path::new("/absent/agy"),
+                    UNIT,
                     Some(store.clone()),
                     &["claude_quota_5h"].map(String::from),
+                    Clock::Manual(Arc::clone(&clock)),
+                    false,
                 )
             })
             .collect::<Vec<_>>();
-        let starts = || {
-            fs::read_to_string(&calls)
-                .unwrap_or_default()
-                .lines()
-                .map(|line| {
-                    let (mode, pid) = line.split_once(' ').unwrap();
-                    (
-                        mode.to_owned(),
-                        fs::metadata(root.join(format!("{mode}.{pid}")))
-                            .unwrap()
-                            .modified()
-                            .unwrap(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        let wait = |condition: &dyn Fn() -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(12);
-            while !condition() && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(5));
-            }
-            assert!(condition(), "calls: {:?}", starts());
-        };
-        wait(&|| !starts().is_empty());
-        thread::sleep(unit * 750);
-        assert!((2..=3).contains(&starts().len()), "calls: {:?}", starts());
-        wait(&|| quotas.iter().all(|q| q.claude.snapshot().is_some()));
-        fs::write(&mode, "error").unwrap();
-        wait(&|| {
-            quotas.iter().all(|q| {
-                q.claude
-                    .failure()
-                    .is_some_and(|f| f.reason == Failure::ProviderError)
-            })
-        });
-        // `record_read` pins each delay (claude_schedule_preserves_reasons_bounds_and_backoff);
-        // here the supervisors share them: one soon retry, then a backoff.
-        wait(&|| starts().iter().filter(|(mode, _)| mode == "error").count() >= 2);
-        fs::write(&mode, "ok").unwrap();
-        wait(&|| {
-            let calls = starts();
-            calls.last().is_some_and(|(mode, _)| mode == "ok")
-                && quotas.iter().all(|q| q.claude.failure().is_none())
-        });
-        let calls = starts();
-        let errors = calls
-            .iter()
-            .enumerate()
-            .filter(|(_, (mode, _))| mode == "error")
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>();
-        assert_eq!(errors.len(), 2, "{calls:?}");
-        let retry = calls[errors[1]]
-            .1
-            .duration_since(calls[errors[0]].1)
-            .unwrap();
-        // One interval plus jitter (at most 360 units), with room for a loaded machine; the
-        // backoff is 1800.
-        assert!(
-            retry >= unit * 300 && retry < unit * 1200,
-            "first retry: {retry:?}"
-        );
-        let recovered = errors[1] + 1;
-        assert!(
-            calls[recovered]
-                .1
-                .duration_since(calls[errors[1]].1)
-                .unwrap()
-                >= unit * 1800
-        );
-        wait(&|| starts().len() > recovered + 1);
-        let calls = starts();
-        assert!(
-            calls
-                .windows(2)
-                .all(|pair| pair[1].1.duration_since(pair[0].1).unwrap() >= unit * 300),
-            "read starts: {calls:?}"
-        );
-        let gap = calls[recovered + 1]
-            .1
-            .duration_since(calls[recovered].1)
-            .unwrap();
-        assert!(
-            gap >= unit * 300 && gap < unit * 1800,
-            "recovered gap: {gap:?}"
-        );
+        let reads = || count_reads(&calls);
+        expect_reads(&clock, &reads, &[(0, 1), (10, 1)]);
         assert!(quotas.iter().all(|q| q.claude.snapshot().is_some()));
-        drop(quotas);
+        expect_reads(&clock, &reads, &[(299, 1), (300, 2)]);
+
+        fs::write(&mode, "error").unwrap();
+        // Peers may need one more 10 s poll to see a completed read.
+        expect_reads(&clock, &reads, &[(599, 2), (600, 3), (610, 3)]);
+        assert!(quotas.iter().all(|q| {
+            q.claude
+                .failure()
+                .is_some_and(|f| f.reason == Failure::ProviderError)
+        }));
+        expect_reads(&clock, &reads, &[(899, 3), (960, 4)]);
+
+        fs::write(&mode, "ok").unwrap();
+        expect_reads(&clock, &reads, &[(2759, 4), (2760, 5), (2770, 5)]);
+        assert!(
+            quotas
+                .iter()
+                .all(|q| q.claude.failure().is_none() && q.claude.snapshot().is_some())
+        );
+        expect_reads(&clock, &reads, &[(3059, 5), (3060, 6)]);
     }
 
     #[test]

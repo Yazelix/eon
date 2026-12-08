@@ -1,5 +1,5 @@
 use super::{
-    tests::{quota_snapshot as snapshot, script},
+    tests::{ManualClock, T0, count_reads, expect_reads, quota_snapshot as snapshot, script},
     *,
 };
 use crate::test_support::{TempDir, wait_until};
@@ -54,6 +54,18 @@ fn start_google(program: &Path, unit: Duration, store: Option<PathBuf>) -> Quota
         unit,
         store,
         &widgets(),
+    )
+}
+
+fn start_google_on(clock: &Arc<ManualClock>, program: &Path, store: PathBuf) -> Quotas {
+    Quotas::start_with_clock(
+        Path::new("/absent/codexbar"),
+        program,
+        UNIT,
+        Some(store),
+        &widgets(),
+        Clock::Manual(Arc::clone(clock)),
+        false,
     )
 }
 
@@ -497,7 +509,7 @@ fn google_unlisting_cancels_without_erasing_last_good() {
 
 #[test]
 fn google_supervisors_share_schedule_and_backoff() {
-    let root = TempDir::new();
+    let root = TempDir::private();
     let log = root.join("reads");
     let mode = root.join("mode");
     fs::write(&mode, "good").unwrap();
@@ -505,107 +517,68 @@ fn google_supervisors_share_schedule_and_backoff() {
         &root,
         "agy",
         &format!(
-            "mode=$(cat '{mode}'); : > '{root}'/read-$$; printf '%s %s\\n' \"$mode\" \"$$\" >> '{log}'; if [ \"$mode\" = error ]; then printf '%s' '{{\"status\":\"ERROR\"}}'; exit 3; fi; printf '%s' '{report}'",
+            "echo x >> '{log}'; if [ \"$(cat '{mode}')\" = error ]; then printf '%s' '{{\"status\":\"ERROR\"}}'; exit 3; fi; printf '%s' '{report}'",
             mode = mode.display(),
-            root = root.display(),
             log = log.display(),
             report = report()
         ),
     );
     let store = root.join("quota");
+    let clock = ManualClock::starting_at(T0);
     let supervisors = (0..2)
-        .map(|_| start_google(&program, Duration::from_millis(2), Some(store.clone())))
+        .map(|_| start_google_on(&clock, &program, store.clone()))
         .collect::<Vec<_>>();
-    let calls = || {
-        fs::read_to_string(&log)
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
-    wait(|| {
-        supervisors
-            .iter()
-            .all(|q| snapshot(q).google_quota.is_some())
-    });
-    assert_eq!(calls().len(), 1);
-    wait(|| calls().len() >= 2);
-    let first = calls();
-    let time = |line: &str| {
-        fs::metadata(root.join(format!("read-{}", line.split_whitespace().nth(1).unwrap())))
-            .unwrap()
-            .modified()
-            .unwrap()
-    };
-    assert!(time(&first[1]).duration_since(time(&first[0])).unwrap() >= Duration::from_millis(600));
+    let reads = || count_reads(&log);
     let path = store.join("google.schedule");
-    let maximum = Duration::from_secs(20);
-    let schedule = || {
-        update_schedule(
-            &Mutex::default(),
-            Some(&path),
-            maximum,
-            &Clock::System,
-            true,
-            |_, _, _| Some(false),
-        )
-        .0
-    };
-    let force_due = || {
-        update_schedule(
-            &Mutex::default(),
-            Some(&path),
-            maximum,
-            &Clock::System,
-            true,
-            |schedule, _, _| {
-                schedule.next_at = 0;
-                Some(true)
-            },
-        );
-    };
-    fs::write(&mode, "error").unwrap();
-    // The first provider error retries after one 600 ms interval plus up to a fifth; later ones
-    // back off to 6, 12 and 24 intervals. Each check allows 300 ms for a loaded machine.
-    for (failures, shortest, delay) in [
-        (1, 600, 720),
-        (2, 3600, 3600),
-        (3, 7200, 7200),
-        (4, 14400, 14400),
-    ] {
-        if failures > 1 {
-            force_due();
-        }
-        wait(|| schedule().failures == failures);
-        let now = milliseconds(SystemTime::now().duration_since(UNIX_EPOCH).unwrap());
-        let scheduled = schedule();
-        assert_eq!(scheduled.failure.unwrap().reason, Failure::ProviderError);
-        assert!(
-            (shortest - 300..=delay).contains(&scheduled.next_at.saturating_sub(now)),
-            "failure {failures}: delay {}",
-            scheduled.next_at.saturating_sub(now)
-        );
-    }
-    wait(|| {
-        supervisors
-            .iter()
-            .all(|q| snapshot(q).google_quota_failure.is_some())
-    });
+    let schedule = || serde_json::from_slice::<Schedule>(&fs::read(&path).unwrap()).unwrap();
+    expect_reads(&clock, &reads, &[(0, 1), (10, 1)]);
     assert!(
         supervisors
             .iter()
             .all(|q| snapshot(q).google_quota.is_some())
     );
+    expect_reads(&clock, &reads, &[(299, 1), (300, 2)]);
+
+    fs::write(&mode, "error").unwrap();
+    for (failures, before, due) in [
+        (1, 599, 600),
+        (2, 899, 960),
+        (3, 2759, 2760),
+        (4, 6359, 6360),
+    ] {
+        let before_count = failures as usize + 1;
+        expect_reads(
+            &clock,
+            &reads,
+            &[(before, before_count), (due, before_count + 1)],
+        );
+        let scheduled = schedule();
+        assert_eq!(scheduled.failures, failures);
+        assert_eq!(scheduled.failure.unwrap().reason, Failure::ProviderError);
+        if failures == 1 {
+            // A peer may have seen only the reservation at 600 s.
+            expect_reads(&clock, &reads, &[(610, 3)]);
+            assert!(supervisors.iter().all(|q| {
+                let observed = snapshot(q);
+                observed.google_quota.is_some()
+                    && observed
+                        .google_quota_failure
+                        .is_some_and(|f| f.reason == Failure::ProviderError)
+            }));
+        }
+    }
+
     fs::write(&mode, "good").unwrap();
-    force_due();
-    wait(|| schedule().failures == 0 && schedule().failure.is_none());
-    wait(|| {
-        supervisors
-            .iter()
-            .all(|q| snapshot(q).google_quota_failure.is_none())
-    });
+    expect_reads(&clock, &reads, &[(13559, 6), (13560, 7), (13570, 7)]);
+    let recovered = schedule();
+    assert_eq!(recovered.failures, 0);
+    assert!(recovered.failure.is_none());
+    assert!(supervisors.iter().all(|q| {
+        let observed = snapshot(q);
+        observed.google_quota_failure.is_none() && observed.google_quota.is_some()
+    }));
+    expect_reads(&clock, &reads, &[(13859, 7), (13860, 8)]);
     assert!(!store.join("claude.schedule").exists());
-    drop(supervisors);
 }
 
 #[test]
@@ -622,17 +595,33 @@ fn google_schedule_fallback_preserves_local_spacing() {
             log.display()
         ),
     );
-    let mut quotas = start_google(&program, Duration::from_millis(1), Some(blocked));
-    wait(|| snapshot(&quotas).google_quota_failure.is_some());
-    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
-    // Shown again, the in-memory spacing stands: one retry after one 300 ms interval plus
-    // jitter, then six intervals before the next.
+    let clock = ManualClock::starting_at(T0);
+    let mut quotas = start_google_on(&clock, &program, blocked);
+    let reads = || count_reads(&log);
+    expect_reads(&clock, &reads, &[(0, 1)]);
+    assert_eq!(
+        snapshot(&quotas).google_quota_failure.unwrap().reason,
+        Failure::ProviderError
+    );
     quotas.show(&[]);
     quotas.show(&widgets());
-    thread::sleep(Duration::from_millis(1000));
-    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
+    expect_reads(
+        &clock,
+        &reads,
+        &[(0, 1), (299, 1), (360, 2), (2159, 2), (2160, 3)],
+    );
     drop(quotas);
-    let program = good(&root);
+    let program = backend(
+        &root,
+        "success",
+        &format!("echo x >> '{}'; printf '%s' '{}'", log.display(), report()),
+    );
+    let assert_immediate = |store, expected| {
+        let quotas = start_google_on(&clock, &program, store);
+        clock.settle();
+        assert_eq!(reads(), expected);
+        assert!(snapshot(&quotas).google_quota.is_some());
+    };
     for (index, invalid) in [
         "not json".to_owned(),
         json!({"version":2,"next_at":0,"failures":0,"failure":null}).to_string(),
@@ -644,16 +633,11 @@ fn google_schedule_fallback_preserves_local_spacing() {
         let store = root.join(format!("invalid-{index}"));
         fs::create_dir(&store).unwrap();
         fs::write(store.join("google.schedule"), invalid).unwrap();
-        let quotas = start_google(&program, Duration::from_millis(10), Some(store));
-        wait(|| snapshot(&quotas).google_quota.is_some());
-        drop(quotas);
+        assert_immediate(store, index + 4);
     }
     let store = root.join("locked");
-    let file = open_schedule(&store.join("google.schedule"), true).unwrap();
-    let quotas = start_google(&program, Duration::from_millis(10), Some(store));
-    wait(|| snapshot(&quotas).google_quota.is_some());
-    drop(file);
-    drop(quotas);
+    let _lock = open_schedule(&store.join("google.schedule"), true).unwrap();
+    assert_immediate(store, 7);
 }
 
 #[test]
