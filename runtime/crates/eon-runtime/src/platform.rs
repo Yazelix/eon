@@ -1,5 +1,7 @@
 //! Runtime's sole unsafe platform seam; policy remains with its callers.
 
+#[cfg(target_vendor = "apple")]
+use rustix::event::kqueue::{Event, EventFilter, EventFlags, kevent};
 use std::{
     fs::{File, TryLockError},
     io,
@@ -594,6 +596,45 @@ impl EventsInterrupt {
         // SAFETY: no supported safe restoration API; the opaque token contains
         // only a valid previous handler returned by successful signal installation.
         unsafe { libc::signal(libc::SIGINT, self.0) };
+    }
+}
+
+/// A kqueue that wakes once per arrival of a terminal's input and once when it hangs up: its read
+/// filter is edge-triggered (`EV_CLEAR`), where poll's wakes while typed input waits unread. None
+/// for no device, or when xnu refuses the filter with EINVAL (`/dev/tty`), as libuv relies on.
+#[cfg(target_vendor = "apple")]
+pub(crate) fn terminal_queue(device: Option<BorrowedFd<'_>>) -> io::Result<Option<OwnedFd>> {
+    let Some(fd) = device else { return Ok(None) };
+    let queue = rustix::event::kqueue::kqueue()?;
+    let read = EventFilter::Read(fd.as_raw_fd());
+    let flags = EventFlags::ADD | EventFlags::CLEAR;
+    let change = [Event::new(read, flags, std::ptr::null_mut())];
+    match kevent_now(&queue, &change, &mut Vec::new()) {
+        Ok(()) => Ok(Some(queue)),
+        Err(rustix::io::Errno::INVAL) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Whether a `terminal_queue`'s terminal hung up; reading the queue reports it only once.
+#[cfg(target_vendor = "apple")]
+pub(crate) fn terminal_hung_up(queue: impl AsFd) -> io::Result<bool> {
+    let mut events = Vec::with_capacity(1);
+    kevent_now(queue, &[], &mut events)?;
+    Ok(events.iter().any(|e| e.flags().contains(EventFlags::EOF)))
+}
+
+/// `kevent` without waiting, retried when interrupted.
+#[cfg(target_vendor = "apple")]
+fn kevent_now(kq: impl AsFd, add: &[Event], out: &mut Vec<Event>) -> rustix::io::Result<()> {
+    let now = Some(Duration::ZERO);
+    loop {
+        // SAFETY: a queue registers only its terminal, and closing a descriptor removes its
+        // registrations (xnu `knote_fdclose`), so no event names a closed or reused descriptor.
+        match unsafe { kevent(&kq, add, rustix::buffer::spare_capacity(out), now) } {
+            Err(rustix::io::Errno::INTR) => {}
+            result => return result.map(drop),
+        }
     }
 }
 

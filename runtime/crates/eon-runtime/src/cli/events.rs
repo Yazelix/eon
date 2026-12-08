@@ -205,6 +205,11 @@ struct Output<'fd> {
     fd: Option<BorrowedFd<'fd>>,
     socket: bool,
     device: Option<BorrowedFd<'fd>>,
+    /// Darwin's queue on a terminal, and whether it reported the hangup (it does so once).
+    #[cfg(target_vendor = "apple")]
+    terminal: Option<std::os::fd::OwnedFd>,
+    #[cfg(target_vendor = "apple")]
+    hangup: std::cell::Cell<bool>,
     /// When the output is next probed. Darwin reports a socket output that is
     /// readable, or hung up while its reader still reads (the reader shut down
     /// only its writing), and would then wake poll at once every time. Such an
@@ -214,23 +219,26 @@ struct Output<'fd> {
 }
 
 impl<'fd> Output<'fd> {
-    /// Linux reports a gone reader on any output. Darwin watches only a pipe or
-    /// socket: its poll would wake for a file's or a terminal's readable data.
+    /// Linux reports a gone reader on any output. Darwin's poll would wake for a
+    /// file's or a terminal's readable data, so it watches a terminal's queue.
     fn watch(fd: BorrowedFd<'fd>) -> std::io::Result<Self> {
         let status = rustix::fs::fstat(fd)?;
         let kind = rustix::fs::FileType::from_raw_mode(status.st_mode);
         let socket = kind == rustix::fs::FileType::Socket;
         let watched =
             !cfg!(target_vendor = "apple") || socket || kind == rustix::fs::FileType::Fifo;
+        let device = (kind == rustix::fs::FileType::CharacterDevice).then_some(fd);
         Ok(Self {
             fd: watched.then_some(fd),
             socket,
-            device: (kind == rustix::fs::FileType::CharacterDevice).then_some(fd),
-            probe_at: Default::default(),
+            device,
+            #[cfg(target_vendor = "apple")]
+            terminal: crate::platform::terminal_queue(device)?,
+            ..Self::default()
         })
     }
 
-    /// Whether a character device's other end hung up, asked once: Darwin leaves it unwatched.
+    /// Whether a character device's other end hung up, asked once: Darwin cannot queue `/dev/tty`.
     fn hung_up(&self) -> bool {
         let mut ready = self
             .device
@@ -243,7 +251,11 @@ impl<'fd> Output<'fd> {
     /// asked. Darwin's kqueue-backed poll registers nothing for no events; a
     /// read-band request registers the read filter, which reports a gone
     /// reader as a hangup. Linux never sets read-band on an output.
-    fn poll(&self) -> Option<PollFd<'fd>> {
+    fn poll(&self) -> Option<PollFd<'_>> {
+        #[cfg(target_vendor = "apple")]
+        if let Some(queue) = &self.terminal {
+            return Some(PollFd::new(queue, PollFlags::IN));
+        }
         self.fd
             .filter(|_| self.probe_at.get().is_none())
             .map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::RDBAND))
@@ -258,6 +270,13 @@ impl<'fd> Output<'fd> {
 
     /// Whether what poll reported means the reader is gone.
     fn gone(&self, revents: PollFlags) -> std::io::Result<bool> {
+        #[cfg(target_vendor = "apple")]
+        if let Some(queue) = &self.terminal {
+            if !self.hangup.get() && !revents.is_empty() {
+                self.hangup.set(crate::platform::terminal_hung_up(queue)?);
+            }
+            return Ok(self.hangup.get());
+        }
         let Some(fd) = self.fd.filter(|_| !revents.is_empty()) else {
             return Ok(false);
         };
@@ -825,7 +844,7 @@ pub(super) mod tests {
     }
 
     // EON-C10/EON-C39: stdout's reader leaving ends with 0, even as a failed write to a
-    // closed socket, or to an unwatched descriptor (a terminal on Darwin; a socket stands in
+    // closed socket, or to an unwatched descriptor (`/dev/tty` on Darwin; a socket stands in
     // here) whose poll reports the hangup; another failed stdout write with 1, even EIO on a
     // character device that is still open; and a broken event connection (even a broken
     // pipe) with 4. Stop keeps stdout's own error.
@@ -1266,7 +1285,7 @@ pub(super) mod tests {
     }
     #[test]
     fn outputs_are_watched_per_platform_and_a_gone_reader_closes_them() {
-        use std::os::fd::AsRawFd;
+        use rustix::{fs::OFlags, pty::OpenptFlags};
         let root = super::super::super::supervisor::temporary_directory();
         let file = std::fs::File::create(root.join("output")).unwrap();
         let output = Output::watch(file.as_fd()).unwrap();
@@ -1275,17 +1294,40 @@ pub(super) mod tests {
         std::fs::remove_dir_all(root).unwrap();
         let (reader, writer) = std::io::pipe().unwrap();
         let (peer, socket) = std::os::unix::net::UnixStream::pair().unwrap();
-        let outputs =
-            [writer.as_fd(), socket.as_fd()].map(|fd| (fd.as_raw_fd(), Output::watch(fd).unwrap()));
-        for (fd, output) in &outputs {
-            assert_eq!(output.fd.map(|fd| fd.as_raw_fd()), Some(*fd));
-            assert!(!output.closed().unwrap());
+        let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY;
+        // Atomic where the platform allows; Darwin's posix_openpt takes no CLOEXEC.
+        #[cfg(target_os = "linux")]
+        let flags = flags | OpenptFlags::CLOEXEC;
+        let leader = rustix::pty::openpt(flags).unwrap();
+        #[cfg(not(target_os = "linux"))]
+        rustix::io::fcntl_setfd(&leader, rustix::io::FdFlags::CLOEXEC).unwrap();
+        rustix::pty::grantpt(&leader).unwrap();
+        rustix::pty::unlockpt(&leader).unwrap();
+        let name = rustix::pty::ptsname(&leader, Vec::new()).unwrap();
+        let flags = OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC;
+        let terminal = rustix::fs::open(name, flags, rustix::fs::Mode::empty()).unwrap();
+        let typed = || assert_eq!(rustix::io::write(&leader, b"typed\n"), Ok(6));
+        typed();
+        let outputs = [writer.as_fd(), socket.as_fd(), terminal.as_fd()].map(Output::watch);
+        let outputs = outputs.map(Result::unwrap);
+        // Input typed at the terminal, before the watch or during it, never reads
+        // as a gone reader, and once seen leaves poll nothing to wake for.
+        for typing in [false, true] {
+            if typing {
+                typed();
+            }
+            for output in &outputs {
+                assert!(!output.closed().unwrap());
+                let mut ready = [output.poll().unwrap()];
+                assert_eq!(poll(&mut ready, Some(&Timespec::default())), Ok(0));
+            }
         }
-        drop((reader, peer));
-        // A child that a parallel test forks holds both peers until it execs.
-        let closed = || outputs.iter().all(|(_, output)| output.closed().unwrap());
+        drop((reader, peer, leader));
+        // A child that a parallel test forks holds the peers until it execs.
+        let closed = || outputs.iter().all(|output| output.closed().unwrap());
         let what = "the gone reader never closed the output";
         crate::test_support::wait_until(what, std::time::Duration::from_secs(5), closed);
+        assert!(closed(), "a hangup once seen stays seen");
     }
     #[test]
     fn a_reader_that_only_stops_writing_still_receives_the_stream() {

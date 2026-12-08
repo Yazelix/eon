@@ -24,6 +24,7 @@ zbus = { version = "=5.19.0", default-features = false, features = ["async-io", 
 
 [dev-dependencies]
 eon-test-support = { path = "../../../eon/crates/eon-test-support" }
+rustix = { version = "=1.1.4", default-features = false, features = ["pty"] }
 
 [lints.rust]
 unused_crate_dependencies = "warn"

@@ -10,6 +10,9 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- On macOS, `eon events` writing to a pseudo-terminal (not `/dev/tty`) exits 0
+  as soon as that terminal closes, without waiting for its next event
+  (`eon-k9ocb`, EON-C39).
 - `eon pane send --json` replies carry `delivery_uncertain`: `true` when the
   paste, Enter or key that failed may have arrived all the same, so read the
   pane before retrying; `false` otherwise (`eon-jp8kd`, EON-C36).

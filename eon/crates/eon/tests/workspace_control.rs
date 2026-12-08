@@ -8287,9 +8287,9 @@ fn events_cli_streams_resumes_interrupts_and_exits_on_closed_stdout() {
     drop(pipe);
     wait_for_successful_exit(&mut closed.child);
     // A terminal that is not the stream's controlling terminal sends it no
-    // SIGHUP when it closes; Linux reports the hangup to poll, and Darwin
-    // finds it only once the next event's write fails (EON-C39). The guard
-    // lives to the end, as dropping it stops the supervisor.
+    // SIGHUP when it closes; the idle stream still ends with no further event
+    // (EON-C39). The whole snapshot is read first, so no write is left to fail.
+    // The guard lives to the end, as dropping it stops the supervisor.
     let (mut leader, device) = pseudo_terminal();
     let mut hung_up = TestProcess {
         child: stream_command()
@@ -8298,17 +8298,15 @@ fn events_cli_streams_resumes_interrupts_and_exits_on_closed_stdout() {
             .unwrap(),
         stop: stop.clone(),
     };
-    leader.read_exact(&mut [0]).unwrap();
+    let mut line = Vec::new();
+    while !line.ends_with(b"\n") {
+        let mut byte = [0];
+        leader.read_exact(&mut byte).unwrap();
+        line.extend(byte);
+    }
+    let snapshot: serde_json::Value = serde_json::from_slice(line.trim_ascii()).unwrap();
+    assert_eq!(snapshot["type"], "snapshot");
     drop(leader);
-    let event = [
-        "session",
-        "new",
-        "--no-focus",
-        "--name",
-        "hung-up",
-        "--json",
-    ];
-    assert!(invoke(binary, &runtime, &config, &event).status.success());
     wait_for_successful_exit(&mut hung_up.child);
     let refused = stream_command()
         .env("EON_TERMINAL", "terminal-99999")
