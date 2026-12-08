@@ -21,10 +21,7 @@ use std::{
 const REFRESH: Duration = Duration::from_secs(1);
 const MAX_WINDOWS: usize = 256;
 
-pub(super) fn window_roots(
-    base: &Path,
-    log: Option<&DiagnosticLog>,
-) -> Result<(Vec<PathBuf>, bool), String> {
+fn window_roots(base: &Path, log: Option<&DiagnosticLog>) -> Result<(Vec<PathBuf>, bool), String> {
     let mut roots = vec![base.to_path_buf()];
     if !private_directory_exists(base, "runtime directory")? {
         return Ok((roots, false));
@@ -86,31 +83,47 @@ pub(super) struct Fingerprint {
 
 impl Fingerprint {
     pub(super) fn read(base: &Path, peers: &[(PathBuf, String)]) -> Result<Self, String> {
-        let (roots, limited) = window_roots(base, None)?;
-        let mut paths = vec![base.join("w")];
-        paths.extend(roots.into_iter().map(|root| root.join("generations")));
-        let mut locks = Vec::with_capacity(peers.len());
-        for (root, generation) in peers {
-            paths.push(generation_directory(root, generation));
-            let lock = supervisor_lock_path(root, generation);
-            locks.push((lock.clone(), supervisor_held(&lock).ok()));
-        }
-        let directories = paths
-            .into_iter()
-            .map(|path| {
-                let modified = match fs::symlink_metadata(&path) {
-                    Ok(metadata) => Some(metadata.modified().map_err(|error| error.to_string())?),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(_) => None,
-                };
-                Ok((path, modified))
-            })
-            .collect::<Result<_, String>>()?;
-        Ok(Self {
+        let (_, mut fingerprint) = Self::read_roots(base, None)?;
+        fingerprint.read_peers(peers)?;
+        Ok(fingerprint)
+    }
+
+    pub(super) fn read_roots(
+        base: &Path,
+        log: Option<&DiagnosticLog>,
+    ) -> Result<(Vec<PathBuf>, Self), String> {
+        let (roots, limited) = window_roots(base, log)?;
+        let directories = std::iter::once(base.join("w"))
+            .chain(roots.iter().map(|root| root.join("generations")))
+            .map(Self::directory_stamp)
+            .collect::<Result<_, _>>()?;
+        let fingerprint = Self {
             directories,
-            locks,
+            locks: Vec::new(),
             limited,
-        })
+        };
+        Ok((roots, fingerprint))
+    }
+
+    pub(super) fn read_peers(&mut self, peers: &[(PathBuf, String)]) -> Result<(), String> {
+        self.directories.reserve(peers.len());
+        self.locks.reserve(peers.len());
+        for (root, generation) in peers {
+            let directory = generation_directory(root, generation);
+            self.directories.push(Self::directory_stamp(directory)?);
+            let lock = supervisor_lock_path(root, generation);
+            let held = supervisor_held(&lock).ok();
+            self.locks.push((lock, held));
+        }
+        Ok(())
+    }
+
+    fn directory_stamp(path: PathBuf) -> Result<(PathBuf, Option<SystemTime>), String> {
+        let modified = match fs::symlink_metadata(&path) {
+            Ok(metadata) => Some(metadata.modified().map_err(|error| error.to_string())?),
+            Err(_) => None,
+        };
+        Ok((path, modified))
     }
 }
 
@@ -336,12 +349,19 @@ pub(super) mod tests {
         pub(super) static FAIL_NEXT_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// Called with each peer lock a scan on this thread finds held.
         static FOUND_HELD: std::cell::RefCell<Option<Hook>> = Default::default();
+        static AFTER_LISTING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = Default::default();
     }
 
     type Hook = Box<dyn FnMut(&Path)>;
 
     pub(crate) fn found_held(lock: &Path) {
         FOUND_HELD.with(|hook| hook.borrow_mut().as_mut().map(|hook| hook(lock)));
+    }
+
+    pub(crate) fn after_listing() {
+        if let Some(hook) = AFTER_LISTING.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
     }
 
     /// How often this thread entered `Running::start`.
@@ -606,6 +626,40 @@ pub(super) mod tests {
             "resuming the control loop did not refresh stale peer health"
         );
         assert_ne!(fs::metadata(&base).unwrap().modified().unwrap(), modified);
+    }
+
+    #[test]
+    fn a_peer_starting_during_a_scan_is_rescanned() {
+        let base = TempDir::private();
+        let log = DiagnosticLog::open_in(Ok(base.join("logs")), "test", "test");
+        let root = base.join("w/1234abcd");
+        let id = "g1-11111111111111111111111111111111";
+        let directory = generation_directory(&root, id);
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(root.join("generations"))
+            .unwrap();
+        let _held = lock_supervisor_lifecycle(&supervisor_lock_path(&root, id)).unwrap();
+        let parent = fs::File::open(root.join("generations")).unwrap();
+        parent
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+        AFTER_LISTING.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+                parent
+                    .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(2))
+                    .unwrap();
+            }));
+        });
+        let scan = || live_supervisors(&base, &base, "self", &log).unwrap();
+        let (raced, fingerprint) = scan();
+        assert!(raced.entries.is_empty());
+        assert!(raced.observed.is_empty());
+        let now = Fingerprint::read(&base, &raced.observed).unwrap();
+        assert_ne!(fingerprint, now, "no rescan after a peer started");
+        assert!(matches!(&scan().0.entries[..], [peer] if peer.generation == id));
     }
 
     #[test]

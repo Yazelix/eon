@@ -5,6 +5,7 @@ use super::control::{
     probe_generation_runtime_until, remove_stale_socket, report_failure, send_action_from_until,
     send_stop_on, socket_identity, socket_identity_from, stdout_intact, write_stdout,
 };
+use super::running::Fingerprint;
 use super::sessions::terminal_session;
 use super::supervisor::{
     LaunchMode, base_runtime_directory, effective_uid, present_at, probe_supervisor,
@@ -1025,8 +1026,9 @@ pub(super) fn live_supervisors(
     self_root: &Path,
     generation: &str,
     log: &super::diagnostics::DiagnosticLog,
-) -> Result<(SupervisorInventory, super::running::Fingerprint), String> {
-    let (roots, _) = super::running::window_roots(base, Some(log))?;
+) -> Result<(SupervisorInventory, Fingerprint), String> {
+    // Sample the parents before listing so a late start can invalidate the scan.
+    let (roots, mut fingerprint) = Fingerprint::read_roots(base, Some(log))?;
     let mut observed = Vec::new();
     for root in roots {
         let generations = match generation_candidates(&root) {
@@ -1050,7 +1052,9 @@ pub(super) fn live_supervisors(
     }
     // Read before the locks: a peer that ends after this read changes the next
     // tick's fingerprint, so a scan that raced its end is repeated (EON-C23).
-    let fingerprint = super::running::Fingerprint::read(base, &observed)?;
+    #[cfg(test)]
+    super::running::tests::after_listing();
+    fingerprint.read_peers(&observed)?;
     let mut candidates = Vec::new();
     for (root, id) in &observed {
         let lock = supervisor_lock_path(root, id);

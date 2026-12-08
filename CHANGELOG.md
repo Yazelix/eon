@@ -30,9 +30,9 @@ names the old key and its replacement.
   match rows to replies by `(id, generation)`. Stop keeps `"default"`.
 - `eon events` exits 1, not 4, for `ambiguous-window`, as every other command
   does (`eon-z5sny`, EON-C23).
-- A window that ends while another window inspects it no longer stays listed
-  as unreachable in other windows' running-windows summaries (`running` in
-  `eon session --json`) until something else changes (`eon-4d3nd`, EON-C23).
+- When a window starts or ends during a scan, other windows update their
+  running-windows summaries (`running` in `eon session --json`) even if
+  nothing else changes (`eon-4d3nd`, `eon-do16g`, EON-C23).
 - `eon config check` warns about each setting key Eon ignores, such as a typo:
   a line on stderr, or `warnings` (`code` `unknown-key`, `key`, `detail`) with
   `--json`, at an unchanged exit status. `eon config schema --json` carries
