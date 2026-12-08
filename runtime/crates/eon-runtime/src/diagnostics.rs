@@ -391,8 +391,7 @@ fn timestamp() -> String {
 
 /// Opt-in benchmark diagnostics; never waits for a reader or writes the pressured disk.
 // The Venus and Orbit copies mirror this format at their own ownership boundaries.
-#[doc(hidden)]
-pub fn bench_trace(stage: &str, detail: impl std::fmt::Display) {
+pub(super) fn bench_trace(stage: &str, detail: impl std::fmt::Display) {
     if !bench_tracing() {
         return;
     }
@@ -429,11 +428,9 @@ pub fn bench_trace(stage: &str, detail: impl std::fmt::Display) {
 }
 
 /// The final event lets the benchmark reject incomplete diagnostics.
-#[doc(hidden)]
-pub struct BenchTrace;
+pub(super) struct BenchTrace;
 impl BenchTrace {
-    #[doc(hidden)]
-    pub fn start() -> Self {
+    pub(super) fn start() -> Self {
         bench_trace("start", "");
         Self
     }
@@ -444,8 +441,7 @@ impl Drop for BenchTrace {
     }
 }
 
-#[doc(hidden)]
-pub fn bench_tracing() -> bool {
+fn bench_tracing() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("EON_BENCH_TRACE").is_some())
 }

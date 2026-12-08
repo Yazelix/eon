@@ -13241,9 +13241,8 @@ rows = 30
             };
             let edit2 = std::thread::spawn(move || {
                 let mut out = String::new();
-                let f = (true, false, false);
                 let act = edit(b"/first.rs");
-                let rc = send_control(&res, None, act, None, f, |s| {
+                let rc = send_control(&res, None, act, None, (true, false), |s| {
                     out = s;
                     Ok(())
                 });

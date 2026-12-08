@@ -2187,22 +2187,21 @@ pub(crate) fn prepare_popup_command(
     defaults: &Defaults,
     log: Option<&DiagnosticLog>,
 ) -> Result<PreparedCommand, String> {
-    if *command == PopupCommand::Editor {
-        return prepare_editor(
-            read_config(config, log)?.editor,
-            defaults,
-            programs,
-            directory,
-            true,
-        );
-    }
     let argv = match command {
         // Project, which shows the tab's Files instead.
         PopupCommand::Argv(argv) if argv.is_empty() => {
             return Err("this popup has no command".into());
         }
         PopupCommand::Argv(argv) => argv.clone(),
-        PopupCommand::Editor => unreachable!("Editor was resolved above"),
+        PopupCommand::Editor => {
+            return prepare_editor(
+                read_config(config, log)?.editor,
+                defaults,
+                programs,
+                directory,
+                true,
+            );
+        }
         // An unavailable or unresolved editor fails the edit; nothing falls back to Helix.
         PopupCommand::Edit(file) => {
             let mut argv = editor_from_settings(read_config(config, log)?.editor, defaults)?;

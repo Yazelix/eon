@@ -1759,7 +1759,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn snapshot(&self) -> Snapshot {
+    fn snapshot(&self) -> Snapshot {
         Snapshot {
             focus: None,
             released_shortcuts: self.catalog.released_shortcuts,
@@ -1862,7 +1862,7 @@ impl Workspace {
     /// Applies one action. `caller` names the issuing terminal's session, whose
     /// tab and pane replace the active tab and its selection as the implicit
     /// target of pane create, edit and move actions and tab moves.
-    pub(crate) fn dispatch(
+    fn dispatch(
         &mut self,
         ids: &mut IdAllocator,
         allowance: usize,
@@ -2703,7 +2703,7 @@ impl Workspace {
         Ok(())
     }
 
-    pub(crate) fn session_ended(
+    fn session_ended(
         &mut self,
         ids: &mut IdAllocator,
         allowance: usize,
@@ -2765,7 +2765,7 @@ impl Workspace {
     }
 
     /// The pair of each pending tab, which presentation detachment dismisses.
-    pub(crate) fn pending_pairs(&self) -> Vec<PopupTarget> {
+    fn pending_pairs(&self) -> Vec<PopupTarget> {
         self.tabs
             .iter()
             .filter(|tab| tab.pending)
@@ -2821,7 +2821,7 @@ impl Workspace {
             .map(|popup| popup.session.id.clone())
     }
 
-    pub(crate) fn prepare_close_tab(&mut self, id: &str) -> Result<Vec<String>, Failure> {
+    fn prepare_close_tab(&mut self, id: &str) -> Result<Vec<String>, Failure> {
         let index = self.tab_index(id)?;
         let sessions = self.tab_sessions(index);
         Ok(sessions)
@@ -2842,7 +2842,7 @@ impl Workspace {
 
     /// Validates closing one pane of this workspace, and names the terminals to
     /// stop. Reports whether the target is the final tab's last pane.
-    pub(crate) fn prepare_close_pane(
+    fn prepare_close_pane(
         &mut self,
         caller: Option<&str>,
         id: &str,

@@ -289,23 +289,20 @@ pub(super) fn compose(
     tab_directory: &Path,
     home: Option<&Path>,
 ) -> String {
-    let state = match (live, metadata) {
-        (false, _) => Some("offline"),
-        (_, Metadata::Connecting) => Some("connecting"),
-        (_, Metadata::Unavailable) => Some("unavailable"),
-        _ => None,
-    };
-    if let Some(state) = state {
-        return pin.map_or_else(
+    let state_label = |state: &str| {
+        pin.map_or_else(
             || format!("{id}  {state}"),
             |pin| {
                 let room = MAX_PANE_NAME_CHARS - state.len() - 3;
                 format!("{id}  {} · {state}", bounded(pin, room))
             },
-        );
-    }
-    let Metadata::Available { title, directory } = metadata else {
-        unreachable!("availability handled above");
+        )
+    };
+    let (title, directory) = match (live, metadata) {
+        (false, _) => return state_label("offline"),
+        (true, Metadata::Connecting) => return state_label("connecting"),
+        (true, Metadata::Unavailable) => return state_label("unavailable"),
+        (true, Metadata::Available { title, directory }) => (title, directory),
     };
     let title = clean(title);
     let directory = local_directory(directory).map(lexical);
@@ -488,6 +485,19 @@ mod tests {
 
     #[test]
     fn precedence_and_lexical_directory_context() {
+        let available = Metadata::Available {
+            title: "cargo test".into(),
+            directory: "/opt/x".into(),
+        };
+        for (live, metadata, pin, expected) in [
+            (false, &available, Some("Review"), "p1  Review · offline"),
+            (false, &Metadata::Connecting, None, "p1  offline"),
+            (true, &Metadata::Connecting, None, "p1  connecting"),
+            (true, &Metadata::Unavailable, None, "p1  unavailable"),
+        ] {
+            let label = compose("p1", live, pin, metadata, Path::new("/"), None);
+            assert_eq!(label, expected);
+        }
         assert_eq!(
             label(Some("Review"), "cargo test", "/home/u/projects/eon"),
             "p1  Review"

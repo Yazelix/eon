@@ -13,7 +13,7 @@ use std::{
     ffi::OsString,
     fs,
     io::{self, Read, Write},
-    os::unix::fs::{FileTypeExt, MetadataExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -880,7 +880,7 @@ impl Sockets {
                     platform::SOCKET_PATH_BYTES,
                 ));
             }
-            remove_stale(&canonical)?;
+            control::remove_stale_editor_socket(&canonical)?;
             let marker = canonical.with_extension("owner");
             remove_marker(&marker)?;
             // Orbit can report Ready, and the supervisor can restart, before the editor binds.
@@ -934,8 +934,8 @@ impl Sockets {
                 return true;
             }
             let path = socket_path(&listener.endpoint);
-            if let Err(error) =
-                remove_stale(&path).and_then(|()| remove_marker(&path.with_extension("owner")))
+            if let Err(error) = control::remove_stale_editor_socket(&path)
+                .and_then(|()| remove_marker(&path.with_extension("owner")))
             {
                 if listener.retry_at.is_none() {
                     log.record(&error);
@@ -1029,63 +1029,6 @@ fn remove_marker(marker: &Path) -> Result<(), String> {
     validate_private_directory(marker.parent().expect("Editor marker has a parent"))?;
     match fs::remove_file(marker) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(failure(error)),
-        _ => Ok(()),
-    }
-}
-
-fn remove_stale_failure(path: &Path, detail: &str) -> String {
-    format!("cannot remove Editor socket {}: {detail}", path.display())
-}
-
-fn remove_stale(path: &Path) -> Result<(), String> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(remove_stale_failure(path, &error.to_string())),
-    };
-    validate_private_directory(path.parent().expect("Editor socket has a parent"))?;
-    if !metadata.file_type().is_socket() || metadata.uid() != effective_uid() {
-        return Err(remove_stale_failure(path, "expected an owned socket"));
-    }
-    probe_and_remove_stale(path, control::socket_identity_from(&metadata))
-}
-
-fn probe_and_remove_stale(path: &Path, identity: control::SocketIdentity) -> Result<(), String> {
-    match control::probe_stream_socket(path) {
-        Ok(StreamSocketProbe::Dead) => {}
-        Ok(StreamSocketProbe::Missing) => return Ok(()),
-        Ok(StreamSocketProbe::LiveStream) => {
-            return Err(remove_stale_failure(
-                path,
-                "the socket may still be listening",
-            ));
-        }
-        Ok(StreamSocketProbe::LiveDatagram) => {
-            return Err(remove_stale_failure(
-                path,
-                "the path is a Unix datagram socket",
-            ));
-        }
-        Err(error) => return Err(remove_stale_failure(path, &error.to_string())),
-    }
-    remove_socket_if_identity(path, identity)
-}
-
-fn remove_socket_if_identity(path: &Path, identity: control::SocketIdentity) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
-        Ok(current) if control::socket_identity_from(&current) == identity => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        _ => {
-            return Err(remove_stale_failure(
-                path,
-                "the socket changed before cleanup",
-            ));
-        }
-    }
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            Err(remove_stale_failure(path, &error.to_string()))
-        }
         _ => Ok(()),
     }
 }
@@ -2148,9 +2091,12 @@ mod tests {
         worker.join().unwrap();
 
         let prepare_error = prepare_result.unwrap_err();
-        assert!(
-            prepare_error.contains("the socket may still be listening"),
-            "{prepare_error}"
+        assert_eq!(
+            prepare_error,
+            format!(
+                "cannot remove Editor socket {}: the socket may still be listening",
+                path.display()
+            )
         );
         assert!(path.exists(), "busy Editor socket was unlinked");
         assert!(marker.exists(), "busy Editor owner marker was unlinked");
@@ -2229,7 +2175,7 @@ mod tests {
     }
 
     #[test]
-    fn editor_socket_cleanup_enforces_directory_type_and_identity_guards() {
+    fn editor_socket_cleanup_enforces_directory_and_type_guards() {
         use std::os::unix::fs::PermissionsExt;
 
         // Live UnixDatagram socket: preserved by both prepare and retain.
@@ -2249,7 +2195,11 @@ mod tests {
             let error = Sockets::default()
                 .prepare(&endpoint, &[], ListenerKind::Helix)
                 .unwrap_err();
-            assert!(error.contains("Unix datagram socket"), "{error}");
+            let shown = path.display();
+            assert_eq!(
+                error,
+                format!("cannot remove Editor socket {shown}: the path is a Unix datagram socket")
+            );
 
             sockets.retain(&[], Instant::now(), &log);
             let text = read_diagnostic_log(&logs);
@@ -2279,7 +2229,11 @@ mod tests {
             let error = Sockets::default()
                 .prepare(&endpoint, &[], ListenerKind::Helix)
                 .unwrap_err();
-            assert!(error.contains("expected an owned socket"), "{error}");
+            let shown = path.display();
+            assert_eq!(
+                error,
+                format!("cannot remove Editor socket {shown}: expected an owned socket")
+            );
 
             sockets.retain(&[], Instant::now(), &log);
             let text = read_diagnostic_log(&logs);
@@ -2313,53 +2267,6 @@ mod tests {
             assert!(!sockets.is_settled(&[]));
             assert!(path.exists());
             assert!(marker.exists());
-
-            fs::remove_dir_all(root).unwrap();
-        }
-
-        // Post-probe TOCTOU live replacement: remove_socket_if_identity refuses without
-        // unlinking the live replacement (mirrors control.rs).
-        {
-            let root = super::super::supervisor::temporary_directory();
-            let endpoint = root.join("terminal-2.sock");
-            let mut sockets = Sockets::default();
-            let path = sockets
-                .prepare(&endpoint, &[], ListenerKind::Helix)
-                .unwrap();
-            let stale = UnixListener::bind(&path).unwrap();
-            let observed = control::socket_identity(&path).unwrap().unwrap();
-            drop(stale);
-            fs::rename(&path, root.join("stale.sock")).unwrap();
-            let replacement = UnixListener::bind(&path).unwrap();
-
-            let error = remove_socket_if_identity(&path, observed).unwrap_err();
-            assert!(
-                error.contains("the socket changed before cleanup"),
-                "{error}"
-            );
-            assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
-
-            drop(replacement);
-            fs::remove_dir_all(root).unwrap();
-        }
-
-        // Vanished paths: vanished before probe (Missing => Ok(())), vanished after
-        // probe (NotFound => Ok(())), and missing before metadata inspection.
-        {
-            let root = super::super::supervisor::temporary_directory();
-            let endpoint = root.join("terminal-2.sock");
-            let mut sockets = Sockets::default();
-            let path = sockets
-                .prepare(&endpoint, &[], ListenerKind::Helix)
-                .unwrap();
-            let ephemeral = UnixListener::bind(&path).unwrap();
-            let observed = control::socket_identity(&path).unwrap().unwrap();
-            drop(ephemeral);
-            fs::remove_file(&path).unwrap();
-
-            probe_and_remove_stale(&path, observed).unwrap();
-            remove_socket_if_identity(&path, observed).unwrap();
-            remove_stale(&path).unwrap();
 
             fs::remove_dir_all(root).unwrap();
         }

@@ -2009,8 +2009,7 @@ fn control(
         }
         conn = Some(stream);
     }
-    let flags = (json, list, yes);
-    send_control(&resolved, caller, action, conn, flags, write_stdout)
+    send_control(&resolved, caller, action, conn, (json, list), write_stdout)
 }
 
 pub(crate) fn send_control(
@@ -2018,7 +2017,7 @@ pub(crate) fn send_control(
     caller: Option<String>,
     action: Action,
     confirmed: Option<std::os::unix::net::UnixStream>,
-    (json, list, yes): (bool, bool, bool),
+    (json, list): (bool, bool),
     write: impl FnOnce(String) -> Result<(), String>,
 ) -> Result<i32, String> {
     let (generation, socket) = (&resolved.generation, &resolved.socket);
@@ -2265,10 +2264,7 @@ pub(crate) fn send_control(
         }
         // A second scope means consent no longer covers the current close.
         ControlResponse::Workspace(Response::Confirm(scope)) => {
-            let CloseStep::Refuse(error) = column_close_step(&scope, 1, yes) else {
-                unreachable!()
-            };
-            report_column_refusal(&scope, &error, json)
+            report_column_refusal(&scope, true, json)
         }
         // Only `eon pane send` asks for this, through `send_terminal`.
         ControlResponse::Workspace(Response::Sent(_)) => {
@@ -3086,34 +3082,20 @@ fn keys(inputs: &Inputs, json: bool, target: WorkspaceTarget) -> Result<i32, Str
     Ok(0)
 }
 
-#[derive(Debug, PartialEq)]
-enum CloseStep {
-    Consent,
-    Refuse(Failure),
-}
-
-fn column_close_step(scope: &CloseScope, round: usize, yes: bool) -> CloseStep {
-    if round == 0 && yes {
-        return CloseStep::Consent;
-    }
-    let (code, detail) = if round == 0 {
-        (
-            "not-confirmed",
+fn column_close_failure(pane: &str, changed: bool) -> Failure {
+    if changed {
+        failure(
+            "close-changed",
             format!(
-                "close of the column of pane {} requires confirmation; rerun with --yes",
-                scope.pane
+                "what closing the column of pane {pane} stops changed before it ran; nothing was closed; rerun"
             ),
         )
     } else {
-        (
-            "close-changed",
-            format!(
-                "what closing the column of pane {} stops changed before it ran; nothing was closed; rerun",
-                scope.pane
-            ),
+        failure(
+            "not-confirmed",
+            format!("close of the column of pane {pane} requires confirmation; rerun with --yes"),
         )
-    };
-    CloseStep::Refuse(failure(code, detail))
+    }
 }
 
 fn close_column(
@@ -3144,8 +3126,8 @@ fn close_column(
     };
     match response {
         ControlResponse::Workspace(Response::Confirm(scope)) => {
-            match column_close_step(&scope, 0, yes) {
-                CloseStep::Consent => control(
+            if yes {
+                control(
                     inputs,
                     Action::CloseColumn {
                         pane,
@@ -3164,8 +3146,9 @@ fn close_column(
                     false,
                     target,
                     true,
-                ),
-                CloseStep::Refuse(error) => report_column_refusal(&scope, &error, json),
+                )
+            } else {
+                report_column_refusal(&scope, false, json)
             }
         }
         ControlResponse::Workspace(Response::Failure(error)) => report_failure(&error, json),
@@ -3235,16 +3218,14 @@ fn column_close_json(scope: &CloseScope, error: &Failure) -> serde_json::Value {
         }, "session": scope.session, "terminals": terminals, "untracked": untracked } })
 }
 
-fn report_column_refusal(scope: &CloseScope, error: &Failure, json: bool) -> Result<i32, String> {
+fn report_column_refusal(scope: &CloseScope, changed: bool, json: bool) -> Result<i32, String> {
+    let error = column_close_failure(&scope.pane, changed);
     if json {
-        write_stdout(format!("{}\n", column_close_json(scope, error)))?;
+        write_stdout(format!("{}\n", column_close_json(scope, &error)))?;
         Ok(1)
     } else {
-        eprint!(
-            "{}",
-            column_close_human(scope, error.code == "close-changed")
-        );
-        report_failure(error, false)
+        eprint!("{}", column_close_human(scope, changed));
+        report_failure(&error, false)
     }
 }
 
@@ -4559,7 +4540,7 @@ mod tests {
     }
 
     #[test]
-    fn column_close_steps_follow_runtimes_answer() {
+    fn column_close_refusals_show_runtimes_scope() {
         use eon_workspace_protocol::v51::{CloseTerminal, TerminalTarget, UntrackedRun};
         let mut scope = CloseScope {
             generation: "g1".into(),
@@ -4579,17 +4560,6 @@ mod tests {
             }],
             untracked: Vec::new(),
         };
-        assert_eq!(column_close_step(&scope, 0, true), CloseStep::Consent);
-        for (round, yes, code) in [
-            (0, false, "not-confirmed"),
-            (1, true, "close-changed"),
-            (1, false, "close-changed"),
-        ] {
-            let CloseStep::Refuse(error) = column_close_step(&scope, round, yes) else {
-                panic!("must refuse")
-            };
-            assert_eq!(error.code, code);
-        }
         assert!(column_close_human(&scope, false).contains("would stop 1 terminal:"));
         scope.terminals[0].busy = true;
         scope.end = CloseEnd::Session;
@@ -4612,7 +4582,27 @@ mod tests {
         ] {
             assert!(text.contains(part), "{text}");
         }
-        let value = column_close_json(&scope, &failure("not-confirmed", "refused"));
+        for (changed, code, detail) in [
+            (
+                false,
+                "not-confirmed",
+                "close of the column of pane p3 requires confirmation; rerun with --yes",
+            ),
+            (
+                true,
+                "close-changed",
+                "what closing the column of pane p3 stops changed before it ran; nothing was closed; rerun",
+            ),
+        ] {
+            let error = column_close_failure(&scope.pane, changed);
+            let value = column_close_json(&scope, &error);
+            assert_eq!(
+                value["error"],
+                serde_json::json!({ "code": code, "detail": detail })
+            );
+            assert_eq!(crate::control::failure_status(&error.code), 1);
+        }
+        let value = column_close_json(&scope, &column_close_failure(&scope.pane, true));
         assert_eq!(value["close"]["generation"], "g1");
         assert_eq!(value["close"]["terminals"][0]["run"], "run-a");
         assert_eq!(
@@ -4620,37 +4610,6 @@ mod tests {
             serde_json::Value::Null
         );
         assert_eq!(value["close"]["untracked"][0]["run"], "run-b");
-        for args in [
-            vec!["column", "close", "p3"],
-            vec!["column", "close", "--json", "p3", "--yes"],
-        ] {
-            let (action, json, yes) =
-                parse_close_arguments(&args.iter().map(OsString::from).collect::<Vec<_>>())
-                    .unwrap()
-                    .unwrap();
-            assert_eq!(
-                action,
-                Action::CloseColumn {
-                    pane: "p3".into(),
-                    consent: None
-                }
-            );
-            assert_eq!(
-                (json, yes),
-                (args.contains(&"--json"), args.contains(&"--yes"))
-            );
-        }
-        for args in [
-            vec!["column", "close"],
-            vec!["column", "close", "p3", "p4"],
-            vec!["column", "close", "p3", "--yes", "--yes"],
-            vec!["column", "close", "p3", "--json", "--json"],
-        ] {
-            assert!(
-                parse_close_arguments(&args.iter().map(OsString::from).collect::<Vec<_>>())
-                    .is_err()
-            );
-        }
     }
 
     #[test]
@@ -6203,6 +6162,10 @@ mod tests {
         };
         let tab = |id: &str| Action::Workspace(WorkspaceAction::CloseTab { tab: id.into() });
         let pane = |id: &str| Action::ClosePane { pane: id.into() };
+        let column = |id: &str| Action::CloseColumn {
+            pane: id.into(),
+            consent: None,
+        };
         for (args, expected) in [
             (&["tab", "close", "t2"][..], (tab("t2"), false, false)),
             (&["tab", "close", "t2", "--json"], (tab("t2"), true, false)),
@@ -6216,6 +6179,11 @@ mod tests {
             (
                 &["pane", "close", "--json", "--yes", "p3"],
                 (pane("p3"), true, true),
+            ),
+            (&["column", "close", "p3"], (column("p3"), false, false)),
+            (
+                &["column", "close", "--json", "p3", "--yes"],
+                (column("p3"), true, true),
             ),
         ] {
             assert_eq!(parse(args).unwrap(), Some(expected), "{args:?}");
@@ -6233,6 +6201,10 @@ mod tests {
             &["pane", "close", "--", "p1"],
             &["tab", "close", "t1", "--yes", "--yes"],
             &["pane", "close", "p1", "--json", "--json"],
+            &["column", "close"],
+            &["column", "close", "p3", "p4"],
+            &["column", "close", "p3", "--yes", "--yes"],
+            &["column", "close", "p3", "--json", "--json"],
             &["tab", "close", "t1", "--no-focus"],
             &["pane", "close", "p1", "--no-focus"],
             &["tab", "close", "t1", "-y"],
