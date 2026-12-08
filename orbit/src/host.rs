@@ -538,7 +538,7 @@ fn read_pty_turn<S>(
                 output = Some(sample);
             }
             PtyRead::Closed => return Ok((output, true)),
-            PtyRead::Blocked(_) => break,
+            PtyRead::Blocked => break,
         }
     }
     Ok((output, false))
@@ -725,7 +725,7 @@ impl Host {
             for _ in 0..MAX_EXIT_PTY_READS {
                 match self.orbit.read_into(&mut data)? {
                     PtyRead::Bytes(_) => drained = true,
-                    PtyRead::Closed | PtyRead::Blocked(_) => break,
+                    PtyRead::Closed | PtyRead::Blocked => break,
                 }
             }
             self.pty_open = false;
@@ -1124,7 +1124,7 @@ impl Host {
         let mut peer = self.peer.take().ok_or_else(protocol)?;
         loop {
             match peer.send_role(Role::Metadata) {
-                Ok(Step::Blocked(_)) => {
+                Ok(Step::Blocked) => {
                     wait_fd(
                         peer.stream.as_fd(),
                         platform::POLLOUT,
@@ -1746,7 +1746,7 @@ impl Host {
         let mut client = self.peer.take().ok_or_else(protocol)?;
         client.output_bound = self.bounds.output_bytes as usize;
         client.resources.bound = self.bounds.resource_bytes as usize;
-        while let Step::Blocked(_) = client.send_role(Role::Interactive)? {
+        while client.send_role(Role::Interactive)? == Step::Blocked {
             wait_fd(
                 client.stream.as_fd(),
                 platform::POLLOUT,
@@ -1807,7 +1807,7 @@ impl Host {
             }
         }
         if let Some(mut client) = self.client.take() {
-            while let Step::Blocked(_) = client.send_exited(status)? {
+            while client.send_exited(status)? == Step::Blocked {
                 if Instant::now() >= deadline {
                     break;
                 }
@@ -2905,7 +2905,7 @@ mod tests {
         };
         let read = |r: &mut usize, _: &mut [u8]| {
             if *r == 2 {
-                return Ok(PtyRead::Blocked(0));
+                return Ok(PtyRead::Blocked);
             }
             *r += 1;
             Ok(PtyRead::Bytes(1))

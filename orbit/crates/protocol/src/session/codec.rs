@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     MAX_CELLS, MIN_FRAME_BYTES, decode_canonical_rows, decode_frame, encode_canonical_rows,
     encode_frame,
+    wire::{self, WriteBytes},
 };
 use std::str;
 
@@ -145,15 +146,12 @@ pub fn encode_client_message(message: &ClientMessage) -> Result<Vec<u8>> {
         ClientMessage::Key(event) => {
             validate_key(event)?;
             payload.push(key_action_tag(event.action));
-            put_u16(&mut payload, event.key.raw());
-            put_u16(&mut payload, event.modifiers.bits());
-            put_u16(&mut payload, event.consumed_modifiers.bits());
+            payload.u16(event.key.raw());
+            payload.u16(event.modifiers.bits());
+            payload.u16(event.consumed_modifiers.bits());
             payload.push(u8::from(event.composing));
             put_optional_text(&mut payload, event.text.as_deref())?;
-            put_u32(
-                &mut payload,
-                event.unshifted_codepoint.map_or(u32::MAX, u32::from),
-            );
+            payload.u32(event.unshifted_codepoint.map_or(u32::MAX, u32::from));
             CLIENT_KEY
         }
         ClientMessage::Mouse(event) => {
@@ -164,9 +162,9 @@ pub fn encode_client_message(message: &ClientMessage) -> Result<Vec<u8>> {
                     .button
                     .map_or(0, |button| mouse_button_tag(button) + 1),
             );
-            put_u16(&mut payload, event.modifiers.bits());
-            put_u32(&mut payload, event.x.to_bits());
-            put_u32(&mut payload, event.y.to_bits());
+            payload.u16(event.modifiers.bits());
+            payload.u32(event.x.to_bits());
+            payload.u32(event.y.to_bits());
             CLIENT_MOUSE
         }
         ClientMessage::Focus(event) => {
@@ -183,8 +181,8 @@ pub fn encode_client_message(message: &ClientMessage) -> Result<Vec<u8>> {
         }
         ClientMessage::Resize(size) => {
             validate_surface_size(size)?;
-            put_u16(&mut payload, size.cols);
-            put_u16(&mut payload, size.rows);
+            payload.u16(size.cols);
+            payload.u16(size.rows);
             for value in [
                 size.screen_width,
                 size.screen_height,
@@ -195,7 +193,7 @@ pub fn encode_client_message(message: &ClientMessage) -> Result<Vec<u8>> {
                 size.padding_left,
                 size.padding_right,
             ] {
-                put_u32(&mut payload, value);
+                payload.u32(value);
             }
             CLIENT_RESIZE
         }
@@ -209,29 +207,29 @@ pub fn encode_client_message(message: &ClientMessage) -> Result<Vec<u8>> {
                     modifiers,
                 } => {
                     payload.push(SELECTION_BEGIN);
-                    payload.extend_from_slice(&frame_revision.to_le_bytes());
-                    payload.extend_from_slice(&time_ns.to_le_bytes());
-                    put_u16(&mut payload, modifiers.bits());
-                    put_u32(&mut payload, position.x.to_bits());
-                    put_u32(&mut payload, position.y.to_bits());
+                    payload.u64(*frame_revision);
+                    payload.u64(*time_ns);
+                    payload.u16(modifiers.bits());
+                    payload.u32(position.x.to_bits());
+                    payload.u32(position.y.to_bits());
                 }
                 SelectionAction::Update {
                     position,
                     modifiers,
                 } => {
                     payload.push(SELECTION_UPDATE);
-                    put_u16(&mut payload, modifiers.bits());
-                    put_u32(&mut payload, position.x.to_bits());
-                    put_u32(&mut payload, position.y.to_bits());
+                    payload.u16(modifiers.bits());
+                    payload.u32(position.x.to_bits());
+                    payload.u32(position.y.to_bits());
                 }
                 SelectionAction::Finish {
                     position,
                     modifiers,
                 } => {
                     payload.push(SELECTION_FINISH);
-                    put_u16(&mut payload, modifiers.bits());
-                    put_u32(&mut payload, position.x.to_bits());
-                    put_u32(&mut payload, position.y.to_bits());
+                    payload.u16(modifiers.bits());
+                    payload.u32(position.x.to_bits());
+                    payload.u32(position.y.to_bits());
                 }
                 SelectionAction::Copy => payload.push(SELECTION_COPY),
                 SelectionAction::Cancel => payload.push(SELECTION_CANCEL),
@@ -241,8 +239,8 @@ pub fn encode_client_message(message: &ClientMessage) -> Result<Vec<u8>> {
                 } => {
                     payload.push(SELECTION_AUTOSCROLL);
                     payload.push(vertical_direction_tag(*direction));
-                    put_u32(&mut payload, position.x.to_bits());
-                    put_u32(&mut payload, position.y.to_bits());
+                    payload.u32(position.x.to_bits());
+                    payload.u32(position.y.to_bits());
                 }
             }
             CLIENT_SELECTION
@@ -251,7 +249,7 @@ pub fn encode_client_message(message: &ClientMessage) -> Result<Vec<u8>> {
             frame_revision,
             direction,
         } => {
-            payload.extend_from_slice(&frame_revision.to_le_bytes());
+            payload.u64(*frame_revision);
             payload.push(vertical_direction_tag(*direction));
             CLIENT_PREVIEW_VERTICAL
         }
@@ -260,8 +258,8 @@ pub fn encode_client_message(message: &ClientMessage) -> Result<Vec<u8>> {
             rows,
         } => {
             validate_scroll_rows(*rows)?;
-            payload.extend_from_slice(&frame_revision.to_le_bytes());
-            put_i16(&mut payload, *rows);
+            payload.u64(*frame_revision);
+            payload.i16(*rows);
             CLIENT_SCROLL_VERTICAL
         }
         ClientMessage::ReturnToLive => CLIENT_RETURN_TO_LIVE,
@@ -336,7 +334,7 @@ pub fn decode_client_message(bytes: &[u8]) -> Result<ClientMessage> {
             }
         }),
         CLIENT_PASTE => {
-            let data = reader.take_remaining();
+            let data = reader.rest();
             validate_bound(data.len(), MAX_PASTE_BYTES)?;
             ClientMessage::Paste(data.to_vec())
         }
@@ -359,8 +357,8 @@ pub fn decode_client_message(bytes: &[u8]) -> Result<ClientMessage> {
         CLIENT_SELECTION => {
             let action = match reader.u8()? {
                 SELECTION_BEGIN => SelectionAction::Begin {
-                    frame_revision: u64::from_le_bytes(reader.array()?),
-                    time_ns: u64::from_le_bytes(reader.array()?),
+                    frame_revision: reader.u64()?,
+                    time_ns: reader.u64()?,
                     modifiers: checked_modifiers(reader.u16()?)?,
                     position: SelectionPosition {
                         x: f32::from_bits(reader.u32()?),
@@ -401,11 +399,11 @@ pub fn decode_client_message(bytes: &[u8]) -> Result<ClientMessage> {
             ClientMessage::Selection(action)
         }
         CLIENT_PREVIEW_VERTICAL => ClientMessage::PreviewVertical {
-            frame_revision: u64::from_le_bytes(reader.array()?),
+            frame_revision: reader.u64()?,
             direction: decode_vertical_direction(reader.u8()?)?,
         },
         CLIENT_SCROLL_VERTICAL => {
-            let frame_revision = u64::from_le_bytes(reader.array()?);
+            let frame_revision = reader.u64()?;
             let rows = reader.i16()?;
             validate_scroll_rows(rows)?;
             ClientMessage::ScrollVertical {
@@ -432,7 +430,7 @@ pub fn encode_server_message(message: &ServerMessage) -> Result<Vec<u8>> {
         ServerMessage::Attached => SERVER_ATTACHED,
         ServerMessage::ObservingMetadata => SERVER_OBSERVING_METADATA,
         ServerMessage::Metadata(metadata) => {
-            payload.extend_from_slice(&metadata.revision.to_le_bytes());
+            payload.u64(metadata.revision);
             put_bounded_bytes(&mut payload, metadata.title.as_bytes(), MAX_METADATA_BYTES)?;
             put_bounded_bytes(
                 &mut payload,
@@ -449,7 +447,7 @@ pub fn encode_server_message(message: &ServerMessage) -> Result<Vec<u8>> {
         }
         ServerMessage::Accepted => SERVER_ACCEPTED,
         ServerMessage::SelectionFinished { frame_revision } => {
-            payload.extend_from_slice(&frame_revision.to_le_bytes());
+            payload.u64(*frame_revision);
             SERVER_SELECTION_FINISHED
         }
         ServerMessage::Failure(failure) => {
@@ -458,7 +456,7 @@ pub fn encode_server_message(message: &ServerMessage) -> Result<Vec<u8>> {
             SERVER_FAILURE
         }
         ServerMessage::Exited { code } => {
-            payload.extend_from_slice(&code.to_le_bytes());
+            payload.i32(*code);
             SERVER_EXITED
         }
         ServerMessage::CopiedText { location, text } => {
@@ -474,7 +472,7 @@ pub fn encode_server_message(message: &ServerMessage) -> Result<Vec<u8>> {
             SERVER_CLIPBOARD_WRITE
         }
         ServerMessage::VerticalPreview(preview) => {
-            payload.extend_from_slice(&preview.frame_revision.to_le_bytes());
+            payload.u64(preview.frame_revision);
             payload.push(vertical_direction_tag(preview.direction));
             match &preview.outcome {
                 PreviewOutcome::TerminalRouted => payload.push(0),
@@ -504,7 +502,7 @@ pub fn encode_server_message(message: &ServerMessage) -> Result<Vec<u8>> {
         }
         ServerMessage::ScrollOutcome(ScrollOutcome::TerminalOwned { requested_rows }) => {
             validate_scroll_rows(*requested_rows)?;
-            put_i16(&mut payload, *requested_rows);
+            payload.i16(*requested_rows);
             SERVER_SCROLL_TERMINAL_OWNED
         }
         ServerMessage::ScrollOutcome(ScrollOutcome::Viewport {
@@ -514,40 +512,37 @@ pub fn encode_server_message(message: &ServerMessage) -> Result<Vec<u8>> {
             next,
         }) => {
             validate_applied_scroll_rows(*requested_rows, *applied_rows)?;
-            put_i16(&mut payload, *requested_rows);
-            put_i16(&mut payload, *applied_rows);
+            payload.i16(*requested_rows);
+            payload.i16(*applied_rows);
             let frame = encode_frame(frame)?;
-            put_u32(
-                &mut payload,
-                u32::try_from(frame.len()).expect("frame bound fits u32"),
-            );
+            payload.u32(u32::try_from(frame.len()).expect("frame bound fits u32"));
             payload.extend_from_slice(&frame);
             encode_preview_window(&mut payload, next)?;
             SERVER_SCROLL_VIEWPORT
         }
         ServerMessage::ResourceAnnounce(announce) => {
             validate_announce(announce)?;
-            payload.extend_from_slice(&announce.resource.to_le_bytes());
-            payload.extend_from_slice(&announce.generation.to_le_bytes());
+            payload.u64(announce.resource);
+            payload.u64(announce.generation);
             payload.push(match announce.format {
                 PixelFormat::Rgb => PIXEL_FORMAT_RGB,
                 PixelFormat::Rgba => PIXEL_FORMAT_RGBA,
             });
-            put_u32(&mut payload, announce.width);
-            put_u32(&mut payload, announce.height);
-            put_u32(&mut payload, announce.byte_length);
-            put_u32(&mut payload, announce.chunk_count);
+            payload.u32(announce.width);
+            payload.u32(announce.height);
+            payload.u32(announce.byte_length);
+            payload.u32(announce.chunk_count);
             SERVER_RESOURCE_ANNOUNCE
         }
         ServerMessage::ResourceChunk(chunk) => {
             validate_chunk_bytes(chunk.bytes.len())?;
-            payload.extend_from_slice(&chunk.resource.to_le_bytes());
-            put_u32(&mut payload, chunk.index);
+            payload.u64(chunk.resource);
+            payload.u32(chunk.index);
             payload.extend_from_slice(&chunk.bytes);
             SERVER_RESOURCE_CHUNK
         }
         ServerMessage::ResourceRetire { resource } => {
-            payload.extend_from_slice(&resource.to_le_bytes());
+            payload.u64(*resource);
             SERVER_RESOURCE_RETIRE
         }
     };
@@ -557,27 +552,18 @@ pub fn encode_server_message(message: &ServerMessage) -> Result<Vec<u8>> {
 /// Decodes exactly one server message.
 pub fn decode_server_message(bytes: &[u8]) -> Result<ServerMessage> {
     let (kind, payload) = exact_message(bytes, server_message_len(bytes)?)?;
-    if matches!(
-        kind,
-        SERVER_FRAME
-            | SERVER_WHEEL_VIEWPORT_UP
-            | SERVER_WHEEL_VIEWPORT_STILL
-            | SERVER_WHEEL_VIEWPORT_DOWN
-    ) {
-        let frame = Box::new(decode_frame(payload)?);
-        return Ok(if kind == SERVER_FRAME {
-            ServerMessage::Frame(frame)
-        } else {
-            ServerMessage::WheelOutcome(WheelOutcome::Viewport {
-                applied_rows: match kind {
-                    SERVER_WHEEL_VIEWPORT_UP => -1,
-                    SERVER_WHEEL_VIEWPORT_STILL => 0,
-                    SERVER_WHEEL_VIEWPORT_DOWN => 1,
-                    _ => unreachable!("frame-bearing kind was matched"),
-                },
-                frame,
-            })
-        });
+    let applied_rows = match kind {
+        SERVER_FRAME => return Ok(ServerMessage::Frame(Box::new(decode_frame(payload)?))),
+        SERVER_WHEEL_VIEWPORT_UP => Some(-1),
+        SERVER_WHEEL_VIEWPORT_STILL => Some(0),
+        SERVER_WHEEL_VIEWPORT_DOWN => Some(1),
+        _ => None,
+    };
+    if let Some(applied_rows) = applied_rows {
+        return Ok(ServerMessage::WheelOutcome(WheelOutcome::Viewport {
+            applied_rows,
+            frame: Box::new(decode_frame(payload)?),
+        }));
     }
     if kind == SERVER_SCROLL_VIEWPORT {
         let mut reader = Reader::new(payload);
@@ -601,7 +587,7 @@ pub fn decode_server_message(bytes: &[u8]) -> Result<ServerMessage> {
         SERVER_ATTACHED => ServerMessage::Attached,
         SERVER_OBSERVING_METADATA => ServerMessage::ObservingMetadata,
         SERVER_METADATA => ServerMessage::Metadata(Metadata {
-            revision: u64::from_le_bytes(reader.array()?),
+            revision: reader.u64()?,
             title: reader.bounded_text("metadata title", MAX_METADATA_BYTES)?,
             working_directory: reader
                 .bounded_text("metadata working directory", MAX_METADATA_BYTES)?,
@@ -609,7 +595,7 @@ pub fn decode_server_message(bytes: &[u8]) -> Result<ServerMessage> {
         SERVER_BUSY => ServerMessage::Busy,
         SERVER_ACCEPTED => ServerMessage::Accepted,
         SERVER_SELECTION_FINISHED => ServerMessage::SelectionFinished {
-            frame_revision: u64::from_le_bytes(reader.array()?),
+            frame_revision: reader.u64()?,
         },
         SERVER_FAILURE => {
             let code = decode_failure_code(reader.u8()?)?;
@@ -617,12 +603,12 @@ pub fn decode_server_message(bytes: &[u8]) -> Result<ServerMessage> {
             ServerMessage::Failure(Failure { code, detail })
         }
         SERVER_EXITED => ServerMessage::Exited {
-            code: i32::from_le_bytes(reader.array()?),
+            code: reader.i32()?,
         },
         SERVER_RESOURCE_ANNOUNCE => {
             let announce = ResourceAnnounce {
-                resource: u64::from_le_bytes(reader.array()?),
-                generation: u64::from_le_bytes(reader.array()?),
+                resource: reader.u64()?,
+                generation: reader.u64()?,
                 format: match reader.u8()? {
                     PIXEL_FORMAT_RGB => PixelFormat::Rgb,
                     PIXEL_FORMAT_RGBA => PixelFormat::Rgba,
@@ -642,9 +628,9 @@ pub fn decode_server_message(bytes: &[u8]) -> Result<ServerMessage> {
             ServerMessage::ResourceAnnounce(announce)
         }
         SERVER_RESOURCE_CHUNK => {
-            let resource = u64::from_le_bytes(reader.array()?);
+            let resource = reader.u64()?;
             let index = reader.u32()?;
-            let bytes = reader.take_remaining().to_vec();
+            let bytes = reader.rest().to_vec();
             validate_chunk_bytes(bytes.len())?;
             ServerMessage::ResourceChunk(ResourceChunk {
                 resource,
@@ -653,11 +639,11 @@ pub fn decode_server_message(bytes: &[u8]) -> Result<ServerMessage> {
             })
         }
         SERVER_RESOURCE_RETIRE => ServerMessage::ResourceRetire {
-            resource: u64::from_le_bytes(reader.array()?),
+            resource: reader.u64()?,
         },
         SERVER_COPIED_TEXT => {
             let location = decode_clipboard_location(reader.u8()?)?;
-            let text = str::from_utf8(reader.take_remaining())
+            let text = str::from_utf8(reader.rest())
                 .map_err(|_| Error::InvalidUtf8 {
                     field: "copied text",
                 })?
@@ -666,7 +652,7 @@ pub fn decode_server_message(bytes: &[u8]) -> Result<ServerMessage> {
         }
         SERVER_CLIPBOARD_WRITE => {
             let location = decode_clipboard_location(reader.u8()?)?;
-            let text = str::from_utf8(reader.take_remaining()).map_err(|_| Error::InvalidUtf8 {
+            let text = str::from_utf8(reader.rest()).map_err(|_| Error::InvalidUtf8 {
                 field: "clipboard text",
             })?;
             validate_clipboard_text(text)?;
@@ -682,7 +668,7 @@ pub fn decode_server_message(bytes: &[u8]) -> Result<ServerMessage> {
             ServerMessage::ScrollOutcome(ScrollOutcome::TerminalOwned { requested_rows })
         }
         SERVER_VERTICAL_PREVIEW => {
-            let frame_revision = u64::from_le_bytes(reader.array()?);
+            let frame_revision = reader.u64()?;
             let direction = decode_vertical_direction(reader.u8()?)?;
             let outcome = match reader.u8()? {
                 0 => PreviewOutcome::TerminalRouted,
@@ -715,13 +701,10 @@ fn frame_message(kind: u8, payload: Vec<u8>, maximum: usize) -> Result<Vec<u8>> 
     validate_bound(payload.len(), maximum)?;
     let mut framed = Vec::with_capacity(HEADER_BYTES + payload.len());
     framed.extend_from_slice(MAGIC);
-    put_u16(&mut framed, VERSION);
+    framed.u16(VERSION);
     framed.push(kind);
     framed.push(0);
-    put_u32(
-        &mut framed,
-        u32::try_from(payload.len()).expect("payload bound fits u32"),
-    );
+    framed.u32(u32::try_from(payload.len()).expect("payload bound fits u32"));
     framed.extend_from_slice(&payload);
     Ok(framed)
 }
@@ -835,14 +818,11 @@ fn encode_preview_window(target: &mut Vec<u8>, next: &PreviewOutcome) -> Result<
             field: "preview columns",
         });
     }
-    put_u16(target, *cols);
+    target.u16(*cols);
     target.push(u8::from(*edge_reached));
-    put_u16(
-        target,
-        u16::try_from(rows.len()).map_err(|_| Error::InvalidValue {
-            field: "preview row count",
-        })?,
-    );
+    target.u16(u16::try_from(rows.len()).map_err(|_| Error::InvalidValue {
+        field: "preview row count",
+    })?);
     target.extend_from_slice(&encode_canonical_rows(rows, *cols)?);
     Ok(())
 }
@@ -866,7 +846,7 @@ fn decode_preview_window(reader: &mut Reader<'_>) -> Result<PreviewOutcome> {
             field: "preview cell count",
         });
     }
-    let rows = decode_canonical_rows(reader.take_remaining(), cols, row_count)?;
+    let rows = decode_canonical_rows(reader.rest(), cols, row_count)?;
     Ok(PreviewOutcome::Viewport {
         cols,
         edge_reached,
@@ -1129,7 +1109,7 @@ fn put_optional_text(target: &mut Vec<u8>, value: Option<&str>) -> Result<()> {
     match value {
         Some(value) => put_bounded_bytes(target, value.as_bytes(), MAX_KEY_TEXT_BYTES),
         None => {
-            put_u32(target, u32::MAX);
+            target.u32(u32::MAX);
             Ok(())
         }
     }
@@ -1137,69 +1117,22 @@ fn put_optional_text(target: &mut Vec<u8>, value: Option<&str>) -> Result<()> {
 
 fn put_bounded_bytes(target: &mut Vec<u8>, value: &[u8], maximum: usize) -> Result<()> {
     validate_bound(value.len(), maximum)?;
-    put_u32(
-        target,
-        u32::try_from(value.len()).expect("message-specific bound fits u32"),
-    );
+    target.u32(u32::try_from(value.len()).expect("message-specific bound fits u32"));
     target.extend_from_slice(value);
     Ok(())
 }
 
-fn put_u16(target: &mut Vec<u8>, value: u16) {
-    target.extend_from_slice(&value.to_le_bytes());
+type Reader<'a> = wire::Reader<'a, Error>;
+
+impl wire::ReadError for Error {
+    const TRUNCATED: Self = Self::Truncated;
+
+    fn trailing_bytes(count: usize) -> Self {
+        Self::TrailingBytes { count }
+    }
 }
 
-fn put_i16(target: &mut Vec<u8>, value: i16) {
-    target.extend_from_slice(&value.to_le_bytes());
-}
-
-fn put_u32(target: &mut Vec<u8>, value: u32) {
-    target.extend_from_slice(&value.to_le_bytes());
-}
-
-struct Reader<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
-    }
-
-    fn u8(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
-    }
-
-    fn u16(&mut self) -> Result<u16> {
-        Ok(u16::from_le_bytes(self.array()?))
-    }
-
-    fn i16(&mut self) -> Result<i16> {
-        Ok(i16::from_le_bytes(self.array()?))
-    }
-
-    fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(self.array()?))
-    }
-
-    fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
-        self.take(N)?.try_into().map_err(|_| Error::Truncated)
-    }
-
-    fn take(&mut self, length: usize) -> Result<&'a [u8]> {
-        let end = self.offset.checked_add(length).ok_or(Error::Truncated)?;
-        let value = self.bytes.get(self.offset..end).ok_or(Error::Truncated)?;
-        self.offset = end;
-        Ok(value)
-    }
-
-    fn take_remaining(&mut self) -> &'a [u8] {
-        let value = &self.bytes[self.offset..];
-        self.offset = self.bytes.len();
-        value
-    }
-
+impl Reader<'_> {
     fn optional_text(&mut self, field: &'static str, maximum: usize) -> Result<Option<String>> {
         let length = self.u32()?;
         if length == u32::MAX {
@@ -1225,15 +1158,5 @@ impl<'a> Reader<'a> {
         str::from_utf8(bytes)
             .map(str::to_owned)
             .map_err(|_| Error::InvalidUtf8 { field })
-    }
-
-    fn finish(self) -> Result<()> {
-        if self.offset == self.bytes.len() {
-            Ok(())
-        } else {
-            Err(Error::TrailingBytes {
-                count: self.bytes.len() - self.offset,
-            })
-        }
     }
 }

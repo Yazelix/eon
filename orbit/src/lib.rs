@@ -1,6 +1,5 @@
 use std::{
     io,
-    os::fd::RawFd,
     time::{Duration, Instant},
 };
 
@@ -11,6 +10,7 @@ mod history;
 pub mod host;
 mod input;
 mod management;
+mod pid;
 #[allow(unsafe_code, reason = "native signal and child-process APIs")]
 mod platform;
 mod pointer;
@@ -23,7 +23,7 @@ mod visible;
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
     Done,
-    Blocked(RawFd),
+    Blocked,
 }
 
 fn errno(code: i32) -> io::Error {
@@ -60,18 +60,13 @@ impl Timer {
 }
 
 #[cfg(test)]
-mod test_support {
-    use std::{
-        fs, io,
-        os::unix::fs::PermissionsExt,
-        path::PathBuf,
-        sync::{
-            Mutex,
-            atomic::{AtomicU64, Ordering},
-        },
-    };
+#[path = "../tests/support/temp_dir.rs"]
+mod test_temp_dir;
 
-    pub(crate) static NEXT: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+mod test_support {
+    pub(crate) use crate::test_temp_dir::TempDir as TestDir;
+    use std::{io, sync::Mutex};
 
     /// The errno a failed mechanism step reports.
     pub(crate) fn code<T>(result: io::Result<T>) -> Option<i32> {
@@ -84,24 +79,16 @@ mod test_support {
     /// exec, and on macOS keeps a pipe or socket that is not yet close-on-exec.
     pub(crate) static FORK_AND_SOCKET_TEST: Mutex<()> = Mutex::new(());
 
-    pub(crate) struct TestDir(pub(crate) PathBuf);
-
     impl TestDir {
         pub(crate) fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "eon-orbit-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&path).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-            Self(path)
+            Self::create("eon-orbit").unwrap()
         }
     }
 
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    #[test]
+    fn temp_dir_returns_creation_errors_with_path() {
+        let error = TestDir::create("bad\0prefix").err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("bad\0prefix"));
     }
 }

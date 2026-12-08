@@ -33,7 +33,6 @@ use std::{
     ffi::OsString,
     fs::File,
     io::{self, Read, Write},
-    os::fd::{AsRawFd, RawFd},
     process::{Child, Command, ExitStatus, Stdio},
     rc::Rc,
     thread,
@@ -144,7 +143,7 @@ impl ClipboardWrites {
 pub(crate) enum PtyRead {
     Bytes(usize),
     Closed,
-    Blocked(RawFd),
+    Blocked,
 }
 
 pub(crate) struct Orbit {
@@ -378,14 +377,14 @@ impl Orbit {
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    return Ok(PtyRead::Blocked(self.master.as_raw_fd()));
+                    return Ok(PtyRead::Blocked);
                 }
                 Err(error) if error.raw_os_error() == Some(libc::EIO) => {
                     if self.try_reap()?.is_some() {
                         return Ok(PtyRead::Closed);
                     }
                     thread::sleep(PTY_EIO_RETRY_DELAY);
-                    return Ok(PtyRead::Blocked(self.master.as_raw_fd()));
+                    return Ok(PtyRead::Blocked);
                 }
                 Err(error) => return Err(error),
             }
@@ -1263,7 +1262,7 @@ mod tests {
                 PtyRead::Bytes(len) if data[..len].contains(&until) => break,
                 PtyRead::Closed => panic!("PTY closed early"),
                 PtyRead::Bytes(_) => {}
-                PtyRead::Blocked(_) => thread::sleep(Duration::from_millis(10)),
+                PtyRead::Blocked => thread::sleep(Duration::from_millis(10)),
             }
         };
         read(&mut orbit, b'R');

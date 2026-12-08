@@ -3,7 +3,7 @@
 //! difference between Linux and macOS. Elsewhere `libc` supplies only errno
 //! names for the errors the host builds and classifies.
 
-use crate::errno;
+use crate::{errno, pid::positive_pid};
 use rustix::{fs::OFlags, io::FdFlags};
 use std::{
     ffi::c_int,
@@ -84,7 +84,7 @@ fn wake(fd: RawFd) {
 }
 
 /// Reads the nonblocking `fd` until it is empty.
-pub(crate) fn drain(fd: impl AsFd) {
+fn drain(fd: impl AsFd) {
     let fd = fd.as_fd();
     let mut drained = [0u8; 64];
     while matches!(rustix::io::read(fd, &mut drained), Ok(1..)) {}
@@ -517,12 +517,6 @@ pub(crate) fn signal_group_with(
         Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
         Err(error) => Err(error.into()),
     }
-}
-
-fn positive_pid(pid: pid_t) -> Option<rustix::process::Pid> {
-    (pid > 0)
-        .then(|| rustix::process::Pid::from_raw(pid))
-        .flatten()
 }
 
 /// A zero-length send, which fails only once the peer can no longer read.

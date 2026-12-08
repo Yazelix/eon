@@ -785,7 +785,7 @@ mod tests {
             match orbit.read_into(&mut data).unwrap() {
                 PtyRead::Closed => break,
                 PtyRead::Bytes(_) => {}
-                PtyRead::Blocked(_) => thread::sleep(Duration::from_millis(10)),
+                PtyRead::Blocked => thread::sleep(Duration::from_millis(10)),
             }
         }
         assert_eq!(phase, None);

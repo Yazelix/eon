@@ -11,6 +11,10 @@
 #[expect(unsafe_code, reason = "the test needs native child-process probes")]
 #[path = "../support/process.rs"]
 mod native_process;
+#[path = "../../src/pid.rs"]
+mod pid;
+#[path = "../support/temp_dir.rs"]
+mod temp_dir;
 
 mod kitty;
 mod support;

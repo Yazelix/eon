@@ -1,8 +1,13 @@
 #[expect(unsafe_code, reason = "the test needs native child-process probes")]
 #[path = "support/process.rs"]
 mod native_process;
+#[path = "../src/pid.rs"]
+mod pid;
+#[path = "support/temp_dir.rs"]
+mod temp_dir;
 
 use rustix::process::{Pid, Signal};
+use temp_dir::TempDir as TestDir;
 
 use std::{
     fs::{self, OpenOptions},
@@ -17,11 +22,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
-    sync::{
-        Arc, Barrier,
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Barrier, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -59,26 +60,9 @@ fn poll_until<T, E>(
     }
 }
 
-static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
-
-struct TestDir(PathBuf);
-
 impl TestDir {
     fn new(name: &str) -> TestResult<Self> {
-        let path = std::env::temp_dir().join(format!(
-            "orbit-{name}-{}-{}",
-            std::process::id(),
-            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        Ok(Self::create(&format!("orbit-{name}"))?)
     }
 }
 
@@ -788,10 +772,7 @@ fn wait_bounded(server: &mut Server) -> TestResult<ExitStatus> {
 }
 
 fn positive_pid(pid: u32) -> Option<Pid> {
-    i32::try_from(pid)
-        .ok()
-        .filter(|pid| *pid > 0)
-        .and_then(Pid::from_raw)
+    i32::try_from(pid).ok().and_then(pid::positive_pid)
 }
 
 fn send_signal(pid: u32, signal: Signal) -> std::io::Result<()> {
@@ -956,15 +937,10 @@ fn fd_dir_listener_check_annotates_errors_and_handles_transient_fds() -> TestRes
 
 #[cfg(target_os = "linux")]
 fn process_start_identity(pid: u32) -> TestResult<u64> {
-    let stat_path = PathBuf::from(format!("/proc/{pid}/stat"));
-    let stat = fs::read_to_string(&stat_path)
-        .map_err(|error| io_context("read process stat", &stat_path, error))?;
-    let fields = stat.rsplit_once(')').ok_or("malformed process stat")?.1;
-    Ok(fields
-        .split_whitespace()
-        .nth(19)
-        .ok_or("process stat is missing start identity")?
-        .parse()?)
+    let stat_path = format!("/proc/{pid}/stat");
+    eon_process::process_info(pid)
+        .and_then(|info| info.map(|info| info.start).ok_or_else(|| NotFound.into()))
+        .map_err(|error| io_context("read process stat", Path::new(&stat_path), error).into())
 }
 
 #[cfg(target_os = "macos")]

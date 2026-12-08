@@ -211,9 +211,6 @@ def eq_ones(n: Nat, w: Word(n)) ->
           ) : {Cmp.is_eq(_) == word_full(p, t) : Bool}
           eq_ones(p, t)
 
-def ones_max() -> {U32{word_ones(32n)} == 4294967295 : U32}:
-  {==}
-
 def order_ft(x: Cmp, c: Cmp) ->
   {
     Cmp.is_gt(Revision.order(x, Word.cmp.fin(False{}, True{}, c))) ==

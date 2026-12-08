@@ -66,8 +66,8 @@ dependency gate, and Beads retain the full candidate evidence.
 ### Platform-specific PTY and local-runtime mechanics
 
 - **Selected shape:** `rustix` 1.1.4, pinned `=1.1.4` with default features off
-  and `event`, `fs`, `net`, `param`, `process`, `pty`, `std`, `termios` and `time`, plus
-  `std::io::pipe`, in the host's one platform seam,
+  and `event`, `net`, `process`, `pty` (which enables `fs`), `std`, `termios` and
+  `time`, plus Linux-only `param` and `std::io::pipe` on both platforms, in the host's one platform seam,
   [`src/platform.rs`](../src/platform.rs). `libc` 0.2.189 remains for fixed-fd
   worker dup2, signal handlers/errno,
   Darwin foreground groups and child listing, and errno names; the host's opt-in trace uses rustix's

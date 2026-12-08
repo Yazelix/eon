@@ -148,8 +148,25 @@ fn every_client_message_round_trips() {
 
     for message in messages {
         let encoded = encode_client_message(&message).unwrap();
-        assert_eq!(client_message_len(&encoded).unwrap(), Some(encoded.len()));
-        assert_eq!(decode_client_message(&encoded).unwrap(), message);
+        let canonical: &[u8] = match &message {
+            ClientMessage::Key(key) => {
+                let mut without_text = key.clone();
+                without_text.text = None;
+                let absent = ClientMessage::Key(without_text);
+                let golden = include_bytes!("../../testdata/orbs-v16-key-none.bin");
+                assert_eq!(encode_client_message(&absent).unwrap(), golden);
+                assert_eq!(decode_client_message(golden).unwrap(), absent);
+                include_bytes!("../../testdata/orbs-v16-key-text.bin")
+            }
+            ClientMessage::Resize(_) => include_bytes!("../../testdata/orbs-v16-resize.bin"),
+            _ => &encoded,
+        };
+        assert_eq!(encoded, canonical);
+        assert_eq!(
+            client_message_len(canonical).unwrap(),
+            Some(canonical.len())
+        );
+        assert_eq!(decode_client_message(canonical).unwrap(), message);
     }
 }
 
@@ -159,7 +176,7 @@ fn every_server_message_round_trips() {
         ServerMessage::Attached,
         ServerMessage::ObservingMetadata,
         ServerMessage::Metadata(Metadata {
-            revision: 8,
+            revision: 0x0102_0304_0506_0708,
             title: "Codex ◐".into(),
             working_directory: "file:///tmp/eon session".into(),
         }),
@@ -205,8 +222,16 @@ fn every_server_message_round_trips() {
 
     for message in messages {
         let encoded = encode_server_message(&message).unwrap();
-        assert_eq!(server_message_len(&encoded).unwrap(), Some(encoded.len()));
-        assert_eq!(decode_server_message(&encoded).unwrap(), message);
+        let canonical: &[u8] = match message {
+            ServerMessage::Metadata(_) => include_bytes!("../../testdata/orbs-v16-metadata.bin"),
+            _ => &encoded,
+        };
+        assert_eq!(encoded, canonical);
+        assert_eq!(
+            server_message_len(canonical).unwrap(),
+            Some(canonical.len())
+        );
+        assert_eq!(decode_server_message(canonical).unwrap(), message);
     }
 }
 
@@ -1266,10 +1291,14 @@ fn vertical_scroll_batches_are_bounded_and_canonical() {
             frame_revision: 7,
             rows,
         };
-        assert_eq!(
-            decode_client_message(&encode_client_message(&request).unwrap()).unwrap(),
-            request
-        );
+        let encoded = encode_client_message(&request).unwrap();
+        let canonical: &[u8] = if rows == -MAX_SCROLL_ROWS {
+            include_bytes!("../../testdata/orbs-v16-scroll.bin")
+        } else {
+            &encoded
+        };
+        assert_eq!(encoded, canonical);
+        assert_eq!(decode_client_message(canonical).unwrap(), request);
     }
     for rows in [0, -MAX_SCROLL_ROWS - 1, MAX_SCROLL_ROWS + 1] {
         assert!(

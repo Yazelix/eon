@@ -1,7 +1,9 @@
 //! The ORBS v16 client and server harness the real-PTY checks share, on the
 //! canonical `orbit-protocol` codec.
 
-use rustix::process::{Pid, Signal};
+use crate::pid::positive_pid;
+pub(crate) use crate::temp_dir::TempDir;
+use rustix::process::Signal;
 
 use orbit_protocol::{
     Frame,
@@ -18,16 +20,12 @@ use std::{
     fs,
     io::{self, Read, Write},
     os::unix::{
-        fs::{DirBuilderExt, PermissionsExt, symlink},
+        fs::{PermissionsExt, symlink},
         net::UnixStream,
     },
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
-    sync::{
-        Mutex, MutexGuard,
-        atomic::{AtomicUsize, Ordering},
-        mpsc,
-    },
+    sync::{Mutex, MutexGuard, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -78,39 +76,9 @@ pub fn sleep(value: f64) {
     thread::sleep(seconds(value));
 }
 
-/// A private temporary directory, removed when dropped.
-pub struct TempDir(PathBuf);
-
 impl TempDir {
-    pub fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        loop {
-            let name = format!(
-                "borb-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            );
-            let path = env::temp_dir().join(name);
-            match fs::DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("{}: {error}", path.display()),
-            }
-        }
-    }
-}
-
-impl std::ops::Deref for TempDir {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+    pub(crate) fn new() -> Self {
+        Self::create("borb").unwrap()
     }
 }
 
@@ -762,10 +730,6 @@ pub fn poll_readable(stream: &UnixStream, timeout: Duration) -> io::Result<bool>
     rustix::event::poll(&mut ready, Some(&timeout))
         .map(|count| count != 0)
         .map_err(Into::into)
-}
-
-fn positive_pid(pid: i32) -> Option<Pid> {
-    if pid > 0 { Pid::from_raw(pid) } else { None }
 }
 
 /// Whether a process exists, a zombie included.

@@ -23,13 +23,10 @@ use std::{
     ffi::OsStr,
     fs::{self, File},
     io::{self, Read, Write},
-    os::{
-        fd::{AsRawFd, RawFd},
-        unix::{
-            ffi::OsStrExt,
-            fs::{FileTypeExt, MetadataExt, PermissionsExt},
-            net::{SocketAddr, UnixDatagram, UnixListener, UnixStream},
-        },
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{FileTypeExt, MetadataExt, PermissionsExt},
+        net::{SocketAddr, UnixDatagram, UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
 };
@@ -315,11 +312,7 @@ impl PendingWrite {
     }
 
     /// Writes the rest of the message; a peer that takes no bytes is gone.
-    fn flush(
-        &mut self,
-        fd: RawFd,
-        mut write: impl FnMut(&[u8]) -> io::Result<usize>,
-    ) -> io::Result<Step> {
+    fn flush(&mut self, mut write: impl FnMut(&[u8]) -> io::Result<usize>) -> io::Result<Step> {
         let result = loop {
             if self.written == self.bytes.len() {
                 break Ok(Step::Done);
@@ -329,7 +322,7 @@ impl PendingWrite {
                 Ok(written) => self.written += written,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    return Ok(Step::Blocked(fd));
+                    return Ok(Step::Blocked);
                 }
                 Err(error) => break Err(error),
             }
@@ -923,7 +916,7 @@ impl Peer {
         let Self {
             stream, pending, ..
         } = self;
-        pending.flush(stream.as_raw_fd(), |bytes| stream.write(bytes))
+        pending.flush(|bytes| stream.write(bytes))
     }
 
     /// Writes the observer's queued messages without waiting; the rest stays
@@ -950,13 +943,10 @@ impl Peer {
             }
             self.session = Session::ReadingRole(Vec::with_capacity(session::HEADER_BYTES));
         }
-        loop {
-            let Session::ReadingRole(request) = &mut self.session else {
-                return Err(errno(libc::EALREADY));
-            };
-            if request.len() == session::HEADER_BYTES {
-                break;
-            }
+        let Session::ReadingRole(request) = &mut self.session else {
+            return Err(errno(libc::EALREADY));
+        };
+        while request.len() < session::HEADER_BYTES {
             let mut bytes = [0; session::HEADER_BYTES];
             match self
                 .stream
@@ -970,9 +960,6 @@ impl Peer {
             }
         }
 
-        let Session::ReadingRole(request) = &self.session else {
-            unreachable!("role request was collected")
-        };
         // Role requests have no payload, so a valid header with one is refused
         // without reading it.
         let decoded = match session::client_message_len(request) {
@@ -1152,7 +1139,7 @@ impl Peer {
             Session::Exiting => {
                 self.flush_output()?;
                 Ok(match self.session {
-                    Session::Exiting if !self.drained() => Step::Blocked(self.stream.as_raw_fd()),
+                    Session::Exiting if !self.drained() => Step::Blocked,
                     _ => Step::Done,
                 })
             }
@@ -1545,11 +1532,11 @@ mod tests {
         let mut pending = PendingWrite::default();
         pending.start(b"abc").unwrap();
         let mut writes = [Ok(1), Err(io::Error::from(io::ErrorKind::WouldBlock))].into_iter();
-        let blocked = pending.flush(17, |_| writes.next().unwrap()).unwrap();
-        assert_eq!(blocked, Step::Blocked(17));
+        let blocked = pending.flush(|_| writes.next().unwrap()).unwrap();
+        assert_eq!(blocked, Step::Blocked);
         assert_eq!(code(pending.start(b"x")), Some(libc::EBUSY));
         let ready = pending
-            .flush(17, |bytes| {
+            .flush(|bytes| {
                 assert_eq!(bytes, b"bc");
                 Ok(bytes.len())
             })

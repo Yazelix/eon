@@ -1,6 +1,7 @@
 //! Private bounded lifecycle management values for one Orbit run.
 
 use crate::session::{MAX_METADATA_BYTES, Modifiers, PhysicalKey};
+use crate::wire::{self, WriteBytes};
 use std::fmt;
 
 const MESSAGE_MAGIC: [u8; 4] = *b"ORBM";
@@ -1425,10 +1426,10 @@ fn encode(
     })?;
     let mut framed = Vec::with_capacity(total);
     framed.extend_from_slice(&magic);
-    framed.extend_from_slice(&VERSION.to_le_bytes());
+    framed.u16(VERSION);
     framed.push(tag);
     framed.push(0);
-    framed.extend_from_slice(&payload_len.to_le_bytes());
+    framed.u32(payload_len);
     framed.extend_from_slice(&out.bytes);
     Ok(framed)
 }
@@ -1482,27 +1483,15 @@ struct Encoder {
     bytes: Vec<u8>,
 }
 
+impl WriteBytes for Encoder {
+    type Output = ();
+
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        self.bytes.extend_from_slice(bytes);
+    }
+}
+
 impl Encoder {
-    fn u8(&mut self, value: u8) {
-        self.bytes.push(value);
-    }
-
-    fn u16(&mut self, value: u16) {
-        self.bytes.extend_from_slice(&value.to_le_bytes());
-    }
-
-    fn u32(&mut self, value: u32) {
-        self.bytes.extend_from_slice(&value.to_le_bytes());
-    }
-
-    fn u64(&mut self, value: u64) {
-        self.bytes.extend_from_slice(&value.to_le_bytes());
-    }
-
-    fn i32(&mut self, value: i32) {
-        self.bytes.extend_from_slice(&value.to_le_bytes());
-    }
-
     fn text(
         &mut self,
         field: &'static str,
@@ -1538,51 +1527,17 @@ impl Encoder {
     }
 }
 
-struct Decoder<'a> {
-    bytes: &'a [u8],
-    offset: usize,
+type Decoder<'a> = wire::Reader<'a, Error>;
+
+impl wire::ReadError for Error {
+    const TRUNCATED: Self = Self::Truncated;
+
+    fn trailing_bytes(count: usize) -> Self {
+        Self::TrailingBytes { count }
+    }
 }
 
-impl<'a> Decoder<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
-    }
-
-    fn take(&mut self, count: usize) -> Result<&'a [u8]> {
-        let end = self.offset.checked_add(count).ok_or(Error::Truncated)?;
-        let value = self.bytes.get(self.offset..end).ok_or(Error::Truncated)?;
-        self.offset = end;
-        Ok(value)
-    }
-
-    fn u8(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
-    }
-
-    fn u16(&mut self) -> Result<u16> {
-        Ok(u16::from_le_bytes(
-            self.take(2)?.try_into().expect("fixed integer"),
-        ))
-    }
-
-    fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(
-            self.take(4)?.try_into().expect("fixed integer"),
-        ))
-    }
-
-    fn u64(&mut self) -> Result<u64> {
-        Ok(u64::from_le_bytes(
-            self.take(8)?.try_into().expect("fixed integer"),
-        ))
-    }
-
-    fn i32(&mut self) -> Result<i32> {
-        Ok(i32::from_le_bytes(
-            self.take(4)?.try_into().expect("fixed integer"),
-        ))
-    }
-
+impl Decoder<'_> {
     fn bytes(&mut self, field: &'static str, maximum: usize, empty: bool) -> Result<Vec<u8>> {
         let length = self.u16()? as usize;
         if length > maximum {
@@ -1617,23 +1572,6 @@ impl<'a> Decoder<'a> {
     fn long_text(&mut self, field: &'static str, maximum: usize) -> Result<String> {
         String::from_utf8(self.long_bytes(field, maximum)?)
             .map_err(|_| Error::InvalidUtf8 { field })
-    }
-
-    /// The bytes left, which the caller takes whole.
-    fn rest(&mut self) -> &'a [u8] {
-        let rest = &self.bytes[self.offset..];
-        self.offset = self.bytes.len();
-        rest
-    }
-
-    fn finish(self) -> Result<()> {
-        if self.offset == self.bytes.len() {
-            Ok(())
-        } else {
-            Err(Error::TrailingBytes {
-                count: self.bytes.len() - self.offset,
-            })
-        }
     }
 }
 

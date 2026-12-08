@@ -9,7 +9,10 @@ eon-process = { path = "../eon/crates/eon-process" }
 libc = "=0.2.189"
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs.git", rev = "4466c0f45f51f964f86d1974a50502dbec7cb0de", features = ["pkg-config"] }
 orbit-protocol = { path = "crates/protocol" }
-rustix = { version = "=1.1.4", default-features = false, features = ["event", "fs", "net", "param", "process", "pty", "std", "termios", "time"] }
+rustix = { version = "=1.1.4", default-features = false, features = ["event", "net", "process", "pty", "std", "termios", "time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.4", default-features = false, features = ["param"] }
 
 [lints.rust]
 unsafe_code = "deny"

@@ -6,9 +6,11 @@
 //! revision.
 
 use std::{fmt, str};
+use wire::WriteBytes;
 
 pub mod management;
 pub mod session;
+mod wire;
 
 /// Maximum decoded cell count accepted by ORBF v3.
 pub const MAX_CELLS: usize = 100_000;
@@ -477,7 +479,7 @@ impl FrameReducer {
 pub fn encode_frame(frame: &Frame) -> Result<Vec<u8>> {
     let encoded_size = validate_frame(frame)?;
     let mut encoder = Encoder(Vec::with_capacity(encoded_size));
-    encoder.bytes(MAGIC)?;
+    encoder.write_bytes(MAGIC)?;
     encoder.u16(VERSION)?;
     encoder.u64(frame.revision)?;
     encoder.u16(frame.dimensions.cols)?;
@@ -524,7 +526,7 @@ pub fn decode_frame(bytes: &[u8]) -> Result<Frame> {
     if bytes.len() > MAX_FRAME_BYTES {
         return Err(Error::FrameTooLarge { size: bytes.len() });
     }
-    let mut decoder = Decoder { bytes, position: 0 };
+    let mut decoder = Decoder::new(bytes);
     if decoder.take(MAGIC.len())? != MAGIC {
         return Err(Error::InvalidMagic);
     }
@@ -589,9 +591,9 @@ pub fn decode_frame(bytes: &[u8]) -> Result<Frame> {
     for _ in 0..dimensions.rows {
         rows.push(decode_row(&mut decoder, dimensions.cols)?);
     }
-    if decoder.position > FRAME_BUDGET_BYTES {
+    if decoder.consumed() > FRAME_BUDGET_BYTES {
         return Err(Error::FrameTooLarge {
-            size: decoder.position,
+            size: decoder.consumed(),
         });
     }
     let graphics = if kitty_graphics {
@@ -599,11 +601,7 @@ pub fn decode_frame(bytes: &[u8]) -> Result<Frame> {
     } else {
         None
     };
-    if decoder.position != bytes.len() {
-        return Err(Error::TrailingBytes {
-            count: bytes.len() - decoder.position,
-        });
-    }
+    decoder.finish()?;
     Ok(Frame {
         revision,
         dimensions,
@@ -660,16 +658,12 @@ pub(crate) fn decode_canonical_rows(bytes: &[u8], cols: u16, row_count: u16) -> 
     if bytes.len() > FRAME_BUDGET_BYTES {
         return Err(Error::FrameTooLarge { size: bytes.len() });
     }
-    let mut decoder = Decoder { bytes, position: 0 };
+    let mut decoder = Decoder::new(bytes);
     let mut rows = Vec::with_capacity(usize::from(row_count));
     for _ in 0..row_count {
         rows.push(decode_row(&mut decoder, cols)?);
     }
-    if decoder.position != bytes.len() {
-        return Err(Error::TrailingBytes {
-            count: bytes.len() - decoder.position,
-        });
-    }
+    decoder.finish()?;
     Ok(rows)
 }
 
@@ -1078,8 +1072,10 @@ fn decode_underline(tag: u8) -> Result<Underline> {
 
 struct Encoder(Vec<u8>);
 
-impl Encoder {
-    fn bytes(&mut self, bytes: &[u8]) -> Result<()> {
+impl WriteBytes for Encoder {
+    type Output = Result<()>;
+
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<()> {
         let size = self
             .0
             .len()
@@ -1091,29 +1087,11 @@ impl Encoder {
         self.0.extend_from_slice(bytes);
         Ok(())
     }
+}
 
+impl Encoder {
     fn boolean(&mut self, value: bool) -> Result<()> {
         self.u8(u8::from(value))
-    }
-
-    fn u8(&mut self, value: u8) -> Result<()> {
-        self.bytes(&[value])
-    }
-
-    fn u16(&mut self, value: u16) -> Result<()> {
-        self.bytes(&value.to_le_bytes())
-    }
-
-    fn u32(&mut self, value: u32) -> Result<()> {
-        self.bytes(&value.to_le_bytes())
-    }
-
-    fn i32(&mut self, value: i32) -> Result<()> {
-        self.bytes(&value.to_le_bytes())
-    }
-
-    fn u64(&mut self, value: u64) -> Result<()> {
-        self.bytes(&value.to_le_bytes())
     }
 
     fn string(&mut self, field: &'static str, value: &str) -> Result<()> {
@@ -1121,12 +1099,12 @@ impl Encoder {
             field,
             length: value.len(),
         })?;
-        self.bytes(&length.to_le_bytes())?;
-        self.bytes(value.as_bytes())
+        self.u32(length)?;
+        self.write_bytes(value.as_bytes())
     }
 
     fn rgb(&mut self, color: Rgb) -> Result<()> {
-        self.bytes(&[color.r, color.g, color.b])
+        self.write_bytes(&[color.r, color.g, color.b])
     }
 
     fn style(&mut self, style: CellStyle) -> Result<()> {
@@ -1154,57 +1132,27 @@ impl Encoder {
             StyleColor::Rgb(color) => (2, [color.r, color.g, color.b]),
         };
         self.u8(tag)?;
-        self.bytes(&value)
+        self.write_bytes(&value)
     }
 }
 
-struct Decoder<'a> {
-    bytes: &'a [u8],
-    position: usize,
+type Decoder<'a> = wire::Reader<'a, Error>;
+
+impl wire::ReadError for Error {
+    const TRUNCATED: Self = Self::Truncated;
+
+    fn trailing_bytes(count: usize) -> Self {
+        Self::TrailingBytes { count }
+    }
 }
 
-impl<'a> Decoder<'a> {
-    fn take(&mut self, length: usize) -> Result<&'a [u8]> {
-        let end = self.position.checked_add(length).ok_or(Error::Truncated)?;
-        let value = self.bytes.get(self.position..end).ok_or(Error::Truncated)?;
-        self.position = end;
-        Ok(value)
-    }
-
+impl Decoder<'_> {
     fn boolean(&mut self, field: &'static str) -> Result<bool> {
         match self.u8()? {
             0 => Ok(false),
             1 => Ok(true),
             value => Err(Error::InvalidTag { field, value }),
         }
-    }
-
-    fn u8(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
-    }
-
-    fn u16(&mut self) -> Result<u16> {
-        Ok(u16::from_le_bytes(
-            self.take(2)?.try_into().expect("slice has two bytes"),
-        ))
-    }
-
-    fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(
-            self.take(4)?.try_into().expect("slice has four bytes"),
-        ))
-    }
-
-    fn i32(&mut self) -> Result<i32> {
-        Ok(i32::from_le_bytes(
-            self.take(4)?.try_into().expect("slice has four bytes"),
-        ))
-    }
-
-    fn u64(&mut self) -> Result<u64> {
-        Ok(u64::from_le_bytes(
-            self.take(8)?.try_into().expect("slice has eight bytes"),
-        ))
     }
 
     fn string(&mut self, field: &'static str) -> Result<String> {
@@ -1571,12 +1519,9 @@ mod tests {
     #[test]
     fn rich_frame_round_trips_byte_for_byte() {
         let expected = rich_frame();
-        let bytes = encode_frame(&expected).unwrap();
-        assert_eq!(&bytes[..4], MAGIC);
-        assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), VERSION);
-        let decoded = decode_frame(&bytes).unwrap();
-        assert_eq!(decoded, expected);
-        assert_eq!(encode_frame(&decoded).unwrap(), bytes);
+        let golden = include_bytes!("../testdata/orbf-v3-rich.bin");
+        assert_eq!(encode_frame(&expected).unwrap(), golden);
+        assert_eq!(decode_frame(golden).unwrap(), expected);
     }
 
     #[test]

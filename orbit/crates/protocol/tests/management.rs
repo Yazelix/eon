@@ -207,8 +207,13 @@ fn management_messages_and_records_round_trip_canonically() {
 
     for record in [Record::Live(identity), Record::Tombstone(tombstone())] {
         let bytes = management::encode_record(&record).unwrap();
+        let golden: &[u8] = match record {
+            Record::Live(_) => include_bytes!("../testdata/orbr-v10-live.bin"),
+            Record::Tombstone(_) => include_bytes!("../testdata/orbr-v10-tombstone.bin"),
+        };
         assert!(bytes.len() <= management::MAX_RECORD_BYTES);
-        assert_eq!(management::decode_record(&bytes).unwrap(), record);
+        assert_eq!(bytes, golden);
+        assert_eq!(management::decode_record(golden).unwrap(), record);
         // A record framed by management v9 is refused, though its record
         // generation is unchanged.
         let mut older = bytes;
@@ -453,13 +458,13 @@ fn management_v10_messages_have_canonical_bytes() {
     );
     let mut allow = 7u32.to_le_bytes().to_vec();
     allow.extend(9u64.to_le_bytes());
-    assert_eq!(
-        client(ClientMessage::AttachAllow {
-            process_id: 7,
-            process_start: 9,
-        }),
-        framed(7, &allow)
-    );
+    let message = ClientMessage::AttachAllow {
+        process_id: 7,
+        process_start: 9,
+    };
+    let golden = framed(7, &allow);
+    assert_eq!(client(message.clone()), golden);
+    assert_eq!(management::decode_client_message(&golden).unwrap(), message);
     assert_eq!(
         server(ServerMessage::Input { bracketed: true }),
         framed(73, &[1])
@@ -516,21 +521,21 @@ fn management_v10_messages_have_canonical_bytes() {
     payload.push(1);
     payload.extend(3u32.to_le_bytes());
     payload.extend(b"a\nb");
-    assert_eq!(
-        server(ServerMessage::History(HistoryText {
-            revision: 3,
-            screen: Screen::Primary,
-            rows: 2,
-            columns: 4,
-            title: "t".into(),
-            directory: b"/x".to_vec(),
-            omitted_lines: 5,
-            cut_bytes: 6,
-            lossy: true,
-            text: "a\nb".into(),
-        })),
-        framed(76, &payload)
-    );
+    let message = ServerMessage::History(HistoryText {
+        revision: 3,
+        screen: Screen::Primary,
+        rows: 2,
+        columns: 4,
+        title: "t".into(),
+        directory: b"/x".to_vec(),
+        omitted_lines: 5,
+        cut_bytes: 6,
+        lossy: true,
+        text: "a\nb".into(),
+    });
+    let golden = framed(76, &payload);
+    assert_eq!(server(message.clone()), golden);
+    assert_eq!(management::decode_server_message(&golden).unwrap(), message);
 }
 
 /// A `ProgramStatus` reply carries the terminal's foreground as one byte
