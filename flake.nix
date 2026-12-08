@@ -401,6 +401,11 @@
                 test "$(cat VERSION)" = "$version"
                 mkdir -p "$out/bin"
                 cp CodexBarCLI VERSION "$out/bin/"
+              '' + lib.optionalString pkgs.stdenv.isLinux ''
+                # Eon only runs `usage --provider codex|claude --source cli|oauth --format json --json-only`
+                # and nobody debugs CodexBar's own crashes, so DWARF and its symbol table buy nothing.
+                ${lib.getExe' pkgs.binutils "strip"} --strip-all "$out/bin/CodexBarCLI"
+              '' + ''
                 cp -R CodexBar_CodexBarCore.bundle "$out/bin/"
                 install -Dm444 ${./licenses/codexbar-MIT} "$out/share/licenses/codexbar/LICENSE"
                 wrapProgram "$out/bin/CodexBarCLI" ${wrapperArgs codexbarEnvironment}

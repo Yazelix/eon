@@ -82,10 +82,11 @@ in dependencies ++ [
       "${source}/LICENSE" "${source}/Package.resolved" "${source}/Package.swift"
       "${source}/.github/workflows/release-cli.yml" "${sdkBom}" "${recipe}"
     ];
-    # The build recipe and lockfile are evidence for this exact prebuilt Linux CLI.
+    # Hash of the Linux binary after nixpkgs binutils `strip --strip-all` (recipe/lockfile above);
+    # a nixpkgs bump that changes strip output needs a re-pin with no license change.
     notice_hashes = {
       ${builtins.unsafeDiscardStringContext "${package}/bin/.CodexBarCLI-wrapped"} =
-        "4704ad3cf5bf2363643833c8631e10c59cb604f6ba9a02c4a5ea62f194c568d3";
+        "de3262258812abb4d9c4c99cdc8417f75addf01e583726a1b9bbb7bc6b7156b5";
     };
     embedded = [ muslId ] ++ map (entry: entry.id) dependencies;
   }
