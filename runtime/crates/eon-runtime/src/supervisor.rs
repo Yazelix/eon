@@ -47,6 +47,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     net::Shutdown,
+    ops::ControlFlow,
     os::fd::{AsFd, AsRawFd, OwnedFd},
     os::unix::{
         ffi::OsStrExt,
@@ -240,119 +241,138 @@ pub(super) fn launch_current(
         "eon"
     });
     prepare_runtime(&root)?;
-    let mut missing_deadline = None;
-    let (generation, lifecycle_lock, namespace_lock) = loop {
-        let namespace_lock = (mode == LaunchMode::Workspace)
-            .then(|| super::generation::NamespaceLock::acquire(&root))
-            .transpose()?;
-        let generation = match (target.as_deref(), &namespace_lock) {
-            (Some(id), _) => {
-                if super::generation::active_build(&root, id)?.as_ref() != Some(&build) {
-                    return Err(format!("lifetime {id} is not controlled by build {build}"));
-                }
-                if let Some(lock) = &namespace_lock {
-                    lock.require_available(&build, id)?;
-                }
-                id.to_owned()
-            }
-            (None, Some(lock)) => match lock.select(&build)? {
-                Some(id) => id,
-                None => {
-                    // A configuration the window cannot show allocates no lifetime.
-                    DisplaySettings::read(
-                        mode,
-                        &configuration_directory()?,
-                        inputs,
-                        options,
-                        None,
-                    )?;
-                    lock.allocate(inputs)?
-                }
-            },
-            (None, None) => build.clone(),
-        };
-        let lifecycle_lock_path = supervisor_lock_path(&root, &generation);
-        let runtime = generation_directory(&root, &generation);
-        let socket = runtime.join("eon.sock");
-        match probe_supervisor(inputs, &socket, &generation) {
-            Ok((active_mode, supervisor)) => {
-                missing_deadline = None;
-                if active_mode != mode {
-                    return Err(format!(
-                        "generation {generation} already has a live {} mode; requested {} mode",
-                        active_mode.name(),
-                        mode.name()
-                    ));
-                }
-                if !attach_existing {
-                    return Err(format!(
-                        "generation {generation} already has a live Eon supervisor"
-                    ));
-                }
-                if options.directory.is_some() {
-                    return Err(RUNNING_WINDOW_DIRECTORY.into());
-                }
-                drop(namespace_lock);
-                let presentation_error =
-                    match present_at(inputs, &runtime, &generation, mode, supervisor) {
-                        Ok(code) => return Ok(code),
-                        Err(error) => error,
-                    };
-                match probe_supervisor(inputs, &socket, &generation) {
-                    Ok((_, current)) if current == supervisor => return Err(presentation_error),
-                    Ok(_) => continue,
-                    Err(error)
-                        if matches!(
-                            error.kind,
-                            EndpointFailureKind::Dead
-                                | EndpointFailureKind::Starting
-                                | EndpointFailureKind::Unreachable
-                        ) =>
-                    {
-                        continue;
+    let mut preflight = None;
+    let pre_log = (|| -> Result<ControlFlow<i32, _>, String> {
+        let mut missing_deadline = None;
+        let (generation, lifecycle_lock, namespace_lock) = loop {
+            let namespace_lock = (mode == LaunchMode::Workspace)
+                .then(|| super::generation::NamespaceLock::acquire(&root))
+                .transpose()?;
+            let generation = match (target.as_deref(), &namespace_lock) {
+                (Some(id), _) => {
+                    if super::generation::active_build(&root, id)?.as_ref() != Some(&build) {
+                        return Err(format!("lifetime {id} is not controlled by build {build}"));
                     }
-                    Err(_) => return Err(presentation_error),
+                    if let Some(lock) = &namespace_lock {
+                        lock.require_available(&build, id)?;
+                    }
+                    id.to_owned()
                 }
+                (None, Some(lock)) => match lock.select(&build)? {
+                    Some(id) => id,
+                    None => {
+                        // A configuration the window cannot show allocates no lifetime; warns only
+                        // on refusal or pre-log failure so post-log WindowSettings::read warns once.
+                        let parsed = preflight.insert(managed_environment::ParsedConfig::read(
+                            &configuration_directory()?,
+                        )?);
+                        DisplaySettings::from_parsed(mode, parsed, inputs, options)?;
+                        lock.allocate(inputs)?
+                    }
+                },
+                (None, None) => build.clone(),
+            };
+            let lifecycle_lock_path = supervisor_lock_path(&root, &generation);
+            let runtime = generation_directory(&root, &generation);
+            let socket = runtime.join("eon.sock");
+            match probe_supervisor(inputs, &socket, &generation) {
+                Ok((active_mode, supervisor)) => {
+                    missing_deadline = None;
+                    if active_mode != mode {
+                        return Err(format!(
+                            "generation {generation} already has a live {} mode; requested {} mode",
+                            active_mode.name(),
+                            mode.name()
+                        ));
+                    }
+                    if !attach_existing {
+                        return Err(format!(
+                            "generation {generation} already has a live Eon supervisor"
+                        ));
+                    }
+                    if options.directory.is_some() {
+                        return Err(RUNNING_WINDOW_DIRECTORY.into());
+                    }
+                    drop(namespace_lock);
+                    let presentation_error =
+                        match present_at(inputs, &runtime, &generation, mode, supervisor) {
+                            Ok(code) => return Ok(ControlFlow::Break(code)),
+                            Err(error) => error,
+                        };
+                    match probe_supervisor(inputs, &socket, &generation) {
+                        Ok((_, current)) if current == supervisor => {
+                            return Err(presentation_error);
+                        }
+                        Ok(_) => continue,
+                        Err(error)
+                            if matches!(
+                                error.kind,
+                                EndpointFailureKind::Dead
+                                    | EndpointFailureKind::Starting
+                                    | EndpointFailureKind::Unreachable
+                            ) =>
+                        {
+                            continue;
+                        }
+                        Err(_) => return Err(presentation_error),
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.kind,
+                        EndpointFailureKind::Dead
+                            | EndpointFailureKind::Starting
+                            | EndpointFailureKind::Unreachable
+                    ) => {}
+                Err(error) => return Err(error.detail),
             }
-            Err(error)
-                if matches!(
-                    error.kind,
-                    EndpointFailureKind::Dead
-                        | EndpointFailureKind::Starting
-                        | EndpointFailureKind::Unreachable
-                ) => {}
-            Err(error) => return Err(error.detail),
-        }
-        // A live supervisor holds its lifecycle lock for its whole life, so
-        // re-probe a busy or starting one rather than wait for the lock.
-        let Some(lifecycle_lock) = try_lock_supervisor_lifecycle(&lifecycle_lock_path)? else {
-            let deadline = missing_deadline.get_or_insert_with(|| {
-                Instant::now() + SESSION_CLEANUP_TIMEOUT.saturating_add(Duration::from_secs(1))
-            });
-            if Instant::now() >= *deadline {
-                return Err(format!(
-                    "timed out waiting for Eon supervisor lifecycle {}",
-                    lifecycle_lock_path.display()
-                ));
-            }
-            // Never wait while holding namespace arbitration.
-            drop(namespace_lock);
-            thread::sleep(Duration::from_millis(25));
-            continue;
-        };
-        match probe_supervisor(inputs, &socket, &generation) {
-            Err(error) if error.kind == EndpointFailureKind::Dead => {
-                break (generation, lifecycle_lock, namespace_lock);
-            }
-            Ok(_) => {
-                drop(lifecycle_lock);
+            // A live supervisor holds its lifecycle lock for its whole life, so
+            // re-probe a busy or starting one rather than wait for the lock.
+            let Some(lifecycle_lock) = try_lock_supervisor_lifecycle(&lifecycle_lock_path)? else {
+                let deadline = missing_deadline.get_or_insert_with(|| {
+                    Instant::now() + SESSION_CLEANUP_TIMEOUT.saturating_add(Duration::from_secs(1))
+                });
+                if Instant::now() >= *deadline {
+                    return Err(format!(
+                        "timed out waiting for Eon supervisor lifecycle {}",
+                        lifecycle_lock_path.display()
+                    ));
+                }
+                // Never wait while holding namespace arbitration.
+                drop(namespace_lock);
+                thread::sleep(Duration::from_millis(25));
                 continue;
+            };
+            match probe_supervisor(inputs, &socket, &generation) {
+                Err(error) if error.kind == EndpointFailureKind::Dead => {
+                    break (generation, lifecycle_lock, namespace_lock);
+                }
+                Ok(_) => {
+                    drop(lifecycle_lock);
+                    continue;
+                }
+                Err(error) => return Err(error.detail),
             }
-            Err(error) => return Err(error.detail),
+        };
+        let display = isolate_launch_descriptors()
+            .map_err(|error| format!("cannot isolate launch descriptors: {error}"))?;
+        Ok(ControlFlow::Continue((
+            generation,
+            lifecycle_lock,
+            namespace_lock,
+            display,
+        )))
+    })();
+    let (generation, lifecycle_lock, namespace_lock, display) = match pre_log {
+        Ok(ControlFlow::Continue(ready)) => ready,
+        Ok(ControlFlow::Break(code)) => return Ok(code),
+        Err(error) => {
+            if let Some(parsed) = preflight {
+                parsed.warn(None);
+            }
+            return Err(error);
         }
     };
-    let display = isolate_launch_descriptors()
-        .map_err(|error| format!("cannot isolate launch descriptors: {error}"))?;
     let runtime = generation_directory(&root, &generation);
     let socket = runtime.join("eon.sock");
     let log = DiagnosticLog::open(&generation, mode.name());
@@ -543,22 +563,21 @@ struct DisplaySettings {
 }
 
 impl DisplaySettings {
-    fn read(
+    fn from_parsed(
         mode: LaunchMode,
-        config: &Path,
+        parsed: &managed_environment::ParsedConfig,
         inputs: &Inputs,
         options: &LaunchOptions,
-        log: Option<&DiagnosticLog>,
     ) -> Result<Self, String> {
         let workspace = mode == LaunchMode::Workspace;
         Ok(Self {
-            terminal: managed_environment::terminal_presentation(config, &inputs.defaults, log)?,
-            bar: window_bar(mode, config, inputs, log)?,
+            terminal: parsed.terminal_presentation(&inputs.defaults)?,
+            bar: window_bar(mode, parsed, inputs)?,
             popups: workspace
-                .then(|| managed_environment::popup_catalog(config, &inputs.defaults, log))
+                .then(|| parsed.popup_catalog(&inputs.defaults))
                 .transpose()?,
             startup_animation: workspace
-                .then(|| managed_environment::startup_animation(config, &inputs.defaults, log))
+                .then(|| parsed.startup_animation(&inputs.defaults))
                 .transpose()?
                 .flatten()
                 .filter(|_| !options.no_anima && options.directory.is_none()),
@@ -576,21 +595,20 @@ impl WindowSettings {
         log: Option<&DiagnosticLog>,
     ) -> Result<Self, String> {
         let defaults = &inputs.defaults;
-        let display = DisplaySettings::read(mode, &config, inputs, options, log)?;
-        let warning_close_last_tab =
-            managed_environment::warning_close_last_tab(&config, defaults, log)?;
-        let animate_working_badge =
-            managed_environment::animate_working_badge(&config, defaults, log)?;
-        let number_keys = managed_environment::number_keys(&config, defaults, log)?;
-        let agents = managed_environment::agents(&config, defaults, log)?;
+        let parsed = managed_environment::ParsedConfig::read(&config)?;
+        parsed.warn(log);
+        let display = DisplaySettings::from_parsed(mode, &parsed, inputs, options)?;
+        let warning_close_last_tab = parsed.warning_close_last_tab(defaults);
+        let animate_working_badge = parsed.animate_working_badge(defaults);
+        let number_keys = parsed.number_keys(defaults);
+        let agents = parsed.agents(defaults)?;
         let (sidebar, notices) = if mode == LaunchMode::Workspace {
             // Each edit rereads `[editor]`; a malformed one fails the start as
             // other settings do. An editor that resolves to nothing fails only
             // the edit.
-            managed_environment::editor_setting(&config, defaults, log)?;
-            managed_environment::shell_command(&config, defaults, log)?;
-            let (sidebar, notices) =
-                managed_environment::attention_settings(&config, defaults, log)?;
+            parsed.editor_setting(defaults)?;
+            parsed.shell_command(defaults)?;
+            let (sidebar, notices) = parsed.attention_settings(defaults);
             (Some(sidebar), notices)
         } else {
             (None, Default::default())
@@ -625,12 +643,11 @@ impl WindowSettings {
 /// follow; a terminal window has no bar.
 fn window_bar(
     mode: LaunchMode,
-    config: &Path,
+    parsed: &managed_environment::ParsedConfig,
     inputs: &Inputs,
-    log: Option<&DiagnosticLog>,
 ) -> Result<managed_environment::Bar, String> {
     match mode {
-        LaunchMode::Workspace => managed_environment::bar(config, &inputs.defaults, log),
+        LaunchMode::Workspace => parsed.bar(&inputs.defaults),
         LaunchMode::Terminal => Ok(managed_environment::Bar {
             widgets: Vec::new(),
             load: inputs.defaults.bar_load,
@@ -4020,16 +4037,16 @@ fn reload_presentation(
             "Reload requires a focused Eon window; native focus is absent or unknown",
         ));
     }
-    let path = config.join(managed_environment::CONFIG_FILE);
-    managed_environment::read_configuration(&path)
-        .and_then(|source| {
-            managed_environment::validate_configuration_text(&source, &path, &inputs.defaults)
-        })
+    let parsed = managed_environment::ParsedConfig::read(config)
         .map_err(|detail| failure("reload-refused", detail))?;
-    let terminal =
-        managed_environment::terminal_presentation(config, &inputs.defaults, Some(&state.log))
-            .map_err(|detail| failure("reload-refused", detail))?;
-    let bar = window_bar(LaunchMode::Workspace, config, inputs, Some(&state.log))
+    parsed
+        .validate(&inputs.defaults)
+        .map_err(|detail| failure("reload-refused", detail))?;
+    parsed.warn(Some(&state.log));
+    let terminal = parsed
+        .terminal_presentation(&inputs.defaults)
+        .map_err(|detail| failure("reload-refused", detail))?;
+    let bar = window_bar(LaunchMode::Workspace, &parsed, inputs)
         .map_err(|detail| failure("reload-refused", detail))?;
     let candidate = venus_command(
         inputs,
@@ -4041,12 +4058,9 @@ fn reload_presentation(
         &bar,
         &state.application_id,
         state.decorations,
-        managed_environment::warning_close_last_tab(config, &inputs.defaults, Some(&state.log))
-            .map_err(|detail| failure("reload-refused", detail))?,
-        managed_environment::animate_working_badge(config, &inputs.defaults, Some(&state.log))
-            .map_err(|detail| failure("reload-refused", detail))?,
-        managed_environment::number_keys(config, &inputs.defaults, Some(&state.log))
-            .map_err(|detail| failure("reload-refused", detail))?,
+        parsed.warning_close_last_tab(&inputs.defaults),
+        parsed.animate_working_badge(&inputs.defaults),
+        parsed.number_keys(&inputs.defaults),
     );
     let accepted = state.venus.as_ref().unwrap();
     let previous = accepted.executable.clone();
@@ -4616,12 +4630,10 @@ fn dispatch_registered_request(
                         .endpoint
                         .clone()
                 };
-                let terminal = managed_environment::terminal_presentation(
-                    config,
-                    &inputs.defaults,
-                    Some(&state.log),
-                )?;
-                let bar = window_bar(mode, config, inputs, Some(&state.log))?;
+                let parsed = managed_environment::ParsedConfig::read(config)?;
+                parsed.warn(Some(&state.log));
+                let terminal = parsed.terminal_presentation(&inputs.defaults)?;
+                let bar = window_bar(mode, &parsed, inputs)?;
                 let venus = state.venus_path.as_deref().unwrap_or(&inputs.venus);
                 let command = venus_command(
                     inputs,
@@ -4633,17 +4645,9 @@ fn dispatch_registered_request(
                     &bar,
                     &state.application_id,
                     state.decorations,
-                    managed_environment::warning_close_last_tab(
-                        config,
-                        &inputs.defaults,
-                        Some(&state.log),
-                    )?,
-                    managed_environment::animate_working_badge(
-                        config,
-                        &inputs.defaults,
-                        Some(&state.log),
-                    )?,
-                    managed_environment::number_keys(config, &inputs.defaults, Some(&state.log))?,
+                    parsed.warning_close_last_tab(&inputs.defaults),
+                    parsed.animate_working_badge(&inputs.defaults),
+                    parsed.number_keys(&inputs.defaults),
                 );
                 if let Some(quotas) = &mut state.quotas {
                     quotas.show(&bar.widgets);
@@ -8537,7 +8541,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn finishing_window(root: &Path) -> (FinishingWindow, PathBuf) {
         let defaults = crate::fixtures::inputs().defaults;
-        let catalog = crate::managed_environment::popup_catalog(root, &defaults, None).unwrap();
+        let catalog = crate::managed_environment::ParsedConfig::read(root)
+            .unwrap()
+            .popup_catalog(&defaults)
+            .unwrap();
         let mut state = admission_state(root, None, Vec::new());
         state.attention = Some(crate::attention::Attention::new(true));
         let mut fixture = FinishingWindow {
@@ -8703,12 +8710,9 @@ mod tests {
                 format!("[panels]\nheading = 'notch'\n[bar]\nwidgets = {initial_widgets:?}\n[keys]\nrelease = ['Alt+G']\n"),
             )
             .unwrap();
-            let terminal = crate::managed_environment::terminal_presentation(
-                &root,
-                &inputs.defaults,
-                Some(&fixture.state.log),
-            )
-            .unwrap();
+            let parsed = crate::managed_environment::ParsedConfig::read(&root).unwrap();
+            parsed.warn(Some(&fixture.state.log));
+            let terminal = parsed.terminal_presentation(&inputs.defaults).unwrap();
             let command = venus_command(
                 &inputs,
                 &inputs.venus,
@@ -8716,7 +8720,7 @@ mod tests {
                 &root.join("eon.sock"),
                 LaunchMode::Workspace,
                 &terminal,
-                &window_bar(LaunchMode::Workspace, &root, &inputs, None).unwrap(),
+                &window_bar(LaunchMode::Workspace, &parsed, &inputs).unwrap(),
                 &fixture.state.application_id,
                 fixture.state.decorations,
                 true,
@@ -11830,6 +11834,7 @@ mod tests {
         inputs.version = "9.8.7-alpha.2+proof";
         let root = TempDir::new();
         let launch_input = |inputs: &crate::Inputs, mode: LaunchMode, flag: &str| {
+            let parsed = crate::managed_environment::ParsedConfig::read(&root).unwrap();
             let command = venus_command(
                 inputs,
                 &inputs.venus,
@@ -11837,7 +11842,7 @@ mod tests {
                 Path::new("/runtime.sock"),
                 mode,
                 &inputs.defaults.terminal,
-                &window_bar(mode, &root, inputs, None).unwrap(),
+                &window_bar(mode, &parsed, inputs).unwrap(),
                 "eon",
                 true,
                 true,
@@ -12116,16 +12121,25 @@ mod tests {
             ("[bar]\ndisk_path = 1\n", "invalid type", true),
         ] {
             fs::write(root.join("config.toml"), source).unwrap();
-            assert_eq!(
-                crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
-                    .is_err(),
-                every_read,
-                "{source:?}"
-            );
-            let failure = window_bar(LaunchMode::Workspace, &root, &inputs, None).unwrap_err();
+            let parsed = crate::managed_environment::ParsedConfig::read(&root);
+            assert_eq!(parsed.is_err(), every_read, "{source:?}");
+            let failure = parsed
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|parsed| window_bar(LaunchMode::Workspace, parsed, &inputs))
+                .unwrap_err();
             assert!(failure.contains(error), "{source:?}: {failure}");
-            assert!(window_bar(LaunchMode::Terminal, &root, &inputs, None).is_ok());
+            if let Ok(parsed) = &parsed {
+                assert!(window_bar(LaunchMode::Terminal, parsed, &inputs).is_ok());
+            }
         }
+    }
+
+    fn read_terminal(
+        root: &Path,
+        defaults: &crate::Defaults,
+    ) -> Result<crate::managed_environment::TerminalConfig, String> {
+        crate::managed_environment::ParsedConfig::read(root)?.terminal_presentation(defaults)
     }
 
     #[test]
@@ -12146,9 +12160,7 @@ rows = 30
         )
         .unwrap();
         for mode in [LaunchMode::Workspace, LaunchMode::Terminal] {
-            let terminal =
-                crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
-                    .unwrap();
+            let terminal = read_terminal(&root, &inputs.defaults).unwrap();
             let command = venus_command(
                 &inputs,
                 &inputs.venus,
@@ -12199,9 +12211,7 @@ rows = 30
                 ),
             )
             .unwrap();
-            let terminal =
-                crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
-                    .unwrap();
+            let terminal = read_terminal(&root, &inputs.defaults).unwrap();
 
             for mode in [LaunchMode::Workspace, LaunchMode::Terminal] {
                 let command = venus_command(
@@ -12239,8 +12249,7 @@ rows = 30
             fs::write(root.join("config.toml"), source).unwrap();
             let mut defaults = crate::fixtures::inputs().defaults;
             defaults.terminal.cursor_trail_duration = Some(2.0);
-            let terminal =
-                crate::managed_environment::terminal_presentation(&root, &defaults, None).unwrap();
+            let terminal = read_terminal(&root, &defaults).unwrap();
             for mode in [LaunchMode::Workspace, LaunchMode::Terminal] {
                 let command = venus_command(
                     &inputs,
@@ -12265,9 +12274,7 @@ rows = 30
         }
 
         fs::write(root.join("config.toml"), "").unwrap();
-        let terminal =
-            crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
-                .unwrap();
+        let terminal = read_terminal(&root, &inputs.defaults).unwrap();
 
         assert!(
             venus_command(
@@ -12306,9 +12313,7 @@ rows = 30
                 }),
             )
             .unwrap();
-            let terminal =
-                crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
-                    .unwrap();
+            let terminal = read_terminal(&root, &inputs.defaults).unwrap();
             for mode in [LaunchMode::Workspace, LaunchMode::Terminal] {
                 let command = venus_command(
                     &inputs,
@@ -12346,7 +12351,7 @@ rows = 30
             )
             .unwrap();
             assert!(
-                crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
+                read_terminal(&root, &inputs.defaults)
                     .unwrap_err()
                     .contains("padding_color")
             );
@@ -12367,12 +12372,7 @@ rows = 30
                     }),
                 )
                 .unwrap();
-                let terminal = crate::managed_environment::terminal_presentation(
-                    &root,
-                    &inputs.defaults,
-                    None,
-                )
-                .unwrap();
+                let terminal = read_terminal(&root, &inputs.defaults).unwrap();
                 for mode in [LaunchMode::Workspace, LaunchMode::Terminal] {
                     let command = venus_command(
                         &inputs,
@@ -12404,12 +12404,7 @@ rows = 30
                 )
                 .unwrap();
                 assert!(
-                    crate::managed_environment::terminal_presentation(
-                        &root,
-                        &inputs.defaults,
-                        None
-                    )
-                    .is_err(),
+                    read_terminal(&root, &inputs.defaults).is_err(),
                     "accepted {setting} = {value}"
                 );
             }
@@ -12428,9 +12423,7 @@ rows = 30
                 }),
             )
             .unwrap();
-            let terminal =
-                crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
-                    .unwrap();
+            let terminal = read_terminal(&root, &inputs.defaults).unwrap();
             for mode in [LaunchMode::Workspace, LaunchMode::Terminal] {
                 let command = venus_command(
                     &inputs,
@@ -12463,9 +12456,7 @@ rows = 30
                 format!("[terminal]\nfocus_color = '{value}'\n"),
             )
             .unwrap();
-            let terminal =
-                crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
-                    .unwrap();
+            let terminal = read_terminal(&root, &inputs.defaults).unwrap();
             let command = venus_command(
                 &inputs,
                 &inputs.venus,
@@ -12502,9 +12493,7 @@ rows = 30
             ("[panels]\nheading = 'notch'\n", "notch"),
         ] {
             fs::write(root.join("config.toml"), source).unwrap();
-            let terminal =
-                crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
-                    .unwrap();
+            let terminal = read_terminal(&root, &inputs.defaults).unwrap();
             for mode in [LaunchMode::Workspace, LaunchMode::Terminal] {
                 let command = venus_command(
                     &inputs,
@@ -12545,9 +12534,7 @@ rows = 30
                 format!("[panels]\nheading = {value}\n"),
             )
             .unwrap();
-            let error =
-                crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
-                    .unwrap_err();
+            let error = read_terminal(&root, &inputs.defaults).unwrap_err();
             assert!(error.contains("heading"), "{error}");
         }
     }
@@ -12562,9 +12549,7 @@ rows = 30
             ("[terminal]\npane_frames = false\n", "false"),
         ] {
             fs::write(root.join("config.toml"), source).unwrap();
-            let terminal =
-                crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
-                    .unwrap();
+            let terminal = read_terminal(&root, &inputs.defaults).unwrap();
             for mode in [LaunchMode::Workspace, LaunchMode::Terminal] {
                 let command = venus_command(
                     &inputs,
@@ -12600,7 +12585,7 @@ rows = 30
             )
             .unwrap();
             assert!(
-                crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
+                read_terminal(&root, &inputs.defaults)
                     .unwrap_err()
                     .contains("pane_frames")
             );
@@ -12616,9 +12601,7 @@ rows = 30
             ("[terminal]\ndetect_local_hosts = false\n", "false"),
         ] {
             fs::write(root.join("config.toml"), source).unwrap();
-            let terminal =
-                crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
-                    .unwrap();
+            let terminal = read_terminal(&root, &inputs.defaults).unwrap();
             for mode in [LaunchMode::Workspace, LaunchMode::Terminal] {
                 let command = venus_command(
                     &inputs,
@@ -12649,7 +12632,7 @@ rows = 30
         )
         .unwrap();
         assert!(
-            crate::managed_environment::terminal_presentation(&root, &inputs.defaults, None)
+            read_terminal(&root, &inputs.defaults)
                 .unwrap_err()
                 .contains("detect_local_hosts")
         );

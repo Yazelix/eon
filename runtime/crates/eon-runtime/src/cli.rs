@@ -1922,14 +1922,12 @@ fn control(
                 Ok(warned) => warned,
                 Err(error) => return report_failure(&error, json),
             };
-            if warned != question
-                && managed_environment::warning_close_last_tab(
-                    &configuration_directory()?,
-                    &inputs.defaults,
-                    None,
-                )?
-            {
-                question = warned;
+            if warned != question {
+                let parsed = managed_environment::ParsedConfig::read(&configuration_directory()?)?;
+                parsed.warn(None);
+                if parsed.warning_close_last_tab(&inputs.defaults) {
+                    question = warned;
+                }
             }
         }
         if let Some((question, cancelled)) = question
@@ -4762,7 +4760,7 @@ mod tests {
         let prefix = config["custom_popup_prefix"].as_str().unwrap();
         let custom = |id: &str| {
             let source = format!("[popups.{id}]\ncommand = ['tool']\nkeybinding = ''\n");
-            managed_environment::validate_configuration_text(&source, Path::new("c"), &defaults)
+            managed_environment::configuration_warnings(&source, Path::new("c"), &defaults)
         };
         assert!(
             custom(&format!("{prefix}compat")).is_ok(),

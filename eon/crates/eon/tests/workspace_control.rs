@@ -9140,56 +9140,71 @@ fn invalid_presentation_configuration_precedes_supervisor_generation_and_childre
         "#!/bin/sh\nprintf started > \"$EON_TEST_VENUS_LOG\"\n",
     );
 
-    for (source, field) in [
-        ("[bar]\nwidgets = ['cpu', 'cpu']\n", "repeats"),
-        (
-            "[terminal]\nbackground_opacity = 1.01\n",
-            "background_opacity",
-        ),
-        ("[terminal]\nbackground_blur = \"yes\"\n", "background_blur"),
-        (
-            "[terminal]\ncursor_trail_duration = nan\n",
-            "cursor_trail_duration",
-        ),
-        (
-            "[terminal]\ncursor_trail_duration = inf\n",
-            "cursor_trail_duration",
-        ),
-        (
-            "[terminal]\ncursor_trail_duration = 0.24\n",
-            "cursor_trail_duration",
-        ),
-        (
-            "[terminal]\ncursor_trail_duration = 4.01\n",
-            "cursor_trail_duration",
-        ),
-        (
-            "[terminal]\ncursor_trail_duration = '2'\n",
-            "cursor_trail_duration",
-        ),
-        ("[panels]\nheading = 'inline'\n", "heading"),
-        ("[terminal]\nfont_size = nan\n", "font_size"),
-        ("[terminal]\nfont_size = 96.1\n", "font_size"),
-        ("[terminal]\nline_height = 0.9\n", "line_height"),
-        ("[terminal]\nfont_family = ' Font'\n", "font_family"),
-        ("[terminal]\nfont_fallbacks = ['']\n", "font_fallbacks"),
-        ("[terminal]\ncolumns = 0\n", "columns"),
-        ("[terminal]\nrows = 65536\n", "rows"),
-        ("[terminal]\ncolumns = 1000\nrows = 1000\n", "columns"),
-        (
-            "[keys]\nrelease = ['Alt+K']\n",
-            "keys.release: \"Alt+K\": unsupported",
-        ),
-        (
-            "[keys]\nrelease = ['Alt+M']\n[popups.project]\nkeybinding = 'alt+m'\n",
-            "keys.release: Alt+M is bound to popup \"project\"",
-        ),
-        (
-            "[popups.project]\nkeybinding = 'Alt+Shift+I'\n",
-            "keys.input_lock: Alt+Shift+I is bound to popup \"project\"",
-        ),
-    ] {
-        fs::write(config.join("config.toml"), source).unwrap();
+    let path = config.join("config.toml");
+    let warn = format!(
+        "eon: ignoring unknown setting terminal.future_border_width in {}",
+        path.display()
+    );
+    let cases = [(
+        "[terminal]\nfuture_border_width = 2\n[bar]\nwidgets = ['cpu', 'cpu']\n",
+        "repeats",
+        1,
+    )]
+    .into_iter()
+    .chain(
+        [
+            (
+                "[terminal]\nbackground_opacity = 1.01\n",
+                "background_opacity",
+            ),
+            ("[terminal]\nbackground_blur = \"yes\"\n", "background_blur"),
+            (
+                "[terminal]\ncursor_trail_duration = nan\n",
+                "cursor_trail_duration",
+            ),
+            (
+                "[terminal]\ncursor_trail_duration = inf\n",
+                "cursor_trail_duration",
+            ),
+            (
+                "[terminal]\ncursor_trail_duration = 0.24\n",
+                "cursor_trail_duration",
+            ),
+            (
+                "[terminal]\ncursor_trail_duration = 4.01\n",
+                "cursor_trail_duration",
+            ),
+            (
+                "[terminal]\ncursor_trail_duration = '2'\n",
+                "cursor_trail_duration",
+            ),
+            ("[panels]\nheading = 'inline'\n", "heading"),
+            ("[terminal]\nfont_size = nan\n", "font_size"),
+            ("[terminal]\nfont_size = 96.1\n", "font_size"),
+            ("[terminal]\nline_height = 0.9\n", "line_height"),
+            ("[terminal]\nfont_family = ' Font'\n", "font_family"),
+            ("[terminal]\nfont_fallbacks = ['']\n", "font_fallbacks"),
+            ("[terminal]\ncolumns = 0\n", "columns"),
+            ("[terminal]\nrows = 65536\n", "rows"),
+            ("[terminal]\ncolumns = 1000\nrows = 1000\n", "columns"),
+            (
+                "[keys]\nrelease = ['Alt+K']\n",
+                "keys.release: \"Alt+K\": unsupported",
+            ),
+            (
+                "[keys]\nrelease = ['Alt+M']\n[popups.project]\nkeybinding = 'alt+m'\n",
+                "keys.release: Alt+M is bound to popup \"project\"",
+            ),
+            (
+                "[popups.project]\nkeybinding = 'Alt+Shift+I'\n",
+                "keys.input_lock: Alt+Shift+I is bound to popup \"project\"",
+            ),
+        ]
+        .into_iter()
+        .map(|(source, field)| (source, field, 0)),
+    );
+    for (source, field, expected_warnings) in cases {
+        fs::write(&path, source).unwrap();
         let output = eon_command(Path::new(env!("CARGO_BIN_EXE_eon")))
             .arg("run")
             .env("EON_RUNTIME_DIR", &runtime)
@@ -9202,10 +9217,67 @@ fn invalid_presentation_configuration_precedes_supervisor_generation_and_childre
             .unwrap();
 
         assert_eq!(output.status.code(), Some(1));
-        assert!(String::from_utf8_lossy(&output.stderr).contains(field));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(field));
+        assert_eq!(
+            stderr.lines().filter(|l| *l == warn).count(),
+            expected_warnings,
+            "{stderr}"
+        );
         assert!(!runtime.join("generations").exists());
         assert!(!orbit_log.exists() && !venus_log.exists());
     }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn fresh_window_prints_each_configuration_warning_once() {
+    let root = temporary_directory();
+    let (runtime, config, state) = (root.join("rt"), root.join("cfg"), root.join("state"));
+    let (stop, orbit, venus) = (root.join("stop"), root.join("orbit"), root.join("venus"));
+    let path = config.join("config.toml");
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        &path,
+        "[terminal]\nfont_fallbacks = []\nfuture_border_width = 2\n[anima]\nenabled = false\n",
+    )
+    .unwrap();
+    managed_orbit_executable(&orbit);
+    persistent_venus_executable(&venus);
+    let mut supervisor = TestProcess {
+        child: eon_command(Path::new(env!("CARGO_BIN_EXE_eon")))
+            .env("EON_RUNTIME_DIR", &runtime)
+            .env("EON_CONFIG_HOME", &config)
+            .env("XDG_STATE_HOME", &state)
+            .env("EON_ORBIT", &orbit)
+            .env("EON_VENUS", &venus)
+            .env("EON_TEST_STOP", &stop)
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(fs::File::create(root.join("err")).unwrap()))
+            .spawn()
+            .unwrap(),
+        stop: stop.clone(),
+    };
+    wait_for(&generation_runtime(&runtime).join("eon.sock"));
+    fs::write(&stop, "").unwrap();
+    wait_for_successful_exit(&mut supervisor.child);
+    let warn = format!(
+        "eon: ignoring unknown setting terminal.future_border_width in {}",
+        path.display()
+    );
+    let stderr = fs::read_to_string(root.join("err")).unwrap();
+    let log_path = fs::read_dir(state.join("eon/logs"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.is_file())
+        .unwrap();
+    let log = fs::read_to_string(log_path).unwrap();
+    assert_eq!(stderr.lines().filter(|l| *l == warn).count(), 1, "{stderr}");
+    assert_eq!(
+        log.lines().filter(|l| l.ends_with(&warn)).count(),
+        1,
+        "{log}"
+    );
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -9525,7 +9597,7 @@ cat >/dev/null
     );
     let stderr = fs::read_to_string(&supervisor_log).unwrap();
     let warnings = stderr.lines().filter(|line| *line == warning).count();
-    assert!(warnings > 0);
+    assert_eq!(warnings, 1);
     let diagnostic = fs::read_to_string(diagnostic).unwrap();
     assert_eq!(
         diagnostic

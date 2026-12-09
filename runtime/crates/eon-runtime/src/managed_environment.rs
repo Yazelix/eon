@@ -34,7 +34,7 @@ pub(super) fn nonempty_environment_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct EonConfig {
     shell: ShellSettings,
@@ -250,7 +250,7 @@ impl Defaults {
     }
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct BarSettings {
     gpu_interval_seconds: Option<u64>,
@@ -298,14 +298,6 @@ fn disk_path(value: &str, home: Option<PathBuf>) -> Result<Option<PathBuf>, Stri
         None if Path::new(value).is_absolute() => Ok(Some(PathBuf::from(value))),
         None => Err("bar.disk_path must be ~, absolute, or start with ~/".into()),
     }
-}
-
-pub(crate) fn bar(
-    root: &Path,
-    defaults: &Defaults,
-    log: Option<&DiagnosticLog>,
-) -> Result<Bar, String> {
-    resolve_bar(read_config(root, log)?.bar, defaults)
 }
 
 /// `bar.{key}`, when set, as a whole number within `range`.
@@ -423,7 +415,7 @@ fn resolve_bar(settings: BarSettings, defaults: &Defaults) -> Result<Bar, String
     })
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct AnimationSettings {
     enabled: Option<bool>,
@@ -433,7 +425,7 @@ struct AnimationSettings {
     unknown: BTreeMap<String, toml::Value>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct SessionSettings {
     warning_close_last_tab: Option<bool>,
@@ -443,7 +435,7 @@ struct SessionSettings {
     unknown: BTreeMap<String, toml::Value>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct KeysSettings {
     input_lock: Option<String>,
@@ -452,7 +444,7 @@ struct KeysSettings {
     unknown: BTreeMap<String, toml::Value>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct SidebarSettings {
     enabled: Option<bool>,
@@ -460,7 +452,7 @@ struct SidebarSettings {
     unknown: BTreeMap<String, toml::Value>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct AttentionSettings {
     notify: Option<bool>,
@@ -495,7 +487,7 @@ pub const CUSTOM_POPUP_PREFIX: &str = "user-";
 const MAX_BUILTIN_ENTRIES: usize = 16;
 const MAX_CUSTOM_ENTRIES: usize = MAX_ENTRIES - MAX_BUILTIN_ENTRIES;
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct AgentSettings {
     terminal_access: Option<TerminalAccess>,
@@ -543,7 +535,7 @@ struct EditorSettings {
     unknown: BTreeMap<String, toml::Value>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct PopupEntrySettings {
     command: Option<PopupCommandSetting>,
@@ -602,7 +594,7 @@ pub struct ShellConfig {
     pub mise: bool,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct ShellSettings {
     command: Option<Vec<String>>,
@@ -650,7 +642,7 @@ impl PanelHeading {
     }
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct PanelSettings {
     heading: Option<PanelHeading>,
@@ -681,7 +673,7 @@ pub struct TerminalConfig {
     pub rows: Option<u16>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct TerminalSettings {
     background_opacity: Option<f32>,
@@ -1455,16 +1447,6 @@ pub(crate) fn program(tool: Tool, programs: &ManagedPrograms) -> Result<&Path, S
     })
 }
 
-/// `[editor] command`, or this build's default while it is unset: the editor's argv
-/// before the file. None when it is unset in a build without a default.
-pub(crate) fn editor_setting(
-    root: &Path,
-    defaults: &Defaults,
-    log: Option<&DiagnosticLog>,
-) -> Result<Option<Vec<String>>, String> {
-    resolve_editor(read_config(root, log)?.editor, defaults)
-}
-
 fn resolve_editor(
     settings: EditorSettings,
     defaults: &Defaults,
@@ -1616,14 +1598,6 @@ pub(crate) fn zoxide_enabled(
     Ok(read_shell_config(root, defaults, log)?.zoxide)
 }
 
-pub(crate) fn startup_animation(
-    root: &Path,
-    defaults: &Defaults,
-    log: Option<&DiagnosticLog>,
-) -> Result<Option<StartupAnimation>, String> {
-    resolve_animation(read_config(root, log)?.anima, defaults)
-}
-
 fn resolve_animation(
     settings: AnimationSettings,
     defaults: &Defaults,
@@ -1650,65 +1624,6 @@ fn resolve_animation(
     Ok(anima.enabled.then_some(anima))
 }
 
-pub(crate) fn warning_close_last_tab(
-    root: &Path,
-    defaults: &Defaults,
-    log: Option<&DiagnosticLog>,
-) -> Result<bool, String> {
-    Ok(read_config(root, log)?
-        .session
-        .warning_close_last_tab
-        .unwrap_or(defaults.warning_close_last_tab))
-}
-
-pub(crate) fn animate_working_badge(
-    root: &Path,
-    defaults: &Defaults,
-    log: Option<&DiagnosticLog>,
-) -> Result<bool, String> {
-    Ok(read_config(root, log)?
-        .session
-        .animate_working_badge
-        .unwrap_or(defaults.animate_working_badge))
-}
-
-pub(crate) fn number_keys(
-    root: &Path,
-    defaults: &Defaults,
-    log: Option<&DiagnosticLog>,
-) -> Result<bool, String> {
-    Ok(read_config(root, log)?
-        .session
-        .number_keys
-        .unwrap_or(defaults.number_keys))
-}
-
-pub(super) fn attention_settings(
-    root: &Path,
-    defaults: &Defaults,
-    log: Option<&DiagnosticLog>,
-) -> Result<(bool, AttentionNotifications), String> {
-    let config = read_config(root, log)?;
-    Ok((
-        config.sidebar.enabled.unwrap_or(defaults.sidebar_enabled),
-        AttentionNotifications {
-            notify: config.attention.notify.unwrap_or(defaults.attention.notify),
-            notify_names: config
-                .attention
-                .notify_names
-                .unwrap_or(defaults.attention.notify_names),
-        },
-    ))
-}
-
-pub(crate) fn agents(
-    root: &Path,
-    defaults: &Defaults,
-    log: Option<&DiagnosticLog>,
-) -> Result<Agents, String> {
-    resolve_agents(read_config(root, log)?.agents, defaults)
-}
-
 fn resolve_agents(settings: AgentSettings, defaults: &Defaults) -> Result<Agents, String> {
     let delay = settings
         .send_enter_delay_ms
@@ -1731,15 +1646,6 @@ fn resolve_agents(settings: AgentSettings, defaults: &Defaults) -> Result<Agents
                 format!("agents.send_enter_delay_ms must be from 0 through {MAX_ENTER_DELAY_MS}")
             })?,
     })
-}
-
-pub(crate) fn terminal_presentation(
-    root: &Path,
-    defaults: &Defaults,
-    log: Option<&DiagnosticLog>,
-) -> Result<TerminalConfig, String> {
-    let config = read_config(root, log)?;
-    resolve_terminal(config.terminal, config.panels, defaults)
 }
 
 fn resolve_terminal(
@@ -1841,15 +1747,6 @@ fn resolve_terminal(
         return Err("terminal.columns and terminal.rows must be positive and fit Orbit's 100,000-cell limit".into());
     }
     Ok(terminal)
-}
-
-pub(crate) fn popup_catalog(
-    root: &Path,
-    defaults: &Defaults,
-    log: Option<&DiagnosticLog>,
-) -> Result<PopupCatalog, String> {
-    let config = read_config(root, log)?;
-    resolve_popups(config.popups, config.keys, defaults)
 }
 
 fn resolve_popups(
@@ -2612,9 +2509,10 @@ pub(crate) fn command(
     // keys in its log; stderr here is that terminal's scrollback. Every other launch warns.
     let warned = env::var_os(CONFIG_WARNED_VARIABLE).is_some();
     let shell = match tool {
-        Tool::Nu | Tool::Bash if warned => {
-            Some(shell_config(parse_config(config)?.shell, defaults)?)
-        }
+        Tool::Nu | Tool::Bash if warned => Some(shell_config(
+            ParsedConfig::read(config)?.config.shell,
+            defaults,
+        )?),
         Tool::Nu | Tool::Bash => Some(read_shell_config(config, defaults, None)?),
         _ => None,
     };
@@ -2735,18 +2633,128 @@ fn shell_config(settings: ShellSettings, defaults: &Defaults) -> Result<ShellCon
     Ok(shell)
 }
 
+/// One parsed `config.toml` whose settings can be resolved without re-reading the file.
+#[derive(Debug)]
+pub(super) struct ParsedConfig {
+    path: PathBuf,
+    config: EonConfig,
+}
+
+impl ParsedConfig {
+    pub(super) fn read(root: &Path) -> Result<Self, String> {
+        let path = root.join(CONFIG_FILE);
+        let config = parse_configuration_text(&read_configuration(&path)?, &path)?;
+        Ok(Self { path, config })
+    }
+
+    pub(super) fn warn(&self, log: Option<&DiagnosticLog>) {
+        for warning in config_warnings(&self.config, &self.path) {
+            if let Some(log) = log {
+                log.note_once(&warning);
+            } else {
+                let _ = writeln!(io::stderr(), "{warning}");
+            }
+        }
+    }
+
+    pub(super) fn validate(&self, defaults: &Defaults) -> Result<(), String> {
+        validate_config(self.config.clone(), &self.path, defaults)
+    }
+
+    pub(super) fn terminal_presentation(
+        &self,
+        defaults: &Defaults,
+    ) -> Result<TerminalConfig, String> {
+        resolve_terminal(
+            self.config.terminal.clone(),
+            self.config.panels.clone(),
+            defaults,
+        )
+    }
+
+    pub(super) fn bar(&self, defaults: &Defaults) -> Result<Bar, String> {
+        resolve_bar(self.config.bar.clone(), defaults)
+    }
+
+    pub(super) fn popup_catalog(&self, defaults: &Defaults) -> Result<PopupCatalog, String> {
+        resolve_popups(
+            self.config.popups.clone(),
+            self.config.keys.clone(),
+            defaults,
+        )
+    }
+
+    pub(super) fn startup_animation(
+        &self,
+        defaults: &Defaults,
+    ) -> Result<Option<StartupAnimation>, String> {
+        resolve_animation(self.config.anima.clone(), defaults)
+    }
+
+    pub(super) fn warning_close_last_tab(&self, defaults: &Defaults) -> bool {
+        self.config
+            .session
+            .warning_close_last_tab
+            .unwrap_or(defaults.warning_close_last_tab)
+    }
+
+    pub(super) fn animate_working_badge(&self, defaults: &Defaults) -> bool {
+        self.config
+            .session
+            .animate_working_badge
+            .unwrap_or(defaults.animate_working_badge)
+    }
+
+    pub(super) fn number_keys(&self, defaults: &Defaults) -> bool {
+        self.config
+            .session
+            .number_keys
+            .unwrap_or(defaults.number_keys)
+    }
+
+    pub(super) fn agents(&self, defaults: &Defaults) -> Result<Agents, String> {
+        resolve_agents(self.config.agents.clone(), defaults)
+    }
+
+    pub(super) fn editor_setting(
+        &self,
+        defaults: &Defaults,
+    ) -> Result<Option<Vec<String>>, String> {
+        resolve_editor(self.config.editor.clone(), defaults)
+    }
+
+    pub(super) fn shell_command(&self, defaults: &Defaults) -> Result<Vec<String>, String> {
+        Ok(shell_config(self.config.shell.clone(), defaults)?.command)
+    }
+
+    pub(super) fn attention_settings(&self, defaults: &Defaults) -> (bool, AttentionNotifications) {
+        (
+            self.config
+                .sidebar
+                .enabled
+                .unwrap_or(defaults.sidebar_enabled),
+            AttentionNotifications {
+                notify: self
+                    .config
+                    .attention
+                    .notify
+                    .unwrap_or(defaults.attention.notify),
+                notify_names: self
+                    .config
+                    .attention
+                    .notify_names
+                    .unwrap_or(defaults.attention.notify_names),
+            },
+        )
+    }
+}
+
 /// Parses the configuration and warns once per unknown key:
 /// through `log`, which remembers what it has noted, else on stderr.
 fn read_config(root: &Path, log: Option<&DiagnosticLog>) -> Result<EonConfig, String> {
-    let config = parse_config(root)?;
-    for warning in config_warnings(&config, &root.join(CONFIG_FILE)) {
-        if let Some(log) = log {
-            log.note_once(&warning);
-        } else {
-            let _ = writeln!(io::stderr(), "{warning}");
-        }
-    }
-    Ok(config)
+    let parsed = ParsedConfig::read(root)?;
+    parsed.warn(log);
+    Ok(parsed.config)
 }
 
 type ConfigurationError = (&'static str, String);
@@ -2893,14 +2901,8 @@ fn config_warnings(config: &EonConfig, path: &Path) -> Vec<String> {
     unknown.chain(widgets).chain(focus).collect()
 }
 
-/// Parses the configuration without warning about unknown keys.
-fn parse_config(root: &Path) -> Result<EonConfig, String> {
-    let path = root.join(CONFIG_FILE);
-    parse_configuration_text(&read_configuration(&path)?, &path)
-}
-
 /// Read without creating directories; a missing file selects the build's defaults.
-pub(super) fn read_configuration(path: &Path) -> Result<String, String> {
+fn read_configuration(path: &Path) -> Result<String, String> {
     match fs::read_to_string(path) {
         Ok(source) => Ok(source),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
@@ -2929,15 +2931,6 @@ pub(super) fn read_number_keys(
         )
     })?;
     Ok(number_keys)
-}
-
-/// Validate one candidate without reading a file, emitting warnings or starting children.
-pub(super) fn validate_configuration_text(
-    source: &str,
-    path: &Path,
-    defaults: &Defaults,
-) -> Result<(), String> {
-    configuration_warnings(source, path, defaults).map(drop)
 }
 
 /// Fully validate one candidate without reading a file, emitting warnings or starting
@@ -2978,12 +2971,11 @@ fn prepend_path(prefix: &Path, path: Option<&OsStr>, owner: &str) -> Result<OsSt
 #[cfg(test)]
 mod tests {
     use super::{
-        ALT, ManagedPrograms, PopupCommand, PopupDefinition, PopupKey, SHIFT, Shortcut, Tool,
-        animate_working_badge, attention_settings, command as managed_command, desktop_locale_note,
-        disk_path, integration_mask, number_keys, pair_launch_flags, popup_catalog,
-        prepare_popup_command, prepend_path, print_defaults, read_shell_config, read_user_manager,
-        remove_agent_environment, remove_agent_session, startup_animation, terminal_presentation,
-        tool, user_manager_command, user_manager_environment, warning_close_last_tab,
+        ALT, ManagedPrograms, ParsedConfig, PopupCommand, PopupDefinition, PopupKey, SHIFT,
+        Shortcut, Tool, command as managed_command, desktop_locale_note, disk_path,
+        integration_mask, pair_launch_flags, prepare_popup_command, prepend_path, print_defaults,
+        read_shell_config, read_user_manager, remove_agent_environment, remove_agent_session, tool,
+        user_manager_command, user_manager_environment,
     };
     use crate::{sessions::tests::command_environment, test_support::TempDir};
     use std::{
@@ -3014,24 +3006,24 @@ mod tests {
         }
         fn warnings(&self) -> Vec<String> {
             super::config_warnings(
-                &super::parse_config(&self.root).unwrap(),
+                &ParsedConfig::read(&self.root).unwrap().config,
                 Path::new("config.toml"),
             )
         }
         fn bar(&self) -> Result<super::Bar, String> {
-            super::bar(&self.root, &self.defaults, None)
+            ParsedConfig::read(&self.root)?.bar(&self.defaults)
         }
         fn terminal(&self) -> Result<super::TerminalConfig, String> {
-            terminal_presentation(&self.root, &self.defaults, None)
+            ParsedConfig::read(&self.root)?.terminal_presentation(&self.defaults)
         }
         fn popups(&self) -> Result<super::PopupCatalog, String> {
-            popup_catalog(&self.root, &self.defaults, None)
+            ParsedConfig::read(&self.root)?.popup_catalog(&self.defaults)
         }
         fn shell(&self) -> Result<super::ShellConfig, String> {
             read_shell_config(&self.root, &self.defaults, None)
         }
         fn anima(&self) -> Result<Option<super::StartupAnimation>, String> {
-            startup_animation(&self.root, &self.defaults, None)
+            ParsedConfig::read(&self.root)?.startup_animation(&self.defaults)
         }
     }
 
@@ -3042,16 +3034,13 @@ mod tests {
         }
     }
 
-    fn assert_bool_setting(
-        key: &str,
-        read: fn(&Path, &super::Defaults, Option<&super::DiagnosticLog>) -> Result<bool, String>,
-    ) {
+    fn assert_bool_setting(key: &str, read: fn(&ParsedConfig, &super::Defaults) -> bool) {
         let f = ConfigFixture::new();
-        assert!(read(&f.root, &f.defaults, None).unwrap());
+        assert!(read(&ParsedConfig::read(&f.root).unwrap(), &f.defaults));
         f.write(&format!("[session]\n{key} = false\n"));
-        assert!(!read(&f.root, &f.defaults, None).unwrap());
+        assert!(!read(&ParsedConfig::read(&f.root).unwrap(), &f.defaults));
         f.write(&format!("[session]\n{key} = 'no'\n"));
-        assert!(read(&f.root, &f.defaults, None).unwrap_err().contains(key));
+        assert!(ParsedConfig::read(&f.root).unwrap_err().contains(key));
     }
 
     fn schema_set(document: &mut serde_json::Value, path: &str, value: serde_json::Value) {
@@ -3099,10 +3088,6 @@ mod tests {
         assert_eq!(check("[anima]\nduration_seconds = 3\n"), Ok(Vec::new()));
         // Out-of-range values parse; only the resolvers refuse them.
         assert!(check("[anima]\nduration_seconds = 45\n").is_err());
-        assert!(
-            super::validate_configuration_text("[anima]\nduration_seconds = 45\n", path, &defaults)
-                .is_err()
-        );
         let warnings = check("[anima]\nunknown = 1\n").unwrap();
         assert!(
             warnings.len() == 1 && warnings[0].contains("anima.unknown"),
@@ -3197,18 +3182,14 @@ mod tests {
                 .as_object_mut()
                 .unwrap()
                 .remove("bundle_prefix");
-            super::validate_configuration_text(
-                &toml::to_string(&document).unwrap(),
-                path,
-                &defaults,
-            )
-            .unwrap();
+            super::configuration_warnings(&toml::to_string(&document).unwrap(), path, &defaults)
+                .unwrap();
         }
     }
 
     #[test]
     fn project_configuration_errors_preserve_required_popup_priority() {
-        let error = super::validate_configuration_text(
+        let error = super::configuration_warnings(
             "[popups.project]\nenabled = false\nkeep_alive = true",
             Path::new("/absent/config.toml"),
             &crate::fixtures::inputs().defaults,
@@ -3314,8 +3295,7 @@ mod tests {
             ] {
                 assert!(key(field).default.is_null());
                 let without = source.replace(line, "");
-                let error =
-                    super::validate_configuration_text(&without, path, &defaults).unwrap_err();
+                let error = super::configuration_warnings(&without, path, &defaults).unwrap_err();
                 assert!(
                     error.contains(&format!("popups.{id}.{field} is required")),
                     "{error}"
@@ -3426,9 +3406,7 @@ mod tests {
             schema_set(&mut document, &key.path, value);
             let source = toml::to_string(&document).unwrap();
             let path = Path::new("/absent/config.toml");
-            super::validate_configuration_text(&source, path, &defaults).and_then(|()| {
-                let parsed = super::parse_configuration_text(&source, path)?;
-                let warnings = super::config_warnings(&parsed, path);
+            super::configuration_warnings(&source, path, &defaults).and_then(|warnings| {
                 if warnings.is_empty() {
                     Ok(())
                 } else {
@@ -3545,9 +3523,9 @@ mod tests {
             "",
             "[terminal]\nfont_size = 18\n[shell]\ncommand = ['custom']",
         ] {
-            super::validate_configuration_text(source, &path, &defaults).unwrap();
+            super::configuration_warnings(source, &path, &defaults).unwrap();
         }
-        assert!(super::parse_config(&root).is_err());
+        assert!(ParsedConfig::read(&root).is_err());
         fs::write(&path, "").unwrap();
         for (source, key) in [
             (
@@ -3574,7 +3552,7 @@ mod tests {
             ("[anima]\nduration_seconds = 0", "anima.duration_seconds"),
             ("[updates]\nbundle_prefix = 'relative'", "updates"),
         ] {
-            let error = super::validate_configuration_text(source, &path, &defaults).unwrap_err();
+            let error = super::configuration_warnings(source, &path, &defaults).unwrap_err();
             assert!(error.contains(key), "{source}: {error}");
             assert!(error.contains(path.to_str().unwrap()), "{error}");
         }
@@ -3854,7 +3832,7 @@ mod tests {
             serde_json::from_str(&print_defaults(&defaults, true).unwrap()).unwrap();
         assert_eq!(json["editor"]["kind"], "auto");
         assert!(
-            super::validate_configuration_text(
+            super::configuration_warnings(
                 "[editor]\nkind = 'unknown'\n",
                 Path::new("config.toml"),
                 &defaults,
@@ -3933,23 +3911,20 @@ mod tests {
                     .is_empty()
             );
             let policy = |root: &Path| {
+                let parsed = ParsedConfig::read(root).unwrap();
                 (
                     read_shell_config(root, &defaults, None).unwrap(),
-                    terminal_presentation(root, &defaults, None).unwrap(),
-                    startup_animation(root, &defaults, None).unwrap(),
-                    popup_catalog(root, &defaults, None).unwrap(),
-                    super::bar(root, &defaults, None).unwrap(),
-                    warning_close_last_tab(root, &defaults, None).unwrap(),
-                    animate_working_badge(root, &defaults, None).unwrap(),
-                    number_keys(root, &defaults, None).unwrap(),
-                    attention_settings(root, &defaults, None).unwrap(),
-                    super::agents(root, &defaults, None).unwrap(),
-                    super::editor_setting(root, &defaults, None).unwrap(),
-                    super::read_config(root, None)
-                        .unwrap()
-                        .editor
-                        .kind
-                        .unwrap_or(defaults.editor_kind),
+                    parsed.terminal_presentation(&defaults).unwrap(),
+                    parsed.startup_animation(&defaults).unwrap(),
+                    parsed.popup_catalog(&defaults).unwrap(),
+                    parsed.bar(&defaults).unwrap(),
+                    parsed.warning_close_last_tab(&defaults),
+                    parsed.animate_working_badge(&defaults),
+                    parsed.number_keys(&defaults),
+                    parsed.attention_settings(&defaults),
+                    parsed.agents(&defaults).unwrap(),
+                    parsed.editor_setting(&defaults).unwrap(),
+                    parsed.config.editor.kind.unwrap_or(defaults.editor_kind),
                 )
             };
             assert_eq!(policy(&empty), policy(&printed));
@@ -3962,12 +3937,12 @@ mod tests {
         root: &Path,
         defaults: &super::Defaults,
     ) -> Result<(serde_json::Value, Vec<String>), String> {
-        let warnings =
-            super::config_warnings(&super::parse_config(root)?, Path::new("config.toml"));
-        let bar = super::bar(root, defaults, None)?;
-        let agents = super::agents(root, defaults, None)?;
-        let anima = startup_animation(root, defaults, None)?;
-        let (sidebar_enabled, attention) = super::attention_settings(root, defaults, None)?;
+        let parsed = ParsedConfig::read(root)?;
+        let warnings = super::config_warnings(&parsed.config, Path::new("config.toml"));
+        let bar = parsed.bar(defaults)?;
+        let agents = parsed.agents(defaults)?;
+        let anima = parsed.startup_animation(defaults)?;
+        let (sidebar_enabled, attention) = parsed.attention_settings(defaults);
         let resolved = super::Defaults {
             // `Defaults` holds a static widget list.
             bar_widgets: Box::leak(
@@ -3980,36 +3955,36 @@ mod tests {
             bar_load: bar.load,
             bar_gpu_interval_seconds: bar.gpu_interval_seconds,
             // The configured path, as `eon config defaults` prints it, not its expansion.
-            bar_disk_path: super::read_config(root, None)?
+            bar_disk_path: parsed
+                .config
                 .bar
                 .disk_path
+                .clone()
                 .map_or(defaults.bar_disk_path, |path| {
                     Box::leak(path.into_boxed_str())
                 }),
             shell: read_shell_config(root, defaults, None)?,
-            terminal: terminal_presentation(root, defaults, None)?,
+            terminal: parsed.terminal_presentation(defaults)?,
             anima: anima.clone().unwrap_or_else(|| defaults.anima.clone()),
-            warning_close_last_tab: warning_close_last_tab(root, defaults, None)?,
-            animate_working_badge: animate_working_badge(root, defaults, None)?,
-            number_keys: number_keys(root, defaults, None)?,
+            warning_close_last_tab: parsed.warning_close_last_tab(defaults),
+            animate_working_badge: parsed.animate_working_badge(defaults),
+            number_keys: parsed.number_keys(defaults),
             sidebar_enabled,
             attention,
             terminal_access: agents.terminal_access,
             send_enter_delay_ms: agents.send_enter_delay_ms,
             send_typing_quiet_ms: agents.send_typing_quiet_ms,
-            popups: popup_catalog(root, defaults, None)?,
-            editor: super::editor_setting(root, defaults, None)?.map(|argv| {
+            popups: parsed.popup_catalog(defaults)?,
+            editor: parsed.editor_setting(defaults)?.map(|argv| {
                 &*Box::leak(
                     argv.into_iter()
                         .map(|argument| &*argument.leak())
                         .collect::<Box<[_]>>(),
                 )
             }),
-            editor_kind: super::read_config(root, None)?
-                .editor
-                .kind
-                .unwrap_or(defaults.editor_kind),
-            editor_open_in: super::read_config(root, None)?
+            editor_kind: parsed.config.editor.kind.unwrap_or(defaults.editor_kind),
+            editor_open_in: parsed
+                .config
                 .editor
                 .open_in
                 .unwrap_or(defaults.editor_open_in),
@@ -4116,7 +4091,7 @@ mod tests {
         let f = ConfigFixture::new();
         let agents = |source: &str| {
             f.write(source);
-            super::agents(&f.root, &f.defaults, None)
+            ParsedConfig::read(&f.root)?.agents(&f.defaults)
         };
         assert_eq!(
             agents("[agents]\nterminal_access = \"none\"\nsend_enter_delay_ms = 5000\n"),
@@ -4264,13 +4239,17 @@ nested = { value = true }
         let path = f.root.join("config.toml");
         f.write("[popup]\nside_margin = 13.0\n");
         for _ in 0..3 {
-            terminal_presentation(&f.root, &f.defaults, Some(&log)).unwrap();
+            let parsed = ParsedConfig::read(&f.root).unwrap();
+            parsed.warn(Some(&log));
+            parsed.terminal_presentation(&f.defaults).unwrap();
             super::shell_command(&f.root, &f.defaults, Some(&log)).unwrap();
         }
         f.write("[popup]\nside_margin = 13.0\n[terminal]\nnew_field = 1\n");
         for _ in 0..2 {
-            terminal_presentation(&f.root, &f.defaults, Some(&log)).unwrap();
-            super::bar(&f.root, &f.defaults, Some(&log)).unwrap();
+            let parsed = ParsedConfig::read(&f.root).unwrap();
+            parsed.warn(Some(&log));
+            parsed.terminal_presentation(&f.defaults).unwrap();
+            parsed.bar(&f.defaults).unwrap();
         }
         let log_path = fs::read_dir(f.root.join("logs"))
             .unwrap()
@@ -4513,18 +4492,21 @@ nested = { value = true }
 
     #[test]
     fn final_tab_warning_reads_its_setting_and_rejects_non_booleans() {
-        assert_bool_setting("warning_close_last_tab", warning_close_last_tab);
+        assert_bool_setting(
+            "warning_close_last_tab",
+            ParsedConfig::warning_close_last_tab,
+        );
     }
 
     #[test]
     fn the_working_badge_setting_reads_its_value_and_rejects_non_booleans() {
-        assert_bool_setting("animate_working_badge", animate_working_badge);
+        assert_bool_setting("animate_working_badge", ParsedConfig::animate_working_badge);
     }
 
     #[test]
     fn attention_settings_read_independent_booleans() {
         let f = ConfigFixture::new();
-        let read = || attention_settings(&f.root, &f.defaults, None);
+        let read = || Ok::<_, String>(ParsedConfig::read(&f.root)?.attention_settings(&f.defaults));
         let (sidebar, attention) = read().unwrap();
         assert!(sidebar && attention.notify && attention.notify_names);
         f.write("[sidebar]\nenabled = false\n[attention]\nnotify_names = false\n");
@@ -4860,8 +4842,7 @@ label = "Browse"
                 let source = format!("[popups.{id}]\n{body}\n");
                 // `popups()` is startup's loader (`supervisor.rs`); `eon config check` agrees.
                 let error = f.write(&source).popups().unwrap_err();
-                let check =
-                    super::validate_configuration_text(&source, Path::new("c"), &f.defaults);
+                let check = super::configuration_warnings(&source, Path::new("c"), &f.defaults);
                 assert!(check.unwrap_err().contains(&error));
                 let unknown = format!("popups.{id} names no built-in popup of this Eon; {remedy}");
                 let too_long = id == long && error.starts_with(&format!("popups.{id} id must"));

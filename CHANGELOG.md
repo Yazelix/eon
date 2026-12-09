@@ -10,6 +10,9 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- A fresh Eon launch prints each configuration warning (an unknown key, an
+  unknown `[bar] widgets` name, or a popup key reserved for focus) once on
+  stderr instead of up to five times (`eon-zqtpk`, EON-C9).
 - `eon pane read` of a screen whose bottom rows alone pass 1 MiB prints the
   end of the newest row that does not fit instead of nothing, and counts it
   in `omitted_rows`; scrolling over history whose links or combining marks
