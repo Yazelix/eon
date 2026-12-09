@@ -1,0 +1,13 @@
+tier: high
+classifier: edge ff972039b8d7e7493c879d7f54e6aafa6dd954f4 review-tier tree 4a12c24d9449918d9dd0548f8cb4e9d69144e5be
+base: ff972039b8d7e7493c879d7f54e6aafa6dd954f4 tree 51d5ed9007acb87870973072977e78c663c20c30
+candidate: 698c2bd0fb9d8e74bf763b6321ba585a99db8931 tree c2cde4f2fa9bfccbf863ccd0ec991b601eb28569
+high    runtime/crates/eon-runtime/src/supervisor.rs           lifecycle
+medium  CHANGELOG.md                                           Markdown read by code
+medium  eon/crates/eon/tests/workspace_control.rs              test
+medium  runtime/crates/eon-runtime/src/managed_environment.rs  ordinary code
+darwin path: proof  "runtime/crates/eon-runtime/src/supervisor.rs"  macOS or non-Linux cfg in changed source
+darwin path: ci     "CHANGELOG.md"  Markdown read by code
+darwin path: proof  "eon/crates/eon/tests/workspace_control.rs"  macOS or non-Linux cfg in changed source
+darwin path: ci     "runtime/crates/eon-runtime/src/managed_environment.rs"  workspace change
+darwin: proof (workspace-tests)

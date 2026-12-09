@@ -19,9 +19,14 @@
 //! [<revision>]` write and verify the close record the lead stores on each
 //! landed bead; `record` documents the format.
 //!
-//! Exit codes: 0 success; 1 when `eval check` finds a failing case or
-//! `record check` a missing, invalid or mismatched record; 2 for a usage, git,
-//! parse or provenance error, with `error: …` on stderr and nothing on stdout.
+//! `review-tier proof-check <bead> <candidate> <proof.md> <classify-output>`
+//! lints a proof record before review, reading the word lists that
+//! `EON_PRIVATE_WORDS_FILE` and `EON_FLEET_WORDS_FILE` name; `proof` documents it.
+//!
+//! Exit codes: 0 success; 1 when `eval check` finds a failing case, `record
+//! check` a missing, invalid or mismatched record, or `proof-check` a finding;
+//! 2 for a usage, git, parse, provenance or word-list error, with `error: …`
+//! on stderr and nothing on stdout.
 //! Callers treat 2 as High.
 #![warn(unused_crate_dependencies)]
 
@@ -32,6 +37,7 @@ use std::process::ExitCode;
 mod classify;
 mod eval;
 mod git;
+mod proof;
 mod record;
 mod rules;
 
@@ -53,7 +59,9 @@ const SOURCE: &str = "lab/review-tier";
 
 const USAGE: &str = "usage: review-tier classify <edge> <candidate> | rules | eval check \
                      | eval prepare [--export-diff] <case-id> <dir> | eval score <case-id> <report-file> \
-                     | record render <input.toml> | record check <bead> [<revision>]";
+                     | record render <input.toml> | record check <bead> [<revision>] \
+                     | proof-check <bead> <candidate> <proof.md> <classify-output> \
+                     (word lists: EON_PRIVATE_WORDS_FILE, EON_FLEET_WORDS_FILE)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = match std::env::args_os()
@@ -77,7 +85,7 @@ fn fail(error: Box<dyn std::error::Error>) -> ExitCode {
 }
 
 /// Runs one command; `Ok(false)` means `eval check` found a failing case or
-/// `record check` a bad record.
+/// `record check` or `proof-check` a bad record.
 fn run(args: &[String]) -> Result<bool> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let output = match args.as_slice() {
@@ -103,6 +111,13 @@ fn run(args: &[String]) -> Result<bool> {
         }
         ["record", "check", bead] => return record_check(bead, "HEAD"),
         ["record", "check", bead, revision] => return record_check(bead, revision),
+        ["proof-check", bead, candidate, proof, classify] => {
+            git::check_revision(bead)?;
+            git::check_revision(candidate)?;
+            let git = Git::current()?;
+            let files = [proof.as_ref(), classify.as_ref()];
+            return report(proof::check(&git, bead, candidate, files)?);
+        }
         _ => return Err(USAGE.into()),
     };
     print!("{output}");
@@ -112,18 +127,16 @@ fn run(args: &[String]) -> Result<bool> {
 fn record_check(bead: &str, revision: &str) -> Result<bool> {
     git::check_revision(bead)?;
     git::check_revision(revision)?;
-    match record::check(&Git::current()?, bead, revision)? {
-        Ok(summary) => {
-            println!("{summary}");
-            Ok(true)
-        }
-        Err(findings) => {
-            for finding in findings {
-                println!("finding: {finding}");
-            }
-            Ok(false)
-        }
+    report(record::check(&Git::current()?, bead, revision)?)
+}
+
+/// Prints a check's summary, or each finding; `false` when there are findings.
+fn report(outcome: std::result::Result<String, Vec<String>>) -> Result<bool> {
+    match &outcome {
+        Ok(summary) => println!("{summary}"),
+        Err(findings) => findings.iter().for_each(|f| println!("finding: {f}")),
     }
+    Ok(outcome.is_ok())
 }
 
 fn classify(git: &Git, edge: &str, candidate: &str) -> Result<String> {

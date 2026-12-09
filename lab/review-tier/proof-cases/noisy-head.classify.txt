@@ -1,0 +1,7 @@
+heavy.sh: falling back to a local build
+heavy.sh: slot build.lock, pid 3164041
+warning: ignoring untrusted flake configuration setting 'extra-substituters'.
+Pass '--accept-flake-config' to trust it
+warning: ignoring untrusted flake configuration setting 'extra-trusted-public-keys'.
+Pass '--accept-flake-config' to trust it
+tier: high

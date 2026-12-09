@@ -1,0 +1,145 @@
+# Proof records and what proof-check finds in them. A case reads
+# `<file>.proof.md`, `<file>.classify.txt` and `<file>.bead.json`, `<file>`
+# being the name's first word, unless it gives `proof`, `classify` or `bead`
+# inline; `fresh` stands for review-tier's own classify output (default: the
+# file's), and `expected` lists the findings in order.
+
+[[case]]
+name = "eon-cf7ia-r1"
+commit = "95e2ef2345e0181ee464d8b0d1bcf3adb993b62b"
+tree = "d95da2ec44306c2925b1e2df5584eb39a4430c99"
+expected = [
+    "Portability \"macOS-only\" is not one of neutral, paired, Linux-only, platform blocker",
+    "proof line 5: machine-local path",
+    "proof line 5: word from the fleet list",
+    "proof line 15: word from the fleet list",
+    "proof line 16: word from the fleet list",
+    "proof line 17: word from the fleet list",
+]
+
+[[case]]
+name = "eon-57jc3.1-r3 stale, checked against the earlier Fix 1 candidate"
+commit = "f99140947b1a8623056ab66c280379bd2ca1874a"
+tree = "d7b383c0708245564b407f2b76ea890782dc908f"
+expected = [
+    "proof Commit is 0ac205618a6f68797fce41ecd41a9cf3b024466a, not the candidate's f99140947b1a8623056ab66c280379bd2ca1874a",
+    "proof Tree is 3eadd0aae08f421ead291b66cda431459995ef7d, not the candidate's d7b383c0708245564b407f2b76ea890782dc908f",
+    "the classify output is for 0ac205618a6f68797fce41ecd41a9cf3b024466a tree 3eadd0aae08f421ead291b66cda431459995ef7d, not f99140947b1a8623056ab66c280379bd2ca1874a tree d7b383c0708245564b407f2b76ea890782dc908f",
+]
+
+[[case]]
+name = "eon-57jc3.1-r3"
+commit = "0ac205618a6f68797fce41ecd41a9cf3b024466a"
+tree = "3eadd0aae08f421ead291b66cda431459995ef7d"
+expected = []
+
+[[case]]
+name = "eon-m1ate-r2"
+commit = "698c2bd0fb9d8e74bf763b6321ba585a99db8931"
+tree = "c2cde4f2fa9bfccbf863ccd0ec991b601eb28569"
+expected = []
+
+[[case]]
+name = "eon-m1ate-r2 matcher edges"
+commit = "698c2bd0fb9d8e74bf763b6321ba585a99db8931"
+tree = "c2cde4f2fa9bfccbf863ccd0ec991b601eb28569"
+proof = """
+- **Commit:** `698c2bd0fb9d8e74bf763b6321ba585a99db8931`
+- Tree: c2cde4f2fa9bfccbf863ccd0ec991b601eb28569 (clean)
+- Portability disposition: neutral, superseded by the last list item
+- **Portability disposition:** `neutrality`
+CARGO_TARGET_DIR=~/.cache/target, run through heavy.sh
+a Mac checkout at /Users/name/eon
+the /home/ directory and /mnt/build/ itself
+the Night\tShift checked HEAVY.SH on the box
+an overseers note, heavy.shell, heavy_sh and nightshift
+We noted Portability disposition: neutral in prose.
+"""
+expected = [
+    "Portability \"neutrality\" is not one of neutral, paired, Linux-only, platform blocker",
+    "proof line 5: machine-local path",
+    "proof line 5: word from the fleet list",
+    "proof line 6: machine-local path",
+    "proof line 8: word from the private list",
+    "proof line 8: word from the fleet list",
+]
+
+[[case]]
+name = "eon-m1ate-r2 bead fallback and bead text"
+commit = "698c2bd0fb9d8e74bf763b6321ba585a99db8931"
+tree = "c2cde4f2fa9bfccbf863ccd0ec991b601eb28569"
+proof = """
+- Commit: 698c2bd0fb9d8e74bf763b6321ba585a99db8931
+- Tree: c2cde4f2fa9bfccbf863ccd0ec991b601eb28569
+"""
+bead = """
+{"id": "eon-x", "source_repo_path": "/home/u/eon", "comments": [
+  {"text": "Portability disposition: macOS-only"},
+  {"text": "- Portability disposition: **platform blocker** (eon-y)"},
+  {"text": "Built here.\\nIn /home/u/eon by the overseer"}
+], "description": "- Portability disposition: paired-ish"}
+"""
+expected = [
+    "bead.comments[2].text line 2: machine-local path",
+    "bead.comments[2].text line 2: word from the fleet list",
+]
+
+[[case]]
+name = "eon-m1ate-r2 description fallback, dirty and borrowed ids"
+commit = "698c2bd0fb9d8e74bf763b6321ba585a99db8931"
+tree = "c2cde4f2fa9bfccbf863ccd0ec991b601eb28569"
+proof = """
+- Commit: `698c2bd0fb9d8e74bf763b6321ba585a99db8931-dirty`
+- Tree: pending (on base `c2cde4f2fa9bfccbf863ccd0ec991b601eb28569`)
+"""
+bead = '{"id": "eon-x", "description": "Scope.\n- Portability disposition: paired-ish"}'
+expected = [
+    "proof Commit is 698c2bd0fb9d8e74bf763b6321ba585a99db8931-dirty, not the candidate's 698c2bd0fb9d8e74bf763b6321ba585a99db8931",
+    "proof Tree is pending, not the candidate's c2cde4f2fa9bfccbf863ccd0ec991b601eb28569",
+    "Portability \"paired-ish\" is not one of neutral, paired, Linux-only, platform blocker",
+]
+
+[[case]]
+name = "eon-m1ate-r2 no disposition and no identity"
+commit = "698c2bd0fb9d8e74bf763b6321ba585a99db8931"
+tree = "c2cde4f2fa9bfccbf863ccd0ec991b601eb28569"
+proof = "Commit: 698c2bd0fb9d8e74bf763b6321ba585a99db8931 outside a list item\n"
+bead = '{"id": "eon-x", "title": "seen by the overseer"}'
+expected = [
+    "proof Commit is missing, not the candidate's 698c2bd0fb9d8e74bf763b6321ba585a99db8931",
+    "proof Tree is missing, not the candidate's c2cde4f2fa9bfccbf863ccd0ec991b601eb28569",
+    "no Portability disposition in the proof or the bead",
+    "bead.title line 1: word from the fleet list",
+]
+
+[[case]]
+name = "eon-m1ate-r2 stale classify output"
+commit = "698c2bd0fb9d8e74bf763b6321ba585a99db8931"
+tree = "c2cde4f2fa9bfccbf863ccd0ec991b601eb28569"
+fresh = "tier: low\n"
+expected = ["the classify output is not what review-tier prints now"]
+
+[[case]]
+name = "eon-m1ate-r2 disposition after a sentence, wrapped phrase in bead text"
+commit = "698c2bd0fb9d8e74bf763b6321ba585a99db8931"
+tree = "c2cde4f2fa9bfccbf863ccd0ec991b601eb28569"
+proof = """
+- Commit: 698c2bd0fb9d8e74bf763b6321ba585a99db8931
+- Tree: c2cde4f2fa9bfccbf863ccd0ec991b601eb28569
+"""
+bead = """
+{"id": "eon-x", "description": "Narrow scope. Portability disposition: neutral (docs-only).",
+  "comments": [{"text": "Reviewed on the night\\nshift."}]}
+"""
+expected = ["bead.comments[0].text: word from the private list across a line break"]
+
+[[case]]
+name = "eon-m1ate-r2 disposition with a digit or underscore"
+commit = "698c2bd0fb9d8e74bf763b6321ba585a99db8931"
+tree = "c2cde4f2fa9bfccbf863ccd0ec991b601eb28569"
+proof = """
+- Commit: 698c2bd0fb9d8e74bf763b6321ba585a99db8931
+- Tree: c2cde4f2fa9bfccbf863ccd0ec991b601eb28569
+- Portability disposition: neutral_only
+"""
+expected = ["Portability \"neutral_only\" is not one of neutral, paired, Linux-only, platform blocker"]

@@ -1,0 +1,3 @@
+# Public fixture word list; the real lists stay outside the repository.
+overseer
+heavy.sh

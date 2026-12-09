@@ -62,7 +62,7 @@
 //! Whether a landing showed enough evidence and the right reviewers is the
 //! close gate's question (eon-3n73k.4), not this module's.
 mod model;
-mod repo;
+pub(crate) mod repo;
 mod validate;
 
 pub(crate) use model::sha256_hex;

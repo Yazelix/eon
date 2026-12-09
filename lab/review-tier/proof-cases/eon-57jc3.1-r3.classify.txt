@@ -1,0 +1,103 @@
+tier: high
+classifier: edge 2e92346463dd7e6d6f78415be216625ac19b694f review-tier tree 66b76c22e625eabacba54df1e5eacd836e70c036
+base: 2135bdfd64f2944bf1a6610a1d65719b72b9abcb tree 9db41215608df16e313bf5d005339f8c52dd9d63
+candidate: 0ac205618a6f68797fce41ecd41a9cf3b024466a tree 3eadd0aae08f421ead291b66cda431459995ef7d
+high    docs/CONTRACTS.md                                                                                contract
+high    eon/crates/eon/src/update.rs                                                                     lifecycle
+high    runtime/crates/eon-runtime/src/supervisor.rs                                                     lifecycle
+medium  CHANGELOG.md                                                                                     Markdown read by code
+medium  docs/CONFIGURATION.md                                                                            Markdown read by code
+medium  docs/DISTRIBUTION.md                                                                             Markdown read by code
+medium  eon/crates/eon/src/main.rs                                                                       ordinary code
+medium  eon/crates/eon/tests/workspace_control.rs                                                        test
+medium  runtime/crates/eon-runtime/src/managed_environment.rs                                            ordinary code
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.1-example/config.toml                     test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.1-example/expected.json                   test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.1-non-default/config.toml                 test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.1-non-default/expected.json               test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.1-show-version/config.toml                test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.1-show-version/expected.json              test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.12-cursor-trail-off/config.toml           test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.12-cursor-trail-off/expected.json         test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.12-quota-widgets/config.toml              test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.12-quota-widgets/expected.json            test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.16-typing-quiet/config.toml               test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.16-typing-quiet/expected.json             test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.19-session-rename/config.toml             test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.19-session-rename/expected.json           test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.2-example/config.toml                     test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.2-example/expected.json                   test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.2-non-default/config.toml                 test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.2-non-default/expected.json               test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.22-panel-heading-connected/config.toml    test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.22-panel-heading-connected/expected.json  test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.25-google-quota-duplicate/config.toml     test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.25-google-quota-duplicate/expected.json   test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.25-google-quota/config.toml               test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.25-google-quota/expected.json             test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-cpu-warning-high/config.toml            test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-cpu-warning-high/expected.json          test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-disk-warning-high/config.toml           test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-disk-warning-high/expected.json         test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-example/config.toml                     test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-example/expected.json                   test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-focus-key/config.toml                   test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-focus-key/expected.json                 test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-non-default/config.toml                 test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-non-default/expected.json               test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-ram-warning-low/config.toml             test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-ram-warning-low/expected.json           test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.2.0-non-default/config.toml                 test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.2.0-non-default/expected.json               test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.2.0-warnings/config.toml                    test
+medium  runtime/crates/eon-runtime/testdata/config-corpus/v0.2.0-warnings/expected.json                  test
+darwin path: ci     "docs/CONTRACTS.md"  Markdown read by code
+darwin path: ci     "eon/crates/eon/src/update.rs"  workspace change
+darwin path: proof  "runtime/crates/eon-runtime/src/supervisor.rs"  macOS or non-Linux cfg in changed source
+darwin path: ci     "CHANGELOG.md"  Markdown read by code
+darwin path: ci     "docs/CONFIGURATION.md"  Markdown read by code
+darwin path: ci     "docs/DISTRIBUTION.md"  Markdown read by code
+darwin path: ci     "eon/crates/eon/src/main.rs"  workspace change
+darwin path: proof  "eon/crates/eon/tests/workspace_control.rs"  macOS or non-Linux cfg in changed source
+darwin path: ci     "runtime/crates/eon-runtime/src/managed_environment.rs"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.1-example/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.1-example/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.1-non-default/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.1-non-default/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.1-show-version/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.1-show-version/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.12-cursor-trail-off/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.12-cursor-trail-off/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.12-quota-widgets/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.12-quota-widgets/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.16-typing-quiet/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.16-typing-quiet/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.19-session-rename/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.19-session-rename/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.2-example/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.2-example/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.2-non-default/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.2-non-default/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.22-panel-heading-connected/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.22-panel-heading-connected/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.25-google-quota-duplicate/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.25-google-quota-duplicate/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.25-google-quota/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.25-google-quota/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-cpu-warning-high/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-cpu-warning-high/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-disk-warning-high/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-disk-warning-high/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-example/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-example/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-focus-key/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-focus-key/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-non-default/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-non-default/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-ram-warning-low/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.1.9-ram-warning-low/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.2.0-non-default/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.2.0-non-default/expected.json"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.2.0-warnings/config.toml"  workspace change
+darwin path: ci     "runtime/crates/eon-runtime/testdata/config-corpus/v0.2.0-warnings/expected.json"  workspace change
+darwin: proof (workspace-tests)

@@ -53,6 +53,18 @@ pub fn issues(jsonl: &str, ids: &BTreeSet<String>) -> Result<BTreeMap<String, Is
     Ok(found)
 }
 
+/// One issue's whole JSONL row; `None` when the export has no such ID.
+pub fn issue_row(jsonl: &str, id: &str) -> Result<Option<serde_json::Value>> {
+    let needle = format!("\"id\":\"{id}\"");
+    for line in jsonl.lines().filter(|line| line.contains(&needle)) {
+        let row: serde_json::Value = serde_json::from_str(line)?;
+        if row["id"] == id {
+            return Ok(Some(row));
+        }
+    }
+    Ok(None)
+}
+
 /// The tracker export committed at `revision`; empty when it has none.
 pub fn tracker_at(git: &Git, revision: &str) -> Result<String> {
     let path = format!("{revision}:{TRACKER}");

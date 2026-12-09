@@ -1,0 +1,9 @@
+tier: high
+classifier: edge 6a2178353c5b9637e8cfc308e6a24204be305de7 review-tier tree 66b76c22e625eabacba54df1e5eacd836e70c036
+base: 6a2178353c5b9637e8cfc308e6a24204be305de7 tree e1c05b7b3bf8f724b5c19a32bd2be9713d234b77
+candidate: 95e2ef2345e0181ee464d8b0d1bcf3adb993b62b tree d95da2ec44306c2925b1e2df5584eb39a4430c99
+high  lab/mac-proof/src/mac.rs       gate or validator tool
+high  lab/mac-proof/src/scenario.rs  gate or validator tool
+darwin path: proof  "lab/mac-proof/src/mac.rs"  native macOS surface
+darwin path: proof  "lab/mac-proof/src/scenario.rs"  native macOS surface
+darwin: proof (workspace-tests)
