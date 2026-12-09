@@ -171,12 +171,32 @@ fn trace_integrity_and_receipt_schema_fail_closed() {
     assert!(!parse_trace(&[], &["echo"]).errors.is_empty());
     let (p, fix) = ("aarch64-darwin", "static-echo");
     let wf = ["--cursor-trail-duration-v1", "0"];
-    let cnt = json!({"echo_calls": 2000});
-    let c = receipt_json(p, fix, "rune", "pass", &[], cnt);
+    let ready = startup_metrics((true, false, 7), Some((true, true)), (Some(7), None), None);
+    assert!(ready.get("driver_error").is_none());
+    let c = receipt_json(p, fix, "rune", "pass", &[], ready);
+    assert_eq!(c["counts"]["startup"]["key_window"], true);
     let res = result_json(p, "rune", &wf, vec![c]);
     assert_eq!(res["schema"], 1);
     assert_eq!(res["tool"], "appkit-event-driver");
     assert_eq!(res["platform"], p);
     assert_eq!(res["result"], "pass");
     assert_eq!(res["conditions"]["worker_flags"], json!(wf));
+    let missing = "startup timeout (15s): no NSWindow (active=false, visible=false, reopen_requested=true, worker_pid=7, frontmost_pid=Some(7), frontmost_bundle=None)";
+    let shown = "startup timeout (15s): not key window (active=false, visible=true, reopen_requested=true, worker_pid=7, frontmost_pid=Some(11), frontmost_bundle=Some(\"org.yazelix.front\"))";
+    let bundle = Some("org.yazelix.front");
+    for (window, pid, bundle, detail, timeout) in [
+        (None, 7, None, "no NSWindow", missing),
+        (Some((true, false)), 11, bundle, "not key window", shown),
+    ] {
+        let front = (Some(pid), bundle.map(str::to_owned));
+        let metrics = startup_metrics((false, true, 7), window, front, Some(detail));
+        let (counts, failures) = evaluate(fix, &metrics, &parse_trace(&[], &["echo"]), "");
+        let failed = receipt_json(p, fix, "rune", "fail", &failures, counts);
+        let startup = &metrics["startup"];
+        assert_eq!(&failed["counts"]["startup"], startup);
+        assert_eq!(startup.get("visible"), Some(&json!(window.map(|w| w.0))));
+        assert_eq!(startup.get("frontmost_bundle"), Some(&json!(bundle)));
+        let failures = failed["failures"].as_array().unwrap();
+        assert!(failures.contains(&json!(timeout)), "{failures:?}");
+    }
 }

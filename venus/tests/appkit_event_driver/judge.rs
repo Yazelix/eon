@@ -279,6 +279,28 @@ pub fn parse_trace(lines: &[String], expected: &[&str]) -> TraceSummary {
     out
 }
 
+#[allow(dead_code, reason = "the driver calls this only on macOS")]
+pub fn startup_metrics(
+    (active, reopen_requested, worker_pid): (bool, bool, u32),
+    window: Option<(bool, bool)>,
+    (frontmost_pid, frontmost_bundle): (Option<i32>, Option<String>),
+    detail: Option<&str>,
+) -> Value {
+    let (visible, key_window) = window.unzip();
+    let mut metrics = json!({"startup": {
+        "active": active, "visible": visible, "key_window": key_window,
+        "reopen_requested": reopen_requested, "worker_pid": worker_pid,
+        "frontmost_pid": frontmost_pid, "frontmost_bundle": frontmost_bundle,
+    }});
+    if let Some(detail) = detail {
+        let visible = visible.unwrap_or(false);
+        metrics["driver_error"] = Value::String(format!(
+            "startup timeout (15s): {detail} (active={active}, visible={visible}, reopen_requested={reopen_requested}, worker_pid={worker_pid}, frontmost_pid={frontmost_pid:?}, frontmost_bundle={frontmost_bundle:?})"
+        ));
+    }
+    metrics
+}
+
 pub fn evaluate(fixture: &str, v: &Value, t: &TraceSummary, stderr: &str) -> (Value, Vec<String>) {
     let mut f = t.errors.clone();
     if let Some(err) = v["driver_error"].as_str() {

@@ -499,6 +499,11 @@ mod appkit {
         mtm: MainThreadMarker,
     ) -> Result<(Retained<NSWindow>, TextInputClient), String> {
         let win = main_window(mtm).ok_or("no NSWindow")?;
+        let client = text_input_client(&win)?;
+        Ok((win, client))
+    }
+
+    fn text_input_client(win: &NSWindow) -> Result<TextInputClient, &'static str> {
         let has_ime = |r: &NSResponder| {
             [
                 sel!(setMarkedText:selectedRange:replacementRange:),
@@ -510,18 +515,17 @@ mod appkit {
             .all(|s| r.respondsToSelector(s))
         };
         let view = || win.contentView().map(Retained::into_super);
-        let resp = win
-            .firstResponder()
+        win.firstResponder()
             .filter(|r| has_ime(r))
             .or_else(|| view().filter(|r| has_ime(r)))
-            .ok_or("no NSTextInputClient responder")?;
-        Ok((win, TextInputClient(resp)))
+            .map(TextInputClient)
+            .ok_or("no NSTextInputClient responder")
     }
 
-    fn focus_window(mtm: MainThreadMarker, focus: bool) -> Result<bool, String> {
+    fn focus_window(mtm: MainThreadMarker) -> Result<bool, String> {
         let (win, client) = focused_client(mtm)?;
         let active = NSApplication::sharedApplication(mtm).isActive();
-        if active && focus {
+        if active {
             win.makeKeyAndOrderFront(None);
             let _ = win.makeFirstResponder(Some(&client.0));
         }
@@ -647,12 +651,12 @@ mod appkit {
             env_p("EON_APPKIT_METRICS"),
         );
         thread::spawn(move || {
-            let (pid, mut paced) = (std::process::id().to_string(), None);
+            let (worker_pid, mut paced) = (std::process::id(), None);
             let (bundle, startup_deadline) = (dir.join("Worker.app"), Instant::now() + sec(15));
             let ready = wait_until(sec(15), ms(25), || {
                 let want = paced.is_none_or(|t: Instant| t.elapsed() >= ms(400));
                 let (focused, reopen) = on_main(|m| {
-                    let ok = focus_window(m, true);
+                    let ok = focus_window(m);
                     let app = NSApplication::sharedApplication(m);
                     let reopen = want && matches!(ok, Ok(false)) && !app.isActive() && {
                         let running = NSRunningApplication::currentApplication();
@@ -691,34 +695,36 @@ mod appkit {
                 }
                 focused
             });
-            let metrics = if ready {
+            let mut metrics = on_main(|m| {
+                let active = NSApplication::sharedApplication(m).isActive();
+                let window = main_window(m);
+                let detail = (!ready).then(|| match window.as_deref() {
+                    Some(w) => text_input_client(w).err().unwrap_or("not key window"),
+                    None => "no NSWindow",
+                });
+                let front = NSWorkspace::sharedWorkspace().frontmostApplication();
+                let pid = front.as_ref().map(|app| app.processIdentifier());
+                let bundle = front.and_then(|app| app.bundleIdentifier().map(|id| id.to_string()));
+                startup_metrics(
+                    (active, paced.is_some(), worker_pid),
+                    window.map(|w| (w.isVisible(), w.isKeyWindow())),
+                    (pid, bundle),
+                    detail,
+                )
+            });
+            if ready {
                 let res = match fixture.as_str() {
                     "static-echo" => drive_echo(&dir),
                     "moving-caret-30" | "moving-caret-60" => drive_caret(&dir),
-                    "held-repeat" => drive_repeat(&dir, &mac_proof, &pid),
+                    "held-repeat" => drive_repeat(&dir, &mac_proof, &worker_pid.to_string()),
                     "configure-storm" => drive_configure(&dir),
-                    "modifier-storm" => drive_modifiers(&dir, &mac_proof, &pid),
+                    "modifier-storm" => drive_modifiers(&dir, &mac_proof, &worker_pid.to_string()),
                     other => Err(format!("unknown fixture {other}")),
                 };
-                res.unwrap_or_else(|e| json!({"driver_error": e}))
-            } else {
-                let (d, a, v, front_pid, front_bundle) = on_main(|m| {
-                    let a = NSApplication::sharedApplication(m).isActive();
-                    let v = main_window(m).is_some_and(|w| w.isVisible());
-                    let d = focus_window(m, false)
-                        .err()
-                        .unwrap_or_else(|| "not key window".into());
-                    let front = NSWorkspace::sharedWorkspace().frontmostApplication();
-                    let front_pid = front.as_ref().map(|app| app.processIdentifier());
-                    let front_bundle =
-                        front.and_then(|app| app.bundleIdentifier().map(|id| id.to_string()));
-                    (d, a, v, front_pid, front_bundle)
-                });
-                json!({"driver_error": format!(
-                    "startup timeout (15s): {d} (active={a}, visible={v}, reopen_requested={}, worker_pid={pid}, frontmost_pid={front_pid:?}, frontmost_bundle={front_bundle:?})",
-                    paced.is_some()
-                )})
-            };
+                let mut fixture_metrics = res.unwrap_or_else(|e| json!({"driver_error": e}));
+                fixture_metrics["startup"] = metrics["startup"].take();
+                metrics = fixture_metrics;
+            }
             let _ = fs::write(&out_metrics, serde_json::to_string(&metrics).unwrap());
             on_main(|m| match main_window(m) {
                 Some(w) => w.performClose(None),
