@@ -34,6 +34,8 @@ automated proof. Later proof records retain their own exact scope.
   Amended on 2026-11-06
   (approved by eon-overseer, MINOR D2 on `eon-2kvr`) by `eon-2kvr`: the
   admission mode is `stdin-ready-focus-v2`.
+  Amended on 2026-12-09 (approved by Lucca via desk) by `eon-yp6vg.85`:
+  the seat hot-unplug text-input boundary is withdrawn.
 - **Consumer:** One direct or caller-launched Venus surface.
 - **Trigger:** Optional `--font-family`, repeatable `--font-fallback`,
   `--font-size`, `--line-height`, `--columns`, and `--rows` startup options.
@@ -83,8 +85,6 @@ automated proof. Later proof records retain their own exact scope.
   `present\n` and EOF control retain their meanings. Later user/compositor
   resizing is outside this initial admission. An empty popup-only tab admits
   usable body space without requiring or inventing an attachment.
-- **Boundary:** The pinned winit destroys text input when a seat capability
-  disappears; that hot-unplug limitation is outside this contract.
 - **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`
   - **Qualification:** The evidence at
     `795d735a8f61ef439c56d68e1cc4d3929af0dfcf` predates the Bend Orbit import

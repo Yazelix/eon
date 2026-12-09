@@ -261,7 +261,7 @@
           };
           workspaceCargoLock = {
             lockFile = ./Cargo.lock;
-            outputHashes."dpi-0.1.1" = "sha256-tnOTBQZ4XTh//heuNx/Mq0urSuyErwHXghg491M53xc=";
+            outputHashes."dpi-0.1.1" = "sha256-7+82tPfavc0perCS5w5R2Q/iKNEeG8n0Y50MCpHVDko=";
             outputHashes."libghostty-vt-0.2.1" = "sha256-Wl/JOS2KD/s+fiUz5W2bgXt07gLhwWO9MkPWik/9/gs=";
             outputHashes."rune-0.0.1" = "sha256-Ow9aeCxVUufAvU7d7xxeSVnkUgb5cCKT1Bmuk+6eySQ=";
           };

@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- On Wayland, Venus's input method keeps working after the last pointer or
+  touch device is removed; before, preedit and commit stopped until such a
+  device came back and the window was focused again (`eon-yp6vg.85`,
+  VEN-C19).
 - `eon --dir DIR` and `eon run --dir DIR`, when recovering live terminals, keep
   the recovered terminals unchanged and open a new focused tab in DIR; if
   creating that tab fails, the recovered terminals stay alive and the launch

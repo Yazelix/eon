@@ -1711,13 +1711,20 @@ add no benchmark tables or charts to the repository.
 ### Venus event-path fixtures
 
 `eon-bench events` takes the same candidate, tree and `--renderer` flags as
-`frames` and runs six fixtures on the private Sway: static-echo,
-moving-caret-30, moving-caret-60, held-repeat, configure-storm and
-modifier-storm (`--only` selects them). Each uses a virtual keyboard and real
-fcitx5, or a bounded echo input method for static-echo. Each cell writes
-`receipt.json` with pass, fail or error and its window counts, all judged from
-Venus's own `WAYLAND_DEBUG=client` log; `result.json` gathers the cells. A cell
-that leaves private processes behind stops the remaining cells.
+`frames` and runs seven fixtures on the private Sway: static-echo,
+moving-caret-30, moving-caret-60, held-repeat, configure-storm,
+modifier-storm and seat-capability (`--only` selects them). Each uses a
+virtual keyboard and real fcitx5, or a bounded echo input method for
+static-echo and seat-capability. Seat-capability adds and removes a virtual
+pointer, waits until Venus logs a `wl_pointer` release, then requires the
+echo's preedit and commit to reach Venus with no text-input destroy. It is the
+first events fixture without an AppKit twin: AppKit has no per-seat or
+per-device text-input object, so no Darwin event can drive it, and the AppKit
+static-echo and moving-caret twins cover marked text and commit. No other
+fixture may cite it as precedent without its own recorded approval. Each
+cell writes `receipt.json` with pass, fail or error and its window counts, all
+judged from Venus's own `WAYLAND_DEBUG=client` log; `result.json` gathers the
+cells. A cell that leaves private processes behind stops the remaining cells.
 
 To run the same fixtures on Hyprland nested in the private Sway, use
 `nix run .#bench-wayland -- events --compositor hyprland
@@ -1725,8 +1732,9 @@ To run the same fixtures on Hyprland nested in the private Sway, use
 Select a render node you can open read/write. The test package pins Hyprland
 0.57.2 with Aquamarine 0.16 for the nested configure fix and a Sway parent
 advertising xdg-shell v6. The configure fixture resizes the private parent and
-checks the size at both compositors. Retire each pin or override once the
-baseline packages pass the same nested receipts.
+checks the size at both compositors. Seat-capability is proven on Sway only;
+on Hyprland, select the other fixtures with `--only`. Retire each pin or
+override once the baseline packages pass the same nested receipts.
 
 ## Sources of truth
 

@@ -332,6 +332,16 @@ impl Echo {
         }
         self.display.roundtrip()
     }
+    /// Sends a preedit, then a commit; returns once the compositor has both.
+    pub fn text(&mut self, preedit: &str, commit: &str) -> Result {
+        self.display.dispatch(Duration::ZERO)?;
+        self.method
+            .set_preedit_string(preedit.into(), 0, preedit.len() as i32);
+        self.method.commit(self.display.state.done);
+        self.method.commit_string(commit.into());
+        self.method.commit(self.display.state.done);
+        self.display.roundtrip()
+    }
 }
 impl Drop for Echo {
     fn drop(&mut self) {

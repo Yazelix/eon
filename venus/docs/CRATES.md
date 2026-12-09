@@ -128,7 +128,7 @@ for one zero-payload semantic action without a new dependency or adapter.
 - **Selected shape:** Rune ([Rune dependency](#rune-dependency)) on winit
   0.30.13 with Wayland, dynamic Wayland loading, and raw-window-handle 0.6
   only, patched to exact `Yazelix/winit-0.30` commit
-  `11ebb0da5f1ac58e1e27214c2ab56b5704fdf6c1` (branch `eon-rune-winit-a047e571`)
+  `21ff1ca4d98d36bfa5284c6b612bc69a346bba47` (branch `eon-rune-winit-a047e571-ime`)
 - **Status:** Active on native Linux Wayland
 - **Owner consequence:** The Rune host owns window and event-loop lifecycle, native input and IME
   collection, compositor blur protocol selection, resize, surface recovery, socket
@@ -140,7 +140,10 @@ for one zero-payload semantic action without a new dependency or adapter.
   the Wayland precision scroll fix, and the Rune APIs below (macOS IME,
   Wayland wake and frame, macOS launch, `wayland_wm_state` and
   `reap_closed_wayland_windows`, and the xkb lock, AltGraph, Hyper and
-  Meta modifiers). A winit without them breaks Venus's Rune build.
+  Meta modifiers). A winit without them breaks Venus's Rune build. It must
+  also keep the Wayland seat text input across capability changes (Rune
+  `de1da2cfc`, upstream `f0a83481c`, which v0.30.x lacks); a winit without
+  it builds but loses IME after the last pointer or touch device is removed.
 - **Rune APIs:** `c7b36f8a` (eon-yp6vg.47, pinned by eon-yp6vg.57)
   descends from the Wayland precision scroll commit `c1dacc9d` and adds only
   opt-in APIs that Rune calls: macOS IME clauses and reconversion, Wayland
@@ -211,6 +214,16 @@ for one zero-payload semantic action without a new dependency or adapter.
   fixes, macOS IME and inactive-launch work, Wayland pointer warp and pinch,
   and Wayland key repeat scoped to live focused windows. Venus calls none of
   their APIs.
+- **Wayland text input across seat changes:** `21ff1ca4` (eon-yp6vg.85) is
+  `11ebb0da` plus one Wayland-only commit from Rune's vendored winit
+  (`de1da2cfc`, anomalyco/rune#2746); upstream winit has the same fix on
+  master only (`f0a83481c`, #4747). Removing the last pointer or touch
+  device no longer destroys the seat's `zwp_text_input_v3`, so IME preedit
+  and commit keep reaching the focused window; the text input is detached
+  from every window and destroyed only with its seat. The eon-bench `events`
+  fixture `seat-capability` checks it on headless Sway; a later pin reruns
+  `eon-bench events --only seat-capability`, which must pass. Its red
+  baseline is `11ebb0da` (edge `85eb88ef`).
 
 ### GPU and text
 
@@ -556,7 +569,7 @@ dependency decision does not establish public-distribution proof.
   | `sctk-adwaita` | frame corners and early settings read | not selected in the CSD-free graph |
   | `accesskit_atspi_common` | AT-SPI item roles | not applied: keep the registry release |
   | `accesskit_windows` | Windows only | not applied |
-  | `winit` | Windows taskbar and placement; macOS IME APIs (`set_ime_text`, `take_ime_clauses`, `take_ime_replacement`); Wayland finger and continuous scroll gain ×12; Wayland WM state, output filtering, monitor dedupe and closed-window reaping; xkb lock, AltGraph, Hyper and Meta modifiers; macOS first-mouse query; Wayland key repeat for live focused windows; macOS keys after an IME commit (#2763); Wayland text input across seat changes (#2746); macOS swipe buttons | IME APIs, the four Wayland backports, the xkb modifiers and the first-mouse query applied: root winit `11ebb0da` (eon-yp6vg.47/.57/.73/.94) has them. Key repeat not applied yet: it changes Venus input. #2763 and #2746 not applied: each changes Venus input and needs its own IME proof (eon-yp6vg.84 and eon-yp6vg.85). Swipe buttons not applied (a product decision). Taskbar and placement not applied (Windows only). Scroll gain not applied: root winit `11ebb0da` lacks it. The root winit decision is eon-yp6vg.7.2's |
+  | `winit` | Windows taskbar and placement; macOS IME APIs (`set_ime_text`, `take_ime_clauses`, `take_ime_replacement`); Wayland finger and continuous scroll gain ×12; Wayland WM state, output filtering, monitor dedupe and closed-window reaping; xkb lock, AltGraph, Hyper and Meta modifiers; macOS first-mouse query; Wayland key repeat for live focused windows; macOS keys after an IME commit (#2763); Wayland text input across seat changes (#2746); macOS swipe buttons | IME APIs, the four Wayland backports, the xkb modifiers, the first-mouse query and #2746 applied: root winit `21ff1ca4` (eon-yp6vg.47/.57/.73/.94/.85) has them; #2746's proof is eon-yp6vg.85's close record. Key repeat not applied yet: it changes Venus input. #2763 not applied: it changes Venus input and needs its own IME proof (eon-yp6vg.84). Swipe buttons not applied (a product decision). Taskbar and placement not applied (Windows only). Scroll gain not applied: root winit `21ff1ca4` lacks it. The root winit decision is eon-yp6vg.7.2's |
   | `accesskit_macos` | `AXHeading`, a main-thread borrow panic guard, text runs past 64 KiB | not applied. A root patch would replace Darwin Venus's registry `accesskit_macos 0.27.2`. Gap for Darwin qualification (eon-yp6vg.58) |
 
   `rune-tiny-skia-path` is vendored from the same rev and carries its own

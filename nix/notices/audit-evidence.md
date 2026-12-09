@@ -54,6 +54,25 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Winit seat text-input backport `21ff1ca4` pin bump (eon-yp6vg.85)
+
+For `eon-yp6vg.85` over `85eb88ef`, `Cargo.toml`, `Cargo.lock` and
+`flake.nix` move the root winit patch from `11ebb0da` to `21ff1ca4`
+(`Yazelix/winit-0.30` branch `eon-rune-winit-a047e571-ime`,
+`outputHashes."dpi-0.1.1" = sha256-7+82tPfavc0perCS5w5R2Q/iKNEeG8n0Y50MCpHVDko=`).
+The fork commit changes only `src/platform_impl/linux/wayland/seat/mod.rs`
+and `src/changelog/unreleased.md`, so its license files are unchanged.
+`Cargo.lock` changes only the `winit` and `dpi` source lines: no package is
+added or removed, and no version, checksum or dependency edge changes.
+`archive-notices propose-audit-renewal` against realized notice input
+`/nix/store/c6pymxz61d4n8qi7wf39ky957lm2ra18-eon-archive-notice-input.json`
+exited 0. Its proposal parses JSON-equal to the updated
+`audit-exceptions.json`, with identical exception identities (Eon 12 host /
+2 unselected, Orbit 6 / 1, Venus 20 / 10). It renews only the three workspace
+`graph_sha256` context digests: `af408e96` → `bab307fa` for Eon, `230d6f51`
+→ `fce295cb` for Orbit, and `76c2db7a` → `25709358` for Venus. The other
+producers' graphs are unchanged. This records no new license decision.
+
 ### `eon-orbit` `eon-test-support` workspace dev-dep edge (eon-j6hyr)
 
 For `eon-j6hyr` over `13c2e069`, `orbit/Cargo.toml` adds workspace-internal

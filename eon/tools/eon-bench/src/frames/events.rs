@@ -23,14 +23,17 @@ const NESTED_HINT: &str =
     "use nix run .#bench-wayland -- events --compositor hyprland --renderer /dev/dri/renderD<N>";
 
 const USAGE: &str = "eon-bench events --eon LABEL=PATH --revision LABEL=COMMIT --candidate-tree LABEL=TREE --source-tree BENCH_TREE --out NEW_DIR [OPTIONS]";
-const FIXTURES: [&str; 6] = [
+const FIXTURES: [&str; 7] = [
     "static-echo",
     "moving-caret-30",
     "moving-caret-60",
     "held-repeat",
     "configure-storm",
     "modifier-storm",
+    "seat-capability",
 ];
+/// Fixtures driven by the bounded echo input method instead of fcitx5.
+const ECHO_FIXTURES: [&str; 2] = ["static-echo", "seat-capability"];
 /// Proactive echo commits; P0's pane reached 12,000 in one epoch.
 const ECHO_COMMITS: u64 = 2000;
 const CARET_TICKS: u64 = 120;
@@ -67,7 +70,7 @@ fn help() -> String {
     format!(
         "{USAGE}\n\n\
 Linux/Wayland only. Private compositor with real fcitx5 (an echo input method for\n\
-static-echo); never the desktop or profile.\n\
+static-echo and seat-capability); never the desktop or profile.\n\
   --eon, --revision, --candidate-tree, --source-tree, --renderer  as in frames\n\
   --compositor NAME       sway (default) or hyprland with .#bench-wayland\n\
   --only FIXTURE           repeat; default all: {}\n\
@@ -203,7 +206,7 @@ pub fn run_inner(options: &Options) -> Result {
                     (
                         "input_method",
                         match fixture.as_str() {
-                            "static-echo" => "echo peer".into(),
+                            f if ECHO_FIXTURES.contains(&f) => "echo peer".into(),
                             _ => fs::read_to_string(dir.join("fcitx5-version.txt"))
                                 .map_or("fcitx5".into(), |v| format!("fcitx5 {}", v.trim())),
                         }
@@ -534,7 +537,7 @@ fn drive<'a>(
         r#"hl.dsp.focus({ workspace = "2" })"#,
     )?;
     let mut echo = None;
-    if fixture == "static-echo" {
+    if ECHO_FIXTURES.contains(&fixture) {
         echo = Some(seat::Echo::new(launch)?);
     } else {
         let profile = dir.join("fcitx/fcitx5");
@@ -684,6 +687,25 @@ fn drive<'a>(
             }
             vec![start, middle, end]
         }
+        "seat-capability" => {
+            let output = launch.output_size;
+            drop(seat::Pointer::new(launch, 1, output.width, output.height)?);
+            wait(deadline, "a released pointer", || {
+                Ok(log()?
+                    .between(start, usize::MAX)
+                    .any(|k| *k == Kind::Release))
+            })?;
+            let toggled = size()?;
+            echo.as_mut().ok_or("missing echo")?.text("eon", "eon")?;
+            // The echo's roundtrip put its text ahead of this Shift fence.
+            keyboard.key(KEY_LEFTSHIFT, true)?;
+            keyboard.key(KEY_LEFTSHIFT, false)?;
+            keyboard.roundtrip()?;
+            wait(deadline, "the fence key", || {
+                Ok(log()?.released(toggled, KEY_LEFTSHIFT))
+            })?;
+            vec![start, toggled, size()?]
+        }
         "modifier-storm" => {
             // A virtual keyboard's keys do not move the seat's modifier
             // state; the depressed mask (Shift 1, Ctrl 4) has to be sent.
@@ -791,6 +813,23 @@ fn judge(fixture: &str, log: &Log, windows: &[usize]) -> (Value, Vec<String>) {
                 format!("{} enables during the echo", w.enables),
             );
         }
+        "seat-capability" => {
+            let text = window(1);
+            v.tally("text", &text);
+            let count = |n: usize, kind: Kind| {
+                log.between(windows[n], windows[2])
+                    .filter(|k| **k == kind)
+                    .count()
+            };
+            let destroys = count(0, Kind::Destroy);
+            let (preedits, commits) = (count(1, Kind::Preedit), count(1, Kind::Commit));
+            let dones = text.dones;
+            v.require(destroys == 0, format!("{destroys} text-input destroys"));
+            v.require(
+                preedits >= 1 && commits >= 1 && dones >= 2,
+                format!("{preedits} preedits, {commits} commits, {dones} dones after the change"),
+            );
+        }
         "configure-storm" => {
             let (same, changing) = (window(0), window(1));
             v.tally("unchanged", &same);
@@ -883,6 +922,13 @@ enum Kind {
     /// `wl_keyboard.key`: (evdev code, pressed).
     Key(u64, bool),
     Repeat(u64, u64),
+    /// `wl_pointer.release`, sent once a seat loses its pointer.
+    Release,
+    Destroy,
+    /// A received `zwp_text_input_v3.preedit_string`.
+    Preedit,
+    /// A received `zwp_text_input_v3.commit_string`.
+    Commit,
 }
 
 /// Venus's protocol log, by byte offset of each message's line end.
@@ -988,6 +1034,10 @@ impl Log {
                     None
                 }
                 (false, "zwp_text_input_v3", "done") => Some(Kind::Done),
+                (true, "zwp_text_input_v3", "destroy") => Some(Kind::Destroy),
+                (false, "zwp_text_input_v3", "preedit_string") => Some(Kind::Preedit),
+                (false, "zwp_text_input_v3", "commit_string") => Some(Kind::Commit),
+                (true, "wl_pointer", "release") => Some(Kind::Release),
                 (false, "wl_keyboard", "modifiers") => Some(Kind::Modifiers),
                 (false, "wl_keyboard", "key") => {
                     let n = numbers(args);
@@ -1143,6 +1193,39 @@ mod tests {
             Log::parse(&churn).window(start, churn.len()).publications,
             2
         );
+    }
+
+    #[test]
+    fn seat_capability_requires_preedit_and_commit_on_one_text_input() {
+        let release = "[5.1]  -> wl_pointer#37.release()\n";
+        assert_eq!(Log::parse(release).events, [(release.len(), Kind::Release)]);
+        // Red (winit 11ebb0da): `remove_capability` destroys the text input before the release.
+        let gone = "[5.0]  -> zwp_text_input_v3#21.destroy()\n";
+        let red = format!("{ENABLE}{gone}{release}");
+        let green = format!("{ENABLE}{release}");
+        let pre = "[6.0] zwp_text_input_v3#21.preedit_string(\"eon\", 0, 3)\n";
+        let (com, done) = ("[6.1] zwp_text_input_v3#21.commit_string(\"eon\")\n", DONE);
+        // Judges `toggle`, then `tail` after the change.
+        let after = |toggle: &str, tail: &[&str]| {
+            let log = format!("{toggle}{}", tail.concat());
+            let windows = [ENABLE.len(), toggle.len(), log.len()];
+            judged("seat-capability", &log, &windows)
+        };
+        let texts = |p, c, d| format!("{p} preedits, {c} commits, {d} dones after the change");
+        let destroy = "1 text-input destroys";
+        assert_eq!(after(&red, &[FRAME]), [destroy.to_string(), texts(0, 0, 0)]);
+        assert_eq!(after(&red, &[pre, done, com, done]), [destroy]);
+        // A destroy after the change point counts too.
+        assert_eq!(after(&green, &[gone, pre, done, com, done]), [destroy]);
+        assert!(after(&green, &[pre, done, com, done]).is_empty());
+        assert_eq!(after(&green, &[pre, done]), [texts(1, 0, 1)]);
+        assert_eq!(after(&green, &[pre, done, done]), [texts(1, 0, 2)]);
+        assert_eq!(after(&green, &[com, done, done]), [texts(0, 1, 2)]);
+        assert_eq!(after(&green, &[pre, com, done]), [texts(1, 1, 1)]);
+        assert_eq!(after(&green, &[done, done]), [texts(0, 0, 2)]);
+        // Text before the change does not count for after it.
+        let early = format!("{green}{pre}{done}{com}{done}");
+        assert_eq!(after(&early, &[]), [texts(0, 0, 0)]);
     }
 
     #[test]
@@ -1366,7 +1449,7 @@ mod tests {
         let args = |extra: &str| {
             format!("--out /x --eon edge=/nix/store/c/bin/eon --revision edge={hash} --candidate-tree edge={hash} --source-tree {hash} {extra}").split_whitespace().map(str::to_owned).collect::<Vec<_>>()
         };
-        assert_eq!(options(&args("")).unwrap().fixtures.len(), 6);
+        assert_eq!(options(&args("")).unwrap().fixtures.len(), 7);
         assert_eq!(options(&args("")).unwrap().compositor, "sway");
         assert!(options(&args("--compositor sway")).is_ok());
         for bad in [

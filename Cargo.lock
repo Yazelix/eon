@@ -854,7 +854,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 [[package]]
 name = "dpi"
 version = "0.1.1"
-source = "git+https://github.com/Yazelix/winit-0.30.git?rev=11ebb0da5f1ac58e1e27214c2ab56b5704fdf6c1#11ebb0da5f1ac58e1e27214c2ab56b5704fdf6c1"
+source = "git+https://github.com/Yazelix/winit-0.30.git?rev=21ff1ca4d98d36bfa5284c6b612bc69a346bba47#21ff1ca4d98d36bfa5284c6b612bc69a346bba47"
 
 [[package]]
 name = "endi"
@@ -4646,7 +4646,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/Yazelix/winit-0.30.git?rev=11ebb0da5f1ac58e1e27214c2ab56b5704fdf6c1#11ebb0da5f1ac58e1e27214c2ab56b5704fdf6c1"
+source = "git+https://github.com/Yazelix/winit-0.30.git?rev=21ff1ca4d98d36bfa5284c6b612bc69a346bba47#21ff1ca4d98d36bfa5284c6b612bc69a346bba47"
 dependencies = [
  "ahash",
  "android-activity",

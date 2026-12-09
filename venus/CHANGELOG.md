@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- VEN-C19: the seat hot-unplug text-input boundary is withdrawn; the pinned
+  winit keeps text input across seat capability changes (eon-yp6vg.85,
+  approved by Lucca via desk 2026-12-09).
+
 - VEN-C1: `eon-venus` no longer accepts `--cursor-effect-v1` or
   `--cursor-trail-color-v1`; `--cursor-trail-duration-v1 0` keeps the cursor
   static (approved by Lucca 2026-12-06 under `eon-57jc3`, `eon-57jc3.2`).
