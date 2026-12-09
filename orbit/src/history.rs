@@ -49,30 +49,23 @@ pub(crate) fn read(terminal: &Terminal<'static, '_>, revision: u64) -> Option<Hi
 }
 
 /// The last whole lines of `text` that fit within `bound` bytes, how many
-/// leading lines it left out, and how many leading bytes it cut from the
-/// newest line kept (0 unless that line alone exceeds `bound`, when its tail
-/// is kept from a character boundary). The text is never empty because of
-/// the bound.
-fn fit(text: &str, bound: usize) -> (u32, u32, &str) {
+/// leading lines it left out, and how many leading bytes it cut: when only
+/// blank lines or none would fit, the newest line that does not fit keeps its
+/// tail from a character boundary, with the blank lines after it, so the
+/// text is never empty because of the bound.
+pub(crate) fn fit(text: &str, bound: usize) -> (u32, u32, &str) {
     let Some(earliest) = text.len().checked_sub(bound).filter(|&at| at > 0) else {
         return (0, 0, text);
     };
-    let lines_before = |at: usize| {
-        u32::try_from(
-            text.as_bytes()[..at]
-                .iter()
-                .filter(|&&b| b == b'\n')
-                .count(),
-        )
-        .unwrap_or(u32::MAX)
-    };
+    let lines_before =
+        |at: usize| u32::try_from(text[..at].matches('\n').count()).unwrap_or(u32::MAX);
     // The first line that starts at or after `earliest` begins after the line
     // feed that ends the line before it.
     let start = text.as_bytes()[earliest - 1..]
         .iter()
         .position(|&b| b == b'\n')
         .map(|at| earliest + at);
-    if let Some(start) = start.filter(|&start| start < text.len()) {
+    if let Some(start) = start.filter(|&start| text[start..].contains(|c| c != '\n')) {
         return (lines_before(start), 0, &text[start..]);
     }
     let cut = (earliest..text.len())
@@ -216,8 +209,9 @@ mod tests {
         assert_eq!(fit("abcdef", 4), (0, 2, "cdef"));
         assert_eq!(fit("x\nabcdef", 4), (1, 2, "cdef"));
         assert_eq!(fit("x\n€€", 4), (1, 3, "€"));
-        // A trailing line feed: the newest line is empty, and the line
-        // before it is cut instead, so the text is still not empty.
+        // Trailing line feeds: only blank lines would fit, so the newest
+        // line that does not fit is cut instead, and the blank lines stay.
         assert_eq!(fit("x\nabcdef\n", 4), (1, 3, "def\n"));
+        assert_eq!(fit("x\nabcdef\n\n", 5), (1, 3, "def\n\n"));
     }
 }

@@ -6,6 +6,14 @@ remain canonical in `docs/CONTRACTS.md`, dependency decisions in
 
 ## Unreleased
 
+- `ReadVisible` no longer answers empty text when the bottom rows alone pass
+  1 MiB: the newest row that does not fit keeps its last part, with any blank
+  rows below it, and counts among `omitted_rows`, as `ReadHistory` already
+  cut its newest line. Vertical previews past the 4 MiB frame budget keep
+  every row and degrade text and links like a frame instead of leaving out
+  the rows past it. ORB-C17 and ORB-C6 amended (desk, `eon-57t2p.13`);
+  ORBS, ORBF and management wire protocols are unchanged.
+
 - Desk approved under Lucca's delegation listing Eon Runtime's `EON-C31`
   startup trust-dialog check as an `ORB-C17` `ReadVisible` consumer on
   2026-12-07 (`eon-3872z`). ORBS, ORBF, and management wire protocols are

@@ -452,10 +452,10 @@ superseded preview (ORB-C8).
   - A hyperlink URI that is not valid UTF-8 reaches the client as no link: the
     cell keeps its text, in frames and previews, and the terminal keeps
     running.
-  - When a frame would pass the frame budget, every cell keeps its first
-    codepoint; full cell text and then hyperlinks are kept in reading order
-    while they fit; the rest reach the client as their first codepoint and as
-    no link, and the terminal keeps running.
+  - When a frame or a preview would pass the frame budget, every cell keeps
+    its first codepoint; full cell text and then hyperlinks are kept in
+    reading order while they fit; the rest reach the client as their first
+    codepoint and as no link, and the terminal keeps running.
 - **Owner:** Orbit's authoritative extraction and synchronized publication with
   canonical `orbit-protocol` values and codecs.
 - **Consumes:** Canonical ORBF v3 in ORBS v16; Venus and Eon consume it in this
@@ -469,11 +469,17 @@ superseded preview (ORB-C8).
   for direct rows, width roles, protection and reflow, the
   `eon-osc8-invalid-utf8-ymts` commit for invalid hyperlink URIs, and the
   `eon-frame-budget-links-m62b` and `eon-frame-budget-text-kzze` commits for
-  hyperlinks and cell text past the frame budget
+  hyperlinks and cell text past the frame budget, and the `eon-57t2p.13`
+  commit for previews past it. Amended on 2026-12-08 (approved by eon-desk
+  under Lucca's delegation) by `eon-57t2p.13`: the budget clause covers
+  previews.
   - **Environment:** x86_64 Linux; `nix flake check -L` (`orbit-laws`,
     `orbit-boundary`, `orbit-terminfo`, every `orbit-<name>` real-PTY
     check); sandboxed `nix develop -c eon-test` (workspace and installer,
-    `tests/lifecycle.rs` unmodified)
+    `tests/lifecycle.rs` unmodified). For `eon-57t2p.13`: sandboxed
+    workspace `eon-test` and the `nix build` of the `orbit-held-attach`,
+    `orbit-late-observer` and `orbit-preview` checks with the other
+    real-PTY checks ORB-C8 lists
   - **Evidence:**
     - [`terminal_frame_uses_the_canonical_protocol_owner`](../src/frame.rs)
     - [`vertical_preview_reads_history_nearest_first`](../src/frame.rs)
@@ -487,9 +493,12 @@ superseded preview (ORB-C8).
       with the terminal running; `vertical_preview_reads_history_nearest_first`
       reads the same in a preview row.
     - [`hyperlinks_over_the_frame_budget_keep_the_frame`](../src/frame.rs)
-      reads a frame whose one 2 KB link over most of the screen exceeds the
-      budget: every cell keeps its text and a reading-order prefix of the
-      links.
+      reads a frame whose 2,000-byte links over most of the screen exceed
+      the budget: every cell keeps its text and a reading-order prefix of
+      the links, and one more link would not encode. A preview of the same
+      rows once in history keeps all 24 rows, every cell's text and a
+      nearest-first prefix of the links as long as the encoded rows allow:
+      one more link would not encode.
     - [`cell_text_over_the_frame_budget_keeps_first_codepoints`](../src/frame.rs)
       reads cells with 64 combining marks against a budget their text
       exceeds: full text in reading order while it fits, the first codepoint
@@ -637,6 +646,9 @@ superseded preview (ORB-C8).
   Amended on 2026-12-04 (approved by the chief of staff and Lucca) to account
   for superseded held previews through Bend and ORBS v16, with proof in the
   same landing commit.
+  Re-proved at the `eon-57t2p.13` commit, whose previews keep every row and
+  degrade under ORB-C6's frame budget instead of leaving out the rows past
+  it.
   - **Environment:** x86_64 Linux; `nix flake check -L` (`orbit-laws`,
     `orbit-boundary`, `orbit-terminfo`, every `orbit-<name>` real-PTY
     check); sandboxed `nix develop -c eon-test` (workspace and installer,
@@ -644,7 +656,9 @@ superseded preview (ORB-C8).
     `orbit-boundary` checks, 52 of 54 real-PTY checks (every ORB-C8 one)
     against release Orbit through `eon-test`, and sandboxed workspace
     `eon-test`; `orbit-schema-mismatch` and `orbit-terminal-identity` need
-    Nix fixtures and run in the landing `nix build` of the `orbit-*` checks
+    Nix fixtures and run in the landing `nix build` of the `orbit-*` checks.
+    For `eon-57t2p.13`: sandboxed workspace `eon-test` and the `nix build`
+    of the real-PTY checks below
   - **Evidence:**
     - Real-PTY checks [`orbit-history`](../tests/real_pty/history.rs),
       [`orbit-preview`](../tests/real_pty/preview.rs),
@@ -659,7 +673,9 @@ superseded preview (ORB-C8).
       finds a presented selection cleared by a commit toward live and by a
       return to live, with rows of it still in view.
     - [`paste_and_keys_that_write_return_to_live`](../src/pty.rs)
-    - [`vertical_preview_reads_history_nearest_first`](../src/frame.rs)
+    - [`vertical_preview_reads_history_nearest_first`](../src/frame.rs) and,
+      for a preview past the frame budget,
+      [`hyperlinks_over_the_frame_budget_keep_the_frame`](../src/frame.rs)
     - [`scroll_position_follows_reflow_eviction_and_clears`](../src/frame.rs)
       follows the position through output below a held viewport, the alternate
       screen, reflow, byte-budget eviction, `CSI 3 J` and reset.
@@ -1834,11 +1850,14 @@ superseded preview (ORB-C8).
     at most 8 MiB. When the text would exceed its bound, Orbit keeps the
     last whole rows (`ReadVisible`) or lines (`ReadHistory`) that fit and
     reports how many leading ones it omitted, so the earliest retained
-    lines are the ones left out. When the newest line alone exceeds the
-    `ReadHistory` bound, Orbit keeps that line's last part, cut at a
-    character boundary to fit, omits every earlier line, and reports both
-    the omitted lines and the bytes cut from that line (`cut_bytes`, else
-    0). The text is never empty because of the bound.
+    lines are the ones left out. When the last whole rows or lines that fit
+    would leave the text empty (the newest alone exceeds the bound, or, for
+    `ReadVisible`, only blank bottom rows fit), Orbit keeps the last part of
+    the newest row or line that does not fit, cut at a character boundary to
+    fit, and any blank rows after it, and omits every earlier one.
+    `ReadHistory` reports the omitted lines and the bytes cut from that line
+    (`cut_bytes`, else 0); `ReadVisible` counts the cut row among
+    `omitted_rows`. The text is never empty because of the bound.
   - **No side effects.** Reading sends nothing to the PTY and changes no
     terminal, viewport, selection, presentation or lifecycle state.
   - **No partial updates.** While a synchronized update is held, the read
@@ -1872,7 +1891,8 @@ superseded preview (ORB-C8).
   - Orbit identifies no agent; Eon owns agent policy.
 - **Proof:** the `eon-agent-parity-a9g0.15` commit (`9c90032`), proved
   installed by the `eon-agent-parity-a9g0.19` commit, with the `eon-u5bvd.2`
-  commit (`9a2031d`) for `ReadHistory`
+  commit (`9a2031d`) for `ReadHistory` and the `eon-57t2p.13` commit for a
+  cut `ReadVisible` row
   - **Environment:** x86_64 Linux; `nix build --keep-going` of every
     `orbit-*` check on tree `7b02ce4` and 53 real-PTY checks again on
     `a75917e`, as `eon-agent-parity-a9g0.15` records; sandboxed
@@ -1880,14 +1900,18 @@ superseded preview (ORB-C8).
     installed Eon recorded under ORB-C3. For `ReadHistory`: `nix build
     --keep-going` of every `orbit-*` check on that commit's tree; sandboxed
     `nix develop -c eon-test`, with a release Orbit for the real-PTY runs,
-    as `eon-u5bvd.2` records
+    as `eon-u5bvd.2` records. For `eon-57t2p.13`: sandboxed workspace
+    `eon-test` and the `nix build` of `orbit-visible-text`,
+    `orbit-history-text` and `orbit-lease-input`
   - **Evidence:**
     - Real-PTY checks
       [`orbit-visible-text`](../tests/real_pty/visible_text.rs) and
       [`orbit-lease-input`](../tests/real_pty/lease_input.rs), which refuses
       malformed and pipelined requests under the lease
-    - The unit tests in [`src/visible.rs`](../src/visible.rs) and the
-      management protocol tests in
+    - The unit tests in [`src/visible.rs`](../src/visible.rs), including
+      `an_over_bound_bottom_row_keeps_its_tail` (a row past 1 MiB with no,
+      one and two blank rows below it), and the management protocol
+      tests in
       [`crates/protocol/tests/management.rs`](../crates/protocol/tests/management.rs)
     - Laws [`lease_authority_follows_its_contract`](../LAWS.bend) and
       [`requests_and_view_follow_their_contracts`](../LAWS.bend) (`orbit-laws`)
@@ -1922,6 +1946,7 @@ superseded preview (ORB-C8).
         (`orbit-laws`), which cover both reads
   - Amended on 2026-12-01 (approved by eon-desk, items 15 and 16) by `eon-28737`: framing failures and raw directory bytes.
   - Amended on 2026-12-07 (approved by eon-desk under Lucca's delegation 10:51 BRT) by `eon-3872z`: Eon Runtime startup trust-dialog check listed as an `ORB-C17` consumer.
+  - Amended on 2026-12-08 (approved by eon-desk under Lucca's delegation) by `eon-57t2p.13`: when the whole rows or lines that fit would leave the text empty or only blank rows, the newest one that does not fit is cut; `ReadVisible` counts the cut row in `omitted_rows`.
 
 ## Focused terminal conformance corpus
 

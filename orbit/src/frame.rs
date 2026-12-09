@@ -360,23 +360,22 @@ impl FrameExtractor {
                 }),
         };
         let (title, working_directory) = title_and_directory(terminal);
-        let mut size = FrameSize::new(
+        let size = FrameSize::new(
             title,
             working_directory,
             colors.cursor.is_some(),
             cursor.viewport.is_some(),
         )
         .map_err(|_| errno(libc::EOVERFLOW))?;
+        let mut fit = CellBudget::new(size, budget);
         let title = title.to_owned();
         let working_directory = working_directory.to_owned();
         let mut row_iter = self.rows.update(&snapshot).map_err(|_| errno(libc::EIO))?;
         let mut text = String::new();
         let mut frame_rows = Vec::with_capacity(usize::from(rows));
-        let mut text_bytes = 0;
-        let mut link_bytes = 0;
         let mut marks = Vec::new();
         for y in 0..rows {
-            size.add_row().map_err(|_| errno(libc::EOVERFLOW))?;
+            fit.size.add_row().map_err(|_| errno(libc::EOVERFLOW))?;
             let row = row_iter.next().ok_or_else(|| errno(libc::EPROTO))?;
             let raw_row = row.raw_row().map_err(|_| errno(libc::EIO))?;
             let range = row.selection().map_err(|_| errno(libc::EIO))?;
@@ -407,26 +406,14 @@ impl FrameExtractor {
                 if placeholder {
                     text.clear();
                 }
-                // The cell reserves its first codepoint and an empty link, so
-                // its other codepoints and its link add only their bytes.
-                // Later cells only shrink the room, so once the text or the
-                // links read pass the budget, none after them can fit.
-                let base = first_codepoint_len(&text);
-                size.add_cell(&text[..base], "")
-                    .map_err(|_| errno(libc::EOVERFLOW))?;
-                text_bytes += text.len() - base;
-                if size.bytes() + text_bytes > budget {
-                    text.truncate(base);
-                }
-                let hyperlink = if !placeholder
-                    && size.bytes() + link_bytes <= budget
-                    && raw_cell.has_hyperlink().map_err(|_| errno(libc::EIO))?
-                {
-                    hyperlink(terminal, x, y)?
-                } else {
-                    String::new()
-                };
-                link_bytes += hyperlink.len();
+                let hyperlink = fit.cell(&mut text, || {
+                    if !placeholder && raw_cell.has_hyperlink().map_err(|_| errno(libc::EIO))? {
+                        let at = Point::Viewport(Coordinate { x, y: u32::from(y) });
+                        hyperlink_uri(&terminal.grid_ref(at).map_err(|_| errno(libc::EIO))?)
+                    } else {
+                        Ok(String::new())
+                    }
+                })?;
                 let style = cell_style(
                     style,
                     raw_cell.is_protected().map_err(|_| errno(libc::EIO))?,
@@ -460,24 +447,7 @@ impl FrameExtractor {
             &marks,
             below(&mut self.below, terminal, top, cols),
         );
-        let mut bytes = size.bytes();
-        text_bytes = 0;
-        for cell in frame_rows.iter_mut().flat_map(|row| &mut row.cells) {
-            let base = first_codepoint_len(&cell.text);
-            text_bytes += cell.text.len() - base;
-            if size.bytes() + text_bytes <= budget {
-                bytes = size.bytes() + text_bytes;
-            } else {
-                cell.text.truncate(base);
-            }
-        }
-        link_bytes = 0;
-        for cell in frame_rows.iter_mut().flat_map(|row| &mut row.cells) {
-            link_bytes += cell.hyperlink.len();
-            if bytes + link_bytes > budget {
-                cell.hyperlink.clear();
-            }
-        }
+        fit.settle(&mut frame_rows);
         let graphics = if self.graphics {
             Some(graphics(
                 &mut self.images,
@@ -516,8 +486,15 @@ impl FrameExtractor {
 }
 
 impl FrameExtractor {
-    /// One canonical row from libghostty's screen coordinates, for history beyond the viewport.
-    fn row(&self, terminal: &Terminal<'static, '_>, screen_y: u32, cols: u16) -> io::Result<Row> {
+    /// One canonical row from libghostty's screen coordinates, for history
+    /// beyond the viewport, its cells counted against `fit`.
+    fn row(
+        &self,
+        terminal: &Terminal<'static, '_>,
+        screen_y: u32,
+        cols: u16,
+        fit: &mut CellBudget,
+    ) -> io::Result<Row> {
         let at = |x| {
             terminal
                 .grid_ref(Point::Screen(Coordinate { x, y: screen_y }))
@@ -525,7 +502,9 @@ impl FrameExtractor {
         };
         let raw_row = at(0)?.row().map_err(|_| errno(libc::EIO))?;
         let palette = terminal.color_palette().map_err(|_| errno(libc::EIO))?;
+        fit.size.add_row().map_err(|_| errno(libc::EOVERFLOW))?;
         let mut chars = vec!['\0'; 8];
+        let mut text = String::new();
         let mut cells = Vec::with_capacity(usize::from(cols));
         for x in 0..cols {
             let reference = at(x)?;
@@ -564,24 +543,22 @@ impl FrameExtractor {
                 style,
                 raw_cell.is_protected().map_err(|_| errno(libc::EIO))?,
             )?;
-            if self.graphics && chars[..length].first() == Some(&PLACEHOLDER) {
-                cells.push(ProtocolCell {
-                    width: cell_width(raw_cell.wide().map_err(|_| errno(libc::EIO))?),
-                    style: blank(style),
-                    text: String::new(),
-                    hyperlink: String::new(),
-                });
-                continue;
+            let placeholder = self.graphics && chars[..length].first() == Some(&PLACEHOLDER);
+            text.clear();
+            if !placeholder {
+                text.extend(&chars[..length]);
             }
-            let hyperlink = if raw_cell.has_hyperlink().map_err(|_| errno(libc::EIO))? {
-                hyperlink_uri(&reference)?
-            } else {
-                String::new()
-            };
+            let hyperlink = fit.cell(&mut text, || {
+                if !placeholder && raw_cell.has_hyperlink().map_err(|_| errno(libc::EIO))? {
+                    hyperlink_uri(&reference)
+                } else {
+                    Ok(String::new())
+                }
+            })?;
             cells.push(ProtocolCell {
                 width: cell_width(raw_cell.wide().map_err(|_| errno(libc::EIO))?),
-                style,
-                text: chars[..length].iter().collect(),
+                style: if placeholder { blank(style) } else { style },
+                text: text.clone(),
                 hyperlink,
             });
         }
@@ -592,6 +569,78 @@ impl FrameExtractor {
                 .map_err(|_| errno(libc::EIO))?,
             cells,
         })
+    }
+}
+
+/// ORB-C6's frame budget over cells in reading order. Each cell reserves its
+/// first codepoint and an empty link, so its other codepoints and its link
+/// add only their bytes, and later cells only shrink the room.
+struct CellBudget {
+    size: FrameSize,
+    budget: usize,
+    text: usize,
+    links: usize,
+}
+
+impl CellBudget {
+    fn new(size: FrameSize, budget: usize) -> Self {
+        Self {
+            size,
+            budget,
+            text: 0,
+            links: 0,
+        }
+    }
+
+    /// A preview's budget: the row codec bounds its rows alone by the frame
+    /// budget, so the empty header that `FrameSize::new` counts is added back.
+    fn preview() -> io::Result<Self> {
+        let size = FrameSize::new("", "", false, false).map_err(|_| errno(libc::EOVERFLOW))?;
+        Ok(Self::new(size, FRAME_BUDGET_BYTES + size.bytes()))
+    }
+
+    /// Reserves one cell, cutting `text` to its first codepoint once the text
+    /// read passes the budget, and reads its link only while the links fit.
+    fn cell(
+        &mut self,
+        text: &mut String,
+        link: impl FnOnce() -> io::Result<String>,
+    ) -> io::Result<String> {
+        let base = first_codepoint_len(text);
+        self.size
+            .add_cell(&text[..base], "")
+            .map_err(|_| errno(libc::EOVERFLOW))?;
+        self.text += text.len() - base;
+        if self.size.bytes() + self.text > self.budget {
+            text.truncate(base);
+        }
+        if self.size.bytes() + self.links > self.budget {
+            return Ok(String::new());
+        }
+        let link = link()?;
+        self.links += link.len();
+        Ok(link)
+    }
+
+    /// Keeps full text, then links, in reading order while they fit; from the
+    /// first that does not, cells keep their first codepoint and no link.
+    fn settle(&self, rows: &mut [Row]) {
+        let (mut text, mut links, mut bytes) = (0, 0, self.size.bytes());
+        for cell in rows.iter_mut().flat_map(|row| &mut row.cells) {
+            let base = first_codepoint_len(&cell.text);
+            text += cell.text.len() - base;
+            if self.size.bytes() + text <= self.budget {
+                bytes = self.size.bytes() + text;
+            } else {
+                cell.text.truncate(base);
+            }
+        }
+        for cell in rows.iter_mut().flat_map(|row| &mut row.cells) {
+            links += cell.hyperlink.len();
+            if bytes + links > self.budget {
+                cell.hyperlink.clear();
+            }
+        }
     }
 }
 
@@ -744,7 +793,8 @@ fn plain_lines(text: &str) -> String {
     out
 }
 
-/// Up to one viewport of rows beyond the viewport, nearest first, bounded like a frame.
+/// Up to one viewport of rows beyond the viewport, nearest first, within the
+/// frame budget as a frame is, in that reading order (ORB-C6).
 pub(crate) fn viewport_preview(
     terminal: &Terminal<'static, '_>,
     extractor: &FrameExtractor,
@@ -754,9 +804,8 @@ pub(crate) fn viewport_preview(
     let cols = terminal.cols().map_err(|_| errno(libc::EIO))?;
     let window = u64::from(terminal.rows().map_err(|_| errno(libc::EIO))?);
     let below = scrollbar.offset.saturating_add(scrollbar.len);
-    let mut size = FrameSize::new("", "", false, false).map_err(|_| errno(libc::EOVERFLOW))?;
+    let mut fit = CellBudget::preview()?;
     let mut rows = Vec::new();
-    let mut complete = true;
     for index in 0..window {
         let target = match direction {
             VerticalDirection::Up => scrollbar.offset.checked_sub(index + 1),
@@ -765,29 +814,18 @@ pub(crate) fn viewport_preview(
         let Some(target) = target else {
             break;
         };
-        let row = extractor.row(
+        rows.push(extractor.row(
             terminal,
             u32::try_from(target).map_err(|_| errno(libc::EOVERFLOW))?,
             cols,
-        )?;
-        let mut next = size;
-        let sized = next.add_row().and_then(|()| {
-            row.cells
-                .iter()
-                .try_for_each(|cell| next.add_cell(&cell.text, &cell.hyperlink))
-        });
-        if sized.is_err() {
-            complete = false;
-            break;
-        }
-        size = next;
-        rows.push(row);
+            &mut fit,
+        )?);
     }
-    let edge_reached = complete
-        && match direction {
-            VerticalDirection::Up => scrollbar.offset <= window,
-            VerticalDirection::Down => below.saturating_add(window) >= scrollbar.total,
-        };
+    fit.settle(&mut rows);
+    let edge_reached = match direction {
+        VerticalDirection::Up => scrollbar.offset <= window,
+        VerticalDirection::Down => below.saturating_add(window) >= scrollbar.total,
+    };
     Ok(PreviewOutcome::Viewport {
         cols,
         edge_reached,
@@ -1158,13 +1196,6 @@ fn first_codepoint_len(text: &str) -> usize {
     text.chars().next().map_or(0, char::len_utf8)
 }
 
-fn hyperlink(terminal: &Terminal<'static, '_>, x: u16, y: u16) -> io::Result<String> {
-    let reference = terminal
-        .grid_ref(Point::Viewport(Coordinate { x, y: u32::from(y) }))
-        .map_err(|_| errno(libc::EIO))?;
-    hyperlink_uri(&reference)
-}
-
 /// The cell's hyperlink URI, empty when it is not valid UTF-8: libghostty
 /// stores OSC 8 bytes unchecked, and a program's bad link never ends its
 /// terminal. A lossy decode would link somewhere the program never named.
@@ -1257,6 +1288,21 @@ mod tests {
     use crate::pointer::format_selection;
     use libghostty_vt::terminal::ScrollViewport;
     use orbit_protocol::session::{self, MAX_RESOURCE_SIDE, ServerMessage, VerticalPreview};
+
+    /// One history row read on its own, with a preview's budget.
+    fn direct_row(e: &FrameExtractor, t: &Terminal<'static, '_>, y: u32, cols: u16) -> Row {
+        e.row(t, y, cols, &mut CellBudget::preview().unwrap())
+            .unwrap()
+    }
+
+    /// An upward preview as a client receives it.
+    fn encode_up(outcome: PreviewOutcome) -> session::Result<Vec<u8>> {
+        session::encode_server_message(&ServerMessage::VerticalPreview(VerticalPreview {
+            frame_revision: 1,
+            direction: VerticalDirection::Up,
+            outcome,
+        }))
+    }
 
     #[test]
     fn styled_underlines_keep_independent_colors_and_resets() {
@@ -1391,7 +1437,7 @@ mod tests {
             })
         };
         assert!(blank_cells(&frame.rows[1]) && blank_cells(&frame.rows[2]));
-        assert!(blank_cells(&extractor.row(&terminal, 1, 10).unwrap()));
+        assert!(blank_cells(&direct_row(&extractor, &terminal, 1, 10)));
         session::encode_server_message(&ServerMessage::Frame(Box::new(frame))).unwrap();
 
         // Pixels sent again under the same id are a new generation.
@@ -1479,7 +1525,7 @@ mod tests {
         let mut extractor = FrameExtractor::new(true).unwrap();
         let rows: Vec<_> = rich_rows
             .into_iter()
-            .map(|y| (y, extractor.row(&terminal, y as u32, 80).unwrap()))
+            .map(|y| (y, direct_row(&extractor, &terminal, y as u32, 80)))
             .collect();
         let text = crate::history::read(&terminal, 0).unwrap().text;
         terminal.scroll_viewport(ScrollViewport::Top).unwrap();
@@ -1563,7 +1609,7 @@ mod tests {
         compress(&mut terminal);
         for (y, row) in &rows {
             assert_eq!(
-                extractor.row(&terminal, *y as u32, 80).unwrap(),
+                direct_row(&extractor, &terminal, *y as u32, 80),
                 *row,
                 "row {y}"
             );
@@ -1800,34 +1846,57 @@ mod tests {
         ));
     }
 
-    /// A frame whose links exceed the budget keeps every cell's text, with
-    /// links kept in reading order until the first that does not fit
-    /// (ORB-C6). Each linked cell carries its URI, so one 2 KB link over
-    /// most of a 100x24 screen is enough.
+    /// A frame, and a preview of the same rows in history, whose links pass the
+    /// budget keep every cell's text and a reading-order prefix of the links
+    /// (ORB-C6). 2,000-byte links on a 100x24 screen pass it, and a preview fits
+    /// one more of them than it would if it counted a frame header.
     #[test]
     fn hyperlinks_over_the_frame_budget_keep_the_frame() {
         let mut terminal = Terminal::new(100, 24).unwrap();
-        let uri = format!("https://example.test/{}", "x".repeat(2000));
-        terminal
-            .vt_write(format!("\x1b]8;;{uri}\x1b\\{}\x1b]8;;\x1b\\", "L".repeat(2399)).as_bytes());
-        let frame = FrameExtractor::new(false)
-            .unwrap()
-            .frame(1, &terminal)
-            .unwrap();
-        let cells: Vec<_> = frame
-            .rows
-            .iter()
-            .flat_map(|row| &row.cells)
-            .take(2399)
-            .collect();
-        assert!(cells.iter().all(|cell| cell.text == "L"));
-        let kept = cells
-            .iter()
-            .take_while(|cell| cell.hyperlink == uri)
-            .count();
-        assert!(kept > 0 && kept < cells.len());
-        assert!(cells[kept..].iter().all(|cell| cell.hyperlink.is_empty()));
-        assert!(frame.encode().unwrap().len() + uri.len() > FRAME_BUDGET_BYTES);
+        terminal.set_scrollback_max_bytes(Some(1 << 24)).unwrap();
+        let uri = format!("https://example.test/{}", "x".repeat(1979));
+        // Screen row y holds letter `A` + y; the first cell is marked, the last unwritten.
+        let mut cells = Vec::from_iter(('A'..='X').flat_map(|c| [c; 100]).map(String::from));
+        cells[0].push('\u{301}');
+        cells[2399].clear();
+        terminal.vt_write(format!("\x1b]8;;{uri}\x1b\\{}", cells.concat()).as_bytes());
+        let keeps_text_and_a_link_prefix = |rows: &mut [Row], top: usize| {
+            for (i, row) in rows.iter().enumerate() {
+                let line = &cells[i.abs_diff(top) * 100..][..100];
+                assert!(row.cells.iter().map(|c| &c.text).eq(line));
+            }
+            assert!(rows[23 - top].cells[99].hyperlink.is_empty());
+            let mut linked: Vec<_> = rows
+                .iter_mut()
+                .flat_map(|row| &mut row.cells)
+                .filter(|cell| !cell.text.is_empty())
+                .collect();
+            let kept = linked.iter().take_while(|c| c.hyperlink == uri).count();
+            assert!(kept > 0 && kept < linked.len());
+            assert!(linked[kept..].iter().all(|c| c.hyperlink.is_empty()));
+            // The first link left out is the one that would not fit.
+            linked[kept].hyperlink.clone_from(&uri);
+        };
+        let mut extractor = FrameExtractor::new(false).unwrap();
+        let mut frame = extractor.frame(1, &terminal).unwrap();
+        frame.encode().unwrap();
+        keeps_text_and_a_link_prefix(&mut frame.rows, 0);
+        assert!(frame.encode().is_err());
+
+        terminal.vt_write(&b"\r\n".repeat(24));
+        let mut outcome = viewport_preview(&terminal, &extractor, VerticalDirection::Up).unwrap();
+        encode_up(outcome.clone()).unwrap();
+        let PreviewOutcome::Viewport {
+            edge_reached: true,
+            rows,
+            ..
+        } = &mut outcome
+        else {
+            panic!("the preview did not reach the oldest row");
+        };
+        assert_eq!(rows.len(), 24);
+        keeps_text_and_a_link_prefix(rows, 23);
+        assert!(encode_up(outcome).is_err());
     }
 
     /// A frame whose cell text exceeds its budget keeps every cell's first
@@ -1881,9 +1950,7 @@ mod tests {
             let frame = extractor.frame(revision, terminal).unwrap();
             session::encode_server_message(&ServerMessage::Frame(Box::new(frame.clone()))).unwrap();
             for (y, expected) in frame.rows.iter().enumerate() {
-                let direct = extractor
-                    .row(terminal, y as u32, frame.dimensions.cols)
-                    .unwrap();
+                let direct = direct_row(&extractor, terminal, y as u32, frame.dimensions.cols);
                 assert_eq!(direct, *expected, "row {y} at revision {revision}");
             }
             frame
@@ -2012,13 +2079,7 @@ mod tests {
                 .collect::<String>()
         };
         let up = viewport_preview(&terminal, &extractor, VerticalDirection::Up).unwrap();
-        let encoded =
-            session::encode_server_message(&ServerMessage::VerticalPreview(VerticalPreview {
-                frame_revision: 3,
-                direction: VerticalDirection::Up,
-                outcome: up,
-            }))
-            .unwrap();
+        let encoded = encode_up(up).unwrap();
         let ServerMessage::VerticalPreview(VerticalPreview {
             outcome:
                 PreviewOutcome::Viewport {
@@ -2034,11 +2095,11 @@ mod tests {
         let rows: Vec<_> = rows.iter().map(|row| (text(row), row.wrapped)).collect();
         assert_eq!(rows, [("longerth".into(), true), ("three".into(), false)]);
 
-        let oldest = extractor.row(&terminal, 0, 8).unwrap();
+        let oldest = direct_row(&extractor, &terminal, 0, 8);
         assert_eq!(text(&oldest), "one");
         assert_eq!(oldest.cells[0].hyperlink, "https://example.test");
         // A URI that is not UTF-8 is no link, and the text stays.
-        let invalid = extractor.row(&terminal, 1, 8).unwrap();
+        let invalid = direct_row(&extractor, &terminal, 1, 8);
         assert_eq!(
             (text(&invalid).as_str(), invalid.cells[0].hyperlink.as_str()),
             ("two", "")

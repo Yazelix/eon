@@ -319,7 +319,10 @@ joined by line feeds, trailing blanks trimmed, a soft wrap ending its row,
 wide-cell spacers left out and combining marks kept, with every other control
 character replaced by U+FFFD. The text covers the live area whatever a client's
 viewport, and is marked lossy. Past 1 MiB, the leading whole rows are left out
-and counted. The host extracts it with libghostty's plain-text formatter
+and counted. When that would leave only blank rows or none, the newest row
+that does not fit keeps its last part, cut at a character boundary, with the
+blank rows after it, and is counted too, through the same cut as history
+text. The host extracts it with libghostty's plain-text formatter
 ([src/visible.rs](../src/visible.rs)); a failure is refused with
 `Refused(ReadFailed)`, never partial text. Reading writes nothing to the PTY and
 sends a client nothing. A request that arrives while a synchronized update is
@@ -334,7 +337,8 @@ sits on a blank cell; its unit test
 replacement of control characters. The unit tests in
 [src/visible.rs](../src/visible.rs) cover the row layout, a combining mark on
 a space inside and at the end of a row, a viewport scrolled into history, the
-alternate screen and the 1 MiB cut.
+alternate screen and a row past 1 MiB with no, one and two blank rows below
+it; the history unit tests cover the shared cut.
 
 The real-PTY visible-text check, with no client attached, reads a title, a
 directory, trailing blanks, wide and combining text and a soft-wrapped row,
@@ -990,14 +994,21 @@ first link that does not fit, cells have no link; the terminal keeps running.
 Each linked cell carries its URI, so one long link over much of the screen
 is enough to pass the budget.
 `hyperlinks_over_the_frame_budget_keep_the_frame` reads a 100x24 frame with
-one 2 KB link over 2399 cells and gets every cell's text and a reading-order
-prefix of the links. Without the budget order, the frame failed and the
+one 2,000-byte link over 2399 cells and gets every cell's text and a
+reading-order prefix of the links, one link short of failing to encode. Without the budget order, the frame failed and the
 terminal ended. Libghostty keeps up to 64 extra codepoints a cell, so a
 screen of about 19k cells with 64 combining marks each passes the budget on
 text alone. `cell_text_over_the_frame_budget_keeps_first_codepoints` reads
 such a 10x5 screen against a small budget and gets full text in the first
 cells, the first codepoint in the rest, and no link even on the first cell.
-Before, such text failed the frame and ended the terminal.
+Before, such text failed the frame and ended the terminal. A vertical
+preview's rows stay within the same budget in the same way, in their
+nearest-first reading order, and a preview reads a link only while the links
+read so far fit. A preview carries no frame header, so its rows alone use the
+whole budget. The same test scrolls its 24 linked rows into history and
+previews them: all 24 rows, every cell's text and a prefix of the links,
+encoded within the budget and one link short of failing to encode. Before, the preview left out every row past the
+budget.
 
 While detached and awaiting a connection, Bend waits on the listener, the PTY
 and the synchronized-output timer. It keeps reading PTY output, sends a

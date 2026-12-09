@@ -10,6 +10,12 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- `eon pane read` of a screen whose bottom rows alone pass 1 MiB prints the
+  end of the newest row that does not fit instead of nothing, and counts it
+  in `omitted_rows`; scrolling over history whose links or combining marks
+  pass Orbit's 4 MiB frame budget shows every row instead of fewer
+  (`eon-57t2p.13`, ORB-C17, ORB-C6).
+
 - On macOS, `eon events` writing to a pseudo-terminal (not `/dev/tty`) exits 0
   as soon as that terminal closes, without waiting for its next event
   (`eon-k9ocb`, EON-C39).

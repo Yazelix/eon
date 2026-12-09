@@ -3,7 +3,10 @@
 //! reads the terminal only: no terminal, viewport, selection or presentation
 //! state changes, and nothing reaches the PTY.
 
-use crate::frame::{plain_text, title_and_directory};
+use crate::{
+    frame::{plain_text, title_and_directory},
+    history::fit,
+};
 use libghostty_vt::{
     Terminal,
     point::{Coordinate, Point},
@@ -18,8 +21,10 @@ use orbit_protocol::{
 /// row, top to bottom, joined by line feeds, each with its trailing blanks
 /// trimmed and wide-cell spacers omitted, so a soft-wrapped row ends like a
 /// hard one. A control character other than the line feeds becomes U+FFFD.
-/// When the text passes 1 MiB, leading whole rows are left out and counted.
-/// None when extraction fails, which the reply refuses, never partial text.
+/// When the text passes 1 MiB, leading whole rows are left out and counted,
+/// or, when that would leave only blank rows or none, the newest row that
+/// does not fit keeps its tail and is counted too. None when extraction
+/// fails, which the reply refuses, never partial text.
 pub(crate) fn read(terminal: &Terminal<'static, '_>, revision: u64) -> Option<VisibleText> {
     let rows = terminal.rows().ok()?;
     let columns = terminal.cols().ok()?;
@@ -30,7 +35,18 @@ pub(crate) fn read(terminal: &Terminal<'static, '_>, revision: u64) -> Option<Vi
     let lines = (0..rows)
         .map(|y| row_text(terminal, y, columns))
         .collect::<Option<Vec<_>>>()?;
-    let (omitted_rows, text) = fit(&lines);
+    // Only the newest row that does not fit whole and the rows after it can
+    // reach the text, so no earlier row is joined.
+    let mut size = 0;
+    let first = lines
+        .iter()
+        .rposition(|line| {
+            size += line.len() + 1;
+            size > MAX_VISIBLE_TEXT_BYTES + 1
+        })
+        .unwrap_or(0);
+    let joined = lines[first..].join("\n");
+    let (omitted, cut, text) = fit(&joined, MAX_VISIBLE_TEXT_BYTES);
     let title = title_and_directory(terminal).0.to_owned();
     let directory = terminal.pwd().ok()?.to_vec();
     if title.len() + directory.len() > MAX_METADATA_BYTES {
@@ -43,9 +59,9 @@ pub(crate) fn read(terminal: &Terminal<'static, '_>, revision: u64) -> Option<Vi
         columns,
         title,
         directory,
-        omitted_rows,
+        omitted_rows: u32::try_from(first).ok()? + omitted + u32::from(cut > 0),
         lossy: true,
-        text,
+        text: text.to_owned(),
     })
 }
 
@@ -61,22 +77,6 @@ fn row_text(terminal: &Terminal<'static, '_>, y: u16, columns: u16) -> Option<St
     };
     let selection = terminal.select(at(0)?, at(columns - 1)?, false);
     plain_text(terminal, Some(selection), false)
-}
-
-/// The rows joined by line feeds, leaving out as few leading rows as keep the
-/// text within 1 MiB, and how many it left out.
-fn fit(lines: &[String]) -> (u32, String) {
-    let mut size: usize =
-        lines.iter().map(String::len).sum::<usize>() + lines.len().saturating_sub(1);
-    let mut first = 0;
-    while size > MAX_VISIBLE_TEXT_BYTES && first < lines.len() {
-        size -= lines[first].len() + usize::from(first + 1 < lines.len());
-        first += 1;
-    }
-    (
-        u32::try_from(first).unwrap_or(u32::MAX),
-        lines[first..].join("\n"),
-    )
 }
 
 #[cfg(test)]
@@ -136,16 +136,23 @@ mod tests {
         assert_eq!(visible.text, "full\n");
     }
 
-    /// Past 1 MiB, the leading rows go whole and are counted.
+    /// When the last whole rows that fit would leave the text empty, or hold
+    /// only blank bottom rows, the newest row that does not fit keeps its
+    /// tail from a character boundary, with the blank rows after it, and
+    /// counts among the omitted rows (ORB-C17).
     #[test]
-    fn long_text_keeps_the_last_rows_that_fit() {
-        let row = "a".repeat(1000);
-        let lines: Vec<String> = (0..1100).map(|_| row.clone()).collect();
-        let (omitted, text) = fit(&lines);
-        assert!(text.len() <= MAX_VISIBLE_TEXT_BYTES);
-        let kept = 1100 - omitted as usize;
-        assert_eq!(text.len(), kept * 1001 - 1);
-        assert!((kept + 1) * 1001 - 1 > MAX_VISIBLE_TEXT_BYTES);
-        assert_eq!(fit(&["x".into(), String::new()]), (0, "x\n".into()));
+    fn an_over_bound_bottom_row_keeps_its_tail() {
+        // A distinct last cell pins where the kept tail ends.
+        let row = format!("a{}", "\u{20D0}".repeat(64)).repeat(5999) + "z";
+        assert!(row.len() > MAX_VISIBLE_TEXT_BYTES);
+        for (rows, blank, short) in [(2, "", 0), (3, "\n", 2), (4, "\n\n", 1)] {
+            let mut terminal = Terminal::new(6000, rows).unwrap();
+            terminal.vt_write(format!("top\r\n{row}").as_bytes());
+            let visible = text(&terminal);
+            assert_eq!(visible.omitted_rows, 2, "{rows} rows");
+            let kept = visible.text.strip_suffix(blank).unwrap();
+            assert!(row.ends_with(kept));
+            assert_eq!(visible.text.len(), MAX_VISIBLE_TEXT_BYTES - short);
+        }
     }
 }
