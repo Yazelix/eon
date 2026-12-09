@@ -46,7 +46,7 @@ pub(super) fn managed_orbit_executable(path: &Path) {
     executable(
         path,
         format!(
-            "#!/bin/sh\nEON_TEST_MANAGED_ORBIT=1 exec '{}' --exact managed_orbit_helper --nocapture -- \"$@\"\n",
+            "#!/bin/sh\nEON_TEST_MANAGED_ORBIT=1 EON_TEST_SANDBOX=1 exec '{}' --exact managed_orbit_helper --nocapture -- \"$@\"\n",
             helper.display()
         ),
     );

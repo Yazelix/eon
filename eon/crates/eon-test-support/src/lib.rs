@@ -2,7 +2,7 @@
 use std::io::{self, ErrorKind::TimedOut};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use std::{collections::BTreeMap, fmt, thread};
+use std::{collections::BTreeMap, env, ffi::OsString, fmt, thread};
 #[cfg(unix)]
 use std::{os::unix::net::UnixStream, path::Path};
 #[derive(Debug)]
@@ -96,6 +96,20 @@ fn poll_with_clock<T, D: fmt::Display>(
         step = (step * 2).min(Duration::from_millis(25));
     }
 }
+const LIVE_VARS: [&str; 3] = ["EON_TERMINAL", "EON_WINDOW_RUNTIME_DIR", "EON_TAB"];
+fn guard(env: impl Fn(&str) -> Option<OsString>) -> Result<(), &'static str> {
+    let set = |k| env(k).is_some_and(|v| !v.is_empty());
+    if LIVE_VARS.into_iter().any(set) && env("EON_TEST_SANDBOX").is_none_or(|v| v != "1") {
+        return Err("refusing to run tests in a live Eon session; use `nix develop -c eon-test`");
+    }
+    Ok(())
+}
+/// Panics when live Eon session variables are set outside the test sandbox (`EON_TEST_SANDBOX=1`).
+pub fn require_test_sandbox() {
+    guard(|k| env::var_os(k)).unwrap_or_else(|msg| panic!("{msg}"));
+}
+mod test_probe;
+pub use test_probe::probe_guard;
 /// Polls with adaptive backoff (`1..=25 ms`), passing `remaining` and one final `ZERO` probe.
 /// Blocking probes MUST recompute remaining time (`deadline.saturating_duration_since(Instant::now())`)
 /// before each blocking op and clamp `remaining.max(Duration::from_millis(1))` or skip blocking
@@ -105,6 +119,7 @@ pub fn poll_until<T, D: fmt::Display>(
     timeout: Duration,
     probe: impl FnMut(Duration) -> Result<T, D>,
 ) -> io::Result<T> {
+    require_test_sandbox();
     poll_with_clock(None, label, timeout, probe)
 }
 /// Connects to a Unix socket via `poll_until`, retrying transient errors and failing fast on
@@ -192,5 +207,20 @@ mod tests {
             let long = dir.join(format!("{}.sock", "x".repeat(200)));
             assert_ne!(wait_unix_connect(&long, s(1)).unwrap_err().kind(), TimedOut);
         }
+    }
+    #[test]
+    fn live_session_guard() {
+        let g = |xs: &[(&str, &str)]| guard(|k| xs.iter().find(|x| x.0 == k).map(|x| x.1.into()));
+        for k in ["EON_TERMINAL", "EON_WINDOW_RUNTIME_DIR", "EON_TAB"] {
+            let m = g(&[(k, "1")]).unwrap_err();
+            assert!(!m.contains('\n') && m.contains("nix develop -c eon-test"));
+            assert!(g(&[(k, "")]).is_ok() && g(&[(k, "1"), ("EON_TEST_SANDBOX", "1")]).is_ok());
+        }
+        assert!(g(&[("EON_TERMINAL", "1"), ("EON_TEST_SANDBOX", "0")]).is_err() && g(&[]).is_ok());
+    }
+    #[test]
+    fn soak_live_session_guard() {
+        let p = || poll_until("ok", Duration::ZERO, |_| Ok::<_, &str>(7)).unwrap();
+        probe_guard("tests::soak_live_session_guard", p);
     }
 }

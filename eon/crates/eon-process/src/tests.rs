@@ -4,10 +4,16 @@ use std::process::{ChildStdout, Stdio};
 use std::sync::atomic::Ordering;
 
 fn sh(script: &str) -> Command {
+    eon_test_support::require_test_sandbox();
     let mut command = Command::new("sh");
     command.args(["-c", script]).stdin(Stdio::null());
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     command
+}
+
+#[test]
+fn soak_sh_guard() {
+    eon_test_support::probe_guard("tests::soak_sh_guard", || sh("true"));
 }
 
 fn spawned(script: &str) -> (Child, Pid) {

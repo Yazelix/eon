@@ -185,6 +185,7 @@ impl TerminalChild {
 }
 
 fn temporary_directory() -> PathBuf {
+    eon_test_support::require_test_sandbox();
     let path = std::env::temp_dir().join(format!(
         "ec-{}-{}",
         std::process::id(),
@@ -7418,6 +7419,7 @@ esac
 }
 
 fn eon_command(binary: &Path) -> Command {
+    eon_test_support::require_test_sandbox();
     let codex_stub = CODEX_STUB.get_or_init(|| {
         let directory = std::env::temp_dir().join(format!("eon-codex-stub-{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
@@ -7445,6 +7447,11 @@ fn eon_command(binary: &Path) -> Command {
         .env_remove("EDITOR")
         .env("PATH", std::env::join_paths(path).unwrap());
     command
+}
+
+#[test]
+fn soak_eon_command_guard() {
+    eon_test_support::probe_guard("soak_eon_command_guard", || eon_command(Path::new("/")));
 }
 
 /// The window `eon window ls --json` lists first, as this build's `eon` sees it from

@@ -194,8 +194,15 @@ as the build without Helix: `[editor] command` has no default, and `hx` and
 means the full product unless it removes the variable.
 
 Run the test suites with `nix develop -c eon-test`. It fetches locked crates,
-then runs `cargo nextest run --locked --offline --no-fail-fast` in the bubblewrap
-sandbox that `nix/test-sandbox.nix` defines, so it is safe from inside a live Eon terminal.
+then runs `cargo nextest run --locked --offline --no-fail-fast` through the
+wrapper in `nix/test-sandbox.nix`. On Linux it runs in a bubblewrap sandbox that
+hides Wayland, D-Bus, and Eon sockets, so it can run from inside a live Eon
+terminal. On macOS there is no bubblewrap: `eon-test` refuses while a same-user
+Eon supervisor is running and shares host processes, network, and files outside
+its private `HOME`, `TMPDIR`, and runtime root. Both platforms export
+`EON_TEST_SANDBOX=1`, which `require_test_sandbox` checks; never run Rust suites
+directly inside a live Eon session's environment because they start supervisors
+and helper processes.
 Without arguments it runs the workspace executable tests, workspace doctests
 through `cargo test --doc`, then the installer's executable tests. A failed step
 prevents later steps; nextest finishes all selected tests within its step, without
@@ -280,7 +287,26 @@ test (`eon-test`), and forbidden for standalone crates `orbit-protocol`,
 eon-test-support = { path = "<relative>/eon/crates/eon-test-support" }
 ```
 
-Import `eon_test_support::{FakeClock, poll_until, wait_unix_connect}`:
+Import `eon_test_support::{FakeClock, poll_until, probe_guard, require_test_sandbox, wait_unix_connect}`:
+
+- `require_test_sandbox()`: panics with a single-line message naming
+  `nix develop -c eon-test` whenever any live Eon session variable
+  (`EON_TERMINAL`, `EON_WINDOW_RUNTIME_DIR`, `EON_TAB`) is set and non-empty
+  while `EON_TEST_SANDBOX` is not `"1"`. The guard runs at `poll_until` (and
+  `wait_unix_connect`) and at the shared pre-spawn helpers in `eon-runtime`
+  (`supervisor::temporary_directory`), `eon` (`workspace_control`'s
+  `temporary_directory` and `eon_command`), `eon-process` (`tests::sh`), and
+  `eon-orbit` (`tests/lifecycle.rs` `server_command`). Tests that spawn before
+  reaching one of these helpers (for example direct spawns in `eon-process`,
+  `eon-orbit`'s `lifecycle.rs`, `eon-boat`, `eon-runtime`, or `eon`'s other
+  integration tests) are not covered, and crates or targets that do not call
+  these helpers (`eon-orbit` unit/`real_pty` tests, `eon-venus`, `rota-cli`
+  (`eon/crates/eon-agent`), `eon-bench`, `eon-boat/tests/slot.rs`,
+  `orbit-protocol`, `eon-workspace-protocol`, `eon-manifest`, `orbit-governance`,
+  `archive-notices`, and the standalone `installer/` and `lab/` workspaces) are
+  not covered. `probe_guard(test, body)` re-enters a `soak_*` test via
+  `EON_TEST_GUARD_PROBE=1` to assert `body` passes with the runner's
+  `EON_TEST_SANDBOX` and refuses without it.
 
 - `FakeClock`: thread-safe virtual clock (`FakeClock::new(false)` parks
   `sleep` waiters for lockstep `advance` / `advance_to` /

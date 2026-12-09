@@ -944,6 +944,7 @@ name = "eon-orbit"
 version = "0.1.0"
 dependencies = [
  "eon-process",
+ "eon-test-support",
  "libc",
  "libghostty-vt",
  "orbit-protocol",

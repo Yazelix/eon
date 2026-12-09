@@ -683,6 +683,7 @@ fn set_management_timeouts(stream: &UnixStream, path: &Path, read: Duration) -> 
 }
 
 fn server_command() -> Command {
+    eon_test_support::require_test_sandbox();
     let binary = env!("CARGO_BIN_EXE_eon-orbit");
     let mut command = if let Some(valgrind) = std::env::var_os("ORBIT_MEMCHECK") {
         let mut command = Command::new(valgrind);
@@ -707,6 +708,11 @@ fn server_command() -> Command {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     command
+}
+
+#[test]
+fn soak_server_command_guard() {
+    eon_test_support::probe_guard("soak_server_command_guard", server_command);
 }
 
 fn gated_server_command(ready: &Path, release: &Path) -> Command {

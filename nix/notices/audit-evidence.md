@@ -54,6 +54,24 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### `eon-orbit` `eon-test-support` workspace dev-dep edge (eon-j6hyr)
+
+For `eon-j6hyr` over `13c2e069`, `orbit/Cargo.toml` adds workspace-internal
+`eon-test-support = { path = "../eon/crates/eon-test-support" }` under
+`[dev-dependencies]` so `orbit/tests/lifecycle.rs` calls
+`eon_test_support::require_test_sandbox()` before spawning Orbit servers. The
+workspace `Cargo.lock` gains only one line (`"eon-test-support",` in
+`eon-orbit`'s dependency list) and zero new packages, versions, checksums,
+sources, or target runtime/native selections. `archive-notices
+propose-audit-renewal` against realized notice input
+`/nix/store/6abwir434ncl2p6gy69d8x83a5knpz67-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json` with
+identical exception identities (Eon 12 host / 2 unselected, Orbit 6 / 1, and
+Venus 20 / 10), renewing only the three workspace `graph_sha256` context
+digests: `0971b737` → `af408e96` for Eon, `26d4ba15` → `230d6f51` for Orbit,
+and `8004b5db` → `76c2db7a` for Venus. The other producers' graphs are
+unchanged. This records no new license decision.
+
 ### Notification session-bus descriptor receive (eon-2abtu)
 
 For `eon-2abtu` over `1aed72e8`, the Linux Runtime declares its existing

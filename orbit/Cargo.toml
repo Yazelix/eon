@@ -14,6 +14,9 @@ rustix = { version = "=1.1.4", default-features = false, features = ["event", "n
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "=1.1.4", default-features = false, features = ["param"] }
 
+[dev-dependencies]
+eon-test-support = { path = "../eon/crates/eon-test-support" }
+
 [lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"

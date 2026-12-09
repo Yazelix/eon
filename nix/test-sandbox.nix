@@ -105,7 +105,7 @@ let
       esac
     done
 
-    environment=(PATH="$path" HOME="$private/home" TMPDIR="$private" XDG_RUNTIME_DIR="$private/r")
+    environment=(PATH="$path" HOME="$private/home" TMPDIR="$private" XDG_RUNTIME_DIR="$private/r" EON_TEST_SANDBOX=1)
     while read -r -d "" entry; do
       name=''${entry%%=*}
       case $name in
@@ -294,7 +294,7 @@ let
         --perms 0700 --dir /tmp/run --perms 0700 --dir /tmp/eon-slot-account \
         "''${etc_mounts[@]}" \
         "''${probe_mounts[@]}" "''${hidden[@]}" \
-        "''${environment[@]}" --setenv HOME /tmp/home --setenv XDG_RUNTIME_DIR /tmp/run \
+        "''${environment[@]}" --setenv HOME /tmp/home --setenv XDG_RUNTIME_DIR /tmp/run --setenv EON_TEST_SANDBOX 1 \
         --chdir "$root" -- "$@"
     }
 

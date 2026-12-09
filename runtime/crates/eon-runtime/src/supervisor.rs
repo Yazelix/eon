@@ -103,6 +103,7 @@ static NEXT_TEST: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(test)]
 pub(super) fn temporary_directory() -> PathBuf {
+    eon_test_support::require_test_sandbox();
     let path = std::env::temp_dir().join(format!(
         "eon-test-{}-{}",
         std::process::id(),
