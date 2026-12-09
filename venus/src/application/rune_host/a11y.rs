@@ -140,7 +140,7 @@ fn dispatch(host: &mut Host, key: &str, action: Action, tx: &mut Tx) -> bool {
         .and_then(|bridge| bridge.action(host, key, action));
     let Some(target) = target else { return false };
     host.app
-        .dispatch(|app| app.accessibility_action(Some(target), action == Action::Click));
+        .dispatch(|app| app.accessibility_action(target, action == Action::Click));
     host.finish_live(tx);
     true
 }

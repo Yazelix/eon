@@ -1538,7 +1538,7 @@ impl Host {
     }
 
     /// Whether accessibility may act on a heading control now (eon-yp6vg.12): the attested
-    /// frame holds it, no dialog is open, the presented geometry is current, and a focus event
+    /// frame holds it, the presented geometry is current, and a focus event
     /// is not the echo of Venus's own focus.
     fn admits_heading(&self, target: &HeadingTarget, click: bool) -> bool {
         let Some(frame) = self.rune_window().and_then(RuneWindow::attested_headings) else {
@@ -1546,7 +1546,6 @@ impl Host {
         };
         frame.admits(target)
             && (*target != HeadingTarget::ReturnToLive || frame.scrollback().is_some())
-            && !self.app.dialog_open()
             && self.app.presentation.has_presented_geometry()
             && (click || self.app.focused_heading().as_ref() != Some(target))
     }

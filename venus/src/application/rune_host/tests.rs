@@ -6076,3 +6076,73 @@ fn eon_bar_empty_drag_reaches_rune_host_hook_and_ignores_non_bar_input() {
     host.withdraw_surface(false);
     assert_eq!(send(host, btn(l, down), Ok(())), 2);
 }
+
+/// A refused accessibility action opens, moves, forgets and sends nothing (eon-l2urc).
+#[test]
+fn accessibility_acts_only_on_the_open_dialog() {
+    use crate::AccessibilityTarget::{self as A, HeaderControl};
+    use WorkspaceHeaderControl::{CloseTab, Shortcuts, WindowMenu};
+    let rig = |dialog: fn(&mut Application)| {
+        let mut host = busy_host(|| {});
+        let (transport, queued) = WorkspaceTransport::capture();
+        host.app.workspace_transport = Some(transport);
+        dialog(&mut host.app);
+        host.apply_geometry(FULL);
+        let receipt = prepare(&mut host);
+        present_at(&mut host, root_slot(FULL.size, FULL.scale as f32), receipt);
+        assert!(host.app.presentation.has_presented_geometry());
+        (host, queued)
+    };
+    let state = |a: &Application| {
+        let (inbox, viewer) = (a.attention_inbox.open, a.shortcut_viewer.open);
+        let (menu, prompt) = (a.window_menu.open, a.close_prompt.is_some());
+        let dialogs = [inbox, viewer, menu, prompt, quit_prompt_open(a)];
+        let popup = a.presentation.popup_close.is_some();
+        (dialogs, a.workspace_focus, a.pending_close.is_some(), popup)
+    };
+    let (action, activate) = (WindowMenuAction::Quit, true);
+    let headers =
+        [WindowMenu, Shortcuts, CloseTab].map(|control| HeaderControl { control, activate });
+    let mut targets = Vec::from(headers);
+    targets.push(A::WindowMenu { action, activate });
+    targets.push(A::InboxRow {
+        tab: "t1".into(),
+        target: "p1".into(),
+        activate,
+    });
+    let (mut host, queued) = rig(|_| {});
+    host.app.accessibility_action(targets[3].clone(), true);
+    host.app.accessibility_action(targets[4].clone(), true);
+    host.app.accessibility_action(A::Tab("t1".into()), false);
+    assert_eq!(host.app.workspace_focus, WorkspaceFocus::Tabs);
+    let focus = WorkspaceAction::Workspace(CommonAction::FocusId("t1".into()));
+    assert_eq!(queued.try_recv().unwrap().0, Outgoing::Action(focus));
+    assert!(queued.try_recv().is_err());
+    host.app.accessibility_action(targets[1].clone(), true);
+    assert_eq!(state(&host.app).0, [false, true, false, false, false]);
+    let opens: [fn(&mut Application); 4] = [
+        |app| app.set_attention_inbox(true),
+        |app| app.set_shortcut_viewer(true),
+        |app| app.set_window_menu(true),
+        Application::begin_quit,
+    ];
+    for ((dialog, shown), own) in opens.into_iter().zip([0, 1, 2, 4]).zip([4, 5, 3, 5]) {
+        let (mut host, queued) = rig(dialog);
+        let app = &mut host.app;
+        app.workspace_focus = WorkspaceFocus::Tabs;
+        app.request_stack_close("p1".into(), None);
+        app.presentation.popup_close = Some(PopupClose::Ready);
+        queued.try_iter().for_each(drop);
+        let before = state(app);
+        assert!(before.0[shown] && before.2 && before.3, "{shown}");
+        for (index, target) in targets.iter().enumerate() {
+            if index != own {
+                app.accessibility_action(target.clone(), true);
+                assert_eq!(state(app), before, "{target:?}");
+                assert!(queued.try_recv().is_err(), "{target:?}");
+            }
+        }
+        escape(app);
+        assert_eq!(state(app).0, [false; 5]);
+    }
+}

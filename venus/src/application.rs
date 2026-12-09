@@ -2685,9 +2685,6 @@ impl Application {
     }
 
     fn activate_window_action(&mut self, action: WindowMenuAction) {
-        if !self.window_menu.open {
-            return;
-        }
         match action {
             WindowMenuAction::Detach => {
                 self.native_requests.exit = true;
@@ -3759,7 +3756,6 @@ impl Application {
     /// asks Runtime first and never goes through the final-close warning.
     fn heading_button(&mut self, action: HeadingAction, activate: bool) {
         if !self.presentation.has_presented_geometry()
-            || self.dialog_open()
             || self
                 .workspace_scene()
                 .and_then(|scene| scene.heading_action(action))
@@ -3785,7 +3781,6 @@ impl Application {
 
     fn pane_button(&mut self, pane: &str, action: PaneHeaderAction, activate: bool) {
         if !self.presentation.has_presented_geometry()
-            || self.dialog_open()
             || !self.workspace_scene().is_some_and(|scene| {
                 scene
                     .pane_action(pane, action)
@@ -7923,7 +7918,7 @@ impl Application {
             HeadingTarget::ReturnToLive => AccessibilityTarget::ReturnToLive,
             HeadingTarget::Title(_) => return,
         };
-        self.accessibility_action(Some(target), click);
+        self.accessibility_action(target, click);
     }
 
     /// The heading control Venus's keyboard focus is on, for Rune's accessibility focus.
@@ -7947,24 +7942,34 @@ impl Application {
         }
     }
 
-    /// An accessibility action's effect, shared by the Winit adapter and the Rune host.
-    fn accessibility_action(&mut self, target: Option<AccessibilityTarget>, click: bool) {
+    /// An accessibility action's effect. While a dialog is open only that dialog's own controls
+    /// act, as for keys and the pointer (VEN-C20, VEN-C32); a refused action changes nothing.
+    fn accessibility_action(&mut self, target: AccessibilityTarget, click: bool) {
+        use AccessibilityTarget::{InboxFilter, InboxRow, WindowMenu};
+        let admitted = match &target {
+            WindowMenu { .. } => self.window_menu.open,
+            InboxFilter(_) | InboxRow { .. } => self.attention_inbox.open,
+            _ => !self.dialog_open(),
+        };
+        if !admitted {
+            return;
+        }
         self.forget_pending();
         self.presentation.popup_close = None;
         match target {
-            Some(AccessibilityTarget::WindowMenu { action, activate }) => {
+            WindowMenu { action, activate } => {
                 if activate {
                     self.activate_window_action(action);
                 } else {
                     self.select_window_action(action);
                 }
             }
-            Some(AccessibilityTarget::InboxFilter(filter)) => self.filter_attention_inbox(filter),
-            Some(AccessibilityTarget::InboxRow {
+            InboxFilter(filter) => self.filter_attention_inbox(filter),
+            InboxRow {
                 tab,
                 target,
                 activate,
-            }) => {
+            } => {
                 if activate {
                     self.activate_inbox_row(tab, target);
                 } else {
@@ -7973,34 +7978,34 @@ impl Application {
                     self.refresh_client_view();
                 }
             }
-            Some(AccessibilityTarget::Link { row, column, copy }) => {
+            AccessibilityTarget::Link { row, column, copy } => {
                 self.activate_accessible_link(row, column, copy);
             }
-            Some(AccessibilityTarget::ReturnToLive)
+            AccessibilityTarget::ReturnToLive
                 if self
                     .scrollback_rect(self.workspace_scene().as_deref())
                     .is_some() =>
             {
                 self.send(ClientMessage::ReturnToLive);
             }
-            Some(AccessibilityTarget::ReturnToLive) => {}
-            Some(AccessibilityTarget::PaneAction {
+            AccessibilityTarget::ReturnToLive => {}
+            AccessibilityTarget::PaneAction {
                 pane,
                 action,
                 activate,
-            }) => {
+            } => {
                 if activate {
                     self.set_workspace_focus(WorkspaceFocus::Terminal);
                 }
                 self.pane_button(&pane, action, activate);
             }
-            Some(AccessibilityTarget::HeadingAction { action, activate }) => {
+            AccessibilityTarget::HeadingAction { action, activate } => {
                 if activate {
                     self.set_workspace_focus(WorkspaceFocus::Terminal);
                 }
                 self.heading_button(action, activate);
             }
-            Some(AccessibilityTarget::HeaderControl { control, activate }) => {
+            AccessibilityTarget::HeaderControl { control, activate } => {
                 if activate {
                     self.set_workspace_focus(WorkspaceFocus::Terminal);
                     self.activate_workspace_header(control);
@@ -8008,7 +8013,7 @@ impl Application {
                     self.set_workspace_focus(WorkspaceFocus::Header(control));
                 }
             }
-            Some(AccessibilityTarget::SidebarRow { target, activate }) => {
+            AccessibilityTarget::SidebarRow { target, activate } => {
                 if activate {
                     self.set_workspace_focus(WorkspaceFocus::Terminal);
                     self.activate_sidebar_row(&target);
@@ -8016,7 +8021,7 @@ impl Application {
                     self.focus_sidebar_row(target);
                 }
             }
-            Some(target) => {
+            target => {
                 if click {
                     self.set_workspace_focus(WorkspaceFocus::Terminal);
                 }
@@ -8029,7 +8034,6 @@ impl Application {
                     self.set_workspace_focus(focus);
                 }
             }
-            None => {}
         }
     }
 
