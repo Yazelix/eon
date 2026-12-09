@@ -4554,6 +4554,7 @@ popup or automatic tutorial launch.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: current EONW for the Files popup and multiple pending tabs.
   Amended on 2026-12-02 (approved by eon-desk, ruling 7a) by `eon-wprfa`: Files Ctrl+S search-view exception.
   Amended on 2026-12-02 (approved by eon-desk, 02:49 BRT) by `eon-wprfa`: Files Alt+Enter refusal in virtual directories.
+  Amended on 2026-12-09 (approved by Lucca on 2026-11-12, digest row D11) by `eon-a5am3`: launching with `--dir` while recovering live terminals opens a new tab at DIR.
 - **Consumer:** One person starting or using full Eon.
 - **Trigger:** Eon needs the first pane for a new tab, or the person presses
   Alt+Z or Alt+Shift+Y.
@@ -4629,8 +4630,11 @@ popup or automatic tutorial launch.
     before any window starts. When bare `eon` would present an already running
     window instead, `--dir` exits 1, starts and presents nothing, and names
     `eon tab create --dir` and `eon window new --dir`; `--no-anima` alone
-    presents the window as bare `eon` does. Each flag appears at most once;
-    `eon window attach` and eonbase take neither.
+    presents the window as bare `eon` does. When a launch with --dir recovers
+    live terminals, Eon keeps them unchanged and opens a new tab whose working
+    directory is DIR in the recovered session; if that tab cannot be created,
+    the recovered terminals stay alive and the launch reports the failure. Each
+    flag appears at most once; `eon window attach` and eonbase take neither.
   - The current EONW protocol (EON-C10) exposes the pair as the tab's `files`
     popup endpoint, never as a normal `pN` pane; a pending tab holds exactly
     that one selected popup and no pane. The pair tab may remain live while
@@ -4717,12 +4721,14 @@ popup or automatic tutorial launch.
     `chooser_result_requires_its_exact_live_invocation`); Anima
     (`anima_waits_for_native_readiness_then_hands_off_picker_and_popup_stops_on_dismissal`,
     `failed_or_stuck_startup_anima_reports_and_continues_to_picker`,
-    `startup_animation_settings_are_validated_and_can_be_disabled`); Venus
+    `startup_animation_settings_are_validated_and_can_be_disabled`); launch
+    `--dir` recovery
+    (`recovery_with_dir_keeps_live_terminals_and_opens_a_new_tab`); Venus
     `independent_pending_picker_tabs_attach_only_the_active_endpoint` and
     `shared_popup_projection_keeps_hidden_work_and_one_input_surface`.
     Installed checklist items 1, 3 and 4.
   - **Current source checks:** Anima handoff, Quick search, pick and recovery
-    in Eon. Venus checks pending accessibility and active-endpoint selection.
+    (including `--dir` recovery) in Eon. Venus checks pending accessibility and active-endpoint selection.
     `snapshots_reject_broken_ownership_on_both_sides` covers pending Files
     pairs in the current EONW codec. Earlier results retain their revisions.
 - **Open proof:** Pending re-proof in this repository: installed

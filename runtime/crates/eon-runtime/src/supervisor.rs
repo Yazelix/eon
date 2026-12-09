@@ -1360,8 +1360,8 @@ fn supervise(
     let _lifecycle_lock = lifecycle_lock;
     // A launch `--dir` gives t1 no pair (EON-C18).
     let pair = directory.is_none();
-    let launch_directory = match directory {
-        Some(directory) => directory,
+    let launch_directory = match &directory {
+        Some(directory) => directory.clone(),
         None => env::current_dir()
             .map_err(|error| format!("cannot resolve Eon launch directory: {error}"))?,
     };
@@ -1705,7 +1705,7 @@ fn supervise(
                 }
                 workspaces
             } else {
-                WorkspaceSet::registered_recovered(
+                let mut workspaces = WorkspaceSet::registered_recovered(
                     registry.clone(),
                     registration.clone(),
                     workspace_ids.as_ref().unwrap().clone(),
@@ -1714,7 +1714,45 @@ fn supervise(
                     recovered_workspace_sessions(&sessions).map_err(&startup_error)?,
                     popup_catalog,
                 )
-                .map_err(&startup_error)?
+                .map_err(&startup_error)?;
+                if recovering
+                    && let Some(dir) = directory
+                    && let Err(error) = workspaces.apply_action(
+                        &request_id(),
+                        None,
+                        Action::LaunchTab {
+                            directory: dir.as_os_str().as_bytes().to_vec(),
+                            argv: Vec::new(),
+                            focus: true,
+                        },
+                        None,
+                        |_, _| Err("launch --dir tab takes no popup command".into()),
+                        |operation| {
+                            apply_session_operation(
+                                inputs,
+                                config,
+                                log,
+                                generation,
+                                &mut sessions,
+                                &mut failed_starts,
+                                &mut start_pump,
+                                &mut initial_child,
+                                &mut editor_sockets,
+                                operation,
+                                PairStart::Later,
+                                admitted.name,
+                            )
+                        },
+                    )
+                {
+                    log.note(&format!(
+                        "Cannot open launch --dir tab at {} ({}): {}",
+                        dir.display(),
+                        error.code,
+                        error.detail
+                    ));
+                }
+                workspaces
             })
         } else {
             None

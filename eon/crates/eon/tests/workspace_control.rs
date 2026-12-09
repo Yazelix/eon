@@ -5823,7 +5823,13 @@ fn recovery_stops_a_pending_pair_and_keeps_a_committed_files() {
         }
         window.crash(&mut first);
 
-        let mut replacement = window.spawn(&[]);
+        let dir = window.root.join("stale-dir");
+        let mut replacement = if committed {
+            window.spawn(&[])
+        } else {
+            fs::create_dir(&dir).unwrap();
+            window.start_ready(window.command_with_arguments(&["--dir", dir.to_str().unwrap()]))
+        };
         let recovered = window.inspect("recovered");
         assert!(pending_pair(&recovered).is_none());
         assert!(recovered.tabs[0].popups.is_empty());
@@ -5836,12 +5842,14 @@ fn recovery_stops_a_pending_pair_and_keeps_a_committed_files() {
             assert_eq!(sessions, ["terminal-1", "terminal-2"]);
             assert!(process::exists(pair.process_id));
         } else {
-            // A still-pending pair is stopped and the launch directory's pane starts.
+            // A still-pending pair is stopped and the requested --dir starts one tab.
+            assert_eq!(recovered.tabs.len(), 1);
+            assert_eq!(recovered.tabs[0].directory, dir.as_os_str().as_bytes());
             assert_eq!(sessions, ["terminal-1"]);
             wait_for_process_removal(pair.process_id, "the pending pair was adopted");
-            assert!(
-                wait_for_lines(&window.panes_log, 1)
-                    .contains(&format!("terminal-1|{}", window.launch.display()))
+            assert_eq!(
+                wait_for_lines(&window.panes_log, 1),
+                [format!("terminal-1|{}", dir.display())]
             );
         }
         assert!(!artifact_path(&generation.join("terminal-2.sock"), ".pending").exists());
@@ -5944,6 +5952,87 @@ fn a_pending_pair_left_by_a_failed_rollback_is_stopped_by_recovery() {
     assert!(marked, "the failed start cleared the pair's marker");
     assert!(!marker.exists());
     window.stop_generation(&mut replacement);
+}
+
+#[test]
+fn recovery_with_dir_keeps_live_terminals_and_opens_a_new_tab() {
+    for (args, fail_orbit) in [
+        (&["--dir"][..], false),
+        (&["run", "--dir"][..], false),
+        (&["--dir"][..], true),
+    ] {
+        let window = PairWindow::new();
+        let (target, caller) = (window.root.join("target"), window.root.join("caller"));
+        for dir in [&target, &caller] {
+            fs::create_dir(dir).unwrap();
+        }
+        let launch = window.launch.to_str().unwrap();
+        let mut first =
+            window.start_ready(window.command_with_arguments(&["run", "--dir", launch]));
+        wait_for_lines(&window.panes_log, 1);
+        assert!(window.eon(&["pane", "create"]).status.success());
+        let initial_panes = wait_for_lines(&window.panes_log, 2);
+        assert_eq!(
+            initial_panes,
+            [
+                format!("terminal-1|{launch}"),
+                format!("terminal-2|{launch}")
+            ]
+        );
+        let generation = window.generation();
+        let identities = || {
+            [
+                live_identity(&generation.join("orbit.sock")),
+                live_identity(&generation.join("terminal-2.sock")),
+            ]
+        };
+        let before = identities();
+        window.crash(&mut first);
+
+        let stderr_path = window.root.join("relaunch.stderr");
+        let mut relaunch = window.command_with_arguments(args);
+        relaunch
+            .arg(&target)
+            .current_dir(&caller)
+            .stderr(Stdio::from(fs::File::create(&stderr_path).unwrap()));
+        if fail_orbit {
+            relaunch.env("EON_ORBIT", window.root.join("missing-orbit"));
+        }
+        let mut replacement = window.start_ready(relaunch);
+        let recovered = window.inspect("recovered-with-dir");
+        let recovered_tab = &recovered.tabs[0];
+        assert_eq!(recovered_tab.directory, target.as_os_str().as_bytes());
+        let sessions: Vec<_> = recovered_tab.panes().map(|p| p.session.as_str()).collect();
+        assert_eq!(sessions, ["terminal-1", "terminal-2"]);
+        assert_eq!(identities(), before);
+        let stderr = fs::read_to_string(&stderr_path).unwrap();
+        if fail_orbit {
+            assert_eq!(recovered.tabs.len(), 1);
+            assert_eq!(recovered.active_tab, recovered_tab.id);
+            assert_eq!(log_lines(&window.panes_log), initial_panes);
+            let lines: Vec<_> = stderr.lines().collect();
+            assert_eq!(lines.len(), 1, "{stderr:?}");
+            assert!(
+                lines[0].contains("Cannot open launch --dir tab at")
+                    && lines[0].contains(target.to_str().unwrap()),
+                "{stderr:?}"
+            );
+            assert!(window.logs().contains(lines[0]), "{}", window.logs());
+        } else {
+            assert_eq!(recovered.tabs.len(), 2, "{args:?}");
+            let new_tab = &recovered.tabs[1];
+            assert_eq!(recovered.active_tab, new_tab.id);
+            assert!(!new_tab.pending && new_tab.popups.is_empty());
+            assert_eq!(new_tab.directory, target.as_os_str().as_bytes());
+            assert_eq!(new_tab.panes().count(), 1);
+            let new_session = &new_tab.panes().next().unwrap().session;
+            let all_panes = wait_for_lines(&window.panes_log, 3);
+            assert_eq!(all_panes[..2], initial_panes[..]);
+            assert_eq!(all_panes[2], format!("{new_session}|{}", target.display()));
+            assert!(stderr.is_empty(), "{stderr:?}");
+        }
+        window.stop_generation(&mut replacement);
+    }
 }
 
 #[test]

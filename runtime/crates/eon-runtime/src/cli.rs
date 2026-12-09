@@ -1516,7 +1516,8 @@ const COMMON_HELP: &[&str] = &[
 #[rustfmt::skip]
 const HELP_NOTES: &[(&[&str], &str)] = &[
     (&["run", "eon"], "eon [--dir DIR] [--no-anima] opens or presents the current window.
---dir DIR opens the first tab in DIR without quick search or startup animation.
+--dir DIR opens the first tab in DIR without quick search or startup animation,
+or adds a new tab in DIR when recovering live terminals.
 --no-anima skips startup animation. Give an exact first command after --.
 Example: eon run -- eon-nu -c 'print hello'"),
     (&["window", "window attach", "window reload", "window stop"],

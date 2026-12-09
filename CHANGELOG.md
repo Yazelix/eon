@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- `eon --dir DIR` and `eon run --dir DIR`, when recovering live terminals, keep
+  the recovered terminals unchanged and open a new focused tab in DIR; if
+  creating that tab fails, the recovered terminals stay alive and the launch
+  reports the failure on stderr (`eon-a5am3`, EON-C18).
 - A fresh Eon launch and its subsequent Files-pair or `eon tab directory`
   visits print each configuration warning (an unknown key, an unknown
   `[bar] widgets` name, or a popup key reserved for focus) once on stderr
