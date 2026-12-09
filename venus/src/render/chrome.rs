@@ -3221,8 +3221,15 @@ impl Renderer {
             .enumerate()
             .collect();
         cards.sort_by_key(|(_, ((.., stack_index), _))| *stack_index);
+        let border = physical_outline_width(self.border_width, self.metrics.scale);
+        let focus_border = physical_outline_width(self.focus_border_width, self.metrics.scale);
         for (column_index, ((card, stack_label, panes, stack_index), terminal)) in cards {
             let selected_column = column_index == 0;
+            let column_border = if selected_column {
+                focus_border
+            } else {
+                border
+            };
             if panes.is_empty() {
                 continue;
             }
@@ -3239,7 +3246,7 @@ impl Renderer {
                 panes,
                 terminal,
                 fill,
-                physical_outline_width(self.border_width, self.metrics.scale),
+                border,
                 self.metrics,
                 self.card_stroke_width(),
             )
@@ -3310,14 +3317,7 @@ impl Renderer {
                         row,
                         rect,
                         title_color,
-                        physical_outline_width(
-                            if current {
-                                self.focus_border_width
-                            } else {
-                                self.border_width
-                            },
-                            self.metrics.scale,
-                        ),
+                        if current { focus_border } else { border },
                     )
                 } else {
                     self.build_border_title(pane.label(), row, rect, width, title_color)
@@ -3426,7 +3426,6 @@ impl Renderer {
                 && let Some((first, _)) = rules.first()
             {
                 let mut stack = crate::contour::stack_outline(workspace, first, fill);
-                let stroke = physical_outline_width(self.border_width, self.metrics.scale);
                 let row = SceneRect {
                     height: chrome_title_metrics(self.metrics).text_height,
                     ..card
@@ -3441,14 +3440,14 @@ impl Renderer {
                     rectangles.push_title_tab_outline(
                         fill,
                         tab,
-                        stroke,
+                        border,
                         palette::DARK.card_outline,
                     );
                     let cut = fill.bounds.top + super::rounded_radius(fill.bounds, fill.radius);
                     let bottom = stack.clip.bottom();
                     stack.clip.top = cut;
                     stack.clip.height = (bottom - cut).max(0.0);
-                    self.build_frame_title(&tab.title, row, card, color, stroke)
+                    self.build_frame_title(&tab.title, row, card, color, border)
                 } else {
                     // A compact title stops before the button.
                     let width = target.map_or(card.width - self.metrics.padding * 2.0, |close| {
@@ -3465,7 +3464,7 @@ impl Renderer {
                 rules.push((stack, [gap, button_gap]));
                 stack_close = Some((close, color));
             }
-            rectangles.push_pane_outlines(
+            let outline_key = rectangles.pane_outline_key(
                 fill,
                 workspace.pane_viewport,
                 &rules,
@@ -3478,16 +3477,9 @@ impl Renderer {
                 } else {
                     palette::DARK.card_outline
                 }),
-                physical_outline_width(self.border_width, self.metrics.scale),
-                physical_outline_width(
-                    if selected_column {
-                        self.focus_border_width
-                    } else {
-                        self.border_width
-                    },
-                    self.metrics.scale,
-                ),
+                (border, column_border),
             );
+            rectangles.push_cached_pane_outlines(&mut self.pane_outlines, &outline_key);
             // The Stack's Close, in the label's colour, over its card's outline.
             if let Some((close, color)) = stack_close {
                 self.push_heading_button(

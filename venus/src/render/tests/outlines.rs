@@ -214,6 +214,7 @@ fn connected_pane_stack_and_header_band_draw_inputs_are_stable() {
     let mut fonts = panel_heading_fonts();
     let mut swash = SwashCache::new();
     let mut digests = Vec::new();
+    let mut cache_checks = 0;
     for scale in [1.0, 1.125, 2.0] {
         let metrics = CellMetrics::for_scale(scale);
         let border = physical_outline_width(1, metrics.scale);
@@ -334,16 +335,20 @@ fn connected_pane_stack_and_header_band_draw_inputs_are_stable() {
                             (outline, [SceneRect::default(); 2])
                         })
                         .collect::<Vec<_>>();
-                    batch.push_pane_outlines(
+                    let key = batch.pane_outline_key(
                         fill,
                         workspace.pane_viewport,
                         &frames,
                         caps,
                         Some(expanded),
                         Some(palette::DARK.primary_text),
-                        border,
-                        focus,
+                        (border, focus),
                     );
+                    RectangleBatch::push_pane_outlines(&key, &mut batch.bytes);
+                    if scale == 1.125 && width == 1280 && scroll > 0.0 && index == 0 {
+                        check_outline_cache(&key);
+                        cache_checks += 1;
+                    }
                 }
                 bytes(&mut digest, batch.bytes);
             }
@@ -351,11 +356,62 @@ fn connected_pane_stack_and_header_band_draw_inputs_are_stable() {
         assert!(headings > 0 && pane_caps > 0 && fallbacks > 0);
         digests.push(digest);
     }
+    assert!(cache_checks > 0);
     // Recorded before the contour extraction, with the packaged test sans face.
     assert_eq!(
         digests,
         [0xb927ec6ec008ba0b, 0x939081b6c6b09945, 0xc91fb2ed20aaee93],
     );
+}
+
+fn check_outline_cache(key: &OutlinePaintKey<'_>) {
+    let mut cache = OutlineCache::new();
+    let mut baseline = Vec::new();
+    let selected = key.focused_title.unwrap();
+    let repaint = OUTLINE_CACHE_ENTRIES + 9;
+    for case in 0..=repaint + 1 {
+        let mut paint = key.clone();
+        match case {
+            1 => paint.widths.1 += 0.5,
+            3 => paint.frames.to_mut()[selected].0.radius = 256.0,
+            4 => paint.focused_title = None,
+            5 => paint.colors = None,
+            6 => {
+                let tab = paint.tabs.to_mut()[selected].as_mut().unwrap();
+                tab.tab.title.label = "x".repeat(257);
+            }
+            7 => paint.tabs.to_mut()[selected].as_mut().unwrap().tab.top += 1.0,
+            8 => paint.colors.as_mut().unwrap()[1].r ^= 1,
+            n if n > repaint => paint.tabs.to_mut().resize(OUTLINE_CACHE_ROWS + 1, None),
+            n if (9..repaint).contains(&n) => paint.size.0 += n as u32,
+            _ => {}
+        }
+        let previous = cache.iter().position(|(cached, _)| cached == &paint);
+        assert_eq!(previous, (case == 2).then_some(1));
+        let hit = previous.map(|i| cache[i].1.as_ptr());
+        let mut batch = RectangleBatch::new(paint.size.0, paint.size.1);
+        let prefix = VERTEX_SIZE as usize * (case + 1);
+        let mut expected = vec![7; prefix];
+        batch.bytes.clone_from(&expected);
+        RectangleBatch::push_pane_outlines(&paint, &mut expected);
+        let vertices = &expected[prefix..];
+        assert_eq!(vertices.len() > OUTLINE_CACHE_BYTES, case == 3);
+        assert_eq!(vertices.is_empty(), case == 5);
+        if case == 0 {
+            baseline.extend_from_slice(vertices);
+        } else if matches!(case, 1 | 4 | 7 | 8) {
+            assert!(vertices != baseline, "unchanged paint in case {case}");
+        }
+        batch.push_cached_pane_outlines(&mut cache, &paint);
+        assert!(batch.bytes == expected, "vertex mismatch in case {case}");
+        assert!(cache.len() <= OUTLINE_CACHE_ENTRIES);
+        let (cached, span) = cache.front().unwrap();
+        let admits = case <= repaint && !matches!(case, 3 | 5 | 6);
+        assert_eq!(cached == &paint, admits, "case {case}");
+        if let Some(previous) = hit {
+            assert_eq!(span.as_ptr(), previous);
+        }
+    }
 }
 
 #[test]
@@ -462,16 +518,17 @@ fn panel_heading_connected_uses_full_radius_and_clears_title_ink_and_buttons() {
                             title_y: None,
                             expanded: true,
                         };
-                        batch.push_pane_outlines(
+                        let outline_rules = [(lower, [SceneRect::default(); 2])];
+                        let key = batch.pane_outline_key(
                             card,
                             card.bounds,
-                            &[(lower, [SceneRect::default(); 2])],
+                            &outline_rules,
                             &[],
                             None,
                             Some(palette::DARK.accent),
-                            stroke,
-                            stroke * 2.0,
+                            (stroke, stroke * 2.0),
                         );
+                        RectangleBatch::push_pane_outlines(&key, &mut batch.bytes);
                         let x = card.bounds.left + 0.5;
                         assert_eq!(
                             padding_pixel(&batch, x, cut - 0.5),
@@ -1973,20 +2030,23 @@ fn selected_pane_outline_uses_scaled_widths_without_overlap_or_gaps() {
                                     }
                                 }
                                 let mut batch = RectangleBatch::new(1600, 900);
-                                batch.push_pane_outlines(
+                                let key = batch.pane_outline_key(
                                     fill,
                                     workspace.pane_viewport,
                                     &rules,
                                     &[],
                                     None,
                                     frames.then_some(if current_column { focus } else { neutral }),
-                                    physical_outline_width(border, metrics.scale),
-                                    if current_column {
-                                        physical_outline_width(focus_border, metrics.scale)
-                                    } else {
-                                        physical_outline_width(border, metrics.scale)
-                                    },
+                                    (
+                                        physical_outline_width(border, metrics.scale),
+                                        if current_column {
+                                            physical_outline_width(focus_border, metrics.scale)
+                                        } else {
+                                            physical_outline_width(border, metrics.scale)
+                                        },
+                                    ),
                                 );
+                                RectangleBatch::push_pane_outlines(&key, &mut batch.bytes);
                                 let decode = |batch: &RectangleBatch| {
                                     let quads = quad_chunks(&batch.bytes)
                                         .iter()
@@ -2271,16 +2331,16 @@ fn selected_pane_outline_uses_scaled_widths_without_overlap_or_gaps() {
                                         .zip(rules.iter().map(|(_, gaps)| *gaps))
                                         .collect::<Vec<_>>();
                                         let mut batch = RectangleBatch::new(1600, 900);
-                                        batch.push_pane_outlines(
+                                        let key = batch.pane_outline_key(
                                             fill,
                                             workspace.pane_viewport,
                                             &scrolled,
                                             &[],
                                             None,
                                             Some(focus),
-                                            border_width,
-                                            focus_width,
+                                            (border_width, focus_width),
                                         );
+                                        RectangleBatch::push_pane_outlines(&key, &mut batch.bytes);
                                         let quads = decode(&batch);
                                         assert!(
                                             quads
@@ -2495,16 +2555,16 @@ fn retained_resize_keeps_strokes_clear_of_displayed_rows() {
                 rules[selected].0.bounds.bottom()
             );
             let mut batch = RectangleBatch::new(1280, 720);
-            batch.push_pane_outlines(
+            let key = batch.pane_outline_key(
                 fill,
                 paint.pane_viewport,
                 &rules,
                 &[],
                 None,
                 Some(palette::DARK.card_outline),
-                1.0,
-                1.0,
+                (1.0, 1.0),
             );
+            RectangleBatch::push_pane_outlines(&key, &mut batch.bytes);
             for rect in painted_rects(&batch) {
                 assert!(
                     displayed
@@ -2970,16 +3030,16 @@ fn shared_bottom_preserves_grid_and_bounds_short_scene_paint() {
                             );
                         }
                         let mut batch = RectangleBatch::new(width, height);
-                        batch.push_pane_outlines(
+                        let key = batch.pane_outline_key(
                             fill,
                             workspace.pane_viewport,
                             &rules,
                             &[],
                             None,
                             Some(palette::DARK.card_outline),
-                            neutral,
-                            stroke,
+                            (neutral, stroke),
                         );
+                        RectangleBatch::push_pane_outlines(&key, &mut batch.bytes);
                         for column in &workspace.other_columns {
                             let peer_fill = workspace.card_fill(column.chrome, metrics, stroke);
                             let rules = crate::contour::pane_outlines(
@@ -2994,16 +3054,16 @@ fn shared_bottom_preserves_grid_and_bounds_short_scene_paint() {
                             .into_iter()
                             .map(|rule| (rule, [SceneRect::default(); 2]))
                             .collect::<Vec<_>>();
-                            batch.push_pane_outlines(
+                            let key = batch.pane_outline_key(
                                 peer_fill,
                                 workspace.pane_viewport,
                                 &rules,
                                 &[],
                                 None,
                                 Some(palette::DARK.card_outline),
-                                neutral,
-                                neutral,
+                                (neutral, neutral),
                             );
+                            RectangleBatch::push_pane_outlines(&key, &mut batch.bytes);
                         }
                         if fill.bounds.height == 0.0 {
                             assert!(batch.bytes.is_empty(), "empty cards must not paint strokes");
@@ -3137,16 +3197,16 @@ fn shared_bottom_preserves_grid_and_bounds_short_scene_paint() {
                                         <= pane.rect.bottom() + 0.001
                                 );
                             }
-                            batch.push_pane_outlines(
+                            let key = batch.pane_outline_key(
                                 fill,
                                 paint.pane_viewport,
                                 &rules,
                                 &[],
                                 None,
                                 Some(palette::DARK.card_outline),
-                                neutral,
-                                if current { stroke } else { neutral },
+                                (neutral, if current { stroke } else { neutral }),
                             );
+                            RectangleBatch::push_pane_outlines(&key, &mut batch.bytes);
                         }
                         for rect in painted_rects(&batch) {
                             assert!(rect.bottom() <= bottom + 0.001);
@@ -3223,41 +3283,43 @@ fn title_rules_leave_label_and_scrollback_gaps_inside_the_fixed_card() {
                     },
                 },
             });
-            batch.push_pane_outlines(
+            let outline_rules = [(
+                PaneOutline {
+                    bounds: frame,
+                    clip: frame,
+                    radius: rounded_radius(frame, 8.0),
+                    title_y: Some(top),
+                    expanded: true,
+                },
+                crate::contour::pane_rule_gaps(
+                    label,
+                    scrollback,
+                    Some([
+                        SceneRect {
+                            left: 330.0,
+                            width: 20.0,
+                            ..label
+                        },
+                        SceneRect {
+                            left: 350.0,
+                            width: 20.0,
+                            ..label
+                        },
+                    ]),
+                    banded,
+                ),
+            )];
+            let caps = [tab];
+            let key = batch.pane_outline_key(
                 fill,
                 viewport,
-                &[(
-                    PaneOutline {
-                        bounds: frame,
-                        clip: frame,
-                        radius: rounded_radius(frame, 8.0),
-                        title_y: Some(top),
-                        expanded: true,
-                    },
-                    crate::contour::pane_rule_gaps(
-                        label,
-                        scrollback,
-                        Some([
-                            SceneRect {
-                                left: 330.0,
-                                width: 20.0,
-                                ..label
-                            },
-                            SceneRect {
-                                left: 350.0,
-                                width: 20.0,
-                                ..label
-                            },
-                        ]),
-                        banded,
-                    ),
-                )],
-                &[tab],
+                &outline_rules,
+                &caps,
                 None,
                 Some(SceneColor::default()),
-                1.0,
-                1.0,
+                (1.0, 1.0),
             );
+            RectangleBatch::push_pane_outlines(&key, &mut batch.bytes);
             assert_eq!(batch.clip, Some(viewport));
             let quads = painted_rects(&batch).collect::<Vec<_>>();
             assert!(quads.iter().all(|rect| rect.top >= viewport.top - 0.001
@@ -4903,16 +4965,16 @@ fn pane_headers_clear_adjacent_descenders_and_preserve_joined_focus_strokes() {
                     })
                     .collect::<Vec<_>>();
                 let mut batch = RectangleBatch::new(width, 800);
-                batch.push_pane_outlines(
+                let key = batch.pane_outline_key(
                     fill,
                     workspace.pane_viewport,
                     &rules,
                     &tabs,
                     Some(selected),
                     Some(palette::DARK.primary_text),
-                    border,
-                    focus,
+                    (border, focus),
                 );
+                RectangleBatch::push_pane_outlines(&key, &mut batch.bytes);
                 let strokes = painted_rects(&batch).collect::<Vec<_>>();
                 for ((outline, _), pane) in rules.iter().zip(&workspace.panes) {
                     if pane.visible_actions().is_none() {
@@ -5076,16 +5138,16 @@ fn first_pane_bands_keep_stack_clearance_in_selected_and_unselected_columns() {
                 .map(|outline| (outline, [SceneRect::default(); 2]))
                 .collect::<Vec<_>>();
                 let mut batch = RectangleBatch::new(1600, 900);
-                batch.push_pane_outlines(
+                let key = batch.pane_outline_key(
                     fill,
                     workspace.pane_viewport,
                     &rules,
                     &tabs,
                     focused.then_some(0),
                     Some(palette::DARK.primary_text),
-                    border,
-                    stroke,
+                    (border, stroke),
                 );
+                RectangleBatch::push_pane_outlines(&key, &mut batch.bytes);
                 assert!(
                     painted_rects(&batch).any(|rect| rect
                         .contains(panes[0].rect.right() - metrics.padding * 3.0, cap + 0.5,)),

@@ -519,27 +519,20 @@ fn padding_color_stays_in_pane_and_popup_shapes_in_both_frame_modes() {
                     .map(|outline| (outline, [label_gap, SceneRect::default()]))
                     .collect::<Vec<_>>();
                     let mut chrome = RectangleBatch::new(400, 300);
-                    chrome.push_pane_outlines(
+                    let key = chrome.pane_outline_key(
                         fill,
                         workspace.pane_viewport,
                         &rules,
                         &[],
                         None,
                         Some(palette::DARK.card_outline),
-                        stroke,
-                        stroke,
+                        (stroke, stroke),
                     );
+                    RectangleBatch::push_pane_outlines(&key, &mut chrome.bytes);
                     let padding_end = batch.bytes.len();
-                    batch.push_pane_outlines(
-                        fill,
-                        workspace.pane_viewport,
-                        &rules,
-                        &[],
-                        None,
-                        Some(palette::DARK.card_outline),
-                        stroke,
-                        stroke,
-                    );
+                    assert_eq!((batch.clip, batch.card_clip), (key.clip, key.card_clip));
+                    assert_eq!((batch.width, batch.height), key.size);
+                    RectangleBatch::push_pane_outlines(&key, &mut batch.bytes);
                     assert_eq!(
                         &batch.bytes[padding_end..],
                         chrome.bytes.as_slice(),

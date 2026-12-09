@@ -34,6 +34,15 @@ memory budget: it covers the three 43x50 peers that return
 when a four-column workspace unzooms (150 rows, 6,450 cells), with headroom,
 while keeping hidden memory independent of session history.
 
+## Pane outline reuse
+
+The shared Venus renderer can replay a pane outline's vertex span when the
+same paint key recurs. The uncached painter takes that key as its only input.
+The renderer keeps up to 12 entries with at most 64 KiB of vertices per entry,
+eight outline rows and title tabs, and 256 UTF-8 bytes per tab label. Larger
+outlines paint directly. The limits bound retained rendering data across
+layout changes and stay internal to the renderer.
+
 ## Frame timing diagnostic
 
 Set `EON_VENUS_FRAME_TIMINGS=/absolute/path/frames.jsonl` in Venus's launch

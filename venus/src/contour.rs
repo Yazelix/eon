@@ -17,6 +17,7 @@ pub(crate) struct CardFill {
 }
 
 /// A rounded frame and the part of it that belongs to one stacked edge and its joins.
+#[derive(Clone, PartialEq)]
 pub(crate) struct PaneOutline {
     pub bounds: SceneRect,
     pub clip: SceneRect,
@@ -25,13 +26,13 @@ pub(crate) struct PaneOutline {
     pub expanded: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct FrameTitle {
     pub(crate) label: String,
     pub(crate) width: f32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct FrameTitleTab {
     pub(crate) heading: PanelHeading,
     pub(crate) top: f32,
@@ -59,7 +60,7 @@ pub(crate) fn fit_compact_popup_title(
     )
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct PaneTitleTab {
     pub(crate) card: CardFill,
     pub(crate) tab: FrameTitleTab,

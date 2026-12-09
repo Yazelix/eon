@@ -29,7 +29,7 @@ use rune::wgpu::{
 };
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     error::Error,
     fmt,
     fs::OpenOptions,
@@ -1634,6 +1634,7 @@ pub struct Renderer {
     hint_popup_hit: Option<chrome::HintPopupHit>,
     content_key: Option<ContentKey>,
     pane_titles: Option<PaneTitleCache>,
+    pane_outlines: OutlineCache,
     notice_lines: usize,
     terminal: TerminalLayer,
     header: HeaderInteraction,
@@ -2121,6 +2122,7 @@ impl Renderer {
             hint_popup_hit: None,
             content_key: None,
             pane_titles: None,
+            pane_outlines: OutlineCache::new(),
             notice_lines: 1,
             terminal: TerminalLayer {
                 hyperlink: None,
@@ -3759,6 +3761,26 @@ fn clip_polygon(points: &[CursorPoint], clip: SceneRect) -> Vec<CursorPoint> {
     polygon
 }
 
+const OUTLINE_CACHE_ENTRIES: usize = 12;
+const OUTLINE_CACHE_BYTES: usize = 64 * 1024;
+const OUTLINE_CACHE_ROWS: usize = 8;
+const OUTLINE_CACHE_LABEL_BYTES: usize = 256;
+type OutlineCache = VecDeque<(OutlinePaintKey<'static>, Box<[u8]>)>;
+
+#[derive(Clone, PartialEq)]
+struct OutlinePaintKey<'a> {
+    fill: CardFill,
+    viewport: SceneRect,
+    frames: Cow<'a, [(PaneOutline, [SceneRect; 2])]>,
+    tabs: Cow<'a, [Option<PaneTitleTab>]>,
+    focused_title: Option<usize>,
+    colors: Option<[SceneColor; 3]>,
+    widths: (f32, f32),
+    size: (u32, u32),
+    clip: Option<SceneRect>,
+    card_clip: Option<CardFill>,
+}
+
 struct RectangleBatch {
     bytes: Vec<u8>,
     width: u32,
@@ -3783,21 +3805,70 @@ impl RectangleBatch {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "focus uses pane geometry")]
-    fn push_pane_outlines(
-        &mut self,
+    #[expect(clippy::too_many_arguments, reason = "one per paint input")]
+    fn pane_outline_key<'a>(
+        &self,
         fill: CardFill,
         viewport: SceneRect,
-        frames: &[(PaneOutline, [SceneRect; 2])],
-        tabs: &[Option<PaneTitleTab>],
+        frames: &'a [(PaneOutline, [SceneRect; 2])],
+        tabs: &'a [Option<PaneTitleTab>],
         focused_title: Option<usize>,
         focus_color: Option<SceneColor>,
-        border_width: f32,
-        focus_width: f32,
-    ) {
-        let Some(focus_color) = focus_color else {
+        widths: (f32, f32),
+    ) -> OutlinePaintKey<'a> {
+        OutlinePaintKey {
+            fill,
+            viewport,
+            frames: Cow::Borrowed(frames),
+            tabs: Cow::Borrowed(tabs),
+            focused_title,
+            colors: focus_color
+                .map(|focus| [palette::DARK.accent, focus, palette::DARK.card_outline]),
+            widths,
+            size: (self.width, self.height),
+            clip: self.clip,
+            card_clip: self.card_clip,
+        }
+    }
+
+    fn push_cached_pane_outlines(&mut self, cache: &mut OutlineCache, key: &OutlinePaintKey<'_>) {
+        if let Some(index) = cache.iter().position(|(cached, _)| cached == key) {
+            let entry = cache.remove(index).unwrap();
+            self.bytes.extend_from_slice(&entry.1);
+            cache.push_front(entry);
+            return;
+        }
+        let start = self.bytes.len();
+        Self::push_pane_outlines(key, &mut self.bytes);
+        let vertices = &self.bytes[start..];
+        if vertices.is_empty()
+            || vertices.len() > OUTLINE_CACHE_BYTES
+            || key.frames.len().max(key.tabs.len()) > OUTLINE_CACHE_ROWS
+            || key
+                .tabs
+                .iter()
+                .flatten()
+                .any(|t| t.tab.title.label.len() > OUTLINE_CACHE_LABEL_BYTES)
+        {
+            return;
+        }
+        if cache.len() == OUTLINE_CACHE_ENTRIES {
+            cache.pop_back();
+        }
+        let owned = OutlinePaintKey {
+            frames: Cow::Owned(key.frames.to_vec()),
+            tabs: Cow::Owned(key.tabs.to_vec()),
+            ..*key
+        };
+        cache.push_front((owned, vertices.into()));
+    }
+
+    fn push_pane_outlines(key: &OutlinePaintKey<'_>, bytes: &mut Vec<u8>) {
+        let Some([accent_color, focus_color, neutral_color]) = key.colors else {
             return;
         };
+        let (fill, viewport) = (key.fill, key.viewport);
+        let (border_width, focus_width) = key.widths;
         if !valid_rect(fill.bounds) {
             return;
         }
@@ -3814,11 +3885,11 @@ impl RectangleBatch {
         })
         .chain(fill.bands().filter(|band| band.top >= bottom))
         .collect::<Vec<_>>();
-        for (index, (outline, gaps)) in frames.iter().enumerate() {
+        for (index, (outline, gaps)) in key.frames.iter().enumerate() {
             let Some(clip) = outline
                 .clip
                 .intersection(viewport)
-                .and_then(|clip| self.clip.map_or(Some(clip), |old| clip.intersection(old)))
+                .and_then(|clip| key.clip.map_or(Some(clip), |old| clip.intersection(old)))
             else {
                 continue;
             };
@@ -3845,7 +3916,7 @@ impl RectangleBatch {
             } else {
                 &mut neutral
             };
-            let tab = tabs.get(index).and_then(Option::as_ref);
+            let tab = key.tabs.get(index).and_then(Option::as_ref);
             let replacement = tab.map(|tab| tab.replacement());
             for (rect, alpha) in rounded_outline_rects(outline.bounds, outline.radius, width) {
                 let Some(rect) = rect.intersection(clip) else {
@@ -3864,7 +3935,7 @@ impl RectangleBatch {
                 }
             }
             if let Some(tab) = tab {
-                let title_span = (focused_title == Some(index)).then(|| SceneRect {
+                let title_span = (key.focused_title == Some(index)).then(|| SceneRect {
                     width: tab.tab.start + tab.tab.return_run - tab.card.bounds.left,
                     ..tab.replacement()
                 });
@@ -3886,42 +3957,43 @@ impl RectangleBatch {
             }
         }
         let mut painted: Vec<SceneRect> = Vec::new();
+        let mut batch = Self {
+            bytes: std::mem::take(bytes),
+            clip: key.clip,
+            card_clip: key.card_clip,
+            ..Self::new(key.size.0, key.size.1)
+        };
         neutral.sort_by(|a, b| b.1.total_cmp(&a.1));
         for (pieces, color) in [
-            (accent, palette::DARK.accent),
+            (accent, accent_color),
             (focus, focus_color),
-            (neutral, palette::DARK.card_outline),
+            (neutral, neutral_color),
         ] {
             for (rect, alpha) in pieces {
+                let mut emit = |painted: &mut Vec<_>, piece: SceneRect| {
+                    batch.push(
+                        piece.left,
+                        piece.top,
+                        piece.width,
+                        piece.height,
+                        color,
+                        alpha,
+                    );
+                    painted.push(piece);
+                };
                 if rect.left < rect.right()
                     && rect.top < rect.bottom()
                     && painted.iter().all(|card| card.intersection(rect).is_none())
                 {
-                    let piece = SceneRect::from_edges(rect.edges());
-                    self.push(
-                        piece.left,
-                        piece.top,
-                        piece.width,
-                        piece.height,
-                        color,
-                        alpha,
-                    );
-                    painted.push(piece);
-                    continue;
-                }
-                for piece in uncovered(rect, &painted) {
-                    self.push(
-                        piece.left,
-                        piece.top,
-                        piece.width,
-                        piece.height,
-                        color,
-                        alpha,
-                    );
-                    painted.push(piece);
+                    emit(&mut painted, SceneRect::from_edges(rect.edges()));
+                } else {
+                    for piece in uncovered(rect, &painted) {
+                        emit(&mut painted, piece);
+                    }
                 }
             }
         }
+        *bytes = batch.bytes;
     }
 
     /// Paint one frame, interrupting only its top stroke around shaped title/scrollback gaps.
