@@ -1,25 +1,21 @@
 use super::cli::Inputs;
 use super::control::{
-    CONTROL_TIMEOUT, ControlResponse, EndpointFailure, EndpointFailureKind, Error, Format,
-    connect_control, failure, probe_generation_runtime, probe_generation_runtime_from,
-    probe_generation_runtime_until, remove_stale_socket, report_failure, send_action_from_until,
-    send_stop_on, socket_identity, socket_identity_from, stdout_intact, write_stdout,
+    CONTROL_TIMEOUT, EndpointFailure, EndpointFailureKind, Error, Format, connect_control, failure,
+    probe_generation_runtime, probe_generation_runtime_from, probe_generation_runtime_until,
+    remove_stale_socket, report_failure, send_stop_on, socket_identity, socket_identity_from,
+    stdout_intact, write_stdout,
 };
 use super::running::Fingerprint;
-use super::sessions::terminal_session;
 use super::supervisor::{
     LaunchMode, base_runtime_directory, effective_uid, present_at, probe_supervisor,
     runtime_directory, supervisor_lock_path, try_lock_supervisor_lifecycle,
     validate_private_directory,
 };
-use super::windows::{
-    DEFAULT_WINDOW, WINDOW_RUNTIME, Window, default_namespace_id, missing_default, runtime_window,
-};
+use super::windows::{DEFAULT_WINDOW, WINDOW_RUNTIME, runtime_window};
 use super::workspace::{busy_json, json_inventory, json_line, json_text, object, terminal_text};
 use eon_workspace_protocol::stop;
 use eon_workspace_protocol::v51::{
-    Action, Availability, BusyTerminals, Failure, MAX_RUNNING_WINDOWS, Response, WindowEntry,
-    WindowState, WorkspaceAction,
+    Availability, BusyTerminals, Failure, MAX_RUNNING_WINDOWS, WindowEntry, WindowState,
 };
 use serde::Serialize;
 use std::{
@@ -29,12 +25,17 @@ use std::{
     io::IsTerminal,
     os::unix::{ffi::OsStrExt, fs::MetadataExt, process::CommandExt},
     path::{Path, PathBuf},
-    process::Command,
-    process::Stdio,
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
+mod discovery;
+pub(crate) use discovery::{
+    ResolutionPolicy, ResolvedWorkspace, WorkspaceTarget, caller_generation,
+    resolve_or_route_window_generation, resolve_workspace, routed_generation,
+    verify_runtime_identity,
+};
 mod identity;
 pub(super) use identity::Identity;
 mod launch;
@@ -138,80 +139,6 @@ pub(super) fn delegated_elsewhere(shown: &str) -> Error {
 /// Set on a routed session command to the generation it was routed to, and
 /// removed from everything Eon starts (EON-C11, Routing).
 pub(super) use eon_workspace_protocol::launch::ROUTE_MARKER;
-
-/// A routing hop narrows its namespace to the generation already selected.
-pub(super) fn routed_generation(
-    root: &Path,
-    selected: Option<&str>,
-) -> Result<Option<String>, Failure> {
-    let Some(routed) = env::var_os(ROUTE_MARKER) else {
-        return Ok(None);
-    };
-    let unavailable = |detail: String| {
-        failure(
-            "supervisor-unavailable",
-            format!(
-                "{ROUTE_MARKER} is {:?}: {detail}; no action sent",
-                routed.to_string_lossy()
-            ),
-        )
-    };
-    let generation = routed
-        .to_str()
-        .filter(|generation| valid_generation(generation))
-        .ok_or_else(|| unavailable("not a valid generation".into()))?;
-    if let Some(selected) = selected
-        && selected != generation
-    {
-        return Err(unavailable(format!(
-            "cannot retarget generation {generation} to {selected}"
-        )));
-    }
-    if !workspace_runtime_exists(root, generation).map_err(unavailable)? {
-        return Err(unavailable(format!(
-            "generation {generation} is not running; inspect targets with `eon window ls`"
-        )));
-    }
-    Ok(Some(generation.into()))
-}
-
-/// Runs `command` as the active controlling build of lifetime `generation` in
-/// namespace `root`, through its recorded `eon`, in place of this `eon`
-/// (EON-C11, Routing). It returns only when it does not run it: with nothing
-/// to add for a command that cannot route, else with why. With the marker set, to
-/// any value, it never runs it, so one command makes at most one hop.
-pub(super) fn route(root: &Path, generation: &str, command: &[OsString]) -> Option<String> {
-    if command.is_empty() {
-        return None;
-    }
-    if let Some(routed) = env::var_os(ROUTE_MARKER) {
-        return Some(format!(
-            "{ROUTE_MARKER} is {:?}, so this `eon` was itself routed and does not route generation {generation} again",
-            routed.to_string_lossy(),
-        ));
-    }
-    let recovery = "open a new Eon window with the installed build";
-    let Some(eon) = recorded_launcher(&generation_directory(root, generation)) else {
-        return Some(format!(
-            "generation {generation}: the `eon` that started it is not recorded; {recovery}"
-        ));
-    };
-    if !eon.is_file() {
-        return Some(format!(
-            "generation {generation}: the `eon` that started it, {}, no longer exists; {recovery}",
-            eon.display()
-        ));
-    }
-    super::diagnostics::bench_trace("exec", "generation-route");
-    let error = Command::new(&eon)
-        .args(command)
-        .env(ROUTE_MARKER, generation)
-        .exec();
-    Some(format!(
-        "generation {generation}: cannot run {}: {error}; {recovery}",
-        eon.display()
-    ))
-}
 
 pub(super) fn installed_launcher(inputs: &Inputs) -> Option<PathBuf> {
     inputs
@@ -323,424 +250,6 @@ pub(super) const MAX_GENERATIONS: usize = 256;
 
 #[cfg(test)]
 mod identity_tests;
-
-#[derive(Clone, Default)]
-pub(super) struct WorkspaceTarget {
-    /// An EON-C23 window ID or prefix, as typed.
-    pub(super) window: Option<String>,
-    /// The arguments the build of a generation that speaks another EONW runs
-    /// in this `eon`'s place, else empty: never routed (EON-C11, Routing).
-    pub(super) command: Vec<OsString>,
-    /// One budget for native quota discovery and inspection.
-    pub(super) deadline: Option<Instant>,
-}
-
-pub(super) struct ResolvedWorkspace {
-    pub(super) generation: String,
-    pub(super) window: Option<String>,
-    /// The window's full EON-C23 ID, for human text.
-    pub(super) label: String,
-    pub(super) socket: PathBuf,
-}
-
-pub(super) fn resolve_workspace(
-    inputs: &Inputs,
-    mut target: WorkspaceTarget,
-    caller: Option<&str>,
-) -> Result<ResolvedWorkspace, Failure> {
-    let current =
-        current_generation(inputs).map_err(|detail| failure("supervisor-unavailable", detail))?;
-    if target.window.is_none()
-        && caller.is_none()
-        && is_default_namespace(&runtime_directory("eon"))
-    {
-        target.window = Some(DEFAULT_WINDOW.into());
-    }
-    // A default-namespace window names its exact generation; an independent
-    // window names its namespace, where the window-only rule selects.
-    let inventory = InventoryInspection::workspace(target.deadline);
-    let (root, exact, shown) = match &target.window {
-        Some(id) => match super::windows::select_routed_window(inputs, id, inventory)? {
-            (Window::Default(generation), shown) => {
-                (base_runtime_directory("eon"), Some(generation), shown)
-            }
-            (Window::Other(generation), shown) => {
-                (base_runtime_directory("eon"), Some(generation), shown)
-            }
-            (Window::Independent { root, .. }, shown) => (root, None, shown),
-        },
-        None => {
-            let root = runtime_directory("eon");
-            let shown = runtime_window(&root).unwrap_or_default();
-            (root, None, shown)
-        }
-    };
-    let exact = routed_generation(&root, exact.as_deref())?.or(exact);
-    let window = super::windows::runtime_window(&root);
-    let window_only =
-        exact.is_none() && (target.window.is_some() || (caller.is_none() && window.is_some()));
-    let label = |generation: &str| {
-        if shown == DEFAULT_WINDOW && exact.as_deref() == Some(generation) {
-            return DEFAULT_WINDOW.to_owned();
-        }
-        window
-            .clone()
-            .unwrap_or_else(|| default_namespace_id(generation, &current))
-    };
-    let selected = |generation: String| ResolvedWorkspace {
-        socket: generation_directory(&root, &generation).join("eon.sock"),
-        label: label(&generation),
-        generation,
-        window: window.clone(),
-    };
-    let unavailable = |generation: &str, detail: String| {
-        failure(
-            "supervisor-unavailable",
-            format!(
-                "Eon window {}: {detail}; use the terminal's own `eon` from its PATH",
-                label(generation)
-            ),
-        )
-    };
-    // The selected generation's failure; one of another EONW first runs the
-    // command as its active controlling build.
-    let refused = |generation: &str, (kind, detail): (EndpointFailureKind, String)| {
-        let routed = (kind == EndpointFailureKind::Incompatible)
-            .then(|| route(&root, generation, &target.command))
-            .flatten();
-        match routed {
-            Some(why) => failure(
-                "supervisor-unavailable",
-                format!("Eon window {}: {detail}; {why}", label(generation)),
-            ),
-            None => unavailable(generation, detail),
-        }
-    };
-    let deadline = Instant::now() + CONTROL_TIMEOUT;
-    let deadline = target
-        .deadline
-        .map_or(deadline, |limit| limit.min(deadline));
-    let probe = |id: &str| {
-        probe_workspace_generation(&root, id, deadline).map_err(|error| (error.kind, error.detail))
-    };
-    let generation = if let Some(id) = exact.as_ref() {
-        let present =
-            workspace_runtime_exists(&root, id).map_err(|detail| unavailable(id, detail))?;
-        if !present && env::var_os(ROUTE_MARKER).is_some() {
-            return Err(unavailable(
-                id,
-                format!("{ROUTE_MARKER} target generation {id} ended; no action sent"),
-            ));
-        }
-        if !present && *id == current {
-            return Err(missing_default(inputs, inventory));
-        }
-        if !present {
-            return Err(failure(
-                "unknown-window",
-                format!("Eon window {shown} was not found"),
-            ));
-        }
-        probe(id).map_err(|error| refused(id, error))?;
-        id.clone()
-    } else {
-        let candidates = generation_candidates(&root)
-            .map_err(|detail| failure("supervisor-unavailable", detail))?;
-        let mut live = Vec::new();
-        let mut failures = Vec::new();
-        let mut owner = None;
-        for (id, path) in candidates {
-            let id = id
-                .to_str()
-                .filter(|id| valid_generation(id))
-                .ok_or_else(|| {
-                    failure(
-                        "supervisor-unavailable",
-                        format!("invalid generation directory {}", path.display()),
-                    )
-                })?;
-            let verified = match probe(id) {
-                Ok(_) => true,
-                Err((EndpointFailureKind::Dead, _)) => continue,
-                Err(error) => {
-                    failures.push((id.to_owned(), error));
-                    false
-                }
-            };
-            live.push(id.to_owned());
-            if verified
-                && !window_only
-                && let Some(caller) = caller
-            {
-                match validates_caller(&path.join("eon.sock"), caller, deadline) {
-                    Ok(true) if owner.is_some() => {
-                        return Err(unavailable(
-                            id,
-                            "more than one supervisor validates the caller".into(),
-                        ));
-                    }
-                    Ok(true) => owner = Some(id.to_owned()),
-                    Ok(false) => {}
-                    Err(error) => failures.push((id.to_owned(), (error.kind, error.detail))),
-                }
-            }
-        }
-        if window_only {
-            match preferred_window_generation(&root, &current, &live)
-                .map_err(|detail| failure("supervisor-unavailable", detail))?
-            {
-                Some(id) => {
-                    if let Some(index) = failures.iter().position(|(failed, _)| failed == id) {
-                        let (id, error) = failures.swap_remove(index);
-                        return Err(refused(&id, error));
-                    }
-                    id.to_owned()
-                }
-                None if live.is_empty() => {
-                    return Err(failure(
-                        "supervisor-unavailable",
-                        "the selected Eon window has ended; no supervisor runs in it",
-                    ));
-                }
-                None => {
-                    return Err(failure(
-                        "ambiguous-window",
-                        format!(
-                            "Eon window {shown} runs generations of {} Eon builds and none is this build's; run the command from a terminal of the one to target",
-                            live.len()
-                        ),
-                    ));
-                }
-            }
-        } else {
-            if Instant::now() >= deadline {
-                return Err(failure(
-                    "supervisor-unavailable",
-                    "caller discovery exceeded the supervisor inspection deadline; no action sent",
-                ));
-            }
-            // A validated complete identity is authoritative; another generation's failure is not its owner.
-            if let Some(owner) = owner {
-                let mut resolved = selected(owner);
-                if window.is_none() {
-                    resolved.label = default_namespace_id(
-                        &resolved.generation,
-                        preferred_window_generation(&root, &current, &live)
-                            .ok()
-                            .flatten()
-                            .unwrap_or(""),
-                    );
-                }
-                return Ok(resolved);
-            }
-            // The caller's Orbit log, when it remains, names the one
-            // generation that can own it.
-            let caller = caller.unwrap_or_default();
-            let origin = super::diagnostics::orbit_run_generation(caller);
-            failures.retain(|(id, _)| origin.as_ref().is_none_or(|origin| origin == id));
-            return Err(match failures.len() {
-                0 => failure(
-                    "unknown-caller",
-                    stale_caller(caller, origin.map(|id| (label(&id), live.contains(&id)))),
-                ),
-                1 => {
-                    let (id, error) = failures.swap_remove(0);
-                    refused(&id, error)
-                }
-                _ => {
-                    let (id, (_, detail)) = failures.swap_remove(0);
-                    unavailable(&id, detail)
-                }
-            });
-        }
-    };
-    let resolved = selected(generation);
-    if let Some(caller) = caller
-        && !validates_caller(&resolved.socket, caller, deadline)
-            .map_err(|error| unavailable(&resolved.generation, error.detail))?
-    {
-        return Err(unknown_caller());
-    }
-    Ok(resolved)
-}
-
-/// What an `unknown-caller` failure says of a caller, an `EON_TERMINAL`
-/// value, that no running window runs: its terminal and, when its Orbit log
-/// names it, the window it ran in and whether that window still runs.
-fn stale_caller(caller: &str, origin: Option<(String, bool)>) -> String {
-    let terminal = terminal_text(terminal_session(caller).unwrap_or(caller));
-    let place = match origin {
-        Some((window, false)) => format!(" of Eon window {window}, which has ended"),
-        Some((window, true)) => format!(" of Eon window {window}, which no longer runs it"),
-        None => ", which no running Eon window here runs".into(),
-    };
-    format!(
-        "EON_TERMINAL names terminal {terminal}{place}; a resumed or restored shell can keep an \
-         old value. Run `eon` from a live Eon terminal's own shell; a shell outside Eon carries \
-         neither EON_TERMINAL nor EON_TAB"
-    )
-}
-
-/// The generation in namespace `root` whose supervisor validates `caller`.
-/// Unlike `resolve_workspace`, an entry that names no generation does not
-/// stop the search: callers that report damaged entries themselves still
-/// find the caller's window beside them.
-pub(super) fn caller_generation(
-    root: &Path,
-    current: &str,
-    caller: &str,
-) -> Result<String, String> {
-    // Messages use EON-C23's active-build preference after discovery completes.
-    let window = runtime_window(root);
-    let deadline = Instant::now() + CONTROL_TIMEOUT;
-    let mut owners = Vec::new();
-    let mut live = Vec::new();
-    let mut failures = Vec::new();
-    for (id, path) in generation_candidates(root)? {
-        let Some(id) = id.to_str().filter(|id| valid_generation(id)) else {
-            continue;
-        };
-        if let Err(detail) = validate_private_directory(&path) {
-            failures.push((id.to_owned(), detail));
-            continue;
-        }
-        let socket = path.join("eon.sock");
-        let validated = probe_generation_runtime_until(&socket, deadline).and_then(|runtime| {
-            if runtime.generation == id {
-                validate_recorded_runtime(root, id, &runtime)?;
-                validates_caller(&socket, caller, deadline)
-            } else {
-                Err(EndpointFailure::new(
-                    EndpointFailureKind::Corrupt,
-                    format!("supervisor reports generation {}", runtime.generation),
-                ))
-            }
-        });
-        match validated {
-            Ok(true) => owners.push(id.to_owned()),
-            Ok(false) => {}
-            Err(error) if matches!(error.kind, EndpointFailureKind::Dead) => continue,
-            Err(error) => failures.push((id.to_owned(), error.detail)),
-        }
-        live.push(id.to_owned());
-    }
-    let preferred = preferred_window_generation(root, current, &live)
-        .ok()
-        .flatten()
-        .unwrap_or(current);
-    let label = |id: &str| {
-        window
-            .clone()
-            .unwrap_or_else(|| default_namespace_id(id, preferred))
-    };
-    match owners.as_slice() {
-        [owner] => Ok(owner.clone()),
-        [] => {
-            // As `resolve_workspace`: the caller's Orbit log narrows its owner.
-            let origin = super::diagnostics::orbit_run_generation(caller);
-            failures.retain(|(id, _)| origin.as_ref().is_none_or(|origin| origin == id));
-            Err(failures.into_iter().next().map_or_else(
-                || stale_caller(caller, origin.map(|id| (label(&id), live.contains(&id)))),
-                |(id, detail)| format!("Eon window {}: {detail}", label(&id)),
-            ))
-        }
-        _ => {
-            let mut windows: Vec<String> = owners.iter().map(|id| label(id)).collect();
-            windows.dedup();
-            Err(format!(
-                "more than one supervisor validates the calling terminal, in Eon window{} {}",
-                if windows.len() == 1 { "" } else { "s" },
-                windows.join(", ")
-            ))
-        }
-    }
-}
-
-fn unknown_caller() -> Failure {
-    failure(
-        "unknown-caller",
-        "the calling terminal is not live in this Eon runtime namespace; to address another window, clear EON_TERMINAL and EON_TAB, or run outside Eon",
-    )
-}
-
-/// Validates the private generation and its exact owner before control or routing.
-pub(super) fn probe_workspace_generation(
-    root: &Path,
-    generation: &str,
-    deadline: Instant,
-) -> Result<(), EndpointFailure> {
-    let socket = generation_directory(root, generation).join("eon.sock");
-    if !workspace_runtime_exists(root, generation)
-        .map_err(|detail| EndpointFailure::new(EndpointFailureKind::Corrupt, detail))?
-    {
-        return Err(super::control::missing_endpoint(&socket));
-    }
-    let runtime = probe_generation_runtime_until(&socket, deadline)?;
-    if runtime.generation != generation {
-        return Err(EndpointFailure::new(
-            EndpointFailureKind::Corrupt,
-            format!("supervisor reports generation {}", runtime.generation),
-        ));
-    }
-    validate_recorded_runtime(root, generation, &runtime)?;
-    Ok(())
-}
-
-fn validate_recorded_runtime(
-    root: &Path,
-    generation: &str,
-    info: &eon_workspace_protocol::v51::Runtime,
-) -> Result<(), EndpointFailure> {
-    let record = Identity::read(&generation_directory(root, generation))
-        .map_err(|detail| EndpointFailure::new(EndpointFailureKind::Corrupt, detail))?;
-    if record.is_some_and(|record| {
-        !record.matches(&info.generation, &info.created_build, &info.active_build)
-    }) {
-        return Err(EndpointFailure::new(
-            EndpointFailureKind::Corrupt,
-            "supervisor and committed identity disagree",
-        ));
-    }
-    Ok(())
-}
-
-fn workspace_runtime_exists(root: &Path, id: &str) -> Result<bool, String> {
-    Ok(private_directory_exists(root, "runtime directory")?
-        && private_directory_exists(&root.join("generations"), "generation directory")?
-        && private_directory_exists(
-            &generation_directory(root, id),
-            "generation runtime directory",
-        )?)
-}
-
-fn validates_caller(
-    socket: &Path,
-    caller: &str,
-    deadline: Instant,
-) -> Result<bool, EndpointFailure> {
-    match send_action_from_until(
-        socket,
-        Some(caller.into()),
-        Action::Workspace(WorkspaceAction::Inspect),
-        deadline,
-    )? {
-        ControlResponse::Workspace(Response::Snapshot(_)) => Ok(true),
-        ControlResponse::Workspace(Response::Failure(error)) if error.code == "unknown-caller" => {
-            Ok(false)
-        }
-        ControlResponse::Workspace(Response::Failure(error)) => Err(EndpointFailure::new(
-            EndpointFailureKind::Unreachable,
-            format!(
-                "supervisor rejected caller inspection: {}: {}",
-                error.code, error.detail
-            ),
-        )),
-        _ => Err(EndpointFailure::new(
-            EndpointFailureKind::Corrupt,
-            "supervisor returned the wrong result for caller inspection",
-        )),
-    }
-}
 
 fn generation_candidates(root: &Path) -> Result<Vec<(OsString, PathBuf)>, String> {
     generation_inventory(root)?.bounded(root)
@@ -937,7 +446,7 @@ impl InventoryInspection {
         }
     }
 
-    fn probe_deadline(self) -> Option<Instant> {
+    pub(super) fn probe_deadline(self) -> Option<Instant> {
         if !self.short_probes {
             return self.deadline;
         }
@@ -2997,13 +2506,18 @@ mod tests {
                     super::Identity::initial(id, other, None)
                         .publish(&dir)
                         .unwrap();
-                    Some(serve(&dir, mk(true, true)))
+                    let (r, l) = (mk(true, true), bind_private_socket(&dir.join("eon.sock")));
+                    Some(thread::spawn(move || drop(serve_replies(l, &[&r, &r]))))
                 }
                 _ => None,
             };
             let lock = supervisor_lock_path(&base, id);
             let rec =
                 super::inspect_generation(id, "previous", dir, &lock, "fixture", true, false, None);
+            if case == "mismatch" {
+                let err = super::discovery::probe_verified_generation(&base, id, None).unwrap_err();
+                assert!(err.detail.contains("disagree"));
+            }
             server.into_iter().for_each(|s| s.join().unwrap());
             drop(busy_hold);
             assert!(term_sock.is_none_or(|t| t.accept().unwrap_err().kind() == WouldBlock));

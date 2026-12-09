@@ -18129,6 +18129,11 @@ fn bulk_stops_end_the_callers_window_last_when_an_older_build_owns_it() {
         &["window", "stop", "all", "--json"],
         &["quit", "--all", "--json"],
     ];
+    let run = |a: &[&str], t: Option<&str>| {
+        let mut c = quit_command(&root);
+        let _ = t.map(|t| c.env("EON_TERMINAL", t));
+        c.args(a).stdin(Stdio::null()).output().unwrap()
+    };
     for (round, args) in rounds.into_iter().enumerate() {
         let stops = Arc::new(Mutex::new(Vec::new()));
         // Listed first: the caller's own window, then another one.
@@ -18142,22 +18147,12 @@ fn bulk_stops_end_the_callers_window_last_when_an_older_build_owns_it() {
             owning_supervisor(&windows.join(&live), &independent, None, &stops),
         ];
         // A terminal that no supervisor validates is refused: no guess.
-        let unknown = quit_command(&root)
-            .args(args)
-            .env("EON_TERMINAL", "unknown-caller")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+        let unknown = run(args, Some("unknown-caller"));
         assert_eq!(unknown.status.code(), Some(3), "{args:?}: {unknown:?}");
         let refused: serde_json::Value = serde_json::from_slice(&unknown.stdout).unwrap();
         assert_eq!(refused["error"]["code"], "unknown-caller", "{refused}");
         assert!(stops.lock().unwrap().is_empty());
-        let output = quit_command(&root)
-            .args(args)
-            .env("EON_TERMINAL", "old-caller")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+        let output = run(args, Some("old-caller"));
         assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
         let results = collection(&output, "windows");
         let ids: Vec<&str> = results
@@ -18188,6 +18183,16 @@ fn bulk_stops_end_the_callers_window_last_when_an_older_build_owns_it() {
             wait_for_generation_removal(&current);
         }
     }
+    fs::remove_dir(runtime.join("generations/bad")).unwrap();
+    let (stops, dup) = (Arc::new(Mutex::new(Vec::new())), Some(("dup", &snapshot)));
+    let dups =
+        [11u8, 12].map(|n| owning_supervisor(&runtime, &format!("g1-{n:032x}"), dup, &stops));
+    fs::write(runtime.join("generations/z-bad"), "").unwrap();
+    let ambig = run(&["session", "--json"], Some("dup"));
+    assert_eq!(ambig.status.code(), Some(4), "{ambig:?}");
+    assert!(stdout(&ambig).contains("more than one supervisor validates the caller"));
+    run(&["window", "stop", "all", "--json"], None);
+    dups.into_iter().for_each(|s| s.join().unwrap());
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -18537,10 +18542,18 @@ fn window_reload_reports_acceptance_with_unconfirmed_effects_or_refusal() {
             (runtime.clone(), &lifetime[..])
         };
         let listener = generation_listener(&owner, &id);
-        if old_marker {
-            fs::write(owner.join("rune-preview"), "").unwrap();
-        }
         let target = root.join("new-venus");
+        let run = |a: &[&str]| {
+            let mut c = quit_command(&root);
+            c.env("EON_VENUS", &target).args(a).output().unwrap()
+        };
+        let build = old_marker.then(|| {
+            fs::write(owner.join("rune-preview"), "").unwrap();
+            let v = run(&["versions"]);
+            let cur = stdout(&v).split_whitespace().nth(2).unwrap().to_owned();
+            record_window_identity(&owner, &id, &cur, &cur, None);
+            cur
+        });
         let requested = target.clone();
         let generation = id.clone();
         let server = thread::spawn(move || {
@@ -18571,6 +18584,9 @@ fn window_reload_reports_acceptance_with_unconfirmed_effects_or_refusal() {
                     action => panic!("unexpected window action: {action:?}"),
                 };
                 let mut info = previous_runtime(&id);
+                if let Some(b) = &build {
+                    (info.created_build, info.active_build) = (b.clone(), b.clone());
+                }
                 // A supervisor can accept a reload while leaving the presenting path unchanged.
                 info.venus = Some(requested.to_str().unwrap().into());
                 let response = if reload && refuse {
@@ -18589,25 +18605,21 @@ fn window_reload_reports_acceptance_with_unconfirmed_effects_or_refusal() {
                 }
             }
         });
-        let command = || {
-            let mut command = eon_command(Path::new(env!("CARGO_BIN_EXE_eon")));
-            command
-                .env("EON_RUNTIME_DIR", &runtime)
-                .env_remove("EON_WINDOW_RUNTIME_DIR")
-                .env_remove("EON_TERMINAL")
-                .env("EON_VENUS", &target);
-            command
-        };
-        let listed = command().args(["window", "ls", "--json"]).output().unwrap();
+        let listed = run(&["window", "ls", "--json"]);
         assert!(listed.status.success(), "{listed:?}");
         let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
         assert_eq!(listed["windows"][0]["venus"], target.to_str().unwrap());
-        let mut reload = command();
-        reload.args(["window", "reload", prefix]);
-        if json {
-            reload.arg("--json");
+        let rj = ["window", "reload", prefix, "--json"];
+        if old_marker {
+            let bad = owner.join(format!("generations/g1-{:032x}", 1));
+            fs::DirBuilder::new().mode(0o700).create(&bad).unwrap();
+            fs::write(bad.join("identity"), "corrupt").unwrap();
+            fs::set_permissions(bad.join("identity"), fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(run(&rj).status.code(), Some(4));
+            fs::remove_dir_all(&bad).unwrap();
+            fs::write(owner.join("generations/damaged"), "x").unwrap();
         }
-        let output = reload.output().unwrap();
+        let output = run(if json { &rj } else { &rj[..3] });
         assert_eq!(
             output.status.code(),
             Some(if refuse { 4 } else { 0 }),
@@ -18643,12 +18655,13 @@ fn window_reload_reports_acceptance_with_unconfirmed_effects_or_refusal() {
                 })
             );
         } else {
-            let answer = String::from_utf8(output.stdout).unwrap();
-            assert!(
-                answer.starts_with("Reload accepted for window "),
-                "{answer}"
+            let answer = stdout(&output);
+            let s = listed["windows"][0]["short_id"].as_str().unwrap();
+            let want = format!(
+                "Reload accepted for window {s}; presenting Venus {}",
+                target.display()
             );
-            assert!(answer.contains(&format!("presenting Venus {}", target.display())));
+            assert_eq!(answer.lines().next(), Some(want.as_str()));
             assert!(
                 answer.contains("does not confirm replacement or config rereading"),
                 "{answer}"
@@ -18659,16 +18672,24 @@ fn window_reload_reports_acceptance_with_unconfirmed_effects_or_refusal() {
             );
         }
         server.join().unwrap();
+        if old_marker {
+            fs::remove_dir_all(owner.join("generations").join(&generation)).unwrap();
+            assert_eq!(run(&rj).status.code(), Some(4));
+        }
         fs::remove_dir_all(root).unwrap();
     }
+}
+
+fn reply_runtime(mut s: UnixStream, info: Runtime) {
+    let b = encode_lifecycle_response(&LifecycleResponse::Runtime(info)).unwrap();
+    s.write_all(&b).unwrap();
 }
 
 /// What a fake supervisor of generation `id` from another build reports.
 #[test]
 fn window_reload_reports_an_ended_independent_target_as_json() {
     let root = temporary_directory();
-    let runtime = root.join("r");
-    let windows = runtime.join("w");
+    let (runtime, windows) = (root.join("r"), root.join("r/w"));
     fs::create_dir_all(&windows).unwrap();
     for directory in [&runtime, &windows] {
         fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
@@ -18676,29 +18697,36 @@ fn window_reload_reports_an_ended_independent_target_as_json() {
     let id = format!("g1-{:032x}", 17);
     let owner = windows.join("abcd3000");
     let listener = generation_listener(&owner, &id);
+    let (o, g) = (owner.clone(), id.clone());
     let server = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         read_request(&mut stream);
         drop(listener);
-        fs::remove_dir_all(owner.join("generations").join(&id)).unwrap();
-        stream
-            .write_all(
-                &encode_lifecycle_response(&LifecycleResponse::Runtime(previous_runtime(&id)))
-                    .unwrap(),
-            )
-            .unwrap();
+        fs::remove_dir_all(o.join("generations").join(&g)).unwrap();
+        reply_runtime(stream, previous_runtime(&g));
     });
-    let output = eon_command(Path::new(env!("CARGO_BIN_EXE_eon")))
-        .args(["window", "reload", "abcd", "--json"])
-        .env("EON_RUNTIME_DIR", &runtime)
-        .env_remove("EON_WINDOW_RUNTIME_DIR")
-        .env_remove("EON_TERMINAL")
-        .output()
-        .unwrap();
+    let args = ["window", "reload", "abcd", "--json"];
+    let run = || quit_command(&root).args(args).output().unwrap();
+    let output = run();
     server.join().unwrap();
     assert_eq!(output.status.code(), Some(3), "{output:?}");
     let failure: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(failure["error"]["code"], "stale-target");
+    let ml = generation_listener(&owner, &id);
+    record_window_identity(&owner, &id, OTHER_BUILD, OTHER_BUILD, None);
+    let mserver = thread::spawn(move || {
+        for i in 0..3 {
+            let (mut s, _) = ml.accept().unwrap();
+            let a = decode_request(&read_request(&mut s)).unwrap().action;
+            let mut info = previous_runtime(&id);
+            if i == 2 && matches!(a, ProtocolAction::Workspace(Action::InspectRuntime)) {
+                info.active_build = id.clone();
+            }
+            reply_runtime(s, info);
+        }
+    });
+    assert_eq!(run().status.code(), Some(4));
+    mserver.join().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -20182,29 +20210,29 @@ fn namespace_only_routing_validates_the_generation_before_running_its_build() {
     recording_eon(&recorded, &log);
     let generation = namespace.join("generations").join(&id);
     record_window_identity(&namespace, &id, OTHER_BUILD, OTHER_BUILD, Some(&recorded));
-    let run = || {
-        eon_command(Path::new(env!("CARGO_BIN_EXE_eon")))
-            .args(["session", "--json"])
-            .env("EON_RUNTIME_DIR", &runtime)
+    let run = |args: &[&str]| {
+        quit_command(&root)
+            .args(args)
             .env("EON_WINDOW_RUNTIME_DIR", &namespace)
-            .env_remove("EON_TERMINAL")
             .env_remove("EON_ROUTED")
             .stdin(Stdio::null())
             .output()
             .unwrap()
     };
-    let routed = run();
+    let routed = run(&["session", "--json"]);
     assert_eq!(routed.status.code(), Some(7), "{routed:?}");
     assert_eq!(routed.stdout, b"routed\n");
     assert_eq!(routed.stderr, b"routed-error\n");
     fs::remove_file(&log).unwrap();
     fs::set_permissions(&generation, fs::Permissions::from_mode(0o777)).unwrap();
-    let refused = run();
+    let refused = run(&["session", "--json"]);
     assert_eq!(refused.status.code(), Some(4), "{refused:?}");
     assert!(
         !log.exists(),
         "an unsafe generation ran its recorded executable"
     );
+    let r = run(&["window", "reload", "abcd1000", "--json"]);
+    assert_eq!((r.status.code(), log.exists()), (Some(4), false), "{r:?}");
     fs::set_permissions(&generation, fs::Permissions::from_mode(0o700)).unwrap();
     let other = format!("g1-{:032x}", 22);
     let other_server = other_eonw_supervisor(&namespace, &other, &done, VERSION - 2);
@@ -20216,7 +20244,7 @@ fn namespace_only_routing_validates_the_generation_before_running_its_build() {
         OTHER_BUILD,
         Some(&recorded),
     );
-    let ambiguous = run();
+    let ambiguous = run(&["session", "--json"]);
     assert_eq!(ambiguous.status.code(), Some(1), "{ambiguous:?}");
     let failure: serde_json::Value = serde_json::from_slice(&ambiguous.stdout).unwrap();
     assert_eq!(failure["error"]["code"], "ambiguous-window");
@@ -20292,6 +20320,8 @@ fn a_stale_eon_terminal_names_its_terminal_and_window() {
             &compatible[3..]
         ),
     );
+    let q = eon(&["quit", "--all", "--json"], "terminal-4.r2");
+    assert_eq!((q.status.code(), log.exists()), (Some(3), false), "{q:?}");
     // Its log places it in the window of another EONW: that build runs it.
     let routed = eon(&["session", "--json"], "terminal-4.r2");
     assert_eq!(routed.status.code(), Some(7), "{routed:?}");
@@ -20299,12 +20329,29 @@ fn a_stale_eon_terminal_names_its_terminal_and_window() {
         fs::read_to_string(&log).unwrap(),
         format!("session --json|{id}|terminal-4.r2|\n")
     );
+    let vanish = |n: u8| {
+        let id = format!("g1-{n:032x}");
+        let sock = runtime.join(format!("generations/{id}/eon.sock"));
+        let l = generation_listener(&runtime, &id);
+        let t = thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            read_request(&mut c);
+            fs::remove_file(sock).unwrap();
+            reply_runtime(c, previous_runtime(&id));
+        });
+        let r = eon(&["session", "--json"], "terminal-9.r9");
+        t.join().unwrap();
+        r
+    };
+    fs::remove_file(&log).unwrap();
+    assert_eq!((vanish(25).status.code(), log.exists()), (Some(4), false));
 
     end_older_supervisors(
         &done,
         &[runtime.join("generations").join(&id).join("eon.sock")],
         vec![server],
     );
+    assert_eq!(vanish(26).status.code(), Some(4));
     let stopped = routed_eon(
         &runtime,
         &state,

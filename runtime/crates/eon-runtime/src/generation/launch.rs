@@ -1,11 +1,12 @@
 //! Namespace arbitration; lifecycle ownership remains with the selected lifetime.
 use super::{
-    Identity, MAX_GENERATIONS, cleanup_metadata, generation_candidates, generation_directory,
-    generation_inventory, preferred_generation, valid_generation,
+    Identity, MAX_GENERATIONS, cleanup_metadata, discovery::probe_verified_generation,
+    generation_candidates, generation_directory, generation_inventory, preferred_generation,
+    valid_generation,
 };
 use crate::{
     cli::Inputs,
-    control::{EndpointFailureKind, probe_generation_runtime},
+    control::EndpointFailureKind,
     supervisor::{
         LifecycleLock, lock_supervisor_lifecycle, prepare_runtime, request_id,
         supervisor_lock_path, try_lock_supervisor_lifecycle, validate_private_directory,
@@ -131,25 +132,12 @@ impl NamespaceLock {
         }
         let mut live = Vec::new();
         for id in &matches {
-            let runtime = generation_directory(&self.root, id);
-            let identity = Identity::read(&runtime)?;
-            match probe_generation_runtime(&runtime.join("eon.sock")) {
-                Ok(info) => {
-                    if info.generation != *id
-                        || info.active_build != build
-                        || identity.as_ref().is_some_and(|record| {
-                            !record.matches(
-                                &info.generation,
-                                &info.created_build,
-                                &info.active_build,
-                            )
-                        })
-                    {
-                        return Err(format!(
-                            "supervisor and identity disagree for lifetime {id}"
-                        ));
-                    }
-                    live.push(id.clone());
+            match probe_verified_generation(&self.root, id, None) {
+                Ok(info) if info.active_build == build => live.push(id.clone()),
+                Ok(_) => {
+                    return Err(format!(
+                        "supervisor and identity disagree for lifetime {id}"
+                    ));
                 }
                 Err(error) if error.kind == EndpointFailureKind::Dead => {}
                 Err(error)

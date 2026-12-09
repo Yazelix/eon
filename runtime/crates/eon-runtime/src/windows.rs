@@ -3,12 +3,12 @@ use super::{
     control::{Error, Format, failure, report_failure, stdout_intact, write_stdout},
     generation::{
         Ask, DELEGATION_MARKER, GenerationRecord, InventoryInspection, ROUTE_MARKER,
-        WorkspaceTarget, attach_generation, caller_generation, current_generation,
-        delegated_elsewhere, delegated_generation, generation_directory, generation_running,
-        preferred_window_generation, private_directory_exists, probe_workspace_generation,
-        resolve_workspace, route, routed_generation, running_generations,
-        running_generations_until, stop_generation, stop_generations, valid_generation,
-        window_cells, window_generation, window_json,
+        ResolutionPolicy, WorkspaceTarget, attach_generation, caller_generation,
+        current_generation, delegated_elsewhere, delegated_generation, generation_directory,
+        generation_running, preferred_window_generation, private_directory_exists,
+        resolve_or_route_window_generation, resolve_workspace, routed_generation,
+        running_generations, running_generations_until, stop_generation, stop_generations,
+        valid_generation, window_cells, window_generation, window_json,
     },
     platform::socket_path_fits,
     supervisor::{
@@ -901,63 +901,18 @@ pub(super) fn reload_window(
     json: bool,
     arguments: &[OsString],
 ) -> Result<i32, Error> {
-    use super::control::{CONTROL_TIMEOUT, ControlResponse, EndpointFailureKind, send_action};
+    use super::control::{ControlResponse, EndpointFailureKind, send_action};
     use eon_workspace_protocol::v51::{Action, LifecycleResponse, WorkspaceAction};
-    let argument = window_id_argument(argument)?;
-    let inspection = InventoryInspection::workspace(None);
-    let (window, shown) = match select_routed_window(inputs, argument, inspection) {
-        Ok(selected) => selected,
-        Err(error) => return Ok(report_failure(&error, json)?),
+    let target = WorkspaceTarget {
+        window: Some(window_id_argument(argument)?.into()),
+        command: arguments.to_vec(),
+        deadline: None,
     };
-    let base = base_runtime_directory("eon");
-    let (root, generation, window) = match window {
-        Window::Default(generation) | Window::Other(generation) => (base, generation, None),
-        Window::Independent { root, id } => {
-            let generation = match routed_generation(&root, None) {
-                Ok(Some(generation)) => generation,
-                Ok(None) => match window_generation(inputs, &id, &root) {
-                    Ok(generation) => generation,
-                    Err(error) => {
-                        let code = if running_generations(inputs, &root, false)
-                            .is_ok_and(|records| records.is_empty())
-                        {
-                            "stale-target"
-                        } else {
-                            "supervisor-unavailable"
-                        };
-                        return Ok(report_failure(&failure(code, error.message), json)?);
-                    }
-                },
-                Err(error) => return Ok(report_failure(&error, json)?),
-            };
-            (root, generation, Some(id))
-        }
-    };
-    if let Err(error) = routed_generation(&root, Some(&generation)) {
-        return Ok(report_failure(&error, json)?);
-    }
-    if let Err(error) =
-        probe_workspace_generation(&root, &generation, Instant::now() + CONTROL_TIMEOUT)
-    {
-        let routed = (error.kind == EndpointFailureKind::Incompatible)
-            .then(|| route(&root, &generation, arguments))
-            .flatten();
-        let detail = match routed {
-            Some(reason) => format!("{}; {reason}", error.detail),
-            None => error.detail,
+    let resolved =
+        match resolve_or_route_window_generation(inputs, target, None, ResolutionPolicy::Reload) {
+            Ok(resolved) => resolved,
+            Err(error) => return Ok(report_failure(&error, json)?),
         };
-        return Ok(report_failure(
-            &failure(
-                if error.kind == EndpointFailureKind::Dead {
-                    "stale-target"
-                } else {
-                    "supervisor-unavailable"
-                },
-                format!("Eon window {shown} (generation {generation}): {detail}"),
-            ),
-            json,
-        )?);
-    }
     let [eonw, orbs, orbf] = *inputs
         .presentation_protocols
         .as_ref()
@@ -967,38 +922,30 @@ pub(super) fn reload_window(
         .to_str()
         .ok_or_else(|| Error::usage("Venus path is not UTF-8"))?
         .to_owned();
-    let socket = generation_directory(&root, &generation).join("eon.sock");
-    let response = match send_action(
-        &socket,
-        Action::Workspace(WorkspaceAction::ReloadPresentation {
-            venus,
-            eonw,
-            orbs,
-            orbf,
-        }),
-    ) {
+    let action = Action::Workspace(WorkspaceAction::ReloadPresentation {
+        venus,
+        eonw,
+        orbs,
+        orbf,
+    });
+    let response = match send_action(&resolved.socket, action) {
         Ok(response) => response,
         Err(error) => {
-            return Ok(report_failure(
-                &failure(
-                    if error.kind == EndpointFailureKind::Dead {
-                        "stale-target"
-                    } else {
-                        "supervisor-unavailable"
-                    },
-                    error.detail,
-                ),
-                json,
-            )?);
+            let code = if error.kind == EndpointFailureKind::Dead {
+                "stale-target"
+            } else {
+                "supervisor-unavailable"
+            };
+            return Ok(report_failure(&failure(code, error.detail), json)?);
         }
     };
     match response {
         ControlResponse::Lifecycle(LifecycleResponse::Runtime(runtime))
-            if runtime.generation == generation =>
+            if runtime.generation == resolved.generation =>
         {
             if json {
                 write_stdout(json_line(&object! {
-                    schema_version: 1, window: canonical_window_id(window.as_deref(), &generation),
+                    schema_version: 1, window: canonical_window_id(resolved.window.as_deref(), &resolved.generation),
                     generation: &runtime.generation, venus: &runtime.venus,
                     accepted: true, replaced: (), config_reloaded: (),
                 }))?;
@@ -1006,7 +953,7 @@ pub(super) fn reload_window(
                 write_stdout(format!(
                     "Reload accepted for window {}; presenting Venus {}\n\
                      This reply does not confirm replacement or config rereading. Older supervisors may skip same-path reloads; those windows need a fresh window to reread config.\n",
-                    terminal_text(&shown),
+                    terminal_text(&resolved.shown),
                     terminal_text(runtime.venus.as_deref().unwrap_or("unavailable"))
                 ))?;
             }

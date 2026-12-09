@@ -12,6 +12,7 @@ use super::{
     events::Projection,
     generation::{
         Identity, cleanup_metadata, current_generation, generation_directory, record_launcher,
+        verify_runtime_identity,
     },
     managed_environment::{self, PopupCommand, TerminalAccess, nonempty_environment_path},
     notification, pair, platform, quota,
@@ -119,32 +120,25 @@ pub(super) fn probe_supervisor(
     socket: &Path,
     generation: &str,
 ) -> Result<(LaunchMode, SocketIdentity), EndpointFailure> {
-    let identity = socket_identity(socket)
-        .map_err(|detail| EndpointFailure::new(EndpointFailureKind::Corrupt, detail))?
-        .ok_or_else(|| {
-            EndpointFailure::new(
-                EndpointFailureKind::Dead,
-                format!("endpoint {} is missing", socket.display()),
-            )
-        })?;
+    let corrupt = |detail: String| EndpointFailure::new(EndpointFailureKind::Corrupt, detail);
+    let identity = socket_identity(socket).map_err(corrupt)?.ok_or_else(|| {
+        EndpointFailure::new(
+            EndpointFailureKind::Dead,
+            format!("endpoint {} is missing", socket.display()),
+        )
+    })?;
     let result = (|| {
         let info = probe_presentable_runtime(socket)?;
-        validate_runtime(inputs, &info, generation)
-            .map_err(|detail| EndpointFailure::new(EndpointFailureKind::Corrupt, detail))?;
-        if let Some(record) = Identity::read(socket.parent().ok_or_else(|| {
-            EndpointFailure::new(
-                EndpointFailureKind::Corrupt,
-                "supervisor endpoint has no runtime directory",
-            )
-        })?)
-        .map_err(|detail| EndpointFailure::new(EndpointFailureKind::Corrupt, detail))?
-            && !record.matches(&info.generation, &info.created_build, &info.active_build)
-        {
-            return Err(EndpointFailure::new(
-                EndpointFailureKind::Corrupt,
-                "supervisor and committed identity disagree",
-            ));
-        }
+        validate_runtime(inputs, &info, generation).map_err(corrupt)?;
+        let dir = socket
+            .parent()
+            .ok_or_else(|| corrupt("supervisor endpoint has no runtime directory".into()))?;
+        let record = Identity::read(dir).map_err(corrupt)?;
+        verify_runtime_identity(
+            generation,
+            (&info.generation, &info.created_build, &info.active_build),
+            record.as_ref(),
+        )?;
         if !info.attach.available {
             // Bootstrap and teardown keep lifecycle ownership until presentation can resume.
             return Err(EndpointFailure::new(
@@ -154,10 +148,7 @@ pub(super) fn probe_supervisor(
         }
         probe_launch_mode(socket)
     })();
-    if socket_identity(socket)
-        .map_err(|detail| EndpointFailure::new(EndpointFailureKind::Corrupt, detail))?
-        != Some(identity)
-    {
+    if socket_identity(socket).map_err(corrupt)? != Some(identity) {
         return Err(EndpointFailure::new(
             EndpointFailureKind::Dead,
             "supervisor endpoint changed while it was being validated",
@@ -13259,6 +13250,7 @@ rows = 30
                 generation: ADMISSION_GENERATION.into(),
                 window: None,
                 label: "default".into(),
+                shown: "default".into(),
                 socket: eon_sock.clone(),
             };
             let edit2 = std::thread::spawn(move || {
