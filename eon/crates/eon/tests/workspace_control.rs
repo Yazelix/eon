@@ -9232,53 +9232,66 @@ fn invalid_presentation_configuration_precedes_supervisor_generation_and_childre
 
 #[test]
 fn fresh_window_prints_each_configuration_warning_once() {
-    let root = temporary_directory();
-    let (runtime, config, state) = (root.join("rt"), root.join("cfg"), root.join("state"));
-    let (stop, orbit, venus) = (root.join("stop"), root.join("orbit"), root.join("venus"));
-    let path = config.join("config.toml");
-    fs::create_dir(&config).unwrap();
+    let window = PairWindow::new();
+    let path = window.config.join("config.toml");
     fs::write(
         &path,
         "[terminal]\nfont_fallbacks = []\nfuture_border_width = 2\n[anima]\nenabled = false\n",
     )
     .unwrap();
-    managed_orbit_executable(&orbit);
-    persistent_venus_executable(&venus);
-    let mut supervisor = TestProcess {
-        child: eon_command(Path::new(env!("CARGO_BIN_EXE_eon")))
-            .env("EON_RUNTIME_DIR", &runtime)
-            .env("EON_CONFIG_HOME", &config)
-            .env("XDG_STATE_HOME", &state)
-            .env("EON_ORBIT", &orbit)
-            .env("EON_VENUS", &venus)
-            .env("EON_TEST_STOP", &stop)
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(fs::File::create(root.join("err")).unwrap()))
-            .spawn()
-            .unwrap(),
-        stop: stop.clone(),
-    };
-    wait_for(&generation_runtime(&runtime).join("eon.sock"));
-    fs::write(&stop, "").unwrap();
-    wait_for_successful_exit(&mut supervisor.child);
+    detached_venus_executable(&window.root.join("venus"));
+    let err = window.root.join("err");
+    let mut command = window.command_with_arguments(&[]);
+    command.stderr(Stdio::from(fs::File::create(&err).unwrap()));
+    let mut supervisor = window.start_ready(command);
+    wait_for_snapshot(&window.control(), "t1 committed with pane", |snapshot| {
+        pending_pair(snapshot).is_none()
+            && snapshot
+                .tabs
+                .first()
+                .is_some_and(|tab| tab.panes().next().is_some())
+    });
     let warn = format!(
         "eon: ignoring unknown setting terminal.future_border_width in {}",
         path.display()
     );
-    let stderr = fs::read_to_string(root.join("err")).unwrap();
-    let log_path = fs::read_dir(state.join("eon/logs"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| p.is_file())
+    let assert_once = |stage: &str| {
+        let stderr = fs::read_to_string(&err).unwrap();
+        let log = window.logs();
+        assert_eq!(
+            stderr.lines().filter(|l| *l == warn).count(),
+            1,
+            "{stage} stderr:\n{stderr}"
+        );
+        assert_eq!(
+            log.lines().filter(|l| l.ends_with(&warn)).count(),
+            1,
+            "{stage} log:\n{log}"
+        );
+    };
+    assert_once("before visits");
+    let mut expected = Vec::new();
+    for name in ["a", "b"] {
+        let dir = window.root.join(name);
+        fs::create_dir(&dir).unwrap();
+        let output = window.eon(&["tab", "directory", "t1", "--", dir.to_str().unwrap()]);
+        assert!(output.status.success(), "{output:?}");
+        expected.push(format!("add -- {}", dir.display()));
+        poll_until("zoxide visits", WAIT, |_| {
+            let seen: Vec<_> = window
+                .visits()
+                .into_iter()
+                .filter(|line| line.starts_with("add"))
+                .collect();
+            (seen == expected)
+                .then_some(())
+                .ok_or_else(|| format!("{seen:?}"))
+        })
         .unwrap();
-    let log = fs::read_to_string(log_path).unwrap();
-    assert_eq!(stderr.lines().filter(|l| *l == warn).count(), 1, "{stderr}");
-    assert_eq!(
-        log.lines().filter(|l| l.ends_with(&warn)).count(),
-        1,
-        "{log}"
-    );
-    fs::remove_dir_all(root).unwrap();
+    }
+    fs::write(&window.stop, "").unwrap();
+    wait_for_successful_exit(&mut supervisor.child);
+    assert_once("after exit");
 }
 
 #[test]

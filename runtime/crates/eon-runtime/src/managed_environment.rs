@@ -1593,9 +1593,9 @@ fn environment_editor(
 pub(crate) fn zoxide_enabled(
     root: &Path,
     defaults: &Defaults,
-    log: Option<&DiagnosticLog>,
+    log: &DiagnosticLog,
 ) -> Result<bool, String> {
-    Ok(read_shell_config(root, defaults, log)?.zoxide)
+    Ok(read_shell_config(root, defaults, Some(log))?.zoxide)
 }
 
 fn resolve_animation(

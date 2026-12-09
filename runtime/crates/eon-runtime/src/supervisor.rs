@@ -3592,7 +3592,7 @@ fn record_visit(
     let Some(session_bin) = &inputs.managed.shell_bin else {
         return log.record("Zoxide visit skipped: this Eon has no packaged Zoxide");
     };
-    match managed_environment::zoxide_enabled(config, &inputs.defaults, None) {
+    match managed_environment::zoxide_enabled(config, &inputs.defaults, log) {
         Ok(true) => {}
         Ok(false) => return,
         Err(error) => return log.record(&format!("Zoxide visit skipped: {error}")),
