@@ -1764,6 +1764,10 @@ fn a_link_result_stays_newer_than_a_notice_shown_again_after_the_slow_notice() {
     use eon_workspace_protocol::v51::Response;
 
     let snapshot = quit_snapshot();
+    let (t0, hold) = (Instant::now(), crate::model::SLOW_NOTICE_HOLD);
+    let clear = |m: &mut WorkspaceModel, s: &Snapshot| {
+        let _ = [Duration::ZERO, hold].map(|d| m.apply_at(Response::Snapshot(s.clone()), t0 + d));
+    };
     let mut model = WorkspaceModel::default();
     model.apply(Response::Snapshot(snapshot.clone()));
     model.reject_action("refused");
@@ -1791,7 +1795,7 @@ fn a_link_result_stays_newer_than_a_notice_shown_again_after_the_slow_notice() {
     );
     assert!(model.mark_slow());
     assert!(!link_first(&links, &model), "the slow notice is newer");
-    model.apply(Response::Snapshot(snapshot.clone()));
+    clear(&mut model, &snapshot);
     assert_eq!(model.notice(), Some("refused"));
     assert!(
         link_first(&links, &model),
@@ -1800,13 +1804,26 @@ fn a_link_result_stays_newer_than_a_notice_shown_again_after_the_slow_notice() {
 
     assert!(model.mark_slow());
     result(&mut links, &model);
-    model.apply(Response::Snapshot(snapshot.clone()));
+    clear(&mut model, &snapshot);
     assert!(
         link_first(&links, &model),
         "so is a result that came while the slow notice showed"
     );
     model.reject_action("later");
     assert!(!link_first(&links, &model), "a later notice outranks it");
+    let mut reg = crate::model::tests::quota_snapshot();
+    reg.workspaces[0].registration_error = crate::model::tests::reg_error("bad");
+    model.apply(Response::Snapshot(reg.clone()));
+    result(&mut links, &model);
+    reg.active_tab = "t2".into();
+    model.apply(Response::Snapshot(reg.clone()));
+    assert!(model.notice() == Some("Eon reg: bad") && !link_first(&links, &model));
+    result(&mut links, &model);
+    model.reject_action("refused");
+    assert!(model.mark_slow());
+    reg.active_tab = "t1".into();
+    clear(&mut model, &reg);
+    assert!(model.notice() == Some("Eon reg: bad") && link_first(&links, &model));
 }
 
 #[test]

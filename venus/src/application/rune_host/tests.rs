@@ -6146,3 +6146,64 @@ fn accessibility_acts_only_on_the_open_dialog() {
         assert_eq!(state(app).0, [false; 5]);
     }
 }
+
+#[test]
+fn slow_notice_wiring_holds_through_answer_and_clears_after_hold() {
+    use crate::{accessibility::tests::StatusAlerts, model::SLOW_NOTICE};
+    use WorkspaceEvent::{PopupHidden, Slow};
+    // Timing counts from when the UI thread applies the event; if coalescing drops a snapshot
+    // that would start the hold, the next applied completed-exchange snapshot starts it.
+    let (mut t, ms, mut host) = (Instant::now(), Duration::from_millis, busy_host(|| {}));
+    host.apply_geometry(NATIVE);
+    host.app.initial_scale_pending = false;
+    let mut snap = host.app.workspace_model.snapshot().unwrap().clone();
+    let mut rt = rune::Runtime::new(host, view, (960.0, 600.0), rune::Env::new(true, 1.0));
+    let mut link = activate_a11y(&mut rt);
+    rt.frame(0.0);
+    let mut tree = accesskit_consumer::Tree::new(link.service(&mut rt, "Venus").unwrap(), true);
+    let mut a = StatusAlerts::default();
+    let mut step = |rt: &mut rune::Runtime<Host>, draw: bool, w: [usize; 3]| {
+        if draw {
+            let r = prepare(&mut rt.state);
+            present(&mut rt.state, r);
+        }
+        rt.invalidate();
+        rt.frame(0.0);
+        if let Some(u) = link.service(rt, "Venus") {
+            tree.update_and_process_changes(u, &mut a);
+        }
+        assert!(rt.state.app.workspace_model.notice() == (w[0] > w[2]).then_some(SLOW_NOTICE));
+        assert_eq!(a.0, w);
+    };
+    let ev = |rt: &mut rune::Runtime<Host>, e, at| rt.state.app.handle_workspace_at(e, at);
+    ev(&mut rt, Slow, t);
+    step(&mut rt, true, [1, 0, 0]);
+    ev(&mut rt, PopupHidden(snap.clone()), t + ms(100));
+    snap.tabs.push(snap.tabs[0].clone());
+    snap.tabs[1].id = "t2".into();
+    snap.active_tab = "t2".into();
+    t += ms(4_000);
+    ev(&mut rt, snapshot_event(snap.clone()), t);
+    step(&mut rt, false, [1, 0, 0]);
+    step(&mut rt, true, [1, 0, 0]);
+    for dt in [2_150, 4_400, 3_200, 4_500] {
+        if dt > 3_000 {
+            ev(&mut rt, Slow, t);
+        }
+        t += ms(dt);
+        snap.tabs[1].columns[0].panes[0].label.push('!');
+        ev(&mut rt, snapshot_event(snap.clone()), t);
+        step(&mut rt, true, [1, 0, 0]);
+    }
+    ev(&mut rt, snapshot_event(snap.clone()), t + ms(4_999));
+    ev(&mut rt, PopupHidden(snap.clone()), t + ms(5_500));
+    step(&mut rt, true, [1, 0, 0]);
+    ev(&mut rt, snapshot_event(snap.clone()), t + ms(5_000));
+    step(&mut rt, true, [1, 0, 1]);
+    t += ms(8_000);
+    ev(&mut rt, Slow, t);
+    step(&mut rt, true, [2, 0, 1]);
+    ev(&mut rt, snapshot_event(snap.clone()), t);
+    ev(&mut rt, snapshot_event(snap), t + ms(5_000));
+    step(&mut rt, true, [2, 0, 2]);
+}

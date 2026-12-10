@@ -57,13 +57,11 @@ pub struct Transport {
 }
 
 /// One complete result from the Eon-owned workspace request boundary.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the transport delivers the complete response by value"
-)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorkspaceEvent {
     Response(WorkspaceResponse),
+    /// A synthetic snapshot patched after a popup-hide event; neither arms nor clears slow hold.
+    PopupHidden(workspace::Snapshot),
     /// Follows the snapshot that still displays the now-closed popup.
     PopupClosed(u64),
     PopupCloseInspected(u64),
@@ -125,11 +123,11 @@ impl From<WorkspaceAction> for Outgoing {
 type WorkerItem = (Outgoing, Option<u64>);
 
 /// The fallback refresh; an event the subscription reads refreshes at once.
-const WORKSPACE_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
+pub(crate) const WORKSPACE_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
 /// How long a request waits before the window says Eon is slow. Fixed: VEN-C8 sets this bound,
 /// well inside the exchange deadline below, so the notice comes before any loss. A terminal start
 /// can still take longer under load; eon-pimct tracks slow starts.
-const WORKSPACE_SLOW_THRESHOLD: Duration = Duration::from_secs(2);
+pub(crate) const WORKSPACE_SLOW_THRESHOLD: Duration = Duration::from_secs(2);
 
 /// What the window shows when Venus cannot connect to Eon (VEN-C8).
 const UNREACHABLE_NOTICE: &str = "Cannot reach Eon.";
@@ -345,12 +343,19 @@ impl WorkspaceEventQueue {
             matches!(
                 event,
                 WorkspaceEvent::Response(WorkspaceResponse::Snapshot(_))
+                    | WorkspaceEvent::PopupHidden(_)
             )
         };
         let slow = |event: &WorkspaceEvent| *event == WorkspaceEvent::Slow;
         let len = events.len();
         if snapshot(&event) && events.back().is_some_and(snapshot) {
-            *events.back_mut().expect("the queue has a last event") = event;
+            let back = events.back_mut().expect("the queue has a last event");
+            *back = match (matches!(back, WorkspaceEvent::Response(_)), event) {
+                (true, WorkspaceEvent::PopupHidden(snapshot)) => {
+                    WorkspaceEvent::Response(WorkspaceResponse::Snapshot(snapshot))
+                }
+                (_, event) => event,
+            };
         } else if slow(&event) && events.back().is_some_and(slow) {
             // The waiting report already says so.
         } else if snapshot(&event)
@@ -476,7 +481,7 @@ fn exchange_until_dropped(
         let result = workspace_exchange(socket, nonce, counter, action, &waits);
         bench_trace("workspace_answer", counter);
         // Ended before the answer is delivered, so a slow report always precedes it.
-        watch.end();
+        watch.end(Instant::now(), notify);
         let event = result.map_or_else(ExchangeError::into_event, WorkspaceEvent::Response);
         subscription.deliver(event, ticket, begun, notify);
         counter = counter.wrapping_add(1);
@@ -525,9 +530,11 @@ impl SlowWatch {
         self.changed.notify_all();
     }
 
-    /// The request has its answer or failure; no slow report follows.
-    fn end(&self) {
-        self.state().deadline = None;
+    /// The request has its answer or failure; report slow now if its deadline passed.
+    fn end(&self, now: Instant, notify: &Notify) {
+        if self.state().deadline.take().is_some_and(|d| now >= d) {
+            notify(WorkspaceEvent::Slow);
+        }
     }
 
     /// Runs while the worker unwinds too, so it never panics on a poisoned lock.
@@ -943,9 +950,7 @@ impl Presented {
             .as_mut()
             .is_some_and(|snapshot| snapshot.active_tab == hidden.tab && hidden.apply(snapshot));
         if patched && let Some(snapshot) = &self.snapshot {
-            notify(WorkspaceEvent::Response(WorkspaceResponse::Snapshot(
-                snapshot.clone(),
-            )));
+            notify(WorkspaceEvent::PopupHidden(snapshot.clone()));
         }
         self.hidden.push_back(hidden);
         dropped
@@ -3024,7 +3029,10 @@ pub(crate) mod tests {
         // Eon hides the presented popup: Venus stops showing it with no answer from Eon.
         write_subscription(&mut subscription, &popup_hidden(1));
         receiver.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(transport.drain_events(), [snapshot_event(&hidden)]);
+        assert_eq!(
+            transport.drain_events(),
+            [WorkspaceEvent::PopupHidden(hidden)]
+        );
         // The refresh the event queued was begun after the hide, so its answer stands.
         let (mut refresh, action) = eon.exchange();
         assert_eq!(
@@ -3067,7 +3075,7 @@ pub(crate) mod tests {
         write_subscription(&mut subscription, &popup_hidden(1));
         assert_eq!(
             transport.catch_up(),
-            [snapshot_event(&workspace_snapshot())]
+            [WorkspaceEvent::PopupHidden(workspace_snapshot())]
         );
         write_response(&mut stale, &shown_popup());
         assert_eq!(
@@ -3114,7 +3122,7 @@ pub(crate) mod tests {
         write_subscription(&mut subscription, &popup_hidden(1));
         assert_eq!(
             transport.catch_up(),
-            [snapshot_event(&workspace_snapshot())]
+            [WorkspaceEvent::PopupHidden(workspace_snapshot())]
         );
     }
 
@@ -3138,7 +3146,7 @@ pub(crate) mod tests {
         write_subscription(&mut subscription, &popup_hidden(1));
         assert_eq!(
             transport.catch_up(),
-            [snapshot_event(&workspace_snapshot())]
+            [WorkspaceEvent::PopupHidden(workspace_snapshot())]
         );
         write_response(&mut late, &workspace_snapshot());
         assert_eq!(
@@ -3169,7 +3177,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             transport.catch_up(),
-            [snapshot_event(&workspace_snapshot())]
+            [WorkspaceEvent::PopupHidden(workspace_snapshot())]
         );
         write_response(&mut late, &shown_popup());
         assert_eq!(
@@ -3203,7 +3211,7 @@ pub(crate) mod tests {
         }
         assert_eq!(
             transport.catch_up(),
-            [snapshot_event(&workspace_snapshot())]
+            [WorkspaceEvent::PopupHidden(workspace_snapshot())]
         );
         write_response(&mut stale, &shown_popup());
         assert_eq!(
@@ -3235,7 +3243,7 @@ pub(crate) mod tests {
         popup.redraw();
         assert_eq!(
             transport.catch_up(),
-            [snapshot_event(&workspace_snapshot())]
+            [WorkspaceEvent::PopupHidden(workspace_snapshot())]
         );
     }
 
@@ -3272,7 +3280,7 @@ pub(crate) mod tests {
         popup.redraw();
         assert_eq!(
             transport.catch_up(),
-            [snapshot_event(&workspace_snapshot())]
+            [WorkspaceEvent::PopupHidden(workspace_snapshot())]
         );
     }
 
@@ -3379,6 +3387,49 @@ pub(crate) mod tests {
             events.drain(),
             [WorkspaceEvent::Slow, second, WorkspaceEvent::Slow]
         );
+    }
+
+    #[test]
+    fn slow_hold_ignores_popup_hide_and_keeps_missed_watch_deadlines() {
+        use crate::model::{SLOW_NOTICE, WorkspaceModel};
+        use WorkspaceEvent::{PopupHidden, Slow};
+        let (t0, ms) = (Instant::now(), Duration::from_millis);
+        let (sh, h) = (shown_popup(), workspace_snapshot());
+        let snap = |s: &workspace::Snapshot| WorkspaceResponse::Snapshot(s.clone());
+        let mut m = WorkspaceModel::default();
+        let q = Arc::new(WorkspaceEventQueue::default());
+        let p = Arc::clone(&q);
+        let push = move |e| _ = p.push(e);
+        let mut pr = Presented {
+            snapshot: Some(sh.clone()),
+            ..Default::default()
+        };
+        m.apply(snap(&sh));
+        assert!(m.mark_slow());
+        let s0 = m.notice_serial();
+        pr.hide("s1".into(), "t1".into(), "u1".into(), &push);
+        assert_eq!(q.drain(), [PopupHidden(h.clone())]);
+        m.apply(snap(&h));
+        let _ = [6_000, 7_500].map(|dt| m.apply_at(snap(&h), t0 + ms(dt)));
+        assert!(m.notice() == Some(SLOW_NOTICE) && m.notice_serial() == s0 && !m.mark_slow());
+        let (ex, hi) = (snapshot_event(&sh), PopupHidden(h.clone()));
+        let _ = [ex.clone(), hi.clone()].map(|e| q.push(e));
+        assert_eq!(q.drain(), [snapshot_event(&h)]);
+        let _ = [ex, Slow, hi.clone()].map(|e| q.push(e));
+        assert_eq!(q.drain(), [Slow, hi]);
+        let (w, mut cur) = (SlowWatch::default(), t0 + ms(6_000));
+        m.apply_at(snap(&h), cur);
+        for _ in 0..3 {
+            cur += WORKSPACE_REFRESH_INTERVAL + ms(2_050);
+            w.state().deadline = Some(cur - ms(50));
+            w.end(cur, &push);
+            assert!(q.drain() == [Slow] && !m.mark_slow());
+            m.apply_at(snap(&h), cur);
+            assert!(m.notice() == Some(SLOW_NOTICE) && m.notice_serial() == s0);
+        }
+        w.state().deadline = Some(cur + ms(1));
+        w.end(cur, &push);
+        assert!(q.drain().is_empty());
     }
 
     #[test]

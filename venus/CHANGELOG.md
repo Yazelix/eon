@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- VEN-C8: The slow-to-answer notice stays up until Venus applies a
+  completed-exchange snapshot five seconds or more after the first
+  completed-exchange snapshot applied after the last slow report (ignoring
+  synthetic popup-hide snapshots), or until a newer workspace notice replaces
+  it; a slow report during the hold restarts it without re-announcing, while a
+  later slow report after clearance announces once again (approved by Lucca
+  2026-12-09, `eon-ih692`).
+
 - VEN-C19: the seat hot-unplug text-input boundary is withdrawn; the pinned
   winit keeps text input across seat capability changes (eon-yp6vg.85,
   approved by Lucca via desk 2026-12-09).

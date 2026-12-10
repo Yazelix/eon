@@ -1131,6 +1131,7 @@ impl PendingClose {
             WorkspaceEvent::Unavailable { .. } | WorkspaceEvent::NoWorker { .. } => *slot = None,
             WorkspaceEvent::Slow
             | WorkspaceEvent::Degraded { .. }
+            | WorkspaceEvent::PopupHidden(_)
             | WorkspaceEvent::PopupClosed(..)
             | WorkspaceEvent::PopupCloseInspected(_) => {}
         }
@@ -1519,6 +1520,7 @@ impl QuitProgress {
                 unreachable!("handle_workspace returns before a slow or degraded report")
             }
             WorkspaceEvent::Response(_)
+            | WorkspaceEvent::PopupHidden(_)
             | WorkspaceEvent::PopupClosed(..)
             | WorkspaceEvent::PopupCloseInspected(_) => return None,
         };
@@ -4608,6 +4610,10 @@ impl Application {
     }
 
     fn handle_workspace(&mut self, event: WorkspaceEvent) {
+        self.handle_workspace_at(event, Instant::now());
+    }
+
+    fn handle_workspace_at(&mut self, event: WorkspaceEvent, now: Instant) {
         bench_trace("workspace_apply", "");
         let Some(event) = diagnose(event, |detail| report(detail)) else {
             return;
@@ -4686,9 +4692,8 @@ impl Application {
         }
         let current = self.workspace_model.snapshot();
         let next = match &event {
-            WorkspaceEvent::Response(eon_workspace_protocol::v51::Response::Snapshot(next)) => {
-                Some(next)
-            }
+            WorkspaceEvent::Response(eon_workspace_protocol::v51::Response::Snapshot(next))
+            | WorkspaceEvent::PopupHidden(next) => Some(next),
             WorkspaceEvent::Unavailable { .. }
             | WorkspaceEvent::Response(WorkspaceResponse::Failure(_)) => {
                 self.presentation.popup_close = None;
@@ -4779,7 +4784,10 @@ impl Application {
                 );
                 (self.workspace_model.stop_incomplete(notice), false)
             }
-            WorkspaceEvent::Response(response) => self.workspace_model.apply(response),
+            WorkspaceEvent::Response(response) => self.workspace_model.apply_at(response, now),
+            WorkspaceEvent::PopupHidden(s) => {
+                self.workspace_model.apply(WorkspaceResponse::Snapshot(s))
+            }
             WorkspaceEvent::Unavailable { notice, detail } => {
                 let changed = self.workspace_model.mark_unavailable(notice, false);
                 // Operating-system text goes to the diagnostics, once per new notice.

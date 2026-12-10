@@ -14,6 +14,7 @@ use std::{
     error::Error,
     fmt,
     sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
 };
 
 /// ORB-C16's cap on resources announced and not retired in one attachment.
@@ -268,6 +269,8 @@ pub struct WorkspaceModel {
     notice_serial: u64,
     /// The last serial given; every new notice takes the next, so none is reused.
     last_serial: u64,
+    /// The serial given when the current registration error was last set.
+    registration_serial: u64,
     /// Whether Eon was last unreachable, or refused every refresh after a failed Stop; a
     /// snapshot clears it.
     unavailable: bool,
@@ -288,11 +291,21 @@ enum WorkspaceNotice {
         under: Option<Box<WorkspaceNotice>>,
         /// The serial `under` was given.
         serial: u64,
+        /// Armed by the first timed snapshot after a slow report; cleared once reached.
+        clear_at: Option<Instant>,
     },
 }
 
 /// What the window shows while Eon is slow to answer a workspace request (VEN-C8).
-const SLOW_NOTICE: &str = "Eon is slow to answer.";
+pub(crate) const SLOW_NOTICE: &str = "Eon is slow to answer.";
+
+/// How long answers must stay fast before the slow notice clears (VEN-C8).
+pub(crate) const SLOW_NOTICE_HOLD: Duration = Duration::from_secs(5);
+const _: () = assert!(
+    SLOW_NOTICE_HOLD.as_nanos()
+        > 2 * (crate::transport::WORKSPACE_REFRESH_INTERVAL.as_nanos()
+            + crate::transport::WORKSPACE_SLOW_THRESHOLD.as_nanos())
+);
 
 /// The selected column's panes, which size the initial window.
 #[must_use]
@@ -428,8 +441,17 @@ impl WorkspaceModel {
         })
     }
 
-    /// Apply a response and report `(view changed, workspace changed)`.
+    /// Apply a response and report `(view changed, workspace changed)`; untimed snapshots never
+    /// arm or clear the slow-notice hold.
     pub fn apply(&mut self, response: WorkspaceResponse) -> (bool, bool) {
+        self.apply_inner(response, None)
+    }
+
+    pub(crate) fn apply_at(&mut self, response: WorkspaceResponse, now: Instant) -> (bool, bool) {
+        self.apply_inner(response, Some(now))
+    }
+
+    fn apply_inner(&mut self, response: WorkspaceResponse, now: Option<Instant>) -> (bool, bool) {
         match response {
             WorkspaceResponse::Snapshot(snapshot) => {
                 let registration_notice = |snapshot: &Snapshot| {
@@ -467,43 +489,64 @@ impl WorkspaceModel {
                             || bar_workspace(current) != bar_workspace(&snapshot)
                             || hidden_needs_input(current) != hidden_needs_input(&snapshot)
                     });
-                let kept = |notice: &WorkspaceNotice| {
-                    !workspace_changed
-                        && match notice {
-                            WorkspaceNotice::Action(_) => true,
-                            WorkspaceNotice::NoAttention(_) => {
-                                self.snapshot.as_ref().is_none_or(|current| {
-                                    attention_states(&current.tabs)
-                                        == attention_states(&snapshot.tabs)
-                                })
-                            }
-                            WorkspaceNotice::Unavailable(_) | WorkspaceNotice::Slow { .. } => false,
-                        }
+                let kept = |notice: &WorkspaceNotice, keep_reg: bool| match notice {
+                    WorkspaceNotice::Action(t) => {
+                        let cur = registration.as_deref() == Some(t.as_str());
+                        (cur || previous_registration.as_deref() != Some(t.as_str()))
+                            && (!workspace_changed || (keep_reg && cur))
+                    }
+                    WorkspaceNotice::NoAttention(_) => {
+                        !workspace_changed
+                            && self.snapshot.as_ref().is_none_or(|c| {
+                                attention_states(&c.tabs) == attention_states(&snapshot.tabs)
+                            })
+                    }
+                    WorkspaceNotice::Unavailable(_) | WorkspaceNotice::Slow { .. } => false,
                 };
                 let notice_cleared = match self.notice.take() {
-                    // The covered notice returns as it was, with its own serial.
-                    Some(WorkspaceNotice::Slow { under, serial }) => {
-                        self.notice = under.map(|under| *under).filter(|under| kept(under));
-                        if self.notice.is_some() {
-                            self.notice_serial = serial;
+                    // The covered notice returns as it was, with its own serial, once the hold expires.
+                    Some(WorkspaceNotice::Slow {
+                        under,
+                        serial,
+                        clear_at,
+                    }) => {
+                        let clearing = clear_at.zip(now).is_some_and(|(d, t)| t >= d);
+                        let under = under.filter(|u| kept(u, !clearing));
+                        if clearing {
+                            if let Some(under) = under {
+                                (self.notice, self.notice_serial) = (Some(*under), serial);
+                            }
+                        } else {
+                            let clear_at = clear_at.or_else(|| now.map(|t| t + SLOW_NOTICE_HOLD));
+                            self.notice = Some(WorkspaceNotice::Slow {
+                                under,
+                                serial,
+                                clear_at,
+                            });
                         }
-                        true
+                        clearing
                     }
-                    Some(notice) if kept(&notice) => {
+                    Some(notice) if kept(&notice, false) => {
                         self.notice = Some(notice);
                         false
                     }
                     notice => notice.is_some(),
                 };
                 let registration_changed = previous_registration != registration;
-                if let Some(text) = registration {
-                    if registration_changed || workspace_changed {
-                        self.set_notice(WorkspaceNotice::Action(text), false);
-                    }
-                } else if let Some(previous) = previous_registration
-                    && matches!(&self.notice, Some(WorkspaceNotice::Action(text)) if *text == previous)
+                if let Some(text) = registration
+                    && (registration_changed || workspace_changed)
                 {
-                    self.notice = None;
+                    if let Some(WorkspaceNotice::Slow { under, serial, .. }) = &mut self.notice
+                        && !registration_changed
+                    {
+                        if under.is_none() {
+                            *under = Some(Box::new(WorkspaceNotice::Action(text)));
+                            *serial = self.registration_serial;
+                        }
+                    } else {
+                        self.set_notice(WorkspaceNotice::Action(text), false);
+                        self.registration_serial = self.notice_serial;
+                    }
                 }
                 if workspace_changed {
                     for tab in self.snapshot.iter().flat_map(|current| &current.tabs) {
@@ -634,15 +677,19 @@ impl WorkspaceModel {
     /// new. Before the first snapshot no window shows it, and while Eon is unavailable its
     /// notice says more, so either keeps what it has. The notice it covers is kept under it.
     pub fn mark_slow(&mut self) -> bool {
-        if self.snapshot.is_none()
-            || self.unavailable
-            || matches!(self.notice, Some(WorkspaceNotice::Slow { .. }))
-        {
+        if self.snapshot.is_none() || self.unavailable {
             return false;
         }
-        let under = self.notice.take().map(Box::new);
-        let serial = self.notice_serial;
-        self.set_notice(WorkspaceNotice::Slow { under, serial }, true)
+        if let Some(WorkspaceNotice::Slow { clear_at, .. }) = &mut self.notice {
+            *clear_at = None;
+            return false;
+        }
+        let notice = WorkspaceNotice::Slow {
+            under: self.notice.take().map(Box::new),
+            serial: self.notice_serial,
+            clear_at: None,
+        };
+        self.set_notice(notice, true)
     }
 
     fn active_tab(&self) -> Option<&Tab> {
@@ -1206,7 +1253,7 @@ fn bounded(mut detail: String) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use eon_workspace_protocol::v51::{
         self as workspace, CodexQuota, CodexQuotaState, Failure, Pane, PopupEntry, PopupKey,
@@ -1433,7 +1480,12 @@ mod tests {
     }
 
     /// A workspace of two tabs whose snapshot carries both quotas.
-    fn quota_snapshot() -> Snapshot {
+    pub(crate) fn reg_error(detail: &str) -> Option<Failure> {
+        let (code, detail) = ("reg".into(), detail.into());
+        Some(Failure { code, detail })
+    }
+
+    pub(crate) fn quota_snapshot() -> Snapshot {
         Snapshot {
             focus: None,
             released_shortcuts: Default::default(),
@@ -1541,10 +1593,11 @@ mod tests {
         );
         assert_eq!(model.notice(), None);
 
-        model.apply(WorkspaceResponse::Snapshot(snapshot.clone()));
+        let snap = || WorkspaceResponse::Snapshot(snapshot.clone());
+        model.apply(snap());
         let before = model.notice_serial();
         assert!(model.mark_slow());
-        assert_eq!(model.notice(), Some("Eon is slow to answer."));
+        assert_eq!(model.notice(), Some(SLOW_NOTICE));
         assert!(
             model.notice_serial() > before,
             "the first report is a new notice"
@@ -1559,11 +1612,11 @@ mod tests {
         assert!(!model.mark_slow(), "a repeated report is no new notice");
         assert_eq!(model.notice_serial(), slow);
 
-        assert_eq!(
-            model.apply(WorkspaceResponse::Snapshot(snapshot.clone())),
-            (true, false),
-            "an identical snapshot clears it"
+        let t0 = Instant::now();
+        assert!(
+            model.apply_at(snap(), t0) == (false, false) && model.notice() == Some(SLOW_NOTICE)
         );
+        assert_eq!(model.apply_at(snap(), t0 + SLOW_NOTICE_HOLD), (true, false));
         assert_eq!(model.notice(), None);
 
         model.mark_unavailable("Eon is not answering.", false);
@@ -1588,8 +1641,16 @@ mod tests {
                 detail: "No agent needs attention".into(),
             })
         };
+        let snap = |s: &Snapshot| WorkspaceResponse::Snapshot(s.clone());
+        let t0 = Instant::now();
+        let clear = |m: &mut WorkspaceModel, s: &Snapshot, first: (bool, bool)| {
+            let slow = m.notice_serial();
+            assert_eq!(m.apply_at(snap(s), t0), first);
+            assert_eq!((m.notice(), m.notice_serial()), (Some(SLOW_NOTICE), slow));
+            assert_eq!(m.apply_at(snap(s), t0 + SLOW_NOTICE_HOLD), (true, false));
+        };
         let mut model = WorkspaceModel::default();
-        model.apply(WorkspaceResponse::Snapshot(snapshot.clone()));
+        model.apply(snap(&snapshot));
 
         for refused in [true, false] {
             if refused {
@@ -1602,10 +1663,7 @@ mod tests {
             assert!(model.mark_slow());
             let slow = model.notice_serial();
             assert!(slow > own, "the slow notice is newer");
-            assert_eq!(
-                model.apply(WorkspaceResponse::Snapshot(snapshot.clone())),
-                (true, false)
-            );
+            clear(&mut model, &snapshot, (false, false));
             assert_eq!(
                 model.notice(),
                 Some(shown.as_str()),
@@ -1621,8 +1679,8 @@ mod tests {
                 model.notice_serial() > slow,
                 "a later notice takes a serial never given before"
             );
-            model.apply(WorkspaceResponse::Snapshot(changed.clone()));
-            model.apply(WorkspaceResponse::Snapshot(snapshot.clone()));
+            model.apply(snap(&changed));
+            model.apply(snap(&snapshot));
             if refused {
                 model.reject_action("refused");
             } else {
@@ -1630,21 +1688,36 @@ mod tests {
             }
 
             assert!(model.mark_slow());
-            assert!(model.apply(WorkspaceResponse::Snapshot(changed.clone())).1);
-            assert_eq!(model.notice(), None, "a structure change retires both");
-            model.apply(WorkspaceResponse::Snapshot(snapshot.clone()));
+            clear(&mut model, &changed, (true, true));
+            assert_eq!(model.notice(), None, "a structure change retires covered");
+            model.apply(snap(&snapshot));
         }
 
         model.apply(empty_queue());
         model.mark_slow();
         assert!(!model.dismiss_no_attention(), "the slow notice still shows");
-        assert_eq!(model.notice(), Some("Eon is slow to answer."));
-        model.apply(WorkspaceResponse::Snapshot(snapshot.clone()));
+        assert_eq!(model.notice(), Some(SLOW_NOTICE));
+        clear(&mut model, &snapshot, (false, false));
         assert_eq!(
             model.notice(),
             None,
             "terminal input retired the covered notice"
         );
+        let mut reg = snapshot.clone();
+        reg.workspaces[0].registration_error = reg_error("bad");
+        model.apply(snap(&reg));
+        let own = model.notice_serial();
+        assert!(model.mark_slow());
+        reg.active_tab = "t2".into();
+        clear(&mut model, &reg, (true, true));
+        assert!(model.notice() == Some("Eon reg: bad") && model.notice_serial() == own);
+        assert!(model.mark_slow());
+        reg.workspaces[0].registration_error = reg_error("worse");
+        assert_eq!(model.apply_at(snap(&reg), t0), (true, false));
+        assert_eq!(model.notice(), Some("Eon reg: worse"));
+        assert!(model.mark_slow());
+        clear(&mut model, &changed, (true, false));
+        assert_eq!(model.notice(), None, "resolved registration stays retired");
     }
 
     #[test]

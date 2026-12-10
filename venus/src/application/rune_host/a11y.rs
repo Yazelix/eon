@@ -13,6 +13,7 @@ struct Stamp {
 pub(super) struct Bridge {
     painted: u64,
     tree: Option<(Stamp, TreeUpdate)>,
+    status: String,
     snapshot: Snapshot,
 }
 
@@ -76,15 +77,16 @@ impl Bridge {
     }
 }
 
-pub(super) fn view(host: &Host, active: bool, layout: &Layout, scale: f32) -> Option<rune::El> {
+pub(super) fn view(host: &Host, active: bool, layout: &Layout, scale: f32) -> Vec<rune::El> {
     let mut state = host.frames.a11y.borrow_mut();
     if !active {
         state.take();
-        return None;
+        return Vec::new();
     }
     let bridge = state.get_or_insert_with(|| Bridge {
         painted: 0,
         tree: None,
+        status: String::new(),
         snapshot: Snapshot::rune(host.app.detect_local_hosts),
     });
     let retained = bridge.tree.as_ref().map(|(stamp, _)| *stamp);
@@ -95,6 +97,7 @@ pub(super) fn view(host: &Host, active: bool, layout: &Layout, scale: f32) -> Op
             let painted = paint.as_ref().expect("admitted frame");
             let app = &host.app;
             let window = app.window.as_ref().expect("admitted window");
+            bridge.status.clone_from(&painted.status);
             let terminal = layout
                 .selected()
                 .filter(|_| stamp.terminal)
@@ -111,21 +114,33 @@ pub(super) fn view(host: &Host, active: bool, layout: &Layout, scale: f32) -> Op
                 terminal,
                 stamp.links.map(|_| stamp.epoch),
                 painted.focus,
-                &painted.status,
+                "",
                 layout.size,
                 window.renderer.metrics(),
             );
             (stamp, tree)
         });
     }
-    let (stamp, tree) = bridge.tree.as_ref()?;
-    let key = format!("venus-a11y-{}", stamp.epoch);
-    Some(rune::memo(key, stamp, || {
-        bridge
-            .snapshot
-            .rune_view(tree, scale)
-            .on_a11y_action(dispatch)
-    }))
+    if host.app.window.is_none() || host.app.window_occluded {
+        bridge.status.clear();
+    }
+    let tree = bridge.tree.as_ref().map(|(stamp, tree)| {
+        rune::memo(format!("venus-a11y-{}", stamp.epoch), stamp, || {
+            bridge
+                .snapshot
+                .rune_view(tree, scale)
+                .on_a11y_action(dispatch)
+        })
+    });
+    let status = (!bridge.status.is_empty()).then(|| {
+        rune::el()
+            .absolute(0.0, 0.0)
+            .key("venus-a11y-status")
+            .role("alert")
+            .a11y_omit_bounds()
+            .label(bridge.status.clone())
+    });
+    [status, tree].into_iter().flatten().collect()
 }
 
 fn dispatch(host: &mut Host, key: &str, action: Action, tx: &mut Tx) -> bool {

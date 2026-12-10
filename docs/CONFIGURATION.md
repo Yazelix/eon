@@ -1876,11 +1876,12 @@ publishing Ready and acquiring its management lease. A failed start gets a
 separate five seconds to roll back. Recovery and Stop retain five-second
 operation budgets. These bounds are not settings: they bound workspace
 blocking and keep the CLI and window's waits consistent. The window reports
-slow replies after two seconds while keeping its current workspace visible;
-its exchange allowance is 76 seconds and Stop's is 81 seconds. A failed start
-reports observed startup stages and whether cleanup completed. The command may
-already have run, so repeat it only if replaying it is safe; never retry while
-cleanup is unconfirmed.
+slow replies after two seconds while keeping its current workspace visible, and
+keeps that notice up until Eon has answered promptly for five seconds (or until
+a newer workspace notice replaces it); its exchange allowance is 76 seconds and
+Stop's is 81 seconds. A failed start reports observed startup stages and
+whether cleanup completed. The command may already have run, so repeat it only
+if replaying it is safe; never retry while cleanup is unconfirmed.
 
 ## Managed tools
 

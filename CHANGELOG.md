@@ -10,6 +10,11 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Venus keeps the `"Eon is slow to answer."` notice steady under sustained slow
+  replies until Eon has answered promptly for five seconds (or a newer
+  workspace notice replaces it), preventing visible status-line flapping and
+  repeated assertive screen-reader alerts while announcing a later slow episode
+  once again (`eon-ih692`, VEN-C8).
 - On Wayland, Venus's input method keeps working after the last pointer or
   touch device is removed; before, preedit and commit stopped until such a
   device came back and the window was focused again (`eon-yp6vg.85`,

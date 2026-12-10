@@ -17,7 +17,8 @@ use std::{
 use winit::dpi::PhysicalSize;
 #[cfg(test)]
 use {
-    accesskit::ActivationHandler,
+    accesskit::{ActivationHandler, Live},
+    accesskit_consumer::{NodeRef, TreeChangeHandler},
     std::sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -1423,7 +1424,7 @@ impl Projection<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn window_menu_accessibility_preserves_targets_through_peer_refresh() {
         use eon_workspace_protocol::v51::{RunningWindows, WindowEntry, WindowState};
@@ -1714,23 +1715,21 @@ mod tests {
             .unwrap()
     }
 
-    struct IgnoreChanges;
+    #[derive(Default)]
+    pub(crate) struct StatusAlerts(pub(crate) [usize; 3]);
 
-    impl accesskit_consumer::TreeChangeHandler for IgnoreChanges {
-        fn node_added(&mut self, _: &accesskit_consumer::NodeRef) {}
-        fn node_updated(
-            &mut self,
-            _: &accesskit_consumer::NodeRef,
-            _: &accesskit_consumer::NodeRef,
-        ) {
+    impl TreeChangeHandler for StatusAlerts {
+        fn node_added(&mut self, n: &NodeRef) {
+            let ok = n.role() == Role::Alert && n.live() == Live::Assertive;
+            self.0[0] += usize::from(ok && n.label().as_deref() == Some(crate::model::SLOW_NOTICE));
         }
-        fn focus_moved(
-            &mut self,
-            _: Option<&accesskit_consumer::NodeRef>,
-            _: Option<&accesskit_consumer::NodeRef>,
-        ) {
+        fn node_updated(&mut self, _: &NodeRef, n: &NodeRef) {
+            self.0[1] += usize::from(n.role() == Role::Alert);
         }
-        fn node_removed(&mut self, _: &accesskit_consumer::NodeRef) {}
+        fn focus_moved(&mut self, _: Option<&NodeRef>, _: Option<&NodeRef>) {}
+        fn node_removed(&mut self, n: &NodeRef) {
+            self.0[2] += usize::from(n.role() == Role::Alert);
+        }
     }
 
     fn node(update: &TreeUpdate, id: NodeId) -> &Node {
@@ -5645,7 +5644,7 @@ mod tests {
         let attaching = snapshot.tree();
         // AccessKit panics on a node that has no parent, both as the first tree and as an update.
         accesskit_consumer::Tree::new(attaching.clone(), true);
-        reader.update_and_process_changes(attaching.clone(), &mut IgnoreChanges);
+        reader.update_and_process_changes(attaching.clone(), &mut StatusAlerts::default());
         assert!(attaching.nodes.iter().all(|(id, _)| *id != CONTENT));
         assert!(node(&attaching, PANE_PANEL).children().is_empty());
         assert_eq!(node(&attaching, PANE_PANEL).label(), Some("Files"));
@@ -5655,7 +5654,7 @@ mod tests {
         assert_eq!(snapshot.action_target(CONTENT, Action::Click), None);
         snapshot.status = "popup action rejected".into();
         let failed = snapshot.tree();
-        reader.update_and_process_changes(failed.clone(), &mut IgnoreChanges);
+        reader.update_and_process_changes(failed.clone(), &mut StatusAlerts::default());
         assert_eq!(node(&failed, PANE_PANEL).children(), &[CONTENT]);
         assert_eq!(node(&failed, CONTENT).role(), Role::Alert);
         assert_eq!(

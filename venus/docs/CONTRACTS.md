@@ -752,6 +752,17 @@ re-proved when that platform or feature is next touched.
   Amended on 2026-12-05 by `eon-mac-launch-kz4p.59`, in text Lucca approved
   on 2026-11-07 ("i agree"): macOS native application Quit requests follow the
   window close request; Linux is unchanged.
+  Amended on 2026-12-09 by `eon-ih692` (approved by Lucca on 2026-12-09, last
+  sentence corrected with his approval on 2026-12-10): the slow notice stays
+  until Venus applies a completed-exchange snapshot five seconds or more after
+  the first completed-exchange snapshot applied after the last slow report, or
+  until a newer workspace notice replaces it. Synthetic popup-hide snapshots
+  neither start nor end the hold. A slow report during an active hold restarts
+  the hold with no new announcement. Once the slow notice has cleared or been
+  replaced by a newer notice, a later slow report shows it again and announces
+  it once. While the workspace is unavailable (for example after a timeout, a
+  lost connection, queue overflow or a failed Stop), a later slow report
+  changes nothing.
 - **Consumer:** One Venus surface controlled by an Eon workspace.
 - **Trigger:** Outside visible `VEN-C18` popup presentation, Eon supplies
   durable topology, a workspace action changes tab, pane, focus, order,
@@ -1103,8 +1114,17 @@ re-proved when that platform or feature is next touched.
   fails or reaches its timeout makes the workspace unavailable, with "Cannot
   reach Eon." when Venus cannot connect and "Eon is not answering."
   otherwise; these notices never show operating-system error text, which
-  Venus writes to its diagnostics. Slow and connection-unavailable notices
-  clear on a successful snapshot.
+  Venus writes to its diagnostics. Connection-unavailable notices clear on a
+  successful snapshot. The slow notice stays until Venus applies a
+  completed-exchange snapshot five seconds or more after the first
+  completed-exchange snapshot applied after the last slow report, or until a
+  newer workspace notice replaces it. Synthetic popup-hide snapshots neither
+  start nor end the hold. A slow report during an active hold restarts the
+  hold with no new announcement. Once the slow notice has cleared or been
+  replaced by a newer notice, a later slow report shows it again and announces
+  it once. While the workspace is unavailable (for example after a timeout, a
+  lost connection, queue overflow or a failed Stop), a later slow report
+  changes nothing.
   No notice disables link hover, highlight, open or copy: VEN-C5 links work
   while any workspace or link notice shows. The status line shows the newer of
   a workspace notice and a VEN-C5 link result. With no pending result, a
@@ -1209,22 +1229,41 @@ re-proved when that platform or feature is next touched.
     `a_request_past_its_timeout_reports_that_eon_is_not_answering`, and on
     an invalid answer by `an_invalid_answer_reports_that_eon_is_not_answering`;
     "Cannot reach Eon." for a missing or refused socket by
-    `a_missing_or_refused_socket_reports_that_venus_cannot_reach_eon`; the
-    model's notice, which keeps the snapshot, its quotas and availability, is
-    not renewed on repeat and clears on the next snapshot, by
-    `a_slow_answer_shows_its_notice_and_changes_nothing_else`; a covered
-    refused-action or empty-queue notice that returns with its own serial when
-    the slow notice clears, unless its own lifetime ended, by
-    `the_slow_notice_keeps_the_notice_it_covers`, and a VEN-C5 link result
-    that stays newer than it by
-    `a_link_result_stays_newer_than_a_notice_shown_again_after_the_slow_notice`;
+    `a_missing_or_refused_socket_reports_that_venus_cannot_reach_eon`. The
+    model's notice, which keeps the snapshot, its quotas and availability,
+    holds through the first completed-exchange snapshot applied via
+    `apply_at` and clears once one is applied five seconds or more later, by
+    `a_slow_answer_shows_its_notice_and_changes_nothing_else`. `Application`
+    wiring `WorkspaceEvent::Slow` through `WorkspaceModel::mark_slow`,
+    completed-exchange snapshots through `WorkspaceModel::apply_at`, and
+    synthetic `WorkspaceEvent::PopupHidden` snapshots through untimed
+    `WorkspaceModel::apply`, sustained slowness with an isolated fast reply
+    keeping the model notice on `SLOW_NOTICE` and one assertive AccessKit
+    alert through the published Rune tree across structural invalidation and
+    repaint, a repeat slow report restarting the hold without renewing the
+    notice, recovery clearing at 5,000 ms (not 4,999 ms), and a later slow
+    report after clearance renewing and announcing once again are proved by
+    `slow_notice_wiring_holds_through_answer_and_clears_after_hold`.
+    `Presented::hide`, event-queue coalescing keeping popup-hide snapshots from
+    arming or clearing the hold, and overdue exchanges finishing before the
+    watch thread wakes still reporting slow are proved by
+    `slow_hold_ignores_popup_hide_and_keeps_missed_watch_deadlines`. A
+    covered refused-action, empty-queue, or unchanged registration notice
+    returning with its own serial when the slow notice clears, unless its own
+    lifetime ended, is proved by `the_slow_notice_keeps_the_notice_it_covers`.
+    VEN-C5 link-result precedence across recovery and structural snapshots
+    outside and inside slow holds is proved by
+    `a_link_result_stays_newer_than_a_notice_shown_again_after_the_slow_notice`,
     and bounded queued slow reports by
     `slow_reports_keep_waiting_snapshots_coalesced`. Venus shows no slow notice
     before the first snapshot, when no window exists yet, or while the
     workspace is already unavailable, whose notice then shows. The window
     applies a slow report to the model alone and returns before its quit,
-    prompt and attention-jump handling; no test without a display covers that
-    return.
+    prompt and attention-jump handling.
+    `slow_notice_wiring_holds_through_answer_and_clears_after_hold` drives
+    `handle_workspace_at(WorkspaceEvent::Slow, ..)` without a display, though
+    it does not assert an active quit, prompt, or attention-jump stays
+    undisturbed.
   - **Current source checks:** `workspace_worker_sends_the_reserved_stop`,
     `columns_sit_side_by_side_and_zoom_only_the_selected_pane`,
     `zoom_names_the_tab_panes_columns_and_selected_pane`, and
@@ -1307,6 +1346,10 @@ re-proved when that platform or feature is next touched.
   step's native Quit, locked Command+Q and `open` reopen checks have not run
   yet. Dock routing through Eon.app is `eon-mac-launch-kz4p.65` and `.66`; a
   real Dock click, tracking-menu Quit and logout are `eon-mac-launch-kz4p.67`.
+  Slow-notice hysteresis (`eon-ih692`): the `accesskit_consumer::Tree` check
+  stands in for a screen reader. Real Orca (Linux AT-SPI) and VoiceOver (macOS
+  NSAccessibility) confirmation that repeated slow answers are announced once
+  and a later slow report after recovery announces again stays open.
 
 ## VEN-C9 — Optional native decorations
 
