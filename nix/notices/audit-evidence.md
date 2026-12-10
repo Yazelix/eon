@@ -54,6 +54,24 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### serde_json float_roundtrip feature (eon-6anao)
+
+For `eon-6anao` over `4c257722`, `runtime/crates/eon-runtime/Cargo.toml`
+enables serde_json 1.0.151's `float_roundtrip` feature, which adds no crate or
+dependency edge. `Cargo.lock` and `lab/Cargo.lock` are unchanged, and `eon`'s
+shipped graphs keep the same packages
+(`/nix/store/4gdskj3aqqgddm57hscfh1xswdfs14s5-eon-cargo-notices-0.1.29/audit/{runtime-crates.txt,native-packages.txt}`:
+189 runtime / 267 native entries, no excepted identity among the runtime
+crates). Only the resolved feature set in `graph.json` gains
+`float_roundtrip`. `archive-notices propose-audit-renewal` against realized
+notice input
+`/nix/store/5k7di6rb99ncqfnphsv2dranwnkg9yy8-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json`, with
+identical exception identities (Eon 12 host / 2 unselected), renewing only
+Eon's `graph_sha256` context digest (`1e0efe2c` → `596bddf4`). Orbit's,
+Venus's, and all other producers' graphs are unchanged. This records no new
+license decision.
+
 ### Shared Unix-socket helpers in `eon-process` (`eon-57t2p.8`)
 
 For `eon-57t2p.8` over `7a18ddfd`, `eon/crates/eon-process/Cargo.toml` enables

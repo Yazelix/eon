@@ -5362,6 +5362,9 @@ popup or automatic tutorial launch.
   Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
   by `eon-30skm` (S1): EONW v36.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: current EONW for quota scope and provider failures.
+  Amended on 2026-12-10 (decided under Lucca's delegation) by `eon-6anao`: the
+  Google percent floors the shortest decimal that round-trips the parsed value,
+  not the binary64 product.
 - **Consumer, trigger and result:** Full Eon reads quota through independent,
   noninteractive CodexBar CLI calls for Codex (`--source cli`) and Claude
   (`--source oauth`) only while `[bar] widgets` (EON-C32) lists at least one of
@@ -5553,9 +5556,13 @@ passes the deadline or the output cap fails as `deadline` or `output_limit` and
 repeats at the five-minute spacing. Unsupported sources never fall
 back to an inference prompt. The provider is `google_quota`, not an agy-specific
 allowance. One Google window is one active reported model-group bucket: `5h` is
-300 minutes and `weekly` is 10080 minutes, remaining percent is the validated
-remaining fraction multiplied by 100 and rounded down, and scope is the exact
-reported group name. A disabled bucket supplies no numeric window. A weekly-only
+300 minutes and `weekly` is 10080 minutes, and scope is the exact reported group
+name. A Google `remaining_fraction` JSON number whose parsed binary64 value is
+in [0, 1] converts to whole remaining percent as floor(100 * value) computed on
+the shortest decimal that round-trips its parsed binary64 value, which is the
+reported text for shortest-form encoders such as agy's (not floor(100.0 * f) in
+binary64), so 0.29 -> 29, 0.57 -> 57, 1.0 -> 100, and 0.299 -> 29. A disabled
+bucket supplies no numeric window. A weekly-only
 group supplies no five-hour window. Independent groups and overage credits are
 never combined into a percentage.
 
@@ -5677,6 +5684,20 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   fails a turn-carrying report without `command` as `provider_error`.
   The 1.5.6 open risk above, a model turn spent before the read fails, now
   applies to every version.
+- **Decimal percent** (`eon-6anao`): Runtime parses `remaining_fraction` with
+  serde_json's correctly rounded `float_roundtrip` parse and floors 100 times
+  the shortest round-trip decimal of that binary64 value.
+  `windows_normalize_boundaries_without_inventing_values` writes raw report
+  text: 0.29, 0.57, 0.299 and `29e-2` floor on their decimals, a value just
+  under a whole percent stays below it, and `0.09999999999999999` stays 9,
+  where binary64 `floor(100.0 * f)` or the default parse gives 10.
+  `supplied_report_preserves_groups_and_uses_read_completion` reads the agy
+  1.5.6 fixture's 0.29 window as 29. Limit: a longer-than-shortest text reads
+  as its double's shortest decimal, so `0.28999999999999999` gives 29 and
+  `0.99999999999999999` gives 100 (both rows pinned); agy's Go encoder writes
+  only shortest forms. The [0, 1] range applies to the parsed value, so
+  `1.00000000000000001`, which reads as the double 1.0, is admitted and gives
+  100 (row pinned).
 - **Google open proof:** Account class and plan tier were not verified by the
   checked agy report fields. An identity-free successful read and authorization
   to use a personal subscription do not establish either. Verify them through

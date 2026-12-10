@@ -337,8 +337,7 @@ pub(super) fn normalize(bytes: &[u8], observed_at: u64) -> Result<Option<GoogleQ
         }
         windows.push(QuotaWindow {
             duration_minutes: bucket.duration_minutes,
-            remaining_percent: (100.0 * bucket.fraction.expect("active fraction validated")).floor()
-                as u8,
+            remaining_percent: whole_percent(bucket.fraction.expect("active fraction validated")),
             resets_at: bucket.reset.map(|date| {
                 u64::try_from(date.unix_timestamp()).expect("unexpired reset is positive")
             }),
@@ -350,6 +349,20 @@ pub(super) fn normalize(bytes: &[u8], observed_at: u64) -> Result<Option<GoogleQ
         observed_at,
         windows,
     }))
+}
+
+/// EON-C27: floor(100 * value) on the shortest round-trip decimal of the parsed value. agy's Go
+/// encoder writes that form, `float_roundtrip` parses it back to the same double, and `Display`
+/// prints the same digits, so `text` holds what agy sent.
+fn whole_percent(fraction: f64) -> u8 {
+    let text = fraction.to_string();
+    match text.strip_prefix("0.") {
+        Some(digits) => format!("{digits:0<2}")[..2]
+            .parse()
+            .expect("two decimal digits"),
+        None if text == "1" => 100,
+        None => 0,
+    }
 }
 
 #[cfg(test)]
@@ -608,7 +621,7 @@ mod tests {
                 observed_at: NOW_1_5_6,
                 windows: [
                     ("Gemini Models", 10080, 50, 1795741200),
-                    ("Gemini Models", 300, 28, 1795140000),
+                    ("Gemini Models", 300, 29, 1795140000),
                     ("Claude and GPT models", 10080, 75, 1795748400),
                     ("Claude and GPT models", 300, 100, 1795147200),
                     ("Gemini 4 Argon", 10080, 90, 1795755600),
@@ -654,21 +667,30 @@ mod tests {
     #[test]
     fn windows_normalize_boundaries_without_inventing_values() {
         let mut failures = Vec::new();
-        for (label, fraction, percent) in [
-            ("zero", 0.0, 0),
-            ("one", 1.0, 100),
-            ("floor", 0.9344604015350342, 93),
-            ("binary floor", 0.29, 28),
+        // EON-C27: floor of 100 times the parsed value's shortest decimal, never binary64.
+        for (fraction, percent) in [
+            ("0", 0),
+            ("1.0", 100),
+            ("0.9344604015350342", 93),
+            ("0.29", 29),
+            ("0.57", 57),
+            ("0.299", 29),
+            ("0.2899999999999999", 28),
+            ("0.09999999999999999", 9), // One ulp under 0.1: needs a correctly rounded parse.
+            ("29e-2", 29),
+            ("0.28999999999999999", 29), // Not shortest form: the same double as 0.29.
+            ("0.99999999999999999", 100), // Not shortest form: the same double as 1.0.
+            ("1.00000000000000001", 100), // Reads as the double 1.0, so [0, 1] admits it.
         ] {
             let mut report = one_bucket();
-            report["command"]["data"]["groups"][0]["buckets"][0]["remaining_fraction"] =
-                json!(fraction);
+            report["command"]["data"]["groups"][0]["buckets"][0]["remaining_fraction"] = json!("@");
+            let report = report.to_string().replace("\"@\"", fraction);
             let mut fact = single();
             fact.windows[0].remaining_percent = percent;
             check(
                 &mut failures,
-                label,
-                normalize(&serde_json::to_vec(&report).unwrap(), NOW),
+                fraction,
+                normalize(report.as_bytes(), NOW),
                 Ok(Some(fact)),
             );
         }

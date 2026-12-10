@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Google quota chips, `eon session --json` and the workspace quota fact show
+  the remaining percent of the decimal agy reports: a remaining fraction of
+  0.29 is 29% and 0.57 is 57%, where before they showed 28% and 56%
+  (`eon-6anao`, EON-C27).
 - Replacement full-Eon recovery refuses more than 256 valid live runs, not
   counting pending pairs, before acquiring any management lease, instead of
   leasing 257 runs and failing when encoding the workspace snapshot
