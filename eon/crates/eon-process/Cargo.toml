@@ -6,15 +6,20 @@ rust-version = "1.95"
 license = "Apache-2.0"
 publish = false
 
+[features]
+# Shared test-only full-queue listener fixture for workspace crates.
+test-support = []
+
 [dependencies]
-# Peer credentials and macOS proc_pidinfo; already locked, pinned as its consumers pin it.
+# Peer credentials, sockaddr_un sizing, and macOS proc_pidinfo; already locked, pinned as its consumers pin it.
 libc = "=0.2.189"
-# Polling, nonblocking pipes, waitid(WNOWAIT), group signals and the parent-death signal;
+# Polling, nonblocking pipes, Unix sockets, waitid(WNOWAIT), group signals and the parent-death signal;
 # already locked, and pinned as its consumers pin it.
-rustix = { version = "=1.1.4", default-features = false, features = ["event", "process", "std"] }
+rustix = { version = "=1.1.4", default-features = false, features = ["event", "net", "process", "std"] }
 
 [dev-dependencies]
 eon-test-support = { path = "../eon-test-support" }
+rustix = { version = "=1.1.4", default-features = false, features = ["fs"] }
 
 [lints.rust]
 unused_crate_dependencies = "warn"

@@ -15,6 +15,7 @@ rustix = { version = "=1.1.4", default-features = false, features = ["event", "n
 rustix = { version = "=1.1.4", default-features = false, features = ["param"] }
 
 [dev-dependencies]
+eon-process = { path = "../eon/crates/eon-process", features = ["test-support"] }
 eon-test-support = { path = "../eon/crates/eon-test-support" }
 
 [lints.rust]

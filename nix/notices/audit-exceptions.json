@@ -2,7 +2,7 @@
   "eon": [
     {
       "root": "eon",
-      "graph_sha256": "bab307fa78ee308a21b6fb70502ec0025e9db49e9800165afa4830127a586c46",
+      "graph_sha256": "1e0efe2cb0b12d6cb46fd9db2fc864819aac6c1d6a600057bed68884fec7f5fa",
       "reason": "Only host proc-macro/build dependency paths in the exact producer graph; no target runtime dependency path.",
       "evidence": "nix/notices/audit-evidence.md#eon",
       "packages": [
@@ -22,7 +22,7 @@
     },
     {
       "root": "eon",
-      "graph_sha256": "bab307fa78ee308a21b6fb70502ec0025e9db49e9800165afa4830127a586c46",
+      "graph_sha256": "1e0efe2cb0b12d6cb46fd9db2fc864819aac6c1d6a600057bed68884fec7f5fa",
       "reason": "Conservative audit over-report: not selected in the exact producer normal/build graph and not compiled during its build.",
       "evidence": "nix/notices/audit-evidence.md#eon",
       "packages": [

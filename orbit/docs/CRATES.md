@@ -132,24 +132,30 @@ dependency gate, and Beads retain the full candidate evidence.
   host's native ORB-C14 proof is recorded in `eon-mac-launch-kz4p.12`, the old Orbit's
   in `eon-orb-c14-mac-reproof-l8rz`, and the host's import in `eon-awmq.3`.
 
-### Shared peer and process identity
+### Shared peer, process identity, and Unix sockets
 
 - **Selected shape:** Private `eon-process` 0.1.0 workspace leaf crate (`rustix` 1.1.4 and
   `libc` 0.2.189 only; no dependencies on other Eon crates)
 - **Status:** Selected for Linux and Apple Silicon macOS peer credentials (`SO_PEERCRED`
-  preserving PID 0, `LOCAL_PEERPID`, `getpeereid`) and process-start/status queries
-  (`/proc/<pid>/stat`, `proc_pidinfo(PROC_PIDTBSDINFO)`)
-- **Credible alternatives:** Duplicate peer-identity and process-start unsafe code across
-  Orbit, Eon Runtime, and Venus; introduce a new dedicated peer-identity crate; use
-  `rustix` 1.1.4 `socket_peercred` (unsound on Linux PID 0, tracked by `eon-ojwmi`)
-- **Why:** Orbit, Eon Runtime, and Venus all need the exact same OS peer-credential and
-  process-start queries on Linux and macOS. Moving the existing Orbit and Runtime code
-  into `eon-process` collapses two shipped copies to one (`-4` shipped unsafe blocks, zero
-  new unsafe sites) while keeping Venus's transport safe and platform-neutral.
-  `eon-process` must stay a leaf crate with no dependencies on other Eon crates
-  (enforced by `orbit-governance`'s `dependency_direction` test). Exit is moving the
-  three helpers back into `orbit/src/platform.rs`.
-- **Evidence:** `eon-8k2gm` (desk approval 2026-12-04); `eon-ojwmi`
+  preserving PID 0, `LOCAL_PEERPID`, `getpeereid`), process-start/status queries
+  (`/proc/<pid>/stat`, `proc_pidinfo(PROC_PIDTBSDINFO)`), and shared local Unix-socket
+  helpers (`SOCKET_PATH_BYTES`, `socket_path_fits`, `probe_stream_socket`,
+  `remove_stale_socket`, `unlink_owned_socket`, `stream_socket`, `connect_unix_stream`,
+  and `bound_io`)
+- **Credible alternatives:** Duplicate peer-identity, process-start, and stale-socket code
+  across Orbit, Eon Runtime, and Venus; introduce a new dedicated `eon-unix-io` crate; use
+  `socket2` in `eon-process` (expands Orbit/Venus/lab dependency graphs and polls full
+  Linux `AF_UNIX` queues to `POLLHUP`/`Other`); use `rustix` 1.1.4 `socket_peercred`
+  (unsound on Linux PID 0, tracked by `eon-ojwmi`)
+- **Why:** Orbit, Eon Runtime, Venus, and `eon-bench` share the same OS peer-credential,
+  process-start, and local Unix-socket boundary on Linux and macOS. Consolidating these
+  helpers into `eon-process` removes duplicate implementations (and removes `socket2` from
+  `eon-runtime`'s shipped dependencies) with zero new crates or unsafe sites while keeping
+  Venus's transport safe and platform-neutral. `eon-process` must stay a leaf crate with
+  no dependencies on other Eon crates (enforced by `orbit-governance`'s
+  `dependency_direction` test). Exit is moving the helpers back into `orbit/src/platform.rs`
+  and `orbit/src/socket.rs`.
+- **Evidence:** `eon-8k2gm` (desk approval 2026-12-04); `eon-ojwmi`; `eon-57t2p.8`
 
 ### Linux PTY Session shutdown
 

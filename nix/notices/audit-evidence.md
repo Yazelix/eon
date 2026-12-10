@@ -54,6 +54,23 @@ are also absent from the actual compile log and selected graphs.
 Full proof records, including the baseline-accepts/fixed-rejects dependency
 omission, are owned by eon-igae.15.8. This records no new license decision.
 
+### Shared Unix-socket helpers in `eon-process` (`eon-57t2p.8`)
+
+For `eon-57t2p.8` over `7a18ddfd`, `eon/crates/eon-process/Cargo.toml` enables
+`rustix/net` (and dev-only `test-support` + `rustix/fs`), and
+`runtime/crates/eon-runtime/Cargo.toml` moves `socket2 = "=0.6.5"` from
+`[dependencies]` to `[dev-dependencies]`. `Cargo.lock` and `lab/Cargo.lock`
+are unchanged; `socket2 0.6.5` drops out of `eon`'s shipped runtime and native
+graphs (`/nix/store/p27c6gl2lss12yix9y15qrw3xmpznrd6-eon-cargo-notices-0.1.29/audit/{runtime-crates.txt,native-packages.txt}`:
+189 runtime / 267 native entries, `socket2` absent). `archive-notices
+propose-audit-renewal` against realized notice input
+`/nix/store/xlx4s15na0h6j9jskb0jd4qc0xc6k8wz-eon-archive-notice-input.json`
+exited 0 and parses JSON-equal to the updated `audit-exceptions.json`, with
+identical exception identities (Eon 12 host / 2 unselected), renewing only
+Eon's `graph_sha256` context digest (`bab307fa` → `1e0efe2c`). Orbit's,
+Venus's, and all other producers' graphs are unchanged. This records no new
+license decision.
+
 ### Winit seat text-input backport `21ff1ca4` pin bump (eon-yp6vg.85)
 
 For `eon-yp6vg.85` over `85eb88ef`, `Cargo.toml`, `Cargo.lock` and

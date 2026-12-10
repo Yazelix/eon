@@ -10,6 +10,11 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- On Linux, Venus fails fast into `VEN-C3` retry backoff or unreachable errors
+  instead of hanging indefinitely when connecting to a workspace or Orbit socket
+  whose accept queue is full, and Orbit and Eon supervisor startup tolerate a
+  stale socket vanishing right before unlink (`eon-57t2p.8`, `eon-ds2u2`,
+  VEN-C3).
 - On Wayland, Venus's input method keeps working after the last pointer or
   touch device is removed; before, preedit and commit stopped until such a
   device came back and the window was focused again (`eon-yp6vg.85`,
