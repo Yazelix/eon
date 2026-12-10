@@ -645,10 +645,12 @@ fn event_message(seq: u64, event: &Event) -> SubscriptionMessage {
             target,
             previous,
             attention,
+            closed,
         } => Change::Attention {
             target: target.clone(),
             previous: *previous,
             attention: attention.clone(),
+            closed: *closed,
         },
         Event::Queue { queue, .. } => Change::Queue(queue.iter().map(queue_item).collect()),
         Event::Busy { target, busy, name } => Change::Busy {
@@ -1101,6 +1103,40 @@ pub(crate) mod tests {
             .unwrap();
         assert!(subscriber.frames.len() > 1);
         assert_eq!(subscriber.counted, 0);
+    }
+
+    /// EON-C39 `pane wait`: a subscriber to one terminal's attention holds counted frames up
+    /// to exactly PENDING_BOUND with no gap, and owes a gap once they pass it.
+    #[test]
+    fn a_target_attention_subscriber_owes_a_gap_only_past_the_bound() {
+        let before = base();
+        let only_p1 = eonw::Filter {
+            targets: vec!["p1".into()],
+            kinds: vec![EventKind::Attention],
+            ..eonw::Filter::default()
+        };
+        let (mut subscribers, now) = (Subscribers::new(GENERATION), Instant::now());
+        let subscribed =
+            subscribers.subscribe(before.clone(), &only_p1, None, None, GENERATION, None, now);
+        let mut subscriber = subscribed.unwrap();
+        subscriber.frames.clear();
+        let events = before.diff(&changed(&before));
+        let admitted: Vec<_> = events
+            .iter()
+            .filter(|event| subscriber.filter.admits(event))
+            .collect();
+        let [attention @ Event::Attention { .. }] = admitted[..] else {
+            panic!("{events:?}");
+        };
+        let frame = encode(&event_message(1, attention)).unwrap();
+        while subscriber.counted + frame.len() <= PENDING_BOUND {
+            subscriber.queue(frame.clone(), true);
+        }
+        // Counted bytes of any frame make up the rest of the bound exactly.
+        subscriber.queue(vec![0; PENDING_BOUND - subscriber.counted].into(), true);
+        assert!(subscriber.counted == PENDING_BOUND && !subscriber.gap_due);
+        subscriber.queue(frame, true);
+        assert!(subscriber.gap_due && subscriber.frames.is_empty() && subscriber.counted == 0);
     }
 
     #[test]

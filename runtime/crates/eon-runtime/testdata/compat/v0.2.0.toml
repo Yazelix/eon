@@ -5,8 +5,8 @@
 # They require every entry and accept additions.
 # An entry leaves only in the release that removes it after a Deprecated:
 # release and at least 60 days (the EON-C37 deprecation rule).
-# Preview commands (agent, anima, import nova) and preview keys (anima.*) stay
-# out; a pin marked preview is the one exception.
+# Preview commands (agent, anima, import nova), the experimental pane wait and
+# preview keys (anima.*) stay out; a pin marked preview is the one exception.
 
 [shared-flags]  # flags `eon -h all` documents for every session command
 flags = ["--window"]

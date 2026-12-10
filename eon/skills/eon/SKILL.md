@@ -373,9 +373,9 @@ version it finds.
 | Status | Meaning |
 |---:|---|
 | 0 | Success, including a Stop or close confirmation declined at a terminal |
-| 1 | Command understood but refused or failed, including no yes for a confirmation without a terminal |
+| 1 | Command understood but refused or failed, including no yes for a confirmation without a terminal, or `pane wait` timing out |
 | 2 | Invalid command or arguments |
-| 3 | Named tab, pane, terminal, popup, generation or window not found, or a window ID prefix that matches several windows |
+| 3 | Named tab, pane, terminal, popup, generation or window not found, or a window ID prefix that matches several windows, or a `pane wait` target gone first |
 | 4 | Supervisor not running or did not answer |
 | 5 | `pane send` refused with `person-typing`; nothing was sent |
 | 130 | Interrupted with Ctrl+C |
@@ -403,14 +403,22 @@ alone. Argument and pre-frame transport errors print
 `{"schema_version":1,"error":{"code":...,"detail":...}}` with no `type`;
 exit 4 after a snapshot means connection loss. Routing can use an older
 launcher's output. Use `--after STREAM:SEQ` to resume. Filtered skips are normal.
-`eon pane wait` is planned.
+`eon pane wait PANE|POPUP --until settled|needs-input|attention|ended
+[--timeout SECONDS] [--json]` waits on that stream for one target, following
+its terminal. `settled` is needs input, error, finished or idle, or the target
+closed or its terminal ended; `attention` is needs input, error or finished;
+`ended` is any close or the window ending. No attention and `working` meet
+nothing. There is no default timeout. It exits 0 with the last attention
+(`none` or `"attention": null` without one), 1 on `wait-timeout`, and 3 on
+`target-gone` or `unknown-target`.
 
 Use `eon events --json --kind attention --state error --state needs-input --state finished`
 to follow the states that drive desktop attention notices. Read the new
 `attention.state` on each event. The feed reports state changes even when
 desktop delivery is disabled or the terminal is being viewed.
 
-Attention JSON carries `previous` and the full `attention` record. A question
+Attention JSON carries `previous` and the full `attention` record; a close's
+null also carries `"closed": true`. A question
 has `attention.kind` set to `question`. Event JSON has no structured options
 field; options appear only as `attention.message` text (for example, `Red · Blue`).
 Read the full menu with `eon pane read` under the configured terminal-access policy.

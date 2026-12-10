@@ -1895,9 +1895,9 @@ Editing an example or configuration does not restart an existing Agent popup.
 | Status | Meaning |
 |---:|---|
 | 0 | Success, including a Stop or close confirmation declined at a terminal |
-| 1 | The command was understood but refused or failed, including a confirmation that got no yes when stdin is not a terminal |
+| 1 | The command was understood but refused or failed, including a confirmation that got no yes when stdin is not a terminal, or a `pane wait` that timed out |
 | 2 | Invalid command or arguments, such as a malformed tab or window ID |
-| 3 | The named tab, pane, terminal, popup, generation or window was not found, or a window ID prefix matched several windows |
+| 3 | The named tab, pane, terminal, popup, generation or window was not found, or a window ID prefix matched several windows, or a `pane wait` target went away first |
 | 4 | The supervisor is not running or did not answer; outside Eon, run `eon` first |
 | 5 | `pane send` refused because a person is typing; nothing was sent |
 | 130 | Interrupted with Ctrl+C |
@@ -2300,7 +2300,43 @@ exits 4. Refusals exit 1 for `subscriber-limit`, `ambiguous-session` or
 exit 2, unreachable or incompatible supervisors or other EONW failures exit 4;
 interrupt exits 130.
 Closed stdout exits 0.
-`eon pane wait` is planned under `eon-ciwn.9`.
+
+#### Waiting for a pane or popup
+
+`eon pane wait` is experimental: any release may change or remove it without
+a deprecation period, and `CHANGELOG.md` names each change.
+
+`eon pane wait PANE|POPUP --until CONDITION [--timeout SECONDS] [--json]`
+waits on the same stream, with no polling and no focus change, until the
+target's attention state meets CONDITION:
+
+| CONDITION | Met by |
+|---|---|
+| `settled` | needs input, error, finished or idle, or the target closed or its terminal ended while the window runs (Eon removes a pane or popup whose terminal exits, so both read as a close) |
+| `needs-input` | needs input |
+| `attention` | needs input, error or finished, the states the attention queue holds |
+| `ended` | the target closed, its terminal ended, or the window ended |
+
+No attention, `working`, `background` and `unavailable` meet no condition, so
+a wait started before an agent's first report does not return at once. The
+wait follows the target's terminal, as `--target` does, so a parked popup that
+becomes a pane is still the same target. There is no default timeout;
+`--timeout SECONDS` (decimal, 0 tests the current state) bounds the wait.
+
+It exits 0 and prints the target's last attention: its state, or `none`, or
+with `--json` `{"schema_version": 1, "attention": ...}` with the attention
+object or null. It exits 1 with `wait-timeout` when the timeout passes, or with
+`too-slow` or `updating` when the stream ends that way, and 3 with
+`target-gone` when the target closes, or the window ends, before CONDITION is
+met (`ended` takes each of these, and `settled` a close). A target missing
+when the wait starts is `unknown-target`, also exit 3. Failures print the
+EON-C10 error object with `--json`, and otherwise go to stderr; a refusal
+while subscribing adds `"type": "refusal"` to that object, as `eon events`
+does.
+
+When the window's last terminal exits, the window ends rather than reporting
+a close, so a `settled` wait on it exits 3 with `target-gone` even though its
+command ran to the end.
 
 Use the stream as a change feed when filtering by session, target or state;
 read `eon session --json` for complete current state. A tab-filtered stream

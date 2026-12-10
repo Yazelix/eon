@@ -13,8 +13,9 @@ use eon_workspace_protocol::v51::{
 use orbit_protocol::management::{
     self as management, ClientMessage as ManagementClientMessage, EndpointIdentity, Failure,
     FailureCode, Foreground, HistoryText, LeaseInput, LiveIdentity, ObjectIdentity, ProcessOutcome,
-    ProgramStatus, Record as ManagementRecord, Refusal, Screen as OrbitScreen,
-    ServerMessage as ManagementServerMessage, TerminationReason, Tombstone, VisibleText,
+    ProgramRecord, ProgramState, ProgramStatus, Record as ManagementRecord, Refusal,
+    Screen as OrbitScreen, ServerMessage as ManagementServerMessage, TerminationReason, Tombstone,
+    VisibleText,
 };
 use rustix::{
     event::{PollFd, PollFlags, Timespec},
@@ -3322,6 +3323,47 @@ fn test_foreground() -> Option<Foreground> {
     }
 }
 
+/// The update counter and the root record the file EON_TEST_ORBIT_PROGRAM names gives:
+/// `blocked`, `done` or `error`, else none. Each write is a new report and a new record,
+/// counted by the file's write time, as Orbit's counters only grow.
+fn test_program() -> (u64, Vec<ProgramRecord>) {
+    let path = std::env::var_os("EON_TEST_ORBIT_PROGRAM").map(PathBuf::from);
+    let written = path
+        .as_ref()
+        .and_then(|path| fs::metadata(path).ok()?.modified().ok());
+    let update = written.map_or(0, |at| {
+        at.duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    });
+    let state = match path
+        .and_then(|path| fs::read_to_string(path).ok())
+        .as_deref()
+    {
+        Some("blocked") => ProgramState::Blocked,
+        Some("done") => ProgramState::Done,
+        Some("error") => ProgramState::Error,
+        _ => return (update, Vec::new()),
+    };
+    let (updated, created, changed) = (update, update, update);
+    let record = ProgramRecord {
+        id: String::new(),
+        state,
+        kind: None,
+        progress: None,
+        app: "test".into(),
+        title: String::new(),
+        message: String::new(),
+        updated,
+        created,
+        changed,
+        previous: None,
+        updated_age_ms: 0,
+        changed_age_ms: 0,
+    };
+    (update, vec![record])
+}
+
 #[test]
 fn managed_orbit_helper() {
     if std::env::var_os("EON_TEST_MANAGED_ORBIT").is_none() {
@@ -3651,17 +3693,18 @@ fn managed_orbit_helper() {
                             ManagementClientMessage::ProgramStatus
                                 if *leased && foreground.is_some() =>
                             {
+                                let (update, records) = test_program();
                                 write_management(
                                     stream,
                                     ManagementServerMessage::ProgramStatus(ProgramStatus {
-                                        count: 0,
+                                        count: records.len() as u16,
                                         background: 0,
                                         processes: Default::default(),
                                         foreground: foreground.unwrap(),
-                                        update: 0,
+                                        update,
                                         terminal_title: String::new(),
                                         omitted: Vec::new(),
-                                        records: Vec::new(),
+                                        records,
                                     }),
                                 )
                             }
@@ -14580,6 +14623,8 @@ fn quit_command(root: &Path) -> Command {
     let mut command = window_command(root);
     command
         .env("EON_TEST_ORBIT_FOREGROUND", root.join("foreground"))
+        .env("EON_TEST_ORBIT_PROGRAM", root.join("program"))
+        .env("EON_TEST_EXIT_INITIAL", root.join("exit-initial"))
         .env_remove("EON_WINDOW_RUNTIME_DIR")
         .env_remove("EON_TERMINAL");
     command
@@ -14631,6 +14676,155 @@ fn quit_workspace_with_config(extra_config: &str) -> (PathBuf, TestProcess) {
     );
     wait_for_ready(&generation_runtime(&root.join("r")).join("eon.sock"));
     (root, supervisor)
+}
+
+// EON-C39 `pane wait` on the real binary, each acceptance row once. Nothing shows when a
+// wait has subscribed, so each round waits longer before closing, ending or reporting what
+// its waits watch; a round with a wait subscribed too late (`unknown-target`, or the window
+// already gone) proves nothing and starts again on a fresh window.
+#[test]
+fn pane_wait_reads_timeouts_refusals_closes_ends_and_real_attention() {
+    let found = (0..6).any(|round| pane_wait_round(Duration::from_millis(50 << round)));
+    assert!(found, "a wait subscribed too late in every round");
+}
+
+/// The timeout, a refusal, pane and popup closes, a terminal's end, a delayed first
+/// attention and a met snapshot under `--timeout 0`, finished and error never meeting
+/// needs-input, and the window's END; `false` when a wait subscribed after `delay`.
+fn pane_wait_round(delay: Duration) -> bool {
+    let (root, mut supervisor) =
+        quit_workspace_with_config("[popups.commands]\ncommand = [\"sh\"]");
+    fs::write(root.join("foreground"), "child").unwrap();
+    let command = |words: &str| {
+        let mut command = quit_command(&root);
+        command.args(words.split(' ')).stdout(Stdio::piped());
+        command.stderr(Stdio::piped()).spawn().unwrap()
+    };
+    let eon = |words: &str| command(words).wait_with_output().unwrap();
+    let json = |output: Output| serde_json::from_slice::<serde_json::Value>(&output.stdout);
+    let zero = eon("pane wait p1 --until needs-input --timeout 0 --json");
+    assert_eq!(zero.status.code(), Some(1), "{zero:?}");
+    assert!(stdout(&zero).starts_with(r#"{"schema_version":1,"error":{"code":"wait-timeout""#));
+    let unknown = eon("pane wait p9 --until ended --json");
+    let refusal = r#"{"schema_version":1,"type":"refusal","error":{"code":"unknown-target""#;
+    assert!(unknown.status.code() == Some(3) && stdout(&unknown).starts_with(refusal));
+    let shown = json(eon("popup show commands --json")).unwrap();
+    let popups = shown["tabs"][0]["popups"].as_array().unwrap();
+    let popup = popups.iter().find(|popup| popup["entry"] == "commands");
+    let popup = popup.unwrap()["id"].as_str().unwrap().to_owned();
+    let pane = || {
+        let created = json(eon("pane create --json --no-focus")).unwrap();
+        created["created"]["pane"].as_str().unwrap().to_owned()
+    };
+    let (settled, unmet, kept, last) = (pane(), pane(), pane(), pane());
+    let (p1, untils) = (
+        "p1".to_owned(),
+        ["settled", "needs-input", "settled", "settled"],
+    );
+    let rows = [&settled, &unmet, &popup, &p1].into_iter().zip(untils);
+    let waits =
+        rows.map(|(at, until)| command(&format!("pane wait {at} --until {until} --timeout 10")));
+    let waits: Vec<_> = waits.collect();
+    // The program file is absent, so `kept` has no attention when this wait subscribes.
+    let first = command(&format!(
+        "pane wait {kept} --until needs-input --timeout 10 --json"
+    ));
+    thread::sleep(delay);
+    // A pane closes only once the popup is gone.
+    assert!(eon(&format!("popup hide {popup}")).status.success());
+    for target in [&settled, &unmet] {
+        assert!(eon(&format!("pane close {target} --yes")).status.success());
+    }
+    // p1's terminal ends while other panes keep the window.
+    fs::write(root.join("exit-initial"), "").unwrap();
+    let outputs: Vec<_> = waits
+        .into_iter()
+        .map(|wait| wait.wait_with_output().unwrap())
+        .collect();
+    let late = outputs
+        .iter()
+        .any(|output| output.stderr.starts_with(b"error unknown-target"));
+    fs::write(root.join("program"), "blocked").unwrap();
+    let first = json(first.wait_with_output().unwrap()).unwrap();
+    if !late {
+        let shown: Vec<_> = outputs
+            .iter()
+            .map(|output| (output.status.code(), stdout(output)))
+            .collect();
+        let none = (Some(0), "none\n");
+        assert_eq!(shown, [none, (Some(3), ""), none, none], "{outputs:?}");
+        assert!(outputs[1].stderr.starts_with(b"error target-gone: "));
+        assert_eq!(first["attention"]["state"], "needs-input");
+        let met = eon(&format!("pane wait {kept} --until needs-input --timeout 0"));
+        assert_eq!(
+            (met.status.code(), stdout(&met)),
+            (Some(0), "needs-input\n")
+        );
+        // From no attention, a finished or errored agent meets attention and never
+        // needs-input. Last, a wait sees `kept`'s error give way to a live none, then its
+        // close, which reports nothing: none stays the last attention.
+        for (program, state) in [("done", "finished"), ("error", "error"), ("", "")] {
+            let live = program
+                .is_empty()
+                .then(|| command(&format!("pane wait {kept} --until ended --timeout 10")));
+            thread::sleep(delay * u32::from(live.is_some()));
+            fs::write(root.join("program"), "none").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let shown = eon(&format!("pane wait {kept} --until settled --timeout 0"));
+                if !shown.status.success() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{shown:?} stayed settled");
+                thread::sleep(Duration::from_millis(50));
+            }
+            if let Some(live) = live {
+                assert!(eon(&format!("pane close {kept} --yes")).status.success());
+                let live = live.wait_with_output().unwrap();
+                assert_eq!(
+                    (live.status.code(), stdout(&live)),
+                    (Some(0), "none\n"),
+                    "{live:?}"
+                );
+                break;
+            }
+            fs::write(root.join("program"), program).unwrap();
+            let attention = format!("pane wait {kept} --until attention --timeout 10");
+            // The previous row's state stands until the next poll reports this one.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while stdout(&eon(&attention)) != format!("{state}\n") {
+                assert!(Instant::now() < deadline, "{state} was never reported");
+                thread::sleep(Duration::from_millis(50));
+            }
+            let unmet = eon(&format!(
+                "pane wait {kept} --until needs-input --timeout 0.5"
+            ));
+            assert!(
+                unmet.status.code() == Some(1) && unmet.stderr.starts_with(b"error wait-timeout: ")
+            );
+        }
+    }
+    let ending = ["ended", "settled"]
+        .map(|until| command(&format!("pane wait {last} --until {until} --timeout 10")));
+    thread::sleep(delay);
+    assert!(eon("quit --all --json").status.success());
+    let ended = ending.map(|wait| wait.wait_with_output().unwrap());
+    wait_for_successful_exit(&mut supervisor.child);
+    fs::remove_dir_all(root).unwrap();
+    let shown = ended
+        .each_ref()
+        .map(|output| (output.status.code(), stdout(output)));
+    // A wait that found the window gone subscribed late; a lost connection is a failure.
+    let lost = ended
+        .iter()
+        .find(|output| String::from_utf8_lossy(&output.stderr).contains("event connection lost"));
+    assert!(lost.is_none(), "a wait lost its connection: {lost:?}");
+    if late || shown.iter().any(|(status, _)| *status == Some(4)) {
+        return false;
+    }
+    assert_eq!(shown, [(Some(0), "none\n"), (Some(3), "")], "{ended:?}");
+    assert!(ended[1].stderr.starts_with(b"error target-gone: "));
+    true
 }
 
 fn open_quit_window(root: &Path) -> String {

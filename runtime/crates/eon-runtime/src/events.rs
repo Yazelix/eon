@@ -147,6 +147,8 @@ pub(super) enum Event {
         target: TerminalTarget,
         previous: Option<State>,
         attention: Option<eonw::Attention>,
+        /// Its terminal left with its pane or popup, so its attention went with it.
+        closed: bool,
     },
     Queue {
         queue: Vec<QueueItem>,
@@ -250,6 +252,7 @@ impl Event {
                 target,
                 previous,
                 attention,
+                ..
             } => {
                 values.workspaces.push(&target.workspace);
                 values.tabs.push(&target.tab);
@@ -633,6 +636,7 @@ impl Projection {
                     target: terminal.target(),
                     previous: previous.map(|attention| attention.state),
                     attention: terminal.attention().cloned(),
+                    closed: false,
                 });
             }
             let now = new_busy.get(session);
@@ -654,6 +658,7 @@ impl Projection {
                     target: terminal.target(),
                     previous: Some(attention.state),
                     attention: None,
+                    closed: true,
                 });
             }
             if old_busy.contains_key(terminal.session()) {
@@ -1897,6 +1902,7 @@ pub(super) mod tests {
                 },
                 previous: None,
                 attention: Some(attention(State::Working, true)),
+                closed: false,
             }
         );
 
@@ -1915,6 +1921,25 @@ pub(super) mod tests {
             }
         ));
         assert_replays(&unfiltered(&after), &after, &later);
+
+        // Closing p1 while it has attention reports none marked `closed`: no other report is.
+        let mut gone = later.clone();
+        pane_mut(&mut gone, "p2").attention = Some(attention(State::Working, false));
+        let t1 = tab_mut(&mut gone, "t1");
+        t1.columns[0].panes.retain(|pane| pane.id != "p1");
+        (t1.columns[0].expanded, t1.selected_pane) = ("p2".into(), Some("p2".into()));
+        let turns = [before.diff(&after), events, later.diff(&gone)];
+        let marks: Vec<_> = (turns.iter().flatten())
+            .filter_map(|event| match event {
+                Event::Attention { target, closed, .. } => {
+                    Some((target.terminal.as_str(), *closed))
+                }
+                _ => None,
+            })
+            .collect();
+        let live = [("s1", false), ("s5", false)];
+        assert_eq!(marks, [live, live, [("s2", false), ("s1", true)]].concat());
+        assert_replays(&unfiltered(&later), &later, &gone);
     }
 
     #[test]

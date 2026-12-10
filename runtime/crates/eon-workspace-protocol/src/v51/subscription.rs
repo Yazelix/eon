@@ -230,6 +230,8 @@ pub enum Change {
         target: TerminalTarget,
         previous: Option<AttentionState>,
         attention: Option<Attention>,
+        /// The close's report of no attention; only then is it encoded, as a trailing byte.
+        closed: bool,
     },
     Queue(Vec<QueueItem>),
     Busy {
@@ -812,10 +814,14 @@ fn encode_change(encoder: &mut Encoder, change: &Change) -> Result<()> {
             target,
             previous,
             attention,
+            closed,
         } => {
             encode_target(encoder, target);
             encode_state(encoder, *previous);
             encode_attention(encoder, attention.as_ref());
+            if *closed {
+                encoder.boolean(true);
+            }
         }
         Change::Queue(queue) => encode_queue(encoder, queue),
         Change::Busy { target, busy, name } => {
@@ -899,6 +905,7 @@ fn decode_change(decoder: &mut Decoder<'_>) -> Result<Change> {
             target: decode_target(decoder)?,
             previous: decode_state(decoder, "previous state")?,
             attention: decode_attention(decoder)?,
+            closed: decoder.offset < decoder.bytes.len() && decoder.boolean("closed")?,
         },
         EventKind::Queue => Change::Queue(decode_queue(decoder)?),
         EventKind::Busy => Change::Busy {
@@ -1321,11 +1328,13 @@ mod tests {
                 target: target("s1", "t1", TargetId::Pane("p1".into())),
                 previous: None,
                 attention: Some(attention(AttentionState::NeedsInput)),
+                closed: false,
             }),
             event(Change::Attention {
                 target: target("s1", "t1", TargetId::Popup("u1".into())),
                 previous: Some(AttentionState::Working),
                 attention: None,
+                closed: true,
             }),
             event(Change::Queue(window_snapshot().attention_queue)),
             event(Change::Queue(vec![])),
@@ -1731,6 +1740,7 @@ mod tests {
                 target: target("s1", "t1", TargetId::Pane("p 1".into())),
                 previous: None,
                 attention: None,
+                closed: false,
             }),
             event(Change::Attention {
                 target: target("s1", "t1", TargetId::Pane("p1".into())),
@@ -1739,6 +1749,7 @@ mod tests {
                     state: AttentionState::Working,
                     record: None,
                 }),
+                closed: false,
             }),
             event(Change::Queue(vec![QueueItem {
                 state: AttentionState::Idle,
@@ -1932,6 +1943,7 @@ mod tests {
             target: target("s1", "t1", TargetId::Pane("p1".into())),
             previous: Some(AttentionState::Working),
             attention: Some(attention(AttentionState::NeedsInput)),
+            closed: false,
         });
         let tab_event = t2_event(TabChange::Moved, Some(vec!["t2".into(), "t1".into()]));
         let pane_event = event(Change::Pane {

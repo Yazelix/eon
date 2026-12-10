@@ -995,6 +995,11 @@ fn execute(inputs: &Inputs, arguments: Vec<OsString>) -> Result<i32, Error> {
     {
         return events::execute(inputs, &arguments);
     }
+    if parse_workspace_target_arguments(&arguments).is_ok_and(|(words, _)| {
+        matches!(words.as_slice(), [pane, wait, ..] if pane == "pane" && wait == "wait")
+    }) {
+        return events::wait(inputs, &arguments);
+    }
     if let Some((all, json)) = parse_quit_arguments(&arguments)? {
         return if all {
             windows::stop_windows(inputs, windows::Bulk::Quit, json)
@@ -1458,6 +1463,10 @@ pane rename PANE --clear [--json]",
         ("pane read", "Print a pane's or popup's text", "PANE|POPUP [--json]"),
         ("pane history", "Print or edit retained terminal text", "PANE|POPUP [--json] [--edit]"),
         (
+            "pane wait", "Wait for a pane's or popup's state",
+            "PANE|POPUP --until CONDITION [--timeout SECONDS] [--json]",
+        ),
+        (
             "pane send", "Paste text or press keys",
             "PANE|POPUP|focused [--enter]
   [--force] [--json] [--stdin | -- TEXT]
@@ -1557,6 +1566,10 @@ Column close never reads stdin."),
     (&["pane rename"], "--clear restores automatic pane naming."),
     (&["pane read", "pane history", "pane send"], "Read, history and send reach hidden sessions and obey [agents] terminal_access."),
     (&["pane history"], "--edit opens history in a Scrollback popup in the shown session's active tab."),
+    (&["pane wait"], "CONDITION is settled (needs input, error, finished or idle, or the target
+closed or its terminal ended), needs-input, attention (needs input, error or
+finished) or ended. The target follows its terminal. There is no default
+timeout. Exits 1 on wait-timeout and 3 on target-gone, as when the window ends."),
     (&["pane send"], "Paste up to 64 KiB, or use --enter alone. --enter waits for the configured
 [agents] send_enter_delay_ms before pressing Enter. --force bypasses the typing
 refusal only. focused targets the person's keyboard-focused terminal. Eon
@@ -4895,6 +4908,9 @@ mod tests {
             let parsed = match words.as_slice() {
                 ["quit", ..] => parse_quit_arguments(&line).map(|quit| quit.is_some()),
                 ["events", ..] => events::parse(&line).map(|events| events.target.window == window),
+                ["pane", "wait", ..] => {
+                    events::parse_wait(&line).map(|wait| wait.0.target.window == window)
+                }
                 [word, ..] if control_command(word.as_ref()) => control(&line, &window),
                 // The launches `execute` matches: only `run` keeps a child command after `--`.
                 [] | ["--dir" | "--no-anima", ..] => launch(0, &[]),
@@ -4936,6 +4952,8 @@ mod tests {
             ("eon", "pane close --window --json", false),
             ("eon", "pane send --enter --json", true),
             ("eon", "pane send --enter -- --json", false),
+            ("eon", "pane wait p1 --until settled --json", true),
+            ("eon", "pane wait p1 --timeout --json", false),
             ("eon", "--window anima events --json", true),
             ("eon", "--window -- events --json", true),
             ("eon", "--window session --json", true),

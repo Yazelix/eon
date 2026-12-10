@@ -12,6 +12,17 @@ names the old key and its replacement.
 
 - Eon Bar quota and system chips use the same gap between their icon and value
   (`eon-t9ka2`).
+- Experimental: `eon pane wait PANE|POPUP --until settled|needs-input|attention|ended
+  [--timeout SECONDS] [--json]` waits on the window's event stream, with no
+  polling and no focus change, until the target's attention state matches or
+  it is gone; it exits 0, 1 on `wait-timeout` and 3 on `target-gone`, and has
+  no default timeout. Under `settled`, a target whose pane or popup closes, or
+  whose command exits, counts as settled. Any release may change or remove
+  it without a deprecation period (`eon-ciwn.9`, EON-C39, EON-C37).
+- In `eon events --json`, the `attention` event that a pane or popup close
+  sends carries `"closed": true`, so a reader can tell it from an agent that
+  stopped reporting; other `attention` events leave it out (`eon-ciwn.9`,
+  EON-C39).
 - Google quota chips, `eon session --json` and the workspace quota fact show
   the remaining percent of the decimal agy reports: a remaining fraction of
   0.29 is 29% and 0.57 is 57%, where before they showed 28% and 56%

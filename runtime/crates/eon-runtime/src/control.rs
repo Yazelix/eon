@@ -1256,7 +1256,7 @@ pub(super) fn failure_status(code: &str) -> u8 {
         "unknown-tab" | "unknown-pane" | "unknown-id" | "unknown-terminal" | "unknown-popup"
         | "stale-popup" | "stale-target" | "unknown-generation" | "unknown-caller"
         | "unknown-session" | "unknown-window" | "unknown-target" => MISSING,
-        "ambiguous-window-id" => MISSING,
+        "ambiguous-window-id" | "target-gone" => MISSING,
         "missing-supervisor"
         | "supervisor-unavailable"
         | "reload-refused"

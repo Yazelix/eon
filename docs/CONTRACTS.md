@@ -7881,7 +7881,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Lucca 2026-11-03, relayed by eon-overseer). `eon-ciwn.5` implemented the
   Runtime event projection, `eon-ciwn.6` the EONW v30 codec, `eon-ciwn.7`
   the supervisor subscriptions and `eon-ciwn.8` `eon events`.
-  `eon pane wait` remains planned under `eon-ciwn.9`.
+  `eon-ciwn.9` implemented `eon pane wait`.
   Amended on 2026-11-03 (approved by Lucca, relayed by eon-overseer) by
   `eon-ciwn.6`: a snapshot's tabs cross as `TABS` messages, and tab and pane
   events carry the order of tabs and columns. Amended on 2026-11-03
@@ -7930,6 +7930,14 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: current EONW for subscriptions.
   Amended on 2026-12-07 by `eon-z0w0p`; owner, approval, user value and
   shared cost are recorded in EON-C23.
+  Amended on 2026-12-07 (approved by Lucca via eon-desk) by `eon-ciwn.9`:
+  `pane wait`'s `done` outcome is renamed `settled`. EON-C39 `settled`
+  amendment approved under the owner's delegation, 2026-12-10 (`eon-ciwn.9`):
+  under `--until settled`, the target's pane or popup closing while the
+  window runs counts as settled. EON-C39 `closed` field amendment approved
+  under the owner's delegation, 2026-12-10 (`eon-ciwn.9`): the `attention`
+  event a close sends carries `closed`. EON-C39 `eon pane wait` experimental
+  tier approved by the owner, 2026-12-10 (`eon-ciwn.9`).
 - **Consumer:** An agent or script running as the person's user, in an Eon
   terminal or outside one, that must notice session and attention changes
   without polling: an overseer answering its tab's questions (`eon-ciwn.4`),
@@ -7945,7 +7953,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
       `queue` or `busy`) and `--state STATE` (an EON-C31 state as the CLI
       spells it), each repeatable;
     - `--after STREAM:SEQ`;
-  - `eon pane wait TARGET --until done|needs-input|attention|ended
+  - `eon pane wait TARGET --until settled|needs-input|attention|ended
     [--timeout SECONDS] [--json]`.
 - **Result:**
   - **One subscription.** The CLI sends one `Subscribe` request through the
@@ -8046,7 +8054,12 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
       Venus that sees a raise, and the stale threshold passing each change
       it in their own loop turn. It is also sent, with `previous` equal to
       its state, when its terminal's pane or popup changes, as when an Agent
-      popup is parked into a pane.
+      popup is parked into a pane. When the terminal leaves with its pane or
+      popup while it has attention, its null `attention` carries
+      `"closed": true`; a terminal with none sends no event then. Every other
+      `attention` event leaves `closed` out, and older readers can ignore it.
+      `pane wait` keeps the last attention across a `closed` null, and a null
+      without it is the last attention object.
     - `queue`: the whole queue, as the snapshot carries it, when any entry
       changes: its order, its membership or an entry's state.
     - `busy`: `session_id`, `tab_id`, `pane_id` and `popup_id` (one null),
@@ -8098,9 +8111,11 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
 
     S2a supplies the `updating` codec value and current CLI/transport handling.
     The actual pre-exec ending, new-execution restoration, mutation-dedup
-    preservation and native transition are planned under `eon-t3fyd.10/.11`;
-    `pane wait` remains subject to its own implementation. Those outcomes are
-    not proved by S2a's codec tests.
+    preservation and native transition are planned under `eon-t3fyd.10/.11`.
+    Those outcomes are not proved by S2a's codec tests. `pane wait` never
+    resumes into a new STREAM: an `updating` end exits 1 and a lost
+    connection exits 4, and a wait started again tests the new stream's
+    snapshot.
   - **End.** An orderly close prints `{"schema_version":1,"type":"end","reason",...}`
     and EOF. If END arrives while collecting the initial or gap tab messages,
     the CLI prints the end without the incomplete snapshot or gap.
@@ -8119,14 +8134,18 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     - a snapshot or gap line prints `seq`, the stream and its counts of
       sessions, tabs and terminals;
     - an end line prints its reason.
-  - **`eon pane wait`.** It subscribes filtered to TARGET, a pane or popup
+  - **`eon pane wait`.** It is experimental under EON-C37: any release may
+    change or remove it without a deprecation period, and `CHANGELOG.md`
+    names each change. It subscribes filtered to TARGET, a pane or popup
     ID that it follows as `--target` does, and tests its predicate on the
     snapshot, on each gap's snapshot and on each event:
-    - `done`: the target's attention state is needs input, error, finished
-      or idle, or its terminal ended while the window still runs; no
-      attention, `working`, `background` and `unavailable` are not done, so
-      a wait started before the agent's first report does not return at
-      once, and the window ending is never done but `target-gone`;
+    - `settled`: the target's attention state is needs input, error,
+      finished or idle, or, while the window still runs, its terminal ended
+      or its pane or popup closed (Eon removes a pane or popup whose
+      terminal exits, so the stream reports both as a close); no attention,
+      `working`, `background` and `unavailable` are not settled, so a wait
+      started before the agent's first report does not return at once, and
+      the window ending is never settled but `target-gone`;
     - `needs-input`: its attention state is needs input;
     - `attention`: its attention state is needs input, error or finished,
       the states the attention queue holds;
@@ -8158,7 +8177,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     - `wait-timeout`.
   - Exit 3 `target-gone`: `eon pane wait`'s target
     closes, its terminal ends, or the window ends before the predicate
-    holds, except under `--until ended`, which then succeeds. It is distinct
+    holds. Under `--until ended` each of these succeeds instead, and under
+    `--until settled` so does a close or terminal end while the window runs;
+    the window ending is `target-gone` under `settled`. It is distinct
     from a target missing when subscribing, which is EON-C10's missing or
     stale failure.
   - Exit 2: invalid arguments, including a malformed `--after`. If JSON is

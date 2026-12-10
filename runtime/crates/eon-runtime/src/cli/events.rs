@@ -112,14 +112,84 @@ fn usage() -> Error {
     )
 }
 
+/// `pane wait --until`'s conditions (EON-C39).
+const UNTIL: [&str; 4] = ["settled", "needs-input", "attention", "ended"];
+
+fn wait_usage() -> Error {
+    Error::usage(
+        "usage: eon pane wait PANE|POPUP --until settled|needs-input|attention|ended [--timeout SECONDS] [--json]",
+    )
+}
+
+/// `pane wait`'s subscription to its target's attention, its waiter and its deadline; a
+/// timeout past what the clock counts leaves none.
+pub(super) fn parse_wait(
+    arguments: &[OsString],
+) -> Result<(Options, Waiter, Option<Instant>), Error> {
+    let (words, target) = parse_workspace_target_arguments(arguments)?;
+    let words: Option<Vec<_>> = words.iter().map(|word| word.to_str()).collect();
+    let Some(["pane", "wait", rest @ ..]) = words.as_deref() else {
+        return Err(wait_usage());
+    };
+    let (mut id, mut until, mut timeout, mut json) = (None, None, None, false);
+    let mut rest = rest.iter();
+    while let Some(word) = rest.next() {
+        match (*word, rest.clone().next().copied()) {
+            ("--json", _) if !json => json = true,
+            ("--until", Some(value)) if until.is_none() && UNTIL.contains(&value) => {
+                until = rest.next().copied();
+            }
+            // Decimal seconds; 0 tests the current state.
+            ("--timeout", value) if timeout.is_none() => {
+                rest.next();
+                let seconds = value.and_then(|value| value.parse().ok());
+                timeout = seconds.and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
+                timeout.ok_or_else(wait_usage)?;
+            }
+            (operand, _) if id.is_none() && !operand.starts_with('-') => id = Some(operand),
+            _ => return Err(wait_usage()),
+        }
+    }
+    let (Some(id), Some(until)) = (id, until) else {
+        return Err(wait_usage());
+    };
+    // `eon events --kind attention --target ID`, for the caller's window.
+    let mut options =
+        parse(&["events", "--kind", "attention", "--target", id].map(OsString::from))?;
+    (options.target, options.json) = (target, json);
+    let mut waiter = Waiter::default();
+    (waiter.until, waiter.json, waiter.target) = (until.into(), json, id.into());
+    let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
+    Ok((options, waiter, deadline))
+}
+
 pub(super) fn execute(inputs: &Inputs, arguments: &[OsString]) -> Result<i32, Error> {
+    watched(|stdout| {
+        let options = parse(arguments)?;
+        let json = options.json;
+        let take: Take = &mut |output, errors, item| print(json, output, errors, item);
+        subscribe(inputs, options, stdout, None, take)
+    })
+}
+
+/// `eon pane wait` (EON-C39): one subscription, tested on each state it delivers.
+pub(super) fn wait(inputs: &Inputs, arguments: &[OsString]) -> Result<i32, Error> {
+    watched(|stdout| {
+        let (options, mut waiter, deadline) = parse_wait(arguments)?;
+        let take: Take = &mut |output, errors, item| waiter.take(output, errors, item);
+        subscribe(inputs, options, stdout, deadline, take)
+    })
+}
+
+/// Runs `subscribed` with stdout watched and interrupts handled as a stream's (EON-C39).
+fn watched(subscribed: impl FnOnce(&Output) -> Result<i32, Error>) -> Result<i32, Error> {
     let previous = crate::platform::events_interrupt().map_err(lost)?;
     let output = std::io::stdout();
     let stdout = Output::watch(output.as_fd()).map_err(lost)?;
     let result = if stdout.closed().map_err(lost)? {
         Ok(0)
     } else {
-        execute_inner(inputs, arguments, &stdout)
+        subscribed(&stdout)
     };
     previous.restore();
     // A reader that left ends the stream, but never hides a failed stdout write.
@@ -130,17 +200,20 @@ pub(super) fn execute(inputs: &Inputs, arguments: &[OsString]) -> Result<i32, Er
     }
 }
 
-fn execute_inner(inputs: &Inputs, arguments: &[OsString], stdout: &Output) -> Result<i32, Error> {
-    let options = parse(arguments)?;
+fn subscribe(
+    inputs: &Inputs,
+    options: Options,
+    stdout: &Output,
+    deadline: Option<Instant>,
+    take: Take,
+) -> Result<i32, Error> {
     let mut output = std::io::stdout().lock();
     let mut errors = std::io::stderr().lock();
     let caller = match calling_terminal() {
         Ok(caller) => caller,
         Err(error) => {
-            return stream_result(
-                refuse(&mut output, &mut errors, stdout, &error, options.json),
-                stdout,
-            );
+            let refused = refused(&mut output, &mut errors, stdout, &error, take);
+            return stream_result(refused, stdout);
         }
     };
     let action = Action::Subscribe {
@@ -151,10 +224,8 @@ fn execute_inner(inputs: &Inputs, arguments: &[OsString], stdout: &Output) -> Re
     let resolved = match resolve_workspace(inputs, options.target, caller.as_deref()) {
         Ok(resolved) => resolved,
         Err(error) => {
-            return stream_result(
-                refuse(&mut output, &mut errors, stdout, &error, options.json),
-                stdout,
-            );
+            let refused = refused(&mut output, &mut errors, stdout, &error, take);
+            return stream_result(refused, stdout);
         }
     };
     let request = wire::encode_request(&wire::Request {
@@ -166,10 +237,15 @@ fn execute_inner(inputs: &Inputs, arguments: &[OsString], stdout: &Output) -> Re
     let mut stream = endpoint::connect_control(&resolved.socket)
         .map_err(|error| Error::unreachable(error.detail))?;
     stream.write_all(&request).map_err(lost)?;
-    stream_result(
-        consume(&mut stream, &mut output, &mut errors, stdout, options.json),
+    let consumed = consume(
+        &mut stream,
+        &mut output,
+        &mut errors,
         stdout,
-    )
+        deadline,
+        take,
+    );
+    stream_result(consumed, stdout)
 }
 
 /// An error by its source: stdout's reader left (0), stdout failed (1), or the connection broke.
@@ -184,7 +260,7 @@ fn stream_result(result: std::io::Result<i32>, stdout: &Output) -> Result<i32, E
 }
 
 /// One line of output; its failure is classified as stdout's, not the connection's.
-fn write_line(output: &mut impl Write, text: &str) -> std::io::Result<()> {
+fn write_line(output: &mut dyn Write, text: &str) -> std::io::Result<()> {
     use std::io::ErrorKind::BrokenPipe;
     writeln!(output, "{text}")
         .and_then(|()| output.flush())
@@ -331,32 +407,41 @@ impl<'fd> Output<'fd> {
     }
 }
 
-fn refuse(
-    output: &mut impl Write,
-    errors: &mut impl Write,
+/// A subscription-setup refusal (EON-C39), reported by `take`.
+fn refused(
+    output: &mut dyn Write,
+    errors: &mut dyn Write,
     stdout: &Output,
     failure: &Failure,
-    json: bool,
+    take: Take,
 ) -> std::io::Result<i32> {
     if stdout.closed()? {
         return Ok(0);
     }
-    if json {
-        let error = object! { code: &failure.code, detail: &failure.detail };
-        write_line(
-            output,
-            &json_text(&object! { schema_version: 1, r#type: "refusal", error }),
-        )?;
-    } else {
-        // Losing the diagnostic cannot turn a refusal into success.
-        let _ = errors.write_all(failure_human(failure).as_bytes());
-        let _ = errors.flush();
-    }
+    take(output, errors, Item::Refusal(failure))?;
     Ok(match failure.code.as_str() {
         "subscriber-limit" | "ambiguous-session" | "ambiguous-window" => 1,
         code if endpoint::failure_status(code) == 3 => 3,
         _ => 4,
     })
+}
+
+/// A failure on stdout as JSON, a stream's `refusal` frame when `frame`, else on stderr alone.
+fn report(
+    (output, errors): (&mut dyn Write, &mut dyn Write),
+    failure: &Failure,
+    json: bool,
+    frame: bool,
+) -> std::io::Result<()> {
+    if !json {
+        // Losing the diagnostic cannot turn a failure into success.
+        let _ = errors.write_all(failure_human(failure).as_bytes());
+        return errors.flush().or(Ok(()));
+    }
+    let error = object! { code: &failure.code, detail: &failure.detail };
+    let kind = frame.then_some(object! { r#type: "refusal" });
+    let text = json_text(&object! { schema_version: 1, #[serde(flatten)] kind, error });
+    write_line(output, &text)
 }
 
 fn lost(error: impl std::fmt::Display) -> Error {
@@ -443,79 +528,219 @@ fn read_message(
     wire::decode_subscription_message(&bytes).map_err(|error| invalid(&error.to_string()))
 }
 
+/// One subscription message as its consumer takes it; a gap's snapshot comes as `Snapshot`.
+enum Item<'a> {
+    Snapshot(
+        &'a wire::Subscribed,
+        Option<&'a wire::Gap>,
+        &'a [wire::Tabs],
+    ),
+    Event(&'a wire::Event),
+    End(wire::End),
+    Refusal(&'a Failure),
+    Timeout,
+}
+
+/// A consumer's exit status once it has one; an `end` always gives one.
+type Taken = std::io::Result<Option<i32>>;
+type Take<'t> = &'t mut dyn FnMut(&mut dyn Write, &mut dyn Write, Item<'_>) -> Taken;
+
 fn consume(
     stream: &mut std::os::unix::net::UnixStream,
-    output: &mut impl Write,
-    errors: &mut impl Write,
+    output: &mut dyn Write,
+    errors: &mut dyn Write,
     stdout: &Output,
-    json: bool,
+    deadline: Option<Instant>,
+    take: Take,
 ) -> std::io::Result<i32> {
     use wire::SubscriptionMessage as Message;
-    let deadline = Some(Instant::now() + endpoint::CONTROL_TIMEOUT);
-    let subscribed = match read_message(stream, stdout, deadline)? {
+    let handshake = Some(Instant::now() + endpoint::CONTROL_TIMEOUT);
+    let subscribed = match read_message(stream, stdout, handshake)? {
         Message::Subscribed(value) => value,
-        Message::Failure(error) => return refuse(output, errors, stdout, &error, json),
+        Message::Failure(error) => return refused(output, errors, stdout, &error, take),
         _ => return Err(invalid("expected SUBSCRIBED")),
     };
     bound_io(stream, stream.set_read_timeout(None))?;
-    let mut seq = subscribed.seq;
-    let tabs = match read_tabs(stream, stdout, subscribed.snapshot.as_ref())? {
-        TabRead::Complete(tabs) => tabs,
-        TabRead::End(end) => return write_end(output, end, json),
-    };
-    let window = windows::canonical_window_id(subscribed.window.as_deref(), &subscribed.generation);
-    let text = if json {
-        json_text(&object! {
-            schema_version: 1, r#type: "snapshot", stream: &subscribed.stream, seq,
-            resumed: subscribed.snapshot.is_none(), generation: &subscribed.generation, window,
-            caller: subscribed.caller.as_ref().map(projection::caller_json),
-            #[serde(flatten)] state: state_json(subscribed.snapshot.as_ref(), &tabs),
-        })
-    } else {
-        counts(
-            "snapshot",
-            seq,
-            &subscribed.stream,
-            subscribed.snapshot.as_ref(),
-            &tabs,
-        )
-    };
-    write_line(output, &text)?;
-    // A later failure goes to stderr alone (EON-C39).
-    endpoint::STDOUT.store(endpoint::STDOUT_STREAM, Relaxed);
+    // The subscription's snapshot, then each gap's, reads its tabs before it is taken.
+    let (mut seq, mut snapshot) = (subscribed.seq, Some(None::<wire::Gap>));
     loop {
-        let message = read_message(stream, stdout, None)?;
-        let text = match message {
-            Message::Event(event) if event.seq > seq => {
-                seq = event.seq;
-                event_line(&event, json)
-            }
-            Message::Gap(gap) if gap.seq >= seq => {
-                seq = gap.seq;
-                let tabs = match read_tabs(stream, stdout, Some(&gap.snapshot))? {
-                    TabRead::Complete(tabs) => tabs,
-                    TabRead::End(end) => return write_end(output, end, json),
-                };
-                if json {
-                    json_text(&object! {
-                        schema_version: 1, r#type: "gap", seq, reason: "overflow",
-                        snapshot: object! {
-                            generation: &subscribed.generation, window,
-                            #[serde(flatten)] state: state_json(Some(&gap.snapshot), &tabs),
-                        },
-                    })
-                } else {
-                    counts("gap", seq, &subscribed.stream, Some(&gap.snapshot), &tabs)
+        let taken = if let Some(gap) = snapshot.take() {
+            let state = gap
+                .as_ref()
+                .map_or(subscribed.snapshot.as_ref(), |gap| Some(&gap.snapshot));
+            // The deadline bounds a gap's tabs, never the first snapshot's.
+            match read_tabs(stream, stdout, state, gap.as_ref().and(deadline)) {
+                Ok(TabRead::Complete(tabs)) => take(
+                    output,
+                    errors,
+                    Item::Snapshot(&subscribed, gap.as_ref(), &tabs),
+                )?,
+                Ok(TabRead::End(ended)) => take(output, errors, Item::End(ended))?,
+                Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                    take(output, errors, Item::Timeout)?
                 }
+                Err(error) => return Err(error),
             }
-            Message::End(end) => return write_end(output, end, json),
-            _ => return Err(invalid("unexpected subscription message or sequence")),
+        } else {
+            match read_message(stream, stdout, deadline) {
+                Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                    take(output, errors, Item::Timeout)?
+                }
+                Ok(Message::Event(event)) if event.seq > seq => {
+                    seq = event.seq;
+                    take(output, errors, Item::Event(&event))?
+                }
+                Ok(Message::Gap(gap)) if gap.seq >= seq => {
+                    seq = gap.seq;
+                    snapshot = Some(Some(gap));
+                    None
+                }
+                Ok(Message::End(ended)) => take(output, errors, Item::End(ended))?,
+                Ok(_) => return Err(invalid("unexpected subscription message or sequence")),
+                Err(error) => return Err(error),
+            }
         };
-        write_line(output, &text)?;
+        if let Some(status) = taken {
+            return Ok(status);
+        }
     }
 }
 
-fn write_end(output: &mut impl Write, end: wire::End, json: bool) -> std::io::Result<i32> {
+/// `eon events`: each message as one line, JSON or human.
+fn print(json: bool, output: &mut dyn Write, errors: &mut dyn Write, item: Item<'_>) -> Taken {
+    let text = match item {
+        Item::Snapshot(subscribed, gap, tabs) => {
+            let (generation, stream) = (&subscribed.generation, &subscribed.stream);
+            let window = windows::canonical_window_id(subscribed.window.as_deref(), generation);
+            match (gap, json) {
+                (None, true) => json_text(&object! {
+                    schema_version: 1, r#type: "snapshot", stream, seq: subscribed.seq,
+                    resumed: subscribed.snapshot.is_none(), generation, window,
+                    caller: subscribed.caller.as_ref().map(projection::caller_json),
+                    #[serde(flatten)] state: state_json(subscribed.snapshot.as_ref(), tabs),
+                }),
+                (Some(gap), true) => json_text(&object! {
+                    schema_version: 1, r#type: "gap", seq: gap.seq, reason: "overflow",
+                    snapshot: object! {
+                        generation, window,
+                        #[serde(flatten)] state: state_json(Some(&gap.snapshot), tabs),
+                    },
+                }),
+                (None, false) => {
+                    let snapshot = subscribed.snapshot.as_ref();
+                    counts("snapshot", subscribed.seq, stream, snapshot, tabs)
+                }
+                (Some(gap), false) => counts("gap", gap.seq, stream, Some(&gap.snapshot), tabs),
+            }
+        }
+        Item::Event(event) => event_line(event, json),
+        Item::End(end) => return write_end(output, end, json).map(Some),
+        Item::Refusal(failure) => {
+            return report((output, errors), failure, json, true).map(|()| None);
+        }
+        Item::Timeout => return Err(std::io::ErrorKind::TimedOut.into()), // A stream has none.
+    };
+    write_line(output, &text)?;
+    // Once a frame is out, a failure goes to stderr alone (EON-C39).
+    endpoint::STDOUT.store(endpoint::STDOUT_STREAM, Relaxed);
+    Ok(None)
+}
+
+/// `pane wait`: its condition, its target's terminal, and the last attention that terminal
+/// reported; a close's report of none (`closed`) leaves it, as the target went, not its state.
+#[derive(Default)]
+pub(super) struct Waiter {
+    until: String,
+    json: bool,
+    target: String,
+    terminal: String,
+    attention: Option<wire::Attention>,
+}
+
+impl Waiter {
+    /// Tests each state delivered; the target going meets `settled` and `ended`, the window `ended`.
+    fn take(&mut self, output: &mut dyn Write, errors: &mut dyn Write, item: Item<'_>) -> Taken {
+        let target = &self.target;
+        let (code, detail) = match item {
+            Item::Snapshot(_, gap, tabs) => {
+                let mut holders = tabs.iter().flat_map(|group| &group.tabs).flat_map(|tab| {
+                    let panes = tab.columns.iter().flat_map(|column| &column.panes);
+                    let panes = panes.map(|pane| (&pane.id, &pane.session, &pane.attention));
+                    let popups = tab.popups.iter();
+                    panes.chain(popups.map(|popup| (&popup.id, &popup.session, &popup.attention)))
+                });
+                // The snapshot finds the target by ID, a gap by its terminal (EON-C39 `--target`).
+                let found = if self.terminal.is_empty() {
+                    holders.find(|(id, ..)| *id == target)
+                } else {
+                    holders.find(|(_, session, _)| **session == self.terminal)
+                };
+                match found {
+                    Some((_, session, attention)) => {
+                        self.terminal.clone_from(session);
+                        self.attention = attention.clone();
+                    }
+                    // Gone in the gap: its `end` follows.
+                    None if gap.is_some() => return Ok(None),
+                    None => return Err(invalid("the snapshot lacks the subscribed target")),
+                }
+                return self.test(output, false);
+            }
+            Item::Event(event) => match &event.change {
+                wire::Change::Attention {
+                    target,
+                    attention,
+                    closed: false,
+                    ..
+                } if target.terminal == self.terminal => {
+                    self.attention = attention.clone();
+                    return self.test(output, false);
+                }
+                _ => return Ok(None),
+            },
+            Item::End(wire::End::TargetsGone) if ["settled", "ended"].contains(&&*self.until) => {
+                return self.test(output, true);
+            }
+            Item::End(wire::End::Ended { .. }) if self.until == "ended" => {
+                return self.test(output, true);
+            }
+            Item::End(wire::End::TargetsGone) => ("target-gone", format!("{target} went away")),
+            Item::End(wire::End::Ended { .. }) => ("target-gone", "the window ended".into()),
+            Item::End(wire::End::TooSlow) => ("too-slow", "the event stream fell behind".into()),
+            Item::End(wire::End::Updating) => ("updating", "the window is updating".into()),
+            Item::Refusal(failure) => {
+                return report((output, errors), failure, self.json, true).map(|()| None);
+            }
+            Item::Timeout => ("wait-timeout", format!("{target} timed out")),
+        };
+        report((output, errors), &failure(code, detail), self.json, false)?;
+        Ok(Some(endpoint::failure_status(code).into()))
+    }
+
+    /// Exit 0 once `met` or the condition takes the state: its attention as JSON, else its state.
+    fn test(&self, output: &mut dyn Write, met: bool) -> Taken {
+        let attention = self.attention.as_ref();
+        let state = attention.map(|attention| projection::attention_name(attention.state));
+        let states = match self.until.as_str() {
+            "settled" => "needs-input error finished idle",
+            "needs-input" => "needs-input",
+            "attention" => "needs-input error finished",
+            _ => "",
+        };
+        if !met && !state.is_some_and(|state| states.split(' ').any(|taken| taken == state)) {
+            return Ok(None);
+        }
+        let text = if self.json {
+            let attention = projection::attention_json(attention);
+            json_text(&object! { schema_version: 1, attention })
+        } else {
+            state.unwrap_or("none").to_owned()
+        };
+        write_line(output, &text).map(|()| Some(0))
+    }
+}
+
+fn write_end(output: &mut dyn Write, end: wire::End, json: bool) -> std::io::Result<i32> {
     let (reason, status) = match &end {
         wire::End::Ended { .. } => ("ended", 0),
         wire::End::TargetsGone => ("targets-gone", 0),
@@ -546,11 +771,12 @@ fn read_tabs(
     stream: &mut std::os::unix::net::UnixStream,
     stdout: &Output,
     snapshot: Option<&wire::WindowSnapshot>,
+    deadline: Option<Instant>,
 ) -> std::io::Result<TabRead> {
     let mut groups: Vec<wire::Tabs> = Vec::new();
     let mut terminals = 0;
     for _ in 0..snapshot.map_or(0, |snapshot| snapshot.tab_messages) {
-        let group = match read_message(stream, stdout, None)? {
+        let group = match read_message(stream, stdout, deadline)? {
             wire::SubscriptionMessage::Tabs(group) => group,
             wire::SubscriptionMessage::End(end) => return Ok(TabRead::End(end)),
             _ => return Err(invalid("expected TABS")),
@@ -802,9 +1028,11 @@ fn event_json(event: &wire::Event, kind: &str, name: &str) -> String {
             target,
             previous,
             attention,
+            closed,
         } => json_text(&object! {
             #[serde(flatten)] head, #[serde(flatten)] target: target_ids_json(target),
             previous: previous.map(attention_name), attention: attention_json(attention.as_ref()),
+            #[serde(flatten)] closed: closed.then(|| object! { closed }),
         }),
         Change::Queue(queue) => json_text(&object! {
             #[serde(flatten)] head, attention_queue: queue_json(queue),
@@ -829,6 +1057,7 @@ fn target_fields(output: &mut String, target: &wire::TerminalTarget) {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use wire::SubscriptionMessage as M;
     fn args(words: &[&str]) -> Vec<OsString> {
         words.iter().map(OsString::from).collect()
     }
@@ -944,6 +1173,16 @@ pub(super) mod tests {
         }
     }
     fn run(messages: &[wire::SubscriptionMessage], json: bool) -> std::io::Result<(i32, String)> {
+        let result = feed(messages, &mut |output, errors, item| {
+            print(json, output, errors, item)
+        });
+        result.map(|(status, output, _)| (status, output))
+    }
+    /// The status, stdout and stderr of `take` reading `messages` over a socket.
+    fn feed(
+        messages: &[wire::SubscriptionMessage],
+        take: Take,
+    ) -> std::io::Result<(i32, String, String)> {
         let (mut reader, mut writer) = std::os::unix::net::UnixStream::pair()?;
         let frames = messages
             .iter()
@@ -956,17 +1195,14 @@ pub(super) mod tests {
                 }
             }
         });
-        let mut output = Vec::new();
-        let result = consume(
-            &mut reader,
-            &mut output,
-            &mut Vec::new(),
-            &Output::default(),
-            json,
-        );
+        let (mut output, mut errors) = (Vec::new(), Vec::new());
+        let stdout = Output::default();
+        let result = consume(&mut reader, &mut output, &mut errors, &stdout, None, take);
+        // A sink that ends early leaves the writer its unread frames.
         drop(reader);
         sender.join().unwrap();
-        result.map(|status| (status, String::from_utf8(output).unwrap()))
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        result.map(|status| (status, text(output), text(errors)))
     }
     fn target(id: wire::TargetId) -> wire::TerminalTarget {
         wire::TerminalTarget {
@@ -1087,6 +1323,7 @@ pub(super) mod tests {
                 target: target(wire::TargetId::Pane("p1".into())),
                 previous: None,
                 attention: None,
+                closed: false,
             },
             busy(true),
             busy(false),
@@ -1244,7 +1481,7 @@ pub(super) mod tests {
     #[test]
     fn attention_json_keeps_untrusted_text_while_human_output_limits_it() {
         use wire::{Attention, AttentionKind, AttentionRecord, Change, Event, TargetId};
-        let event = Event {
+        let mut event = Event {
             seq: 5,
             change: Change::Attention {
                 target: target(TargetId::Popup("u2".into())),
@@ -1263,6 +1500,7 @@ pub(super) mod tests {
                         others: 0,
                     }),
                 }),
+                closed: false,
             },
         };
         let line = event_line(&event, true);
@@ -1282,6 +1520,11 @@ pub(super) mod tests {
         assert!(!human.contains('\n'));
         assert!(!human.contains("untrusted title"));
         assert!(!human.contains("question?"));
+        // Only a close's report carries `closed`.
+        if let Change::Attention { closed, .. } = &mut event.change {
+            *closed = true;
+        }
+        assert!(event_line(&event, true).ends_with(r#""others":0},"closed":true}"#));
     }
     #[test]
     fn outputs_are_watched_per_platform_and_a_gone_reader_closes_them() {
@@ -1343,7 +1586,15 @@ pub(super) mod tests {
                 .write_all(&wire::encode_subscription_message(&message).unwrap())
                 .unwrap();
         }
-        let status = consume(&mut reader, &mut &socket, &mut Vec::new(), &output, true).unwrap();
+        let status = consume(
+            &mut reader,
+            &mut &socket,
+            &mut Vec::new(),
+            &output,
+            None,
+            &mut |output, errors, item| print(true, output, errors, item),
+        )
+        .unwrap();
         assert_eq!(status, 1);
         drop(socket);
         let mut received = String::new();
@@ -1373,7 +1624,14 @@ pub(super) mod tests {
                 // As Darwin's hangup for that half-close leaves it, so Linux, which
                 // would report the full close itself, proves the probe too.
                 output.probe_at.set(Some(Instant::now()));
-                let result = consume(&mut reader, &mut &socket, &mut Vec::new(), &output, true);
+                let result = consume(
+                    &mut reader,
+                    &mut &socket,
+                    &mut Vec::new(),
+                    &output,
+                    None,
+                    &mut |output, errors, item| print(true, output, errors, item),
+                );
                 done.send(stream_result(result, &output).map_err(|error| error.status))
                     .unwrap();
             });
@@ -1428,7 +1686,8 @@ pub(super) mod tests {
                 &mut output,
                 &mut errors,
                 &Output::default(),
-                false
+                None,
+                &mut |output, errors, item| print(false, output, errors, item)
             )
             .unwrap(),
             1
@@ -1453,7 +1712,8 @@ pub(super) mod tests {
                     &mut Vec::new(),
                     &mut Vec::new(),
                     &Output::default(),
-                    true,
+                    None,
+                    &mut |output, errors, item| print(true, output, errors, item),
                 ),
                 &Output::default(),
             );
@@ -1462,6 +1722,305 @@ pub(super) mod tests {
             } else {
                 assert_eq!(result.unwrap_err().status, 4, "cut={cut}");
             }
+        }
+    }
+    /// `state` as Eon reports it: only an Agent popup with no records is unavailable.
+    fn attention(state: Option<AttentionState>) -> Option<wire::Attention> {
+        use super::super::super::events::tests::attention;
+        let unavailable = |state| state == AttentionState::Unavailable;
+        let attention = |state| attention(state, false);
+        state.map(|state| wire::Attention {
+            record: attention(state).record.filter(|_| !unavailable(state)),
+            state,
+        })
+    }
+    /// An attention report at `seq` for pane `id` on `terminal`, `closed` when its close's.
+    fn report(
+        seq: u64,
+        id: &str,
+        terminal: &str,
+        state: Option<AttentionState>,
+        closed: bool,
+    ) -> M {
+        let mut target = target(wire::TargetId::Pane(id.into()));
+        target.terminal = terminal.into();
+        let (previous, attention) = (None, attention(state));
+        let change = wire::Change::Attention {
+            target,
+            previous,
+            attention,
+            closed,
+        };
+        M::Event(wire::Event { seq, change })
+    }
+    /// `eon pane wait REST` as parsed.
+    fn wait_args(rest: &str) -> Vec<OsString> {
+        format!("pane wait {rest}")
+            .split(' ')
+            .map(Into::into)
+            .collect()
+    }
+    /// The status, stdout and stderr of `pane wait p1 --until until` reading a stream to p1
+    /// (terminal-1) whose `state` arrives by its snapshot (0), an event (1), a gap (2) or a
+    /// gap without p1 (3), then `rest`.
+    fn waited(
+        until: &str,
+        state: Option<AttentionState>,
+        source: u8,
+        rest: Vec<M>,
+    ) -> (i32, String, String) {
+        let (snapshot, tabs) = self::state();
+        let mut held = tabs.clone();
+        held.tabs[0].columns[0].panes[0].attention = attention(state);
+        held.tabs[0].attention_rollup = state;
+        let first = M::Tabs(if source == 0 { held.clone() } else { tabs });
+        let (seq, reason) = (1, wire::GapReason::Overflow);
+        let gap = M::Gap(wire::Gap {
+            seq,
+            reason,
+            snapshot: snapshot.clone(),
+        });
+        let mut messages = vec![subscribed(Some(snapshot)), first];
+        if source == 3 {
+            held.tabs.remove(0);
+        }
+        match source {
+            1 => messages.push(report(2, "p1", "terminal-1", state, false)),
+            2 | 3 => messages.extend([gap, M::Tabs(held)]),
+            _ => {}
+        }
+        messages.extend(rest);
+        let mut waiter = waiting(&format!("p1 --until {until}"));
+        feed(&messages, &mut |output, errors, item| {
+            waiter.take(output, errors, item)
+        })
+        .unwrap()
+    }
+    fn waiting(rest: &str) -> Waiter {
+        parse_wait(&wait_args(rest)).unwrap().1
+    }
+    // EON-C39 `pane wait`: each condition against every attention state, delivered by the
+    // snapshot, an event or a gap, as the contract lists the states each one takes.
+    #[test]
+    fn pane_wait_tests_each_condition_on_snapshots_events_and_gaps() {
+        use AttentionState::{Background, Error, Finished, Idle, NeedsInput, Unavailable, Working};
+        for (state, met) in [
+            (None, ""),
+            (Some(Working), ""),
+            (Some(Background), ""),
+            (Some(Unavailable), ""),
+            (Some(NeedsInput), "settled needs-input attention"),
+            (Some(Error), "settled attention"),
+            (Some(Finished), "settled attention"),
+            (Some(Idle), "settled"),
+        ] {
+            for (until, source) in UNTIL
+                .into_iter()
+                .flat_map(|until| (0..3).map(move |source| (until, source)))
+            {
+                let (status, output, _) =
+                    waited(until, state, source, vec![M::End(wire::End::Updating)]);
+                let met = state.filter(|_| met.split(' ').any(|met| met == until));
+                let expected = met.map_or((1, String::new()), |state| {
+                    (0, format!("{}\n", projection::attention_name(state)))
+                });
+                assert_eq!((status, output), expected, "{until} {state:?} {source}");
+            }
+        }
+    }
+    // EON-C39 `pane wait`: the target gone while the window runs settles and ends the wait,
+    // the window ending ends only `--until ended`, and too-slow and updating are failures;
+    // the target is followed by its terminal, and the deadline passing is wait-timeout.
+    #[test]
+    fn pane_wait_reads_ends_its_terminal_alone_and_timeouts() {
+        use AttentionState::{Idle, NeedsInput, Working};
+        use wire::End;
+        let ended = || End::Ended {
+            generation: "g1".into(),
+        };
+        for (end, until, status) in [
+            (End::TargetsGone, "settled", 0),
+            (End::TargetsGone, "ended --json", 0),
+            (End::TargetsGone, "needs-input", 3),
+            (End::TargetsGone, "attention --json", 3),
+            (ended(), "ended", 0),
+            (ended(), "settled", 3),
+            (ended(), "attention", 3),
+            (End::TooSlow, "ended", 1),
+        ] {
+            // A close reports none, marked `closed`, just before `targets-gone`: it leaves
+            // the last attention, as the window's END does.
+            let closing = report(3, "p1", "terminal-1", None, true);
+            let rest = [closing].into_iter().filter(|_| end == End::TargetsGone);
+            let rest = rest.chain([M::End(end.clone())]).collect();
+            let (code, output, errors) = waited(until, Some(Working), 1, rest);
+            let shown = match (status, until.ends_with("--json")) {
+                (0, false) => ("working\n", ""),
+                (0, true) => (r#"{"schema_version":1,"attention":{"state":"working","#, ""),
+                (1, _) => ("", "error too-slow: "),
+                (_, false) => ("", "error target-gone: "),
+                (_, true) => (r#"{"schema_version":1,"error":{"code":"target-gone","#, ""),
+            };
+            let streams = [(output, shown.0), (errors, shown.1)];
+            let shown = streams.iter().all(|(text, shown)| {
+                text.starts_with(shown) && text.is_empty() == shown.is_empty()
+            });
+            assert!(code == status && shown, "{end:?} {until}");
+        }
+        // A live none, by a report or a gap that holds the target with none, is the last
+        // attention when the target then closes, which reports nothing as none is left.
+        let (snapshot, tabs) = state();
+        let (seq, reason, gone) = (3, wire::GapReason::Overflow, M::End(End::TargetsGone));
+        let gap = M::Gap(wire::Gap {
+            seq,
+            reason,
+            snapshot,
+        });
+        let live = report(3, "p1", "terminal-1", None, false);
+        for rest in [vec![live, gone.clone()], vec![gap, M::Tabs(tabs), gone]] {
+            assert_eq!(waited("ended", Some(Working), 1, rest).1, "none\n");
+        }
+        // Another terminal's report changes nothing; the target's, under the pane ID its
+        // parked popup became, still counts; a gap without the target awaits its end.
+        let other = report(2, "p2", "terminal-2", Some(NeedsInput), false);
+        assert_eq!(
+            waited(
+                "needs-input",
+                None,
+                3,
+                vec![other, M::End(End::TargetsGone)]
+            )
+            .0,
+            3
+        );
+        let own = report(2, "p6", "terminal-1", Some(NeedsInput), false);
+        assert_eq!(waited("needs-input", None, 0, vec![own]).1, "needs-input\n");
+        // A popup is found by its ID, then followed by its terminal across a gap that
+        // holds it as pane p6.
+        use super::super::super::events::tests::{pane, popup};
+        let (snapshot, mut tabs) = state();
+        let mut parked = tabs.clone();
+        tabs.tabs[0].popups.push(popup("u1", "git", "terminal-9"));
+        tabs.tabs[0].popups[0].attention = attention(Some(Working));
+        tabs.tabs[0].attention_rollup = Some(Working);
+        parked.tabs[0].columns[0]
+            .panes
+            .push(pane("p6", "terminal-9"));
+        parked.tabs[0].columns[0].panes[1].attention = attention(Some(NeedsInput));
+        parked.tabs[0].attention_rollup = Some(NeedsInput);
+        let (seq, reason) = (1, wire::GapReason::Overflow);
+        let gap = M::Gap(wire::Gap {
+            seq,
+            reason,
+            snapshot: snapshot.clone(),
+        });
+        let messages = [
+            subscribed(Some(snapshot)),
+            M::Tabs(tabs),
+            gap,
+            M::Tabs(parked),
+        ];
+        let mut waiter = waiting("u1 --until needs-input");
+        let take: Take = &mut |output, errors, item| waiter.take(output, errors, item);
+        assert_eq!(feed(&messages, take).unwrap().1, "needs-input\n");
+        // A connection lost mid-wait leaves stdout unclaimed for EON-C10's error object.
+        let mut waiter = waiting("p1 --until settled --json");
+        let take: Take = &mut |output, errors, item| waiter.take(output, errors, item);
+        assert!(feed(&messages[..2], take).is_err());
+        assert_eq!(endpoint::STDOUT.load(Relaxed), 0);
+        // The deadline bounds the reads after the first snapshot (0) and a gap's tabs (1), but
+        // never the first snapshot's tabs, even when they come after it (2, met: exit 0).
+        for case in 0..3 {
+            let (mut reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+            let (snapshot, mut tabs) = state();
+            tabs.tabs[0].columns[0].panes[0].attention =
+                attention(Some(Idle)).filter(|_| case == 2);
+            tabs.tabs[0].attention_rollup = (case == 2).then_some(Idle);
+            let (seq, reason) = (1, wire::GapReason::Overflow);
+            let gap = M::Gap(wire::Gap {
+                seq,
+                reason,
+                snapshot: snapshot.clone(),
+            });
+            let messages = [subscribed(Some(snapshot)), M::Tabs(tabs), gap];
+            let messages =
+                messages.map(|message| wire::encode_subscription_message(&message).unwrap());
+            let (now, later) = messages.split_at([2, 3, 1][case]);
+            let later = later[..usize::from(case == 2)].to_vec();
+            for message in now {
+                writer.write_all(message).unwrap();
+            }
+            // A wait that missed its deadline reads the end of the stream instead.
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(100));
+                later
+                    .iter()
+                    .for_each(|message| writer.write_all(message).unwrap());
+                thread::sleep(Duration::from_millis(400));
+            });
+            let mut waiter = waiting("p1 --until settled");
+            let take: Take = &mut |output, errors, item| waiter.take(output, errors, item);
+            let (stdout, deadline, mut output, mut errors) = (
+                Output::default(),
+                Some(Instant::now()),
+                Vec::new(),
+                Vec::new(),
+            );
+            let status = consume(
+                &mut reader,
+                &mut output,
+                &mut errors,
+                &stdout,
+                deadline,
+                take,
+            );
+            let shown = (
+                String::from_utf8(output).unwrap(),
+                errors.starts_with(b"error wait-timeout: "),
+            );
+            let expected = [(1, ""), (1, ""), (0, "idle\n")][case];
+            assert_eq!(
+                (status.ok(), shown),
+                (Some(expected.0), (expected.1.into(), case < 2)),
+                "{case}"
+            );
+        }
+    }
+    #[test]
+    fn pane_wait_takes_one_target_condition_and_timeout() {
+        let command = wait_args("u2 --window 0000abcd --timeout 0.5 --until needs-input --json");
+        let half = Duration::from_millis(500);
+        let (before, (options, waiter, deadline)) = (Instant::now(), parse_wait(&command).unwrap());
+        let half = before + half..=Instant::now() + half;
+        assert_eq!(
+            (options.filter.targets, options.filter.kinds),
+            (vec!["u2".into()], vec![EventKind::Attention])
+        );
+        assert_eq!(options.target.window.as_deref(), Some("0000abcd"));
+        assert!(waiter.until == "needs-input" && deadline.is_some_and(|at| half.contains(&at)));
+        assert!(options.json && waiter.json);
+        let (options, _, deadline) = parse_wait(&wait_args("p1 --until ended")).unwrap();
+        assert_eq!((options.json, deadline), (false, None));
+        // A timeout past what a clock can count waits without a deadline.
+        let (_, _, deadline) = parse_wait(&wait_args("p1 --until ended --timeout 1e19")).unwrap();
+        assert_eq!(deadline, None);
+        for rest in [
+            "p1",
+            "--until settled",
+            "p1 --until done",
+            "p1 --until idle",
+            "p1 --until ended --until ended",
+            "p1 p2 --until ended",
+            "p1 --until ended --timeout -1",
+            "p1 --until ended --timeout NaN",
+            "p1 --until ended --timeout inf",
+            "p1 --until ended --timeout",
+            "p1 --until ended --json --json",
+        ] {
+            assert!(
+                parse_wait(&wait_args(rest)).is_err_and(|error| error.status == 2),
+                "{rest}"
+            );
         }
     }
 }
