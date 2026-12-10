@@ -10,6 +10,10 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Replacement full-Eon recovery refuses more than 256 valid live runs, not
+  counting pending pairs, before acquiring any management lease, instead of
+  leasing 257 runs and failing when encoding the workspace snapshot
+  (`eon-7hvmq`, EON-C15).
 - On Linux, Venus fails fast into `VEN-C3` retry backoff or unreachable errors
   instead of hanging indefinitely when connecting to a workspace or Orbit socket
   whose accept queue is full, and Orbit and Eon supervisor startup tolerate a

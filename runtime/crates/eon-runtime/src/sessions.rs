@@ -653,19 +653,22 @@ pub(super) fn recover_sessions(
     orbit_logs: Option<&Path>,
     deadline: Instant,
 ) -> Result<(Vec<RunningSession>, bool), String> {
-    let sessions = acquire_generation_sessions(
-        runtime,
-        mode,
-        component_generation,
-        &[],
-        orbit_logs,
-        deadline,
-    )?;
+    let candidates = untracked_runs(runtime, mode, component_generation, &[], deadline)?;
     // A pending tab's pair is stopped, never adopted as a pane (EON-C18); a
     // committed tab's Files carries no marker and recovers as a pane.
-    let (pairs, sessions): (Vec<_>, Vec<_>) = sessions
-        .into_iter()
-        .partition(|session| fs::symlink_metadata(pending_pair_marker(&session.endpoint)).is_ok());
+    let (pairs, adoptable): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|candidate| {
+        fs::symlink_metadata(pending_pair_marker(&candidate.endpoint)).is_ok()
+    });
+    if adoptable.len() > MAX_SESSIONS {
+        return Err(format!(
+            "terminal runtime {} has {} live runs, exceeding the {MAX_SESSIONS}-terminal recovery limit",
+            runtime.display(),
+            adoptable.len(),
+        ));
+    }
+    // Acquire both before stopping any pair so a lease failure stops nothing.
+    let sessions = acquire_runs(adoptable, orbit_logs, deadline)?;
+    let pairs = acquire_runs(pairs, orbit_logs, deadline)?;
     let recovered_pair = !pairs.is_empty();
     for mut pair in pairs {
         stop_managed_sessions(
@@ -3005,7 +3008,7 @@ pub(crate) mod tests {
         },
         session as orbs,
     };
-    use rustix::process::{Pid, Signal, kill_process};
+    use rustix::process::{Pid, Resource, Signal, getrlimit, kill_process, setrlimit};
     use std::{
         ffi::{OsStr, OsString},
         fs,
@@ -3017,6 +3020,7 @@ pub(crate) mod tests {
         },
         path::{Path, PathBuf},
         process::{Child, Command, Stdio},
+        sync::atomic::{AtomicUsize, Ordering::Relaxed},
         thread,
         time::{Duration, Instant},
     };
@@ -3098,47 +3102,74 @@ pub(crate) mod tests {
         }
     }
 
-    /// A real validated socket peer whose first Stop fails and whose old EOF is delayed.
-    pub(crate) fn lease_race_host(root: &Path, number: usize, case: &'static str) -> LeaseRaceHost {
-        let endpoint = crate::workspace::terminal_endpoint(root, number);
-        let management_path = super::artifact_path(&endpoint, ".management");
-        let presentation = UnixListener::bind(&endpoint).unwrap();
-        let listener = UnixListener::bind(&management_path).unwrap();
-        for path in [&endpoint, &management_path] {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    const TEST_GENERATION: &str = "g1-00000000000000000000000000000001";
+
+    struct LiveHost {
+        listener: UnixListener,
+        identity: LiveIdentity,
+        endpoint: PathBuf,
+        management: PathBuf,
+        record: PathBuf,
+    }
+
+    impl LiveHost {
+        fn stop_explicitly(&self) -> Tombstone {
+            let tombstone = Tombstone {
+                identity: self.identity.clone(),
+                reason: TerminationReason::ExplicitStop,
+                outcome: ProcessOutcome::ExitCode(0),
+            };
+            let record = ManagementRecord::Tombstone(tombstone.clone());
+            fs::write(&self.record, management::encode_record(&record).unwrap()).unwrap();
+            fs::remove_file(&self.endpoint).unwrap();
+            fs::remove_file(&self.management).unwrap();
+            tombstone
         }
+    }
+
+    fn bind_live_run(root: &Path, number: usize, run: &str, pid: u32) -> (UnixListener, LiveHost) {
+        let endpoint = crate::workspace::terminal_endpoint(root, number);
+        let management = super::artifact_path(&endpoint, ".management");
+        let record = super::artifact_path(&endpoint, ".record");
+        let mode = fs::Permissions::from_mode(0o600);
+        let bind = |path: &Path| {
+            let listener = UnixListener::bind(path).unwrap();
+            fs::set_permissions(path, mode.clone()).unwrap();
+            let object = super::object_identity(&fs::symlink_metadata(path).unwrap());
+            let path = path.as_os_str().as_bytes().to_vec();
+            (listener, EndpointIdentity { path, object })
+        };
+        let (presentation_listener, presentation_id) = bind(&endpoint);
+        let (listener, management_id) = bind(&management);
         let identity = LiveIdentity {
             session_id: format!("terminal-{number}"),
-            run_id: format!("lease-race-{number}"),
-            component_generation: "g1-00000000000000000000000000000001".into(),
+            run_id: run.into(),
+            component_generation: TEST_GENERATION.into(),
             record_generation: management::RECORD_GENERATION,
             management_generation: management::VERSION,
-            process_id: std::process::id(),
-            process_start: crate::platform::process(std::process::id())
-                .unwrap()
-                .unwrap()
-                .start,
+            process_id: pid,
+            process_start: crate::platform::process(pid).unwrap().unwrap().start,
             uid: super::effective_uid(),
-            presentation: EndpointIdentity {
-                path: endpoint.as_os_str().as_bytes().to_vec(),
-                object: super::object_identity(&fs::symlink_metadata(&endpoint).unwrap()),
-            },
-            management: EndpointIdentity {
-                path: management_path.as_os_str().as_bytes().to_vec(),
-                object: super::object_identity(&fs::symlink_metadata(&management_path).unwrap()),
-            },
+            presentation: presentation_id,
+            management: management_id,
         };
-        let record = super::artifact_path(&endpoint, ".record");
-        fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&record)
-            .unwrap()
-            .write_all(
-                &management::encode_record(&ManagementRecord::Live(identity.clone())).unwrap(),
-            )
-            .unwrap();
+        let bytes = management::encode_record(&ManagementRecord::Live(identity.clone())).unwrap();
+        fs::write(&record, bytes).unwrap();
+        fs::set_permissions(&record, mode).unwrap();
+        let host = LiveHost {
+            listener,
+            identity,
+            endpoint,
+            management,
+            record,
+        };
+        (presentation_listener, host)
+    }
+
+    /// A real validated socket peer whose first Stop fails and whose old EOF is delayed.
+    pub(crate) fn lease_race_host(root: &Path, number: usize, case: &'static str) -> LeaseRaceHost {
+        let run = format!("lease-race-{number}");
+        let (presentation, host) = bind_live_run(root, number, &run, std::process::id());
         let (control, mut peer) = UnixStream::pair().unwrap();
         peer.set_read_timeout(Some(SESSION_CLEANUP_TIMEOUT))
             .unwrap();
@@ -3147,7 +3178,7 @@ pub(crate) mod tests {
             let accept = || {
                 use rustix::event::{PollFd, PollFlags, Timespec};
                 let mut ready = [
-                    PollFd::new(&listener, PollFlags::IN),
+                    PollFd::new(&host.listener, PollFlags::IN),
                     PollFd::new(&peer, PollFlags::IN),
                 ];
                 let timeout = Timespec {
@@ -3162,7 +3193,7 @@ pub(crate) mod tests {
                     ready[0].revents().contains(PollFlags::IN),
                     "fixture cancelled"
                 );
-                let (stream, _) = listener.accept().unwrap();
+                let (stream, _) = host.listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(SESSION_CLEANUP_TIMEOUT))
                     .unwrap();
@@ -3178,7 +3209,7 @@ pub(crate) mod tests {
             };
             let acquire = |stream: &mut UnixStream| {
                 assert!(
-                    matches!(read_request(stream), ManagementClientMessage::Acquire { expected, .. } if expected == identity)
+                    matches!(read_request(stream), ManagementClientMessage::Acquire { expected, .. } if expected == host.identity)
                 );
             };
             let busy = |stream: &mut UnixStream| {
@@ -3189,9 +3220,9 @@ pub(crate) mod tests {
             let mut lease = accept();
             if case == "busy-twice" || case == "record-replaced" {
                 if case == "record-replaced" {
-                    let replacement = record.with_extension("replacement");
-                    fs::copy(&record, &replacement).unwrap();
-                    fs::rename(replacement, &record).unwrap();
+                    let replacement = host.record.with_extension("replacement");
+                    fs::copy(&host.record, &replacement).unwrap();
+                    fs::rename(replacement, &host.record).unwrap();
                 }
                 busy(&mut lease);
                 events.push("busy");
@@ -3208,16 +3239,19 @@ pub(crate) mod tests {
                     events.push("busy");
                 }
                 peer.read_exact(&mut [0; 4]).unwrap();
-                listener.set_nonblocking(true).unwrap();
+                host.listener.set_nonblocking(true).unwrap();
                 assert_eq!(
-                    listener.accept().unwrap_err().kind(),
+                    host.listener.accept().unwrap_err().kind(),
                     io::ErrorKind::WouldBlock,
                     "unexpected extra acquisition"
                 );
                 return events;
             }
             acquire(&mut lease);
-            reply(&mut lease, ManagementServerMessage::Lease(identity.clone()));
+            reply(
+                &mut lease,
+                ManagementServerMessage::Lease(host.identity.clone()),
+            );
             events.push("leased");
             assert_eq!(read_request(&mut lease), ManagementClientMessage::Stop);
             reply(
@@ -3243,24 +3277,18 @@ pub(crate) mod tests {
                 assert_eq!(lease.read(&mut [0]).unwrap(), 0, "old lease did not end");
                 events.push("old-ended");
                 acquire(&mut retry);
-                reply(&mut retry, ManagementServerMessage::Lease(identity.clone()));
+                reply(
+                    &mut retry,
+                    ManagementServerMessage::Lease(host.identity.clone()),
+                );
                 lease = retry;
                 events.push("leased");
             }
             assert_eq!(read_request(&mut lease), ManagementClientMessage::Stop);
-            let tombstone = Tombstone {
-                identity,
-                reason: TerminationReason::ExplicitStop,
-                outcome: ProcessOutcome::ExitCode(0),
-            };
-            fs::write(
-                &record,
-                management::encode_record(&ManagementRecord::Tombstone(tombstone.clone())).unwrap(),
-            )
-            .unwrap();
-            fs::remove_file(&endpoint).unwrap();
-            fs::remove_file(&management_path).unwrap();
-            reply(&mut lease, ManagementServerMessage::Stopped(tombstone));
+            reply(
+                &mut lease,
+                ManagementServerMessage::Stopped(host.stop_explicitly()),
+            );
             drop(presentation);
             events.push("stopped");
             events
@@ -3463,53 +3491,18 @@ pub(crate) mod tests {
     fn lost_owner_cleanup_requires_death_and_original_owned_objects() {
         let root = TempDir::new();
         let mut child = Command::new("sleep").arg("30").spawn().unwrap();
-        let start = crate::platform::process(child.id())
-            .unwrap()
-            .expect("live child has no process")
-            .start;
-        let endpoint = root.join("orbit.sock");
-        let management_path = root.join("orbit.sock.management");
-        let _presentation = UnixListener::bind(&endpoint).unwrap();
-        let _management = UnixListener::bind(&management_path).unwrap();
-        for path in [&endpoint, &management_path] {
-            fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
-        }
-        let endpoint_identity = |path: &Path| EndpointIdentity {
-            path: path.as_os_str().as_bytes().to_vec(),
-            object: super::object_identity(&fs::symlink_metadata(path).unwrap()),
-        };
-        let identity = LiveIdentity {
-            session_id: "terminal-1".into(),
-            run_id: "lost-owner".into(),
-            component_generation: "g1-00000000000000000000000000000001".into(),
-            record_generation: management::RECORD_GENERATION,
-            management_generation: management::VERSION,
-            process_id: child.id(),
-            process_start: start,
-            uid: super::effective_uid(),
-            presentation: endpoint_identity(&endpoint),
-            management: endpoint_identity(&management_path),
-        };
-        let record = root.join("orbit.sock.record");
-        let bytes = management::encode_record(&ManagementRecord::Live(identity.clone())).unwrap();
-        fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&record)
-            .unwrap()
-            .write_all(&bytes)
-            .unwrap();
+        let (_presentation, host) = bind_live_run(&root, 1, "lost-owner", child.id());
+        let bytes = fs::read(&host.record).unwrap();
         let (lease, peer) = UnixStream::pair().unwrap();
         lease.set_nonblocking(true).unwrap();
         drop(peer);
         let mut session = RunningSession {
             number: 1,
-            id: identity.session_id.clone(),
-            endpoint: endpoint.clone(),
-            record: record.clone(),
-            record_object: super::object_identity(&fs::symlink_metadata(&record).unwrap()),
-            identity,
+            id: host.identity.session_id.clone(),
+            endpoint: host.endpoint.clone(),
+            record: host.record.clone(),
+            record_object: super::object_identity(&fs::symlink_metadata(&host.record).unwrap()),
+            identity: host.identity,
             origin_build: None,
             presentation_protocols: None,
             orbit_log: None,
@@ -3532,7 +3525,7 @@ pub(crate) mod tests {
             )
             .is_err()
         );
-        assert!(record.exists() && endpoint.exists() && management_path.exists());
+        assert!(host.record.exists() && host.endpoint.exists() && host.management.exists());
         assert!(!session.is_finished());
         child.kill().unwrap();
         wait_until("test owner did not exit", Duration::from_secs(1), || {
@@ -3540,34 +3533,34 @@ pub(crate) mod tests {
         });
 
         let held_record = root.join("held-record");
-        fs::rename(&record, &held_record).unwrap();
+        fs::rename(&host.record, &held_record).unwrap();
         fs::OpenOptions::new()
             .create_new(true)
             .write(true)
             .mode(0o600)
-            .open(&record)
+            .open(&host.record)
             .unwrap()
             .write_all(&bytes)
             .unwrap();
         assert!(super::session_finished(&mut session).is_err());
-        assert_eq!(fs::read(&record).unwrap(), bytes);
-        assert!(endpoint.exists() && management_path.exists());
-        fs::remove_file(&record).unwrap();
-        fs::rename(held_record, &record).unwrap();
+        assert_eq!(fs::read(&host.record).unwrap(), bytes);
+        assert!(host.endpoint.exists() && host.management.exists());
+        fs::remove_file(&host.record).unwrap();
+        fs::rename(held_record, &host.record).unwrap();
 
         let held_endpoint = root.join("held-endpoint");
-        fs::rename(&endpoint, &held_endpoint).unwrap();
-        let replacement = UnixListener::bind(&endpoint).unwrap();
+        fs::rename(&host.endpoint, &held_endpoint).unwrap();
+        let replacement = UnixListener::bind(&host.endpoint).unwrap();
         fs::set_permissions(
-            &endpoint,
+            &host.endpoint,
             std::os::unix::fs::PermissionsExt::from_mode(0o600),
         )
         .unwrap();
         assert!(super::session_finished(&mut session).is_err());
-        assert!(record.exists() && endpoint.exists());
-        fs::remove_file(&endpoint).unwrap();
+        assert!(host.record.exists() && host.endpoint.exists());
+        fs::remove_file(&host.endpoint).unwrap();
         drop(replacement);
-        fs::rename(held_endpoint, &endpoint).unwrap();
+        fs::rename(held_endpoint, &host.endpoint).unwrap();
 
         assert!(
             super::wait_and_finalize_tombstone(
@@ -3590,7 +3583,7 @@ pub(crate) mod tests {
             crate::platform::process(child.id()).unwrap().is_none(),
             "lost direct child was not reaped"
         );
-        assert!(!record.exists() && !endpoint.exists() && !management_path.exists());
+        assert!(!host.record.exists() && !host.endpoint.exists() && !host.management.exists());
         assert!(
             stop_managed_sessions(&mut [session], Duration::from_secs(1))
                 .unwrap()
@@ -3850,43 +3843,18 @@ pub(crate) mod tests {
     fn untracked_host(own_child: bool) -> UntrackedHost {
         let root = fs::canonicalize(temporary_directory()).unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-        let endpoint = root.join("terminal-2.sock");
-        let management = super::artifact_path(&endpoint, ".management");
-        let record = super::artifact_path(&endpoint, ".record");
-        let listeners = [&endpoint, &management].map(|path| {
-            let listener = UnixListener::bind(path).unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
-            listener
-        });
         let child = own_child.then(|| Command::new("sleep").arg("30").spawn().unwrap());
-        let process_id = child.as_ref().map_or_else(std::process::id, Child::id);
-        let endpoint_identity = |path: &Path| EndpointIdentity {
-            path: path.as_os_str().as_bytes().to_vec(),
-            object: super::object_identity(&fs::symlink_metadata(path).unwrap()),
-        };
-        let identity = LiveIdentity {
-            session_id: "terminal-2".into(),
-            run_id: "discovery-race".into(),
-            component_generation: "g1-00000000000000000000000000000001".into(),
-            record_generation: management::RECORD_GENERATION,
-            management_generation: management::VERSION,
-            process_id,
-            process_start: crate::platform::process(process_id).unwrap().unwrap().start,
-            uid: super::effective_uid(),
-            presentation: endpoint_identity(&endpoint),
-            management: endpoint_identity(&management),
-        };
-        let host = UntrackedHost {
+        let pid = child.as_ref().map_or_else(std::process::id, Child::id);
+        let (presentation, host) = bind_live_run(&root, 2, "discovery-race", pid);
+        UntrackedHost {
             root,
             child,
-            identity,
-            record,
-            endpoint,
-            management,
-            _listeners: listeners,
-        };
-        publish_record(&host, &ManagementRecord::Live(host.identity.clone()));
-        host
+            identity: host.identity,
+            record: host.record,
+            endpoint: host.endpoint,
+            management: host.management,
+            _listeners: [presentation, host.listener],
+        }
     }
 
     fn publish_record(host: &UntrackedHost, record: &ManagementRecord) -> ObjectIdentity {
@@ -6358,5 +6326,106 @@ pub(crate) mod tests {
                 ProcessOutcome::Signal(libc::SIGTERM)
             ))
         );
+    }
+
+    fn serve_hosts(hosts: &[LiveHost], ctrl: UnixStream, leased: &AtomicUsize) {
+        use rustix::event::{PollFd, PollFlags};
+        use {ManagementClientMessage as Req, ManagementServerMessage as Rep};
+        let send = |stream: &mut UnixStream, message| {
+            stream.write_all(&management::encode_server_message(&message).unwrap())
+        };
+        let mut fds = vec![PollFd::new(&ctrl, PollFlags::IN)];
+        for host in hosts {
+            fds.push(PollFd::new(&host.listener, PollFlags::IN));
+        }
+        let mut held = Vec::new();
+        loop {
+            match rustix::event::poll(&mut fds, None) {
+                Err(rustix::io::Errno::INTR) => continue,
+                Ok(_) if !fds[0].revents().is_empty() => break,
+                res => res.unwrap(),
+            };
+            for (fd, host) in fds[1..].iter().zip(hosts) {
+                if fd.revents().contains(PollFlags::IN)
+                    && let Ok((mut stream, _)) = host.listener.accept()
+                {
+                    leased.fetch_add(1, Relaxed);
+                    stream.set_nonblocking(false).unwrap();
+                    assert!(matches!(read_request(&mut stream), Req::Acquire { .. }));
+                    send(&mut stream, Rep::Lease(host.identity.clone())).unwrap();
+                    if fs::symlink_metadata(super::pending_pair_marker(&host.endpoint)).is_err() {
+                        held.push(stream);
+                        continue;
+                    }
+                    assert_eq!(read_request(&mut stream), Req::Stop);
+                    send(&mut stream, Rep::Stopped(host.stop_explicitly())).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_refuses_more_than_256_live_runs_before_leasing() {
+        use crate::workspace::{Session, WorkspaceSet, tests::catalog};
+        use eon_workspace_protocol::v51::{MAX_SESSIONS, Response, encode_response};
+
+        // 257 listeners plus 256 leased socket pairs need ~770 FDs; macOS defaults to 256.
+        let mut limit = getrlimit(Resource::Nofile);
+        let target = limit.maximum.map_or(1024, |hard| hard.min(1024));
+        if limit.current.is_some_and(|soft| soft < target) {
+            limit.current = Some(target);
+            setrlimit(Resource::Nofile, limit).unwrap();
+        }
+        let root = TempDir::private();
+        let pid = std::process::id();
+        let mut hosts = Vec::with_capacity(MAX_SESSIONS + 1);
+        for number in 1..=(MAX_SESSIONS + 1) {
+            // Drop presentation listener immediately so only management FDs stay open.
+            let (_, host) = bind_live_run(&root, number, &format!("run-{number}"), pid);
+            host.listener.set_nonblocking(true).unwrap();
+            hosts.push(host);
+        }
+        let leased = AtomicUsize::new(0);
+        let run = || {
+            let mode = super::LaunchMode::Workspace;
+            let deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT;
+            super::recover_sessions(&root, mode, TEST_GENERATION, None, deadline)
+        };
+        thread::scope(|scope| {
+            let (ctrl, peer) = UnixStream::pair().unwrap();
+            scope.spawn(|| serve_hosts(&hosts, peer, &leased));
+            let err = run().err().expect("257 live runs must refuse recovery");
+            assert!(err.contains("256-terminal recovery limit"), "{err}");
+            assert_eq!(leased.load(Relaxed), 0, "refusal must not lease");
+
+            let pending = &hosts[1];
+            super::mark_pending_pair(&pending.endpoint).unwrap();
+            let (sessions, recovered_pair) = run().unwrap();
+            assert!(recovered_pair, "expected pending pair cleanup");
+            assert_eq!(sessions.len(), MAX_SESSIONS, "wrong recovered count");
+            let pending_id = &pending.identity.run_id;
+            assert!(
+                !sessions
+                    .iter()
+                    .any(|item| &item.identity.run_id == pending_id),
+                "pending pair {pending_id} was adopted"
+            );
+            assert!(!pending.record.exists(), "pending record was not removed");
+
+            let dir = root.to_path_buf();
+            let mut panes = Vec::with_capacity(sessions.len());
+            for item in &sessions {
+                let (id, endpoint) = (item.id.clone(), item.endpoint.clone());
+                panes.push((item.number, Session { id, endpoint }));
+            }
+            let ws =
+                WorkspaceSet::with_recovered_sessions(dir.clone(), dir, None, panes, catalog());
+            let mut snap = ws.unwrap().snapshot();
+            snap.generation = TEST_GENERATION.into();
+            snap.created_build = TEST_GENERATION.into();
+            snap.active_build = TEST_GENERATION.into();
+            encode_response(&Response::Snapshot(snap)).expect("recovered snapshot must encode");
+            drop(ctrl);
+        });
     }
 }

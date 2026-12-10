@@ -4220,6 +4220,9 @@ popup or automatic tutorial launch.
   by `eon-30skm` (S1): terminal IDs `terminal-N`.
   Amended on 2026-11-07 (approved by eon-overseer under Lucca's standing rule)
   by `eon-30skm` (S3): its prose says session for the product concept.
+  Amended on 2026-12-09 (decided under Lucca's delegation) by `eon-7hvmq`:
+  more than 256 valid live runs, not counting pending pairs, refuse recovery
+  before any lease, as a partial-acquisition failure, publishing no session.
 - **Consumer:** One local Eon or eonbase user on the same boot and login.
 - **Trigger:** An Eon-launched Orbit crosses Ready, its supervisor disappears,
   its acquired owner dies, a replacement targets the same exact generation,
@@ -4232,11 +4235,14 @@ popup or automatic tutorial launch.
     operation. These are fixed lifecycle budgets; clients consume their
     canonical ceilings rather than independently choosing startup allowances.
   - Replacement eonbase recovers exactly one live run; replacement full Eon
-    acquires at most 256 valid runs, sorts positive canonical terminal numbers
+    adopts at most 256 valid runs, sorts positive canonical terminal numbers
     numerically, and projects them into one new synthetic session and tab,
     with a new pane object for each run and the first pane selected. Their IDs
     come from the replacement supervisor's range below. That tab receives the
-    replacement supervisor's launch directory as fresh policy.
+    replacement supervisor's launch directory as fresh policy. More than 256
+    valid live runs, not counting pending pairs, which recovery stops
+    (EON-C18), refuse recovery before any lease, as a partial-acquisition
+    failure, and publish no session.
   - New terminal creation continues at checked `max(N)+1` among recovered
     `terminal-N` identities. Session, tab, pane and popup identities are allocated
     separately and never reassigned to different objects within the same window
@@ -4387,7 +4393,8 @@ popup or automatic tutorial launch.
     (`replacement_eon_adopts_exact_runs_and_projects_numeric_workspace`,
     `replacement_reconciles_exact_tombstone_endpoints_without_deleting_replacements`,
     `replacement_with_only_a_stale_initial_picker_falls_back_without_reopening_it`,
-    `eonbase_replaces_exact_residue_after_its_supervisor_and_session_die`);
+    `eonbase_replaces_exact_residue_after_its_supervisor_and_session_die`,
+    `recovery_refuses_more_than_256_live_runs_before_leasing`);
     Stop and cleanup
     (`stop_accounts_for_late_ready_picker_and_retains_partial_cleanup_owner`,
     `stop_result_covers_queued_operation_and_managed_cleanup`,
