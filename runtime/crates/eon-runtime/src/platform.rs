@@ -59,15 +59,7 @@ pub(crate) fn boot_time() -> io::Result<Duration> {
     Ok(Duration::new(seconds, nanos))
 }
 
-/// The longest Unix socket path this platform binds: `sun_path` less its NUL.
-pub(crate) const SOCKET_PATH_BYTES: usize = std::mem::size_of::<libc::sockaddr_un>()
-    - std::mem::offset_of!(libc::sockaddr_un, sun_path)
-    - 1;
-
-/// Whether a Unix socket can bind at `path`.
-pub(crate) fn socket_path_fits(path: &Path) -> bool {
-    path.as_os_str().len() <= SOCKET_PATH_BYTES
-}
+pub(crate) use eon_process::socket::{SOCKET_PATH_BYTES, socket_path_fits};
 
 /// `product`'s runtime root without `XDG_RUNTIME_DIR`, which a Linux session
 /// should set, so Eon warns and uses a private temporary directory.
@@ -970,13 +962,11 @@ mod tests {
         }
     }
 
-    use super::{SOCKET_PATH_BYTES, read_available, socket_path_fits};
-    use crate::supervisor::temporary_directory;
+    use super::read_available;
     use std::{
-        fs,
         io::{self, Write},
         net::Shutdown,
-        os::unix::net::{UnixListener, UnixStream},
+        os::unix::net::UnixStream,
     };
 
     #[test]
@@ -1000,7 +990,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn helper_observation_changes_when_the_same_pid_execs_a_replacement() {
+        use crate::supervisor::temporary_directory;
         use std::{
+            fs,
             os::unix::ffi::OsStrExt,
             process::{Command, Stdio},
             thread,
@@ -1086,16 +1078,5 @@ mod tests {
         let inv = map(io::ErrorKind::InvalidData.into());
         assert_eq!(inv, "invalid terminal process identity");
         assert!(map(io::Error::other("io")).starts_with("cannot validate terminal process"));
-    }
-
-    #[test]
-    fn socket_path_bound_is_the_longest_path_that_binds() {
-        let root = temporary_directory();
-        let path = |length: usize| root.join("s".repeat(length - root.as_os_str().len() - 1));
-        let (longest, too_long) = (path(SOCKET_PATH_BYTES), path(SOCKET_PATH_BYTES + 1));
-        assert!(socket_path_fits(&longest) && !socket_path_fits(&too_long));
-        drop(UnixListener::bind(&longest).unwrap());
-        assert!(UnixListener::bind(&too_long).is_err());
-        fs::remove_dir_all(root).unwrap();
     }
 }

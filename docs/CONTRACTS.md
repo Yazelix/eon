@@ -3075,7 +3075,8 @@ names its socket. CLI JSON names a session `session` and a terminal
     `a_command_pane_runs_its_exact_argv_only_for_a_calling_terminal`,
     `orbit_uses_configured_argv_only_for_default_sessions`,
     `chooser_result_requires_its_exact_live_invocation`); deadlines and
-    failures (`unix_connection_attempt_obeys_timeout`,
+    failures (historical `unix_connection_attempt_obeys_timeout`; current shared
+    socket check `eon_process::socket::tests::socket_path_limit_connect_and_bound_io`,
     `management_response_obeys_one_deadline_across_partial_reads`,
     `lost_stop_response_still_finishes_the_supervisor`,
     `failure_kinds_exit_with_distinct_statuses_with_and_without_json`,

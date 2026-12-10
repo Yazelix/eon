@@ -2438,7 +2438,7 @@ mod tests {
         let runtime = TempDir::private();
         drop(std::os::unix::net::UnixListener::bind(runtime.join("eon.sock")).unwrap());
         let busy = runtime.join("update.sock");
-        let (_listener, _queued) = crate::fixtures::busy_listener(&busy);
+        let (_listener, _queued) = eon_process::testing::busy_listener(&busy);
         let directory = runtime.clone();
         let path = busy.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -2491,7 +2491,7 @@ mod tests {
                 }
                 "unreachable" => {
                     let s = dir.join("eon.sock");
-                    busy_hold = Some(crate::fixtures::busy_listener(&s));
+                    busy_hold = Some(eon_process::testing::busy_listener(&s));
                     fs::set_permissions(&s, fs::Permissions::from_mode(0o600)).unwrap();
                     None
                 }

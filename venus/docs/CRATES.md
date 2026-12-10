@@ -100,11 +100,13 @@ for one zero-payload semantic action without a new dependency or adapter.
   dependencies on other Eon crates), enabled on both Linux and macOS.
 - **Status:** Active
 - **Owner consequence:** `eon-process` owns bounded child output (Linux
-  `nvidia-smi` bar reading) and Unix peer-process identity (`peer_pid` and
-  `process_info` for VEN-C3 retry pinning in `src/transport.rs`), keeping
-  Venus's transport safe and platform-neutral.
+  `nvidia-smi` bar reading), Unix peer-process identity (`peer_pid` and
+  `process_info` for VEN-C3 retry pinning in `src/transport.rs`), and shared
+  local Unix-socket helpers (`connect_unix_stream` and `bound_io`), keeping
+  Venus's transport safe and platform-neutral without pulling `socket2`.
 - **Darwin consequence:** Links `eon-process` (already in `venusPackage.src`)
-  for `LOCAL_PEERPID` and `proc_pidinfo(PROC_PIDTBSDINFO)` peer-process pinning.
+  for `LOCAL_PEERPID`, `proc_pidinfo(PROC_PIDTBSDINFO)`, `SO_NOSIGPIPE`
+  nonblocking Unix connect, and post-close `EINVAL` + `POLLHUP` timeout handling.
 
 ### Orbit protocol consumer
 

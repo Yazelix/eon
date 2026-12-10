@@ -194,7 +194,7 @@ fn observe(endpoint: &Path, control: &Control, metadata: &Mutex<Metadata>) -> io
     {
         pause_before_cloexec()?;
     }
-    let mut stream = super::sessions::unix_connect_with_timeout(endpoint, NEGOTIATION)?;
+    let mut stream = super::sessions::connect_unix_stream(endpoint)?;
     bound_io(&stream, stream.set_read_timeout(Some(NEGOTIATION)))?;
     bound_io(&stream, stream.set_write_timeout(Some(NEGOTIATION)))?;
     {

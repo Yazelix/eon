@@ -1,9 +1,12 @@
 use super::{
     diagnostics::DiagnosticLog,
-    sessions::bound_io,
     subscriptions::Subscriber,
     supervisor::{LaunchMode, effective_uid, request_id, validate_private_directory},
     workspace,
+};
+use eon_process::socket::{self, StaleSocketError, bound_io, connect_unix_stream};
+pub(super) use eon_process::socket::{
+    SocketIdentity, StreamSocketProbe, probe_stream_socket, socket_identity_from,
 };
 use eon_workspace_protocol::stop;
 use eon_workspace_protocol::v51::{
@@ -18,8 +21,8 @@ use std::{
     fs,
     io::{ErrorKind, Read, Write},
     os::unix::{
-        fs::{FileTypeExt, MetadataExt, PermissionsExt},
-        net::{UnixDatagram, UnixListener, UnixStream},
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -177,7 +180,8 @@ pub(super) fn send_action_from_until(
     deadline: Instant,
 ) -> Result<ControlResponse, EndpointFailure> {
     let action = prepare_action(caller, action)?;
-    let stream = connect_control_with_timeout(socket, time_left(deadline)?)?;
+    time_left(deadline)?;
+    let stream = connect_control(socket)?;
     send_prepared_action(stream, action, Some(deadline))
 }
 
@@ -189,13 +193,6 @@ pub(super) fn missing_endpoint(socket: &Path) -> EndpointFailure {
 }
 
 pub(super) fn connect_control(socket: &Path) -> Result<UnixStream, EndpointFailure> {
-    connect_control_with_timeout(socket, CONTROL_TIMEOUT)
-}
-
-fn connect_control_with_timeout(
-    socket: &Path,
-    timeout: Duration,
-) -> Result<UnixStream, EndpointFailure> {
     let metadata = match fs::symlink_metadata(socket) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -218,15 +215,13 @@ fn connect_control_with_timeout(
         ));
     }
 
-    let stream = super::sessions::unix_connect_with_timeout(socket, timeout).map_err(|error| {
+    let stream = connect_unix_stream(socket).map_err(|error| {
         let kind = match error.kind() {
             std::io::ErrorKind::NotFound => EndpointFailureKind::Dead,
-            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => {
-                EndpointFailureKind::Unreachable
-            }
+            std::io::ErrorKind::TimedOut => EndpointFailureKind::Unreachable,
             // A live stream socket that fails a connect is starting (before
             // listen(2)) or busy (a full accept queue: macOS refuses, Linux
-            // polls to POLLHUP with no error set).
+            // fails fast with TimedOut).
             _ if matches!(
                 probe_stream_socket(socket),
                 Ok(StreamSocketProbe::LiveStream)
@@ -605,136 +600,57 @@ pub(super) fn probe_launch_mode(socket: &Path) -> Result<LaunchMode, EndpointFai
 
 /// Under the lifecycle lock, reclaim only an owned socket with no live peer.
 pub(super) fn remove_stale_socket(path: &Path, what: &str) -> Result<(), String> {
-    reclaim_stale_socket(path, SocketCleanup::Control { what })
+    socket::remove_stale_socket(path, effective_uid(), None)
+        .map_err(|error| stale_socket_error(path, Some(what), error))
 }
 
 pub(super) fn remove_stale_editor_socket(path: &Path) -> Result<(), String> {
-    reclaim_stale_socket(path, SocketCleanup::Editor)
+    remove_stale_editor_socket_with(path, validate_private_directory)
 }
 
-#[derive(Clone, Copy)]
-enum SocketCleanup<'a> {
-    Editor,
-    Control { what: &'a str },
-}
-
-impl SocketCleanup<'_> {
-    fn failure(
-        self,
-        path: &Path,
-        editor: impl std::fmt::Display,
-        control: impl FnOnce(&str) -> String,
-    ) -> String {
-        match self {
-            Self::Editor => format!("cannot remove Editor socket {}: {editor}", path.display()),
-            Self::Control { what } => control(what),
-        }
-    }
-}
-
-fn reclaim_stale_socket(path: &Path, cleanup: SocketCleanup<'_>) -> Result<(), String> {
-    let shown = path.display();
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(cleanup.failure(path, &error, |what| {
-                format!("cannot inspect {what} path {shown}: {error}")
-            }));
-        }
-    };
-    if matches!(cleanup, SocketCleanup::Editor) {
-        validate_private_directory(path.parent().expect("Editor socket has a parent"))?;
-    }
-    if !metadata.file_type().is_socket() || metadata.uid() != effective_uid() {
-        return Err(cleanup.failure(path, "expected an owned socket", |what| {
-            format!("{what} path {shown} must be an owned Unix socket")
-        }));
-    }
-    probe_stale_socket(path, cleanup, socket_identity_from(&metadata))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum StreamSocketProbe {
-    Dead,
-    Missing,
-    LiveStream,
-    LiveDatagram,
-}
-
-/// Probes `path` with a datagram connect so a live stream socket reports
-/// `EPROTOTYPE` before any accept-queue check (on macOS a full stream
-/// backlog refuses stream connects with `ECONNREFUSED`).
-pub(super) fn probe_stream_socket(path: &Path) -> std::io::Result<StreamSocketProbe> {
-    // Linux and macOS check the type before the accept queue: a live stream
-    // gives EPROTOTYPE even when a stream connect would be refused.
-    match UnixDatagram::unbound().and_then(|socket| socket.connect(path)) {
-        Err(error) if error.kind() == ErrorKind::ConnectionRefused => Ok(StreamSocketProbe::Dead),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(StreamSocketProbe::Missing),
-        Err(error) if error.raw_os_error() == Some(libc::EPROTOTYPE) => {
-            Ok(StreamSocketProbe::LiveStream)
-        }
-        Ok(()) => Ok(StreamSocketProbe::LiveDatagram),
-        Err(error) => Err(error),
-    }
-}
-
-fn probe_stale_socket(
+fn remove_stale_editor_socket_with(
     path: &Path,
-    cleanup: SocketCleanup<'_>,
-    identity: SocketIdentity,
+    validate_parent: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
-    let shown = path.display();
-    match probe_stream_socket(path) {
-        Ok(StreamSocketProbe::Dead) => remove_socket_if_identity(path, cleanup, identity),
-        Ok(StreamSocketProbe::Missing) => Ok(()),
-        Ok(StreamSocketProbe::LiveStream) => Err(cleanup.failure(
-            path,
-            "the socket may still be listening",
-            |_| format!("an Eon supervisor is already active at {shown}"),
-        )),
-        Ok(StreamSocketProbe::LiveDatagram) => Err(cleanup.failure(
-            path,
-            "the path is a Unix datagram socket",
-            |what| format!("{what} path {shown} is a Unix datagram socket"),
-        )),
-        Err(error) => Err(cleanup.failure(path, &error, |what| {
-            format!("cannot inspect {what} socket {shown}: {error}")
-        })),
-    }
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(stale_socket_error(path, None, StaleSocketError::Inspect(e))),
+    };
+    validate_parent(path.parent().expect("Editor socket has a parent"))?;
+    reclaim_observed(path, &meta, None)
 }
 
-fn remove_socket_if_identity(
-    path: &Path,
-    cleanup: SocketCleanup<'_>,
-    identity: SocketIdentity,
-) -> Result<(), String> {
-    let cleanup_error = |detail: &dyn std::fmt::Display| {
-        cleanup.failure(path, detail, |what| {
-            format!(
-                "cannot remove stale {what} socket {}: {detail}",
-                path.display()
-            )
-        })
-    };
-    match cleanup {
-        SocketCleanup::Editor => match socket_identity(path) {
-            Ok(Some(current)) if current == identity => {}
-            Ok(None) => return Ok(()),
-            _ => return Err(cleanup_error(&"the socket changed before cleanup")),
+fn reclaim_observed(path: &Path, meta: &fs::Metadata, what: Option<&str>) -> Result<(), String> {
+    socket::remove_stale_socket_observed(path, meta, effective_uid(), None)
+        .map_err(|error| stale_socket_error(path, what, error))
+}
+
+fn stale_socket_error(path: &Path, what: Option<&str>, error: StaleSocketError) -> String {
+    use StaleSocketError as E;
+    let shown = path.display();
+    match what {
+        None => {
+            let detail = match error {
+                E::NotOwnedSocket => "expected an owned socket".into(),
+                E::LiveStream => "the socket may still be listening".into(),
+                E::LiveDatagram => "the path is a Unix datagram socket".into(),
+                E::Changed => "the socket changed before cleanup".into(),
+                E::Inspect(e) | E::Probe(e) | E::Remove(e) => e.to_string(),
+            };
+            format!("cannot remove Editor socket {shown}: {detail}")
+        }
+        Some(what) => match error {
+            E::Inspect(e) => format!("cannot inspect {what} path {shown}: {e}"),
+            E::NotOwnedSocket => format!("{what} path {shown} must be an owned Unix socket"),
+            E::LiveStream => format!("an Eon supervisor is already active at {shown}"),
+            E::LiveDatagram => format!("{what} path {shown} is a Unix datagram socket"),
+            E::Probe(e) => format!("cannot inspect {what} socket {shown}: {e}"),
+            E::Changed => format!(
+                "cannot remove stale {what} socket {shown}: {shown} changed before publication or cleanup"
+            ),
+            E::Remove(e) => format!("cannot remove stale {what} socket {shown}: {e}"),
         },
-        SocketCleanup::Control { .. } => {
-            crate::private_file::revalidate(path, Some(identity))
-                .map_err(|error| cleanup_error(&error))?;
-        }
-    }
-    match fs::remove_file(path) {
-        Err(error)
-            if matches!(cleanup, SocketCleanup::Editor) && error.kind() == ErrorKind::NotFound =>
-        {
-            Ok(())
-        }
-        result => result.map_err(|error| cleanup_error(&error)),
     }
 }
 
@@ -752,6 +668,12 @@ pub(super) struct PrivateListener {
 impl PrivateListener {
     /// `what` names the socket in errors, such as "Eon control".
     pub(super) fn bind(path: &Path, what: &str) -> Result<Self, String> {
+        if !crate::platform::socket_path_fits(path) {
+            return Err(format!(
+                "{what} socket path {} exceeds this platform's socket path limit",
+                path.display()
+            ));
+        }
         remove_stale_socket(path, what)?;
         let listener = UnixListener::bind(path)
             .map_err(|error| format!("cannot bind {what} socket {}: {error}", path.display()))?;
@@ -801,14 +723,8 @@ impl PrivateListener {
 
 impl Drop for PrivateListener {
     fn drop(&mut self) {
-        // The open listener prevents inode reuse; chmod may legitimately change ctime.
-        if self.cleanup
-            && socket_identity(&self.path)
-                .ok()
-                .flatten()
-                .is_some_and(|identity| (identity.0, identity.1) == self.identity)
-        {
-            let _ = fs::remove_file(&self.path);
+        if self.cleanup {
+            let _ = socket::unlink_owned_socket(&self.path, &mut Some(self.identity));
         }
     }
 }
@@ -1441,17 +1357,6 @@ pub(super) fn failure(code: impl Into<String>, detail: impl Into<String>) -> Fai
     }
 }
 
-pub(super) type SocketIdentity = (u64, u64, i64, i64);
-
-pub(super) fn socket_identity_from(metadata: &fs::Metadata) -> SocketIdentity {
-    (
-        metadata.dev(),
-        metadata.ino(),
-        metadata.ctime(),
-        metadata.ctime_nsec(),
-    )
-}
-
 pub(super) use crate::private_file::object as socket_identity;
 
 /// A stream whose next read waits at most a given time.
@@ -1549,8 +1454,7 @@ pub(crate) fn test_read_paced(s: &mut UnixStream, step: usize, pace_ms: u64) -> 
 mod tests {
     use super::{
         Accepted, Action, ControlListener, ControlResponse as CR, Dispatched, Incoming,
-        LifecycleResponse as LR, Response, SocketCleanup, WorkspaceAction as WA,
-        remove_socket_if_identity, socket_identity,
+        LifecycleResponse as LR, Response, WorkspaceAction as WA, socket_identity,
     };
     use crate::supervisor::temporary_directory;
     use rustix::net::sockopt as so;
@@ -2305,50 +2209,55 @@ mod tests {
         let bound = root.join("bound.sock");
         let socket = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
         socket.bind(&SockAddr::unix(&bound).unwrap()).unwrap();
-        // A full accept queue: macOS refuses, Linux polls to POLLHUP.
+        // A full accept queue: macOS refuses, Linux fails fast with TimedOut.
         let busy = root.join("busy.sock");
-        let (_listener, _queued) = crate::fixtures::busy_listener(&busy);
+        let mut busy_guard = Some(eon_process::testing::busy_listener(&busy));
         let closed = root.join("closed.sock");
         drop(UnixListener::bind(&closed).unwrap());
 
-        assert!(super::CONTROL_TIMEOUT > Duration::from_secs(10));
         for (path, expected) in [(bound, Unreachable), (busy, Unreachable), (closed, Dead)] {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
             let (sender, receiver) = std::sync::mpsc::channel();
             let target = path.clone();
-            // The full CONTROL_TIMEOUT, under a 10 s watchdog.
-            thread::spawn(move || {
-                let result = super::connect_control(&target);
-                sender
-                    .send(result.map(drop).map_err(|error| error.kind))
-                    .unwrap();
+            // Nonblocking connect fails fast, under a 10 s watchdog.
+            let worker = thread::spawn(move || {
+                let res = super::connect_control(&target)
+                    .map(drop)
+                    .map_err(|e| e.kind);
+                let _ = sender.send(res);
             });
-            let result = receiver
-                .recv_timeout(Duration::from_secs(10))
-                .expect("the control connect hung");
+            let result = receiver.recv_timeout(Duration::from_secs(10));
+            result.is_err().then(|| busy_guard.take());
+            worker.join().unwrap();
+            let result = result.expect("the control connect hung");
             assert_eq!(result, Err(expected), "{}", path.display());
         }
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn a_socket_that_vanishes_after_inspection_leaves_the_path_available() {
+    fn bind_checks_path_limit_and_editor_cleanup_validates_parent() {
         let root = temporary_directory();
-        let path = root.join("eon.sock");
-        let original = ControlListener::bind(&path).unwrap();
-        let observed = socket_identity(&path).unwrap().unwrap();
-        drop(original);
+        let limit = crate::platform::SOCKET_PATH_BYTES;
+        let over_limit = root.join("s".repeat(limit - root.as_os_str().len()));
+        assert_eq!(over_limit.as_os_str().len(), limit + 1);
+        fs::write(&over_limit, b"x").unwrap();
+        assert!(
+            ControlListener::bind(&over_limit).is_err_and(|e| e.contains("socket path limit"))
+                && over_limit.exists()
+        );
 
-        let control = SocketCleanup::Control {
-            what: "Eon control",
-        };
-        super::remove_stale_editor_socket(&path).unwrap();
-        for cleanup in [control, SocketCleanup::Editor] {
-            super::probe_stale_socket(&path, cleanup, observed).unwrap();
-        }
-        remove_socket_if_identity(&path, SocketCleanup::Editor, observed).unwrap();
-        assert!(remove_socket_if_identity(&path, control, observed).is_err());
-        drop(ControlListener::bind(&path).unwrap());
+        let untrusted = root.join("public");
+        fs::create_dir(&untrusted).unwrap();
+        fs::set_permissions(&untrusted, fs::Permissions::from_mode(0o755)).unwrap();
+        let missing = untrusted.join("editor.sock");
+        let forbid = |_: &_| panic!("editor cleanup must not reclaim after inspect miss");
+        super::remove_stale_editor_socket_with(&missing, forbid).unwrap();
+        let err =
+            super::remove_stale_editor_socket_with(&over_limit.join("e.sock"), forbid).unwrap_err();
+        assert!(err.contains("cannot remove Editor socket"));
+        drop(UnixListener::bind(&missing).unwrap());
+        assert!(super::remove_stale_editor_socket(&missing).is_err() && missing.exists());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -2409,34 +2318,29 @@ mod tests {
     fn socket_removal_is_bound_to_the_observed_identity() {
         let root = temporary_directory();
         let socket = root.join("eon.sock");
-        let stale = UnixListener::bind(&socket).unwrap();
-        let observed = socket_identity(&socket).unwrap().unwrap();
-        drop(stale);
-        fs::rename(&socket, root.join("stale.sock")).unwrap();
-        let _replacement = UnixListener::bind(&socket).unwrap();
-
         let shown = socket.display();
-        for (cleanup, expected) in [
-            (
-                SocketCleanup::Control {
-                    what: "Eon control",
-                },
-                format!(
-                    "cannot remove stale Eon control socket {shown}: {shown} changed before publication or cleanup"
-                ),
-            ),
-            (
-                SocketCleanup::Editor,
-                format!("cannot remove Editor socket {shown}: the socket changed before cleanup"),
-            ),
-        ] {
-            assert_eq!(
-                remove_socket_if_identity(&socket, cleanup, observed).unwrap_err(),
-                expected
-            );
-        }
-
-        assert!(UnixStream::connect(&socket).is_ok());
+        let swap = |tag: &str| {
+            fs::rename(&socket, root.join(tag)).unwrap();
+            drop(UnixListener::bind(&socket).unwrap());
+            socket_identity(&socket).unwrap()
+        };
+        drop(UnixListener::bind(&socket).unwrap());
+        let first = fs::symlink_metadata(&socket).unwrap();
+        let repl = swap("c.sock");
+        let err = super::reclaim_observed(&socket, &first, Some("Eon control")).unwrap_err();
+        let msg = format!(
+            "cannot remove stale Eon control socket {shown}: {shown} changed before publication or cleanup"
+        );
+        assert_eq!((err, socket_identity(&socket).unwrap()), (msg, repl));
+        let mut repl = None;
+        let err = super::remove_stale_editor_socket_with(&socket, |p| {
+            super::validate_private_directory(p)?;
+            repl = swap("e.sock");
+            Ok(())
+        })
+        .unwrap_err();
+        let msg = format!("cannot remove Editor socket {shown}: the socket changed before cleanup");
+        assert_eq!((err, socket_identity(&socket).unwrap()), (msg, repl));
         fs::remove_dir_all(root).unwrap();
     }
 }

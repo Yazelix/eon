@@ -4241,26 +4241,9 @@ fn read_control_frame(
 
 fn assert_socket_path(path: &Path) {
     assert!(
-        path.as_os_str().len() <= socket_path_bytes(),
+        eon_process::socket::socket_path_fits(path),
         "socket path too long: {path:?}"
     );
-}
-
-fn bound_fixture_read(stream: &UnixStream, timeout: Option<Duration>) -> std::io::Result<()> {
-    let error = match stream.set_read_timeout(timeout) {
-        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => error,
-        result => return result,
-    };
-    // Darwin can reject the timeout after the peer closes. At hangup,
-    // the remaining read drains buffered bytes or returns EOF.
-    let mut readiness = [PollFd::new(stream, PollFlags::IN)];
-    loop {
-        match rustix::event::poll(&mut readiness, Some(&Timespec::default())) {
-            Ok(_) if readiness[0].revents().contains(PollFlags::HUP) => return Ok(()),
-            Err(rustix::io::Errno::INTR) => {}
-            _ => return Err(error),
-        }
-    }
 }
 
 fn poll_control(socket: &Path, action: Action, remaining: Duration) -> std::io::Result<Vec<u8>> {
@@ -4286,7 +4269,7 @@ fn poll_control(socket: &Path, action: Action, remaining: Duration) -> std::io::
         .unwrap(),
     )?;
     read_control_frame(|buffer| {
-        bound_fixture_read(&stream, timeout()?)?;
+        eon_process::socket::bound_io(&stream, stream.set_read_timeout(timeout()?))?;
         stream.read_exact(buffer)
     })
 }
@@ -16850,7 +16833,7 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
             .checked_duration_since(Instant::now())
             .filter(|left| !left.is_zero())
             .expect("queued inspections exceeded one second");
-        bound_fixture_read(&stream, Some(remaining)).unwrap();
+        eon_process::socket::bound_io(&stream, stream.set_read_timeout(Some(remaining))).unwrap();
         let response = read_request(&mut stream);
         assert!(matches!(
             eon_workspace_protocol::v51::decode_lifecycle_response(&response).unwrap(),
@@ -22611,11 +22594,6 @@ fn editor_barrier(window: &PairWindow, session: &str, round: usize) {
     .unwrap_or_else(|error| panic!("{session}, round {round}: {error}"));
 }
 
-/// The longest Unix socket path this platform binds, as Runtime computes it.
-fn socket_path_bytes() -> usize {
-    std::mem::size_of::<libc::sockaddr_un>() - std::mem::offset_of!(libc::sockaddr_un, sun_path) - 1
-}
-
 /// Every terminal the snapshot shows: its session and endpoint.
 fn snapshot_terminals(snapshot: &Snapshot) -> Vec<(String, PathBuf)> {
     snapshot
@@ -22729,7 +22707,7 @@ fn editor_rpc_stays_in_the_window_root(neovim: bool, access: &str) {
             .join(format!("{}.sock", popup.session))
     );
     assert!(listener.starts_with(&window_root));
-    assert!(listener.as_os_str().len() <= socket_path_bytes());
+    assert!(eon_process::socket::socket_path_fits(&listener));
     let alias = generation
         .join(EDITOR_SOCKET_DIRECTORY)
         .join(format!("{}.sock", popup.session));

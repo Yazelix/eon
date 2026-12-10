@@ -25,7 +25,6 @@ use std::{
     ffi::{OsStr, OsString},
     fs,
     io::{self, Read, Write},
-    os::fd::OwnedFd,
     os::unix::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
@@ -325,44 +324,7 @@ pub(super) fn sleep_until(until: Instant) {
     }
 }
 
-pub(super) fn unix_connect_with_timeout(
-    path: &Path,
-    timeout: Duration,
-) -> std::io::Result<UnixStream> {
-    let address = socket2::SockAddr::unix(path)?;
-    let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
-    socket.connect_timeout(&address, timeout)?;
-    Ok(UnixStream::from(OwnedFd::from(socket)))
-}
-
-pub(super) fn bound_io(stream: &UnixStream, set: io::Result<()>) -> io::Result<()> {
-    let error = match set {
-        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => error,
-        result => return result,
-    };
-    // Darwin rejects socket options after peer close; I/O then returns
-    // buffered data, EOF or EPIPE without blocking.
-    let mut readiness = [rustix::event::PollFd::new(
-        stream,
-        rustix::event::PollFlags::IN,
-    )];
-    loop {
-        match rustix::event::poll(&mut readiness, Some(&rustix::event::Timespec::default())) {
-            Ok(_) => {
-                if readiness[0]
-                    .revents()
-                    .contains(rustix::event::PollFlags::HUP)
-                {
-                    return Ok(());
-                }
-                break;
-            }
-            Err(rustix::io::Errno::INTR) => {}
-            Err(_) => break,
-        }
-    }
-    Err(error)
-}
+pub(super) use eon_process::socket::{bound_io, connect_unix_stream};
 
 fn read_management_response(
     stream: &mut UnixStream,
@@ -497,8 +459,8 @@ fn acquire_management(
         }
         let management_path = Path::new(OsStr::from_bytes(&candidate.identity.management.path));
         endpoint_matches(management_path, &candidate.identity.management)?;
-        let timeout = operation_timeout(deadline, "terminal lease acquisition")?;
-        let mut stream = unix_connect_with_timeout(management_path, timeout).map_err(|error| {
+        let _ = operation_timeout(deadline, "terminal lease acquisition")?;
+        let mut stream = connect_unix_stream(management_path).map_err(|error| {
             format!(
                 "cannot connect to terminal management endpoint {}: {error}",
                 management_path.display()
@@ -3031,9 +2993,8 @@ pub(crate) mod tests {
     use super::{
         AttachName, EndpointIdentity, LiveIdentity, ManagementRecord, Naming, ObjectIdentity,
         ProcessOutcome, ProgramStatusRead, RequestKind, RunningSession, SESSION_CLEANUP_TIMEOUT,
-        TerminationReason, Tombstone, bound_io, managed_session_number, management,
-        name_presentation, orbit_command, read_management_response, session_number,
-        stop_managed_sessions, unix_connect_with_timeout,
+        TerminationReason, Tombstone, managed_session_number, management, name_presentation,
+        orbit_command, read_management_response, session_number, stop_managed_sessions,
     };
     use crate::test_support::{ChildGuard, TempDir, wait_until};
     use crate::{diagnostics::DiagnosticLog, supervisor::temporary_directory};
@@ -6135,60 +6096,6 @@ pub(crate) mod tests {
         ] {
             assert_eq!(session_number(invalid), None, "accepted {invalid}");
         }
-    }
-
-    #[test]
-    fn bound_io_accepts_einval_only_after_peer_hangup() {
-        let (mut stream, mut peer) = UnixStream::pair().unwrap();
-        peer.write_all(b"reply").unwrap();
-        // A concurrent fork can retain the peer after this test drops it.
-        let _inherited_peer = peer.try_clone().unwrap();
-        peer.shutdown(std::net::Shutdown::Both).unwrap();
-        drop(peer);
-        bound_io(&stream, Err(io::Error::from_raw_os_error(libc::EINVAL))).unwrap();
-        let error = bound_io(&stream, Err(io::ErrorKind::TimedOut.into())).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert_eq!(error.raw_os_error(), None);
-        let mut bytes = [0; 5];
-        stream.read_exact(&mut bytes).unwrap();
-        assert_eq!(&bytes, b"reply");
-        assert_eq!(stream.read(&mut bytes).unwrap(), 0);
-
-        let (stream, mut peer) = UnixStream::pair().unwrap();
-        let error = bound_io(&stream, Err(io::Error::from_raw_os_error(libc::EINVAL))).unwrap_err();
-        assert_eq!(error.raw_os_error(), Some(libc::EINVAL));
-
-        peer.write_all(b"reply").unwrap();
-        let error = bound_io(&stream, Err(io::Error::from_raw_os_error(libc::EINVAL))).unwrap_err();
-        assert_eq!(error.raw_os_error(), Some(libc::EINVAL));
-
-        let error = bound_io(&stream, Err(io::ErrorKind::TimedOut.into())).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert_eq!(error.raw_os_error(), None);
-    }
-
-    #[test]
-    fn unix_connection_attempt_obeys_timeout() {
-        let root = TempDir::new();
-        let path = root.join("backlog.sock");
-        let (listener, queued) = crate::fixtures::busy_listener(&path);
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let attempt = thread::spawn(move || {
-            sender
-                .send(unix_connect_with_timeout(&path, Duration::from_millis(50)))
-                .unwrap();
-        });
-
-        let result = receiver.recv_timeout(Duration::from_secs(1));
-        drop(queued);
-        drop(listener);
-        attempt.join().unwrap();
-
-        assert!(
-            result
-                .expect("Unix connection exceeded its timeout")
-                .is_err()
-        );
     }
 
     #[test]

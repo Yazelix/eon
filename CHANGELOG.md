@@ -10,6 +10,11 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- On Linux, Venus fails fast into `VEN-C3` retry backoff or unreachable errors
+  instead of hanging indefinitely when connecting to a workspace or Orbit socket
+  whose accept queue is full, and Orbit and Eon supervisor startup tolerate a
+  stale socket vanishing right before unlink (`eon-57t2p.8`, `eon-ds2u2`,
+  VEN-C3).
 - Venus keeps the `"Eon is slow to answer."` notice steady under sustained slow
   replies until Eon has answered promptly for five seconds (or a newer
   workspace notice replaces it), preventing visible status-line flapping and

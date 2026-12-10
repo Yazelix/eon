@@ -7205,7 +7205,7 @@ mod tests {
         let socket = super::prepare_generation_runtime(&runtime, &generation)
             .unwrap()
             .join("eon.sock");
-        let (listener, queued) = crate::fixtures::busy_listener(&socket);
+        let (listener, queued) = eon_process::testing::busy_listener(&socket);
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
         let lock = super::supervisor_lock_path(&runtime, &generation);
         let _held = super::lock_supervisor_lifecycle(&lock).unwrap();
@@ -7239,11 +7239,10 @@ mod tests {
         };
         while child.try_wait().unwrap().is_none() {
             assert!(Instant::now() < deadline, "the launch did not return");
-            let Ok((stream, _)) = listener.accept() else {
+            let Ok((mut stream, _)) = listener.accept() else {
                 thread::sleep(Duration::from_millis(5));
                 continue;
             };
-            let mut stream = UnixStream::from(std::os::fd::OwnedFd::from(stream));
             stream.set_nonblocking(false).unwrap();
             // I/O ends by the test's deadline; Darwin refuses the option only
             // once the peer has hung up, which bound_io allows.

@@ -145,13 +145,8 @@ impl UpdateListener {
         let path = runtime.join(SOCKET);
         let bound = if fault("bind") {
             Err("an injected bind failure".to_owned())
-        } else if platform::socket_path_fits(&path) {
-            PrivateListener::bind(&path, "Eon Update")
         } else {
-            Err(format!(
-                "Eon Update socket path {} exceeds this platform's socket path limit",
-                path.display()
-            ))
+            PrivateListener::bind(&path, "Eon Update")
         };
         match bound {
             Ok(listener) => Some(Self(listener)),
@@ -618,8 +613,8 @@ fn exchange(
                 "the window did not answer in time".into(),
             ))
     };
-    let mut stream =
-        crate::sessions::unix_connect_with_timeout(&path, left()?).map_err(unavailable)?;
+    let _ = left()?;
+    let mut stream = crate::sessions::connect_unix_stream(&path).map_err(unavailable)?;
     let (pid, uid) = peer(&stream).map_err(unavailable)?;
     if uid != effective_uid() {
         return Err(Refusal::Unsafe("the window's peer is another user".into()));

@@ -613,7 +613,7 @@ pub(crate) fn connect_new(
 ) -> Result<UnixStream, String> {
     let start = Instant::now();
     loop {
-        let error = match UnixStream::connect(path) {
+        let error = match eon_process::socket::connect_unix_stream(path) {
             Ok(stream) => return Ok(stream),
             Err(error) => error,
         };

@@ -735,12 +735,14 @@ impl Subscription {
             },
         };
         let encoded = workspace::encode_request(&request).ok()?;
-        let mut stream = UnixStream::connect(socket).ok()?;
-        stream
-            .set_write_timeout(Some(WORKSPACE_EXCHANGE_TIMEOUT))
-            .and_then(|()| stream.write_all(&encoded))
-            .and_then(|()| stream.set_nonblocking(true))
-            .ok()?;
+        let mut stream = eon_process::socket::connect_unix_stream(socket).ok()?;
+        eon_process::socket::bound_io(
+            &stream,
+            stream.set_write_timeout(Some(WORKSPACE_EXCHANGE_TIMEOUT)),
+        )
+        .and_then(|()| stream.write_all(&encoded))
+        .and_then(|()| stream.set_nonblocking(true))
+        .ok()?;
         let readiness = stream.try_clone().ok()?;
         let mut link = self.link();
         link.worker.as_ref()?;
@@ -1049,15 +1051,14 @@ fn workspace_exchange(
     .map_err(|error| {
         ExchangeError::Invalid(format!("Cannot encode Eon workspace action: {error}"))
     })?;
-    let mut stream = UnixStream::connect(socket).map_err(|error| {
+    let mut stream = eon_process::socket::connect_unix_stream(socket).map_err(|error| {
         ExchangeError::Unreachable(format!(
             "Cannot connect to Eon window at {}: {error}",
             socket.display()
         ))
     })?;
-    stream
-        .set_read_timeout(timeout)
-        .and_then(|()| stream.set_write_timeout(timeout))
+    eon_process::socket::bound_io(&stream, stream.set_read_timeout(timeout))
+        .and_then(|()| eon_process::socket::bound_io(&stream, stream.set_write_timeout(timeout)))
         .map_err(|error| {
             ExchangeError::NotAnswering(format!("Cannot bound Eon workspace I/O: {error}"))
         })?;
@@ -1492,7 +1493,7 @@ fn run(
     let (mut stream, peer) = match connect_verified(
         &socket,
         expected,
-        || UnixStream::connect(&socket),
+        || eon_process::socket::connect_unix_stream(&socket),
         |stream| eon_process::peer_pid(stream),
         eon_process::process_info,
         peek_busy,
@@ -3834,18 +3835,9 @@ pub(crate) mod tests {
             deadline,
         )?;
         if deadline.is_some() {
-            bound_read(&stream, None)?;
+            eon_process::socket::bound_io(&stream, stream.set_read_timeout(None))?;
         }
         Ok((stream, workspace::decode_request(&request).unwrap().action))
-    }
-
-    fn bound_read(stream: &UnixStream, timeout: Option<Duration>) -> io::Result<()> {
-        match stream.set_read_timeout(timeout) {
-            Ok(()) => Ok(()),
-            // Darwin rejects socket options once the peer closes; a closed peer will not block.
-            Err(error) if error.kind() == ErrorKind::InvalidInput => Ok(()),
-            Err(error) => Err(error),
-        }
     }
 
     fn read_exact_before(
@@ -3861,7 +3853,8 @@ pub(crate) mod tests {
                 .checked_duration_since(Instant::now())
                 .filter(|remaining| !remaining.is_zero())
                 .ok_or_else(|| io::Error::from(ErrorKind::TimedOut))?;
-            bound_read(stream, Some(remaining.max(Duration::from_millis(1))))?;
+            let timeout = Some(remaining.max(Duration::from_millis(1)));
+            eon_process::socket::bound_io(stream, stream.set_read_timeout(timeout))?;
             match stream.read(buf) {
                 Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
                 Ok(n) => buf = &mut buf[n..],
@@ -4064,6 +4057,22 @@ pub(crate) mod tests {
             rows: Vec::new(),
             graphics: None,
         }
+    }
+
+    #[test]
+    fn workspace_exchange_fails_fast_on_full_accept_queue() {
+        let socket = TestSocket::new();
+        let busy = eon_process::testing::busy_listener(&socket.path);
+        let (path, (tx, rx)) = (socket.path.clone(), mpsc::channel());
+        let req = Outgoing::Stop {
+            generation: "g1-00000000000000000000000000000001".into(),
+        };
+        let w = thread::spawn(move || tx.send(workspace_exchange(&path, 1, 0, req, &WAITS)).ok());
+        let res = rx.recv_timeout(Duration::from_secs(10));
+        drop(busy);
+        w.join().unwrap();
+        let err = res.expect("hung");
+        assert!(matches!(err, Err(ExchangeError::Unreachable(_))));
     }
 
     pub(crate) struct TestSocket {

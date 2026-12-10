@@ -2,10 +2,7 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    os::unix::{
-        fs::{DirBuilderExt, FileExt, FileTypeExt},
-        net::UnixStream,
-    },
+    os::unix::fs::{DirBuilderExt, FileExt, FileTypeExt},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     thread,
@@ -859,7 +856,7 @@ fn wait_for_bus(child: &mut Child, path: &Path, deadline: Instant) -> Result {
         if child.try_wait().map_err(failure)?.is_some() {
             return Err("private D-Bus exited; see dbus.log".into());
         }
-        if UnixStream::connect(path).is_ok() {
+        if eon_process::socket::connect_unix_stream(path).is_ok() {
             return Ok(());
         }
         if Instant::now() >= deadline {

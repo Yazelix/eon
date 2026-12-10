@@ -118,15 +118,11 @@ fn should_retry_connect(
     }
     // Retry starting (bind before listen: ECONNREFUSED on Linux and macOS) and
     // full-backlog stream listeners via control::probe_stream_socket: macOS
-    // returns ECONNREFUSED; on Linux, initial connect(2) reports EAGAIN as
-    // WouldBlock, which socket2::connect_timeout consumes into polling that
-    // yields Other (POLLHUP) or TimedOut (WouldBlock is retried defensively).
+    // returns ECONNREFUSED; on Linux, nonblocking connect(2) reports EAGAIN,
+    // which connect_unix_stream maps to TimedOut.
     let retryable = matches!(
         error.kind(),
-        io::ErrorKind::ConnectionRefused
-            | io::ErrorKind::WouldBlock
-            | io::ErrorKind::TimedOut
-            | io::ErrorKind::Other
+        io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut
     );
     Ok(retryable
         && listener_kind(endpoint)? == Some(kind)
@@ -155,8 +151,7 @@ fn connect_listener_with(
 ) -> Result<std::os::unix::net::UnixStream, Failure> {
     let deadline = now() + CONNECT_TIMEOUT;
     loop {
-        let remaining = deadline.saturating_duration_since(now());
-        match sessions::unix_connect_with_timeout(socket, remaining) {
+        match sessions::connect_unix_stream(socket) {
             Ok(stream) => return Ok(stream),
             Err(error) if should_retry_connect(endpoint, socket, kind, &error)? => {
                 let Some(left) = deadline
@@ -1817,7 +1812,7 @@ mod tests {
         };
 
         // Phase 1: retry NotFound even if wait overshoots CONNECT_TIMEOUT, and verify
-        // a clock expiring between deadline construction and Attempt 1 still connects.
+        // a ready listener connects on Attempt 1 with a single clock read.
         let mut listener = None;
         let stream = connect(ListenerKind::Helix, &mut |error, delay| {
             assert_eq!((error.kind(), delay), (io::ErrorKind::NotFound, step));
@@ -1835,12 +1830,12 @@ mod tests {
             ListenerKind::Helix,
             || {
                 ticks += 1;
-                if ticks == 1 { base } else { base + overrun }
+                base
             },
             |_, _| panic!("ready listener must connect on the first attempt"),
         )
         .unwrap();
-        assert_eq!(ticks, 2);
+        assert_eq!(ticks, 1);
         answer_helix_open(late, "r1-late");
         open(&endpoint, Path::new("/a"), "r1").unwrap();
         server.join().unwrap();
@@ -1875,16 +1870,13 @@ mod tests {
         // Phase 4a: transient full backlog retries for the matching kind on Linux and macOS,
         // never for a mismatched kind, and recovers once the listener drains its queue.
         fs::remove_file(&socket).unwrap();
-        let (busy, mut queued) = crate::fixtures::busy_listener(&socket);
+        let (busy, mut queued) = eon_process::testing::busy_listener(&socket);
         assert_mismatched_fails(true);
         let stream = connect(ListenerKind::Helix, &mut |error, delay| {
             assert!(
                 matches!(
                     error.kind(),
-                    io::ErrorKind::ConnectionRefused
-                        | io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Other
+                    io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut
                 ),
                 "unexpected full-backlog error: {error:?}"
             );
@@ -1897,15 +1889,11 @@ mod tests {
         })
         .unwrap();
         assert!(queued.is_empty(), "full backlog did not trigger a retry");
-        serve_once(
-            UnixListener::from(std::os::fd::OwnedFd::from(busy)),
-            stream,
-            &["r4-retry"],
-        );
+        serve_once(busy, stream, &["r4-retry"]);
 
         // Phase 4b: a permanently saturated listener fails after the 100 ms connect window.
         fs::remove_file(&socket).unwrap();
-        let (listener, queued) = crate::fixtures::busy_listener(&socket);
+        let (listener, queued) = eon_process::testing::busy_listener(&socket);
         assert_timed_out(open(&endpoint, Path::new("/a"), "r4").unwrap_err());
         drop(queued);
         drop(listener);
@@ -2074,7 +2062,7 @@ mod tests {
         let marker = path.with_extension("owner");
 
         // Saturated listener: full accept queue must neither block nor unlink.
-        let (listener, queued) = crate::fixtures::busy_listener(&path);
+        let (listener, queued) = eon_process::testing::busy_listener(&path);
         let now = Instant::now();
         let probe_endpoint = endpoint.clone();
         let probe_log = std::sync::Arc::clone(&log);
@@ -2131,9 +2119,7 @@ mod tests {
             .bind(&socket2::SockAddr::unix(&path).unwrap())
             .unwrap();
         assert_eq!(
-            sessions::unix_connect_with_timeout(&path, Duration::ZERO)
-                .unwrap_err()
-                .kind(),
+            sessions::connect_unix_stream(&path).unwrap_err().kind(),
             io::ErrorKind::ConnectionRefused
         );
 

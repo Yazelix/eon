@@ -6,6 +6,7 @@ use crate::{
     boundary::{Direction, FirstMessage, Flags},
     errno, platform,
 };
+use eon_process::socket::{self, StaleSocketError};
 use orbit_protocol::{
     MAX_FRAME_BYTES,
     session::{
@@ -26,7 +27,7 @@ use std::{
     os::unix::{
         ffi::OsStrExt,
         fs::{FileTypeExt, MetadataExt, PermissionsExt},
-        net::{SocketAddr, UnixDatagram, UnixListener, UnixStream},
+        net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
 };
@@ -93,22 +94,7 @@ impl SocketGuard {
     /// Removes the pathname while it is still this socket; an observed
     /// replacement is left alone without an error.
     fn unlink_owned(&mut self) -> io::Result<()> {
-        let Some((device, inode)) = self.identity else {
-            return Ok(());
-        };
-        let metadata = match fs::symlink_metadata(&self.path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                self.identity = None;
-                return Ok(());
-            }
-            Err(error) => return Err(error),
-        };
-        self.identity = None;
-        if metadata.file_type().is_socket() && metadata.dev() == device && metadata.ino() == inode {
-            fs::remove_file(&self.path)?;
-        }
-        Ok(())
+        socket::unlink_owned_socket(&self.path, &mut self.identity).map(|_| ())
     }
 }
 
@@ -155,11 +141,17 @@ impl Listener {
                 "presentation socket basename beginning with '~' is reserved",
             ));
         }
-        SocketAddr::from_pathname(path)?;
+        if !socket::socket_path_fits(path) {
+            let msg = format!(
+                "socket path {} exceeds this platform's socket path limit",
+                path.display()
+            );
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, msg));
+        }
         let (claim, uid) = Self::claim(path)?;
         for staging_name in staging_names() {
             let staging = parent.join(&staging_name);
-            if SocketAddr::from_pathname(&staging).is_err() {
+            if !socket::socket_path_fits(&staging) {
                 continue;
             }
             match Self::remove_stale(&staging, uid) {
@@ -175,7 +167,7 @@ impl Listener {
                 }
                 Err(error) => return Err(error),
             }
-            let socket = platform::stream_socket()?;
+            let socket = socket::stream_socket(false)?;
             match net::bind(&socket, &SocketAddrUnix::new(&staging)?) {
                 Ok(()) => {}
                 Err(rustix::io::Errno::ADDRINUSE) => continue,
@@ -258,41 +250,17 @@ impl Listener {
     /// queue, or anything that is not an exact user-owned 0600 socket, is
     /// refused and left alone.
     fn remove_stale(path: &Path, uid: u32) -> io::Result<()> {
-        let metadata = match fs::symlink_metadata(path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error),
-        };
-        if !metadata.file_type().is_socket()
-            || metadata.uid() != uid
-            || metadata.mode() & 0o7777 != 0o600
-        {
-            return Err(errno(libc::EEXIST));
-        }
-        // A datagram connect checks the socket type before the accept queue:
-        // a live stream listener answers EPROTOTYPE even while its queue is
-        // full, where a stream connect stalls on Linux and is refused on macOS.
-        match UnixDatagram::unbound().and_then(|probe| probe.connect(path)) {
-            Err(error) if error.raw_os_error() == Some(libc::EPROTOTYPE) => Err(io::Error::new(
+        socket::remove_stale_socket(path, uid, Some(0o600)).map_err(|error| match error {
+            StaleSocketError::NotOwnedSocket | StaleSocketError::Changed => errno(libc::EEXIST),
+            StaleSocketError::LiveStream => io::Error::new(
                 io::ErrorKind::AddrInUse,
                 format!("server already listening at {}", path.display()),
-            )),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
-                ) =>
-            {
-                SocketGuard {
-                    path: path.to_owned(),
-                    identity: Some((metadata.dev(), metadata.ino())),
-                }
-                .unlink_owned()
-            }
-            // A live datagram socket is refused and kept.
-            Ok(()) => Err(errno(libc::EPROTOTYPE)),
-            Err(error) => Err(error),
-        }
+            ),
+            StaleSocketError::LiveDatagram => errno(libc::EPROTOTYPE),
+            StaleSocketError::Inspect(e)
+            | StaleSocketError::Probe(e)
+            | StaleSocketError::Remove(e) => e,
+        })
     }
 }
 
@@ -2415,7 +2383,7 @@ mod tests {
         assert!(!directory.0.join("trailing").exists());
         assert_eq!(code(Listener::open(Path::new("/"))), Some(libc::EINVAL));
 
-        let limit = if cfg!(target_os = "macos") { 103 } else { 107 };
+        let limit = socket::SOCKET_PATH_BYTES;
         let parent = directory
             .0
             .join("x".repeat(limit - directory.0.as_os_str().len() - 3));
@@ -2423,7 +2391,9 @@ mod tests {
         let path = parent.join("s");
         assert_eq!(path.as_os_str().len(), limit);
         drop(Listener::open(&path).unwrap());
-        assert!(Listener::open(&parent.join("ss")).is_err());
+        let e = Listener::open(&parent.join("ss")).err().unwrap();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert!(e.to_string().contains("socket path limit"));
         let stage = parent.join("~");
         fs::write(&stage, "keep").unwrap();
         let error = Listener::open(&path).err().unwrap();
@@ -2463,6 +2433,13 @@ mod tests {
         assert!(path.exists());
         drop(replacement);
         fs::remove_file(&path).unwrap();
+        let mut listener = Listener::open(&path).unwrap();
+        fs::set_permissions(&directory.0, fs::Permissions::from_mode(0o500)).unwrap();
+        let failed = listener.unlink_owned().is_err();
+        fs::set_permissions(&directory.0, fs::Permissions::from_mode(0o700)).unwrap();
+        drop(listener);
+        assert!(failed && path.exists());
+        fs::remove_file(&path).unwrap();
 
         let replacement = UnixListener::bind(&path).unwrap();
         drop(SocketGuard {
@@ -2477,36 +2454,6 @@ mod tests {
         assert_eq!(code(Listener::open(&path)), Some(libc::EACCES));
     }
 
-    /// A private listener at `path` and the clients that fill its accept queue.
-    fn busy_listener(path: &Path) -> (std::os::fd::OwnedFd, Vec<UnixStream>) {
-        use rustix::{io::Errno, net};
-        let address = net::SocketAddrUnix::new(path).unwrap();
-        let stream = || {
-            let socket =
-                net::socket(net::AddressFamily::UNIX, net::SocketType::STREAM, None).unwrap();
-            rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC).unwrap();
-            socket
-        };
-        let listener = stream();
-        net::bind(&listener, &address).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
-        // Darwin treats a backlog of zero as somaxconn.
-        net::listen(&listener, 1).unwrap();
-        let mut queued = Vec::new();
-        for _ in 0..16 {
-            let client = UnixStream::from(stream());
-            client.set_nonblocking(true).unwrap();
-            match net::connect(&client, &address) {
-                Ok(()) => queued.push(client),
-                Err(Errno::AGAIN | Errno::CONNREFUSED) if !queued.is_empty() => {
-                    return (listener, queued);
-                }
-                Err(error) => panic!("cannot fill backlog after {}: {error}", queued.len()),
-            }
-        }
-        panic!("backlog never filled after {} connections", queued.len());
-    }
-
     #[test]
     fn listener_keeps_a_live_socket_whose_accept_queue_is_full() {
         let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
@@ -2517,7 +2464,8 @@ mod tests {
             (metadata.dev(), metadata.ino())
         };
         // A full queue refuses a stream connect on macOS and stalls it on Linux.
-        let busy = busy_listener(&path);
+        let busy = eon_process::testing::busy_listener(&path);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         let live = identity(&path);
         assert_eq!(
             Listener::open(&path).err().unwrap().to_string(),
@@ -2529,7 +2477,7 @@ mod tests {
         drop(busy);
         drop(Listener::open(&path).unwrap());
 
-        let datagram = UnixDatagram::bind(&path).unwrap();
+        let datagram = std::os::unix::net::UnixDatagram::bind(&path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         let live = identity(&path);
         assert_eq!(code(Listener::open(&path)), Some(libc::EPROTOTYPE));
