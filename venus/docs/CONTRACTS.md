@@ -2102,6 +2102,7 @@ re-proved when that platform or feature is next touched.
   static AccessKit node and keyboard traversal.
   Amended on 2026-12-01 (approved by eon-desk, item 13) by `eon-28737`: quota and system reading ownership.
   Amended on 2026-12-01 (approved by eon-desk, item 4) by `eon-grp8v`: beta re-proof bead and host-label condition.
+  Amended on 2026-12-09 (approved by Lucca) by `eon-t9ka2`: one shared icon box and gap for every bar chip (replacing the `eon-wuau8.9` value alignment).
 - **Consumer:** One person using a Venus surface controlled by a full Eon
   workspace.
 - **Trigger:** The person points at, focuses, or activates the session header;
@@ -2116,9 +2117,10 @@ re-proved when that platform or feature is next touched.
   unselected-tab fill, with a neutral outline and a right-aligned level dot
   for judged readings. Only Critical turns the outline red; unjudged quota has
   no dot but keeps its reserved space. CPU, RAM and disk percentages
-  use the interface font in fixed slots sized for the widest percentage; icons
-  stay left-aligned and values align before the reserved dot space as
-  the readings change. The clock and the
+  use the interface font in fixed slots sized for the widest percentage. Every
+  chip's icon sits in one shared icon box, and its value starts one icon gap
+  after that box, so the icon-to-value gap is the same on every chip. The slots
+  keep their width as the readings change. The clock and the
   version label remain plain text in one colour. Keyboard shortcuts is a bare
   `?`, with the same hover and pressed treatment as New tab and Close.
   New tab, Keyboard shortcuts and Close centre on the same line. The Eon icon, when Eon supplies one,
@@ -2260,12 +2262,17 @@ re-proved when that platform or feature is next touched.
     `eon_bar_widgets_fill_the_same_capsule_as_idle_tabs`,
     `bar_surfaces_keep_distinct_session_hover_press_and_mint_focus`,
     `reading_slots_keep_the_widest_interface_value_without_moving_neighbours`,
-    `readings_keep_bundled_symbol_attrs_and_interface_percentage_widths` and
+    `readings_reserve_interface_percentage_widths` (renamed from
+    `readings_keep_bundled_symbol_attrs_and_interface_percentage_widths`) and
     `quota_pace_gradient_is_ordered_readable_and_colors_only_judged_windows`.
     `shortcuts_glyph_centres_its_ink_in_the_slot` retains the ink-centering
     check formerly named `round_shortcuts_glyph_centres_its_ink_on_the_circle`.
     Commands, environment and staged revision are in the bead's proof record;
     installed visual acceptance awaits Lucca's live look after landing.
+  - **Equal chip icon-to-text gap (`eon-t9ka2`):** headless check
+    `bar_chips_keep_equal_icon_to_text_gap_across_kinds_and_sizes` (shared icon
+    box, exact pen-start gap, clipped visible ink, zero icon clipping, and
+    bundled symbol face).
   - **Eon icon, round Keyboard shortcuts and trailing order (`eon-369s`):**
     added checks `eon_icon_loads_only_bounded_square_rgba_images`,
     `eon_icon_rasterizes_in_its_own_colours_at_the_requested_pixels`,

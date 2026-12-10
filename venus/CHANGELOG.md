@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- VEN-C21: every Eon Bar chip's icon sits in one shared icon box and its value
+  starts one icon gap after that box, keeping slot widths fixed as readings
+  change (`eon-t9ka2`, approved by Lucca 2026-12-09).
+
 - VEN-C8: The slow-to-answer notice stays up until Venus applies a
   completed-exchange snapshot five seconds or more after the first
   completed-exchange snapshot applied after the last slow report (ignoring

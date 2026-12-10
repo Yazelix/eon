@@ -200,9 +200,9 @@ those integrations.
   whatever the terminal font and its fallbacks; hover and accessibility name
   each reading in words. Percentages use the interface font, like quota chips
   and tab labels. Each reading reserves the widest percentage from 0% through
-  99% for that font and scale. Its icon stays at the left inset, and its
-  percentage aligns to the right inset within the reserved slot, leaving at
-  least the compact reading gap (2 logical pixels).
+  99% for that font and scale. Each reading or quota icon is centred in a
+  font-size square at the chip's left inset. The label starts one shared gap
+  after the square (6 logical pixels).
   Chip widths and neighbouring items stay put below 100%. At exactly 100%,
   that chip widens to fit the extra digit and the right-anchored bar reflows:
   it and the chips to its left move by that digit's width. Each icon keeps
@@ -226,7 +226,7 @@ those integrations.
   Accessibility appends the same name, temperature, busiest CPU and load,
   separated by semicolons.
 - The opt-in GPU chip uses the bundled Symbols Nerd Font's expansion card
-  (`nf-md-expansion_card`, U+F08AE) and the existing compact percentage layout.
+  (`nf-md-expansion_card`, U+F08AE) and the shared reading chip layout.
   It shows the busiest available NVIDIA GPU on Linux, with every discovered
   GPU's measured name, PCI address and reading in hover and accessibility.
   A suspended NVIDIA GPU displays `0%` and `asleep, not queried`, with no actual

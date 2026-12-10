@@ -2397,8 +2397,8 @@ fn disk_chip_shows_filesystem_use_and_colours_only_when_filling_up() {
         shown.tooltip,
         "Disk \u{b7} /\n50.0 GiB free of 1000.0 GiB\nNearly full"
     );
-    // Icon 16 + gap 2 + injected value 30 + padding 24 + dot/gap 10.
-    assert_eq!(shown.rect.width, 82.0);
+    // Icon 16 + gap 6 + injected value 30 + padding 24 + dot/gap 10.
+    assert_eq!(shown.rect.width, 86.0);
     assert_eq!(shown.rect.right(), scene.controls[1].rect.left);
     assert_eq!(
         scene.hit_test(
@@ -2662,7 +2662,7 @@ fn reading_slots_only_grow_and_reflow_at_one_hundred_percent() {
                 let slots: [_; 3] = std::array::from_fn(|index| {
                     labels[index].as_ref().map(|label| {
                         if scale == 1.0 {
-                            let width = if readings[index] == 100 { 116.5 } else { 105.5 };
+                            let width = if readings[index] == 100 { 120.5 } else { 109.5 };
                             assert_eq!(label.rect.width, width);
                         }
                         label.rect

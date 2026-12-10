@@ -910,8 +910,8 @@ and a small status dot at the right. The read-only session label uses the same
 idle fill without an outline. CPU, RAM, disk and GPU percentages share the interface font
 with tab labels and quota chips; each reserves its widest value through 99%.
 Only 100% widens a chip by the extra digit and reflows it and the chips to its
-left. Each icon keeps its left inset. The percentage aligns before the dot's
-reserved space, with at least 2 logical pixels between icon and percentage.
+left. Reading and quota labels start at the same inset after their icon box,
+6 logical pixels.
 The Shortcuts button is a plain `?` with the other bar controls' hover and mint
 keyboard-focus treatment. Clock and version keep their bottom-corner monospace
 text and cyan colour.

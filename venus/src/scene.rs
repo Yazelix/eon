@@ -4507,7 +4507,8 @@ impl WorkspaceScene {
             label.map(
                 |(label, tooltip, description, load, percent)| WorkspaceLabel {
                     rect: SceneRect {
-                        width: tokens::reading_icon_reserve(metrics)
+                        width: metrics.font_size
+                            + icon_gap(metrics)
                             + if percent == 100 {
                                 full_value_width
                             } else {

@@ -10,6 +10,8 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Eon Bar quota and system chips use the same gap between their icon and value
+  (`eon-t9ka2`).
 - Google quota chips, `eon session --json` and the workspace quota fact show
   the remaining percent of the decimal agy reports: a remaining fraction of
   0.29 is 29% and 0.57 is 57%, where before they showed 28% and 56%

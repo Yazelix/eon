@@ -7,6 +7,7 @@ use crate::contour::{
     title_tab_bands,
 };
 
+use super::cells::NERD_FONT_FAMILY;
 use super::headings::{Control, ControlState, HeadingTarget, Run, Surface, plain};
 use super::{
     CellFont, CellMetrics, CursorPoint, DrawStyleKind, PlacedText, RectangleBatch, Renderer,
@@ -2998,7 +2999,6 @@ impl Renderer {
             let Some(label) = label else {
                 continue;
             };
-            let content = workspace.bar_item_rect(label.rect, self.metrics);
             let visual =
                 workspace.bar_pill_rect(header_item_visual(label.rect, self.metrics), self.metrics);
             push_bar_widget(rectangles, visual);
@@ -3010,20 +3010,22 @@ impl Renderer {
             );
             let icon = label.label.chars().next().map_or(0, char::len_utf8);
             let (icon, value) = label.label.split_at(icon);
-            let left = label.rect.left + self.metrics.padding;
-            let width = (label.rect.width - self.metrics.padding * 2.0).max(0.0);
-            self.push_text_clipped(
-                icon,
-                left,
-                content.top + (content.height - self.metrics.height).max(0.0) / 2.0,
-                width,
-                width,
-                self.metrics.height.min(label.rect.height),
-                palette::DARK.secondary_text,
-                DrawStyleKind::Monospace,
-                label.rect,
+            let size = self.metrics.font_size;
+            let icon_box = SceneRect {
+                left: label.rect.left + self.metrics.padding,
+                top: visual.top + (visual.height - size) / 2.0,
+                width: size,
+                height: size,
+            };
+            let mut buf = Buffer::new(
+                &mut self.fonts.font_system,
+                Metrics::new(size, self.metrics.height),
             );
-            let value_left = left + tokens::reading_icon_reserve(self.metrics);
+            let attrs = Attrs::new().family(Family::Name(NERD_FONT_FAMILY));
+            buf.set_text(icon, &attrs, shaping(icon), None);
+            buf.shape_until_scroll(&mut self.fonts.font_system, false);
+            self.push_centered_icon(buf, icon_box, label.rect, palette::DARK.secondary_text);
+            let value_left = icon_box.right() + tokens::icon_gap(self.metrics);
             let value_right =
                 label.rect.right() - self.metrics.padding - tokens::chip_dot_reserve(self.metrics);
             let first_text = self.text.len();
@@ -3037,11 +3039,6 @@ impl Renderer {
                 palette::DARK.secondary_text,
                 label.rect,
             );
-            if let Some(text) = self.text.get_mut(first_text)
-                && let Some(line) = text.buffer.layout_runs().next()
-            {
-                text.left = text.left.max(value_right - line.line_w);
-            }
             self.push_chip_dot(
                 rectangles,
                 label.rect,
@@ -3999,6 +3996,16 @@ impl Renderer {
         let attrs = Attrs::new().family(Family::SansSerif).weight(Weight::BOLD);
         buf.set_text(glyph, &attrs, shaping(glyph), None);
         buf.shape_until_scroll(&mut self.fonts.font_system, false);
+        self.push_centered_icon(buf, rect, clip, letter);
+    }
+
+    fn push_centered_icon(
+        &mut self,
+        buf: Buffer,
+        rect: SceneRect,
+        clip: SceneRect,
+        color: SceneColor,
+    ) {
         let (l, t, r, b) = buffer_ink(&mut self.fonts.font_system, &mut self.swash_cache, &buf)
             .unwrap_or((0, 0, rect.width as i32, rect.height as i32));
         let bounds = super::text_clip_bounds(clip);
@@ -4011,7 +4018,7 @@ impl Renderer {
             bottom: bounds.bottom,
             bound_left: bounds.left,
             bound_top: bounds.top,
-            color: Color::rgb(letter.r, letter.g, letter.b),
+            color: Color::rgb(color.r, color.g, color.b),
         });
     }
 }
@@ -9042,68 +9049,8 @@ mod tests {
     }
 
     #[test]
-    fn reading_icons_fit_compact_reservation_across_terminal_fonts() {
-        for family in [None, Some("DejaVu Sans Mono")] {
-            for size in [6.0, 16.0, 96.0] {
-                let mut fonts = FontSetup::new(&FontSettings {
-                    family: family.map(str::to_owned),
-                    size,
-                    ..FontSettings::default()
-                })
-                .unwrap();
-                let symbol_face = fonts
-                    .font_system
-                    .db()
-                    .query(&fontdb::Query {
-                        families: &[Family::Name(NERD_FONT_FAMILY)],
-                        ..Default::default()
-                    })
-                    .expect("the packaged symbol face");
-                for scale in [1.0, 1.25, 2.0] {
-                    let metrics = fonts.metrics(scale);
-                    let cell = fitted_cell_font(
-                        &mut fonts.font_system,
-                        metrics,
-                        fonts.family,
-                        fonts.configured,
-                    );
-                    for icon in [
-                        crate::system::CPU_ICON,
-                        crate::system::RAM_ICON,
-                        crate::system::DISK_ICON,
-                        crate::system::GPU_ICON,
-                    ] {
-                        let buffer = shape_styled_text(
-                            &mut fonts.font_system,
-                            metrics,
-                            cell,
-                            &icon.to_string(),
-                            1000.0,
-                            metrics.height,
-                            DrawStyleKind::Monospace,
-                        );
-                        let run = buffer.layout_runs().next().unwrap();
-                        assert!(
-                            run.glyphs
-                                .iter()
-                                .all(|glyph| glyph.glyph_id != 0 && glyph.font_id == symbol_face)
-                        );
-                        let ink = drawn_ink(&mut fonts.font_system, &buffer, 0.0, 0.0);
-                        assert!(ink.2 > ink.0);
-                        assert!(
-                            (ink.2 as f32) <= metrics.font_size,
-                            "{icon} at {family:?}, size {size}, scale {scale}: ink {ink:?} leaves its em-wide icon slot"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn readings_keep_bundled_symbol_attrs_and_interface_percentage_widths() {
+    fn readings_reserve_interface_percentage_widths() {
         // No host font discovery: the explicit database contains one known sans file.
-        // Symbols need their named attributes even when that face is absent from a test DB.
         let mut fonts = test_sans();
         for size in [6.0, 16.0, 96.0] {
             for scale in [1.0, 1.125, 1.25, 1.5, 2.0] {
@@ -9113,26 +9060,6 @@ mod tests {
                     ..CellMetrics::for_scale(f64::from(scale))
                 };
                 let cell_font = fitted_cell_font(&mut fonts, metrics, None, false);
-                for icon in [
-                    crate::system::CPU_ICON,
-                    crate::system::RAM_ICON,
-                    crate::system::DISK_ICON,
-                    crate::system::GPU_ICON,
-                ] {
-                    let buffer = shape_styled_text(
-                        &mut fonts,
-                        metrics,
-                        cell_font,
-                        &icon.to_string(),
-                        1000.0,
-                        metrics.height,
-                        DrawStyleKind::Monospace,
-                    );
-                    assert_eq!(
-                        buffer.lines[0].attrs_list().get_span(0).family,
-                        Family::Name(NERD_FONT_FAMILY)
-                    );
-                }
                 let widest = measure_reading_width(&mut fonts, metrics);
                 let mut measured_max: f32 = 0.0;
                 for percent in 0..100 {
@@ -9248,6 +9175,254 @@ mod tests {
         let width = fit(&mut fonts, metrics, &least, 0, f32::INFINITY).1;
         assert_eq!(fit(&mut fonts, metrics, text, n, width).0, least);
         assert!(fit(&mut fonts, metrics, text, n, width - 1.0).0.len() < n);
+    }
+
+    #[test]
+    fn bar_chips_keep_equal_icon_to_text_gap_across_kinds_and_sizes() {
+        use crate::BarItem::*;
+        use eon_workspace_protocol::v51::{
+            ClaudeQuota, ClaudeQuotaState, CodexQuota, CodexQuotaState,
+        };
+
+        fn clip_ink((l, t, r, b): (i32, i32, i32, i32), p: &PlacedText) -> (i32, i32, i32, i32) {
+            (
+                l.max(p.bound_left),
+                t.max(p.bound_top),
+                r.min(p.right),
+                b.min(p.bottom),
+            )
+        }
+
+        fn chip_gap(
+            renderer: &mut Renderer,
+            rect: SceneRect,
+            expected: f32,
+            symbol_face: fontdb::ID,
+            context: &str,
+        ) -> f32 {
+            let visible: Vec<_> = renderer
+                .text
+                .iter()
+                .filter(|t| rect.contains(t.left, t.top))
+                .collect();
+            let [icon, value] = visible.as_slice() else {
+                panic!("expected an icon and value in {rect:?} ({context})");
+            };
+            let icon_ink = if let Some(glyph) = &icon.custom_glyph {
+                let width = glyph.width.round() as u16;
+                let pixels = rasterize_bar_icon(icon_req(glyph.id, width), None).unwrap();
+                let (l, t, r, b) = pixels
+                    .data
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| **a > 0)
+                    .fold((i32::MAX, i32::MAX, i32::MIN, i32::MIN), |box_, (i, _)| {
+                        let (x, y) = (
+                            (i % usize::from(width)) as i32,
+                            (i / usize::from(width)) as i32,
+                        );
+                        (
+                            box_.0.min(x),
+                            box_.1.min(y),
+                            box_.2.max(x + 1),
+                            box_.3.max(y + 1),
+                        )
+                    });
+                let (x0, y0) = (icon.left.round() as i32, icon.top.round() as i32);
+                (x0 + l, y0 + t, x0 + r, y0 + b)
+            } else {
+                assert_eq!(
+                    icon.buffer.lines[0].attrs_list().get_span(0).family,
+                    Family::Name(NERD_FONT_FAMILY),
+                    "reading icon must request bundled symbol family for {context}"
+                );
+                let run = icon.buffer.layout_runs().next().expect("reading icon run");
+                assert!(
+                    !run.glyphs.is_empty()
+                        && run
+                            .glyphs
+                            .iter()
+                            .all(|g| g.glyph_id != 0 && g.font_id == symbol_face),
+                    "reading icon must use bundled symbol face for {context}"
+                );
+                drawn_ink(
+                    &mut renderer.fonts.font_system,
+                    &icon.buffer,
+                    icon.left,
+                    icon.top,
+                )
+            };
+            let icon_vis = clip_ink(icon_ink, icon);
+            assert!(
+                icon_vis.2 > icon_vis.0 && icon_vis.3 > icon_vis.1 && icon_ink == icon_vis,
+                "icon clipped in {rect:?} ({context}): ink {icon_ink:?}, visible {icon_vis:?}"
+            );
+            let icon_box_right = rect.left + renderer.metrics.padding + renderer.metrics.font_size;
+            let value_run = value.buffer.layout_runs().next().expect("chip value run");
+            assert_eq!(
+                value.left + value_run.glyphs[0].x,
+                icon_box_right + expected,
+                "value pen start mismatch for {context}"
+            );
+            let value_vis = clip_ink(
+                drawn_ink(
+                    &mut renderer.fonts.font_system,
+                    &value.buffer,
+                    value.left,
+                    value.top,
+                ),
+                value,
+            );
+            assert!(
+                value_vis.2 > value_vis.0 && value_vis.3 > value_vis.1,
+                "label clipped away in {rect:?} ({context})"
+            );
+            (value_vis.0 - icon_vis.2) as f32
+        }
+
+        let mut snapshot = crate::scene::tests::bar::google_snapshot();
+        let google = snapshot.google_quota.as_ref().unwrap();
+        let mut window = google.windows[0].clone();
+        window.scope = None;
+        snapshot.codex_quota = Some(CodexQuota {
+            state: CodexQuotaState::Fresh,
+            observed_at: google.observed_at,
+            windows: vec![window.clone()],
+        });
+        snapshot.claude_quota = Some(ClaudeQuota {
+            state: ClaudeQuotaState::Fresh,
+            observed_at: google.observed_at,
+            windows: vec![window],
+        });
+        let items = [
+            CodexQuota5h,
+            ClaudeQuota5h,
+            GoogleQuota {
+                scope: "Gemini Models".into(),
+                duration_minutes: 300,
+            },
+            Cpu,
+            Ram,
+            Disk,
+            Gpu,
+        ];
+        const KINDS: [&str; 7] = ["Codex", "Claude", "Google", "CPU", "RAM", "Disk", "GPU"];
+        let sans_font = std::env::var_os("EON_VENUS_TEST_SANS_FONT")
+            .expect("run in nix develop with the exact packaged sans fixture");
+        for (size, scale, expected) in [(16.0, 1.0, 6.0), (20.0, 1.0, 6.0), (16.0, 1.5, 9.0)] {
+            let mut fonts = FontSetup::new(&FontSettings {
+                size,
+                ..FontSettings::default()
+            })
+            .unwrap();
+            fonts
+                .set_header_font_file(std::path::Path::new(&sans_font))
+                .unwrap();
+            let (device, queue) = wgpu::Device::noop(&Default::default());
+            let bounds = PhysicalSize::new(2400, 800);
+            let mut renderer = Renderer::hosted(
+                device,
+                queue,
+                wgpu::TextureFormat::Rgba8Unorm,
+                (bounds.width, bounds.height),
+                scale,
+                fonts,
+            )
+            .unwrap();
+            let symbol_face = renderer
+                .fonts
+                .font_system
+                .db()
+                .query(&fontdb::Query {
+                    families: &[Family::Name(NERD_FONT_FAMILY)],
+                    ..Default::default()
+                })
+                .expect("the packaged symbol face");
+            assert_eq!(tokens::icon_gap(renderer.metrics()), expected);
+            let mut previous = None;
+            for readings @ [cpu, ram, disk, gpu] in
+                [[5, 43, 80, 0], [42, 8, 99, 65], [42, 8, 99, 100]]
+            {
+                let cpu = crate::CpuUse {
+                    percent: cpu,
+                    label: format!("{} {cpu}%", crate::system::CPU_ICON),
+                    tooltip: String::new(),
+                    description: String::new(),
+                    load: Load::Normal,
+                };
+                let ram = crate::RamUse::parse(&format!(
+                    "MemTotal: 100 kB\nMemAvailable: {} kB\n",
+                    100 - ram
+                ))
+                .unwrap();
+                let disk = crate::DiskUse::of(100, 100 - disk, 100 - disk, 4096, "/").unwrap();
+                let gpu = crate::GpuUse {
+                    percent: gpu,
+                    label: format!("{} {gpu}%", crate::system::GPU_ICON),
+                    tooltip: String::new(),
+                    description: String::new(),
+                    devices: Vec::new(),
+                };
+                let scene = WorkspaceScene::from_snapshot_with_bar(
+                    &snapshot,
+                    crate::EonBar {
+                        items: &items,
+                        cpu: Some(&cpu),
+                        ram: Some(&ram),
+                        disk: Some(&disk),
+                        gpu: Some(&gpu),
+                        ..crate::EonBar::default()
+                    },
+                    bounds,
+                    renderer.metrics(),
+                    0.0,
+                    0.0,
+                    |_, text| renderer.measure_header_text(text),
+                    None,
+                );
+                renderer.text.clear();
+                renderer.build_workspace(
+                    &scene,
+                    WorkspaceFocus::Terminal,
+                    &mut RectangleBatch::new(bounds.width, bounds.height),
+                    &[],
+                    &[],
+                    &[],
+                );
+                assert_eq!(scene.quotas.len(), 3);
+                let rects: Vec<_> = scene
+                    .quotas
+                    .iter()
+                    .map(|chip| chip.rect)
+                    .chain(
+                        [&scene.cpu, &scene.ram, &scene.disk, &scene.gpu]
+                            .map(|chip| chip.as_ref().unwrap().rect),
+                    )
+                    .collect();
+                if readings[3] < 100
+                    && let Some(previous) = previous.replace(rects.clone())
+                {
+                    assert_eq!(previous, rects);
+                }
+                let gaps: Vec<_> = KINDS
+                    .into_iter()
+                    .zip(&rects)
+                    .map(|(kind, &rect)| {
+                        let context = format!("{kind} ({size}px at {scale}x)");
+                        chip_gap(&mut renderer, rect, expected, symbol_face, &context)
+                    })
+                    .collect();
+                let min = gaps.iter().copied().fold(f32::INFINITY, f32::min);
+                let max = gaps.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                // Spread comes from first-glyph left sidebearing and fractional icon edge rounding.
+                assert!(
+                    max - min <= 2.0 && min >= expected - 1.0,
+                    "{size}px at {scale}x {readings:?}: {gaps:.2?}, spread {}px, min {min}px (floor {}px)",
+                    max - min,
+                    expected - 1.0
+                );
+            }
+        }
     }
 
     #[test]
@@ -9455,45 +9630,25 @@ mod tests {
                         let right = value.left + line.line_w;
                         let padded_right =
                             chip.rect.right() - metrics.padding - tokens::chip_dot_reserve(metrics);
-                        let value_left = icon.left + tokens::reading_icon_reserve(metrics);
-                        let icon_width = icon.buffer.layout_runs().next().unwrap().line_w;
-                        let gap = (value.left - icon.left - icon_width) / scale as f32;
-                        let bound = if percent < 10 { 13.0 } else { 3.0 };
-                        assert!(
-                            gap <= bound + 0.01,
-                            "{percent}% at scale {scale}: gap {gap}, bound {bound}"
-                        );
+                        let gap = tokens::icon_gap(metrics);
+                        let value_left = chip.rect.left + metrics.padding + metrics.font_size + gap;
                         let icon_ink = drawn_ink(
                             &mut renderer.fonts.font_system,
                             &icon.buffer,
                             icon.left,
                             icon.top,
                         );
-                        let value_ink = drawn_ink(
-                            &mut renderer.fonts.font_system,
-                            &value.buffer,
-                            value.left,
-                            value.top,
-                        );
-                        let ink_gap = value_ink.0 - icon_ink.2;
+                        let ink_gap = value.left - icon_ink.2 as f32;
                         assert!(
-                            (ink_gap as f32) >= 2.0 * scale as f32 - 1.0,
-                            "{percent}% at scale {scale}: ink gap {ink_gap} below minimum"
+                            (ink_gap - gap).abs() <= 1.0,
+                            "{percent}% at scale {scale}: ink gap {ink_gap}, expected {gap}"
                         );
                         assert!(
-                            (right - padded_right).abs() < 0.01,
-                            "{percent}% at scale {scale}: right {right}, expected {padded_right}"
+                            right <= padded_right + 0.01,
+                            "{percent}% at scale {scale}: right {right} exceeds {padded_right}"
                         );
-                        assert_eq!(icon.left, chip.rect.left + metrics.padding);
-                        assert!(
-                            value.left + 0.01 >= value_left,
-                            "value overlaps the icon gap"
-                        );
+                        assert_eq!(value.left, value_left);
                         assert_eq!(value.bound_left, (value_left - 0.5).ceil() as i32);
-                        if percent >= 10 {
-                            // Two digits fill the ordinary slot; 100% fills the wider slot.
-                            assert!((value.left - value_left).abs() < 0.01);
-                        }
                         (chip.rect, icon.left, padded_right)
                     });
                     if readings.iter().all(|percent| *percent < 100) {
