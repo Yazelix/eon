@@ -6,6 +6,15 @@ remain canonical in `docs/CONTRACTS.md`, dependency decisions in
 
 ## Unreleased
 
+- `eon-orbit serve` accepts `--resume-stops`, running a minimal session-leader
+  job-control parent that places the command in its own non-orphaned foreground
+  group, preserves `ORB-C15` `Foreground::Child`, resumes `SIGTSTP`/`SIGTTIN`/
+  `SIGTTOU` stops with `SIGCONT` (never `SIGSTOP`), forwards `SIGHUP` and
+  `SIGTERM` unchanged, relays shutdown escalation (`SIGUSR1` with `SIGCONT`) as
+  `SIGKILL` to the command's group without Orbit `SIGKILL`ing the job parent,
+  and propagates exit status or terminating signal (`eon-m7x9h`, ORB-C12 and
+  ORB-C15; ORBS, ORBF, and management wire protocols unchanged).
+
 - `ReadVisible` no longer answers empty text when the bottom rows alone pass
   1 MiB: the newest row that does not fit keeps its last part, with any blank
   rows below it, and counts among `omitted_rows`, as `ReadHistory` already

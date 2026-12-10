@@ -57,7 +57,7 @@ blind to the schema.
 ```sh
 eon-orbit serve [SOCKET] [--management-v10 SESSION_ID RUN_ID COMPONENT_GENERATION]
                 [--ansi-palette-v1 RGB,...] [--default-colors-v1 FG,BG]
-                [-- COMMAND ...]
+                [--resume-stops] [-- COMMAND ...]
 ```
 
 It runs COMMAND, or `$SHELL`, or `/bin/sh`, as its PTY child, and peers may
@@ -93,6 +93,23 @@ their respective colors, and OSC 110 and 111 restore the respective launch
 values. Queries return the current value on the PTY, including while
 detached. Resize and reattachment to the same Orbit process retain the live
 colors. Each fresh Orbit starts with its own launch defaults.
+
+With `--resume-stops`, Orbit runs a minimal session-leader job-control parent
+above the command so POSIX job-control stops (`SIGTSTP`, `SIGTTIN`, `SIGTTOU`)
+resume the command's group with `SIGCONT` whenever the command stops, while
+leaving `SIGSTOP` and shell `set -m` job control unchanged (`ORB-C12`). Because
+the job parent waits only on its own child, a TUI running as a grandchild under
+a wrapper such as `sh -c` or `npx` is not resumed if it stops (same as before
+`--resume-stops`; follow-up `eon-qc8w8`). The real-PTY check `orbit-job-control`
+exercises self-raised `SIGTSTP` recovery, `SIGTTIN` terminal handback before
+`SIGCONT`, outside `SIGTERM` forwarding as `SIGTERM`, `SIGHUP` forwarding and
+`SIGKILL` escalation for a `SIGHUP`-ignoring command behind a foreground
+sub-job (including while the job parent is held in `SIGSTOP`), `ORB-C15`
+`Foreground::Child` preservation, missing-command `ENOENT` and invalid fd-3
+refusals, exit-code and signal propagation, and interactive `bash`
+Ctrl+Z/`bg`/`fg`; unit tests cover the `SIGSTOP` non-resume decision,
+`run_job_parent` fd-3 refusal, retire-before-reap ordering, and core-dump
+suppression.
 
 The `orbit-command-line` check exercises distinct launch colors, exact PTY
 replies and canonical frames through sets, resize, detachment,

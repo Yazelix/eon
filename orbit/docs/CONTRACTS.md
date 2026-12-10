@@ -967,22 +967,35 @@ superseded preview (ORB-C8).
 - **Status:** Partially proved
 - **Consumer:** Orbit lifecycle signals and canonical management Stop.
 - **Trigger:** Orbit accepts SIGINT, SIGTERM, SIGHUP, or management Stop after
-  launching one PTY Session.
+  launching one PTY Session, or a command launched with `--resume-stops` stops
+  on a POSIX job-control signal.
 - **Result:**
   - Orbit succeeds only after reaping its direct PTY child.
   - An already-exited child is reaped without signaling a recyclable PID.
   - Otherwise Orbit sends SIGHUP to the initial PTY process group and, when
     distinct and available, the terminal's current foreground process group,
     then gives the direct child up to 500 ms to exit.
-  - If the child remains unreaped, Orbit SIGKILLs its still-stable initial group
-    and rereads the current foreground group before escalation. If the child
-    exits during grace, Orbit sends no later signal to a cached foreground-group
-    number.
+  - If the child remains unreaped, Orbit SIGKILLs its still-stable initial
+    group (except under `--resume-stops`, where escalation goes through the job
+    parent as below) and rereads the current foreground group before
+    escalation. If the child exits during grace, Orbit sends no later signal to
+    a cached foreground-group number.
   - After escalation, management Stop succeeds once the direct child is reaped;
     a child not reaped within two seconds keeps the run and its live record
     until it is reaped, then Stop succeeds with its outcome. After a
     termination signal, Orbit requires the direct child to be reaped within two
     seconds.
+  - When launched with `--resume-stops`, Orbit runs a minimal session-leader
+    job-control parent as its direct PTY child. That parent starts the command
+    in its own non-orphaned foreground process group, forwards `SIGHUP` to that
+    group, propagates the command's exit status or terminating signal, and
+    resumes the command's group with `SIGCONT` whenever the command stops on
+    `SIGTSTP`, `SIGTTIN` or `SIGTTOU` (never `SIGSTOP`). Startup fails with the
+    command's spawn error if the command cannot start. On escalation Orbit
+    signals the job parent (SIGUSR1 with SIGCONT), which SIGKILLs the
+    command's group, reaps it and re-raises SIGKILL. Orbit does not SIGKILL
+    the job parent. A parent that cannot relay ends in bounded non-success.
+    The parent forwards SIGHUP and SIGTERM to the command group unchanged.
 - **Important failures:**
   - An already-gone signal target is benign; every other signaling or reaping
     failure is bounded non-success.
@@ -1029,8 +1042,9 @@ superseded preview (ORB-C8).
       [`orbit-guardian-containment`](../tests/real_pty/guardian_containment.rs),
       [`orbit-descendant-exit`](../tests/real_pty/descendant_exit.rs),
       [`orbit-observer-finish`](../tests/real_pty/observer_finish.rs),
-      [`orbit-stopped-client-exit`](../tests/real_pty/stopped_client_exit.rs) and
-      [`orbit-unreaped-stop`](../tests/real_pty/unreaped_stop.rs)
+      [`orbit-stopped-client-exit`](../tests/real_pty/stopped_client_exit.rs),
+      [`orbit-unreaped-stop`](../tests/real_pty/unreaped_stop.rs) and
+      [`orbit-job-control`](../tests/real_pty/job_control.rs)
     - Laws [`bounded_stop_preserves_pid`](../LAWS.bend),
       [`pre_reap_events_preserve_stopped`](../LAWS.bend) and
       [`lifecycle_follows_its_contracts`](../LAWS.bend) (`orbit-laws`)
@@ -1047,6 +1061,7 @@ superseded preview (ORB-C8).
       the host/platform helpers by unit fault injection only (an unprivileged
       harness cannot raise kernel `EPERM` at the OS boundary).
   - Amended on 2026-12-04 (approved by eon-desk) by `eon-wdknp`: unsignalable (EPERM) distinct foreground process group in Boundary.
+  - ORB-C12 `--resume-stops` amendment approved under the owner's delegation, 2026-12-10 (`eon-m7x9h`).
 - **Open proof:**
   - Real OS-boundary proof of a kernel-raised `EPERM` on a distinct foreground
     process group (requires a cross-UID or privileged foreground job outside
@@ -1354,7 +1369,9 @@ superseded preview (ORB-C8).
     the PTY foreground process group, are not in that group, are neither
     stopped nor zombies, and started at least 1 s before the request. Orbit
     walks at most 512 processes below its child and counts at most 255; a
-    walk that reaches either bound reports the bound. The count is 0 while
+    walk that reaches either bound reports the bound. Under ORB-C12
+    `--resume-stops`, the child's own group means the launched command's group
+    and the walk starts below the launched command. The count is 0 while
     Orbit holds no records. It is a neutral terminal fact, like the terminal
     title: Orbit gives it no status meaning. A process that leaves the tree,
     such as a double fork that init adopts, is not counted. Linux reads
@@ -1377,7 +1394,9 @@ superseded preview (ORB-C8).
   - **Foreground.** Each `ProgramStatus` reply also carries the terminal's
     foreground: `child` when the PTY's foreground process group is the
     child's own group, `other` when it is another group, and `unknown` when
-    the terminal has none or Orbit cannot read it. Orbit samples it
+    the terminal has none or Orbit cannot read it. Under ORB-C12
+    `--resume-stops`, the child's own group means the launched command's group.
+    Orbit samples it
     (`tcgetpgrp` on the PTY) when it builds the reply, whether or not it
     holds records. It is a neutral terminal fact, like the terminal title and
     the background count: Orbit gives it no status meaning, and Eon decides
@@ -1389,7 +1408,8 @@ superseded preview (ORB-C8).
     - the child exits, which ends the run and every record with it;
     - an OSC 133 `A` prompt mark arrives;
     - the PTY foreground process group changes to the child's own group from
-      a different group.
+      a different group. Under ORB-C12 `--resume-stops`, the child's own group
+      means the launched command's group.
       - This applies only on terminals that have never sent OSC 133 `A`. The
         latch is permanent, so one nested `nu` in a Bash pane turns the rule
         off for the rest of that run. This is accepted for 1.0.
@@ -1567,6 +1587,7 @@ superseded preview (ORB-C8).
     reviewed tree `c1ff6be0` for `eon-pane-send-key-vlgu0` (landed in
     `c6e9762b`). The `orbit-program-status` check covered status records,
     foreground sampling and the management census.
+  - ORB-C15 `--resume-stops` amendment approved under the owner's delegation, 2026-12-10 (`eon-m7x9h`).
 - **Open proof:** Beta re-proof remains open in `eon-igae.7.4.2`.
 
 ## ORB-C16 — Static graphics resource plane

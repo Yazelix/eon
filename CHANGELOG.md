@@ -23,6 +23,11 @@ names the old key and its replacement.
   sends carries `"closed": true`, so a reader can tell it from an agent that
   stopped reporting; other `attention` events leave it out (`eon-ciwn.9`,
   EON-C39).
+- Pressing Ctrl+Z in a shell-less agent pane, popup, or explicit-command
+  terminal no longer freezes the TUI in an unrecoverable suspended screen:
+  Eon launches explicit commands with Orbit's `--resume-stops` job-control
+  parent, which resumes `SIGTSTP`/`SIGTTIN`/`SIGTTOU` stops with `SIGCONT`
+  while leaving shell `set -m` job control unchanged (`eon-m7x9h`, ORB-C12).
 - Google quota chips, `eon session --json` and the workspace quota fact show
   the remaining percent of the decimal agy reports: a remaining fraction of
   0.29 is 29% and 0.57 is 57%, where before they showed 28% and 56%

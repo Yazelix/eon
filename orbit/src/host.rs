@@ -553,7 +553,14 @@ impl Host {
             .map(|launch| launch.prepare(&serve.socket))
             .transpose()?;
         bench_trace("pty_spawn_start", "");
-        let orbit = Orbit::spawn(&serve.command, serve.palette, serve.default_colors, 80, 24)?;
+        let orbit = Orbit::spawn(
+            &serve.command,
+            serve.palette,
+            serve.default_colors,
+            80,
+            24,
+            serve.resume_stops,
+        )?;
         bench_trace("pty_spawned", "");
         // Ready: the live record names both sockets and this process.
         let management = prepared
@@ -1648,7 +1655,7 @@ impl Host {
                     // counted only while the terminal holds records (ORB-C15).
                     let group = self.orbit.foreground_group();
                     let census = if self.orbit.status.has_records() && self.orbit.child.is_some() {
-                        platform::background_processes(self.orbit.pid as platform::pid_t, group)
+                        platform::background_processes(self.orbit.foreground_pid as _, group)
                     } else {
                         Default::default()
                     };
@@ -1880,6 +1887,7 @@ impl Host {
 /// Bounded ORB-C12 shutdown: SIGHUP (500 ms), SIGKILL (REAP_DEADLINE); non-fg-EPERM errors fail.
 fn contain_orbit(orbit: &mut Orbit) -> io::Result<bool> {
     let pid = orbit.pid as platform::pid_t;
+    let job_parent = orbit.foreground_pid != orbit.pid;
     let reap = |o: &mut Orbit, budget: Duration| {
         if budget.is_zero() {
             return Ok(o.try_reap()?.is_some());
@@ -1887,7 +1895,22 @@ fn contain_orbit(orbit: &mut Orbit) -> io::Result<bool> {
         let end = Instant::now() + budget;
         poll_reap_with(o, Orbit::try_reap, || Instant::now() < end, drain_pause)
     };
-    let send = |o: &Orbit, s| signal_targets(pid, o.foreground_group(), s, signal, signal_group);
+    let send = |o: &Orbit, s| {
+        let sig = if job_parent && s == platform::Signal::KILL {
+            platform::Signal::USR1
+        } else {
+            s
+        };
+        let wake = |p, sig| {
+            signal(p, sig)?;
+            if job_parent {
+                signal(p, platform::Signal::CONT)?;
+            }
+            Ok(())
+        };
+        let fg = |g, _| signal_group(g, s);
+        signal_targets(pid, o.foreground_group(), sig, wake, fg)
+    };
     contain_with(orbit, reap, send)
 }
 
@@ -2268,6 +2291,7 @@ mod tests {
             management: None,
             palette: None,
             default_colors: None,
+            resume_stops: false,
             command: vec!["true".into()],
         };
         let mut host = Host::open(bounds, serve).unwrap();
@@ -3071,6 +3095,7 @@ mod tests {
             management: None,
             palette: None,
             default_colors: None,
+            resume_stops: false,
             command: vec!["true".into()],
         };
         let mut host = Host::open(bounds, serve).unwrap();

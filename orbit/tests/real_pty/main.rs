@@ -47,6 +47,7 @@ checks!(
     history,
     history_text,
     interactive_pressure,
+    job_control,
     key_live,
     kitty_cap,
     kitty_erase,

@@ -149,6 +149,9 @@ pub(crate) enum PtyRead {
 pub(crate) struct Orbit {
     pub(crate) master: File,
     pub(crate) pid: u32,
+    /// The command process group that counts as `Foreground::Child` (equals `pid`
+    /// unless `--resume-stops` runs a job-control parent above the command).
+    pub(crate) foreground_pid: u32,
     /// The direct child until it is reaped.
     pub(crate) child: Option<Child>,
     pub(crate) terminal: Terminal<'static, 'static>,
@@ -194,6 +197,7 @@ impl Orbit {
         default_colors: Option<[RgbColor; 2]>,
         cols: u16,
         rows: u16,
+        resume_stops: bool,
     ) -> io::Result<Self> {
         let mut terminal = Terminal::new(cols, rows).map_err(|_| errno(libc::EIO))?;
         // libghostty's render snapshot updates either colour only when both exist.
@@ -271,11 +275,12 @@ impl Orbit {
         // ORB-C16's internal switch is on: frames carry Kitty placements.
         let extractor = FrameExtractor::new(true)?;
         let hold = Timer::default();
-        let (master, child) = spawn_pty_child(command, cols, rows)?;
+        let (master, child, foreground_pid) = spawn_pty_child(command, cols, rows, resume_stops)?;
         let pid = child.id();
         Ok(Self {
             master,
             pid,
+            foreground_pid,
             child: Some(child),
             terminal,
             extractor,
@@ -869,7 +874,7 @@ impl Orbit {
     pub(crate) fn foreground_of(&self, group: Option<platform::pid_t>) -> Foreground {
         match group {
             None => Foreground::Unknown,
-            Some(group) if u32::try_from(group) == Ok(self.pid) => Foreground::Child,
+            Some(group) if u32::try_from(group) == Ok(self.foreground_pid) => Foreground::Child,
             Some(_) => Foreground::Other,
         }
     }
@@ -891,23 +896,37 @@ impl Orbit {
     }
 }
 
-fn spawn_pty_child(command: &[OsString], cols: u16, rows: u16) -> io::Result<(File, Child)> {
+fn spawn_pty_child(
+    command: &[OsString],
+    cols: u16,
+    rows: u16,
+    resume_stops: bool,
+) -> io::Result<(File, Child, u32)> {
     let (program, arguments) = command.split_first().ok_or_else(|| errno(libc::EINVAL))?;
     let (master, slave) = platform::open_pty(cols, rows)?;
-    let stdin = slave.try_clone()?;
-    let stdout = slave.try_clone()?;
+    let (stdin, stdout) = (slave.try_clone()?, slave.try_clone()?);
     let parent = std::process::id() as platform::pid_t;
-    let mut command = Command::new(program);
-    command
-        .args(arguments)
-        .stdin(Stdio::from(stdin))
-        .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(slave))
-        .env_remove("EON_BENCH_TRACE")
-        .env("TERM", "eon")
-        .env("COLORTERM", "truecolor");
-    let child = platform::spawn_child(command, parent)?;
-    Ok((master, child))
+    let prep = |mut cmd: Command| {
+        cmd.stdin(Stdio::from(stdin))
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::from(slave))
+            .env_remove("EON_BENCH_TRACE")
+            .env("TERM", "eon")
+            .env("COLORTERM", "truecolor");
+        cmd
+    };
+    let (child, foreground_pid) = if resume_stops {
+        let mut cmd = Command::new(std::env::current_exe()?);
+        cmd.args(["--job-parent", "--"]).args(command);
+        platform::spawn_job_parent(prep(cmd), parent)?
+    } else {
+        let mut cmd = Command::new(program);
+        cmd.args(arguments);
+        let child = platform::spawn_child(prep(cmd), parent)?;
+        let pid = child.id();
+        (child, pid)
+    };
+    Ok((master, child, foreground_pid))
 }
 
 /// The child's exit code as Orbit reports it, in Exited and as
@@ -1210,7 +1229,7 @@ mod tests {
         use session::{FocusEvent, KeyAction, Modifiers, PhysicalKey};
         let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
         let command = ["/bin/sh", "-c", "read x"].map(OsString::from);
-        let mut orbit = Orbit::spawn(&command, None, None, 80, 24).unwrap();
+        let mut orbit = Orbit::spawn(&command, None, None, 80, 24, false).unwrap();
         let release = lease_key_event(PhysicalKey::ENTER, Modifiers::empty(), KeyAction::Release);
         let press = lease_key_event(PhysicalKey::SPACE, Modifiers::empty(), KeyAction::Press);
         let focus = || ClientMessage::Focus(FocusEvent::Gained);
@@ -1252,7 +1271,7 @@ mod tests {
         let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
         let script = "stty -echo; printf R; read x; printf '\\033[2;1Hq'";
         let command = ["/bin/sh", "-c", script].map(OsString::from);
-        let mut orbit = Orbit::spawn(&command, None, None, 10, 4).unwrap();
+        let mut orbit = Orbit::spawn(&command, None, None, 10, 4, false).unwrap();
         let mut data = [0; 8192];
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut read = |orbit: &mut Orbit, until: u8| loop {
@@ -1301,7 +1320,8 @@ mod tests {
             code(spawn_pty_child(
                 &[OsString::from("/does/not/exist")],
                 80,
-                24
+                24,
+                false,
             )),
             Some(libc::ENOENT)
         );

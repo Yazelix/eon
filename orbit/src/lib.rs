@@ -19,6 +19,13 @@ mod socket;
 mod status;
 mod visible;
 
+/// Runs the internal `eon-orbit --job-parent` supervisor; expects fd 3 to be
+/// the startup sync pipe write end installed by `spawn_job_parent`.
+#[doc(hidden)]
+pub fn run_job_parent(arguments: &[std::ffi::OsString]) -> io::Result<u32> {
+    platform::run_job_parent(arguments)
+}
+
 /// Whether a nonblocking step finished or must wait on a descriptor.
 #[derive(Debug, PartialEq, Eq)]
 enum Step {

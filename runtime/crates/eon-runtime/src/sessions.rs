@@ -2539,7 +2539,11 @@ fn orbit_command(
         .arg("--ansi-palette-v1")
         .arg(inputs.defaults.ansi_palette)
         .arg("--default-colors-v1")
-        .arg(format!("{},{}", hex(foreground), hex(background)))
+        .arg(format!("{},{}", hex(foreground), hex(background)));
+    if !child.is_empty() {
+        orbit_command.arg("--resume-stops");
+    }
+    orbit_command
         .arg("--")
         .env("EON_CONFIG_HOME", config)
         .env(TERMINAL_VARIABLE, terminal_identity(session_id, run_id))
@@ -6245,6 +6249,7 @@ pub(crate) mod tests {
                 inputs.defaults.ansi_palette,
                 "--default-colors-v1",
                 "012345,6789ab",
+                "--resume-stops",
                 "--",
                 "codex",
                 "--model",

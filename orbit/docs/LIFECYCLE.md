@@ -89,6 +89,24 @@ If the Bend worker dies or stops answering, the host stops the child the same
 way and removes the socket pathname; [BEHAVIOR.md](BEHAVIOR.md#fatal-exit-boundary)
 states the bounds and the checks that cover them.
 
+When launched with `--resume-stops`, Orbit runs a minimal session-leader
+job-control parent as its direct PTY child (`eon-orbit --job-parent -- COMMAND`).
+The parent ignores `SIGTSTP`, `SIGTTIN`, and `SIGTTOU`, forwards `SIGHUP`,
+`SIGTERM`, and Orbit's shutdown-escalation `SIGUSR1` (as `SIGKILL`) to the
+command's process group while retiring the forwarding target via
+`waitid(WNOWAIT)` before reaping, places the
+command in its own non-orphaned foreground process group with default signal
+dispositions, reports the command's PID back so `ORB-C15` continues reporting
+`Foreground::Child` and walking below the command, resumes the command's group
+with `SIGCONT` whenever the command stops on `SIGTSTP`, `SIGTTIN`, or `SIGTTOU`
+(never `SIGSTOP`), and propagates the command's exit status or terminating
+signal (with core dumps disabled before re-raising). During shutdown Orbit sends
+`SIGCONT` with every signal to the job parent (`SIGHUP` and escalation
+`SIGUSR1`) so a stopped job parent wakes to relay it, and never sends `SIGKILL`
+to the job parent directly. Eon Runtime passes
+`--resume-stops` for explicit commands (agent panes, popups, `eon pane new --
+<cmd>`, `eonbase -- <cmd>`) while leaving default shells direct.
+
 ### Platform seam and checks
 
 The proof pins `libc` 0.2.189 for the small Unix `openpty`, controlling-terminal,

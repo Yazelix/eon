@@ -251,6 +251,11 @@ let
       variable = "INTERACTIVE_PRESSURE_SHELL";
       timeout = "90s";
     }
+    {
+      name = "job-control";
+      timeout = "30s";
+      env.ORBIT_BASH = bash;
+    }
     { name = "key-live"; variable = "KEY_SHELL"; timeout = "30s"; }
     { name = "mouse"; variable = "MOUSE_SHELL"; timeout = "30s"; }
     { name = "slow-observer"; variable = "SLOW_SHELL"; timeout = "30s"; }

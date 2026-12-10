@@ -15,7 +15,8 @@ use std::{
 const ANSI_PALETTE_ARGUMENT: &str = "--ansi-palette-v1";
 const DEFAULT_COLORS_ARGUMENT: &str = "--default-colors-v1";
 const MANAGEMENT_ARGUMENT: &str = "--management-v10";
-const USAGE: &str = "usage: eon-orbit serve [SOCKET] [--management-v10 SESSION_ID RUN_ID COMPONENT_GENERATION] [--ansi-palette-v1 RGB,...] [--default-colors-v1 FG,BG] [-- COMMAND ...]";
+const RESUME_STOPS_ARGUMENT: &str = "--resume-stops";
+const USAGE: &str = "usage: eon-orbit serve [SOCKET] [--management-v10 SESSION_ID RUN_ID COMPONENT_GENERATION] [--ansi-palette-v1 RGB,...] [--default-colors-v1 FG,BG] [--resume-stops] [-- COMMAND ...]";
 
 /// One session to serve: its socket pathname, its management identities, the
 /// terminal's starting colors, and the PTY child's command line.
@@ -25,6 +26,7 @@ pub(crate) struct Serve {
     pub(crate) management: Option<Launch>,
     pub(crate) palette: Option<[RgbColor; 16]>,
     pub(crate) default_colors: Option<[RgbColor; 2]>,
+    pub(crate) resume_stops: bool,
     pub(crate) command: Vec<OsString>,
 }
 
@@ -43,11 +45,16 @@ pub(crate) fn parse(arguments: &[OsString]) -> Result<Serve, String> {
         .position(|argument| argument == "--")
         .unwrap_or(arguments.len());
     let (mut prefix, suffix) = arguments.split_at(separator);
-    let (mut management, mut palette, mut default_colors) = (None, None, None);
+    let (mut management, mut palette, mut default_colors, mut resume_stops) =
+        (None, None, None, false);
     let mut positional = Vec::new();
     while let Some((argument, rest)) = prefix.split_first() {
         prefix = rest;
         match launch_option(argument) {
+            Some(RESUME_STOPS_ARGUMENT) if resume_stops => {
+                return Err(format!("duplicate {RESUME_STOPS_ARGUMENT} argument"));
+            }
+            Some(RESUME_STOPS_ARGUMENT) => resume_stops = true,
             Some(MANAGEMENT_ARGUMENT) => {
                 if management.is_some() || rest.iter().take(3).any(|id| id == MANAGEMENT_ARGUMENT) {
                     return Err("duplicate --management-v10 argument".into());
@@ -91,6 +98,7 @@ pub(crate) fn parse(arguments: &[OsString]) -> Result<Serve, String> {
         management,
         palette,
         default_colors,
+        resume_stops,
         command,
     })
 }
@@ -100,6 +108,7 @@ fn launch_option(argument: &OsStr) -> Option<&'static str> {
         MANAGEMENT_ARGUMENT,
         ANSI_PALETTE_ARGUMENT,
         DEFAULT_COLORS_ARGUMENT,
+        RESUME_STOPS_ARGUMENT,
     ]
     .into_iter()
     .find(|option| argument == *option)
@@ -214,9 +223,27 @@ mod tests {
             &["serve", "/tmp/orbit.sock", "--management-v4", "s", "r", "c"],
             &["serve", "--unknown", "--", "/bin/sh"],
             &["serve", "--management-v4"],
+            &[
+                "serve",
+                RESUME_STOPS_ARGUMENT,
+                RESUME_STOPS_ARGUMENT,
+                "--",
+                "/bin/sh",
+            ],
         ] {
             assert!(parse(&args(bad)).is_err(), "accepted {bad:?}");
         }
+        assert!(
+            parse(&args(&[
+                "serve",
+                "/tmp/orbit.sock",
+                RESUME_STOPS_ARGUMENT,
+                "--",
+                "/bin/sh"
+            ]))
+            .unwrap()
+            .resume_stops
+        );
     }
 
     #[test]
@@ -288,6 +315,7 @@ mod tests {
                         .contains(&1)
                         .then(|| parse_colors(PALETTE, ANSI_PALETTE_ARGUMENT).unwrap()),
                     default_colors: order.contains(&2).then_some(defaults),
+                    resume_stops: false,
                     command: child.clone(),
                 };
                 let segments: Vec<_> = order.iter().map(|&block| blocks[block].clone()).collect();

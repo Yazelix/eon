@@ -6,11 +6,11 @@
 use crate::{errno, pid::positive_pid};
 use rustix::{fs::OFlags, io::FdFlags};
 use std::{
-    ffi::c_int,
+    ffi::{OsString, c_int},
     fs::File,
-    io,
+    io::{self, Read, Write},
     os::{
-        fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, OwnedFd, RawFd},
+        fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd},
         unix::{net::UnixStream, process::CommandExt},
     },
     process::{Child, Command},
@@ -93,6 +93,18 @@ pub(crate) fn termination_reader() -> Option<BorrowedFd<'static>> {
     SIGNAL_PIPE.get().map(|(read, _)| read.as_fd())
 }
 
+/// Installs `handler` for each signal in `signals`; `handler` must be
+/// `SIG_IGN`, `SIG_DFL`, or an async-signal-safe `extern "C" fn(c_int)`.
+fn install_signals(signals: &[c_int], handler: libc::sighandler_t) -> io::Result<()> {
+    for &sig in signals {
+        // SAFETY: callers pass only SIG_IGN, SIG_DFL, or an async-signal-safe handler.
+        if unsafe { libc::signal(sig, handler) } == libc::SIG_ERR {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Installs the audited handler with its own permanent nonblocking wake pipe.
 pub(crate) fn on_termination() -> io::Result<()> {
     if SIGNAL_PIPE.get().is_none() {
@@ -101,16 +113,10 @@ pub(crate) fn on_termination() -> io::Result<()> {
     let (reader, writer) = SIGNAL_PIPE.get().unwrap();
     drain(reader);
     SIGNAL_WRITE.store(writer.as_raw_fd(), Ordering::Relaxed);
-    for number in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        // SAFETY: note_termination only stores lock-free atomics and writes a
-        // byte to the nonblocking pipe, preserving errno, without allocation.
-        if unsafe { libc::signal(number, note_termination as *const () as libc::sighandler_t) }
-            == libc::SIG_ERR
-        {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(())
+    install_signals(
+        &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP],
+        note_termination as *const () as libc::sighandler_t,
+    )
 }
 
 fn errno_location() -> *mut c_int {
@@ -182,19 +188,50 @@ pub(crate) fn spawn_worker(
 }
 
 /// Spawns the PTY child with its already-owned stdin as controlling terminal.
-pub(crate) fn spawn_child(mut command: Command, parent: pid_t) -> io::Result<Child> {
-    // SAFETY: the production Command owns PTY stdin through spawn and exec;
-    // the failure test returns on parent mismatch before accessing stdin.
-    // configure_child runs only async-signal-safe calls, and this owned
-    // Command is dropped after spawn, so its hook cannot be reused.
+pub(crate) fn spawn_child(command: Command, parent: pid_t) -> io::Result<Child> {
+    spawn_child_with(command, parent, None)
+}
+
+pub(crate) fn spawn_job_parent(command: Command, parent: pid_t) -> io::Result<(Child, u32)> {
+    let (mut reader, writer) = pipe(false)?;
+    let mut child = spawn_child_with(command, parent, Some(&writer))?;
+    drop(writer);
+    let mut bytes = [0u8; 4];
+    let code = match reader
+        .read_exact(&mut bytes)
+        .map(|()| i32::from_ne_bytes(bytes))
+    {
+        Ok(pid) if pid > 0 => return Ok((child, pid as u32)),
+        Ok(neg) if neg < 0 => -neg,
+        _ => {
+            let _ = child.kill();
+            libc::EIO
+        }
+    };
+    let _ = child.wait();
+    Err(errno(code))
+}
+
+fn spawn_child_with(mut command: Command, parent: pid_t, sync: Option<&File>) -> io::Result<Child> {
+    // SAFETY: the production Command owns PTY stdin (and optional sync pipe) through spawn and
+    // exec; configure_child runs only async-signal-safe calls, and this owned Command is dropped
+    // after spawn, so its hook cannot be reused.
     unsafe {
+        let sync = sync.map(|file| BorrowedFd::borrow_raw(file.as_raw_fd()));
         command.pre_exec(move || {
-            // Command has installed its owned PTY at fd 0; the constant borrow
-            // cannot trigger borrow_raw's invalid-minus-one assertion.
-            configure_child(parent, BorrowedFd::borrow_raw(libc::STDIN_FILENO))
+            configure_child(parent, BorrowedFd::borrow_raw(libc::STDIN_FILENO), sync)
         });
     }
     command.spawn()
+}
+
+fn dup2_fd(from: RawFd, to: RawFd) -> io::Result<()> {
+    // SAFETY: called only in a freshly forked child for reserved descriptors >= 3; dup2 is
+    // async-signal-safe and clears CLOEXEC on `to`.
+    if unsafe { libc::dup2(from, to) == -1 } {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Moves the fact pipe's reader to descriptor 3 and the decision pipe's
@@ -210,13 +247,8 @@ fn configure_worker(reader: BorrowedFd<'_>, writer: BorrowedFd<'_>) -> io::Resul
     let writer = rustix::io::fcntl_dupfd_cloexec(writer, 10).map(IntoRawFd::into_raw_fd);
     let writer = writer?;
     let reader = reader?;
-    // SAFETY: spawn_worker confines this to the forked worker; 3/4 are its
-    // reserved protocol descriptors, and neither temporary can be overwritten.
-    // dup2 is async-signal-safe and clears CLOEXEC on both destinations.
-    if unsafe { libc::dup2(reader, 3) == -1 || libc::dup2(writer, 4) == -1 } {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    dup2_fd(reader, 3)?;
+    dup2_fd(writer, 4)
 }
 
 /// A PTY of this size: its nonblocking master and its blocking slave, both
@@ -456,7 +488,11 @@ fn process(pid: pid_t, clock: &Clock) -> Option<Process> {
 
 /// Fails unless `parent` still parents this process, then makes it a session
 /// leader with stdin as controlling terminal. Only async-signal-safe calls run.
-fn configure_child(parent: pid_t, stdin: BorrowedFd<'_>) -> io::Result<()> {
+fn configure_child(
+    parent: pid_t,
+    stdin: BorrowedFd<'_>,
+    sync: Option<BorrowedFd<'_>>,
+) -> io::Result<()> {
     // On Linux the child hears SIGHUP if the host dies; elsewhere the closed
     // PTY master hangs it up.
     #[cfg(target_os = "linux")]
@@ -464,9 +500,147 @@ fn configure_child(parent: pid_t, stdin: BorrowedFd<'_>) -> io::Result<()> {
     if rustix::process::getppid().map_or(0, |pid| pid.as_raw_pid()) != parent {
         return Err(errno(libc::ESRCH));
     }
+    if let Some(sync) = sync {
+        let copy = rustix::io::fcntl_dupfd_cloexec(sync, 10)?.into_raw_fd();
+        dup2_fd(copy, 3)?;
+    }
     rustix::process::setsid()?;
     rustix::process::ioctl_tiocsctty(stdin)?;
     Ok(())
+}
+
+const JOB_RETIRED: i32 = i32::MIN;
+static JOB_CHILD: AtomicI32 = AtomicI32::new(0);
+const JOB_STOPS: [c_int; 3] = [libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU];
+const JOB_FWDS: [c_int; 3] = [libc::SIGHUP, libc::SIGTERM, libc::SIGUSR1];
+
+extern "C" fn forward_signal(sig: c_int) {
+    let out = match sig {
+        libc::SIGUSR1 => libc::SIGKILL,
+        libc::SIGTERM => libc::SIGTERM,
+        _ => libc::SIGHUP,
+    };
+    let pid = JOB_CHILD.load(Ordering::Acquire);
+    if pid > 0 {
+        // SAFETY: errno_location is this thread's live storage; kill is async-signal-safe.
+        unsafe {
+            let location = errno_location();
+            let saved = *location;
+            libc::kill(-pid, out);
+            *location = saved;
+        }
+    } else if pid != JOB_RETIRED && pid != -libc::SIGKILL {
+        JOB_CHILD.store(-out, Ordering::Release);
+    }
+}
+
+fn take_sync_pipe() -> io::Result<File> {
+    use io::ErrorKind::InvalidInput;
+    use rustix::fs::{FileType, fcntl_getfl, fstat};
+    // SAFETY: validates descriptor 3 is an open writable FIFO before taking ownership.
+    unsafe {
+        let fd = BorrowedFd::borrow_raw(3);
+        let ok = fstat(fd).is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::Fifo)
+            && fcntl_getfl(fd).is_ok_and(|f| (f & OFlags::ACCMODE) == OFlags::WRONLY);
+        if !ok {
+            return Err(io::Error::new(InvalidInput, "invalid fd 3 sync pipe"));
+        }
+        rustix::io::fcntl_setfd(fd, FdFlags::CLOEXEC)?;
+        Ok(File::from(OwnedFd::from_raw_fd(3)))
+    }
+}
+
+fn should_resume_stop(sig: Option<c_int>) -> bool {
+    sig.is_some_and(|s| JOB_STOPS.contains(&s))
+}
+
+fn retire_and_reap(target: &AtomicI32, mut reap: impl FnMut() -> Result<(), rustix::io::Errno>) {
+    target.store(JOB_RETIRED, Ordering::SeqCst);
+    while matches!(reap(), Err(rustix::io::Errno::INTR)) {}
+}
+
+fn disable_core_dumps() {
+    use rustix::process::{self, Resource, Rlimit};
+    let zero = Rlimit {
+        current: Some(0),
+        maximum: Some(0),
+    };
+    let _ = process::setrlimit(Resource::Core, zero);
+    #[cfg(target_os = "linux")]
+    let _ = process::set_dumpable_behavior(process::DumpableBehavior::NotDumpable);
+}
+
+/// Session-leader job-control parent for `--resume-stops` (ORB-C12).
+pub(crate) fn run_job_parent(arguments: &[OsString]) -> io::Result<u32> {
+    use rustix::process::{self, WaitId, WaitIdOptions as Wio, WaitOptions};
+    let (program, args) = match arguments {
+        [sep, program, args @ ..] if sep == "--" => (program, args),
+        _ => return Err(errno(libc::EINVAL)),
+    };
+    let mut sync = take_sync_pipe()?;
+    JOB_CHILD.store(0, Ordering::Release);
+    install_signals(&JOB_STOPS, libc::SIG_IGN)?;
+    install_signals(&JOB_FWDS, forward_signal as *const () as libc::sighandler_t)?;
+    let mut command = Command::new(program);
+    command.args(args).process_group(0);
+    // SAFETY: only async-signal-safe calls run in the forked command before exec;
+    // this owned Command is dropped after spawn.
+    unsafe {
+        command.pre_exec(|| {
+            let stdin = BorrowedFd::borrow_raw(libc::STDIN_FILENO);
+            rustix::termios::tcsetpgrp(stdin, process::getpid())?;
+            install_signals(&JOB_STOPS, libc::SIG_DFL)?;
+            install_signals(&JOB_FWDS, libc::SIG_DFL)
+        });
+    }
+    let child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = sync.write_all(&(-error.raw_os_error().unwrap_or(libc::EIO)).to_ne_bytes());
+            return Ok(1);
+        }
+    };
+    let pid = positive_pid(child.id() as pid_t).ok_or_else(|| errno(libc::EIO))?;
+    let pending = JOB_CHILD.swap(pid.as_raw_pid(), Ordering::AcqRel);
+    if pending < 0
+        && pending != JOB_RETIRED
+        && let Some(sig) = Signal::from_named_raw(-pending)
+    {
+        let _ = process::kill_process_group(pid, sig);
+    }
+    let _ = sync.write_all(&pid.as_raw_pid().to_ne_bytes());
+    drop(sync);
+    loop {
+        match process::waitid(WaitId::Pid(pid), Wio::EXITED | Wio::STOPPED | Wio::NOWAIT) {
+            Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+            Ok(Some(status)) if status.stopped() => {
+                let _ = process::waitid(WaitId::Pid(pid), Wio::STOPPED | Wio::NOHANG);
+                if should_resume_stop(status.stopping_signal()) {
+                    let _ = rustix::termios::tcsetpgrp(io::stdin(), pid);
+                    let _ = process::kill_process_group(pid, Signal::CONT);
+                }
+            }
+            Ok(Some(status)) => {
+                retire_and_reap(&JOB_CHILD, || {
+                    process::waitpid(Some(pid), WaitOptions::empty()).map(|_| ())
+                });
+                if let Some(code) = status.exit_status() {
+                    return Ok(code as u32);
+                }
+                if let Some(sig) = status.terminating_signal() {
+                    disable_core_dumps();
+                    // SAFETY: default disposition + raise propagates ProcessOutcome::Signal.
+                    unsafe {
+                        libc::signal(sig, libc::SIG_DFL);
+                        libc::raise(sig);
+                    }
+                }
+                return Ok(1);
+            }
+            Ok(None) => return Ok(1),
+        }
+    }
 }
 
 /// Signals the child's process group, or the child itself before its setsid
@@ -782,7 +956,10 @@ mod descriptor_tests {
 
 #[cfg(test)]
 mod bench_trace_tests {
-    use super::send_bench_trace;
+    use super::{
+        AtomicI32, JOB_RETIRED, OsString, disable_core_dumps, retire_and_reap, run_job_parent,
+        send_bench_trace, should_resume_stop,
+    };
     use std::{
         io,
         os::unix::net::UnixDatagram,
@@ -930,5 +1107,64 @@ mod bench_trace_tests {
             assert_eq!(attempts, 1);
             assert!(!drop_mode.load(Ordering::Relaxed));
         }
+    }
+
+    #[test]
+    fn job_stop_decision_resumes_only_job_control_signals() {
+        for (sig, expect) in [
+            (Some(libc::SIGTSTP), true),
+            (Some(libc::SIGTTIN), true),
+            (Some(libc::SIGTTOU), true),
+            (Some(libc::SIGSTOP), false),
+            (None, false),
+        ] {
+            assert_eq!(should_resume_stop(sig), expect);
+        }
+    }
+
+    #[test]
+    fn run_job_parent_rejects_invalid_fd3() {
+        let _guard = crate::test_support::FORK_AND_SOCKET_TEST.lock().unwrap();
+        let err = run_job_parent(&[OsString::from("--"), OsString::from("true")]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("fd 3"), "{err}");
+    }
+
+    #[test]
+    fn job_target_retires_before_reap_releases_pid() {
+        let target = AtomicI32::new(4242);
+        let mut calls = 0;
+        retire_and_reap(&target, || {
+            assert_eq!(target.load(Ordering::Acquire), JOB_RETIRED);
+            calls += 1;
+            if calls == 1 {
+                Err(rustix::io::Errno::INTR)
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn disable_core_dumps_zeroes_rlimit_and_dumpability() {
+        use rustix::process::{self, Resource, Rlimit};
+        let _ = process::setrlimit(
+            Resource::Core,
+            Rlimit {
+                current: Some(4096),
+                maximum: None,
+            },
+        );
+        #[cfg(target_os = "linux")]
+        let _ = process::set_dumpable_behavior(process::DumpableBehavior::Dumpable);
+        disable_core_dumps();
+        let lim = process::getrlimit(Resource::Core);
+        assert_eq!((lim.current, lim.maximum), (Some(0), Some(0)));
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            process::dumpable_behavior().unwrap(),
+            process::DumpableBehavior::NotDumpable
+        );
     }
 }

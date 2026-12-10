@@ -18,15 +18,12 @@ fn worker(host: &Path) -> PathBuf {
 }
 
 fn main() -> ExitCode {
-    let worker = match env::current_exe() {
-        Ok(host) => worker(&host),
-        Err(error) => {
-            eprintln!("orbit: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
     let args: Vec<_> = env::args_os().skip(1).collect();
-    match eon_orbit::host::run(&worker, &args) {
+    let result = match args.split_first() {
+        Some((first, rest)) if first == "--job-parent" => eon_orbit::run_job_parent(rest),
+        _ => env::current_exe().and_then(|host| eon_orbit::host::run(&worker(&host), &args)),
+    };
+    match result {
         Ok(status) => ExitCode::from(status as u8),
         Err(error) => {
             eprintln!("orbit: {error}");
