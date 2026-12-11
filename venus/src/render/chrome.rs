@@ -25,7 +25,7 @@ use crate::{
         ShortcutHintGroup, ShortcutHintsScene, TabBadge, WorkspaceControl, tokens,
     },
 };
-use eon_workspace_protocol::v51::AttentionState;
+use eon_workspace_protocol::v52::AttentionState;
 use glyphon::{
     Attrs, Buffer, Color, ContentType, CustomGlyph, Family, FontSystem, Metrics,
     RasterizeCustomGlyphRequest, RasterizedCustomGlyph, SwashCache, TextBounds, Weight, Wrap,
@@ -4825,7 +4825,7 @@ mod tests {
 
     #[test]
     fn placed_control_glyphs_stay_inside_their_targets() {
-        use eon_workspace_protocol::v51::{Column, Pane, PopupGeometry, Sidebar, Snapshot, Tab};
+        use eon_workspace_protocol::v52::{Column, Pane, PopupGeometry, Sidebar, Snapshot, Tab};
         let snapshot = Snapshot {
             focus: None,
             released_shortcuts: Default::default(),
@@ -5108,7 +5108,7 @@ mod tests {
 
     #[test]
     fn bar_dots_follow_text_ink_and_only_critical_outlines_light_up() {
-        use eon_workspace_protocol::v51::{CodexQuota, CodexQuotaState, QuotaWindow};
+        use eon_workspace_protocol::v52::{CodexQuota, CodexQuotaState, QuotaWindow};
         let mut renderer = chrome_renderer((2200, 300), 1.0);
         for scale in [1.0, 1.5, 2.0] {
             let size = PhysicalSize::new((2200.0 * scale) as u32, (300.0 * scale) as u32);
@@ -5459,7 +5459,7 @@ mod tests {
         let size = PhysicalSize::new(1280, 800);
         let mut renderer = title_contrast_renderer(size);
         let mut snapshot = popup_sidebar_snapshot();
-        snapshot.sidebar = eon_workspace_protocol::v51::Sidebar::Closed;
+        snapshot.sidebar = eon_workspace_protocol::v52::Sidebar::Closed;
         let panes = &mut snapshot.tabs[0].columns[0].panes;
         panes[0].label = "p1  Upper pane".into();
         panes[1].label = "p2  Lower pane".into();
@@ -6468,8 +6468,8 @@ mod tests {
         }
     }
 
-    fn popup_sidebar_snapshot() -> eon_workspace_protocol::v51::Snapshot {
-        use eon_workspace_protocol::v51::{
+    fn popup_sidebar_snapshot() -> eon_workspace_protocol::v52::Snapshot {
+        use eon_workspace_protocol::v52::{
             Attention, AttentionRecord, Column, Pane, Popup, PopupEntry, PopupGeometry, PopupKey,
             Sidebar, Snapshot, Tab,
         };
@@ -6508,9 +6508,9 @@ mod tests {
             active_build: "g1-00000000000000000000000000000001".into(),
             workspace: "s1".into(),
             active_workspace: "s1".into(),
-            workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+            workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                 id: "s1".into(),
-                persistent_id: Some("s1".into()),
+                persistent_id: Some(format!("ps-{:048x}", 1)),
                 registration_error: None,
                 name: None,
                 tab_count: 1,
@@ -6571,7 +6571,7 @@ mod tests {
             card_backdrops, push_frameless_backdrop,
             tests::{padding_scene, painted_rects},
         };
-        use eon_workspace_protocol::v51::{Column, Response, Snapshot};
+        use eon_workspace_protocol::v52::{Column, Response, Snapshot};
 
         let mut snapshot = popup_sidebar_snapshot();
         let columns = &mut snapshot.tabs[0].columns;
@@ -6702,7 +6702,7 @@ mod tests {
 
     #[test]
     fn covered_sidebar_uses_its_tabs_last_leftmost_background() {
-        use eon_workspace_protocol::v51::Response;
+        use eon_workspace_protocol::v52::Response;
 
         let size = PhysicalSize::new(1280, 800);
         let mut renderer = popup_sidebar_renderer();
@@ -8083,7 +8083,7 @@ mod tests {
         attention.state = AttentionState::Working;
         let record = attention.record.as_mut().unwrap();
         record.app = "antigravity".into();
-        snapshot.attention_queue = vec![eon_workspace_protocol::v51::QueueEntry {
+        snapshot.attention_queue = vec![eon_workspace_protocol::v52::QueueEntry {
             workspace: snapshot.workspace.clone(),
             tab: "t1".into(),
             target: "p1".into(),
@@ -8237,7 +8237,7 @@ mod tests {
                         record.message = "A question on the third line".into();
                         record.app = app.into();
                         record.stale = stale;
-                        snapshot.attention_queue = vec![eon_workspace_protocol::v51::QueueEntry {
+                        snapshot.attention_queue = vec![eon_workspace_protocol::v52::QueueEntry {
                             workspace: snapshot.workspace.clone(),
                             tab: "t1".into(),
                             target: "p1".into(),
@@ -8365,7 +8365,7 @@ mod tests {
             let mut renderer = chrome_renderer((size.width, size.height), scale);
             let metrics = renderer.metrics();
             let mut snapshot = popup_sidebar_snapshot();
-            snapshot.sidebar = eon_workspace_protocol::v51::Sidebar::Closed;
+            snapshot.sidebar = eon_workspace_protocol::v52::Sidebar::Closed;
             let mut tab = snapshot.tabs.remove(0);
             tab.popups.clear();
             tab.attention_rollup = Some(AttentionState::Background);
@@ -8482,7 +8482,7 @@ mod tests {
                     let record = attention.record.as_mut().unwrap();
                     record.app = app.into();
                     record.message = message.into();
-                    snapshot.attention_queue = vec![eon_workspace_protocol::v51::QueueEntry {
+                    snapshot.attention_queue = vec![eon_workspace_protocol::v52::QueueEntry {
                         workspace: snapshot.workspace.clone(),
                         tab: "t1".into(),
                         target: "p1".into(),
@@ -9205,7 +9205,7 @@ mod tests {
     #[test]
     fn bar_chips_keep_equal_icon_to_text_gap_across_kinds_and_sizes() {
         use crate::BarItem::*;
-        use eon_workspace_protocol::v51::{
+        use eon_workspace_protocol::v52::{
             ClaudeQuota, ClaudeQuotaState, CodexQuota, CodexQuotaState,
         };
 
@@ -9453,7 +9453,7 @@ mod tests {
     #[test]
     fn long_workspace_labels_stay_on_the_visible_line() {
         use crate::EonBar;
-        use eon_workspace_protocol::v51::{Pane, Snapshot, Tab};
+        use eon_workspace_protocol::v52::{Pane, Snapshot, Tab};
 
         fn assert_reading_alignment(renderer: &mut Renderer) {
             fn assert_outline(
@@ -9518,10 +9518,10 @@ mod tests {
                 }
             }
             let mut snapshot = popup_sidebar_snapshot();
-            snapshot.codex_quota = Some(eon_workspace_protocol::v51::CodexQuota {
-                state: eon_workspace_protocol::v51::CodexQuotaState::Fresh,
+            snapshot.codex_quota = Some(eon_workspace_protocol::v52::CodexQuota {
+                state: eon_workspace_protocol::v52::CodexQuotaState::Fresh,
                 observed_at: 1_000_000,
-                windows: vec![eon_workspace_protocol::v51::QuotaWindow {
+                windows: vec![eon_workspace_protocol::v52::QuotaWindow {
                     duration_minutes: 300,
                     remaining_percent: 50,
                     resets_at: Some(1_009_000),
@@ -9743,7 +9743,7 @@ mod tests {
                     quota_dot_color(quota.remaining_percent, quota.pace),
                 );
             }
-            use eon_workspace_protocol::v51::{
+            use eon_workspace_protocol::v52::{
                 ClaudeQuota, ClaudeQuotaState, CodexQuota, CodexQuotaState, GoogleQuota,
                 GoogleQuotaState, QuotaWindow,
             };
@@ -10206,9 +10206,9 @@ mod tests {
             active_build: "g1-00000000000000000000000000000001".into(),
             workspace: "s1".into(),
             active_workspace: "s1".into(),
-            workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+            workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                 id: "s1".into(),
-                persistent_id: Some("s1".into()),
+                persistent_id: Some(format!("ps-{:048x}", 1)),
                 registration_error: None,
                 name: None,
                 tab_count: 1,
@@ -10216,7 +10216,7 @@ mod tests {
                 recency: 0,
             }],
             active_tab: "t2".into(),
-            geometry: eon_workspace_protocol::v51::PopupGeometry {
+            geometry: eon_workspace_protocol::v52::PopupGeometry {
                 side_margin: 8.0,
                 vertical_margin: 4.0,
             },
@@ -10231,7 +10231,7 @@ mod tests {
                     id: format!("t{}", index + 1),
                     directory: format!("/tmp/{directory}").into_bytes(),
                     selected_pane: Some(format!("p{}", index + 1)),
-                    columns: vec![eon_workspace_protocol::v51::Column {
+                    columns: vec![eon_workspace_protocol::v52::Column {
                         panes: vec![Pane {
                             label: format!("p{}", index + 1),
                             pinned_name: None,
@@ -10255,7 +10255,7 @@ mod tests {
             claude_quota_failure: None,
             running: None,
             busy: None,
-            sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+            sidebar: eon_workspace_protocol::v52::Sidebar::Open,
             attention_queue: Vec::new(),
         };
         let workspace = WorkspaceScene::from_snapshot(
@@ -10677,19 +10677,19 @@ mod tests {
         // Shared popup/sidebar titles use the pane metric and interrupt their top edge.
         snapshot
             .entries
-            .push(eon_workspace_protocol::v51::PopupEntry {
+            .push(eon_workspace_protocol::v52::PopupEntry {
                 id: "files".into(),
                 label: "Files".into(),
-                shortcut: eon_workspace_protocol::v51::PopupKey::Bound(
-                    eon_workspace_protocol::v51::Shortcut {
-                        modifiers: eon_workspace_protocol::v51::ALT,
+                shortcut: eon_workspace_protocol::v52::PopupKey::Bound(
+                    eon_workspace_protocol::v52::Shortcut {
+                        modifiers: eon_workspace_protocol::v52::ALT,
                         key: "KeyF".into(),
                     },
                 ),
             });
         snapshot.tabs[1]
             .popups
-            .push(eon_workspace_protocol::v51::Popup {
+            .push(eon_workspace_protocol::v52::Popup {
                 id: "u1".into(),
                 entry: "files".into(),
                 session: "files-session".into(),
@@ -10778,7 +10778,7 @@ mod tests {
             }
         }
         // Popup text must stay clear of its marker, including RTL and zero-width lines.
-        use eon_workspace_protocol::v51::{
+        use eon_workspace_protocol::v52::{
             Attention, AttentionRecord, Popup, PopupEntry, PopupKey,
         };
         let attention = Attention {
@@ -10856,7 +10856,7 @@ mod tests {
     /// the face, the line lifts by whole pixels to keep the descenders inside.
     #[test]
     fn chip_label_descenders_stay_inside_their_clip_and_chip() {
-        use eon_workspace_protocol::v51::{
+        use eon_workspace_protocol::v52::{
             Column, Pane, PopupGeometry, Sidebar, Snapshot, Tab, WorkspaceInfo,
         };
 
@@ -10896,7 +10896,7 @@ mod tests {
             active_workspace: "s1".into(),
             workspaces: vec![WorkspaceInfo {
                 id: "s1".into(),
-                persistent_id: Some("s1".into()),
+                persistent_id: Some(format!("ps-{:048x}", 1)),
                 registration_error: None,
                 name: Some("gpy-jq".into()),
                 tab_count: 2,
@@ -11198,7 +11198,7 @@ mod tests {
         use crate::{Accessibility, BarItem, EonBar, HeaderText, WorkspaceModel};
         use CodexQuotaState::{Blocked, Fresh};
         use accesskit::ActivationHandler;
-        use eon_workspace_protocol::v51::{CodexQuota, CodexQuotaState, QuotaWindow, Response};
+        use eon_workspace_protocol::v52::{CodexQuota, CodexQuotaState, QuotaWindow, Response};
         let sz = PhysicalSize::new(1280, 800);
         let mut r = chrome_renderer((1280, 800), 1.0);
         let m = r.metrics();

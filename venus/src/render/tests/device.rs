@@ -86,7 +86,7 @@ fn hosted_tail_matches_the_windowed_painter_at_fixed_deltas() {
 }
 
 fn blink_test_workspace(metrics: CellMetrics) -> WorkspaceScene {
-    use eon_workspace_protocol::v51::{Column, Pane};
+    use eon_workspace_protocol::v52::{Column, Pane};
     let mut snapshot = super::outlines::popup_title_snapshot("", 4.0);
     let tab = &mut snapshot.tabs[0];
     tab.selected_popup = None;

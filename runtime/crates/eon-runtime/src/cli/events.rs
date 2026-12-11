@@ -2,7 +2,7 @@ use super::super::{
     control as endpoint, sessions::bound_io, supervisor::request_id, workspace as projection,
 };
 use super::*;
-use eon_workspace_protocol::v51::{self as wire, EventKind, Filter, Resume};
+use eon_workspace_protocol::v52::{self as wire, EventKind, Filter, Resume};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::os::fd::{AsFd, BorrowedFd};
 
@@ -42,9 +42,12 @@ pub(super) fn parse(arguments: &[OsString]) -> Result<Options, Error> {
             .and_then(|word| word.to_str())
             .ok_or_else(usage)?;
         match flag.to_str() {
-            Some("--session") => options.filter.workspaces.push(value.into()),
-            Some("--tab") => options.filter.tabs.push(value.into()),
-            Some("--target") => options.filter.targets.push(value.into()),
+            Some("--session") => options.filter.workspaces.push(parse_session_target(value)?),
+            Some("--tab") => options.filter.tabs.push(local_operand(value, "t", "tN")?),
+            Some("--target") => options
+                .filter
+                .targets
+                .push(local_operand(value, "pu", "pN or uN")?),
             Some("--kind") => options.filter.kinds.push(match value {
                 "session" => EventKind::Workspace,
                 "tab" => EventKind::Tab,
@@ -1120,9 +1123,9 @@ pub(super) mod tests {
         let options = parse(&args(&[
             "events",
             "--session",
-            "main",
+            "name:main",
             "--session",
-            "main",
+            "name:main",
             "--tab",
             "t2",
             "--tab",
@@ -1144,7 +1147,10 @@ pub(super) mod tests {
             "--json",
         ]))
         .unwrap();
-        assert_eq!(options.filter.workspaces, ["main"]);
+        assert_eq!(
+            options.filter.workspaces,
+            [SessionTarget::Name("main".into())]
+        );
         assert_eq!(options.filter.tabs, ["t2"]);
         assert_eq!(options.filter.targets, ["p2"]);
         assert_eq!(options.filter.kinds, [EventKind::Attention]);
@@ -1229,7 +1235,7 @@ pub(super) mod tests {
         let entry = wire::WorkspaceEntry {
             workspace: wire::WorkspaceInfo {
                 id: "s1".into(),
-                persistent_id: Some("0123456789abcdef0123456789abcdef0000000000000001".into()),
+                persistent_id: Some("ps-0123456789abcdef0123456789abcdef0000000000000001".into()),
                 registration_error: None,
                 name: Some("a\"b".into()),
                 tab_count: 2,
@@ -1341,7 +1347,7 @@ pub(super) mod tests {
     /// EON-C37's compatibility fixture.
     pub(in super::super) fn samples() -> Vec<serde_json::Value> {
         use wire::{End, SubscriptionMessage as M};
-        let generation = "g1".into();
+        let generation = "g1-00000000000000000000000000000001".into();
         let mut streams = vec![stream(End::Ended { generation }).to_vec()];
         for end in [End::TargetsGone, End::TooSlow, End::Updating] {
             streams.push(vec![subscribed(None), M::End(end)]);
@@ -1377,7 +1383,7 @@ pub(super) mod tests {
         let state = concat!(
             r#""created_build":"g1-00000000000000000000000000000002","#,
             r#""active_build":"g1-00000000000000000000000000000003","sessions":[{"id":"s1","#,
-            r#""persistent_id":"0123456789abcdef0123456789abcdef0000000000000001","#,
+            r#""persistent_id":"ps-0123456789abcdef0123456789abcdef0000000000000001","#,
             r#""registration_error":null,"name":"a\"b","shown":true,"tabs":2,"attention":null,"#,
             r#""recency":0,"active_tab":"t1"}],"tabs":[{"id":"t1","directory":"/home","#,
             r#""pending":false,"selected_pane":"p1","selected_popup":null,"attention_rollup":null,"#,
@@ -1393,7 +1399,7 @@ pub(super) mod tests {
             r#""name":"make"}],"omitted":0}"#
         );
         // The window ID is the default namespace's lifetime digits, in the gap too (EON-C23).
-        let window = r#""generation":"g1-00000000000000000000000000000001","window":"00000000000000000000000000000001""#;
+        let window = r#""generation":"g1-00000000000000000000000000000001","window":"w-g1-00000000000000000000000000000001""#;
         let caller = r#""caller":{"terminal":"terminal-1","tab":"t1","pane":"p1","popup":null}"#;
         assert_eq!(
             output,
@@ -1413,7 +1419,7 @@ pub(super) mod tests {
             (wire::End::Updating, 1, "updating"),
             (
                 wire::End::Ended {
-                    generation: "g1".into(),
+                    generation: "g1-00000000000000000000000000000001".into(),
                 },
                 0,
                 "ended",
@@ -1441,11 +1447,15 @@ pub(super) mod tests {
             assert_eq!(output, (expected, refusal + "\n"));
         }
         let ended = wire::End::Ended {
-            generation: "g1".into(),
+            generation: "g1-00000000000000000000000000000001".into(),
         };
         for (end, expected, reason) in [
             (wire::End::TargetsGone, 0, r#""targets-gone""#),
-            (ended, 0, r#""ended","generation":"g1""#),
+            (
+                ended,
+                0,
+                r#""ended","generation":"g1-00000000000000000000000000000001""#,
+            ),
             (wire::End::TooSlow, 1, r#""too-slow""#),
             (wire::End::Updating, 1, r#""updating""#),
         ] {
@@ -1836,7 +1846,7 @@ pub(super) mod tests {
         use AttentionState::{Idle, NeedsInput, Working};
         use wire::End;
         let ended = || End::Ended {
-            generation: "g1".into(),
+            generation: "g1-00000000000000000000000000000001".into(),
         };
         for (end, until, status) in [
             (End::TargetsGone, "settled", 0),
@@ -1988,7 +1998,7 @@ pub(super) mod tests {
     }
     #[test]
     fn pane_wait_takes_one_target_condition_and_timeout() {
-        let command = wait_args("u2 --window 0000abcd --timeout 0.5 --until needs-input --json");
+        let command = wait_args("u2 --window w-0000abcd --timeout 0.5 --until needs-input --json");
         let half = Duration::from_millis(500);
         let (before, (options, waiter, deadline)) = (Instant::now(), parse_wait(&command).unwrap());
         let half = before + half..=Instant::now() + half;
@@ -1996,7 +2006,7 @@ pub(super) mod tests {
             (options.filter.targets, options.filter.kinds),
             (vec!["u2".into()], vec![EventKind::Attention])
         );
-        assert_eq!(options.target.window.as_deref(), Some("0000abcd"));
+        assert_eq!(options.target.window.as_deref(), Some("w-0000abcd"));
         assert!(waiter.until == "needs-input" && deadline.is_some_and(|at| half.contains(&at)));
         assert!(options.json && waiter.json);
         let (options, _, deadline) = parse_wait(&wait_args("p1 --until ended")).unwrap();

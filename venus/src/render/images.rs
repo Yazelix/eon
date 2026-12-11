@@ -1658,7 +1658,7 @@ mod tests {
             FontSettings, FontSetup, HOSTED_LOOK, HostedLook, PresentOutcome, Renderer,
         };
         use crate::{WorkspaceFocus, WorkspaceScene};
-        use eon_workspace_protocol::v51::{
+        use eon_workspace_protocol::v52::{
             ALT, Column, Pane, Popup, PopupEntry, PopupGeometry, PopupKey, Shortcut, Sidebar,
             Snapshot, Tab, WorkspaceInfo,
         };
@@ -1693,7 +1693,7 @@ mod tests {
                 active_workspace: "s1".into(),
                 workspaces: vec![WorkspaceInfo {
                     id: "s1".into(),
-                    persistent_id: Some("s1".into()),
+                    persistent_id: Some(format!("ps-{:048x}", 1)),
                     registration_error: None,
                     name: None,
                     tab_count: 1,

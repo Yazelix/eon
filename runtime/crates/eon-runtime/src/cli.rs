@@ -25,7 +25,7 @@ use super::{
         terminal_history_json, terminal_sent_json, terminal_text_json,
     },
 };
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     Action, AttentionState, CloseConsent, CloseEnd, CloseScope, Direction, FILES_ENTRY, Failure,
     InputLock, InvokeIntent, MAX_HISTORY_TEXT_BYTES, MAX_PASTE_BYTES, Pane, PopupTarget, Response,
     SHIFT, Sent, Side, Snapshot, Tab, TargetId, TerminalHistory, TerminalInput, TerminalKey,
@@ -492,8 +492,7 @@ fn pick_and_run_workspace(inputs: &Inputs) -> Result<i32, String> {
         let Some(arguments) = workspace_pick_arguments(&output) else {
             return Ok(0);
         };
-        // Runtime would read a departed row's sN as another workspace's name, so a row switches
-        // or closes only while its sN is still live; the check and the action are not atomic.
+        // Give stale picker rows an early diagnostic; Runtime checks the exact sN again.
         if arguments[1] != "new"
             && !caller_snapshot(inputs)?
                 .workspaces
@@ -1195,7 +1194,7 @@ pub(super) fn versions(inputs: &Inputs) -> Result<String, String> {
 }
 
 fn registry_command(arguments: &[OsString]) -> Result<i32, Error> {
-    use super::session_registry::{Failure as RegistryFailure, Registry, validate_id};
+    use super::session_registry::{Failure as RegistryFailure, Registry};
 
     if let [operation, rest @ ..] = arguments
         && operation == "set-aside"
@@ -1207,8 +1206,7 @@ fn registry_command(arguments: &[OsString]) -> Result<i32, Error> {
         match argument.to_str() {
             Some("--json") if !json => json = true,
             Some(value) if id.is_none() && !value.starts_with('-') => {
-                validate_id(value).map_err(|error| Error::usage(error.to_string()))?;
-                id = Some(value);
+                id = Some(persistent_operand(value)?);
             }
             _ => return Err(Error::usage(EON_USAGE)),
         }
@@ -1224,7 +1222,7 @@ fn registry_command(arguments: &[OsString]) -> Result<i32, Error> {
                     .ok_or_else(|| {
                         failure(
                             "unknown-session",
-                            format!("session registration {id} is missing"),
+                            format!("session registration ps-{id} is missing"),
                         )
                     })
             } else {
@@ -1242,7 +1240,7 @@ fn registry_command(arguments: &[OsString]) -> Result<i32, Error> {
             .iter()
             .map(|record| {
                 format!(
-                    "persistent_id={} name={}\n",
+                    "persistent_id=ps-{} name={}\n",
                     record.id,
                     record
                         .name
@@ -1259,7 +1257,7 @@ fn registry_command(arguments: &[OsString]) -> Result<i32, Error> {
 fn registry_json(records: &[super::session_registry::Registration], lookup: bool) -> String {
     let mut values: Vec<_> = records
         .iter()
-        .map(|record| serde_json::json!({"persistent_id": record.id, "name": record.name}))
+        .map(|record| serde_json::json!({"persistent_id": format!("ps-{}", record.id), "name": record.name}))
         .collect();
     let mut value = if lookup {
         values.remove(0)
@@ -1424,14 +1422,14 @@ const HELP_SECTIONS: &[(&str, &[HelpRow])] = &[
         ("quit", "Quit this window or all full-Eon windows", "[--all] [--json]"),
     ]),
     ("Sessions", &[
-        ("session", "Inspect the session", "[--id ID] [--json]"),
+        ("session", "Inspect the session", "[ps-ID] [--json]"),
         ("session ls", "List this window's sessions", "[--json]"),
-        ("session registry", "Read this user's registrations", "[ID] [--json]"),
+        ("session registry", "Read this user's registrations", "[ps-ID] [--json]"),
         ("session registry set-aside", "Move an invalid registry aside", "[--json]"),
         ("session new", "Add a session and show it", "[--name NAME] [--no-focus] [--json]"),
-        ("session switch", "Show a session", "SESSION|--id ID [--json]"),
-        ("session rename", "Name a session (empty clears it)", "[SESSION|--id ID] NAME [--json]"),
-        ("session close", "Stop a session's terminals and remove it", "SESSION|--id ID [--json]"),
+        ("session switch", "Show a session", "SESSION [--json]"),
+        ("session rename", "Name a session (empty clears it)", "[SESSION] NAME [--json]"),
+        ("session close", "Stop a session's terminals and remove it", "SESSION [--json]"),
         (
             "events", "Subscribe to this window's events",
             "[--json]
@@ -1530,12 +1528,11 @@ or adds a new tab in DIR when recovering live terminals.
 --no-anima skips startup animation. Give an exact first command after --.
 Example: eon run -- eon-nu -c 'print hello'"),
     (&["window", "window attach", "window reload", "window stop"],
-        "Window IDs: default, a generation's hex ID, an independent window's ID,
-or any unique prefix of 4+ characters. Pass --window ID before any -- on
-session commands. An independent window uses the same selection as attach.
-default selects this build's running window or the only running window in
-the default namespace. Pick an ID if several older ones run. Attach defaults to
-default. Alt+Shift+D detaches. Closing the window or eon quit stops its runs."),
+        "Window IDs: w-HEX for an independent window, w-g1-HEX for a lifetime in
+the default namespace, or w-default for the preferred default. Use at least
+four hex digits for a unique prefix. Place --window ID before any --.
+Attach defaults to w-default. Alt+Shift+D detaches. Closing the window or
+running eon quit stops its terminals."),
     (&["window ls"], "window ls shows IDs, names, versions, start times, live terminal counts and
 whether the window is compatible or not. Example: eon window ls --json"),
     (&["window stop"], "Use previous for windows started by another build or all for every window.
@@ -1547,8 +1544,7 @@ full-Eon window and reports refusals for unidentified peers."),
     (&["events"], "Repeat filters for OR within a flag and AND across flags. --after resumes
 after STREAM:SEQ or takes a fresh snapshot."),
     (&["session", "session switch", "session rename", "session close"],
-        "SESSION is a session ID (s1, s2, ...) or exact name. With --id, use the full
-persistent_id of a member of the selected window."),
+        "SESSION accepts sN, a full ps- ID, or name:NAME."),
     (&["session registry"], "The host registry is readable without a window and says nothing about liveness."),
     (&["session registry set-aside"], "An invalid registry moves aside unchanged. A valid or absent one is left alone."),
     (&["session new"], "--no-focus keeps the shown session. The reply gives the local ID in created
@@ -1979,7 +1975,9 @@ fn control(
                 (
                     item.id.as_str(),
                     item.name.as_deref(),
-                    item.persistent_id.as_deref(),
+                    item.persistent_id
+                        .as_deref()
+                        .and_then(eon_workspace_protocol::ids::persistent_session),
                 )
             }),
             workspace,
@@ -2197,7 +2195,7 @@ pub(crate) fn send_control(
                     "generation {generation}\ncreated_build {}\nactive_build {}\nwindow {}\nsession {}\n{}{}{}{}",
                     snapshot.created_build,
                     snapshot.active_build,
-                    resolved.window.as_deref().unwrap_or("default"),
+                    resolved.label,
                     snapshot.workspace,
                     caller.flatten().map_or_else(
                         String::new,
@@ -2346,7 +2344,7 @@ fn confirmed_close_target(
         return None;
     }
     Some(current.persistent_id.as_ref().map_or_else(
-        || SessionTarget::Selector(current.id.clone()),
+        || SessionTarget::LocalId(current.id.clone()),
         |id| SessionTarget::PersistentId(id.clone()),
     ))
 }
@@ -2402,9 +2400,9 @@ fn send_terminal(inputs: &Inputs, send: PaneSend, target: WorkspaceTarget) -> Re
     }
     let action = |input, expected_terminal| Action::SendTerminal {
         target: if send.target == "focused" {
-            eon_workspace_protocol::v51::SendTarget::Focused { expected_terminal }
+            eon_workspace_protocol::v52::SendTarget::Focused { expected_terminal }
         } else {
-            eon_workspace_protocol::v51::SendTarget::Id(send.target.clone())
+            eon_workspace_protocol::v52::SendTarget::Id(send.target.clone())
         },
         input,
         force: send.force,
@@ -2661,7 +2659,7 @@ fn close_question(
     let Some(target_label) = close_target_label(action) else {
         return Ok(None);
     };
-    let tab_terminals = |tab: &eon_workspace_protocol::v51::Tab| -> Vec<(String, String)> {
+    let tab_terminals = |tab: &eon_workspace_protocol::v52::Tab| -> Vec<(String, String)> {
         tab.panes()
             .map(|pane| (pane.session.clone(), pane.label.clone()))
             .chain(tab.popups.iter().map(|popup| {
@@ -3509,15 +3507,17 @@ fn parse_close_arguments(arguments: &[OsString]) -> Result<Option<(Action, bool,
         return Err(Error::usage(EON_USAGE));
     };
     let action = if kind == "tab" {
-        Action::Workspace(WorkspaceAction::CloseTab { tab: target.into() })
+        Action::Workspace(WorkspaceAction::CloseTab {
+            tab: local_operand(target, "t", "tN")?,
+        })
     } else if kind == "column" {
         Action::CloseColumn {
-            pane: target.into(),
+            pane: local_operand(target, "p", "pN")?,
             consent: None,
         }
     } else {
         Action::ClosePane {
-            pane: target.into(),
+            pane: local_operand(target, "p", "pN")?,
         }
     };
     Ok(Some((action, json, yes)))
@@ -3573,22 +3573,22 @@ fn parse_control_arguments(arguments: &[OsString]) -> Result<(Action, bool), Err
         ["unlock"] => Action::InputLock(InputLock::Unlock),
         ["session"] | ["session", "ls"] => Action::Workspace(WorkspaceAction::Inspect),
         ["tab", "create"] => Action::Workspace(WorkspaceAction::CreateTab),
-        ["tab", "switch", tab] if tab_number(tab).is_some() => {
-            Action::Workspace(WorkspaceAction::FocusId((*tab).into()))
+        ["tab", "switch", tab] => {
+            Action::Workspace(WorkspaceAction::FocusId(local_operand(tab, "t", "tN")?))
         }
         ["tab", "move", "left"] => Action::Workspace(WorkspaceAction::Move(Direction::Left)),
         ["tab", "move", "right"] => Action::Workspace(WorkspaceAction::Move(Direction::Right)),
         ["pane", "read", target] => Action::ReadTerminal {
-            target: (*target).into(),
+            target: local_operand(target, "pu", "pN or uN")?,
         },
         ["pane", "history", target] if *target != "--edit" => Action::ReadTerminalHistory {
-            target: (*target).into(),
+            target: local_operand(target, "pu", "pN or uN")?,
         },
         ["pane", "history", target, "--edit"] | ["pane", "history", "--edit", target]
             if *target != "--edit" =>
         {
             Action::EditTerminalHistory {
-                target: (*target).into(),
+                target: local_operand(target, "pu", "pN or uN")?,
             }
         }
         ["pane", "move", "up"] => Action::Workspace(WorkspaceAction::Move(Direction::Up)),
@@ -3604,7 +3604,9 @@ fn parse_control_arguments(arguments: &[OsString]) -> Result<(Action, bool), Err
                 "eon focus takes a pane or popup; switch to tab {tab} with `eon tab switch {tab}`"
             )));
         }
-        ["focus", id] => Action::Workspace(WorkspaceAction::FocusId((*id).into())),
+        ["focus", id] => Action::Workspace(WorkspaceAction::FocusId(local_operand(
+            id, "pu", "pN or uN",
+        )?)),
         _ => return Err(Error::usage(EON_USAGE)),
     };
     Ok((action, json))
@@ -3646,11 +3648,11 @@ fn parse_pane_rename_arguments(arguments: &[OsString]) -> Result<(Action, bool),
         ),
         _ => return Err(Error::usage(EON_USAGE)),
     };
-    eon_workspace_protocol::v51::validate_pane_rename(name, tag)
+    eon_workspace_protocol::v52::validate_pane_rename(name, tag)
         .map_err(|error| Error::usage(error.to_string()))?;
     Ok((
         Action::RenamePane {
-            pane: pane.into(),
+            pane: local_operand(pane, "p", "pN")?,
             name: name.map(str::to_owned),
             tag: tag.map(str::to_owned),
         },
@@ -3658,9 +3660,39 @@ fn parse_pane_rename_arguments(arguments: &[OsString]) -> Result<(Action, bool),
     ))
 }
 
-/// `session new|switch|rename|close`. SESSION is a `sN` or a name, which the
-/// runtime resolves; after `--`, operands may start with `-`. Names are
-/// trimmed, as pane names are, and an empty rename clears the name.
+fn local_operand(value: &str, kinds: &str, expected: &str) -> Result<String, Error> {
+    if eon_workspace_protocol::ids::local_id(value, kinds) {
+        Ok(value.into())
+    } else {
+        Err(Error::usage(format!(
+            "invalid target {value:?}; expected {expected}"
+        )))
+    }
+}
+
+fn persistent_operand(value: &str) -> Result<&str, Error> {
+    eon_workspace_protocol::ids::persistent_session(value).ok_or_else(|| Error::usage(format!(
+        "invalid session inspection target {value:?}; expected ps- followed by 48 lowercase hex digits"
+    )))
+}
+
+pub(super) fn parse_session_target(value: &str) -> Result<SessionTarget, Error> {
+    use eon_workspace_protocol::ids;
+    if ids::local_id(value, "s") {
+        Ok(SessionTarget::LocalId(value.into()))
+    } else if ids::persistent_session(value).is_some() {
+        Ok(SessionTarget::PersistentId(value.into()))
+    } else if let Some(name) = value.strip_prefix("name:")
+        && eon_workspace_protocol::v52::validate_workspace_name(name).is_ok()
+    {
+        Ok(SessionTarget::Name(name.into()))
+    } else {
+        Err(Error::usage(format!(
+            "invalid session target {value:?}; expected sN, ps- followed by 48 lowercase hex digits, or name:NAME"
+        )))
+    }
+}
+
 fn parse_workspace_arguments(arguments: &[OsString]) -> Result<Option<(Action, bool)>, Error> {
     let [command, arguments @ ..] = arguments else {
         return Ok(None);
@@ -3677,17 +3709,10 @@ fn parse_workspace_arguments(arguments: &[OsString]) -> Result<Option<(Action, b
         {
             (operation.to_str().unwrap(), rest)
         }
-        _ if arguments
-            .iter()
-            .take_while(|argument| *argument != "--")
-            .any(|argument| argument == "--id") =>
-        {
-            ("inspect", arguments)
-        }
-        _ => return Ok(None),
+        [operation, ..] if operation == "ls" => return Ok(None),
+        _ => ("inspect", arguments),
     };
     let (mut json, mut focus, mut name, mut literal) = (false, true, None, false);
-    let mut id = None;
     let mut values = Vec::new();
     let mut rest = rest.iter();
     while let Some(argument) = rest.next() {
@@ -3706,44 +3731,40 @@ fn parse_workspace_arguments(arguments: &[OsString]) -> Result<Option<(Action, b
                         .trim(),
                 );
             }
-            "--id" if !literal && id.is_none() && operation != "new" => {
-                let value = rest
-                    .next()
-                    .and_then(|value| value.to_str())
-                    .ok_or_else(|| Error::usage(EON_USAGE))?;
-                super::session_registry::validate_id(value)
-                    .map_err(|error| Error::usage(error.to_string()))?;
-                id = Some(SessionTarget::PersistentId(value.into()));
+            "--id" if !literal => {
+                return Err(Error::usage(
+                    "unknown option \"--id\"; pass the ps-… ID as the session target",
+                ));
             }
             value if !literal && value.starts_with('-') => return Err(Error::usage(EON_USAGE)),
             _ => values.push(value),
         }
     }
-    let action = match (operation, id, values.as_slice()) {
-        ("inspect", Some(workspace), []) => WorkspaceAction::InspectWorkspace { workspace },
-        ("new", None, []) => WorkspaceAction::NewWorkspace {
+    let action = match (operation, values.as_slice()) {
+        ("inspect", []) | ("inspect", ["ls"]) => return Ok(None),
+        ("inspect", [id]) => {
+            persistent_operand(id)?;
+            WorkspaceAction::InspectWorkspace {
+                workspace: SessionTarget::PersistentId((*id).into()),
+            }
+        }
+        ("new", []) => WorkspaceAction::NewWorkspace {
             name: name.map(str::to_owned),
             focus,
         },
-        ("switch", Some(workspace), []) => WorkspaceAction::SwitchWorkspace { workspace },
-        ("switch", None, [workspace]) => WorkspaceAction::SwitchWorkspace {
-            workspace: SessionTarget::Selector((*workspace).into()),
+        ("switch", [target]) => WorkspaceAction::SwitchWorkspace {
+            workspace: parse_session_target(target)?,
         },
-        ("rename", Some(workspace), [name]) => WorkspaceAction::RenameWorkspace {
-            workspace: Some(workspace),
-            name: name.trim().into(),
-        },
-        ("rename", None, [name]) => WorkspaceAction::RenameWorkspace {
+        ("rename", [name]) => WorkspaceAction::RenameWorkspace {
             workspace: None,
             name: name.trim().into(),
         },
-        ("rename", None, [workspace, name]) => WorkspaceAction::RenameWorkspace {
-            workspace: Some(SessionTarget::Selector((*workspace).into())),
+        ("rename", [target, name]) => WorkspaceAction::RenameWorkspace {
+            workspace: Some(parse_session_target(target)?),
             name: name.trim().into(),
         },
-        ("close", Some(workspace), []) => WorkspaceAction::CloseWorkspace { workspace },
-        ("close", None, [workspace]) => WorkspaceAction::CloseWorkspace {
-            workspace: SessionTarget::Selector((*workspace).into()),
+        ("close", [target]) => WorkspaceAction::CloseWorkspace {
+            workspace: parse_session_target(target)?,
         },
         _ => return Err(Error::usage(EON_USAGE)),
     };
@@ -3775,7 +3796,7 @@ fn parse_tab_directory_arguments(arguments: &[OsString]) -> Result<Option<(Actio
         .ok_or_else(|| Error::usage("Eon tab identities must be UTF-8"))?;
     Ok(Some((
         Action::Workspace(WorkspaceAction::SetTabDirectory {
-            tab: tab.into(),
+            tab: local_operand(tab, "t", "tN")?,
             directory: directory.as_os_str().as_bytes().to_vec(),
         }),
         json,
@@ -3819,9 +3840,8 @@ fn parse_popup_show_arguments(arguments: &[OsString]) -> Result<Option<PopupShow
                 let value = words
                     .next()
                     .and_then(|word| word.to_str())
-                    .filter(|value| tab_number(value).is_some())
                     .ok_or_else(|| Error::usage(EON_USAGE))?;
-                tab = Some(value.into());
+                tab = Some(local_operand(value, "t", "tN")?);
             }
             _ if !word.starts_with('-') && entry.is_none() => entry = Some(word.into()),
             _ => return Err(Error::usage(EON_USAGE)),
@@ -3851,11 +3871,7 @@ fn parse_popup_hide_arguments(arguments: &[OsString]) -> Result<Option<(String, 
     let popup = popup
         .to_str()
         .ok_or_else(|| Error::usage("Eon popup identities must be UTF-8"))?;
-    // An option where POPUP belongs, as in `popup hide --json`, is a usage error.
-    if popup.starts_with('-') {
-        return Err(Error::usage(EON_USAGE));
-    }
-    Ok(Some((popup.into(), json)))
+    Ok(Some((local_operand(popup, "u", "uN")?, json)))
 }
 
 /// `sidebar show|hide|toggle [--json]`.
@@ -3921,9 +3937,8 @@ fn parse_files_reveal_arguments(arguments: &[OsString]) -> Result<(Action, bool)
                 let value = words
                     .next()
                     .and_then(|word| word.to_str())
-                    .filter(|value| tab_number(value).is_some())
                     .ok_or_else(|| Error::usage(EON_USAGE))?;
-                tab = Some(value.into());
+                tab = Some(local_operand(value, "t", "tN")?);
             }
             Some("--") if path.is_none() => {
                 let [operand] = words.as_slice() else {
@@ -3974,7 +3989,7 @@ fn parse_pane_create_arguments(arguments: &[OsString]) -> Result<Option<(Action,
     }
     let tab = match tabs.as_slice() {
         [] => None,
-        [Some(tab)] if tab_number(tab).is_some() => Some((*tab).to_owned()),
+        [Some(tab)] => Some(local_operand(tab, "t", "tN")?),
         _ => return Err(Error::usage(EON_USAGE)),
     };
     if json > 1 || unfocused > 1 {
@@ -4369,7 +4384,7 @@ mod tests {
     #[test]
     fn startup_notice_fails_closed_if_supervision_is_lost_while_waiting_for_peers() {
         use crate::workspace::{WorkspaceSet, tests};
-        use eon_workspace_protocol::v51::{RunningWindows, WindowEntry, WindowState};
+        use eon_workspace_protocol::v52::{RunningWindows, WindowEntry, WindowState};
         let root = crate::test_support::TempDir::new();
         let workspace = WorkspaceSet::pending(
             root.join("runtime"),
@@ -4557,7 +4572,7 @@ mod tests {
 
     #[test]
     fn column_close_refusals_show_runtimes_scope() {
-        use eon_workspace_protocol::v51::{CloseTerminal, TerminalTarget, UntrackedRun};
+        use eon_workspace_protocol::v52::{CloseTerminal, TerminalTarget, UntrackedRun};
         let mut scope = CloseScope {
             generation: "g1".into(),
             pane: "p3".into(),
@@ -4651,7 +4666,7 @@ mod tests {
         );
         assert_eq!(
             confirmed_close_target(&pending, &pending),
-            Some(SessionTarget::Selector("s1".into()))
+            Some(SessionTarget::LocalId("s1".into()))
         );
         assert_eq!(confirmed_close_target(&confirmed, &pending), None);
         let mut other = confirmed.clone();
@@ -4786,7 +4801,7 @@ mod tests {
         );
         assert!(custom("compat").is_err(), "unprefixed custom popups load");
         let failed = crate::control::failure("stop-failed", "detail");
-        let target = eon_workspace_protocol::v51::TerminalTarget {
+        let target = eon_workspace_protocol::v52::TerminalTarget {
             workspace: "s1".into(),
             tab: "t1".into(),
             id: TargetId::Pane("p1".into()),
@@ -4905,7 +4920,7 @@ mod tests {
         for text in compat_cases_tests::cases("runtime") {
             let words: Vec<&str> = text.split_whitespace().collect();
             let line: Vec<OsString> = words.iter().map(Into::into).collect();
-            let window = text.contains("--window").then(|| "default".to_owned());
+            let window = text.contains("--window").then(|| "w-default".to_owned());
             let launch = |from: usize, child: &[&str]| {
                 parse_launch_options(&line[from..]).map(|(_, rest)| rest == child)
             };
@@ -5267,10 +5282,17 @@ mod tests {
             parse_workspace_target_arguments(&args.iter().map(OsString::from).collect::<Vec<_>>())
         };
         let (args, target) = parse(&[
-            "pane", "--window", "0000abcd", "create", "--", "echo", "--window", "literal",
+            "pane",
+            "--window",
+            "w-0000abcd",
+            "create",
+            "--",
+            "echo",
+            "--window",
+            "literal",
         ])
         .unwrap();
-        assert_eq!(target.window.as_deref(), Some("0000abcd"));
+        assert_eq!(target.window.as_deref(), Some("w-0000abcd"));
         assert_eq!(
             args,
             ["pane", "create", "--", "echo", "--window", "literal"].map(OsString::from)
@@ -5279,7 +5301,7 @@ mod tests {
             matches!(parse_control_arguments(&args).unwrap().0, Action::CreatePane { argv, .. } if argv == [b"echo".to_vec(), b"--window".to_vec(), b"literal".to_vec()])
         );
         // `--window` takes window IDs and prefixes of 4+ characters (EON-C23).
-        for id in ["default", "defa", "abcd", &generation[3..]] {
+        for id in ["w-default", "w-defa", "w-abcd", &format!("w-{generation}")] {
             let (_, target) = parse(&["session", "--window", id]).unwrap();
             assert_eq!(target.window.as_deref(), Some(id));
         }
@@ -5289,7 +5311,13 @@ mod tests {
             vec!["session", "--window", "abc"],
             vec!["session", "--window", "ABCD"],
             vec!["session", "--window", generation],
-            vec!["session", "--window", "0000abcd", "--window", "0000abcd"],
+            vec![
+                "session",
+                "--window",
+                "w-0000abcd",
+                "--window",
+                "w-0000abcd",
+            ],
         ] {
             assert_eq!(parse(&args).err().unwrap().status, 2, "{args:?}");
         }
@@ -5425,7 +5453,7 @@ mod tests {
             vec!["quit", "x"],
             vec!["quit", "--all", "--all"],
             vec!["quit", "--json", "--json"],
-            vec!["quit", "--window", "12345678"],
+            vec!["quit", "--window", "w-12345678"],
         ] {
             assert_eq!(parse(&args).unwrap_err().status, 2);
         }
@@ -5772,12 +5800,20 @@ mod tests {
         );
         let (args, target) = parse_workspace_target_arguments(
             &[
-                "tab", "create", "--window", "0000abcd", "--dir", "/", "--", "hx", "--window",
+                "tab",
+                "create",
+                "--window",
+                "w-0000abcd",
+                "--dir",
+                "/",
+                "--",
+                "hx",
+                "--window",
             ]
             .map(OsString::from),
         )
         .unwrap();
-        assert_eq!(target.window.as_deref(), Some("0000abcd"));
+        assert_eq!(target.window.as_deref(), Some("w-0000abcd"));
         assert_eq!(
             parse_control_arguments(&args).unwrap(),
             (
@@ -6079,7 +6115,7 @@ mod tests {
     fn reveal_parser_refuses_ambiguous_or_unrepresentable_requests() {
         let long_path = format!(
             "/{}",
-            "x".repeat(eon_workspace_protocol::v51::MAX_DIRECTORY_BYTES)
+            "x".repeat(eon_workspace_protocol::v52::MAX_DIRECTORY_BYTES)
         );
         for words in [
             &["files", "reveal"][..],
@@ -6106,6 +6142,51 @@ mod tests {
             OsString::from_vec(b"/non-utf-8-\xff".to_vec()),
         ];
         assert_eq!(parse_control_arguments(&arguments).unwrap_err().status, 2);
+    }
+
+    #[test]
+    fn session_operands_round_trip_by_kind() {
+        let persistent = "ps-0123456789abcdef0123456789abcdef0123456789abcdef";
+        let parse = |words: &[&str]| {
+            let args: Vec<OsString> = words.iter().map(Into::into).collect();
+            parse_workspace_arguments(&args)
+        };
+        for operation in ["switch", "rename", "close"] {
+            for target in ["s1", persistent, "name:s2", "name:--window"] {
+                let mut args = vec!["session", operation, "--json", "--", target];
+                if operation == "rename" {
+                    args.push("new name");
+                }
+                assert!(parse(&args).unwrap().unwrap().1, "{args:?}");
+            }
+            for target in [
+                "p1",
+                "s01",
+                "S1",
+                "s18446744073709551616",
+                &persistent[3..],
+                "plain",
+            ] {
+                let mut args = vec!["session", operation, "--", target];
+                if operation == "rename" {
+                    args.push("new name");
+                }
+                assert_eq!(parse(&args).unwrap_err().status, 2, "{args:?}");
+            }
+        }
+        assert!(
+            parse(&["session", persistent, "--json"])
+                .unwrap()
+                .unwrap()
+                .1
+        );
+        for args in [
+            &["session", "s1"][..],
+            &["session", "name:s1"],
+            &["session", "--id", &persistent[3..], "--json"],
+        ] {
+            assert_eq!(parse(args).unwrap_err().status, 2, "{args:?}");
+        }
     }
 
     #[test]
@@ -6151,19 +6232,31 @@ mod tests {
             parse(&["focus", "u2", "--json"]).unwrap(),
             (focus("u2"), true)
         );
-        for args in [
-            &["tab", "switch"][..],
-            &["tab", "switch", "p2"],
-            &["tab", "switch", "t0"],
-            &["tab", "switch", "t02"],
-            &["tab", "switch", "s1"],
-            &["tab", "switch", "t1", "t2"],
-            &["tab", "switch", "t1", "--no-focus"],
+        for (args, message) in [
+            (&["tab", "switch"][..], EON_USAGE),
+            (
+                &["tab", "switch", "p2"],
+                "invalid target \"p2\"; expected tN",
+            ),
+            (
+                &["tab", "switch", "t0"],
+                "invalid target \"t0\"; expected tN",
+            ),
+            (
+                &["tab", "switch", "t02"],
+                "invalid target \"t02\"; expected tN",
+            ),
+            (
+                &["tab", "switch", "s1"],
+                "invalid target \"s1\"; expected tN",
+            ),
+            (&["tab", "switch", "t1", "t2"], EON_USAGE),
+            (&["tab", "switch", "t1", "--no-focus"], EON_USAGE),
         ] {
             let error = parse(args).unwrap_err();
             assert_eq!(
-                (error.status, error.message),
-                (2, EON_USAGE.into()),
+                (error.status, error.message.as_str()),
+                (2, message),
                 "{args:?}"
             );
         }
@@ -6234,8 +6327,26 @@ mod tests {
         ] {
             let error = parse(args).unwrap_err();
             assert_eq!(
-                (error.status, error.message),
-                (2, EON_USAGE.into()),
+                (error.status, error.message.as_str()),
+                (2, EON_USAGE),
+                "{args:?}"
+            );
+        }
+        for (args, message) in [
+            (["tab", "close", "p1"], "invalid target \"p1\"; expected tN"),
+            (
+                ["pane", "close", "t1"],
+                "invalid target \"t1\"; expected pN",
+            ),
+            (
+                ["column", "close", "u1"],
+                "invalid target \"u1\"; expected pN",
+            ),
+        ] {
+            let error = parse(&args).unwrap_err();
+            assert_eq!(
+                (error.status, error.message.as_str()),
+                (2, message),
                 "{args:?}"
             );
         }
@@ -6257,14 +6368,14 @@ mod tests {
             assert_eq!(parse_close_arguments(&arguments).unwrap(), None, "{args:?}");
             let error = parse_control_arguments(&arguments).unwrap_err();
             assert_eq!(
-                (error.status, error.message),
-                (2, EON_USAGE.into()),
+                (error.status, error.message.as_str()),
+                (2, EON_USAGE),
                 "{args:?}"
             );
         }
         // Target flags are taken before the close parser sees its action.
         let (arguments, _) = parse_workspace_target_arguments(
-            &["tab", "--window", "0000abcd", "close", "t2", "--yes"].map(OsString::from),
+            &["tab", "--window", "w-0000abcd", "close", "t2", "--yes"].map(OsString::from),
         )
         .unwrap();
         assert_eq!(
@@ -6279,7 +6390,7 @@ mod tests {
 
     #[test]
     fn close_question_is_target_scoped_and_conservative() {
-        use eon_workspace_protocol::v51::{
+        use eon_workspace_protocol::v52::{
             BusyTerminal, BusyTerminals, Column, Pane, Popup, PopupEntry, PopupGeometry, PopupKey,
             Sidebar, Tab, TargetId, TerminalTarget,
         };
@@ -6538,7 +6649,7 @@ mod tests {
 
     #[test]
     fn close_question_combines_busy_and_final_warnings_once() {
-        use eon_workspace_protocol::v51::{
+        use eon_workspace_protocol::v52::{
             BusyTerminal, BusyTerminals, Column, Pane, Popup, PopupEntry, PopupGeometry, PopupKey,
             Sidebar, Tab, TargetId, TerminalTarget,
         };
@@ -6832,7 +6943,7 @@ mod tests {
     /// key's spelling parses back to it.
     #[test]
     fn parse_terminal_key_grammar_and_spelling_round_trip() {
-        use eon_workspace_protocol::v51::{ALT, CTRL, SUPER};
+        use eon_workspace_protocol::v52::{ALT, CTRL, SUPER};
         let key = |modifiers, key: &str| {
             Ok(TerminalKey {
                 modifiers,
@@ -7026,7 +7137,7 @@ mod tests {
         assert_eq!(
             parse(&["session", "rename", "s2", "  "]).map_err(|_| ()),
             workspace(WorkspaceAction::RenameWorkspace {
-                workspace: Some(SessionTarget::Selector("s2".into())),
+                workspace: Some(SessionTarget::LocalId("s2".into())),
                 name: String::new(),
             })
         );
@@ -7054,12 +7165,12 @@ mod tests {
         };
         assert_eq!(parse(&["keys"]).unwrap().0, Some(false));
         assert_eq!(parse(&["keys", "--json"]).unwrap().0, Some(true));
-        let (json, target) = parse(&["--window", "abcd", "keys", "--json"]).unwrap();
+        let (json, target) = parse(&["--window", "w-abcd", "keys", "--json"]).unwrap();
         assert_eq!(json, Some(true));
-        assert_eq!(target.window.as_deref(), Some("abcd"));
-        let (json, target) = parse(&["keys", "--window", "abcd", "--json"]).unwrap();
+        assert_eq!(target.window.as_deref(), Some("w-abcd"));
+        let (json, target) = parse(&["keys", "--window", "w-abcd", "--json"]).unwrap();
         assert_eq!(json, Some(true));
-        assert_eq!(target.window.as_deref(), Some("abcd"));
+        assert_eq!(target.window.as_deref(), Some("w-abcd"));
         assert_eq!(parse(&["session"]).unwrap().0, None);
 
         for bad in [

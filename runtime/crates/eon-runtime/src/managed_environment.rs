@@ -23,7 +23,7 @@ use eon_workspace_protocol::shortcuts::{
     PopupPolicy, RELEASE_CHOICES, ReleasedShortcuts, config_chord, popup_policy,
     validate_input_lock,
 };
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     ALT, CTRL, MAX_ENTER_DELAY_MS, MAX_ENTRIES, MAX_ENTRY_ID_BYTES, MAX_LABEL_BYTES,
     MAX_QUOTA_SCOPE_BYTES, PopupGeometry, PopupKey, SHIFT, SUPER, Shortcut,
 };
@@ -1514,9 +1514,9 @@ pub(crate) fn prepare_edit(
     live: Option<&Path>,
     available: bool,
     log: Option<&DiagnosticLog>,
-) -> Result<super::editor::EditCommand, eon_workspace_protocol::v51::Failure> {
+) -> Result<super::editor::EditCommand, eon_workspace_protocol::v52::Failure> {
     use super::editor::{self, EditCommand, ListenerKind};
-    let command_error = |detail| eon_workspace_protocol::v51::Failure {
+    let command_error = |detail| eon_workspace_protocol::v52::Failure {
         code: "edit-command".into(),
         detail,
     };

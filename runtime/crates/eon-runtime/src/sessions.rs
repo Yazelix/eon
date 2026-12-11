@@ -9,7 +9,7 @@ use super::{
         validate_private_directory,
     },
 };
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     Failure, MAX_HISTORY_TEXT_BYTES, MAX_PASTE_BYTES, MAX_SESSIONS, MAX_TERMINAL_METADATA_BYTES,
     MAX_TERMINAL_TEXT_BYTES,
 };
@@ -2075,8 +2075,8 @@ pub(super) fn validate_carried_lease(
 }
 
 impl RunningSession {
-    pub(super) fn inventory(&self) -> eon_workspace_protocol::v51::TerminalInventory {
-        eon_workspace_protocol::v51::TerminalInventory {
+    pub(super) fn inventory(&self) -> eon_workspace_protocol::v52::TerminalInventory {
+        eon_workspace_protocol::v52::TerminalInventory {
             terminal: self.id.clone(),
             run: self.identity.run_id.clone(),
             origin_build: self.origin_build.clone(),
@@ -5985,7 +5985,7 @@ pub(crate) mod tests {
         let (mut session, peer, tombstone) =
             tombstoned_session(&root, 1, TerminationReason::NaturalExit);
         let key = || LeaseInput::key(orbs::PhysicalKey::ARROW_LEFT, orbs::Modifiers::SHIFT);
-        let expect = |failure: eon_workspace_protocol::v51::Failure, code, detail, uncertain| {
+        let expect = |failure: eon_workspace_protocol::v52::Failure, code, detail, uncertain| {
             assert_eq!(failure.code, code, "{failure:?}");
             assert!(failure.detail.ends_with(detail), "{failure:?}");
             assert_eq!(
@@ -6741,7 +6741,7 @@ pub(crate) mod tests {
     #[test]
     fn recovery_refuses_more_than_256_live_runs_before_leasing() {
         use crate::workspace::{Session, WorkspaceSet, tests::catalog};
-        use eon_workspace_protocol::v51::{MAX_SESSIONS, Response, encode_response};
+        use eon_workspace_protocol::v52::{MAX_SESSIONS, Response, encode_response};
 
         // 257 listeners plus 256 leased socket pairs need ~770 FDs; macOS defaults to 256.
         let mut limit = getrlimit(Resource::Nofile);

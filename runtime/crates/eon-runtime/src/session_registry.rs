@@ -79,19 +79,19 @@ pub(super) struct Failure {
 }
 
 impl Failure {
-    pub(super) fn into_control(self) -> eon_workspace_protocol::v51::Failure {
-        self.bounded(eon_workspace_protocol::v51::MAX_DETAIL_BYTES)
+    pub(super) fn into_control(self) -> eon_workspace_protocol::v52::Failure {
+        self.bounded(eon_workspace_protocol::v52::MAX_DETAIL_BYTES)
     }
 
     /// The control failure with its detail cut to `bound` bytes, keeping `tail()`.
-    pub(super) fn bounded(self, bound: usize) -> eon_workspace_protocol::v51::Failure {
+    pub(super) fn bounded(self, bound: usize) -> eon_workspace_protocol::v52::Failure {
         let mut detail = self.to_string();
         if detail.len() > bound {
             let tail = format!("...{}", self.tail());
             detail.truncate(detail.floor_char_boundary(bound - tail.len()));
             detail.push_str(&tail);
         }
-        eon_workspace_protocol::v51::Failure {
+        eon_workspace_protocol::v52::Failure {
             code: if self.publication == Publication::Uncertain {
                 "registry-uncertain"
             } else if self.busy {
@@ -142,10 +142,9 @@ impl Failure {
 
     /// What the bound in `bounded` keeps.
     fn tail(&self) -> String {
-        let mut tail = self
-            .reserved_id
-            .as_ref()
-            .map_or_else(String::new, |id| format!("; reserved persistent_id={id}"));
+        let mut tail = self.reserved_id.as_ref().map_or_else(String::new, |id| {
+            format!("; reserved persistent_id=ps-{id}")
+        });
         if self.hint {
             tail.push_str(SET_ASIDE_HINT);
         }
@@ -1089,7 +1088,7 @@ pub(super) fn validate_id(id: &str) -> Result<(), Failure> {
 
 fn validate_name(name: Option<&str>) -> Result<(), Failure> {
     if let Some(name) = name {
-        eon_workspace_protocol::v51::validate_workspace_name(name)
+        eon_workspace_protocol::v52::validate_workspace_name(name)
             .map_err(|error| Failure::new(error.to_string()))?;
     }
     Ok(())

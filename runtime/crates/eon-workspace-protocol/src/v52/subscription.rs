@@ -12,16 +12,16 @@ use std::collections::HashSet;
 
 use super::{
     Attention, AttentionState, BusyTerminal, Decoder, Encoder, Error, FAILURE, Failure,
-    MAX_COLUMNS, MAX_ID_BYTES, MAX_PANE_LABEL_BYTES, MAX_SESSIONS, MAX_TABS,
-    MAX_WORKSPACE_NAME_BYTES, MAX_WORKSPACES, Pane, Popup, Result, Tab, TabRef, TerminalTarget,
-    WorkspaceInfo, assemble_tab, decode_attention, decode_busy_terminal, decode_caller,
-    decode_failure, decode_layout, decode_pane, decode_popup, decode_state, decode_target,
-    decode_wire_tab, encode_attention, encode_busy_terminal, encode_caller, encode_failure,
+    MAX_COLUMNS, MAX_ID_BYTES, MAX_PANE_LABEL_BYTES, MAX_SESSIONS, MAX_TABS, MAX_WORKSPACES, Pane,
+    Popup, Result, Tab, TabRef, TerminalTarget, WorkspaceInfo, WorkspaceTarget, assemble_tab,
+    decode_attention, decode_busy_terminal, decode_caller, decode_failure, decode_layout,
+    decode_pane, decode_popup, decode_state, decode_target, decode_wire_tab,
+    decode_workspace_target, encode_attention, encode_busy_terminal, encode_caller, encode_failure,
     encode_layout, encode_pane, encode_popup, encode_state, encode_target, encode_wire_tab,
-    entry_id, frame, generation_identity, identity, queued, unframe, validate_attention,
-    validate_busy_terminal, validate_columns, validate_pane_label, validate_surface_payload,
-    validate_tabs, validate_target, validate_window_id, validate_workspace_id,
-    validate_workspace_info, validate_workspace_name,
+    encode_workspace_target, entry_id, frame, generation_identity, identity, queued, typed_id,
+    unframe, validate_attention, validate_busy_terminal, validate_columns, validate_pane_label,
+    validate_surface_payload, validate_tabs, validate_target, validate_window_id,
+    validate_workspace_id, validate_workspace_info, validate_workspace_target,
 };
 
 wire_tags!(WorkspaceChange: Created = 0, Renamed = 1, Closed = 2, Shown = 3,
@@ -72,8 +72,8 @@ const EVENT_KINDS: [EventKind; 7] = [
 /// distinct.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
-    /// `sN` ids or names, which the Runtime resolves once (EON-C33).
-    pub workspaces: Vec<String>,
+    /// Typed session targets, which Runtime resolves once (EON-C33).
+    pub workspaces: Vec<WorkspaceTarget>,
     pub tabs: Vec<String>,
     /// Pane ids or popup instances, followed by their terminal.
     pub targets: Vec<String>,
@@ -312,19 +312,19 @@ pub(super) fn validate_subscribe(filter: &Filter, after: Option<&Resume>) -> Res
         return invalid("workspace filter");
     }
     for workspace in &filter.workspaces {
-        validate_workspace_name(workspace)?;
+        validate_workspace_target(workspace)?;
     }
     if filter.tabs.len() > MAX_FILTER_TABS || !distinct(&filter.tabs) {
         return invalid("tab filter");
     }
     for tab in &filter.tabs {
-        identity("tab filter", tab)?;
+        typed_id("tab filter", tab, "t")?;
     }
     if filter.targets.len() > MAX_FILTER_TARGETS || !distinct(&filter.targets) {
         return invalid("target filter");
     }
     for target in &filter.targets {
-        identity("target filter", target)?;
+        typed_id("target filter", target, "pu")?;
     }
     if !distinct(&filter.kinds) {
         return invalid("kind filter");
@@ -342,9 +342,9 @@ pub(super) fn validate_subscribe(filter: &Filter, after: Option<&Resume>) -> Res
 /// count and its entries, then an optional stream and `u64` seq.
 pub(super) fn encode_subscribe(encoder: &mut Encoder, filter: &Filter, after: Option<&Resume>) {
     encoder.byte(SUBSCRIBE);
-    for values in [&filter.workspaces, &filter.tabs, &filter.targets] {
-        encoder.strings(values);
-    }
+    encoder.items(&filter.workspaces, encode_workspace_target);
+    encoder.strings(&filter.tabs);
+    encoder.strings(&filter.targets);
     encoder.items(&filter.kinds, |encoder, kind| {
         encoder.byte(kind_tag(*kind));
     });
@@ -361,12 +361,7 @@ pub(super) fn decode_subscribe(decoder: &mut Decoder<'_>) -> Result<(Filter, Opt
     let strings = |decoder: &mut Decoder<'_>, field, count, length| {
         decoder.items(field, count, |decoder| decoder.string(field, length))
     };
-    let workspaces = strings(
-        decoder,
-        "workspace filter",
-        MAX_WORKSPACES,
-        MAX_WORKSPACE_NAME_BYTES,
-    )?;
+    let workspaces = decoder.items("workspace filter", MAX_WORKSPACES, decode_workspace_target)?;
     let tabs = strings(decoder, "tab filter", MAX_FILTER_TABS, MAX_ID_BYTES)?;
     let targets = strings(decoder, "target filter", MAX_FILTER_TARGETS, MAX_ID_BYTES)?;
     let kinds = decoder.items("kind filter", EVENT_KINDS.len(), decode_event_kind)?;
@@ -418,7 +413,7 @@ fn validate_workspace_entry(entry: &WorkspaceEntry) -> Result<()> {
             field: "workspace recency",
         });
     }
-    identity("active tab", &entry.active_tab)
+    typed_id("active tab", &entry.active_tab, "t")
 }
 
 fn validate_queue(queue: &[QueueItem]) -> Result<()> {
@@ -429,8 +424,8 @@ fn validate_queue(queue: &[QueueItem]) -> Result<()> {
     }
     for item in queue {
         validate_workspace_id(&item.workspace)?;
-        identity("queue tab", &item.tab)?;
-        identity("queue target", &item.target)?;
+        typed_id("queue tab", &item.tab, "t")?;
+        typed_id("queue target", &item.target, "pu")?;
         if !queued(item.state) {
             return Err(Error::InvalidSnapshot {
                 field: "attention queue",
@@ -607,7 +602,7 @@ fn validate_order(change: TabChange, tab: &str, tabs: Option<&Vec<String>>) -> R
         return invalid;
     }
     for id in tabs {
-        identity("tab order", id)?;
+        typed_id("tab order", id, "t")?;
     }
     if tabs.iter().any(|id| id == tab) == (change == TabChange::Closed) {
         return invalid;
@@ -616,13 +611,13 @@ fn validate_order(change: TabChange, tab: &str, tabs: Option<&Vec<String>>) -> R
 }
 
 fn validate_pane(pane: &Pane) -> Result<()> {
-    identity("surface id", &pane.id)?;
+    typed_id("surface id", &pane.id, "p")?;
     validate_surface_payload(&pane.session, &pane.endpoint, pane.attention.as_ref())?;
     validate_pane_label(pane)
 }
 
 fn validate_popup(popup: &Popup) -> Result<()> {
-    identity("surface id", &popup.id)?;
+    typed_id("surface id", &popup.id, "u")?;
     entry_id(&popup.entry)?;
     validate_surface_payload(&popup.session, &popup.endpoint, popup.attention.as_ref())
 }
@@ -649,7 +644,7 @@ fn validate_column_order(
             return invalid("expanded pane");
         }
         for id in &column.panes {
-            identity("column pane", id)?;
+            typed_id("column pane", id, "p")?;
             if !panes.insert(id.as_str()) {
                 return invalid("column pane");
             }
@@ -717,7 +712,7 @@ fn validate_change(change: &Change) -> Result<()> {
             columns,
         } => {
             validate_workspace_id(workspace)?;
-            identity("tab id", tab)?;
+            typed_id("tab id", tab, "t")?;
             validate_pane(pane)?;
             validate_column_order(*change, &pane.id, *column, *expanded, columns)
         }
@@ -728,7 +723,7 @@ fn validate_change(change: &Change) -> Result<()> {
             ..
         } => {
             validate_workspace_id(workspace)?;
-            identity("tab id", tab)?;
+            typed_id("tab id", tab, "t")?;
             validate_popup(popup)
         }
         Change::Attention {
@@ -977,7 +972,7 @@ pub fn encode_subscription_message(message: &SubscriptionMessage) -> Result<Vec<
         SubscriptionMessage::End(end) => {
             match end {
                 End::Ended { generation } => {
-                    identity("generation", generation)?;
+                    generation_identity("generation", generation)?;
                     payload.byte(0);
                     payload.string(generation);
                 }
@@ -1005,7 +1000,7 @@ pub fn decode_subscription_message(bytes: &[u8]) -> Result<SubscriptionMessage> 
                 stream: decoder.string("stream", MAX_ID_BYTES)?,
                 seq: decoder.u64()?,
                 generation: decoder.string("generation", 35)?,
-                window: decoder.optional_id("window id")?,
+                window: decoder.optional_string("window id", 10)?,
                 caller: decode_caller(&mut decoder)?,
                 snapshot: decoder.optional("snapshot", decode_snapshot)?,
             };
@@ -1053,7 +1048,7 @@ pub fn decode_subscription_message(bytes: &[u8]) -> Result<SubscriptionMessage> 
         END => SubscriptionMessage::End(match decoder.byte()? {
             0 => {
                 let generation = decoder.string("generation", MAX_ID_BYTES)?;
-                identity("generation", &generation)?;
+                generation_identity("generation", &generation)?;
                 End::Ended { generation }
             }
             1 => End::TargetsGone,
@@ -1077,8 +1072,8 @@ pub fn decode_subscription_message(bytes: &[u8]) -> Result<SubscriptionMessage> 
 pub(super) mod tests {
     use super::super::tests::assert_wire_tags;
     use super::super::tests::{
-        hex, maximal_attention, maximal_pane, maximal_workspace_info, padded_name, pane, popup,
-        round_trip,
+        hex, largest_local, maximal_attention, maximal_pane, maximal_workspace_info, padded_name,
+        pane, popup, round_trip,
     };
     use super::super::{
         Action, AttentionKind, AttentionRecord, BusyTerminal, Column, HEADER_BYTES, MAX_APP_BYTES,
@@ -1144,7 +1139,7 @@ pub(super) mod tests {
         WorkspaceEntry {
             workspace: WorkspaceInfo {
                 id: id.into(),
-                persistent_id: Some(persistent_id.into()),
+                persistent_id: Some(format!("ps-{persistent_id}")),
                 registration_error: None,
                 name: None,
                 tab_count: 1,
@@ -1240,12 +1235,12 @@ pub(super) mod tests {
     }
 
     /// One sample per message form and change name.
-    pub(in crate::v51) fn samples() -> Vec<SubscriptionMessage> {
+    pub(in crate::v52) fn samples() -> Vec<SubscriptionMessage> {
         let mut samples = vec![
             subscribed(None),
             subscribed(Some(window_snapshot())),
             SubscriptionMessage::Subscribed(Subscribed {
-                window: Some("0123abcd".into()),
+                window: Some("w-0123abcd".into()),
                 caller: Some(target("s1", "t1", TargetId::Pane("p1".into()))),
                 ..match subscribed(None) {
                     SubscriptionMessage::Subscribed(subscribed) => subscribed,
@@ -1255,7 +1250,7 @@ pub(super) mod tests {
             carried_tabs("s1", vec![tab("t1", &["p1", "p2"]), tab("t2", &["p3"])]),
             gap_message(90, window_snapshot()),
             SubscriptionMessage::End(End::Ended {
-                generation: "g1".into(),
+                generation: "g1-00000000000000000000000000000001".into(),
             }),
             SubscriptionMessage::End(End::TargetsGone),
             SubscriptionMessage::End(End::TooSlow),
@@ -1363,7 +1358,10 @@ pub(super) mod tests {
     #[test]
     fn subscribe_requests_round_trip_and_reject_forged_filters() {
         let filter = Filter {
-            workspaces: vec!["s2".into(), "notes 🦀".into()],
+            workspaces: vec![
+                WorkspaceTarget::LocalId("s2".into()),
+                WorkspaceTarget::Name("notes 🦀".into()),
+            ],
             tabs: vec!["t1".into()],
             targets: vec!["p1".into(), "u1".into()],
             kinds: vec![EventKind::Attention, EventKind::Busy],
@@ -1385,10 +1383,14 @@ pub(super) mod tests {
             assert_eq!(decode_request(&bytes).unwrap(), request);
         }
         // Every bound and identity rule holds on both sides.
-        let too_many = |n: usize, prefix: &str| (0..n).map(|i| format!("{prefix}{i}")).collect();
+        let too_many =
+            |n: usize, prefix: &str| (0..n).map(|i| format!("{prefix}{i}")).collect::<Vec<_>>();
         let invalid = [
             Filter {
-                workspaces: too_many(MAX_WORKSPACES + 1, "w"),
+                workspaces: too_many(MAX_WORKSPACES + 1, "w")
+                    .into_iter()
+                    .map(WorkspaceTarget::Name)
+                    .collect(),
                 ..Filter::default()
             },
             Filter {
@@ -1400,11 +1402,11 @@ pub(super) mod tests {
                 ..Filter::default()
             },
             Filter {
-                workspaces: vec!["s1".into(), "s1".into()],
+                workspaces: vec![WorkspaceTarget::LocalId("s1".into()); 2],
                 ..Filter::default()
             },
             Filter {
-                workspaces: vec!["bad\nname".into()],
+                workspaces: vec![WorkspaceTarget::Name("bad\nname".into())],
                 ..Filter::default()
             },
             Filter {
@@ -1504,7 +1506,7 @@ pub(super) mod tests {
         assert!(super::super::decode_response(&bytes).is_err());
         let ended =
             super::super::encode_response(&super::super::Response::Ended(super::super::Ended {
-                generation: "g1".into(),
+                generation: "g1-00000000000000000000000000000001".into(),
             }))
             .unwrap();
         assert!(decode_subscription_message(&ended).is_err());
@@ -1512,7 +1514,7 @@ pub(super) mod tests {
 
     #[test]
     fn registration_events_require_the_state_they_claim_on_both_sides() {
-        let mut registered = entry("s1", "confirmed", 0);
+        let mut registered = entry("s1", &"a".repeat(48), 0);
         registered.workspace.persistent_id = None;
         for message in [
             event(Change::Workspace {
@@ -1521,7 +1523,7 @@ pub(super) mod tests {
             }),
             event(Change::Workspace {
                 change: WorkspaceChange::RegistrationFailed,
-                workspace: entry("s1", "confirmed", 0),
+                workspace: entry("s1", &"a".repeat(48), 0),
             }),
         ] {
             assert_rejected(&message);
@@ -1550,19 +1552,17 @@ pub(super) mod tests {
                 message
             );
         }
-        for length in [MAX_ID_BYTES, MAX_ID_BYTES + 1] {
-            snapshot.workspaces[0].workspace.persistent_id = Some("a".repeat(length));
+        for length in [48, 49] {
+            snapshot.workspaces[0].workspace.persistent_id =
+                Some(format!("ps-{}", "a".repeat(length)));
             let message = event(Change::Workspace {
                 change: WorkspaceChange::Registered,
                 workspace: snapshot.workspaces[0].clone(),
             });
-            assert_eq!(
-                encode_subscription_message(&message).is_ok(),
-                length == MAX_ID_BYTES
-            );
+            assert_eq!(encode_subscription_message(&message).is_ok(), length == 48);
             assert_eq!(
                 decode_subscription_message(&forge(&message)).is_ok(),
-                length == MAX_ID_BYTES
+                length == 48
             );
         }
         snapshot.workspaces[0].workspace.persistent_id = None;
@@ -1899,7 +1899,7 @@ pub(super) mod tests {
 
     #[test]
     fn subscription_messages_keep_their_wire_bytes() {
-        let confirmed = entry("s1", "r", 0);
+        let confirmed = entry("s1", &"a".repeat(48), 0);
         let mut failed = confirmed.clone();
         failed.workspace.persistent_id = None;
         failed.workspace.registration_error = Some(Failure {
@@ -1910,12 +1910,12 @@ pub(super) mod tests {
             (
                 WorkspaceChange::Registered,
                 confirmed,
-                "454f4e5733008a001c0000002a000000000000000004020073310101007200000100000002007431",
+                "454f4e5734008a004e0000002a0000000000000000040200733101330070732d61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616100000100000002007431",
             ),
             (
                 WorkspaceChange::RegistrationFailed,
                 failed,
-                "454f4e5733008a002e0000002a0000000000000000050200733100010d0072656769737472792d62757379040068656c64000100000002007431",
+                "454f4e5734008a002e0000002a0000000000000000050200733100010d0072656769737472792d62757379040068656c64000100000002007431",
             ),
         ] {
             let message = event(Change::Workspace { change, workspace });
@@ -1925,7 +1925,7 @@ pub(super) mod tests {
         }
         let request = subscribe(
             Filter {
-                workspaces: vec!["s2".into()],
+                workspaces: vec![WorkspaceTarget::LocalId("s2".into())],
                 tabs: vec!["t1".into()],
                 targets: vec!["p1".into()],
                 kinds: vec![EventKind::Attention],
@@ -1938,7 +1938,7 @@ pub(super) mod tests {
         );
         assert_eq!(
             hex(&encode_request(&request).unwrap()),
-            "454f4e57330001002d00000002007231002801000200733201000200743101000200703101000401000101040067312e370500000000000000"
+            "454f4e57340001002e0000000200723100280100020200733201000200743101000200703101000401000101040067312e370500000000000000"
         );
         let attention_event = event(Change::Attention {
             target: target("s1", "t1", TargetId::Pane("p1".into())),
@@ -1965,53 +1965,53 @@ pub(super) mod tests {
         for (message, expected) in [
             (
                 subscribed(None),
-                "454f4e573300880042000000100067312e313730303030303030303030302900000000000000230067312d3030303030303030303030303030303030303030303030303030303030303031000000",
+                "454f4e573400880042000000100067312e313730303030303030303030302900000000000000230067312d3030303030303030303030303030303030303030303030303030303030303031000000",
             ),
             (
                 subscribed(Some(window_snapshot())),
-                "454f4e5733008800e1000000100067312e313730303030303030303030302900000000000000230067312d303030303030303030303030303030303030303030303030303030303030303100000101000200733101300030313233343536373839616263646566303132333435363738396162636465663030303030303030303030303030303100000100000002007431010002007331020074310200703101000100230067312d3030303030303030303030303030303030303030303030303030303030303031230067312d3030303030303030303030303030303030303030303030303030303030303031",
+                "454f4e5734008800e4000000100067312e313730303030303030303030302900000000000000230067312d303030303030303030303030303030303030303030303030303030303030303100000101000200733101330070732d30313233343536373839616263646566303132333435363738396162636465663030303030303030303030303030303100000100000002007431010002007331020074310200703101000100230067312d3030303030303030303030303030303030303030303030303030303030303031230067312d3030303030303030303030303030303030303030303030303030303030303031",
             ),
             (
                 carried_tabs("s1", vec![tab("t1", &["p1"])]),
-                "454f4e5733008900350000000200733101000100010000000200743101002f00010200703100010002007031030073703103002f70310102007031000000000000",
+                "454f4e5734008900350000000200733101000100010000000200743101002f00010200703100010002007031030073703103002f70310102007031000000000000",
             ),
             (
                 attention_event,
-                "454f4e5733008a00400000002a00000000000000040200733102007431000200703102007331040102ff0600636c6175646500000900436f6e74696e75653f00000700000000000000000000",
+                "454f4e5734008a00400000002a00000000000000040200733102007431000200703102007331040102ff0600636c6175646500000900436f6e74696e75653f00000700000000000000000000",
             ),
             (
                 tab_event,
-                "454f4e5733008a00470000002a000000000000000101020073310100010000000200743201002f00010200703300010002007033030073703303002f7033010200703300000000000002000200743202007431",
+                "454f4e5734008a00470000002a000000000000000101020073310100010000000200743201002f00010200703300010002007033030073703303002f7033010200703300000000000002000200743202007431",
             ),
             (
                 pane_event,
-                "454f4e5733008a00380000002a000000000000000201020073310200743102007032030073703203002f7032010200703200000001010100020002007031020070320100",
+                "454f4e5734008a00380000002a000000000000000201020073310200743102007032030073703203002f7032010200703200000001010100020002007031020070320100",
             ),
             (
                 popup_event,
-                "454f4e5733008a00290000002a00000000000000030102007331020074310200753105006167656e74030073753103002f75310001",
+                "454f4e5734008a00290000002a00000000000000030102007331020074310200753105006167656e74030073753103002f75310001",
             ),
             (
                 busy_event,
-                "454f4e5733008a00250000002a00000000000000060200733102007431000200703102007331010107007031202076696d",
+                "454f4e5734008a00250000002a00000000000000060200733102007431000200703102007331010107007031202076696d",
             ),
             (
                 gap_message(90, window_snapshot()),
-                "454f4e5733008b00a80000005a000000000000000001000200733101300030313233343536373839616263646566303132333435363738396162636465663030303030303030303030303030303100000100000002007431010002007331020074310200703101000100230067312d3030303030303030303030303030303030303030303030303030303030303031230067312d3030303030303030303030303030303030303030303030303030303030303031",
+                "454f4e5734008b00ab0000005a000000000000000001000200733101330070732d30313233343536373839616263646566303132333435363738396162636465663030303030303030303030303030303100000100000002007431010002007331020074310200703101000100230067312d3030303030303030303030303030303030303030303030303030303030303031230067312d3030303030303030303030303030303030303030303030303030303030303031",
             ),
             (
                 SubscriptionMessage::End(End::Ended {
-                    generation: "g1".into(),
+                    generation: "g1-00000000000000000000000000000001".into(),
                 }),
-                "454f4e5733008c00050000000002006731",
+                "454f4e5734008c002600000000230067312d3030303030303030303030303030303030303030303030303030303030303031",
             ),
             (
                 SubscriptionMessage::End(End::TargetsGone),
-                "454f4e5733008c000100000001",
+                "454f4e5734008c000100000001",
             ),
             (
                 SubscriptionMessage::End(End::TooSlow),
-                "454f4e5733008c000100000002",
+                "454f4e5734008c000100000002",
             ),
         ] {
             assert_eq!(
@@ -2067,7 +2067,7 @@ pub(super) mod tests {
             + super::super::MAX_DETAIL_BYTES
             + 1
             + 2
-            + MAX_WORKSPACE_NAME_BYTES
+            + super::super::MAX_WORKSPACE_NAME_BYTES
             + 2
             + 1
             + 1
@@ -2123,7 +2123,7 @@ pub(super) mod tests {
                 })
                 .collect();
             Tab {
-                id: padded_name("t", t, MAX_ID_BYTES),
+                id: largest_local("t", t),
                 directory: vec![b'/'; MAX_DIRECTORY_BYTES],
                 pending: false,
                 selected_pane: Some(columns[0].expanded.clone()),
@@ -2158,8 +2158,8 @@ pub(super) mod tests {
         // The longest snapshot head, with the longest caller.
         let long_target = |n: usize| TerminalTarget {
             workspace: long_workspace.clone(),
-            tab: "t".repeat(MAX_ID_BYTES),
-            id: TargetId::Popup("u".repeat(MAX_ID_BYTES)),
+            tab: largest_local("t", 0),
+            id: TargetId::Popup(largest_local("u", n)),
             terminal: padded_name("s", n, MAX_ID_BYTES),
         };
         let snapshot = WindowSnapshot {
@@ -2168,14 +2168,14 @@ pub(super) mod tests {
             workspaces: (1..=MAX_WORKSPACES)
                 .map(|n| WorkspaceEntry {
                     workspace: maximal_workspace_info(n),
-                    active_tab: padded_name("t", n, MAX_ID_BYTES),
+                    active_tab: largest_local("t", n),
                 })
                 .collect(),
             attention_queue: (0..MAX_SESSIONS)
                 .map(|n| QueueItem {
                     workspace: long_workspace.clone(),
-                    tab: padded_name("t", n / per_tab, MAX_ID_BYTES),
-                    target: padded_name("p", n, MAX_ID_BYTES),
+                    tab: largest_local("t", n / per_tab),
+                    target: largest_local("p", n),
                     state: AttentionState::NeedsInput,
                 })
                 .collect(),
@@ -2194,7 +2194,7 @@ pub(super) mod tests {
                 stream: "g".repeat(MAX_ID_BYTES),
                 seq: u64::MAX,
                 generation: "g1-00000000000000000000000000000001".into(),
-                window: Some("0123abcd".into()),
+                window: Some("w-0123abcd".into()),
                 caller: Some(long_target(MAX_SESSIONS)),
                 snapshot: Some(snapshot.clone()),
             }),
@@ -2205,9 +2205,7 @@ pub(super) mod tests {
         // The largest event: one tab holding every terminal, with the
         // longest tab order.
         let tab = long_tab(0, 0, MAX_COLUMNS, MAX_SESSIONS / MAX_COLUMNS);
-        let mut order: Vec<_> = (1..MAX_TABS)
-            .map(|t| padded_name("t", t, MAX_ID_BYTES))
-            .collect();
+        let mut order: Vec<_> = (1..MAX_TABS).map(|t| largest_local("t", t)).collect();
         order.push(tab.id.clone());
         check(
             &event(Change::Tab {
@@ -2248,7 +2246,7 @@ pub(super) mod tests {
         let with_popups = |count: usize| {
             let mut tab = tab("t1", &["p1"]);
             tab.popups = (0..count)
-                .map(|n| popup(&format!("u{n}"), &format!("e{n}")))
+                .map(|n| popup(&format!("u{}", n + 1), &format!("e{n}")))
                 .collect();
             tab
         };
@@ -2273,7 +2271,7 @@ pub(super) mod tests {
     #[test]
     fn updating_has_exact_bytes_and_rejects_unknown_or_partial_endings() {
         let message = SubscriptionMessage::End(End::Updating);
-        let bytes = [0x45, 0x4f, 0x4e, 0x57, 51, 0, 140, 0, 1, 0, 0, 0, 3];
+        let bytes = [0x45, 0x4f, 0x4e, 0x57, 52, 0, 140, 0, 1, 0, 0, 0, 3];
         assert_eq!(encode_subscription_message(&message).unwrap(), bytes);
         assert_eq!(decode_subscription_message(&bytes).unwrap(), message);
         let mut unknown = bytes;

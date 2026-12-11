@@ -5,9 +5,9 @@ use super::{
         private_directory_exists,
     },
     supervisor::supervisor_lock_path,
-    windows::valid_window_id,
+    windows::{canonical_window_id, valid_window_id},
 };
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     MAX_RUNNING_WINDOWS, RunningWindows, Snapshot, WindowEntry, WindowState,
 };
 use std::{
@@ -181,13 +181,12 @@ fn complete_scan(
 }
 
 /// How text for a person names a running window: its EON-C23 name, else its
-/// window ID, else its generation.
+/// typed window ID.
 pub(super) fn window_label(entry: &WindowEntry) -> String {
     entry
         .name
         .clone()
-        .or_else(|| entry.window.clone())
-        .unwrap_or_else(|| entry.generation.clone())
+        .unwrap_or_else(|| canonical_window_id(entry.window.as_deref(), &entry.generation))
 }
 
 pub(super) fn running_notice(others: &[WindowEntry], omitted: u16) -> Option<String> {
@@ -485,7 +484,7 @@ pub(super) mod tests {
         let entry = WindowEntry {
             created_build: Some("g1-00000000000000000000000000000001".into()),
             active_build: Some("g1-00000000000000000000000000000001".into()),
-            window: Some("0a1b2c3d".into()),
+            window: Some("w-0a1b2c3d".into()),
             generation: "g1-00000000000000000000000000000001".into(),
             name: Some("refs".into()),
             started_at: None,
@@ -530,7 +529,7 @@ pub(super) mod tests {
         };
         assert_eq!(
             running_notice(&[fallback], 0).unwrap(),
-            format!("1 other Eon window is still running:\n0a1b2c3d\n{hint}")
+            format!("1 other Eon window is still running:\nw-0a1b2c3d\n{hint}")
         );
         assert_eq!(
             running_notice(&[], 2).unwrap(),
@@ -543,7 +542,7 @@ pub(super) mod tests {
         let mut entry = WindowEntry {
             created_build: None,
             active_build: None,
-            window: Some("0a1b2c3d".into()),
+            window: Some("w-0a1b2c3d".into()),
             generation: "g1-00000000000000000000000000000001".into(),
             name: Some("refs".into()),
             started_at: None,
@@ -552,9 +551,9 @@ pub(super) mod tests {
         };
         assert_eq!(window_label(&entry), "refs");
         entry.name = None;
-        assert_eq!(window_label(&entry), "0a1b2c3d");
+        assert_eq!(window_label(&entry), "w-0a1b2c3d");
         entry.window = None;
-        assert_eq!(window_label(&entry), entry.generation);
+        assert_eq!(window_label(&entry), format!("w-{}", entry.generation));
     }
 
     #[test]

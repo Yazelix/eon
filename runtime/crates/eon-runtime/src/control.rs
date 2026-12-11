@@ -9,7 +9,7 @@ pub(super) use eon_process::socket::{
     SocketIdentity, StreamSocketProbe, probe_stream_socket, socket_identity_from,
 };
 use eon_workspace_protocol::stop;
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     Action, Error as ProtocolError, Failure, HEADER_BYTES, LifecycleResponse, MAX_DETAIL_BYTES,
     Request, Response, Runtime, SendTarget, VERSION, WorkspaceAction, declared_message_len,
     declared_response_len, decode_lifecycle_response, decode_request, decode_response,
@@ -1426,7 +1426,7 @@ pub(crate) fn read_exact_before(
 
 #[cfg(test)]
 pub(crate) fn test_history(bytes: usize) -> Response {
-    use eon_workspace_protocol::v51::{Screen, TargetId, TerminalHistory, TerminalTarget};
+    use eon_workspace_protocol::v52::{Screen, TargetId, TerminalHistory, TerminalTarget};
     Response::History(TerminalHistory {
         target: TerminalTarget {
             workspace: "s1".into(),

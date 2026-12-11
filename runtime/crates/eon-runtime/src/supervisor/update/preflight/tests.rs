@@ -263,7 +263,7 @@ exec "$EON_TEST_EXE" --exact supervisor::update::preflight::tests::target_proces
     fn protected(
         &self,
     ) -> (
-        eon_workspace_protocol::v51::Snapshot,
+        eon_workspace_protocol::v52::Snapshot,
         Vec<u8>,
         Vec<(OsString, u64, u64)>,
     ) {
@@ -438,7 +438,7 @@ fn admission_and_lost_reply_leave_a_live_window_untouched() {
         wrong.with_extension("verdict"),
         TargetVerdict {
             target_build: OTHER.into(),
-            eonw: eon_workspace_protocol::v51::VERSION,
+            eonw: eon_workspace_protocol::v52::VERSION,
             update_schema: 1,
         }
         .encode()
@@ -500,7 +500,7 @@ fn admission_and_lost_reply_leave_a_live_window_untouched() {
     assert_eq!(last.refusal, None, "{last:?}");
     assert_eq!(
         last.detail,
-        format!("target EONW {}", eon_workspace_protocol::v51::VERSION)
+        format!("target EONW {}", eon_workspace_protocol::v52::VERSION)
     );
     assert_eq!(
         sockets,
@@ -685,7 +685,7 @@ fn pipe_failures_and_early_refusal_reap_the_exact_child() {
 fn commit_refuses_while_a_control_reply_is_pending_and_retries_after_drain() {
     use crate::control::{ControlResponse as CR, test_history, test_read_paced, test_send};
     use crate::generation::NamespaceLock;
-    use eon_workspace_protocol::v51::{Action, WorkspaceAction as WA, encode_response};
+    use eon_workspace_protocol::v52::{Action, WorkspaceAction as WA, encode_response};
     let mut w = Window::new();
     w.update.allow_commit = true;
     let big = test_history(1024 * 1024);

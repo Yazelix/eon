@@ -5,11 +5,11 @@
 //! `eon window stop` and `eon quit`.
 
 use super::*;
-use eon_workspace_protocol::v51::{Filter, InvokeIntent, TerminalInput, TerminalKey};
+use eon_workspace_protocol::v52::{Filter, InvokeIntent, TerminalInput, TerminalKey};
 
 /// How `--key` spells `key`, from the tables the parser reads.
 pub(super) fn cli_spelling(key: &TerminalKey) -> String {
-    use eon_workspace_protocol::v51::{ALT, CTRL, SUPER};
+    use eon_workspace_protocol::v52::{ALT, CTRL, SUPER};
     let names = [
         (SHIFT, "shift+"),
         (CTRL, "ctrl+"),
@@ -63,14 +63,14 @@ fn cli_path(action: &Action) -> CliPath {
     };
     let bytes = |bytes: &Vec<u8>| OsString::from_vec(bytes.clone());
     let target = |workspace: &SessionTarget| match workspace {
-        SessionTarget::Selector(selector) => words(&["--", selector]),
-        SessionTarget::PersistentId(id) => words(&["--id", id]),
+        SessionTarget::Name(name) => words(&[&format!("name:{name}")]),
+        SessionTarget::LocalId(id) | SessionTarget::PersistentId(id) => words(&[id]),
     };
     Command(match action {
         Action::Workspace(action) => match action {
             WorkspaceAction::Inspect => words(&["session"]),
             WorkspaceAction::InspectWorkspace {
-                workspace: SessionTarget::Selector(_),
+                workspace: SessionTarget::Name(_) | SessionTarget::LocalId(_),
             } => {
                 // Resolve the selector with session ls, then inspect its persistent ID.
                 return Lifecycle("session ls");
@@ -167,8 +167,8 @@ fn cli_path(action: &Action) -> CliPath {
             force,
         } => {
             let target = match target {
-                eon_workspace_protocol::v51::SendTarget::Id(id) => id.as_str(),
-                eon_workspace_protocol::v51::SendTarget::Focused { .. } => "focused",
+                eon_workspace_protocol::v52::SendTarget::Id(id) => id.as_str(),
+                eon_workspace_protocol::v52::SendTarget::Focused { .. } => "focused",
             };
             let mut arguments = words(&["pane", "send", target]);
             if *force {
@@ -251,27 +251,27 @@ fn every_eonw_action_has_a_cli_path_or_a_named_exception() {
     let mut samples = vec![
         WorkspaceAction::Inspect,
         WorkspaceAction::InspectWorkspace {
-            workspace: SessionTarget::Selector(text("notes")),
+            workspace: SessionTarget::Name(text("notes")),
         },
         WorkspaceAction::InspectWorkspace {
             workspace: SessionTarget::PersistentId(text(
-                "0123456789abcdef0123456789abcdef0000000000000001",
+                "ps-0123456789abcdef0123456789abcdef0000000000000001",
             )),
         },
         WorkspaceAction::SwitchWorkspace {
             workspace: SessionTarget::PersistentId(text(
-                "0123456789abcdef0123456789abcdef0000000000000001",
+                "ps-0123456789abcdef0123456789abcdef0000000000000001",
             )),
         },
         WorkspaceAction::RenameWorkspace {
             workspace: Some(SessionTarget::PersistentId(text(
-                "0123456789abcdef0123456789abcdef0000000000000001",
+                "ps-0123456789abcdef0123456789abcdef0000000000000001",
             ))),
             name: text("--json"),
         },
         WorkspaceAction::CloseWorkspace {
             workspace: SessionTarget::PersistentId(text(
-                "0123456789abcdef0123456789abcdef0000000000000001",
+                "ps-0123456789abcdef0123456789abcdef0000000000000001",
             )),
         },
         WorkspaceAction::InspectRuntime,
@@ -279,7 +279,7 @@ fn every_eonw_action_has_a_cli_path_or_a_named_exception() {
         WorkspaceAction::Present { workspace: true },
         WorkspaceAction::ReloadPresentation {
             venus: "/nix/store/fixture/bin/venus".into(),
-            eonw: eon_workspace_protocol::v51::VERSION,
+            eonw: eon_workspace_protocol::v52::VERSION,
             orbs: 14,
             orbf: 3,
         },
@@ -293,18 +293,18 @@ fn every_eonw_action_has_a_cli_path_or_a_named_exception() {
             focus: false,
         },
         WorkspaceAction::SwitchWorkspace {
-            workspace: SessionTarget::Selector(text("-s2")),
+            workspace: SessionTarget::Name(text("-s2")),
         },
         WorkspaceAction::RenameWorkspace {
             workspace: None,
             name: text("--json"),
         },
         WorkspaceAction::RenameWorkspace {
-            workspace: Some(SessionTarget::Selector(text("s2"))),
+            workspace: Some(SessionTarget::LocalId(text("s2"))),
             name: String::new(),
         },
         WorkspaceAction::CloseWorkspace {
-            workspace: SessionTarget::Selector(text("-s2")),
+            workspace: SessionTarget::Name(text("-s2")),
         },
         WorkspaceAction::FocusId(text("p2")),
         WorkspaceAction::FocusId(text("u2")),
@@ -417,30 +417,30 @@ fn every_eonw_action_has_a_cli_path_or_a_named_exception() {
         Action::ReadTerminalHistory { target: text("u1") },
         Action::EditTerminalHistory { target: text("p1") },
         Action::SendTerminal {
-            target: eon_workspace_protocol::v51::SendTarget::Id(text("u1")),
+            target: eon_workspace_protocol::v52::SendTarget::Id(text("u1")),
             force: false,
             input: TerminalInput::Paste(text("echo hi")),
         },
         Action::SendTerminal {
-            target: eon_workspace_protocol::v51::SendTarget::Id(text("p1")),
+            target: eon_workspace_protocol::v52::SendTarget::Id(text("p1")),
             force: true,
             input: TerminalInput::Enter,
         },
         Action::SendTerminal {
-            target: eon_workspace_protocol::v51::SendTarget::Id(text("p1")),
+            target: eon_workspace_protocol::v52::SendTarget::Id(text("p1")),
             force: true,
             input: TerminalInput::Key(TerminalKey {
-                modifiers: eon_workspace_protocol::v51::SHIFT,
+                modifiers: eon_workspace_protocol::v52::SHIFT,
                 key: text("ArrowLeft"),
             }),
         },
         Action::SendTerminal {
-            target: eon_workspace_protocol::v51::SendTarget::Id(text("p1")),
+            target: eon_workspace_protocol::v52::SendTarget::Id(text("p1")),
             force: true,
             input: TerminalInput::Paste(text("hi")),
         },
         Action::SendTerminal {
-            target: eon_workspace_protocol::v51::SendTarget::Focused {
+            target: eon_workspace_protocol::v52::SendTarget::Focused {
                 expected_terminal: None,
             },
             force: false,
@@ -484,7 +484,11 @@ fn every_eonw_action_has_a_cli_path_or_a_named_exception() {
             "tab" | "pane" | "column" | "popup" | "sidebar" | "files" => {
                 indexed(&format!("{family} {}", arguments[1].to_str().unwrap()));
             }
-            "session" if arguments.get(1).is_some_and(|word| word != "--id") => {
+            "session"
+                if arguments.get(1).is_some_and(|word| {
+                    matches!(word.to_str(), Some("switch" | "close" | "rename" | "new"))
+                }) =>
+            {
                 indexed(&format!("{family} {}", arguments[1].to_str().unwrap()));
             }
             _ => indexed(family),
@@ -539,11 +543,11 @@ fn every_eonw_action_has_a_cli_path_or_a_named_exception() {
                 assert_eq!(
                     Action::SendTerminal {
                         target: if send.target == "focused" {
-                            eon_workspace_protocol::v51::SendTarget::Focused {
+                            eon_workspace_protocol::v52::SendTarget::Focused {
                                 expected_terminal: None,
                             }
                         } else {
-                            eon_workspace_protocol::v51::SendTarget::Id(send.target)
+                            eon_workspace_protocol::v52::SendTarget::Id(send.target)
                         },
                         force: send.force,
                         input

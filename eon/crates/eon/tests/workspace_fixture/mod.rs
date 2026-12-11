@@ -408,10 +408,11 @@ while [ ! -e "$EON_TEST_STOP" ]; do sleep 0.01; done
     }
 
     pub(super) fn stop_generation(&self, supervisor: &mut TestProcess) -> String {
-        let id = self.window_root.as_deref().map_or("default", |root| {
-            root.file_name().unwrap().to_str().unwrap()
-        });
-        let stopped = self.eon(&["window", "stop", id, "--json"]);
+        let id = self.window_root.as_deref().map_or_else(
+            || "w-default".into(),
+            |root| format!("w-{}", root.file_name().unwrap().to_str().unwrap()),
+        );
+        let stopped = self.eon(&["window", "stop", &id, "--json"]);
         assert!(stopped.status.success(), "{}", stdout(&stopped));
         wait_for_successful_exit(&mut supervisor.child);
         stdout(&stopped).to_owned()

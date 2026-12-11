@@ -33,7 +33,7 @@ use super::{
 use eon_workspace_protocol::launch::{
     LEVELS, Levels, NEW_WINDOW_EXECUTABLE, NEW_WINDOW_PREFIX, remove_inherited,
 };
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     Action, Availability, BusyTerminals, CloseConsent, CloseEnd, CloseScope, CloseTerminal,
     Editing, Ended, FILES_ENTRY, Failure, Focus, InvokeIntent, LifecycleResponse, Request,
     Response, Runtime, Screen, SendTarget, Sent, Snapshot, TargetId, TerminalHistory,
@@ -884,7 +884,7 @@ impl NativeFocus {
     }
 
     fn read(&mut self, stream: &UnixStream) -> Result<bool, FocusFailure> {
-        use eon_workspace_protocol::v51::{
+        use eon_workspace_protocol::v52::{
             HEADER_BYTES, declared_focus_report_len, decode_focus_report,
         };
         let mut buffer = [0; 64];
@@ -1016,7 +1016,7 @@ impl PresentationProcess {
                 };
                 if let Some(snapshot) = snapshot {
                     let bytes =
-                        eon_workspace_protocol::v51::encode_response(&Response::Snapshot(snapshot))
+                        eon_workspace_protocol::v52::encode_response(&Response::Snapshot(snapshot))
                             .map_err(|error| format!("cannot encode startup snapshot: {error}"))?;
                     let mut remaining = bytes.as_slice();
                     while !remaining.is_empty() {
@@ -1306,7 +1306,7 @@ fn supervise(
         .parent()
         .and_then(Path::parent)
         .expect("generation runtime has a root");
-    let window = Namespace { base, root }.window().map(str::to_owned);
+    let window = Namespace { base, root }.window_id();
     let running = (mode == LaunchMode::Workspace)
         .then(|| Running::start(base.to_owned(), runtime, generation, Arc::clone(log)))
         .transpose()?;
@@ -1457,7 +1457,7 @@ fn supervise(
         None
     };
     let startup_error = |detail: String| match &registration {
-        Some(registration) => format!("{detail}; registered persistent_id={}", registration.id),
+        Some(registration) => format!("{detail}; registered persistent_id=ps-{}", registration.id),
         None => detail,
     };
     let initial_endpoint = workspace::terminal_endpoint(runtime, 1);
@@ -1813,7 +1813,7 @@ fn service(
                     match mode {
                     LaunchMode::Workspace => log.note(&format!(
                         "Eon Desktop exited; terminals remain active. Run `eon window attach {}` to reconnect.",
-                        super::windows::durable_window_id(state.window.as_deref(), generation)
+                        super::windows::canonical_window_id(state.window.as_deref(), generation)
                     )),
                     LaunchMode::Terminal => log.note(&format!(
                         "Eon Desktop exited; terminal remains active. Run `eonbase attach {generation}` to reconnect."
@@ -4381,7 +4381,7 @@ fn dispatch_as(
                 && let Action::Workspace(WorkspaceAction::RenameWorkspace { workspace, .. }) =
                     &mut request.action
             {
-                *workspace = Some(WorkspaceTarget::PersistentId(id.clone()));
+                *workspace = Some(WorkspaceTarget::PersistentId(format!("ps-{id}")));
             }
             workspaces.reserve_registration(&request.id)?;
             let submitted = match state.registry_worker.as_mut() {
@@ -4534,7 +4534,7 @@ fn stop_incomplete(mode: LaunchMode, window: Option<&str>, generation: &str) -> 
     match mode {
         LaunchMode::Workspace => format!(
             "window cleanup is incomplete; retry `eon window stop {}`",
-            super::windows::durable_window_id(window, generation)
+            super::windows::canonical_window_id(window, generation)
         ),
         LaunchMode::Terminal => {
             format!("generation cleanup is incomplete; retry `eonbase stop {generation}`")
@@ -4876,7 +4876,7 @@ fn dispatch_registered_request(
             ) && state
                 .attention
                 .as_ref()
-                .is_none_or(|owner| owner.sidebar() == eon_workspace_protocol::v51::Sidebar::Off)
+                .is_none_or(|owner| owner.sidebar() == eon_workspace_protocol::v52::Sidebar::Off)
             {
                 return (
                     ControlResponse::Workspace(Response::Failure(failure(
@@ -5751,8 +5751,8 @@ mod tests {
     use crate::platform::{test_children as children, test_program as program};
     use rustix::process::{Pid, Resource, Signal, getrlimit, kill_process, setrlimit};
     fn focus_frame(window_focused: bool) -> Vec<u8> {
-        eon_workspace_protocol::v51::encode_focus_report(
-            &eon_workspace_protocol::v51::FocusReport {
+        eon_workspace_protocol::v52::encode_focus_report(
+            &eon_workspace_protocol::v52::FocusReport {
                 window_focused,
                 terminal: None,
             },
@@ -5945,13 +5945,13 @@ mod tests {
         let inspected = crate::control::send_action_from_until(
             &socket,
             None,
-            Action::Workspace(eon_workspace_protocol::v51::WorkspaceAction::InspectRuntime),
+            Action::Workspace(eon_workspace_protocol::v52::WorkspaceAction::InspectRuntime),
             Instant::now() + SESSION_CLEANUP_TIMEOUT,
         )
         .unwrap();
         assert!(
             matches!(inspected, crate::control::ControlResponse::Lifecycle(
-            eon_workspace_protocol::v51::LifecycleResponse::Runtime(runtime)
+            eon_workspace_protocol::v52::LifecycleResponse::Runtime(runtime)
         ) if !runtime.attach.available && runtime.attach.reason.contains("cleanup is incomplete"))
         );
         assert!(
@@ -6044,7 +6044,7 @@ mod tests {
 
     #[test]
     fn a_request_written_during_the_idle_wait_is_served_without_waiting_it_out() {
-        use eon_workspace_protocol::v51::{
+        use eon_workspace_protocol::v52::{
             LifecycleResponse, Request, decode_lifecycle_response, encode_request,
         };
         use std::io::Write;
@@ -6105,7 +6105,7 @@ mod tests {
     #[test]
     fn soak_a_supervisor_out_of_descriptors_retries_its_accept() {
         use super::{ControlResponse::Lifecycle, LifecycleResponse::Runtime};
-        use eon_workspace_protocol::v51::{decode_lifecycle_response as dec, encode_request};
+        use eon_workspace_protocol::v52::{decode_lifecycle_response as dec, encode_request};
         use libc::{ECONNRESET, EMFILE, ENFILE, EPIPE, EPROTOTYPE};
         use rustix::net::{AddressFamily as Af, SocketAddrUnix, SocketType as St, connect, socket};
         use std::io::Write;
@@ -6266,7 +6266,7 @@ mod tests {
 
     #[test]
     fn a_consent_matches_on_generation_runs_and_end_only() {
-        use eon_workspace_protocol::v51::{
+        use eon_workspace_protocol::v52::{
             CloseEnd, CloseScope, CloseTerminal, TargetId, TerminalTarget, UntrackedRun,
         };
         let mut scope = CloseScope {
@@ -6330,7 +6330,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_column_close_never_runs_without_a_consent_that_names_its_runs() {
-        use eon_workspace_protocol::v51::{CloseEnd, Side};
+        use eon_workspace_protocol::v52::{CloseEnd, Side};
         let root = temporary_directory();
         let (mut state, _) = finishing_window(&root);
         // A one-pane final column always asks, even once the default shell is idle.
@@ -6771,7 +6771,7 @@ mod tests {
             assert_eq!(error.code, "column-close-failed", "{context}: {error:?}");
             assert!(error.detail.contains("terminal-9"), "{context}: {error:?}");
             assert!(
-                eon_workspace_protocol::v51::encode_response(&super::Response::Failure(
+                eon_workspace_protocol::v52::encode_response(&super::Response::Failure(
                     error.clone()
                 ))
                 .is_ok(),
@@ -6962,7 +6962,7 @@ mod tests {
                 (
                     None,
                     crate::control::ControlResponse::Workspace(super::Response::Snapshot(snapshot)),
-                ) => assert_eq!(snapshot.sidebar, eon_workspace_protocol::v51::Sidebar::Off),
+                ) => assert_eq!(snapshot.sidebar, eon_workspace_protocol::v52::Sidebar::Off),
                 _ => panic!("unexpected sidebar result"),
             }
         }
@@ -7244,7 +7244,7 @@ mod tests {
 
     #[test]
     fn launch_reprobes_a_busy_supervisor_that_keeps_its_lifecycle_lock() {
-        use eon_workspace_protocol::v51::{LifecycleResponse, encode_lifecycle_response};
+        use eon_workspace_protocol::v52::{LifecycleResponse, encode_lifecycle_response};
         use std::{io::Write, thread};
         let root = TempDir::new();
         let generation = current_generation(&crate::fixtures::inputs()).unwrap();
@@ -7773,7 +7773,7 @@ mod tests {
     #[test]
     fn c38_registered_recovery_retries_and_publishes_the_confirmed_same_member() {
         use crate::session_registry::{Fault, Operation, Registry, SetAside, Worker};
-        use eon_workspace_protocol::v51::{Change, SubscriptionMessage, WorkspaceChange};
+        use eon_workspace_protocol::v52::{Change, SubscriptionMessage, WorkspaceChange};
         for set_aside in [false, true] {
             let (root, inputs, mut state, old_peer) = subscribed_window();
             drop(old_peer);
@@ -7875,6 +7875,7 @@ mod tests {
             let after = state.workspace_snapshot_in(None).unwrap();
             let id = registry.list().unwrap().last().unwrap().id.clone();
             assert_eq!(id[..32] != old.id[..32], set_aside);
+            let id = format!("ps-{id}");
             assert_eq!(
                 after.workspaces[0].persistent_id.as_deref(),
                 Some(id.as_str())
@@ -7908,7 +7909,7 @@ mod tests {
         let socket = root.join("eon.sock");
         let listener = control::ControlListener::bind(&socket).unwrap();
         let generation = "g1-00000000000000000000000000000001";
-        let starting = eon_workspace_protocol::v51::Runtime {
+        let starting = eon_workspace_protocol::v52::Runtime {
             created_build: "g1-00000000000000000000000000000001".into(),
             active_build: "g1-00000000000000000000000000000001".into(),
             terminal_inventory: Vec::new(),
@@ -7917,14 +7918,14 @@ mod tests {
             name: None,
             started_at: 1,
             eon_version: inputs.version.into(),
-            workspace_protocol: eon_workspace_protocol::v51::VERSION,
+            workspace_protocol: eon_workspace_protocol::v52::VERSION,
             component_report: inputs.component_report().unwrap().into(),
             sessions: Vec::new(),
-            attach: eon_workspace_protocol::v51::Availability {
+            attach: eon_workspace_protocol::v52::Availability {
                 available: false,
                 reason: "registering".into(),
             },
-            stop: eon_workspace_protocol::v51::Availability {
+            stop: eon_workspace_protocol::v52::Availability {
                 available: true,
                 reason: "starting".into(),
             },
@@ -7939,7 +7940,7 @@ mod tests {
             registry_root.join(".tmp-test-waiting").exists()
         });
         let control::ControlResponse::Lifecycle(
-            eon_workspace_protocol::v51::LifecycleResponse::Runtime(status),
+            eon_workspace_protocol::v52::LifecycleResponse::Runtime(status),
         ) = control::send_action(&socket, Action::Workspace(WorkspaceAction::InspectRuntime))
             .unwrap()
         else {
@@ -7975,7 +7976,7 @@ mod tests {
             control,
             session_registry::{Fault, Registry, Worker},
         };
-        use eon_workspace_protocol::v51::{Request, encode_request};
+        use eon_workspace_protocol::v52::{Request, encode_request};
         use std::io::Write;
         let (root, inputs, mut state, peer) = subscribed_window();
         let registry_root = root.join("registry");
@@ -8181,16 +8182,16 @@ mod tests {
         state
             .subscribers
             .attach(stream, *subscriber, Instant::now());
-        let mut message = vec![0; eon_workspace_protocol::v51::HEADER_BYTES];
+        let mut message = vec![0; eon_workspace_protocol::v52::HEADER_BYTES];
         peer.read_exact(&mut message).unwrap();
         message.resize(
-            eon_workspace_protocol::v51::declared_message_len(&message).unwrap(),
+            eon_workspace_protocol::v52::declared_message_len(&message).unwrap(),
             0,
         );
-        peer.read_exact(&mut message[eon_workspace_protocol::v51::HEADER_BYTES..])
+        peer.read_exact(&mut message[eon_workspace_protocol::v52::HEADER_BYTES..])
             .unwrap();
-        let eon_workspace_protocol::v51::SubscriptionMessage::Subscribed(subscribed) =
-            eon_workspace_protocol::v51::decode_subscription_message(&message).unwrap()
+        let eon_workspace_protocol::v52::SubscriptionMessage::Subscribed(subscribed) =
+            eon_workspace_protocol::v52::decode_subscription_message(&message).unwrap()
         else {
             panic!("no SUBSCRIBED");
         };
@@ -8206,8 +8207,10 @@ mod tests {
         assert_eq!(state.workspace_snapshot_in(None).unwrap(), before);
         assert!(state.venus.is_none());
 
-        let missing = eon_workspace_protocol::v51::Filter {
-            workspaces: vec!["s9".into()],
+        let missing = eon_workspace_protocol::v52::Filter {
+            workspaces: vec![eon_workspace_protocol::v52::WorkspaceTarget::LocalId(
+                "s9".into(),
+            )],
             ..Default::default()
         };
         assert_eq!(
@@ -8318,7 +8321,7 @@ mod tests {
     /// A pending window with one unfiltered subscriber that has read its
     /// snapshot, and that subscriber's end of the connection.
     fn subscribed_window() -> (TempDir, crate::cli::Inputs, SupervisorState, UnixStream) {
-        use eon_workspace_protocol::v51::SubscriptionMessage;
+        use eon_workspace_protocol::v52::SubscriptionMessage;
         let root = TempDir::new();
         let inputs = crate::fixtures::inputs();
         let workspace = WorkspaceSet::pending(
@@ -8371,9 +8374,9 @@ mod tests {
         mut peer: UnixStream,
     ) -> std::thread::JoinHandle<(
         super::Response,
-        Vec<eon_workspace_protocol::v51::SubscriptionMessage>,
+        Vec<eon_workspace_protocol::v52::SubscriptionMessage>,
     )> {
-        use eon_workspace_protocol::v51::{
+        use eon_workspace_protocol::v52::{
             HEADER_BYTES, declared_message_len, decode_response, encode_request,
         };
         use std::io::Write;
@@ -8443,9 +8446,9 @@ mod tests {
 
     /// The names of the `workspace-renamed` events in `messages`.
     fn renames(
-        messages: &[eon_workspace_protocol::v51::SubscriptionMessage],
+        messages: &[eon_workspace_protocol::v52::SubscriptionMessage],
     ) -> Vec<Option<String>> {
-        use eon_workspace_protocol::v51::{Change, SubscriptionMessage, WorkspaceChange};
+        use eon_workspace_protocol::v52::{Change, SubscriptionMessage, WorkspaceChange};
         messages
             .iter()
             .filter_map(|message| match message {
@@ -8464,8 +8467,8 @@ mod tests {
     /// Every whole subscription message already written to `peer`.
     fn subscription_messages(
         peer: &mut UnixStream,
-    ) -> Vec<eon_workspace_protocol::v51::SubscriptionMessage> {
-        use eon_workspace_protocol::v51::{declared_message_len, decode_subscription_message};
+    ) -> Vec<eon_workspace_protocol::v52::SubscriptionMessage> {
+        use eon_workspace_protocol::v52::{declared_message_len, decode_subscription_message};
         peer.set_nonblocking(true).unwrap();
         let mut bytes = Vec::new();
         let mut buffer = [0; 65536];
@@ -8493,7 +8496,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn attention_reaches_subscribers_in_the_loop_turn_that_polls_it() {
-        use eon_workspace_protocol::v51::{AttentionState, Change, SubscriptionMessage};
+        use eon_workspace_protocol::v52::{AttentionState, Change, SubscriptionMessage};
         let root = TempDir::new();
         let inputs = crate::fixtures::inputs();
         let session = leased_orbit(
@@ -8522,8 +8525,8 @@ mod tests {
                 id: "subscribe-1".into(),
                 caller: None,
                 action: Action::Subscribe {
-                    filter: eon_workspace_protocol::v51::Filter {
-                        kinds: vec![eon_workspace_protocol::v51::EventKind::Attention],
+                    filter: eon_workspace_protocol::v52::Filter {
+                        kinds: vec![eon_workspace_protocol::v52::EventKind::Attention],
                         ..Default::default()
                     },
                     after: None,
@@ -8715,7 +8718,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn reload_same_build_rereads_config_and_rolls_back_to_accepted_arguments() {
-        use eon_workspace_protocol::v51::InputLock;
+        use eon_workspace_protocol::v52::InputLock;
 
         for reject_connected in [false, true] {
             let root = temporary_directory();
@@ -8972,7 +8975,7 @@ mod tests {
         );
         assert!(!ended);
         assert!(
-            matches!(response, super::ControlResponse::Lifecycle(eon_workspace_protocol::v51::LifecycleResponse::Runtime(info)) if info.venus.as_deref() == newer.to_str())
+            matches!(response, super::ControlResponse::Lifecycle(eon_workspace_protocol::v52::LifecycleResponse::Runtime(info)) if info.venus.as_deref() == newer.to_str())
         );
         let failed = super::reload_presentation(
             &mut fixture.state,
@@ -9049,7 +9052,7 @@ mod tests {
         assert_eq!(state.workspaces.as_ref().unwrap().snapshot(), before);
         assert_eq!(
             state.attention.as_ref().unwrap().sidebar(),
-            eon_workspace_protocol::v51::Sidebar::Closed
+            eon_workspace_protocol::v52::Sidebar::Closed
         );
         assert!(shown().is_none());
         drop(state);
@@ -9058,7 +9061,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn reload_crash_or_failed_reattach_returns_to_the_own_build() {
-        use eon_workspace_protocol::v51::LifecycleResponse;
+        use eon_workspace_protocol::v52::LifecycleResponse;
         use std::{io::Write, os::unix::fs::OpenOptionsExt, thread};
         for outcome in [9, 0] {
             let root = temporary_directory();
@@ -9205,16 +9208,16 @@ mod tests {
             return;
         };
         let result = std::env::var_os("EON_RELOAD_ATTACH_RESULT").unwrap();
-        let mut startup = vec![0; eon_workspace_protocol::v51::HEADER_BYTES];
+        let mut startup = vec![0; eon_workspace_protocol::v52::HEADER_BYTES];
         std::io::stdin().read_exact(&mut startup).unwrap();
-        let length = eon_workspace_protocol::v51::declared_message_len(&startup).unwrap();
+        let length = eon_workspace_protocol::v52::declared_message_len(&startup).unwrap();
         startup.resize(length, 0);
         std::io::stdin()
-            .read_exact(&mut startup[eon_workspace_protocol::v51::HEADER_BYTES..])
+            .read_exact(&mut startup[eon_workspace_protocol::v52::HEADER_BYTES..])
             .unwrap();
         assert!(matches!(
-            eon_workspace_protocol::v51::decode_response(&startup).unwrap(),
-            eon_workspace_protocol::v51::Response::Snapshot(_)
+            eon_workspace_protocol::v52::decode_response(&startup).unwrap(),
+            eon_workspace_protocol::v52::Response::Snapshot(_)
         ));
         let read = |stream: &mut UnixStream| {
             let mut bytes = vec![0; orbs::HEADER_BYTES];
@@ -9490,8 +9493,8 @@ mod tests {
     fn inspected(
         state: &mut SupervisorState,
     ) -> (
-        Option<eon_workspace_protocol::v51::Attention>,
-        Vec<eon_workspace_protocol::v51::QueueEntry>,
+        Option<eon_workspace_protocol::v52::Attention>,
+        Vec<eon_workspace_protocol::v52::QueueEntry>,
     ) {
         // Each request ID is accepted once.
         static INSPECTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -9510,10 +9513,10 @@ mod tests {
         );
         assert!(!ended);
         let snapshot = match response {
-            super::ControlResponse::Workspace(eon_workspace_protocol::v51::Response::Snapshot(
+            super::ControlResponse::Workspace(eon_workspace_protocol::v52::Response::Snapshot(
                 snapshot,
             )) => snapshot,
-            super::ControlResponse::Workspace(eon_workspace_protocol::v51::Response::Failure(
+            super::ControlResponse::Workspace(eon_workspace_protocol::v52::Response::Failure(
                 failure,
             )) => panic!("Inspect failed: {} {}", failure.code, failure.detail),
             _ => panic!("Inspect answers with a snapshot"),
@@ -9533,10 +9536,10 @@ mod tests {
     fn raise_finish(
         state: &mut SupervisorState,
         gate: &Path,
-    ) -> eon_workspace_protocol::v51::AttentionState {
-        use eon_workspace_protocol::v51::AttentionState;
+    ) -> eon_workspace_protocol::v52::AttentionState {
+        use eon_workspace_protocol::v52::AttentionState;
         use std::{io::Write, os::unix::fs::OpenOptionsExt};
-        let changed = |attention: &Option<eon_workspace_protocol::v51::Attention>| {
+        let changed = |attention: &Option<eon_workspace_protocol::v52::Attention>| {
             attention
                 .as_ref()
                 .and_then(|attention| attention.record.as_ref())
@@ -9596,7 +9599,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn selected_raise_waits_for_native_window_focus() {
-        use eon_workspace_protocol::v51::AttentionState::{Finished, Idle};
+        use eon_workspace_protocol::v52::AttentionState::{Finished, Idle};
         use std::io::Write;
         let root = temporary_directory();
         let (mut state, gate) = finishing_window(&root);
@@ -9862,7 +9865,7 @@ mod tests {
     /// before Orbit, and its failure proves that nothing was sent.
     #[test]
     fn missing_running_session_confirms_no_terminal_send() {
-        use eon_workspace_protocol::v51::{SendTarget, TerminalInput};
+        use eon_workspace_protocol::v52::{SendTarget, TerminalInput};
         let root = TempDir::new();
         let (mut state, _peer, pane) = leased_window(&root);
         state.sessions.clear();
@@ -9881,7 +9884,7 @@ mod tests {
 
     #[test]
     fn dismissing_the_windows_last_transient_popup_replies_ended() {
-        use eon_workspace_protocol::v51::PopupTarget;
+        use eon_workspace_protocol::v52::PopupTarget;
 
         let root = TempDir::new();
         let inputs = crate::fixtures::inputs();
@@ -9969,13 +9972,13 @@ mod tests {
         let mut catalog = crate::fixtures::inputs().defaults.popups;
         let mut scrollback = catalog.entries[0].clone();
         scrollback.id = "scrollback".into();
-        scrollback.shortcut = eon_workspace_protocol::v51::PopupKey::Unbound;
+        scrollback.shortcut = eon_workspace_protocol::v52::PopupKey::Unbound;
         scrollback.command = crate::managed_environment::PopupCommand::Scrollback;
         scrollback.keep_alive = false;
         catalog.entries.push(scrollback);
         let mut editor = catalog.entries[1].clone();
         editor.id = "editor".into();
-        editor.shortcut = eon_workspace_protocol::v51::PopupKey::Unbound;
+        editor.shortcut = eon_workspace_protocol::v52::PopupKey::Unbound;
         catalog.entries.push(editor);
         catalog
     }
@@ -10007,7 +10010,7 @@ mod tests {
     #[test]
     fn a_capture_answers_reads_as_dispatch_does() {
         use super::{ControlResponse, LifecycleResponse, WorkspaceAction};
-        use eon_workspace_protocol::v51::{BusyTerminals, Response};
+        use eon_workspace_protocol::v52::{BusyTerminals, Response};
         let root = TempDir::new();
         let (mut state, peer, _) = leased_window(&root);
         let inputs = crate::fixtures::inputs();
@@ -10099,7 +10102,7 @@ mod tests {
     /// The failure code of a refused reply, in whichever framing it came.
     fn refusal(reply: &Dispatched) -> Option<&str> {
         use super::{ControlResponse, LifecycleResponse};
-        use eon_workspace_protocol::v51::Response;
+        use eon_workspace_protocol::v52::Response;
         match reply {
             Dispatched::Reply(ControlResponse::Workspace(Response::Failure(failure)), false)
             | Dispatched::Reply(
@@ -10150,7 +10153,7 @@ mod tests {
     #[test]
     fn denying_principal_is_refused_before_any_effect() {
         use crate::admission::Effect::{Arrange, Close, Inspect, Lifecycle, Read, Run, Send};
-        use eon_workspace_protocol::v51::{SendTarget, TerminalInput};
+        use eon_workspace_protocol::v52::{SendTarget, TerminalInput};
         let inputs = crate::fixtures::inputs();
         let scrollback = "scrollback".to_owned();
         let send = |pane: &str| Action::SendTerminal {
@@ -10178,7 +10181,7 @@ mod tests {
                 tab: tab.into(),
                 entry: "agent".into(),
                 expected_instance: None,
-                intent: eon_workspace_protocol::v51::InvokeIntent::Toggle,
+                intent: eon_workspace_protocol::v52::InvokeIntent::Toggle,
             }),
             (Arrange, |pane, _, _| Action::EditTerminalHistory {
                 target: pane.into(),
@@ -10232,7 +10235,7 @@ mod tests {
                 tab: tab.into(),
                 entry: scrollback.into(),
                 expected_instance: None,
-                intent: eon_workspace_protocol::v51::InvokeIntent::Toggle,
+                intent: eon_workspace_protocol::v52::InvokeIntent::Toggle,
             }),
             (Read, |pane, _, _| Action::EditTerminalHistory {
                 target: pane.into(),
@@ -10550,7 +10553,7 @@ mod tests {
 
     #[test]
     fn orbit_owned_request_guards_refuse_before_dispatch() {
-        use eon_workspace_protocol::v51;
+        use eon_workspace_protocol::v52;
         use std::io::Write;
 
         let root = TempDir::new();
@@ -10569,10 +10572,10 @@ mod tests {
         };
         let close = Action::CloseColumn {
             pane,
-            consent: Some(v51::CloseConsent {
+            consent: Some(v52::CloseConsent {
                 generation: ADMISSION_GENERATION.into(),
                 runs: vec!["run-1".into(), "terminal-1".into()],
-                end: v51::CloseEnd::Window,
+                end: v52::CloseEnd::Window,
             }),
         };
         for (action, code) in [
@@ -10586,7 +10589,7 @@ mod tests {
                 caller: None,
                 action,
             };
-            peer.write_all(&v51::encode_request(&request).unwrap())
+            peer.write_all(&v52::encode_request(&request).unwrap())
                 .unwrap();
             let client = crate::control::read_client(stream).unwrap();
             let dispatched = client.incoming.is_ok();
@@ -10606,7 +10609,7 @@ mod tests {
     #[test]
     fn terminal_keys_pass_admission_and_name_their_lease_keys() {
         use crate::managed_environment::TerminalAccess;
-        use eon_workspace_protocol::v51::{
+        use eon_workspace_protocol::v52::{
             ALT, CTRL, SHIFT, SUPER, SendTarget, TerminalInput, TerminalKey,
         };
         use orbit_protocol::{management::LeaseInput, session::Modifiers};
@@ -10716,7 +10719,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn replacement_venus_does_not_inherit_focus() {
-        use eon_workspace_protocol::v51::AttentionState::{Finished, Idle};
+        use eon_workspace_protocol::v52::AttentionState::{Finished, Idle};
         use std::{io::Write, net::Shutdown};
         let root = temporary_directory();
         let (mut state, gate) = finishing_window(&root);
@@ -11046,7 +11049,7 @@ mod tests {
 
     #[test]
     fn hiding_files_cancels_startup_and_leave_in_the_action_reply() {
-        use eon_workspace_protocol::v51::Response;
+        use eon_workspace_protocol::v52::Response;
 
         let (root, pair_root) = (TempDir::private(), TempDir::new());
         let (mut state, inputs) = pending_window(&root, &pair_root);
@@ -11177,7 +11180,7 @@ mod tests {
         inputs: &crate::Inputs,
         root: &Path,
     ) -> super::ControlResponse {
-        let target = eon_workspace_protocol::v51::PopupTarget {
+        let target = eon_workspace_protocol::v52::PopupTarget {
             tab: "t1".into(),
             instance: "u1".into(),
         };
@@ -11636,11 +11639,11 @@ mod tests {
         let generation = "g1-0123456789abcdef0123456789abcdef";
         assert_eq!(
             stop_incomplete(LaunchMode::Workspace, None, generation),
-            "window cleanup is incomplete; retry `eon window stop 01234567`"
+            "window cleanup is incomplete; retry `eon window stop w-g1-0123456789abcdef0123456789abcdef`"
         );
         assert_eq!(
-            stop_incomplete(LaunchMode::Workspace, Some("abcd1234"), generation),
-            "window cleanup is incomplete; retry `eon window stop abcd1234`"
+            stop_incomplete(LaunchMode::Workspace, Some("w-abcd1234"), generation),
+            "window cleanup is incomplete; retry `eon window stop w-abcd1234`"
         );
         assert_eq!(
             stop_incomplete(LaunchMode::Terminal, None, generation),
@@ -11826,7 +11829,7 @@ mod tests {
 
     #[test]
     fn startup_snapshot_transfer_uses_the_admission_deadline() {
-        use eon_workspace_protocol::v51::{
+        use eon_workspace_protocol::v52::{
             Column, Pane, PopupGeometry, Response, Snapshot, Tab, encode_response,
         };
         use std::time::{Duration, Instant};
@@ -11842,9 +11845,9 @@ mod tests {
             active_build: "g1-00000000000000000000000000000001".into(),
             workspace: "s1".into(),
             active_workspace: "s1".into(),
-            workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+            workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                 id: "s1".into(),
-                persistent_id: Some("s1".into()),
+                persistent_id: Some(format!("ps-{:048x}", 1)),
                 registration_error: None,
                 name: None,
                 tab_count: 64,
@@ -11889,7 +11892,7 @@ mod tests {
             claude_quota_failure: None,
             running: None,
             busy: None,
-            sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+            sidebar: eon_workspace_protocol::v52::Sidebar::Open,
             attention_queue: Vec::new(),
         };
         let expected = encode_response(&Response::Snapshot(snapshot.clone())).unwrap();
@@ -13369,7 +13372,7 @@ rows = 30
         let sock = rt.join("eon.sock");
         let ctrl = ControlListener::bind(&sock).unwrap();
         let hist = control::test_history(1 << 20);
-        let expected = eon_workspace_protocol::v51::encode_response(&hist).unwrap();
+        let expected = eon_workspace_protocol::v52::encode_response(&hist).unwrap();
         let mut slow = control::test_send(&sock, None, Action::Workspace(WorkspaceAction::Inspect));
         ctrl.accept(|_, _| (CR::Workspace(hist), false)).unwrap();
         assert!(!ctrl.flush_idle());
@@ -13395,7 +13398,7 @@ rows = 30
         use crate::cli::send_control;
         use crate::editor::ListenerKind::Neovim;
         use WorkspaceAction::{FocusId, Inspect, NewWorkspace, SwitchWorkspace};
-        use eon_workspace_protocol::v51 as p;
+        use eon_workspace_protocol::v52 as p;
         use std::{io, io::Write, os::unix::net::UnixListener, sync::mpsc};
 
         let root = TempDir::private();
@@ -13540,7 +13543,7 @@ rows = 30
             assert!(j.get("created").is_none(), "CLI reported created: {out2}");
             req("sw-t1", Action::Workspace(FocusId("t1".into())));
             req("hide3", toggle());
-            let workspace = p::WorkspaceTarget::Selector("s2".into());
+            let workspace = p::WorkspaceTarget::LocalId("s2".into());
             req("sw-s2", Action::Workspace(SwitchWorkspace { workspace }));
             go_tx.send(()).unwrap();
             let r3 = snap(reply(edit3));

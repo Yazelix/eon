@@ -9,8 +9,8 @@ use crate::{
     render::CellMetrics,
 };
 #[cfg(test)]
-use eon_workspace_protocol::v51::{ALT, SHIFT};
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{ALT, SHIFT};
+use eon_workspace_protocol::v52::{
     Attention, AttentionKind, AttentionState, BusyTerminals, ClaudeQuotaState, CloseEnd,
     CloseScope, CodexQuotaState, GoogleQuotaState, MAX_COLUMNS, MAX_QUOTA_WINDOWS, PopupEntry,
     QuotaWindow, Sidebar, Snapshot, Tab, TargetId,
@@ -850,29 +850,32 @@ pub enum WindowMenuAction {
 
 impl WindowMenuAction {
     #[must_use]
-    pub fn peer(window: &eon_workspace_protocol::v51::WindowEntry) -> Self {
+    pub fn peer(window: &eon_workspace_protocol::v52::WindowEntry) -> Self {
         Self::QuitOther {
-            // The full generation hex names a default-namespace peer across upgrades.
-            id: window.window.clone().unwrap_or_else(|| {
-                window
-                    .generation
-                    .strip_prefix("g1-")
-                    .unwrap_or(&window.generation)
-                    .into()
-            }),
+            // The full lifetime ID names a default-namespace peer across upgrades.
+            id: window
+                .window
+                .clone()
+                .unwrap_or_else(|| format!("w-{}", window.generation)),
             generation: window.generation.clone(),
         }
     }
 }
 
+fn window_display_id(window: &eon_workspace_protocol::v52::WindowEntry) -> String {
+    window.window.clone().unwrap_or_else(|| {
+        format!(
+            "w-{}",
+            window.generation.get(..11).unwrap_or(&window.generation)
+        )
+    })
+}
+
 #[must_use]
-pub fn window_summary(window: &eon_workspace_protocol::v51::WindowEntry) -> String {
-    use eon_workspace_protocol::v51::WindowState;
-    let id = window
-        .window
-        .as_deref()
-        .unwrap_or_else(|| window.generation.get(3..11).unwrap_or(&window.generation));
-    let name = window.name.as_deref().unwrap_or(id);
+pub fn window_summary(window: &eon_workspace_protocol::v52::WindowEntry) -> String {
+    use eon_workspace_protocol::v52::WindowState;
+    let id = window_display_id(window);
+    let name = window.name.as_deref().unwrap_or(&id);
     let count = window.live_terminals.map_or_else(
         || "terminal count unknown".into(),
         |n| format!("{n} terminal{}", if n == 1 { "" } else { "s" }),
@@ -1689,29 +1692,26 @@ impl DialogScene {
 
     #[must_use]
     pub fn quit_other_window(
-        window: &eon_workspace_protocol::v51::WindowEntry,
+        window: &eon_workspace_protocol::v52::WindowEntry,
         size: PhysicalSize<u32>,
         metrics: CellMetrics,
         scroll: f32,
         measure: &dyn DialogText,
     ) -> Self {
-        let id = window
-            .window
-            .as_deref()
-            .unwrap_or_else(|| window.generation.get(3..11).unwrap_or(&window.generation));
+        let id = window_display_id(window);
         let count = window
             .live_terminals
             .map_or_else(|| "unknown".into(), |count| count.to_string());
         let groups = vec![ShortcutGroup::new(
             "",
             vec![
-                ShortcutRow::new("ID", id),
+                ShortcutRow::new("ID", id.as_str()),
                 ShortcutRow::new("Terminals", count),
             ],
         )];
         Self::new(
             DialogKind::QuitOtherWindow {
-                name: window.name.clone().unwrap_or_else(|| id.into()),
+                name: window.name.clone().unwrap_or(id),
             },
             groups,
             size,
@@ -1722,7 +1722,7 @@ impl DialogScene {
     }
     #[must_use]
     pub fn window_menu(
-        running: &eon_workspace_protocol::v51::RunningWindows,
+        running: &eon_workspace_protocol::v52::RunningWindows,
         entries: &[PopupEntry],
         highlighted: Option<&WindowMenuAction>,
         size: PhysicalSize<u32>,

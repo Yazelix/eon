@@ -398,8 +398,8 @@ Use the ID or prefix from `eon window ls`. Reload rereads presentation settings,
 including `[panels] heading`, and replaces Venus even when the build is
 unchanged. It also selects the requesting CLI's Venus after an upgrade when
 its protocols match the running window. When EONW differs, the command runs
-with the window's recorded Eon build and requests that build's Venus, retaining
-its reload behavior and supported configuration. Reload does not upgrade the
+with the window's recorded Eon build if it speaks EONW v52 or later. A live
+pre-v52 window requires a restart before this build can reload it. Reload does not upgrade the
 window's supervisor or EONW. The supervisor, terminals, running
 commands, layout and selected tab/pane/popup survive. Venus-local view state,
 including dialogs, zoom and terminal text selection, resets; see
@@ -475,7 +475,7 @@ and name with the `eon window stop ID` command that stops it, or
 listing includes each window's state and live terminal count; an
 uninspectable count is `unknown`. If Quit cannot establish a peer's product,
 as for a window of another EONW without its identity record, it refuses and shows the named Stop command or why Stop is unavailable. The
-`default` Stop alias also refuses an unidentified target. `eon quit --all`,
+`w-default` Stop alias also refuses an unidentified target. `eon quit --all`,
 `eon window stop previous` and `eon window stop all` report those refusals and
 continue with identified windows. `eon quit --all` asks for each as `eon quit` does.
 At a terminal, any answer but `y`, `Y`, `yes` or `YES` cancels
@@ -487,20 +487,22 @@ A generation from a build with another EONW version is listed as incompatible;
 `eon window stop`, `eon quit` and `eon quit --all` send eligible peers the Reserved
 Stop, one message that every Eon build from 0.1.21 on answers, whether or not
 that build is still installed. In human mode they always ask first, as in
-`Quit window 3f9a? It runs another Eon build, so its terminals are
-unknown. [y/N]`, because this `eon` cannot see its terminals. Each lifetime
-records its active controlling build's `eon`, and `eon window ls --json` lists it as the
-`executable` of a window this `eon` cannot present. `eon window attach ID`
-presents such a window by running that build's `eon` as `window attach ID`,
-with the INTERNAL `EON_ATTACH_DELEGATED` marker naming the lifetime. A window in the default
-namespace uses its full lifetime hex as ID. The marker must select that exact
-lifetime and its active build must equal the executing build. Any other value
-exits 2 and sends nothing, and Eon never passes the marker to what it starts.
-An Eon 0.1.18 or older `eon` takes another form, which this release rejects,
-so it cannot attach a window of this release. Generations started before Eon
-recorded it need that build's `eon` by hand.
-Changing the build leaves existing lifetimes running. Reattach earlier work
-through its retained active Eon executable.
+`Quit window w-3f9a? It runs another Eon build, so its terminals are
+unknown. [y/N]`. Copy the full typed `id` from `eon window ls --json`
+to stop a window of any EONW version that supports Reserved Stop. Older
+bare-hex Stop hints need the typed ID from a fresh listing.
+
+Each lifetime records its active controlling build's `eon`, listed as
+`executable` when present. For a live owner of EONW v52 or later,
+`eon window attach ID` can run that launcher once for the exact lifetime.
+The installed CLI exits 4 for a live pre-v52 owner, naming the build and
+launcher and asking you to restart that window with the installed build.
+For a retained lifetime whose supervisor is dead, attach delegates with
+the full typed ID and exact lifetime marker. A pre-v52 launcher rejects
+that typed argument with exit 2. To recover that lifetime with the older
+build, use its recorded launcher and the old bare hex spelling, dropping
+`w-g1-` or `w-` as appropriate. For example,
+`"$old_eon" window attach "$bare_id"`.
 
 ## Session and quick search
 
@@ -512,16 +514,15 @@ Recovered live terminals remain usable by their local handle while registration
 is pending or failed. Their `persistent_id` is null, and nullable
 `registration_error: {code, detail}` exposes any failure in inspection and
 session listings. Venus shows that failure without disabling terminal input.
-Confirmation emits `session-registered`; a failed registration emits
-`session-registration-failed`. `--id` never matches an absent ID.
+Confirmation emits `session-registered` and a failed registration emits
+`session-registration-failed`. Persistent IDs are `ps-` followed by 48
+lowercase hex digits. Use `eon session ps-ID --json` to inspect an exact member
+without showing it. Switch, rename, close and event filters accept a local ID
+such as `s2`, a full `ps-` ID, or an exact name such as `'name:ship room'`.
+Use `name:s2` to select a session named `s2`. An ID only matches the
+corresponding kind of ID in the addressed window.
 
-Use `eon session --id ID --json` to inspect a member, or
-`eon session switch/rename/close --id ID …` for the corresponding operation.
-Pass the full ID instead of a positional handle/name. Selection stays within
-the addressed window (`--window ID` keeps its existing meaning); an identity
-registered elsewhere is missing here and is never joined or restored.
-
-`eon session registry [ID] [--json]` reads this user's host registrations
+`eon session registry [ps-ID] [--json]` reads this user's host registrations
 without resolving a caller or window or starting a supervisor. JSON is
 `{"schema_version": 1, "registrations": [...]}` sorted by ID, or one object for
 a specified ID, each with `persistent_id` and nullable `name`. A missing registry lists empty; a missing
@@ -1306,7 +1307,7 @@ line points agents to `eon --skill`.
 | `eon run [--dir DIR] [--no-anima] [-- COMMAND...]` | Start a fresh window on quick search, optionally for an exact first command; `--dir` and `--no-anima` as for `eon` |
 | `eon window new [--dir DIR] [--no-anima]` | Open an independent Eon window and print its window ID; `--dir` and `--no-anima` as for `eon` |
 | `eon window ls [--json]` | List every running window, the default window first: its ID (shortest unique prefix in text), name, Eon version, start time, live terminals (`-` when `state` is not `live`) and whether this `eon` controls it directly. Each window this `eon` cannot stop gets a line saying why. JSON adds `id`, `default`, `current`, `generation`, `state`, `busy`, `attach`, `stop` and `executable`, with `terminals` and `terminal_inventory` `null` when `state` is not `live` |
-| `eon window attach [ID]` | Present a window after detach (no ID: `default`), through its active controlling Eon build when needed |
+| `eon window attach [ID]` | Present a window after detach (no ID: `w-default`), through its active controlling Eon build when needed |
 | `eon window stop ID [--json]` | Stop only the selected window's terminals; `--json` prints `{"schema_version": 1, "windows": [{"window": ID, "results": [...]}]}` |
 | `eon window stop previous [--json]` | Attempt Stop in every running window that another Eon build started, in either namespace, the caller's window last |
 | `eon window stop all [--json]` | Attempt Stop in every running window, the default one included, the caller's window last |
@@ -1314,9 +1315,9 @@ line points agents to `eon --skill`.
 | `eon quit --all [--json]` | Attempt Stop in every identified full-Eon window and report refusals for unidentified peers, as `eon window stop all` does, asking for each eligible window as `eon quit` does |
 | `eon session ls [--json]` | List the window's sessions in order, with each one's local ID, persistent ID (JSON), name, whether it is shown, its tab count, its most urgent agent attention state, and its recency (0 for the shown one, then 1 for the one shown before it, and so on, the Sessions picker's order) |
 | `eon session [--json]` | Inspect the live tab, pane, popup, and terminal mapping, with each terminal's agent attention state, app and name; JSON includes each terminal's full agent attention record and the Codex, Claude and Google quota readings, and the calling terminal in `caller` (null without `EON_TERMINAL`; a `caller` line in human output only when present); JSON `running` holds this window and the other running Eon windows, each with its ID, generation, name, start time, live terminal count and `client` (always `shipping`); JSON `busy` lists the window's busy terminals, each with its session, tab, pane or popup, terminal and name, and `omitted` counts those past 32, with one `busy` line per terminal in human output |
-| `eon session registry [ID] [--json]` | Read host registrations without a window; registration alone says nothing about running terminals |
+| `eon session registry [ps-ID] [--json]` | Read host registrations without a window; registration alone says nothing about running terminals |
 | `eon session registry set-aside [--json]` | Move an invalid registry aside, unchanged, so the next session starts a fresh one; a valid or absent registry is left alone |
-| `eon session --id ID [--json]` | Inspect that exact member without changing the shown session |
+| `eon session ps-ID [--json]` | Inspect that exact member without changing the shown session |
 | `eon session new [--name NAME] [--no-focus] [--json]` | Add a session after the shown one, with one tab on quick search, and show it; with `--no-focus` the shown session stays. The reply names the new session's ID in `created` and its persistent ID in `created_persistent_id` (also printed in human output) |
 | `eon session switch SESSION [--json]` | Show session SESSION, with its tabs, panes and popups as it left them |
 | `eon session rename [SESSION] NAME [--json]` | Name session SESSION, or the caller's session; an empty NAME clears the name |
@@ -1371,43 +1372,41 @@ A timeout or lost reply leaves an unknown open outcome: do not resend the
 request. Neovim timeout advice names the configured Editor key so you can
 reveal a possible prompt and answer it; Eon does not move focus to reveal it.
 
-Window IDs: `default` selects the sole running window whose active build equals
-this build in the default
-namespace, otherwise the only running window there. After a profile refresh,
-the sole older window stays `default`. If several older generations run there
-and none is controlled by this build, or several match its active build,
-`default` refuses and names the candidates; select
-one by its 32-digit lifetime ID. In this build's JSON, each default-namespace
-row uses those digits as `id`, including the row whose `short_id` is
-`default` and whose `default` flag is true. Independent rows use the
-eight-digit namespace ID. Compare `(id, generation)` with
-`(window, generation)` in session, keymap, reload and event snapshot replies.
+`w-default` selects the sole running window in the default namespace whose
+active build equals this build, or the sole running window there.
+If the choice is ambiguous, use the full ID of the lifetime. Each
+default-namespace row in `eon window ls --json` has a canonical `w-g1-` ID
+followed by 32 lowercase hex digits, including the row with `short_id`
+equal to `w-default` and `default` set to true. An independent row has
+a `w-` ID followed by eight lowercase hex digits. Compare `(id, generation)`
+with `(window, generation)` in session, keymap, reload and event replies.
 
-Selectors use distinct matching IDs. An eight-digit independent ID that also
-prefixes a default-namespace lifetime is ambiguous (exit 3). An independent
-ID may cover several lifetimes; control and attach can refuse ambiguity, while
-Stop covers the namespace. Damaged rows can show a diagnostic name that
-cannot select a window. Text displays the shortest prefix or `default`.
+A unique abbreviation uses the same kind prefix and at least four hex digits.
+The full spelling `w-default` is required for the default selector. An
+independent ID may cover several lifetimes. Control and attach can refuse
+ambiguity, while Stop covers the namespace. A damaged row can show a
+diagnostic name. The text listing shows the shortest unique typed prefix
+or `w-default`.
 
 An exact full lifetime ID can also attach a retained window after supervisor
 loss, recovering its exact surviving terminals through the recorded active
 build. Dormant records do not appear as running windows. If the generation
 inventory exceeds its bound, launch first tries safe dead-metadata cleanup.
 When residue remains over the bound, selection refuses and names the directory,
-count and recovery commands. Complete 32-digit lowercase lifetime hex IDs select
+count and recovery commands. Complete `w-g1-` lifetime IDs select
 that exact default-namespace path before any inventory, for attach and `--window`
 commands as well as Stop. Each command keeps its normal caller, identity and
 endpoint checks; a validated active launcher can run through ordinary Routing
 or Delegation. Displayed labels alone try bounded discovery: a familiar default
 or shortest-prefix label on success, otherwise the complete lifetime ID. Discovery
-never gates exact-path selection. Short prefixes, `default` and bulk selectors
+never gates exact-path selection. Short prefixes, `w-default` and bulk selectors
 still need the bounded inventory. Use `eon window stop FULL_ID --json`, then
 `eon window ls`, to reduce and inspect an overfull inventory. Stop never guesses
 a host or kills a process by PID.
 
 A window holds one or more sessions and shows one at a time; hidden
-sessions keep their terminals running. SESSION is a session ID (`s1`, `s2`, ...),
-never reused by the window's supervisor, or a session's exact name. Names are
+sessions keep their terminals running. SESSION is a local handle (`s1`, `s2`, ...),
+a full persistent ID (`ps-…`), or `name:NAME`. Display names are
 labels and need not be unique: a name that matches several sessions changes
 nothing and exits 1 (`ambiguous-session`), naming their IDs.
 
@@ -1446,11 +1445,9 @@ Ordinary session commands do not start a missing supervisor; exact attach has
 the recovery path above.
 
 Session commands accept `--window ID` before any `--` operand separator, for
-example `eon session --window default --json` or
-`eon pane create --window 3f9a --no-focus`. ID is a window ID as
-`eon window ls` shows it, or any unique prefix of at least 4 characters:
-`default`, the 32 hex digits of a default-namespace generation, or
-an independent window's eight hex digits. In an independent window, Eon
+example `eon session --window w-default --json` or
+`eon pane create --window w-3f9a --no-focus`. Copy an ID from
+`eon window ls`. In an independent window, Eon
 selects its sole active-build match if live, otherwise its sole live lifetime, as
 `window attach` does. The flag constrains a calling terminal: it never waives
 its validation. Remove
@@ -1552,10 +1549,10 @@ for source support, scheduling, process bounds and retention.
 
 Commands run inside an independent window target that window; commands outside
 one target the default session. `eon window stop previous` covers every
-running window that another Eon build started, including `default` when it
+running window that another Eon build started, including `w-default` when it
 selects an older build's window. `eon window stop all` and `eon quit --all`
 stop every running window. Each visits the caller's window last;
-outside Eon, `default` is visited last. Inside Eon, when no window can be
+outside Eon, `w-default` is visited last. Inside Eon, when no window can be
 identified as the caller's, they stop nothing and exit 3 (`unknown-caller`). A
 window that cannot be inspected is reported as `stop-failed` and the others
 still stop. With `--json`, they skip confirmation and print
@@ -1660,18 +1657,14 @@ resolution. Without a caller, the INTERNAL `EON_WINDOW_RUNTIME_DIR`, which
 Eon's own processes inherit, selects an independent window's sole live
 active-build match or its sole live lifetime; ambiguity refuses. Other callers
 use `--window ID`.
-When the selected window runs a build with another EONW version, session
-commands, `eon events` and `eon window reload` run as that window's recorded
-`eon`. Arguments, working directory, input, output and exit status pass through,
-including that build's JSON and command/configuration support. A newer profile
-therefore keeps reaching an older window. The Routing-capable baseline also
-lets its supported commands reach an active controlling build with a newer
-EONW; it does not add commands to an older parser. Planned Update leaves a
-running program's environment and executable unchanged. Each command routes at most once.
-An absent or unavailable recorded build exits 4, names the window and generation,
-and suggests opening a new window with the installed build. Routing never
-starts or restarts a supervisor. Same-version commands keep their direct path;
-attach and Stop retain their separate lifecycle behavior.
+For an owner of EONW v52 or later, session commands, `eon events` and
+`eon window reload` can route once to that window's recorded `eon`. Arguments,
+working directory, input, output and exit status pass through. A live pre-v52
+owner returns exit 4 before routing, with its build, launcher and restart
+instructions. Old bare selectors and the `--id` option return exit 2 when an
+older launcher passes them to this CLI. Routing leaves existing windows open.
+Same-version commands keep their direct path, and Reserved Stop still works
+across EONW versions.
 
 After a rollback, the older build cannot find independent windows created by
 the newer layout. Launch an older build from a shell outside those windows.
@@ -2216,7 +2209,7 @@ Report reproducible failures in [GitHub Issues](https://github.com/Yazelix/eon/i
 Run `eon report` from the window that failed, read it, then paste it. It prints
 the bug form's fields as Markdown: `eon versions`, the window from
 `eon window ls --json` without the window's name or busy terminals' names
-(outside Eon, the `default` window), the install route, distribution,
+(outside Eon, the `w-default` window), the install route, distribution,
 compositor, configuration warnings, Doctor results and the last 40 lines of the newest
 supervisor log, which it names. A part it cannot determine reads `unknown`. It
 shows paths under your home as `~` and removes long environment values (8 bytes

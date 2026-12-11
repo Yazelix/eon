@@ -1,5 +1,5 @@
 use eon_workspace_protocol::stop;
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     self as workspace, Action as WorkspaceAction, Request as WorkspaceRequest,
     Response as WorkspaceResponse,
 };
@@ -96,7 +96,7 @@ pub enum WorkspaceEvent {
     },
 }
 
-/// Bounded semantic-action handle for EONW v51.
+/// Bounded semantic-action handle for EONW v52.
 pub struct WorkspaceTransport {
     /// Serialized with the next ticket so queued actions reach the worker in ticket order.
     actions: Mutex<(mpsc::SyncSender<WorkerItem>, u64)>,
@@ -1765,7 +1765,7 @@ pub fn frame_elapsed(start: Option<u64>) -> u64 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use eon_workspace_protocol::v51::{
+    use eon_workspace_protocol::v52::{
         InvokeIntent, Pane, Popup, PopupEntry, PopupKey, Shortcut, Snapshot, SubscriptionMessage,
         Tab,
     };
@@ -2318,7 +2318,7 @@ pub(crate) mod tests {
         inactive_popup.active_tab = "t2".into();
         let exchanges = [
             (Workspace(Inspect), snapshot.clone()),
-            (Workspace(FocusId("pane-1".into())), snapshot.clone()),
+            (Workspace(FocusId("p1".into())), snapshot.clone()),
             (Workspace(Focus(Up)), snapshot.clone()),
             (Workspace(Focus(Down)), snapshot),
             (
@@ -2458,7 +2458,7 @@ pub(crate) mod tests {
         let mut blank = shown.clone();
         blank.tabs[0].selected_popup = None;
         let bytes = workspace::encode_response(&WorkspaceResponse::Snapshot(blank.clone()))
-            .expect("EONW v51 admits a tab with hidden popups");
+            .expect("EONW v52 admits a tab with hidden popups");
         assert!(
             read_workspace_response(&mut bytes.as_slice())
                 .unwrap_err()
@@ -3102,7 +3102,7 @@ pub(crate) mod tests {
         let (mut refused, _) = eon.exchange();
         let failure = workspace::Failure {
             code: "unknown-pane".into(),
-            detail: "no pane pane-1".into(),
+            detail: "no pane p1".into(),
         };
         refused
             .write_all(
@@ -3207,7 +3207,7 @@ pub(crate) mod tests {
         for seq in 2..=(HIDDEN_CAPACITY as u64 + 1) {
             write_subscription(
                 &mut subscription,
-                &popup_event(seq, workspace::PopupChange::Hidden, &format!("x{seq}")),
+                &popup_event(seq, workspace::PopupChange::Hidden, &format!("u{seq}")),
             );
         }
         assert_eq!(
@@ -3536,7 +3536,7 @@ pub(crate) mod tests {
     }
 
     fn focus_pane() -> WorkspaceAction {
-        WorkspaceAction::Workspace(workspace::WorkspaceAction::FocusId("pane-1".into()))
+        WorkspaceAction::Workspace(workspace::WorkspaceAction::FocusId("p1".into()))
     }
 
     #[test]
@@ -3876,9 +3876,9 @@ pub(crate) mod tests {
             active_build: "g1-00000000000000000000000000000001".into(),
             workspace: "s1".into(),
             active_workspace: "s1".into(),
-            workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+            workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                 id: "s1".into(),
-                persistent_id: Some("s1".into()),
+                persistent_id: Some(format!("ps-{:048x}", 1)),
                 registration_error: None,
                 name: None,
                 tab_count: 1,
@@ -3898,23 +3898,23 @@ pub(crate) mod tests {
                 }],
                 id: "t1".into(),
                 directory: b"/tmp/eon".to_vec(),
-                selected_pane: Some("pane-1".into()),
-                columns: vec![eon_workspace_protocol::v51::Column {
+                selected_pane: Some("p1".into()),
+                columns: vec![eon_workspace_protocol::v52::Column {
                     panes: vec![Pane {
-                        label: "pane-1".into(),
+                        label: "p1".into(),
                         pinned_name: None,
                         tag: None,
-                        id: "pane-1".into(),
+                        id: "p1".into(),
                         session: "terminal-1".into(),
                         endpoint: b"/run/eon/orbit.sock".to_vec(),
                         live: true,
                         attention: None,
                     }],
-                    expanded: "pane-1".into(),
+                    expanded: "p1".into(),
                 }],
                 attention_rollup: None,
             }],
-            geometry: eon_workspace_protocol::v51::PopupGeometry {
+            geometry: eon_workspace_protocol::v52::PopupGeometry {
                 side_margin: 8.0,
                 vertical_margin: 4.0,
             },
@@ -3934,7 +3934,7 @@ pub(crate) mod tests {
             claude_quota_failure: None,
             running: None,
             busy: None,
-            sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+            sidebar: eon_workspace_protocol::v52::Sidebar::Open,
             attention_queue: Vec::new(),
         }
     }
@@ -3946,19 +3946,19 @@ pub(crate) mod tests {
             popups: Vec::new(),
             id: "t2".into(),
             directory: b"/tmp/nova".to_vec(),
-            selected_pane: Some("pane-2".into()),
-            columns: vec![eon_workspace_protocol::v51::Column {
+            selected_pane: Some("p2".into()),
+            columns: vec![eon_workspace_protocol::v52::Column {
                 panes: vec![Pane {
-                    label: "pane-2".into(),
+                    label: "p2".into(),
                     pinned_name: None,
                     tag: None,
-                    id: "pane-2".into(),
+                    id: "p2".into(),
                     session: "terminal-2".into(),
                     endpoint: b"/run/eon/terminal-2.sock".to_vec(),
                     live: true,
                     attention: None,
                 }],
-                expanded: "pane-2".into(),
+                expanded: "p2".into(),
             }],
             attention_rollup: None,
         }

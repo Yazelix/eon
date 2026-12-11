@@ -10,7 +10,7 @@ use crate::{
     supervisor::window_runtime_directory,
     windows::{Window, default_namespace_id, missing_default, select_routed_window},
 };
-use eon_workspace_protocol::v51::{Action, Response, Runtime, WorkspaceAction};
+use eon_workspace_protocol::v52::{Action, Response, Runtime, WorkspaceAction};
 
 #[derive(Clone, Default)]
 pub(crate) struct WorkspaceTarget {
@@ -306,9 +306,8 @@ pub(crate) fn resolve_or_route_window_generation(
                 base: &base,
                 root: &inherited,
             }
-            .window()
-            .unwrap_or_default()
-            .into();
+            .window_id()
+            .unwrap_or_default();
             (inherited, None, shown)
         }
     };
@@ -317,14 +316,16 @@ pub(crate) fn resolve_or_route_window_generation(
         root: &root,
     };
     let exact = routed_generation(namespace, exact.as_deref())?.or(exact);
-    let window = namespace.window();
+    let window = namespace.window_id();
     let window_only =
         exact.is_none() && (target.window.is_some() || (caller.is_none() && window.is_some()));
     let label = |id: &str| {
         if shown == DEFAULT_WINDOW && exact.as_deref() == Some(id) {
             return DEFAULT_WINDOW.to_owned();
         }
-        window.map_or_else(|| default_namespace_id(id, &current), str::to_owned)
+        window
+            .as_deref()
+            .map_or_else(|| default_namespace_id(id, &current), str::to_owned)
     };
     let selected = |generation: String| -> Result<ResolvedWorkspace, Failure> {
         Ok(ResolvedWorkspace {
@@ -335,7 +336,7 @@ pub(crate) fn resolve_or_route_window_generation(
             label: label(&generation),
             shown: shown.clone(),
             generation,
-            window: window.map(str::to_owned),
+            window: window.clone(),
         })
     };
     let unavailable = |id: &str, detail: String| {
@@ -346,6 +347,20 @@ pub(crate) fn resolve_or_route_window_generation(
     };
     let code = |r, w| if reload { r } else { w };
     let refused = |id: &str, error: EndpointFailure| {
+        if error.kind == Incompatible
+            && let Some(version) = live_legacy_protocol(error.protocol)
+        {
+            let identity = namespace
+                .lifetime(id)
+                .ok()
+                .and_then(|runtime| Identity::read(&runtime).ok().flatten());
+            return unavail(typed_ids_restart(
+                window.as_deref(),
+                id,
+                version,
+                identity.as_ref(),
+            ));
+        }
         let routed = (error.kind == Incompatible)
             .then(|| route(namespace, id, &target.command))
             .flatten();
@@ -490,12 +505,15 @@ pub(crate) fn caller_generation(
     caller: &str,
 ) -> Result<String, String> {
     use CallerOutcome::*;
-    let window = namespace.window();
+    let window = namespace.window_id();
     let deadline = Some(Instant::now() + CONTROL_TIMEOUT);
     let mut scan = scan_namespace(namespace, Some(caller), deadline, None)?;
     let preferred = preferred_id(namespace, current, &scan.live, current);
-    let label =
-        |id: &str| window.map_or_else(|| default_namespace_id(id, &preferred), str::to_owned);
+    let label = |id: &str| {
+        window
+            .as_deref()
+            .map_or_else(|| default_namespace_id(id, &preferred), str::to_owned)
+    };
     match scan.classify_caller(caller) {
         Owner(owner) => Ok(owner),
         Failed { id, error, .. } => Err(format!("Eon window {}: {}", label(&id), error.detail)),

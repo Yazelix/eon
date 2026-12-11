@@ -7,7 +7,7 @@ use crate::application::tests::{
 use crate::rune_candidate::fixture_messages;
 use crate::rune_candidate::offscreen_frame;
 use crate::rune_candidate::rune_host::grid_view;
-use eon_workspace_protocol::v51::{Response, Snapshot};
+use eon_workspace_protocol::v52::{Response, Snapshot};
 use std::{ffi::OsString, os::unix::fs::PermissionsExt, sync::mpsc};
 use winit::{
     event::{DeviceId, Touch, TouchPhase},
@@ -260,7 +260,7 @@ fn macos_quit_follows_the_close_policy_and_quits_only_an_exiting_venus() {
     host.app.quit = QuitProgress::Stopping(1);
     host.app
         .handle_workspace(WorkspaceEvent::Response(Response::Failure(
-            eon_workspace_protocol::v51::Failure {
+            eon_workspace_protocol::v52::Failure {
                 code: "stop-incomplete".into(),
                 detail: "window cleanup is incomplete".into(),
             },
@@ -394,7 +394,7 @@ fn native_close_detaches_when_runtime_cannot_complete_stop() {
             });
             h.app
                 .handle_workspace(WorkspaceEvent::Response(Response::Failure(
-                    eon_workspace_protocol::v51::Failure {
+                    eon_workspace_protocol::v52::Failure {
                         code: "stop-incomplete".into(),
                         detail: "window cleanup is incomplete".into(),
                     },
@@ -1376,7 +1376,7 @@ fn a_workspace_wake_projects_the_last_snapshot_and_recovers_focus_in_one_build()
 
 #[test]
 fn unrelated_snapshots_preserve_warm_dialogs_and_the_next_sidebar_scroll() {
-    use eon_workspace_protocol::v51::{
+    use eon_workspace_protocol::v52::{
         Attention, AttentionState, QuotaFailure, QuotaFailureReason,
     };
     let mut host = busy_host(|| {});
@@ -1469,7 +1469,7 @@ fn rune_inbox_updates_and_resize_do_not_build_the_legacy_dialog() {
 
 #[test]
 fn quota_clock_changes_settle_without_the_clock_chip() {
-    use eon_workspace_protocol::v51::{CodexQuota, CodexQuotaState, QuotaWindow};
+    use eon_workspace_protocol::v52::{CodexQuota, CodexQuotaState, QuotaWindow};
     let mut host = busy_host(|| {});
     let app = &mut host.app;
     app.bar_items = vec![BarItem::CodexQuota5h];
@@ -2438,7 +2438,7 @@ fn set_menu_peer(host: &mut Host, generation: &str, count: usize) -> WindowMenuA
     let action = WindowMenuAction::peer(&peer);
     let mut peers = vec![peer.clone()];
     peers.extend(
-        (1..count).map(|i| eon_workspace_protocol::v51::WindowEntry {
+        (1..count).map(|i| eon_workspace_protocol::v52::WindowEntry {
             window: Some(format!("{i:08x}")),
             generation: format!("g1-{i:032x}"),
             ..peer.clone()
@@ -2446,10 +2446,10 @@ fn set_menu_peer(host: &mut Host, generation: &str, count: usize) -> WindowMenuA
     );
     running.others = Some(peers);
     running.omitted = u16::from(count > 1);
-    snapshot.entries = vec![eon_workspace_protocol::v51::PopupEntry {
+    snapshot.entries = vec![eon_workspace_protocol::v52::PopupEntry {
         id: "commands".into(),
         label: "Commands".into(),
-        shortcut: eon_workspace_protocol::v51::PopupKey::Unbound,
+        shortcut: eon_workspace_protocol::v52::PopupKey::Unbound,
     }];
     host.app
         .handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snapshot)));
@@ -3460,7 +3460,7 @@ fn occluded_resize_and_scale_reach_orbit_before_a_new_draw() {
 
 #[test]
 fn canonical_workspace_slots_follow_snapshot_zoom_and_popup_without_motion() {
-    use eon_workspace_protocol::v51::{Column, Sidebar, decode_response, encode_response};
+    use eon_workspace_protocol::v52::{Column, Sidebar, decode_response, encode_response};
     use rune::{
         Env, Runtime,
         render::{EffectSite, Kind},
@@ -3527,7 +3527,7 @@ fn canonical_workspace_slots_follow_snapshot_zoom_and_popup_without_motion() {
                     let panes = (0..2)
                         .map(|offset| {
                             let id = format!("p{}", index * 2 + offset + 1);
-                            eon_workspace_protocol::v51::Pane {
+                            eon_workspace_protocol::v52::Pane {
                                 label: id.clone(),
                                 session: format!("s{}", index * 2 + offset + 1),
                                 endpoint: format!("/tmp/unused-rune-{id}.sock").into_bytes(),
@@ -3755,7 +3755,7 @@ impl<'a> Readback<'a> {
 #[test]
 #[ignore = "needs an isolated Vulkan or Metal adapter, see venus/docs/DEVELOPMENT.md"]
 fn partitioned_workspace_pixels_match_the_full_venus_painter() {
-    use eon_workspace_protocol::v51::{Column, Sidebar};
+    use eon_workspace_protocol::v52::{Column, Sidebar};
 
     let gpu = rune::render::Gpu::headless();
     let size = (1280, 800);
@@ -3788,7 +3788,7 @@ fn partitioned_workspace_pixels_match_the_full_venus_painter() {
     let pane = snapshot.tabs[0].columns[0].panes[0].clone();
     snapshot.tabs[0].columns.push(Column {
         expanded: "p2".into(),
-        panes: vec![eon_workspace_protocol::v51::Pane {
+        panes: vec![eon_workspace_protocol::v52::Pane {
             id: "p2".into(),
             label: "p2".into(),
             session: "s2".into(),
@@ -5129,7 +5129,7 @@ fn a_pill_venus_paints_still_returns_to_live() {
 fn heading_presses_send_eon_their_own_requests() {
     use crate::transport::tests::{FakeEon, TestSocket};
     use crate::{HeadingAction, PaneHeaderAction};
-    use eon_workspace_protocol::v51::{Action as WorkspaceAction, WorkspaceAction as CommonAction};
+    use eon_workspace_protocol::v52::{Action as WorkspaceAction, WorkspaceAction as CommonAction};
     use std::os::unix::net::UnixListener;
 
     let socket = TestSocket::new();
@@ -5321,8 +5321,8 @@ fn heading_snapshot(
     per_column: usize,
     popup: bool,
     sidebar: bool,
-) -> eon_workspace_protocol::v51::Snapshot {
-    use eon_workspace_protocol::v51::{Column, Sidebar};
+) -> eon_workspace_protocol::v52::Snapshot {
+    use eon_workspace_protocol::v52::{Column, Sidebar};
     let mut snapshot = busy_window_snapshot(b"/tmp/unused-rune-peer.sock".to_vec());
     snapshot.sidebar = if sidebar {
         Sidebar::Open
@@ -5338,7 +5338,7 @@ fn heading_snapshot(
             let panes = (0..per_column)
                 .map(|offset| {
                     let id = format!("p{}", index * per_column + offset + 1);
-                    eon_workspace_protocol::v51::Pane {
+                    eon_workspace_protocol::v52::Pane {
                         label: id.clone(),
                         session: format!("s{}", index * per_column + offset + 1),
                         endpoint: format!("/tmp/unused-rune-{id}.sock").into_bytes(),
@@ -5484,7 +5484,7 @@ fn check_heading_hover(rig: &HeadingRig, context: &dyn Fn() -> String) {
 #[test]
 fn seeded_heading_steps_keep_input_on_attested_controls() {
     use accesskit::Action;
-    use eon_workspace_protocol::v51::{decode_response, encode_response};
+    use eon_workspace_protocol::v52::{decode_response, encode_response};
 
     for seed in 0_u64..8 {
         let mut rig = HeadingRig::new(busy_host(|| {}));

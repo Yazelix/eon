@@ -1,11 +1,11 @@
 //! EON-C39 event subscriptions: each subscriber's connection, its bounded
-//! nonblocking writer and the EONW v51 messages it reads.
+//! nonblocking writer and the EONW v52 messages it reads.
 
 use super::events::{
     ColumnOrder, Event, Events, Filter, FilterSpec, Kind, PaneChange, PopupChange, Projection,
     QueueItem, SnapshotState, TabChange, WorkspaceChange, WorkspaceItem,
 };
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     self as eonw, Change, End, EventKind, Failure, Gap, GapReason, Resume, Subscribed,
     SubscriptionMessage, Tabs, WindowSnapshot, WorkspaceEntry, WorkspaceInfo,
     encode_subscription_message,
@@ -533,7 +533,7 @@ fn filter_spec(filter: &eonw::Filter) -> FilterSpec {
     }
 }
 
-/// A subscription snapshot as EONW v51 carries it: the head's snapshot and
+/// A subscription snapshot as EONW v52 carries it: the head's snapshot and
 /// one `TABS` message per workspace with admitted tabs.
 fn window_snapshot(state: &SnapshotState) -> (WindowSnapshot, Vec<Tabs>) {
     let tabs: Vec<_> = state
@@ -586,7 +586,7 @@ fn column_order(column: &ColumnOrder) -> eonw::ColumnOrder {
     }
 }
 
-/// An event as EONW v51 carries it; the filter-only `hidden` and queue
+/// An event as EONW v52 carries it; the filter-only `hidden` and queue
 /// `previous` stay behind.
 fn event_message(seq: u64, event: &Event) -> SubscriptionMessage {
     let change = match event {
@@ -666,7 +666,7 @@ fn event_message(seq: u64, event: &Event) -> SubscriptionMessage {
 pub(crate) mod tests {
     use super::*;
     use crate::events::tests::{attention, base, pane_mut, tab_mut};
-    use eon_workspace_protocol::v51::{
+    use eon_workspace_protocol::v52::{
         AttentionState as State, HEADER_BYTES, declared_message_len, decode_subscription_message,
     };
     use std::cell::Cell;
@@ -805,7 +805,7 @@ pub(crate) mod tests {
             after.as_ref(),
             None,
             GENERATION,
-            Some("0123abcd".into()),
+            Some("w-0123abcd".into()),
             now,
         )?;
         let (stream, peer) = connection();
@@ -857,7 +857,7 @@ pub(crate) mod tests {
             (subscribed.seq, subscribed.generation.as_str()),
             (0, GENERATION)
         );
-        assert_eq!(subscribed.window.as_deref(), Some("0123abcd"));
+        assert_eq!(subscribed.window.as_deref(), Some("w-0123abcd"));
         assert_eq!(subscribed.caller, None);
         let snapshot = subscribed.snapshot.unwrap();
         assert_eq!(
@@ -1052,10 +1052,12 @@ pub(crate) mod tests {
         let mut window = base();
         let t1 = tab_mut(&mut window, "t1");
         t1.columns[0].panes = (0..40)
-            .map(|index| crate::events::tests::pane(&format!("q{index}"), &format!("r{index}")))
+            .map(|index| {
+                crate::events::tests::pane(&format!("p{}", 1000 + index), &format!("r{index}"))
+            })
             .collect();
-        t1.columns[0].expanded = "q0".into();
-        t1.selected_pane = Some("q0".into());
+        t1.columns[0].expanded = "p1000".into();
+        t1.selected_pane = Some("p1000".into());
         let rename = |window: &Projection, turn: usize| {
             let mut next = window.clone();
             for pane in &mut tab_mut(&mut next, "t1").columns[0].panes {
@@ -1828,13 +1830,13 @@ pub(crate) mod tests {
         t1.columns[0].panes = (0..200)
             .map(|index| {
                 let mut pane =
-                    crate::events::tests::pane(&format!("q{index}"), &format!("r{index}"));
+                    crate::events::tests::pane(&format!("p{}", 1000 + index), &format!("r{index}"));
                 pane.endpoint = format!("/{}/{index}", "e".repeat(1500)).into_bytes();
                 pane
             })
             .collect();
-        t1.columns[0].expanded = "q0".into();
-        t1.selected_pane = Some("q0".into());
+        t1.columns[0].expanded = "p1000".into();
+        t1.selected_pane = Some("p1000".into());
         let rename = |window: &Projection, turn: usize| {
             let mut next = window.clone();
             for pane in &mut tab_mut(&mut next, "t1").columns[0].panes {
@@ -1910,19 +1912,20 @@ pub(crate) mod tests {
     /// bounds, so each `tab-activated` event carries hundreds of KB.
     fn large_tabs() -> Projection {
         let mut window = base();
-        for (tab, prefix) in [("t1", "a"), ("t2", "b")] {
+        for (tab, first) in [("t1", 1001), ("t2", 2001)] {
             let tab = tab_mut(&mut window, tab);
             tab.columns[0].panes = (0..120)
                 .map(|index| {
-                    let id = format!("{prefix}{index}");
-                    let mut pane = crate::events::tests::pane(&id, &format!("{prefix}s{index}"));
+                    let id = format!("p{}", first + index);
+                    let mut pane =
+                        crate::events::tests::pane(&id, &format!("terminal-{}", first + index));
                     pane.endpoint = format!("/{}/{id}", "e".repeat(4000)).into_bytes();
                     pane.label = format!("{id}  {}", "€".repeat(eonw::MAX_PANE_NAME_CHARS));
                     pane
                 })
                 .collect();
-            tab.columns[0].expanded = format!("{prefix}0");
-            tab.selected_pane = Some(format!("{prefix}0"));
+            tab.columns[0].expanded = format!("p{first}");
+            tab.selected_pane = Some(format!("p{first}"));
         }
         window
     }

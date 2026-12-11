@@ -6,7 +6,7 @@ use super::session_registry::{Completion, Operation, Registration, Registry};
 use eon_workspace_protocol::shortcuts::{
     EffectiveBinding, EffectiveKeymap, EffectivePopup, ReservedChord,
 };
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     Action, Attention, AttentionKind, AttentionState, BusyTerminal, BusyTerminals, ClaudeQuota,
     ClaudeQuotaState, CloseEnd, CodexQuota, CodexQuotaState, Column as SnapshotColumn, Direction,
     Editing, FILES_ENTRY, Failure, GoogleQuotaState, InputLock, InvokeIntent, MAX_COLUMNS,
@@ -434,7 +434,7 @@ impl WorkspaceSet {
     }
 
     fn pending_allowance(&self) -> Result<usize, Failure> {
-        if self.workspaces.len() >= eon_workspace_protocol::v51::MAX_WORKSPACES {
+        if self.workspaces.len() >= eon_workspace_protocol::v52::MAX_WORKSPACES {
             return Err(action_error(
                 "session-limit",
                 "a window holds at most 32 sessions",
@@ -550,7 +550,7 @@ impl WorkspaceSet {
         match action {
             Action::Workspace(WorkspaceAction::NewWorkspace { name, .. }) => {
                 if let Some(name) = name {
-                    eon_workspace_protocol::v51::validate_workspace_name(name)
+                    eon_workspace_protocol::v52::validate_workspace_name(name)
                         .map_err(|error| action_error("malformed-action", error.to_string()))?;
                 }
                 self.pending_allowance()?;
@@ -565,7 +565,7 @@ impl WorkspaceSet {
             }
             Action::Workspace(WorkspaceAction::RenameWorkspace { workspace, name }) => {
                 if !name.is_empty() {
-                    eon_workspace_protocol::v51::validate_workspace_name(name)
+                    eon_workspace_protocol::v52::validate_workspace_name(name)
                         .map_err(|error| action_error("malformed-action", error.to_string()))?;
                 }
                 let target = workspace
@@ -712,9 +712,12 @@ impl WorkspaceSet {
         snapshot.workspaces = self
             .workspaces
             .iter()
-            .map(|workspace| eon_workspace_protocol::v51::WorkspaceInfo {
+            .map(|workspace| eon_workspace_protocol::v52::WorkspaceInfo {
                 id: workspace.id.clone(),
-                persistent_id: workspace.persistent_id.clone(),
+                persistent_id: workspace
+                    .persistent_id
+                    .as_ref()
+                    .map(|id| format!("ps-{id}")),
                 registration_error: workspace.registration_error.clone(),
                 name: workspace.name.clone(),
                 tab_count: workspace.tabs.len(),
@@ -885,13 +888,13 @@ impl WorkspaceSet {
         });
         name.chars()
             .map(|character| {
-                if eon_workspace_protocol::v51::pane_label_character(character) {
+                if eon_workspace_protocol::v52::pane_label_character(character) {
                     character
                 } else {
                     '\u{fffd}'
                 }
             })
-            .take(eon_workspace_protocol::v51::MAX_WINDOW_NAME_CHARS)
+            .take(eon_workspace_protocol::v52::MAX_WINDOW_NAME_CHARS)
             .collect()
     }
 
@@ -1161,7 +1164,7 @@ impl WorkspaceSet {
             Action::RenamePane { pane, name, tag } => {
                 let name = name.as_deref().map(str::trim);
                 let tag = tag.as_deref().map(str::trim);
-                eon_workspace_protocol::v51::validate_pane_rename(name, tag)
+                eon_workspace_protocol::v52::validate_pane_rename(name, tag)
                     .map_err(|error| action_error("malformed-action", error.to_string()))?;
                 let target = self.workspaces[index]
                     .tabs
@@ -1179,7 +1182,7 @@ impl WorkspaceSet {
             }
             Action::Workspace(WorkspaceAction::NewWorkspace { name, focus }) => {
                 if let Some(name) = &name {
-                    eon_workspace_protocol::v51::validate_workspace_name(name)
+                    eon_workspace_protocol::v52::validate_workspace_name(name)
                         .map_err(|error| action_error("malformed-action", error.to_string()))?;
                 }
                 self.pending_allowance()?;
@@ -1212,7 +1215,7 @@ impl WorkspaceSet {
                 .map_err(|detail| {
                     action_error(
                         "terminal-start",
-                        format!("{detail}; registered persistent_id={persistent_id}"),
+                        format!("{detail}; registered persistent_id=ps-{persistent_id}"),
                     )
                 })?;
                 let workspace = self.workspaces.pop().expect("new workspace was inserted");
@@ -1234,7 +1237,7 @@ impl WorkspaceSet {
             }
             Action::Workspace(WorkspaceAction::RenameWorkspace { workspace, name }) => {
                 if !name.is_empty() {
-                    eon_workspace_protocol::v51::validate_workspace_name(&name)
+                    eon_workspace_protocol::v52::validate_workspace_name(&name)
                         .map_err(|error| action_error("malformed-action", error.to_string()))?;
                 }
                 let target = workspace
@@ -1797,9 +1800,9 @@ impl Workspace {
             active_build: String::new(),
             workspace: self.id.clone(),
             active_workspace: self.id.clone(),
-            workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+            workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
                 id: self.id.clone(),
-                persistent_id: self.persistent_id.clone(),
+                persistent_id: self.persistent_id.as_ref().map(|id| format!("ps-{id}")),
                 registration_error: self.registration_error.clone(),
                 name: self.name.clone(),
                 tab_count: self.tabs.len(),
@@ -4023,7 +4026,7 @@ pub(crate) fn tab_json(tab: &SnapshotTab) -> impl Serialize {
 }
 
 pub(crate) fn json_inventory(
-    hosts: &[eon_workspace_protocol::v51::TerminalInventory],
+    hosts: &[eon_workspace_protocol::v52::TerminalInventory],
 ) -> serde_json::Value {
     serde_json::Value::Array(hosts.iter().map(|host| serde_json::json!({
         "terminal": host.terminal, "run": host.run, "origin_build": host.origin_build,
@@ -4090,8 +4093,8 @@ pub(crate) fn json(snapshot: &Snapshot) -> impl Serialize {
     }
 }
 
-fn window_state(state: eon_workspace_protocol::v51::WindowState) -> &'static str {
-    use eon_workspace_protocol::v51::WindowState;
+fn window_state(state: eon_workspace_protocol::v52::WindowState) -> &'static str {
+    use eon_workspace_protocol::v52::WindowState;
     match state {
         WindowState::Live => "live",
         WindowState::Incompatible => "incompatible",
@@ -4100,7 +4103,7 @@ fn window_state(state: eon_workspace_protocol::v51::WindowState) -> &'static str
 }
 
 fn window_json(
-    entry: &eon_workspace_protocol::v51::WindowEntry,
+    entry: &eon_workspace_protocol::v52::WindowEntry,
     include_state: bool,
 ) -> impl Serialize {
     let window = super::windows::canonical_window_id(entry.window.as_deref(), &entry.generation);
@@ -4223,7 +4226,7 @@ pub(crate) fn list_human(snapshot: &Snapshot) -> String {
 
 /// One session object, shared by inspection and event output.
 pub(crate) fn workspace_json(
-    workspace: &eon_workspace_protocol::v51::WorkspaceInfo,
+    workspace: &eon_workspace_protocol::v52::WorkspaceInfo,
     shown: bool,
 ) -> impl Serialize {
     object! {
@@ -4234,7 +4237,7 @@ pub(crate) fn workspace_json(
 }
 
 pub(crate) fn registration_json(
-    workspace: &eon_workspace_protocol::v51::WorkspaceInfo,
+    workspace: &eon_workspace_protocol::v52::WorkspaceInfo,
 ) -> impl Serialize {
     object! {
         persistent_id: &workspace.persistent_id,
@@ -4493,17 +4496,9 @@ fn validated_directory(directory: Vec<u8>) -> Result<PathBuf, Failure> {
 }
 
 pub(crate) fn tab_number(value: &str) -> Option<usize> {
-    value.strip_prefix('t').and_then(canonical_number)
-}
-
-fn canonical_number(value: &str) -> Option<usize> {
-    if value.starts_with('0') || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    value
-        .parse::<usize>()
+    eon_workspace_protocol::ids::ordinal(value, 't')?
+        .try_into()
         .ok()
-        .filter(|number| *number > 0 && number.to_string() == value)
 }
 
 fn index_after_removal(selected: usize, removed: usize, remaining: usize) -> usize {
@@ -4514,69 +4509,60 @@ fn index_after_removal(selected: usize, removed: usize, remaining: usize) -> usi
     }
 }
 
-/// Explicit persistent targets never fall through to a window-local name.
+/// Persistent IDs in the inventory are raw registry bodies.
 pub(crate) fn resolve_target<'a>(
     workspaces: impl Iterator<Item = (&'a str, Option<&'a str>, Option<&'a str>)>,
     target: &WorkspaceTarget,
 ) -> Result<usize, Failure> {
-    match target {
-        WorkspaceTarget::Selector(selector) => {
-            eon_workspace_protocol::v51::validate_workspace_name(selector)
-                .map_err(|error| action_error("malformed-action", error.to_string()))?;
-            resolve_selector(workspaces.map(|(id, name, _)| (id, name)), selector)
-        }
-        WorkspaceTarget::PersistentId(id) => {
-            super::session_registry::validate_id(id)
-                .map_err(|error| action_error("malformed-action", error.to_string()))?;
-            workspaces
-                .enumerate()
-                .find_map(|(index, (_, _, persistent))| {
-                    (persistent == Some(id.as_str())).then_some(index)
-                })
-                .ok_or_else(|| {
-                    action_error(
-                        "unknown-session",
-                        format!("session {id} is not live in this window"),
-                    )
-                })
-        }
-    }
-}
+    use eon_workspace_protocol::ids::{local_id, persistent_session};
 
-/// Resolve a workspace selector over `(sN, name)` pairs in order (EON-C33):
-/// an exact `sN`, else the one workspace with that exact name. The CLI's
-/// close prompt applies it to a snapshot's summaries.
-pub(crate) fn resolve_selector<'a>(
-    workspaces: impl Iterator<Item = (&'a str, Option<&'a str>)>,
-    target: &str,
-) -> Result<usize, Failure> {
-    let workspaces = workspaces.collect::<Vec<_>>();
-    if let Some(index) = workspaces.iter().position(|(id, _)| *id == target) {
-        return Ok(index);
+    let valid = match target {
+        WorkspaceTarget::LocalId(id) => local_id(id, "s"),
+        WorkspaceTarget::PersistentId(id) => persistent_session(id).is_some(),
+        WorkspaceTarget::Name(name) => {
+            eon_workspace_protocol::v52::validate_workspace_name(name).is_ok()
+        }
+    };
+    if !valid {
+        return Err(action_error(
+            "malformed-action",
+            format!("invalid session target {target:?}"),
+        ));
     }
-    let matches = workspaces
-        .iter()
+    let value = match target {
+        WorkspaceTarget::LocalId(id)
+        | WorkspaceTarget::PersistentId(id)
+        | WorkspaceTarget::Name(id) => id,
+    };
+    let persistent = persistent_session(value);
+    let mut matches = workspaces
         .enumerate()
-        .filter(|(_, (_, name))| *name == Some(target))
-        .collect::<Vec<_>>();
-    match matches.as_slice() {
-        [(index, _)] => Ok(*index),
-        [] => Err(action_error(
+        .filter(|(_, (id, name, durable))| match target {
+            WorkspaceTarget::LocalId(_) => *id == value,
+            WorkspaceTarget::PersistentId(_) => *durable == persistent,
+            WorkspaceTarget::Name(_) => *name == Some(value.as_str()),
+        });
+    let Some(first) = matches.next() else {
+        return Err(action_error(
             "unknown-session",
-            format!("session {target} is not live"),
-        )),
-        _ => Err(action_error(
-            "ambiguous-session",
-            format!(
-                "session {target} matches {}",
-                matches
-                    .iter()
-                    .map(|(_, (id, _))| *id)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        )),
-    }
+            format!("session {value} is not live in this window"),
+        ));
+    };
+    let Some(second) = matches.next() else {
+        return Ok(first.0);
+    };
+    Err(action_error(
+        "ambiguous-session",
+        format!(
+            "session {value} matches {}",
+            [first, second]
+                .into_iter()
+                .chain(matches)
+                .map(|(_, (id, _, _))| id)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    ))
 }
 
 fn action_error(code: &'static str, detail: impl Into<String>) -> Failure {
@@ -4586,7 +4572,7 @@ fn action_error(code: &'static str, detail: impl Into<String>) -> Failure {
     }
 }
 
-fn shortcut_text(shortcut: &eon_workspace_protocol::v51::Shortcut) -> String {
+fn shortcut_text(shortcut: &eon_workspace_protocol::v52::Shortcut) -> String {
     eon_workspace_protocol::shortcuts::config_chord(shortcut.modifiers, &shortcut.key)
 }
 
@@ -4957,7 +4943,7 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(f.code == "terminal-start" && f.detail.contains("cannot inspect"));
     }
-    use eon_workspace_protocol::v51::{ALT, PopupGeometry, QuotaFailureReason, Shortcut};
+    use eon_workspace_protocol::v52::{ALT, PopupGeometry, QuotaFailureReason, Shortcut};
 
     fn c38_set(root: &Path) -> (Registry, WorkspaceSet) {
         let registry = Registry::in_test_directory(root.join("sessions"));
@@ -5180,12 +5166,12 @@ pub(crate) mod tests {
             );
             assert_eq!(set.snapshot(), before);
             assert_eq!(
-                registry.lookup(&id).unwrap().unwrap().name.as_deref(),
+                registry.lookup(&id[3..]).unwrap().unwrap().name.as_deref(),
                 Some(if index == 0 { "same" } else { "unconfirmed" })
             );
         }
         set.registry.as_mut().unwrap().inject(None);
-        registry.rename(&id, Some("external")).unwrap();
+        registry.rename(&id[3..], Some("external")).unwrap();
         set.dispatch(
             "clear",
             None,
@@ -5197,7 +5183,7 @@ pub(crate) mod tests {
             |_| panic!("clear never operates terminals"),
         )
         .unwrap();
-        let current = registry.lookup(&id).unwrap().unwrap();
+        let current = registry.lookup(&id[3..]).unwrap().unwrap();
         assert_eq!(current.name, None);
         assert_eq!(
             set.snapshot().workspaces[0].persistent_id.as_deref(),
@@ -5233,7 +5219,7 @@ pub(crate) mod tests {
             sibling.tabs[0].directory
         );
         assert_eq!(
-            set.resolve_workspace(&WorkspaceTarget::Selector("same".into()))
+            set.resolve_workspace(&WorkspaceTarget::Name("same".into()))
                 .unwrap_err()
                 .code,
             "ambiguous-session"
@@ -5250,7 +5236,7 @@ pub(crate) mod tests {
             |_| Ok(()),
         )
         .unwrap();
-        let target = WorkspaceTarget::PersistentId(foreign.id.clone());
+        let target = WorkspaceTarget::PersistentId(format!("ps-{}", foreign.id));
         let before = set.snapshot();
         for (index, action) in [
             WorkspaceAction::InspectWorkspace {
@@ -5316,7 +5302,7 @@ pub(crate) mod tests {
         );
         assert!(
             registry
-                .lookup(created.persistent_id.as_deref().unwrap())
+                .lookup(&created.persistent_id.as_deref().unwrap()[3..])
                 .unwrap()
                 .is_some()
         );
@@ -5796,8 +5782,8 @@ pub(crate) mod tests {
             ("s1", "s3")
         );
         assert_eq!(caller_view.tabs, original);
-        eon_workspace_protocol::v51::encode_response(
-            &eon_workspace_protocol::v51::Response::Snapshot(wire_snapshot(caller_view)),
+        eon_workspace_protocol::v52::encode_response(
+            &eon_workspace_protocol::v52::Response::Snapshot(wire_snapshot(caller_view)),
         )
         .unwrap();
 
@@ -5807,9 +5793,7 @@ pub(crate) mod tests {
                 "ambiguous",
                 None,
                 Action::Workspace(WorkspaceAction::SwitchWorkspace {
-                    workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector(
-                        "work".into(),
-                    ),
+                    workspace: eon_workspace_protocol::v52::WorkspaceTarget::Name("work".into()),
                 }),
                 prepared,
                 |_| panic!("a switch starts nothing"),
@@ -5822,7 +5806,7 @@ pub(crate) mod tests {
             "same",
             None,
             Action::Workspace(WorkspaceAction::SwitchWorkspace {
-                workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s3".into()),
+                workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId("s3".into()),
             }),
             prepared,
             |_| panic!("a switch starts nothing"),
@@ -5841,21 +5825,21 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(
-            set.resolve_workspace(&WorkspaceTarget::Selector("s3".into()))
+            set.resolve_workspace(&WorkspaceTarget::LocalId("s3".into()))
                 .unwrap(),
             1,
-            "an ID wins over another workspace's name"
+            "an ID matches its own workspace"
         );
         set.workspaces[0].name = Some("s99".into());
         assert_eq!(
-            set.resolve_workspace(&WorkspaceTarget::Selector("s99".into()))
+            set.resolve_workspace(&WorkspaceTarget::Name("s99".into()))
                 .unwrap(),
             0,
-            "an absent ID falls through to an exact name"
+            "a name can look like an absent ID"
         );
         set.workspaces[0].name = Some("s01".into());
         assert_eq!(
-            set.resolve_workspace(&WorkspaceTarget::Selector("s01".into()))
+            set.resolve_workspace(&WorkspaceTarget::Name("s01".into()))
                 .unwrap(),
             0,
             "a noncanonical ID spelling can be a name"
@@ -5874,7 +5858,7 @@ pub(crate) mod tests {
         assert_eq!(set.workspaces[0].name, None);
         for target in ["missing", "s999"] {
             assert_eq!(
-                set.resolve_workspace(&WorkspaceTarget::Selector(target.into()))
+                set.resolve_workspace(&WorkspaceTarget::Name(target.into()))
                     .unwrap_err()
                     .code,
                 "unknown-session"
@@ -5895,7 +5879,7 @@ pub(crate) mod tests {
             .code,
             "malformed-action"
         );
-        while set.workspaces.len() < eon_workspace_protocol::v51::MAX_WORKSPACES {
+        while set.workspaces.len() < eon_workspace_protocol::v52::MAX_WORKSPACES {
             set.dispatch(
                 &format!("new-{}", set.workspaces.len()),
                 None,
@@ -6044,8 +6028,8 @@ pub(crate) mod tests {
         )
         .unwrap();
         let snapshot = set.snapshot();
-        eon_workspace_protocol::v51::encode_response(
-            &eon_workspace_protocol::v51::Response::Snapshot(wire_snapshot(snapshot.clone())),
+        eon_workspace_protocol::v52::encode_response(
+            &eon_workspace_protocol::v52::Response::Snapshot(wire_snapshot(snapshot.clone())),
         )
         .unwrap();
         assert_eq!(snapshot.workspaces.len(), 1);
@@ -6120,8 +6104,8 @@ pub(crate) mod tests {
         assert_eq!(error.code, "terminal-start");
         assert_eq!(error.detail, "start failed");
         let snapshot = set.snapshot();
-        eon_workspace_protocol::v51::encode_response(
-            &eon_workspace_protocol::v51::Response::Snapshot(wire_snapshot(snapshot.clone())),
+        eon_workspace_protocol::v52::encode_response(
+            &eon_workspace_protocol::v52::Response::Snapshot(wire_snapshot(snapshot.clone())),
         )
         .unwrap();
         assert_eq!(snapshot.workspace, "s1");
@@ -6129,82 +6113,39 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn workspace_requests_resolve_id_shaped_names_after_live_ids() {
+    fn typed_session_targets_never_fall_back_to_names() {
         let mut set = two_workspace_set(|_| Ok(()));
-        set.dispatch(
-            "name",
-            None,
-            Action::Workspace(WorkspaceAction::RenameWorkspace {
-                workspace: Some(eon_workspace_protocol::v51::WorkspaceTarget::Selector(
-                    "s1".into(),
-                )),
-                name: "s2".into(),
-            }),
-            prepared,
-            |_| Ok(()),
-        )
-        .unwrap();
-        set.dispatch(
-            "live-id",
-            None,
-            Action::Workspace(WorkspaceAction::SwitchWorkspace {
-                workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s2".into()),
-            }),
-            prepared,
-            |_| panic!("switching starts nothing"),
-        )
-        .unwrap();
-        assert_eq!(set.snapshot().workspace, "s2");
-        set.dispatch(
-            "absent-id-name",
-            None,
-            Action::Workspace(WorkspaceAction::RenameWorkspace {
-                workspace: Some(eon_workspace_protocol::v51::WorkspaceTarget::Selector(
-                    "s1".into(),
-                )),
-                name: "s99".into(),
-            }),
-            prepared,
-            |_| Ok(()),
-        )
-        .unwrap();
-        set.dispatch(
-            "switch-name",
-            None,
-            Action::Workspace(WorkspaceAction::SwitchWorkspace {
-                workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s99".into()),
-            }),
-            prepared,
-            |_| panic!("switching starts nothing"),
-        )
-        .unwrap();
-        assert_eq!(set.snapshot().workspace, "s1");
-        set.dispatch(
-            "rename-name",
-            None,
-            Action::Workspace(WorkspaceAction::RenameWorkspace {
-                workspace: Some(eon_workspace_protocol::v51::WorkspaceTarget::Selector(
-                    "s99".into(),
-                )),
-                name: "s100".into(),
-            }),
-            prepared,
-            |_| Ok(()),
-        )
-        .unwrap();
-        let expected = set.workspaces[0]
-            .sessions()
-            .map(|session| session.id.clone())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            set.prepare_close_workspace(
-                "close-name",
+        set.workspaces[0].name = Some("s2".into());
+        let select = |set: &mut WorkspaceSet, request, target: &str| {
+            set.dispatch(
+                request,
                 None,
-                &WorkspaceTarget::Selector("s100".into())
+                Action::Workspace(WorkspaceAction::SwitchWorkspace {
+                    workspace: super::super::cli::parse_session_target(target).unwrap(),
+                }),
+                prepared,
+                |_| panic!("switching starts nothing"),
             )
-            .unwrap(),
-            expected
+        };
+        select(&mut set, "local", "s2").unwrap();
+        assert_eq!(set.snapshot().workspace, "s2");
+        select(&mut set, "name", "name:s2").unwrap();
+        assert_eq!(set.snapshot().workspace, "s1");
+        set.workspaces.remove(1);
+        let before = set.clone();
+        assert_eq!(
+            select(&mut set, "stale", "s2").unwrap_err().code,
+            "unknown-session"
         );
+        assert_eq!(
+            set.prepare_close_workspace("close", None, &WorkspaceTarget::LocalId("s2".into()))
+                .unwrap_err()
+                .code,
+            "unknown-session"
+        );
+        assert_eq!(set, before);
+        select(&mut set, "remaining-name", "name:s2").unwrap();
+        assert_eq!(set.snapshot().workspace, "s1");
     }
 
     #[test]
@@ -6230,7 +6171,7 @@ pub(crate) mod tests {
         );
         for (request, workspace) in [("third", "s3"), ("second", "s2")] {
             let switch = Action::Workspace(WorkspaceAction::SwitchWorkspace {
-                workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector(workspace.into()),
+                workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId(workspace.into()),
             });
             set.dispatch(request, None, switch, prepared, |_| Ok(()))
                 .unwrap();
@@ -6411,7 +6352,7 @@ pub(crate) mod tests {
             "switch",
             None,
             Action::Workspace(WorkspaceAction::SwitchWorkspace {
-                workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s2".into()),
+                workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId("s2".into()),
             }),
             prepared,
             |_| Ok(()),
@@ -6431,7 +6372,7 @@ pub(crate) mod tests {
             "show-second",
             None,
             Action::Workspace(WorkspaceAction::SwitchWorkspace {
-                workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s2".into()),
+                workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId("s2".into()),
             }),
             prepared,
             |_| Ok(()),
@@ -6450,11 +6391,11 @@ pub(crate) mod tests {
         .unwrap();
         let survivor = set.snapshot_in(Some("s1")).unwrap().tabs;
         let closing = set
-            .prepare_close_workspace("close", None, &WorkspaceTarget::Selector("s3".into()))
+            .prepare_close_workspace("close", None, &WorkspaceTarget::LocalId("s3".into()))
             .unwrap();
         assert_eq!(closing.len(), 1, "a fresh workspace has only its pair");
         assert_eq!(
-            set.prepare_close_workspace("close", None, &WorkspaceTarget::Selector("s3".into()))
+            set.prepare_close_workspace("close", None, &WorkspaceTarget::LocalId("s3".into()))
                 .unwrap_err()
                 .code,
             "duplicate-request"
@@ -6469,7 +6410,7 @@ pub(crate) mod tests {
         assert_eq!(set.snapshot().workspaces.len(), 2);
         assert_eq!(set.snapshot_in(Some("s1")).unwrap().tabs, survivor);
         let background = set
-            .prepare_close_workspace("background", None, &WorkspaceTarget::Selector("s1".into()))
+            .prepare_close_workspace("background", None, &WorkspaceTarget::LocalId("s1".into()))
             .unwrap();
         for id in background {
             set.session_ended(&id, SessionEnd::Closed, |_| Ok(()))
@@ -6478,7 +6419,7 @@ pub(crate) mod tests {
         assert_eq!(set.snapshot().workspace, "s2");
         assert_eq!(set.snapshot().workspaces.len(), 1);
         let last = set
-            .prepare_close_workspace("last", None, &WorkspaceTarget::Selector("s2".into()))
+            .prepare_close_workspace("last", None, &WorkspaceTarget::LocalId("s2".into()))
             .unwrap();
         for id in last {
             set.session_ended(&id, SessionEnd::Closed, |_| Ok(()))
@@ -6824,13 +6765,13 @@ pub(crate) mod tests {
             focus: false,
         });
         let switch = Action::Workspace(WorkspaceAction::SwitchWorkspace {
-            workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s2".into()),
+            workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId("s2".into()),
         });
         set.dispatch("create", None, create.clone(), prepared, |_| Ok(()))
             .unwrap();
         set.dispatch("switch", None, switch.clone(), prepared, |_| Ok(()))
             .unwrap();
-        set.prepare_close_workspace("close", None, &WorkspaceTarget::Selector("s3".into()))
+        set.prepare_close_workspace("close", None, &WorkspaceTarget::LocalId("s3".into()))
             .unwrap();
         for number in 0..MAX_RECENT_REQUESTS * 2 {
             set.dispatch(
@@ -6856,7 +6797,7 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(
-            set.prepare_close_workspace("close", None, &WorkspaceTarget::Selector("s3".into()))
+            set.prepare_close_workspace("close", None, &WorkspaceTarget::LocalId("s3".into()))
                 .unwrap_err()
                 .code,
             "duplicate-request"
@@ -6869,7 +6810,7 @@ pub(crate) mod tests {
                     set.prepare_close_workspace(
                         "close",
                         None,
-                        &WorkspaceTarget::Selector("s3".into())
+                        &WorkspaceTarget::LocalId("s3".into())
                     )
                     .unwrap_err()
                     .code,
@@ -6891,7 +6832,7 @@ pub(crate) mod tests {
             assert!(set.recent_inspections.len() <= MAX_RECENT_REQUESTS);
             assert!(set.recent_mutations.len() <= MAX_RECENT_REQUESTS);
         }
-        set.prepare_close_workspace("close", None, &WorkspaceTarget::Selector("s3".into()))
+        set.prepare_close_workspace("close", None, &WorkspaceTarget::LocalId("s3".into()))
             .expect("256 later accepted mutations forget the close ID");
         set.dispatch("switch", None, switch, prepared, |_| Ok(()))
             .unwrap();
@@ -7132,7 +7073,7 @@ pub(crate) mod tests {
 
     #[test]
     fn cli_json_carries_running_windows() {
-        use eon_workspace_protocol::v51::{RunningWindows, WindowEntry, WindowState};
+        use eon_workspace_protocol::v52::{RunningWindows, WindowEntry, WindowState};
         let mut snapshot = one_terminal_set().snapshot();
         let this = WindowEntry {
             created_build: Some("g1-00000000000000000000000000000001".into()),
@@ -7153,7 +7094,7 @@ pub(crate) mod tests {
         snapshot.running.as_mut().unwrap().others = Some(vec![WindowEntry {
             created_build: None,
             active_build: None,
-            window: Some("1234abcd".into()),
+            window: Some("w-1234abcd".into()),
             generation: "g1-00000000000000000000000000000002".into(),
             name: None,
             started_at: None,
@@ -7162,11 +7103,11 @@ pub(crate) mod tests {
         }]);
         snapshot.running.as_mut().unwrap().omitted = 7;
         assert!(json(&snapshot).contains(concat!(
-            r#""running":{"this":{"window":"00000000000000000000000000000001","generation":"g1-00000000000000000000000000000001","#,
+            r#""running":{"this":{"window":"w-g1-00000000000000000000000000000001","generation":"g1-00000000000000000000000000000001","#,
             r#""created_build":"g1-00000000000000000000000000000001","#,
             r#""active_build":"g1-00000000000000000000000000000001","#,
             r#""name":"a\"\n🦀","started_at":123,"live_terminals":1,"client":"shipping"},"#,
-            r#""others":[{"window":"1234abcd","generation":"g1-00000000000000000000000000000002","#,
+            r#""others":[{"window":"w-1234abcd","generation":"g1-00000000000000000000000000000002","#,
             r#""created_build":null,"active_build":null,"name":null,"started_at":null,"#,
             r#""live_terminals":null,"client":"shipping","state":"incompatible"}],"omitted":7}"#
         )));
@@ -7177,7 +7118,7 @@ pub(crate) mod tests {
 
     #[test]
     fn cli_json_pins_session_list_failure_and_busy_bytes() {
-        use eon_workspace_protocol::v51::{BusyTerminal, BusyTerminals, Focus};
+        use eon_workspace_protocol::v52::{BusyTerminal, BusyTerminals, Focus};
         let target = |id| TerminalTarget {
             workspace: "s1".into(),
             tab: "t1".into(),
@@ -7261,7 +7202,7 @@ pub(crate) mod tests {
 
     #[test]
     fn cli_json_carries_the_full_attention_record_and_quotas_but_human_output_does_not() {
-        use eon_workspace_protocol::v51::{
+        use eon_workspace_protocol::v52::{
             AttentionKind, AttentionRecord, ClaudeQuota, ClaudeQuotaState, CodexQuota,
             CodexQuotaState, GoogleQuota, QuotaWindow,
         };
@@ -7388,7 +7329,7 @@ pub(crate) mod tests {
             reason: QuotaFailureReason::Start,
         });
         snapshot.attention_queue = vec![
-            eon_workspace_protocol::v51::QueueEntry {
+            eon_workspace_protocol::v52::QueueEntry {
                 workspace: "s1".into(),
                 tab: "t1".into(),
                 target: "p1".into(),
@@ -7397,7 +7338,7 @@ pub(crate) mod tests {
                     .clone()
                     .unwrap(),
             },
-            eon_workspace_protocol::v51::QueueEntry {
+            eon_workspace_protocol::v52::QueueEntry {
                 workspace: "s2".into(),
                 tab: "t\"2".into(),
                 target: "p\\2".into(),
@@ -8396,7 +8337,7 @@ pub(crate) mod tests {
                 &plain,
                 None,
                 Action::Workspace(WorkspaceAction::InspectWorkspace {
-                    workspace: WorkspaceTarget::Selector("1".into()),
+                    workspace: WorkspaceTarget::Name("1".into()),
                 }),
                 new(&[Inspect]),
                 true,
@@ -8455,7 +8396,7 @@ pub(crate) mod tests {
                 &plain,
                 None,
                 Action::Workspace(WorkspaceAction::SwitchWorkspace {
-                    workspace: WorkspaceTarget::Selector("2".into()),
+                    workspace: WorkspaceTarget::Name("2".into()),
                 }),
                 new(&[Arrange]),
                 true,
@@ -8474,7 +8415,7 @@ pub(crate) mod tests {
                 &plain,
                 None,
                 Action::Workspace(WorkspaceAction::CloseWorkspace {
-                    workspace: WorkspaceTarget::Selector("2".into()),
+                    workspace: WorkspaceTarget::Name("2".into()),
                 }),
                 new(&[Close, Arrange]),
                 false,
@@ -8801,8 +8742,8 @@ pub(crate) mod tests {
                 &plain,
                 None,
                 Action::SendTerminal {
-                    target: eon_workspace_protocol::v51::SendTarget::Id(p.clone()),
-                    input: eon_workspace_protocol::v51::TerminalInput::Enter,
+                    target: eon_workspace_protocol::v52::SendTarget::Id(p.clone()),
+                    input: eon_workspace_protocol::v52::TerminalInput::Enter,
                     force: false,
                 },
                 governed(&[Send]),
@@ -9372,8 +9313,8 @@ pub(crate) mod tests {
         let after = workspace.snapshot();
         assert_eq!(after.tabs.len(), 1);
         assert_eq!(after.tabs[0].columns.len(), MAX_COLUMNS);
-        eon_workspace_protocol::v51::encode_response(
-            &eon_workspace_protocol::v51::Response::Snapshot(wire_snapshot(after)),
+        eon_workspace_protocol::v52::encode_response(
+            &eon_workspace_protocol::v52::Response::Snapshot(wire_snapshot(after)),
         )
         .unwrap();
     }
@@ -9540,7 +9481,7 @@ pub(crate) mod tests {
         assert_eq!(before.tabs[1].selected_pane.as_deref(), Some("p4"));
         let popup = before.tabs[1].selected_popup.clone();
         assert!(popup.is_some());
-        let ids = |tab: &eon_workspace_protocol::v51::Tab, column: usize| {
+        let ids = |tab: &eon_workspace_protocol::v52::Tab, column: usize| {
             tab.columns[column]
                 .panes
                 .iter()
@@ -11050,7 +10991,7 @@ pub(crate) mod tests {
                 },
             )
             .unwrap();
-        let popup_number = git.id.strip_prefix('u').and_then(canonical_number).unwrap();
+        let popup_number = eon_workspace_protocol::ids::ordinal(&git.id, 'u').unwrap() as usize;
         assert_eq!(
             workspace.snapshot().tabs[0].popups[0].id,
             format!("u{}", popup_number + 1)
@@ -11205,7 +11146,7 @@ pub(crate) mod tests {
         };
         let switch = |workspace: &str| {
             Action::Workspace(WorkspaceAction::SwitchWorkspace {
-                workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector(workspace.into()),
+                workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId(workspace.into()),
             })
         };
         // Opens the picker over the shown terminal and returns its terminal.
@@ -12233,8 +12174,8 @@ pub(crate) mod tests {
             .unwrap_err();
         assert_eq!(error.code, "terminal-start");
         assert_eq!(workspace.snapshot(), initial);
-        eon_workspace_protocol::v51::encode_response(
-            &eon_workspace_protocol::v51::Response::Snapshot(wire_snapshot(workspace.snapshot())),
+        eon_workspace_protocol::v52::encode_response(
+            &eon_workspace_protocol::v52::Response::Snapshot(wire_snapshot(workspace.snapshot())),
         )
         .unwrap();
 
@@ -12296,8 +12237,8 @@ pub(crate) mod tests {
             assert!(json(&state).contains(
                 r#"{"id":"agent","label":"Agent","keybinding":"Alt+A","overridden_by":null,"default_keybinding":null}"#
             ));
-            eon_workspace_protocol::v51::encode_response(
-                &eon_workspace_protocol::v51::Response::Snapshot(wire_snapshot(state)),
+            eon_workspace_protocol::v52::encode_response(
+                &eon_workspace_protocol::v52::Response::Snapshot(wire_snapshot(state)),
             )
             .unwrap();
         }
@@ -13350,7 +13291,7 @@ pub(crate) mod tests {
                 label: "Agent".into(),
                 shortcut: PopupKey::Overridden {
                     default: Shortcut {
-                        modifiers: ALT | eon_workspace_protocol::v51::SHIFT,
+                        modifiers: ALT | eon_workspace_protocol::v52::SHIFT,
                         key: "KeyL".into(),
                     },
                     by: "pane-maker".into(),
@@ -13379,7 +13320,7 @@ pub(crate) mod tests {
                 .unwrap();
         assert_eq!(
             parsed.as_object().unwrap().get("window"),
-            Some(&format!("{:032x}", 7).into())
+            Some(&format!("w-g1-{:032x}", 7).into())
         );
         let group_titles: Vec<&str> = parsed["groups"]
             .as_array()

@@ -8,13 +8,13 @@ const NEEDS: &str = "run=-- true;edit=-- /d;files reveal=/d;tab directory=t1 -- 
     tab create=--dir /d;tab close=t1;tab switch=t1;tab move=left;pane move=left;focus=left;\
     pane close=p1;pane read=p1;pane history=p1;column close=p1;pane rename=p1 name;\
     pane send=p1 --enter;--key excludes= --enter;\
-    popup show=files;popup hide=files;session switch=s1;session close=s1;session rename=name;\
-    window attach=0123456789abcdef0123456789abcdef;window reload=0123456789abcdef0123456789abcdef;\
-    window stop=0123456789abcdef0123456789abcdef;config schema=--json;update=--install;\
+    popup show=files;popup hide=u1;session switch=s1;session close=s1;session rename=name;\
+    window attach=w-g1-0123456789abcdef0123456789abcdef;window reload=w-g1-0123456789abcdef0123456789abcdef;\
+    window stop=w-g1-0123456789abcdef0123456789abcdef;config schema=--json;update=--install;\
     --dir=/d;--prefix=/d;--tab=t1;--session=s1;--target=p1;--name=name;--tag=name;--key=left;\
-    --kind=pane;--state=idle;--after=stream:9;--window=default;--profile=/d --entry name;\
-    --entry=name --profile /d;--id=0123456789abcdef0123456789abcdef0123456789abcdef;\
-    --id excludes= s1;--clear excludes= name;--check excludes= --install";
+    --kind=pane;--state=idle;--after=stream:9;--window=w-default;--profile=/d --entry name;\
+    --entry=name --profile /d;session=ps-0123456789abcdef0123456789abcdef0123456789abcdef;\
+    --clear excludes= name;--check excludes= --install";
 
 fn needs(key: &str) -> &'static str {
     let mut rows = NEEDS.split(';').filter_map(|row| row.split_once('='));

@@ -5,7 +5,7 @@ use eon_venus::{
     LocalNoticeSource, ModelEffect, ModelError, ScenePlacement, ScenePreview, SceneRect,
     SessionModel, WorkspaceHit, WorkspaceScene,
 };
-use eon_workspace_protocol::v51::{Pane, Snapshot, Tab};
+use eon_workspace_protocol::v52::{Pane, Snapshot, Tab};
 use orbit_protocol::{
     CellWidth, Frame, Graphics, PlacementState, Rgb, Row, Screen, SourceRect,
     session::{
@@ -26,7 +26,7 @@ use canonical::{
 #[test]
 fn shared_popup_projection_keeps_hidden_work_and_one_input_surface() {
     use eon_venus::WorkspaceModel;
-    use eon_workspace_protocol::v51 as wire;
+    use eon_workspace_protocol::v52 as wire;
     let mut snapshot = popup_snapshot();
     let mut model = WorkspaceModel::default();
     let apply = |model: &mut WorkspaceModel, snapshot: &wire::Snapshot| {
@@ -171,7 +171,7 @@ fn eon_workspace_becomes_one_bounded_native_accordion() {
             id: "t1".into(),
             directory: b"/tmp/eon".to_vec(),
             selected_pane: Some("pane-2".into()),
-            columns: vec![eon_workspace_protocol::v51::Column {
+            columns: vec![eon_workspace_protocol::v52::Column {
                 panes: vec![
                     Pane {
                         label: "pane-1".into(),
@@ -205,7 +205,7 @@ fn eon_workspace_becomes_one_bounded_native_accordion() {
             id: "t2".into(),
             directory: b"/tmp/nova".to_vec(),
             selected_pane: Some("pane-3".into()),
-            columns: vec![eon_workspace_protocol::v51::Column {
+            columns: vec![eon_workspace_protocol::v52::Column {
                 panes: vec![Pane {
                     label: "pane-3".into(),
                     pinned_name: None,
@@ -1254,7 +1254,7 @@ fn columns_sit_side_by_side_and_zoom_only_the_selected_pane() {
         directory: b"/tmp/eon".to_vec(),
         selected_pane: Some("p3".into()),
         columns: vec![
-            eon_workspace_protocol::v51::Column {
+            eon_workspace_protocol::v52::Column {
                 panes: vec![pane("p1"), pane("p2")],
                 expanded: "p2".into(),
             },
@@ -1515,19 +1515,19 @@ fn columns_sit_side_by_side_and_zoom_only_the_selected_pane() {
         .retain(|pane| pane.id == "p3");
     assert!(zoomed(&single).zoomed_pane().is_none());
     let mut popup = snapshot.clone();
-    popup.entries.push(eon_workspace_protocol::v51::PopupEntry {
+    popup.entries.push(eon_workspace_protocol::v52::PopupEntry {
         id: "git".into(),
         label: "Git".into(),
-        shortcut: eon_workspace_protocol::v51::PopupKey::Bound(
-            eon_workspace_protocol::v51::Shortcut {
-                modifiers: eon_workspace_protocol::v51::ALT,
+        shortcut: eon_workspace_protocol::v52::PopupKey::Bound(
+            eon_workspace_protocol::v52::Shortcut {
+                modifiers: eon_workspace_protocol::v52::ALT,
                 key: "KeyG".into(),
             },
         ),
     });
     popup.tabs[0]
         .popups
-        .push(eon_workspace_protocol::v51::Popup {
+        .push(eon_workspace_protocol::v52::Popup {
             id: "u1".into(),
             entry: "git".into(),
             session: "session-git".into(),

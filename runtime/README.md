@@ -6,7 +6,7 @@ Both crates build and test without the Eon crates.
 | Package | Owns | Version |
 |---|---|---|
 | `eon-runtime` | Invocation, terminal lifecycle, session state, configuration parsing and generation identity | `0.1.0` |
-| `eon-workspace-protocol` | EONW v51 types, the Reserved Stop and bounded codecs | `0.1.0` |
+| `eon-workspace-protocol` | EONW v52 types, the Reserved Stop and bounded codecs | `0.1.0` |
 
 ## Consumer boundary
 
@@ -116,7 +116,8 @@ EONW v40 adds the `ReloadPresentation` lifecycle action and the presenting
 Venus path in `Runtime`. EON-C11 owns its exact-version, focused-window
 replacement and rollback rules.
 
-EONW v51 adds named keys to the terminal send request (EON-C36).
+EONW v52 uses tagged session selectors and typed IDs. The frozen Reserved Stop
+remains usable across versions. EONW v51 added named keys to the terminal send request (EON-C36).
 EONW v50 adds the Files reveal request (EON-C10).
 EONW v49 carries window input-lock actions, the accepted toggle chord and live
 input-lock state.

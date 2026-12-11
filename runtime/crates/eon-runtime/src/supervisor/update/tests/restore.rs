@@ -892,7 +892,7 @@ fn dispatch(
 }
 
 #[cfg(target_os = "linux")]
-fn snapshot(state: &SupervisorState) -> eon_workspace_protocol::v51::Snapshot {
+fn snapshot(state: &SupervisorState) -> eon_workspace_protocol::v52::Snapshot {
     state.workspaces.as_ref().unwrap().snapshot()
 }
 
@@ -977,7 +977,7 @@ fn pending_picker_export(
 ) -> (
     Hosts,
     PathBuf,
-    eon_workspace_protocol::v51::PopupTarget,
+    eon_workspace_protocol::v52::PopupTarget,
     Exported,
     Lifetime,
 ) {
@@ -999,7 +999,7 @@ fn pending_picker_export(
         .into_iter()
         .find(|t| t.pending)
         .unwrap();
-    let pick = eon_workspace_protocol::v51::PopupTarget {
+    let pick = eon_workspace_protocol::v52::PopupTarget {
         tab: tab.id,
         instance: tab.popups[0].id.clone(),
     };

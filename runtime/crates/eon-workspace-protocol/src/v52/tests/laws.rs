@@ -1,4 +1,4 @@
-//! The laws of EONW v51 (EON-C10, C11, C28, C39), fuzzed with proptest.
+//! The laws of EONW v52 (EON-C10, C11, C28, C39), fuzzed with proptest.
 //! Requests, which any same-UID process may send a supervisor, have a
 //! structural strategy; responses and subscription messages grow from seed
 //! values by byte sweeps. Each law is stated once, for every codec it binds.
@@ -58,12 +58,12 @@ impl<T: Clone + Debug + PartialEq> Codec<T> {
     }
 
     /// `bytes`, the encoding of `value`, decode to it; its frame length is
-    /// its whole encoding, which keeps the `EONW` and version 51 prefix and
+    /// its whole encoding, which keeps the `EONW` and version 52 prefix and
     /// is never a Reserved Stop.
     fn round_trips(&self, value: &T, bytes: &[u8]) -> Law {
         prop_assert_eq!((self.decode)(bytes), Ok(value.clone()));
         prop_assert_eq!((self.len)(bytes), Ok(bytes.len()));
-        prop_assert_eq!(&bytes[..6], b"EONW\x33\x00");
+        prop_assert_eq!(&bytes[..6], b"EONW\x34\x00");
         prop_assert_eq!(stop::version(bytes), Some(VERSION));
         prop_assert!(!stop::is_reserved(bytes));
         Ok(())
@@ -135,7 +135,7 @@ fn responses() -> (Vec<Response>, Vec<LifecycleResponse>) {
         Response::Snapshot(attention_queue_snapshot()),
         Response::Failure(failure.clone()),
         Response::Ended(Ended {
-            generation: "g1".into(),
+            generation: "g1-00000000000000000000000000000001".into(),
         }),
         Response::Confirm(close_scope()),
         Response::Text(maximal_text("a\n\u{4e00}".into())),
@@ -171,18 +171,35 @@ fn id() -> impl Strategy<Value = String> {
     ]
 }
 
+fn typed_id(
+    valid: impl Strategy<Value = String>,
+    wrong_kind: impl Strategy<Value = String>,
+) -> impl Strategy<Value = String> {
+    prop_oneof![8 => valid, 1 => wrong_kind, 1 => id().prop_map(|id| format!(".{id}"))]
+}
+
+fn local(kinds: &'static [u8], wrong_kind: &'static [u8]) -> impl Strategy<Value = String> {
+    let numbered = |kinds: &'static [u8]| {
+        (any::<Index>(), 1..=u64::MAX)
+            .prop_map(move |(at, n)| format!("{}{n}", char::from(*at.get(kinds))))
+    };
+    typed_id(numbered(kinds), numbered(wrong_kind))
+}
+
+fn target() -> impl Strategy<Value = WorkspaceTarget> {
+    prop_oneof![
+        id().prop_map(WorkspaceTarget::Name),
+        typed_id("ps-[a-f0-9]{48}", "g1-[a-f0-9]{32}").prop_map(WorkspaceTarget::PersistentId),
+        local(b"s", b"t").prop_map(WorkspaceTarget::LocalId),
+    ]
+}
+
 fn bytes() -> impl Strategy<Value = Vec<u8>> {
     prop::collection::vec(any::<u8>(), 0..=12)
 }
 
 fn workspace_action() -> impl Strategy<Value = WorkspaceAction> {
     use {Direction::*, WorkspaceAction::*};
-    let target = || {
-        prop_oneof![
-            id().prop_map(WorkspaceTarget::Selector),
-            id().prop_map(WorkspaceTarget::PersistentId),
-        ]
-    };
     let direction = || select(vec![Left, Right, Up, Down]);
     prop_oneof![
         select(vec![
@@ -205,17 +222,24 @@ fn workspace_action() -> impl Strategy<Value = WorkspaceAction> {
         target().prop_map(|workspace| CloseWorkspace { workspace }),
         (prop::option::of(target()), id())
             .prop_map(|(workspace, name)| RenameWorkspace { workspace, name }),
-        id().prop_map(FocusId),
+        local(b"tpu", b"s").prop_map(FocusId),
         direction().prop_map(Focus),
         direction().prop_map(Move),
-        id().prop_map(|tab| CloseTab { tab }),
-        (id(), bytes()).prop_map(|(tab, directory)| SetTabDirectory { tab, directory }),
+        local(b"t", b"p").prop_map(|tab| CloseTab { tab }),
+        (local(b"t", b"p"), bytes())
+            .prop_map(|(tab, directory)| SetTabDirectory { tab, directory }),
     ]
 }
 
 /// Every action kind.
 fn action() -> impl Strategy<Value = Action> {
     use Action::*;
+    let (tab, pane, popup, terminal) = (
+        || local(b"t", b"p"),
+        || local(b"p", b"u"),
+        || local(b"u", b"p"),
+        || local(b"pu", b"t"),
+    );
     // Mostly absolute paths, which `Edit` and `RevealFiles` require.
     let path = || prop_oneof![4 => "/[a-z./]{0,10}", 1 => id()];
     let (some, argv) = (
@@ -235,12 +259,12 @@ fn action() -> impl Strategy<Value = Action> {
             })),
     ];
     let send_target = prop_oneof![
-        id().prop_map(SendTarget::Id),
+        terminal().prop_map(SendTarget::Id),
         some().prop_map(|expected_terminal| SendTarget::Focused { expected_terminal }),
     ];
     let consent = (
-        id(),
-        prop::collection::vec(id(), 0..=3),
+        typed_id("g1-[a-f0-9]{32}", "ps-[a-f0-9]{48}"),
+        prop::collection::vec(id(), 1..=3),
         select(vec![CloseEnd::Column, CloseEnd::Session, CloseEnd::Window]),
     )
         .prop_map(|(generation, runs, end)| CloseConsent {
@@ -259,16 +283,20 @@ fn action() -> impl Strategy<Value = Action> {
         select(vec![AttentionState::NeedsInput, AttentionState::Idle]),
         0..=2,
     );
-    let list = || prop::collection::vec(id(), 0..=2);
-    let filter = (list(), list(), list(), kinds, states).prop_map(
-        |(workspaces, tabs, targets, kinds, states)| Filter {
+    let filter = (
+        prop::collection::vec(target(), 0..=2),
+        prop::collection::vec(tab(), 0..=2),
+        prop::collection::vec(terminal(), 0..=2),
+        kinds,
+        states,
+    )
+        .prop_map(|(workspaces, tabs, targets, kinds, states)| Filter {
             workspaces,
             tabs,
             targets,
             kinds,
             states,
-        },
-    );
+        });
     let resume =
         prop::option::of((id(), any::<u64>()).prop_map(|(stream, seq)| Resume { stream, seq }));
     prop_oneof![
@@ -284,7 +312,7 @@ fn action() -> impl Strategy<Value = Action> {
             MovePaneSideways(Side::Left),
             MovePaneSideways(Side::Right),
         ]),
-        1 => (id(), id(), some(), intent).prop_map(|(tab, entry, expected_instance, intent)| {
+        1 => (tab(), id(), prop::option::of(popup()), intent).prop_map(|(tab, entry, expected_instance, intent)| {
             InvokePopup {
                 tab,
                 entry,
@@ -292,14 +320,14 @@ fn action() -> impl Strategy<Value = Action> {
                 intent,
             }
         }),
-        1 => (id(), id()).prop_map(|(tab, instance)| DismissPopup(PopupTarget { tab, instance })),
-        1 => id().prop_map(|pane| ClosePane { pane }),
-        1 => (id(), prop::option::of(consent))
+        1 => (tab(), popup()).prop_map(|(tab, instance)| DismissPopup(PopupTarget { tab, instance })),
+        1 => pane().prop_map(|pane| ClosePane { pane }),
+        4 => (pane(), prop::option::of(consent))
             .prop_map(|(pane, consent)| CloseColumn { pane, consent }),
-        1 => (id(), some(), some()).prop_map(|(pane, name, tag)| RenamePane { pane, name, tag }),
+        1 => (pane(), some(), some()).prop_map(|(pane, name, tag)| RenamePane { pane, name, tag }),
         1 => path().prop_map(|file| Edit { file: file.into_bytes() }),
-        1 => (some(), path()).prop_map(|(tab, path)| RevealFiles { tab, path }),
-        1 => (some(), argv(), any::<bool>()).prop_map(|(tab, argv, focus)| CreatePane {
+        1 => (prop::option::of(tab()), path()).prop_map(|(tab, path)| RevealFiles { tab, path }),
+        1 => (prop::option::of(tab()), argv(), any::<bool>()).prop_map(|(tab, argv, focus)| CreatePane {
             tab,
             argv,
             focus
@@ -310,16 +338,16 @@ fn action() -> impl Strategy<Value = Action> {
             focus,
         }),
         1 => any::<bool>().prop_map(|open| SetSidebar { open }),
-        1 => (id(), id()).prop_map(|(tab, target)| FocusAttention { tab, target }),
-        1 => id().prop_map(|target| ReadTerminal { target }),
-        1 => id().prop_map(|target| ReadTerminalHistory { target }),
-        1 => id().prop_map(|target| EditTerminalHistory { target }),
+        1 => (tab(), terminal()).prop_map(|(tab, target)| FocusAttention { tab, target }),
+        1 => terminal().prop_map(|target| ReadTerminal { target }),
+        1 => terminal().prop_map(|target| ReadTerminalHistory { target }),
+        1 => terminal().prop_map(|target| EditTerminalHistory { target }),
         1 => (send_target, input, any::<bool>()).prop_map(|(target, input, force)| SendTerminal {
             target,
             input,
             force,
         }),
-        1 => (filter, resume).prop_map(|(filter, after)| Subscribe { filter, after }),
+        4 => (filter, resume).prop_map(|(filter, after)| Subscribe { filter, after }),
     ]
 }
 

@@ -190,11 +190,10 @@ reports `persistent_id`. Recovered live work can have a null ID while
 registration is pending or failed; read nullable `registration_error` for its
 diagnostic and use the local handle. `registry-busy` exits 1 without allocating
 an ID. Inspection and Stop keep working during registry I/O. Use
-`eon session --id ID --json`, or
-`session switch/rename/close --id ID`, with the full persistent ID instead of
-a positional session target. These operations reach only members of the
-selected window; preserve the person's focus and close authorization as above.
-Read `eon session registry [ID] --json` for this user's host registrations
+`eon session ps-ID --json` to inspect a member. Switch, rename, close and
+event filters accept `sN`, a full `ps-` ID, or `name:NAME`. The typed ID
+must be a member of the selected window. Preserve focus and close authorization
+as above. Read `eon session registry [ps-ID] --json` for host registrations
 without needing a caller or window. It returns
 `{"schema_version": 1, "registrations": [...]}` sorted by ID, or one
 `{persistent_id, name}` object. Registration alone proves neither liveness nor
@@ -299,19 +298,16 @@ be null; Codex in Eon needs `codex --no-daemon`.
 ## Windows
 
 `eon window ls --json` lists running Eon windows. Use `(id, generation)` to
-correlate replies from this build. `id` holds the 32 lifetime digits in the
-default namespace and the eight namespace digits for an independent window.
-When `state` is not `"live"` (`incompatible`, `unreachable`, or
-`corrupt`), `terminals` and `terminal_inventory` are `null` (unknown, not empty).
-`default` selects this build's running default-namespace window,
-otherwise the only running generation there, including after a profile
-refresh. Several older generations require an explicit hex ID; `default`
-names the candidates and refuses. Full generation hex IDs stay exact even
-when a different generation becomes `default`. Bare `eon` launches this build.
-In `eon window attach`, `eon window stop` and any command's `--window ID`, an
-ID or any unique prefix of at least 4 characters selects a window; a prefix
-that starts several IDs, even one window's whole eight-digit ID, exits 3.
-A damaged row's `id` is a diagnostic name that selects nothing.
+correlate replies. Copy `id` as a selector: a default lifetime has
+`w-g1-` plus 32 lowercase hex digits, and an independent window has `w-`
+plus eight. A unique abbreviation retains the kind prefix and at least four
+hex digits. `w-default` selects by active build or the sole running lifetime
+in the default namespace. If it refuses ambiguity, use the full lifetime ID.
+Damaged entries carry diagnostic names. The listed terminal inventory and count
+are null when a window is incompatible, unreachable or corrupt. Live pre-v52
+owners refuse routed commands and attach with exit 4. To send Reserved Stop
+to an old window, copy the typed ID from a current listing.
+
 `eon window stop previous --json` stops every window that another Eon build
 started, and
 `eon window stop all --json` every window; each prints one
@@ -401,8 +397,7 @@ Frames from this build carry `schema_version: 1` and `type`. Apply events to a
 snapshot and replace state on overflow. An early `end` or `refusal` can appear
 alone. Argument and pre-frame transport errors print
 `{"schema_version":1,"error":{"code":...,"detail":...}}` with no `type`;
-exit 4 after a snapshot means connection loss. Routing can use an older
-launcher's output. Use `--after STREAM:SEQ` to resume. Filtered skips are normal.
+exit 4 after a snapshot means connection loss. Routing can use the controlling v52-or-later launcher's output. Use `--after STREAM:SEQ` to resume. Filtered skips are normal.
 `eon pane wait PANE|POPUP --until settled|needs-input|attention|ended
 [--timeout SECONDS] [--json]` waits on that stream for one target, following
 its terminal. `settled` is needs input, error, finished or idle, or the target

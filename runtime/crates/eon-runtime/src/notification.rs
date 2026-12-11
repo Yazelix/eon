@@ -13,9 +13,9 @@
 use super::{
     attention::{NoticeDispatch, NoticeKind},
     running::window_label,
-    windows::durable_window_id,
+    windows::canonical_window_id,
 };
-use eon_workspace_protocol::v51::WindowEntry;
+use eon_workspace_protocol::v52::WindowEntry;
 use std::sync::mpsc;
 
 /// Dropping the supervisor's request wakes the command worker even if it
@@ -64,7 +64,7 @@ impl NoticeWindow {
             id: window.window.clone(),
             stop_command: format!(
                 "eon window stop {}",
-                durable_window_id(window.window.as_deref(), &window.generation)
+                canonical_window_id(window.window.as_deref(), &window.generation)
             ),
             terminals: window.live_terminals.unwrap_or(0).into(),
         }
@@ -2247,7 +2247,7 @@ mod tests {
             generation: "g1-0123456789abcdef0123456789abcdef".into(),
             started_at: None,
             live_terminals: Some(terminals),
-            state: eon_workspace_protocol::v51::WindowState::Live,
+            state: eon_workspace_protocol::v52::WindowState::Live,
         })
     }
 
@@ -2267,14 +2267,14 @@ mod tests {
         assert_eq!(
             notice_text(&window("refs", None, 1), false).1,
             "1 terminal keeps running in the background. Open Eon to return. \
-             Run `eon window stop 01234567` to stop it."
+             Run `eon window stop w-g1-0123456789abcdef0123456789abcdef` to stop it."
         );
         assert_eq!(
-            notice_text(&window("eon", Some("0a1b2c3d"), 3), false),
+            notice_text(&window("eon", Some("w-0a1b2c3d"), 3), false),
             (
                 "Eon window eon is still running".into(),
                 "3 terminals keep running in the background. \
-                 Run `eon window attach 0a1b2c3d` to return. Run `eon window stop 0a1b2c3d` to stop it."
+                 Run `eon window attach w-0a1b2c3d` to return. Run `eon window stop w-0a1b2c3d` to stop it."
                     .into()
             )
         );
@@ -2308,12 +2308,12 @@ mod tests {
             failure_text(&window("w", None, 4)),
             (
                 "Eon could not quit w".into(),
-                "Some terminals may still run; run `eon window stop 01234567` to try again.".into()
+                "Some terminals may still run; run `eon window stop w-g1-0123456789abcdef0123456789abcdef` to try again.".into()
             )
         );
         assert_eq!(
-            failure_text(&window("w", Some("0a1b2c3d"), 4)).1,
-            "Some terminals may still run; run `eon window stop 0a1b2c3d` to try again."
+            failure_text(&window("w", Some("w-0a1b2c3d"), 4)).1,
+            "Some terminals may still run; run `eon window stop w-0a1b2c3d` to try again."
         );
         assert_eq!(
             failure_text(&window("<a&b>", Some("<&>"), 2)).1,

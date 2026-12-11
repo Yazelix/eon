@@ -10,10 +10,10 @@ use super::supervisor::{
     LaunchMode, base_runtime_directory, effective_uid, present_at, probe_supervisor,
     supervisor_lock_path, try_lock_supervisor_lifecycle, validate_private_directory,
 };
-use super::windows::{DEFAULT_WINDOW, WINDOW_RUNTIME, valid_window_id};
+use super::windows::{DEFAULT_WINDOW, WINDOW_RUNTIME, canonical_window_id, valid_window_id};
 use super::workspace::{busy_json, json_inventory, json_line, json_text, object, terminal_text};
 use eon_workspace_protocol::stop;
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     Availability, BusyTerminals, Failure, MAX_RUNNING_WINDOWS, WindowEntry, WindowState,
 };
 use serde::Serialize;
@@ -59,7 +59,7 @@ fn generation_id(input: &[u8]) -> String {
 }
 
 pub(super) fn valid_generation(value: &str) -> bool {
-    eon_workspace_protocol::v51::valid_generation(value)
+    eon_workspace_protocol::v52::valid_generation(value)
 }
 
 pub(super) const SHORT_PARENT: &str = "g";
@@ -80,6 +80,10 @@ impl<'a> Namespace<'a> {
         let id = self.root.file_name()?.to_str()?;
         (self.root != self.base && self.root.parent()?.ends_with("w") && valid_window_id(id))
             .then_some(id)
+    }
+
+    pub(super) fn window_id(self) -> Option<String> {
+        self.window().map(|id| format!("w-{id}"))
     }
 
     pub(super) fn ancestors_exist(self) -> Result<bool, String> {
@@ -164,13 +168,32 @@ struct Delegation {
     arguments: Vec<String>,
 }
 
-/// The delegated attach of `generation` in namespace `root`.
+fn live_legacy_protocol(protocol: Option<u16>) -> Option<u16> {
+    protocol.filter(|version| *version < 52)
+}
+
+fn typed_ids_restart(
+    window: Option<&str>,
+    generation: &str,
+    version: u16,
+    identity: Option<&Identity>,
+) -> String {
+    let id = canonical_window_id(window, generation);
+    let build = identity.map_or("unknown", |record| &record.active_build);
+    let launcher = identity
+        .and_then(|record| record.active_launcher.as_deref())
+        .map_or_else(
+            || " launcher not recorded".into(),
+            |path| format!(" at {}", path.display()),
+        );
+    format!(
+        "Eon window {id} (generation {generation}): controlling build {build}{launcher} uses EONW {version}; restart that window with the installed build to use typed IDs"
+    )
+}
+
+/// The delegated attach of `generation` in its namespace.
 fn delegation(namespace: Namespace<'_>, generation: &str) -> Delegation {
-    let argument = if namespace.root == namespace.base {
-        generation[3..].to_owned()
-    } else {
-        namespace.window().unwrap_or(DEFAULT_WINDOW).into()
-    };
+    let argument = canonical_window_id(namespace.window_id().as_deref(), generation);
     Delegation {
         window: (namespace.root != namespace.base).then(|| namespace.root.to_owned()),
         generation: generation.to_owned(),
@@ -449,7 +472,7 @@ fn count_generations(
 #[derive(Debug, Default)]
 struct KnownTerminals {
     ids: Vec<String>,
-    inventory: Vec<eon_workspace_protocol::v51::TerminalInventory>,
+    inventory: Vec<eon_workspace_protocol::v52::TerminalInventory>,
 }
 
 #[derive(Debug)]
@@ -497,7 +520,7 @@ impl GenerationRecord {
             .map_or_else(|| unknown.into(), |ids| ids.len().to_string())
     }
 
-    fn terminal_inventory(&self) -> Option<&[eon_workspace_protocol::v51::TerminalInventory]> {
+    fn terminal_inventory(&self) -> Option<&[eon_workspace_protocol::v52::TerminalInventory]> {
         self.known_terminals().map(|t| t.inventory.as_slice())
     }
 
@@ -519,7 +542,7 @@ impl GenerationRecord {
     pub(super) fn unclassified_stop(&self, namespace: Namespace<'_>, subject: &str) -> Failure {
         let message = format!("Cannot establish the product of {subject}");
         let detail = if self.stop.available {
-            let id = namespace.window().unwrap_or_else(|| &self.id[3..]);
+            let id = canonical_window_id(namespace.window_id().as_deref(), &self.id);
             format!("{message}. Run `eon window stop {id}`.")
         } else {
             format!(
@@ -617,9 +640,11 @@ fn discover_generations_until(
             inventory.bounded()?
         };
 
+    let window = namespace.window_id();
     let mut records = vec![inspect_generation(
         current,
         "current",
+        window.as_deref(),
         current_path,
         &supervisor_lock_path(root, current),
         component_report,
@@ -633,6 +658,7 @@ fn discover_generations_until(
             records.push(inspect_generation(
                 &id,
                 "previous",
+                window.as_deref(),
                 path,
                 &supervisor_lock_path(root, &id),
                 component_report,
@@ -713,13 +739,11 @@ pub(super) fn live_supervisors(
         if held {
             #[cfg(test)]
             super::running::tests::found_held(&lock);
-            let window =
-                (root != base).then(|| root.file_name().unwrap().to_string_lossy().into_owned());
             candidates.push((
                 WindowEntry {
                     created_build: None,
                     active_build: None,
-                    window,
+                    window: namespace.window_id(),
                     generation: id.clone(),
                     name: None,
                     started_at: None,
@@ -743,10 +767,19 @@ pub(super) fn live_supervisors(
                 .into_iter()
                 .map(|(entry, runtime, lock)| {
                     let id = entry.generation.clone();
+                    let window = entry.window.clone();
                     let probe = thread::Builder::new()
                         .spawn_scoped(scope, move || {
                             inspect_generation(
-                                &id, "previous", runtime, &lock, "", false, false, None,
+                                &id,
+                                "previous",
+                                window.as_deref(),
+                                runtime,
+                                &lock,
+                                "",
+                                false,
+                                false,
+                                None,
                             )
                         })
                         .map_err(|error| {
@@ -798,16 +831,7 @@ fn inspect_selected_generation(
     namespace: Namespace<'_>,
     current: &str,
     target: &str,
-) -> Result<Option<GenerationRecord>, String> {
-    inspect_selected_generation_until(inputs, namespace, current, target, None)
-}
-
-fn inspect_selected_generation_until(
-    inputs: &Inputs,
-    namespace: Namespace<'_>,
-    current: &str,
-    target: &str,
-    deadline: Option<Instant>,
+    remove_dead: bool,
 ) -> Result<Option<GenerationRecord>, String> {
     let runtime = namespace.lifetime(target)?;
     if target != current
@@ -826,12 +850,13 @@ fn inspect_selected_generation_until(
         } else {
             "previous"
         },
+        namespace.window_id().as_deref(),
         runtime,
         &supervisor_lock_path(namespace.root, target),
         component_report,
         true,
-        true,
-        deadline,
+        remove_dead,
+        None,
     )))
 }
 
@@ -839,6 +864,7 @@ fn inspect_selected_generation_until(
 fn inspect_generation(
     id: &str,
     kind: &'static str,
+    window: Option<&str>,
     runtime: PathBuf,
     lifecycle_lock: &Path,
     current_components: &str,
@@ -960,6 +986,19 @@ fn inspect_generation(
         record.attach = Availability {
             available: true,
             reason: "attach runs its active Eon build".into(),
+        };
+    }
+    if matches!(record.state, "live" | "incompatible")
+        && let Some(version) = live_legacy_protocol(record.workspace_protocol)
+    {
+        record.attach = Availability {
+            available: false,
+            reason: typed_ids_restart(
+                window,
+                id,
+                version,
+                identity.as_ref().ok().and_then(Option::as_ref),
+            ),
         };
     }
     match identity {
@@ -1254,7 +1293,8 @@ pub(super) fn attach_generation(
         || format!("generation {target}"),
         |window| format!("Eon window {window}"),
     );
-    let record = inspect_selected_generation(inputs, namespace, &current, target)?
+    // Attach needs the dead lifetime's identity and launcher to recover or delegate it.
+    let record = inspect_selected_generation(inputs, namespace, &current, target, false)?
         .ok_or_else(|| Error::missing(format!("{subject} was not found")))?;
     if record.state == "dead"
         && let Some(identity) = Identity::read(&record.runtime)?
@@ -1301,6 +1341,11 @@ pub(super) fn attach_generation(
             thread::sleep(Duration::from_millis(25));
         }
     }
+    if matches!(record.state, "live" | "incompatible")
+        && live_legacy_protocol(record.workspace_protocol).is_some()
+    {
+        return Err(Error::unreachable(record.attach.reason));
+    }
     if !record.attach.available {
         let versions = match (&record.eon_version, record.workspace_protocol) {
             (Some(version), Some(protocol)) => format!(" (Eon {version}, EONW {protocol})"),
@@ -1333,10 +1378,14 @@ pub(super) fn generation_running(
     namespace: Namespace<'_>,
     target: &str,
 ) -> Result<bool, String> {
-    Ok(
-        inspect_selected_generation(inputs, namespace, &current_generation(inputs)?, target)?
-            .is_some_and(|record| record.running_window()),
-    )
+    Ok(inspect_selected_generation(
+        inputs,
+        namespace,
+        &current_generation(inputs)?,
+        target,
+        true,
+    )?
+    .is_some_and(|record| record.running_window()))
 }
 
 /// The generations of the window at `root` whose supervisor has not ended,
@@ -1379,7 +1428,8 @@ pub(super) fn window_generation(
     id: &str,
     namespace: Namespace<'_>,
 ) -> Result<String, Error> {
-    let records = running_generations(inputs, namespace, true)?;
+    // If no supervisor answers, the retained identity below can still authorize attach.
+    let records = running_generations(inputs, namespace, false)?;
     if let Some(selected) = preferred_window_generation(
         namespace,
         &current_generation(inputs)?,
@@ -1551,7 +1601,7 @@ pub(super) fn stop_generation(
     let runtime = namespace.lifetime(target)?;
     let control = runtime.join("eon.sock");
     let observed_supervisor = socket_identity(&control);
-    let Some(record) = inspect_selected_generation(inputs, namespace, &current, target)?
+    let Some(record) = inspect_selected_generation(inputs, namespace, &current, target, true)?
         .filter(|record| matches!(ask, Ask::Stop) || record.mode != Some(LaunchMode::Terminal))
     else {
         return report_failure(
@@ -1991,10 +2041,10 @@ mod tests {
         fs::set_permissions(base.join("generations"), fs::Permissions::from_mode(0o700)).unwrap();
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
         for (current, window) in [
-            (id, "default"),
+            (id, "w-default"),
             (
                 "g1-22222222222222222222222222222222",
-                "11111111111111111111111111111111",
+                "w-g1-11111111111111111111111111111111",
             ),
         ] {
             let error =
@@ -2026,7 +2076,7 @@ mod tests {
         id: &str,
         opt: ((&str, &str), Option<&str>, bool, bool, bool),
     ) -> Vec<u8> {
-        use eon_workspace_protocol::v51::*;
+        use eon_workspace_protocol::v52::*;
         let (builds, name, term, attach, busy) = opt;
         let ok = Availability {
             available: true,
@@ -2067,7 +2117,7 @@ mod tests {
     }
 
     fn serve_replies(listener: UnixListener, replies: &[&[u8]]) -> UnixListener {
-        use eon_workspace_protocol::v51::{HEADER_BYTES, declared_message_len};
+        use eon_workspace_protocol::v52::{HEADER_BYTES, declared_message_len};
         use std::io::{Read, Write};
         for reply in replies {
             let (mut stream, _) = listener.accept().unwrap();
@@ -2082,7 +2132,7 @@ mod tests {
 
     #[test]
     fn read_only_inventory_preserves_build_roles_and_excludes_eonbase() {
-        use eon_workspace_protocol::v51::VERSION;
+        use eon_workspace_protocol::v52::VERSION;
         let id = "g1-11111111111111111111111111111111";
         let created = "g1-22222222222222222222222222222222";
         let active = "g1-33333333333333333333333333333333";
@@ -2202,6 +2252,7 @@ mod tests {
         let record = super::inspect_generation(
             id,
             "previous",
+            None,
             directory.clone(),
             &lock,
             "test",
@@ -2270,7 +2321,7 @@ mod tests {
 
     #[test]
     fn quit_asks_only_while_busy_in_window_language() {
-        use eon_workspace_protocol::v51::{BusyTerminal, TargetId, TerminalTarget};
+        use eon_workspace_protocol::v52::{BusyTerminal, TargetId, TerminalTarget};
         let mut record = super::dead_generation("g1", "current", "/runtime".into(), "ended");
         let sessions = ["terminal-1".to_owned(), "terminal-2".to_owned()];
         let busy = |names: &[&str], omitted| BusyTerminals {
@@ -2364,7 +2415,7 @@ mod tests {
 
     #[test]
     fn window_json_leaves_out_labels_only_when_asked() {
-        use eon_workspace_protocol::v51::{BusyTerminal, TargetId, TerminalTarget};
+        use eon_workspace_protocol::v52::{BusyTerminal, TargetId, TerminalTarget};
         let mut record = super::dead_generation("g1", "current", "/runtime".into(), "ended");
         record.name = Some("client-acme-window".into());
         record.state = "live";
@@ -2452,7 +2503,7 @@ mod tests {
         };
         assert_eq!(
             delegation(Namespace::standalone(&default), generation),
-            expected(None, &generation[3..])
+            expected(None, &format!("w-{generation}"))
         );
         assert_eq!(
             delegation(
@@ -2462,7 +2513,7 @@ mod tests {
                 },
                 generation
             ),
-            expected(Some(&window), "0000abcd")
+            expected(Some(&window), "w-0000abcd")
         );
     }
 
@@ -2647,7 +2698,7 @@ mod tests {
 
     #[test]
     fn listing_distinguishes_unknown_and_known_terminals() {
-        use eon_workspace_protocol::v51::VERSION;
+        use eon_workspace_protocol::v52::VERSION;
         use std::io::ErrorKind::WouldBlock;
         assert_eq!(
             size_of::<Option<super::KnownTerminals>>(),
@@ -2699,8 +2750,9 @@ mod tests {
                 _ => None,
             };
             let lock = supervisor_lock_path(&base, id);
-            let rec =
-                super::inspect_generation(id, "previous", dir, &lock, "fixture", true, false, None);
+            let rec = super::inspect_generation(
+                id, "previous", None, dir, &lock, "fixture", true, false, None,
+            );
             if case == "mismatch" {
                 let err = super::discovery::probe_verified_generation(
                     &generation_directory(&base, id),

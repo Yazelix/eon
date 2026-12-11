@@ -660,6 +660,11 @@ names its socket. CLI JSON names a session `session` and a terminal
   Close button always asks under the column-close rule.
   Amended on 2026-12-01 (approved by eon-desk, item 14) by `eon-28737`: continuous Stack fill.
   Amended on 2026-12-01 (approved by eon-desk, item 1) by `eon-grp8v`: current EONW for pickers, sideways pane moves and column close.
+  Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
+  Rex API comparison, exact text approved under the owner's delegation on
+  2026-12-11): Stop hints name a full typed window.
+  Estimated shared Rust LOC: Child B, +362 production / +288 test.
+  Typed hint proof remains open.
 - **Consumer:** One local Eon session user.
 - **Trigger:** Launch, create or close a tab, create, close or rename a pane, create a column, traverse focus,
   reorder the active tab or selected pane, move the selected pane into a neighbouring column, zoom the
@@ -860,12 +865,12 @@ names its socket. CLI JSON names a session `session` and a terminal
     `eon window attach ID` to return." in an independent window. When the
     notification service advertises the `actions` capability, the
     notification offers Quit; otherwise its body ends "Run `eon window stop ID`
-    to stop it.", ID being the window's full ID in an independent window and,
-    in the default namespace, the first 8 hex digits of its generation, which
-    `eon window` commands of its own build and of any newer one select
-    (EON-C23), since `default` can select another generation when that build's
-    window is also running. A failed Stop's notification names the same
-    command.
+    to stop it.", with the full typed EON-C23 ID of the independent window or
+    exact default-namespace lifetime. A failed Stop's notification names the
+    same command. A pre-v52 window can still emit its original bare-hex hint.
+    A v52 or later CLI rejects that bare operand (exit 2). Use the hint with
+    the emitting build, or obtain the typed ID from `eon window ls --json`
+    and use it with `eon window stop`.
     A notification that offers actions carries the `resident` hint.
     Quit shows a confirmation titled "Quit NAME?" that says how many
     terminals stop and offers Quit and Keep running. The confirmation
@@ -1056,7 +1061,9 @@ names its socket. CLI JSON names a session `session` and a terminal
   (except EON-C31's attention values), plugin surface, remote access,
   reconstructed terminal state, or notifications other than the
   detach notice and EON-C31's attention notices.
-- **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`, `eon-monorepo-2oko.6`.
+- **Proof:** Historical evidence for the prior interfaces follows. Typed-ID
+  proof is pending below.
+  `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`, `eon-monorepo-2oko.6`.
   - **Qualification:** The evidence at
     `795d735a8f61ef439c56d68e1cc4d3929af0dfcf` predates the Bend Orbit import
     (`6818aee17b131b4156515c0cf3f0067020558b0f`). It is pre-Bend candidate
@@ -1255,6 +1262,10 @@ names its socket. CLI JSON names a session `session` and a terminal
   Re-proof of EON-C8 on the beta candidate is pending under eon-igae.7.5;
   eon-igae.7.1 retains crash-continuation and rejected-action observations,
   and eon-igae.8.2 retains bounded reader qualification.
+  Typed IDs (`eon-tlam2`): extend
+  `notice_names_the_window_counts_terminals_and_falls_back_to_targeted_stop`
+  and `failed_stop_names_the_exact_window_to_retry`. The v52 parser must
+  refuse an old bare hint and accept a full typed hint.
 
 ## EON-C9 — Managed shell environment
 
@@ -1680,12 +1691,12 @@ names its socket. CLI JSON names a session `session` and a terminal
     `error` alongside the target and progress fields (EON-C36). Parser,
     selector and stdin I/O failures use the generic EON-C10 error object.
     Each of these complete JSON errors leaves stderr empty;
-  - Bulk Stop (`eon window stop ID|default|previous|all --json` and
+  - Bulk Stop (`eon window stop ID|w-default|previous|all --json` and
     `eon quit --all --json`) uses the top-level error for syntax, unresolved
     targets and caller failures. Window and generation failures use
     `{"schema_version":1,"windows":[{"window":ID,"results":[...]}]}` with
     unversioned `{"error":{"code":...,"detail":...}}` entries in
-    `windows[].results[]`. An unsafe `default` namespace emits `stop-failed`
+    `windows[].results[]`. An unsafe default namespace emits `stop-failed`
     in that window's results even when discovered during target selection.
     The exit status is the highest among the reported results.
   - `eon update --check|--install` retains EON-C41's `schema_version: 1` report
@@ -1895,21 +1906,22 @@ names its socket. CLI JSON names a session `session` and a terminal
   `registration_error`. `persistent_id` is null only for an existing recovered
   member whose registration is pending or failed; `registration_error` is null
   or a bounded `{code, detail}` diagnostic. Local-handle inspection and terminal
-  operations remain available for that member; `--id` never matches a missing
-  persistent ID. Successful new-session creation retains `created: sN` and
-  returns non-null `created_persistent_id` after registration commits.
+  operations remain available for that member. A persistent ID target never
+  matches a missing persistent ID. Successful new-session creation retains
+  `created: sN` and returns non-null `created_persistent_id` after
+  registration commits.
   Compact lists and pickers continue to show names and local handles.
   `eon session registry [ID] [--json]` reads registrations independently of
   callers and windows, without connecting to or starting a supervisor or
   creating state. In JSON it returns `{"schema_version":1,"registrations":[...]}`
   sorted by ID for a list, or `{"schema_version":1,"persistent_id":...,"name":...}`
   for a lookup; an absent registry lists empty. Window and removed generation
-  selectors are invalid here. `eon session --id ID`, and
-  `session switch/rename/close --id ID`, accept a complete persistent ID,
-  mutually exclusive with a positional handle/name target. Resolution stays
-  within the selected window; a registered ID outside it is missing, never
-  attached or recovered. Existing window/caller validation and close
-  confirmation remain.
+  selectors are invalid here. `eon session [ID] [--json]` accepts a full
+  typed persistent ID for explicit inspection. Without ID it inspects the
+  caller's or shown session under EON-C33. `session switch/rename/close`
+  accept the EON-C33 positional target forms. Resolution stays within the
+  selected window; a registered ID outside it is missing, never attached or
+  recovered. Existing window/caller validation and close confirmation remain.
   Syntax exits 2; ambiguity, corrupt registry or persistence failure exits 1;
   missing ID/member exits 3; unreachable supervisor or lost reply exits 4,
   consistently in text and JSON. Creation validates name, capacity, directory
@@ -1984,6 +1996,11 @@ names its socket. CLI JSON names a session `session` and a terminal
   32 entries. User value: a new built-in never takes a custom popup's ID or
   pushes a valid configuration past 32 entries. LOC cost: Rust +40 prod / +72
   test lines; Doc +35 lines.
+  Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
+  Rex API comparison, exact text approved under the owner's delegation on
+  2026-12-11): Typed targets refuse stale or wrong-kind IDs.
+  Estimated shared Rust LOC: Child B, +362 production / +288 test.
+  Typed target proof remains open.
 - **Consumer:** One local CLI or approved composition controlling a live Eon
   supervisor.
 - **Trigger:** The client submits one versioned session or supervisor-lifecycle
@@ -2113,9 +2130,9 @@ names its socket. CLI JSON names a session `session` and a terminal
     also carries `EON_TAB`, the `tN` identity of the tab that owned it when it
     started.
   - Session commands accept `--window ID` before any `--` operand separator,
-    ID being an EON-C23 window ID or prefix. `--window default` selects the
+    ID being an EON-C23 typed window selector. `--window w-default` selects the
     default namespace's generation under EON-C23. A default-namespace
-    generation's hex ID or unique prefix selects that exact generation. An
+    lifetime's typed ID or unique typed prefix selects that exact generation. An
     independent window's ID selects its runtime namespace, where selection
     follows `window attach`'s current-or-sole-live-generation rule. After
     selection the command acts on that exact generation and never substitutes
@@ -2610,23 +2627,26 @@ names its socket. CLI JSON names a session `session` and a terminal
       changes nothing. After a yes, the CLI revalidates the endpoint and member
       and sends the member's persistent ID when available. If the member vanishes
       or the endpoint changes, the CLI changes nothing and exits 3. An
-      unregistered member uses the revalidated local `sN`. In that case, another
-      client may close the session between the check and the close, and Runtime
-      may resolve that `sN` to another session named `sN`. `--json` asks
+      unregistered member uses the revalidated local `sN`. If another client
+      closes it between the check and the close, the typed ID fails as stale
+      (exit 3) and never resolves to a display name. `--json` asks
       nothing. Closing then stops every terminal of that session, as closing
       each of its tabs does (EON-C8), and removes it.
       Closing the last session is the window's final close (EON-C8). After a
       successful close removes the caller's session, the reply describes the
       shown remaining session; closing the last session returns Ended.
     - **Targeting.** Run from an Eon terminal, every session-scoped command
-      acts in that terminal's session, found through `EON_TERMINAL`, and
-      EON-C10's per-tab rules apply inside it. Run outside Eon, commands act on
-      the shown session. SESSION resolves an exact `sN` first, then an exact name.
+      without an explicit session target acts in that terminal's session,
+      found through `EON_TERMINAL`, and EON-C10's per-tab rules apply inside it.
+      Run outside Eon, such commands act on the shown session. SESSION uses
+      EON-C33's exact `sN`, `ps-` ID or `name:NAME` grammar. An ID never
+      resolves by name.
     - **Important failures:** These leave every session unchanged and return
-      EON-C10's typed failure: an unknown or stale `sN` or a name that matches
-      nothing (exit 3); a name that matches more than one session
-      (`ambiguous-session`, exit 1, naming the matching IDs); a 33rd session
-      (`session-limit`, exit 1); a malformed name (exit 2); and a tab, pane or
+      EON-C10's typed failure: an unknown or stale local or persistent ID or a
+      name that matches nothing (exit 3); a name that matches more than one
+      session (`ambiguous-session`, exit 1, naming the matching IDs); a 33rd
+      session (`session-limit`, exit 1); a malformed name or malformed or
+      wrong-kind target (`invalid-arguments`, exit 2); and a tab, pane or
       popup identity from another session (exit 3), except a `FocusAttention`
       target (EON-C31). A request ID repeated
       within the last 256 accepted mutations never repeats a switch, creation
@@ -2650,7 +2670,8 @@ names its socket. CLI JSON names a session `session` and a terminal
   because discovery cannot inspect a supervisor, it exits 4
   (`supervisor-unavailable`). Failed or ambiguous resolution changes nothing.
   A selected supervisor of another EONW version runs the command as its active
-  controlling build (EON-C11, Routing). Otherwise an unavailable or incompatible
+  controlling build when EON-C11 Routing admits it. Otherwise an
+  unavailable or incompatible
   selected supervisor fails explicitly without starting, presenting or
   restarting it. In
   a tab without panes, a popup caller's `pane move` refuses. A focused
@@ -2672,7 +2693,7 @@ names its socket. CLI JSON names a session `session` and a terminal
 - **Owner:** Eon Runtime supervisor session/action state and CLI projection;
   its canonical EONW package owns types, codec and result ordering. Eon supplies
   validated component facts and product defaults.
-- **Consumes:** Current EONW v51 and accepted Orbit management operations.
+- **Consumes:** Current EONW v52 and accepted Orbit management operations.
 - **Boundary:** Additive lifecycle tags do not widen the pinned Venus workspace
   consumer. There is no event stream or subscription policy other than
   EON-C39's event subscription, and no remote transport,
@@ -2683,9 +2704,21 @@ names its socket. CLI JSON names a session `session` and a terminal
   direct
   child-protocol escape hatch.
 - **Package owner:** The canonical EONW crate lives in
-  `runtime/crates/eon-workspace-protocol` with its accepted package/API and
-  v51 bytes. Venus, Eon Runtime and Eon consume it by path.
+  `runtime/crates/eon-workspace-protocol` and owns EONW v52. Venus, Eon Runtime
+  and Eon consume it by path.
   See [package selection](ARCHITECTURE.md#in-tree-package-selection).
+  An EONW v52 session target carries one discriminator byte and a bounded
+  string: 0 for literal name, 1 for a full persistent ID (EON-C38), 2 for a
+  local session ID (EON-C33). Subscription session filters carry the same
+  target representation. A literal-name field carries NAME without the CLI's
+  `name:` prefix. Tab, pane and popup request fields require the matching
+  `tN`, `pN` and `uN` forms with canonical positive u64 decimal N. A field
+  accepting several kinds accepts only its documented kinds. Close consent names a
+  canonical `g1-` generation. Encoding and decoding reject malformed,
+  untyped or wrong-kind Eon-owned targets before dispatch. EONW carries
+  Orbit terminal guards and run IDs as bounded opaque strings. Runtime
+  validates them against ORB-C13 before dispatch or matching consent.
+  The six-byte EONW prefix and Reserved Stop retain EON-C11's framing.
   EONW v48 appends one byte to the v47 Snapshot payload. Bits 0, 1, 2, and 3
   mean that the window has released physical Alt+M, Alt+W, Alt+Q, and Alt+G,
   respectively. Zero means no fixed chord is released. Bits 4 through 7 must
@@ -3063,7 +3096,9 @@ names its socket. CLI JSON names a session `session` and a terminal
   retired v4 picker opcode and v30's `CommitDirectory` are unavailable;
   Project invokes the tab's pair.
   There is no negotiation or adapter.
-- **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`, `eon-monorepo-2oko.6`;
+- **Proof:** Historical evidence for the prior interfaces follows. Typed-ID
+  proof is pending below.
+  `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`, `eon-monorepo-2oko.6`;
   exit statuses `eon-8mnr.1` and `eon-8mnr.3` (automated tier); calling-terminal
   targets `eon-8mnr.2` (automated and installed tiers); Agent parking on
   retarget `eon-tbn1` (automated and installed tiers); the Editor popup and
@@ -3349,6 +3384,10 @@ names its socket. CLI JSON names a session `session` and a terminal
 - **Open proof:** Re-proof of EON-C10 on the beta candidate is pending under
   eon-igae.7.5, after the remote-chain amendments. Installed Scrollback
   re-adoption after a failed Venus spawn remains open.
+  Typed IDs (`eon-tlam2`): run `session_operands_round_trip_by_kind`,
+  `typed_request_targets_reject_wrong_kinds_on_both_sides`, and Runtime's
+  `orbit_owned_request_guards_refuse_before_dispatch`.
+  Check the beta compatibility corpus on the same tree.
 
 
 - **Tutor amendment (2026-11-15):** Exact text approved by eon-overseer under
@@ -3500,6 +3539,11 @@ popup or automatic tutorial launch.
   Amended on 2026-12-06 (approved by Lucca under eon-57jc3; Chief ruling 2026-12-06 18:19 BRT) by `eon-57jc3.3`: the pre-EONW-37 Stop fallback and the recordless full-Eon lifetime fallback are removed.
   Amended on 2026-12-06 (approved by Lucca under eon-57jc3; Chief ruling 2026-12-06 19:24 BRT) by `eon-57jc3.3`: only a committed record establishes the product of a peer of another EONW, so a recordless one is `stop-unavailable` to every Stop that does not name its ID, and a missing record refuses recovery before any surviving host is stopped.
   Amended on 2026-12-07 (owner: Lucca, 2026-12-06, breaking-change audit `eon-g2x6p` MUST #3; approved by Lucca on 2026-12-07; user value: versioned lifecycle JSON roots and structured `--json` errors; LOC cost: shared with `eon-bilf4`, Rust +252 prod / +257 test, Doc +100) by `eon-bilf4`: top-level `--json` replies for `eon quit`, `eon quit --all`, `eon window reload`, `eonbase generations`, and `eonbase stop` carry EON-C10's `"schema_version": 1`; per-generation items inside `window stop` / `quit --all` `results` stay unversioned (`{"stopped":{...}}` or `{"error":{"code":...,"detail":...}}`).
+  Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
+  Rex API comparison, exact text approved under the owner's delegation on
+  2026-12-11): Routing refuses incompatible live owners safely.
+  Estimated shared Rust LOC: Children A and B, +467 production / +420 test.
+  Cutover proof remains open.
 - **Consumer:** Eon and eonbase users launching or targeting a product generation.
 - **Trigger:** Launch current generation, inspect an older live generation,
   present a compatible existing surface, stop one window, stop a selected set of
@@ -3807,11 +3851,23 @@ popup or automatic tutorial launch.
     bulk lifecycle operations retain Reserved Stop. Window creation and listing,
     launch, registry-only and local information commands are not routed.
     The Update baseline is the first build carrying S2a's identity EONW revision.
-    A Routing-capable executable from that baseline or later routes commands it
-    already supports to the active controlling build when EONW differs. Equal-
-    EONW direct control retains existing behavior. This adds no commands to an
-    old parser or forward guarantee for pre-baseline CLIs, and makes no owner
-    Update-capable. No build decodes another EONW's workspace payloads.
+    A v52 or later CLI routes a supported command only to a verified live owner
+    reporting EONW v52 or later. A selected live pre-v52 owner is refused with
+    `supervisor-unavailable` (exit 4), even without an explicit target. The
+    detail is "Eon window ID (generation G): controlling build B at PATH uses
+    EONW N; restart that window with the installed build to use typed IDs",
+    using the selected window, generation, recorded build, launcher path and
+    observed version. Without a recorded launcher path, it says "launcher not
+    recorded" in place of "at PATH". The CLI executes no launcher, consumes
+    no command input, sends no action and selects no other generation on
+    refusal. A v52 or later CLI reached by an older build uses its own grammar
+    even with a routing or delegation marker. Bare window ID operands, bare
+    session name targets and the old `--id` option fail with invalid arguments
+    (exit 2). Commands valid in both grammars retain the identity, caller and
+    single-hop checks. Equal-EONW direct control retains its behavior.
+    This adds no commands to an old parser or forward guarantee for
+    pre-baseline CLIs, and makes no owner Update-capable.
+    No build decodes another EONW's workspace payloads.
   - **Reserved Stop.** Every Stop, of any window and from any build
     (`eon`, `eonbase` and Venus's Quit), is one request whose bytes no EONW
     revision changes. Every supervisor answers it before it checks the EONW
@@ -3833,11 +3889,18 @@ popup or automatic tutorial launch.
     `eon` runs that build's recorded `eon` as `window attach ID` in the
     generation's namespace (`EON_WINDOW_RUNTIME_DIR` set to an independent
     window's root, else unset), with `EON_ATTACH_DELEGATED` set to the
-    generation. For a default-namespace window ID is its full lifetime hex.
-    An independent window uses its window ID. The marker must name a
-    lifetime whose recorded active build equals the executing build, and the
-    named window must hold that lifetime. Then `eon window attach ID` presents
-    only that generation. Any other value, or a window that does not run it,
+    generation. ID is the full typed lifetime ID or independent window ID
+    (EON-C23). A known live pre-v52 owner is refused under the same rule as
+    Routing. For a dead lifetime whose committed active build differs from
+    the invoking build, the CLI sends the same full typed selector and marker
+    to the recorded launcher and passes through that launcher's output and exit
+    status. A launcher that rejects this selector exits 2 before attaching or
+    recovering anything. A v52 or later launcher can recover that exact
+    lifetime when EON-C15's checks pass. A failed exec names the recorded
+    launcher path. The marker must name a lifetime whose recorded active
+    build equals the executing build, and the named window must hold that
+    lifetime. Then `eon window attach ID` presents only that generation.
+    Any other value, or a window that does not run it,
     is invalid (exit 2) and sends nothing: the marker narrows the named
     window and never selects another, so a delegated attach reaches only its
     generation and never delegates it again. Eon removes the variable from
@@ -3954,8 +4017,8 @@ popup or automatic tutorial launch.
     supervisor to replace Venus with the requesting CLI's own Venus, with
     arguments from the current configuration, even at the same executable
     path. Invalid configuration refuses before retiring the old Venus. ID uses
-    the window ID/prefix rules of `eon window ls`. Across EONW
-    versions, Routing first runs the command with the window's recorded build,
+    the window ID/prefix rules of `eon window ls`. When Routing admits the
+    other EONW version, the command first runs with the window's recorded build,
     so Reload requests that build's Venus and retains that build's reload
     behavior and configuration support. With the same EONW version, Reload
     requests the invoking CLI's Venus as before. Routing does not update the
@@ -4064,7 +4127,9 @@ popup or automatic tutorial launch.
   presentation checks remain; retain the active executable to
   reattach incompatible old work. See
   [generation inputs](ARCHITECTURE.md#defaults-overrides-and-generation).
-- **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`, `eon-monorepo-2oko.6`.
+- **Proof:** Historical evidence for the prior interfaces follows. Typed-ID
+  proof is pending below.
+  `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`, `eon-monorepo-2oko.6`.
   - **Qualification:** The evidence at
     `795d735a8f61ef439c56d68e1cc4d3929af0dfcf` predates the Bend Orbit import
     (`6818aee17b131b4156515c0cf3f0067020558b0f`). It is pre-Bend candidate
@@ -4163,6 +4228,11 @@ popup or automatic tutorial launch.
   surface and launch with `/sys/fs/cgroup` hidden.
   Re-proof of EON-C11 on the beta candidate is pending under eon-igae.7.5,
   after the remote launch/attach amendment in eon-remote-workspaces-52i4.2.
+  Typed IDs (`eon-tlam2`):
+  `typed_id_cutover_refuses_live_legacy_and_delegates_dead_attach` covers
+  current and foreign dead lifetimes, both live version directions and
+  cross-version Reserved Stop. `old_management_host_is_refused_before_handoff`
+  is the v11 consumer check.
 
 ## EON-C12 — Standalone exact-command terminal
 
@@ -5221,6 +5291,11 @@ popup or automatic tutorial launch.
   agents can correlate window and generation across CLI replies and decode
   versioned event frames with separate entity IDs and objects. Shared net
   cost: +26 prod / +210 Rust test / +50 fixture / +85 doc lines.
+  Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
+  Rex API comparison, exact text approved under the owner's delegation on
+  2026-12-11): Typed IDs distinguish namespaces from lifetimes.
+  Estimated shared Rust LOC: Child B, +362 production / +288 test.
+  Typed window proof remains open.
 - **Consumer:** A full-Eon user on native x86_64 Linux Wayland.
 - **Trigger:** `eon window new [--dir DIR] [--no-anima]`, the desktop
   launcher's New Eon Window action, or Venus's Alt+Shift+N shortcut.
@@ -5229,54 +5304,57 @@ popup or automatic tutorial launch.
   focus, and durable Orbit terminals. The original
   window and its terminals remain unchanged. `window new` reports a stable ID;
   `eon window ls` lists it. Stop acts only on the namespace or lifetime the
-  selector resolves below. `eon window attach ID` presents the selected lifetime,
+  selector resolves below. `eon window attach ID` presents the selected lifetime
   through its active controlling build. When this `eon` cannot present it (another
-  EONW version or component graph), the command runs the `eon` of the build
-  controlling it, as that lifetime recorded it, to present it. When no such
-  record exists, it exits 1 and names the window, the versions it
-  reports, and that its active build can attach it; any Eon build
-  of EONW 37 or later stops a window of EONW 37 or later.
+  EONW version or component graph), it applies EON-C11 Delegation, including that
+  contract's refusal of live pre-v52 owners. A listed live pre-v52 owner has
+  `attach.available: false` and the same restart reason. When no controlling
+  build record exists, it exits 1 and names the window, the versions it reports,
+  and that its active build can attach it. Any Eon build of EONW 37 or later can
+  stop a window of EONW 37 or later using its own selector grammar and Reserved
+  Stop.
   **Window IDs.** For valid generations, this build's CLI JSON identifies a
-  default-namespace window by its 32 lowercase lifetime hex digits and an
-  independent window by its eight lowercase namespace hex digits. Compare
+  default-namespace window by `w-g1-` followed by 32 lowercase lifetime hex
+  digits and an independent window by `w-` followed by eight lowercase hex
+  namespace digits. Compare
   `(id, generation)` in listings with `(window, generation)` in workspace
   replies, running summaries, reload replies and event snapshots. Independent
   rows can share an ID across generations. EON-C11 Routing passes older
   launchers' output through verbatim.
 
-  `default` selects the sole running default-namespace lifetime whose active
+  `w-default` selects the sole running default-namespace lifetime whose active
   build equals this build, otherwise that namespace's only running lifetime.
-  The selected row has `short_id: "default"` and `default: true`, even when
+  The selected row has `short_id: "w-default"` and `default: true`, even when
   another build controls it. Multiple active matches, or several lifetimes
-  with no active match, make `default` fail with `ambiguous-window` (exit 1);
+  with no active match, make `w-default` fail with `ambiguous-window` (exit 1);
   it names the candidates and sends no action. Compatibility does not change
   the preference. EON-C11 admission, Routing and Delegation still apply.
-  With no running generation in the default namespace, `default` selects its
+  With no running generation in the default namespace, `w-default` selects its
   absent current generation: attaching it exits 4 and stopping it stops nothing.
 
-  **Selectors.** Apart from `default` and the 32-digit direct path below,
+  **Selectors.** Apart from `w-default` and the 32-digit direct path below,
   selection uses bounded inventory and prefix matching. An argument must be
-  4 to 32 lowercase hex digits or a prefix of `default` of at least four
-  characters (invalid syntax exits 2). The preferred window answers to both
-  `default` and its lifetime hex digits. A prefix matching distinct IDs
-  fails with `ambiguous-window-id` (exit 3), even when it is an independent
-  window's full eight-digit ID. A missing match fails with `unknown-window`
+  `w-` with 4 to 8 lowercase hex digits, `w-g1-` with 4 to 32 lowercase hex
+  digits, or the exact keyword `w-default` (invalid syntax exits 2). The
+  preferred window answers to both `w-default` and its typed lifetime ID.
+  A prefix matching distinct IDs of the same kind fails with
+  `ambiguous-window-id` (exit 3). A missing match fails with `unknown-window`
   (exit 3), except an existing independent namespace is selectable by its
   full ID with no matching running row. Independent selectors address the
   namespace: workspace control, attach and reload select a lifetime under
   their current-build, sole-lifetime and caller or routing rules, and can
   refuse ambiguity. Stop by independent ID covers the namespace's generations.
   A damaged row can carry a diagnostic raw name that fails selector syntax.
-  A syntactically valid exact damaged default-namespace name fails with
-  `unknown-window`, as does a prefix whose only match is a damaged default-
-  namespace entry. Damage can also make a prefix ambiguous or block inventory.
+  A typed selector whose exact or only prefix match is a damaged default-
+  namespace entry fails with `unknown-window` (exit 3). Damage can also make
+  a prefix ambiguous or block inventory.
   A complete default-namespace lifetime ID can
   select a retained valid record for exact recovery under EON-C11/C15; no
   different lifetime substitutes for it. Dormant records are not running rows.
-  A complete 32-digit lowercase lifetime hex ID selects its exact default-
+  A complete `w-g1-` lifetime ID selects its exact default-
   namespace generation by direct path validation before and without inventory.
   Validate the private namespace, generations parent and exact target, retaining
-  malformed same-name protection. No shorter prefix, `default` or bulk selector
+  malformed same-name protection. No shorter prefix, `w-default` or bulk selector
   gets this fallback. Every window-ID consumer can select the exact lifetime
   this way, including attach, reload and `--window` control, as well as Reserved
   Stop. Selection bypasses only namespace enumeration: C10 caller authorization
@@ -5285,15 +5363,15 @@ popup or automatic tutorial launch.
   corrupt metadata never authorizes it. The fallback grants no direct Orbit
   management or signaling authority.
   Human questions and results name the selected window as `eon window ls` shows it,
-  even when the whole ID was typed. For the complete lifetime hex form, displayed
-  labels alone try normal bounded discovery: on success show the usual default
+  even when the whole ID was typed. For the complete typed lifetime form, displayed
+  labels alone try normal bounded discovery: on success show the usual `w-default`
   or shortest-prefix label; on failure or overflow show the complete lifetime ID.
   Discovery never gates that exact-path selection.
   `eon window ls [--json]` lists every running window, a window with no live
   supervisor left out. It lists the default namespace first, active-build
   matches before the others, then independent windows by ID. Human output
-  prints one row per window: its ID as the shortest prefix of at least 4
-  characters that no other listed ID shares (`default` in full), its name, Eon
+  prints one row per window: its typed ID with the shortest hex prefix of at
+  least four digits unique in its kind (`w-default` in full), its name, Eon
   version, local start time, live terminal count (or `-` when `state` is not
   `live`), and whether this `eon`
   presents and controls it directly (`yes`, or `no` with the reason). For
@@ -5314,9 +5392,9 @@ popup or automatic tutorial launch.
   known is null.
   Each full-Eon window keeps a running-windows summary. `this` names the
   window: its window ID, generation, name, the Unix millisecond start time
-  and its live terminals. CLI JSON produced by this build uses the window ID
-  above in `this.window` and `others[].window`. EONW retains null for the
-  default namespace. The live terminals are the terminals Stop would end.
+  and its live terminals. CLI JSON uses the full typed IDs in `this.window`
+  and `others[].window`. EONW carries the full independent window ID or null
+  for the default namespace. Live terminals are the terminals Stop would end.
   `others` lists every other live full-Eon
   supervisor of this user under the same runtime directory, in either
   namespace, with the same fields and a `state`. A window's name is its shown
@@ -5365,9 +5443,9 @@ popup or automatic tutorial launch.
   every running window whose active build differs from this build, in every namespace. `eon
   window stop all` stops every running window. Both stop the caller's own window
   last: the window whose supervisor validates the calling terminal, whichever
-  build started it. Outside Eon `default` counts as the caller's. Inside Eon,
+  build started it. Outside Eon `w-default` counts as the caller's. Inside Eon,
   when no single supervisor validates the calling terminal, they refuse with
-  `unknown-caller` (exit 3) and send no Stop. `default`, `previous` and `all`
+  `unknown-caller` (exit 3) and send no Stop. `w-default`, `previous` and `all`
   send no Stop to a window whose product EON-C11 cannot establish, such as
   one of another EONW without a committed record, and report it
   `stop-unavailable` with the `eon window stop ID` command that stops it.
@@ -5376,9 +5454,9 @@ popup or automatic tutorial launch.
   later windows, one answer per prompt. With `--json`, `eon window stop` asks
   for no confirmation and prints `{"schema_version":1,"windows":[...]}` with
   one `{"window": ID, "results": [...]}` object per reported window, in stop
-  order. Stop uses `window: "default"` for a target it treats as the
-  preferred, absent or uninspectable default, the lifetime hex ID for
-  other exact default-namespace targets, the namespace ID for independent
+  order. Stop uses `window: "w-default"` for a target it treats as the
+  preferred, absent or uninspectable default, the typed lifetime ID for
+  other exact default-namespace targets, the typed namespace ID for independent
   windows, or a damaged row's diagnostic name in bulk results. A successful
   `results[].stopped.generation` identifies the stopped lifetime. `results`
   holds that window's EON-C11 Stop results or its namespace
@@ -5408,7 +5486,9 @@ popup or automatic tutorial launch.
   secret. This does not establish macOS or another distribution channel.
   Scripts correlate with `id` and `generation` from `eon window ls --json`.
   Selector success still depends on the rules above.
-- **Proof:** `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`, `eon-monorepo-2oko.6`.
+- **Proof:** Historical evidence for the prior interfaces follows. Typed-ID
+  proof is pending below.
+  `795d735a8f61ef439c56d68e1cc4d3929af0dfcf`, `eon-monorepo-2oko.6`.
   - **Qualification:** The evidence at
     `795d735a8f61ef439c56d68e1cc4d3929af0dfcf` predates the Bend Orbit import
     (`6818aee17b131b4156515c0cf3f0067020558b0f`). It is pre-Bend candidate
@@ -5446,6 +5526,11 @@ popup or automatic tutorial launch.
   Window action, and native `eon window stop all` with piped confirmations
   stopping the caller's window last.
   Re-proof of EON-C23 on the beta candidate is pending under eon-igae.7.5.
+  Typed IDs (`eon-tlam2`): run
+  `typed_window_selectors_disambiguate_namespace_and_lifetime` and
+  `typed_window_ids_round_trip_and_stop_across_versions`
+  for namespace/lifetime, damaged entries, IDs in output, and cross-version
+  Stop.
 
 ## EON-C24 — Bottom shortcut hints
 
@@ -6803,7 +6888,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   eon-overseer under Lucca's standing rule: session IDs cannot retarget after
   supervisor recovery; EON-C15 owns the allocation ranges.
 
-- **Status:** Proven on x86_64 Linux Wayland. Approved by Lucca on 2026-10-22
+- **Status:** Partially proved on x86_64 Linux Wayland. Approved by Lucca on 2026-10-22
   (`eon-workspace-switching-shn4.1`, shape D of `eon-n77e`). The children of
   `eon-workspace-switching-shn4` implement it. Each child folds its part into
   the contract it amends: EON-C8 the final-close and emptying rules, EON-C10
@@ -6851,6 +6936,11 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Amended on 2026-11-26 by `eon-u788h`, approved by eon-desk:
   the session label is read-only and previews the picker shortcut. See
   VEN-C21 and `eon-u788h` for the installed hover, click and capture evidence.
+  Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
+  Rex API comparison, exact text approved under the owner's delegation on
+  2026-12-11): A stale ID cannot resolve as a display name.
+  Estimated shared Rust LOC: Child B, +362 production / +288 test.
+  Typed targeting proof remains open.
 - **Consumer:** One full-Eon user, or an agent working for them, who keeps
   several separate sets of work in one Eon window.
 - **Trigger:** Alt+Shift+S or Commands > Switch session; Alt+Shift+1
@@ -6925,10 +7015,14 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     remain, the final-close prompt reads "Close the last tab? This closes
     session NAME and stops N terminals."; with one session it keeps "This
     quits the window". The last-pane prompt with popups follows EON-C8.
-  - **Targeting.** Run from an Eon terminal, every session-scoped command
-    acts in that terminal's session, found through `EON_TERMINAL`, and
-    EON-C10's per-tab rules apply inside it. Run outside Eon, commands act on
-    the shown session. SESSION resolves an exact `sN` first, then an exact name.
+  - **Targeting.** Run from an Eon terminal, a session-scoped command without
+    an explicit session target acts in that terminal's session, found through
+    `EON_TERMINAL`, and EON-C10's per-tab rules apply inside it. Run outside
+    Eon, such a command acts on the shown session. SESSION in switch, rename
+    and close is an exact window-local `sN`, a full EON-C38 `ps-` ID, or
+    `name:NAME` with a nonempty exact display name. IDs match only their own
+    kind and never fall through to a name. A name matches only display names,
+    including names that look like IDs. Name assignment remains literal.
   - **Picker.** Alt+Shift+S and Commands > Switch session open an
     Eon-owned fzf popup over the shown tab (VEN-C18). Rows show the name, or
     `sN` when unnamed, the tab count, and a marker when the session needs
@@ -6983,12 +7077,13 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     IDs from the replacement supervisor's range under EON-C15; names and
     membership are not recovered.
 - **Important failures:** These leave every session unchanged and return
-  EON-C10's typed failure: an unknown or stale `sN` or a name that matches
-  nothing (exit 3); a name that matches more than one session
+  EON-C10's typed failure: an unknown or stale local or persistent ID, or a
+  name with no match (exit 3); a name matching more than one session
   (`ambiguous-session`, exit 1, naming the matching IDs); a 33rd session
-  (`session-limit`, exit 1); a malformed name (exit 2); and a tab, pane or
-  popup identity from another session (exit 3), except a `FocusAttention`
-  target (EON-C31). A request ID repeated
+  (`session-limit`, exit 1); a malformed name, malformed target or wrong ID
+  kind (`invalid-arguments`, exit 2, naming the expected form); and a tab,
+  pane or popup identity from another session (exit 3), except a
+  `FocusAttention` target (EON-C31). A request ID repeated
   within the last 256 accepted mutations never repeats a switch, creation
   or close. A failed stop while closing a
   session keeps the session and its remaining terminals, as a partial tab
@@ -6998,8 +7093,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   the picker, the Commands entries and the CLI projection. Venus renders the
   shown session and the bar label (VEN-C8, VEN-C21). Orbit owns every
   terminal.
-- **Consumes:** EON-C8, EON-C10, EON-C11, EON-C15, EON-C23, EON-C31, the next
-  EONW version, VEN-C8, VEN-C18 and VEN-C21.
+- **Consumes:** EON-C8, EON-C10, EON-C11, EON-C15, EON-C23, EON-C31,
+  EONW v52, VEN-C8, VEN-C18 and VEN-C21.
 - **Boundary:** No showing another window's or generation's session in this
   window (Venus never changes supervisor), moving a session, tab or pane
   between sessions or windows, a window with zero sessions, names or
@@ -7008,7 +7103,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   next/previous/last-session shortcut beyond the picker's order,
   per-session detach or configuration, or a second session in eonbase,
   which keeps one session, no picker and no session commands.
-- **Proof:** `eon-workspace-switching-shn4.9`
+- **Proof:** `eon-workspace-switching-shn4.9` covers the earlier selector
+  semantics. Typed-ID re-proof is pending below.
   - **Environment:** Automated tier and isolated installed dogfood at edge
     `57718aee6278aeb700256d891a7c5fb752cc1bea`; the dogfood ran on x86_64 Linux
     with the installed `eon` profile
@@ -7097,6 +7193,10 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
         `eon workspace switch`, `eon workspace new --name gamma`, which shows
         the new workspace, and a needs-input raise in a hidden workspace. No
         window turned urgent.
+- **Open proof:** Use `typed_session_targets_never_fall_back_to_names` in
+  place of `workspace_requests_resolve_id_shaped_names_after_live_ids`, extend
+  `session_operands_round_trip_by_kind`, and confirm the installed CLI leaves
+  selection unchanged on a stale typed ID next to a same-spelled name.
 
 ## EON-C35 — Reading a terminal from the CLI
 
@@ -7390,6 +7490,11 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   in pre-beta breaking-change audit `eon-g2x6p` SHOULD #7. Agents can identify
   when a retry may duplicate input. Estimated net cost is 38 Rust production,
   91 Rust test, 8 fixture and 18 documentation lines.
+  Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
+  Rex API comparison, exact text approved under the owner's delegation on
+  2026-12-11): a live pre-v52 owner refuses pane send before any
+  input is sent. Estimated shared Rust LOC: Child B, +362 production /
+  +288 test. Typed send guard and mixed-version refusal proof remains open.
 - **Consumer:** An agent or script running as the person's user, in an Eon
   terminal or outside one.
 - **Trigger:**
@@ -7450,10 +7555,11 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     checks and authorization still apply. Lease input never extends the
     typing interval. ORB-C5 defines which attached-client input counts as
     typing.
-  - When EON-C11 Routing executes a reachable older window's recorded
-    EONW v50 launcher for a `--key` command, that older parser rejects the
-    unknown `--key` flag with usage exit 2 on stderr (no JSON, even with
-    `--json`) and sends nothing.
+  - A v52 or later CLI refuses pane send to a live pre-v52 owner under
+    EON-C11 Routing, including a reachable v50 owner for a `--key` command.
+    It exits 4 with `supervisor-unavailable` before executing the recorded
+    launcher or sending data. When `--json` is recognized it returns the
+    send-specific error with `delivery_uncertain: false` and empty stderr.
   - Sending changes no session, tab, pane or popup selection, shown
     session or popup, scroll position or desktop focus. A hidden popup
     receives the input and stays hidden. The send leaves no trace beyond what
@@ -7491,9 +7597,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     This covers validation, target, refusal (including exit 5 `person-typing`)
     and transport failures. CLI parser and selector errors (`invalid-arguments`,
     exit 2) and failures reading `--stdin` (`command-failed`, exit 1) use
-    the generic EON-C10 error object once `--json` is recognized. An older v50
-    launcher rejecting `--key` after EON-C11 Routing keeps its usage exit 2
-    and writes no JSON.
+    the generic EON-C10 error object once `--json` is recognized. An EON-C11
+    pre-v52 owner refusal is a send-specific exit 4 failure.
   - Exit 2, with nothing submitted:
     - `invalid-text`: TEXT is not UTF-8, or contains ESC, another C0 control
       except tab, line feed and carriage return, DEL, or a C1 control. Eon
@@ -7510,9 +7615,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     - usage errors (`invalid-arguments` JSON when `--json` is recognized under
       EON-C10, else plain-text stderr): none of TEXT, `--enter` or `--key`,
       missing `--key` operand, combining `--key` with TEXT, `--stdin` or
-      `--enter`, or other invalid arguments; a reachable EONW v50 launcher
-      rejecting `--key` after EON-C11 Routing retains plain-text stderr and
-      writes no JSON.
+      `--enter`, or other invalid arguments.
   - Exit 1 (first-operation structured failure, zero requests acknowledged):
     - `terminal-access-off`: refused before Orbit, writing nothing;
     - `unbracketed-newline`: TEXT has a line feed or carriage return and the
@@ -7613,9 +7716,10 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   - per-agent tokens, grants, expiry or audit log;
   - remote or MCP exposure (eon-ciwn.3);
   - protection against code running as the same user.
-- **Proof:** the `eon-agent-parity-a9g0.19` commit, for the code at edge
-  `acc29d2` (`eon-agent-parity-a9g0.16` landed as `ef82672`,
-  `eon-agent-parity-a9g0.18` as `acc29d2`).
+- **Proof:** The earlier behavior was proved by the `eon-agent-parity-a9g0.19`
+  commit, for the code at edge `acc29d2` (`eon-agent-parity-a9g0.16` landed
+  as `ef82672`, `eon-agent-parity-a9g0.18` as `acc29d2`). Typed-ID cutover
+  proof remains open below.
   - **Environment:** as EON-C35, except that the automated tier ran on the
     `eon-agent-parity-a9g0.16` and `eon-agent-parity-a9g0.18` trees. In the
     installed tier, Claude Code 2.1.303 and Codex 0.166.0 (`codex
@@ -7659,7 +7763,7 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   preflight refusal, and CLI integration tests covering legacy, DECCKM,
   modifyOtherKeys mode 2 and Kitty keyboard modes, pass-1/pass-2 `--key`
   pairing, structured JSON vs plain-text stderr usage errors (including
-  missing `--key` operand and routed EONW v50 rejection), 64 vs 65 keys,
+  missing `--key` operand and the EON-C11 pre-v52 owner refusal), 64 vs 65 keys,
   typing refusal, all three `focused` refusal codes, normal-admission
   `terminal_access = "none"` with `--force`, explicit closed-PTY refusal
   (`Refusal::Closed`, confirmed-no-write wording without claiming child exit
@@ -7678,6 +7782,12 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   Codex question in a real pane with `eon pane send PANE --key shift+left`
   and delivering `--key escape`, `--key ctrl+c` and menu arrows (`--key down
   --key enter`) to real TUI prompts in both legacy and Kitty keyboard modes.
+  Typed-ID cutover (`eon-tlam2`): the `eon` crate's
+  `typed_id_cutover_refuses_live_legacy_and_delegates_dead_attach` must prove
+  that a live v50 window admits no write or launcher execution and returns
+  exit 4 with `delivery_uncertain: false` for `--key --json`. Runtime's
+  `orbit_owned_request_guards_refuse_before_dispatch` must prove that a focused
+  send with a malformed Orbit ID refuses with `malformed-action`.
 
 ## EON-C37 — Upgrades within 0.x
 
@@ -7823,6 +7933,11 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   for `eon session registry [ID]` and `set-aside` follows EON-C10's versioned
   roots (`{"schema_version":1,"registrations":[...]}` for list,
   `schema_version: 1` on single-ID and `set-aside` objects).
+  Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
+  Rex API comparison, exact text approved under the owner's delegation on
+  2026-12-11): One typed ID addresses the same registration.
+  Estimated shared Rust LOC: Child B, +362 production / +288 test.
+  Typed projection proof remains open.
 - **Consumer:** Local Eon session clients and the host's ID-targeted session
   operations: the `eon session` commands and JSON (EON-C10), event
   subscribers (EON-C39) and Venus. Remote clients are planned under the
@@ -7836,9 +7951,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     registry, one for each user and state directory. An ID identifies the
     same registration across client and supervisor lifetimes. A registry
     never issues an ID twice, including after a failed or interrupted
-    creation. An ID is 48 lowercase hexadecimal characters. A window's `sN`
-    is a local handle, not durable identity; each window maps its handles to
-    persistent IDs explicitly.
+    creation. In CLI and EONW an ID is `ps-` followed by 48 lowercase
+    hexadecimal characters. A window's `sN` is a local handle, not durable
+    identity; each window maps its handles to persistent IDs explicitly.
   - **Attributes.** Names and directories are attributes. Renaming keeps the
     ID; names need not be unique. Separate sessions may use the same
     directory, and one session may contain multiple directories. A stale or
@@ -7872,7 +7987,8 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     files are regular files of mode 0600, and each JSON file is at most 8192
     bytes and carries its format number. Format 1 allocator fields are
     `format`, `namespace` and `sequence`; registration fields are `format`,
-    `id` and optional `name`. Unknown fields are rejected. Supervisors and
+    `id` and optional `name`. The filename stem and `id` both use the 48 hex
+    digits without the CLI/EONW prefix. Unknown fields are rejected. Supervisors and
     CLIs of different Eon builds use one registry at the same time, so a
     format changes only under a new format number. Version changes preserve
     the old durable file as the repository's durable format policy requires;
@@ -7988,7 +8104,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     uses one host (reserved EON-C34).
   - No terminal stop behavior and no process restoration after a reboot.
   - eonbase has no sessions and no registry.
-- **Proof:** Candidate evidence from `eon-remote-workspaces-52i4.5`, on
+- **Proof:** Historical evidence for the prior interfaces follows. Typed-ID
+  proof is pending below.
+  Candidate evidence from `eon-remote-workspaces-52i4.5`, on
   x86_64 Linux, for the change landed as `a20504d` and `c5f40f0`:
   - Source checks on reviewed tree
     `e7a0f31932edde03091f7e68c1607f559648eeb1` (code tree
@@ -8010,6 +8128,11 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   candidate (`eon-igae.7`). Interrupted writes and lost replies stay proved
   by the fault-injecting tests, which an installed build cannot reproduce.
   Darwin is not claimed.
+  Typed IDs (`eon-tlam2`): run
+  `c38_registry_queries_are_read_only_and_independent_of_windows` and
+  `c38_typed_ids_round_trip_through_workspace_and_events`.
+  Confirm old format-1 bytes map to the same registration and the same live
+  identity semantics through v52 projections.
 
 ## EON-C39 — Session events from the CLI
 
@@ -8074,6 +8197,11 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   under the owner's delegation, 2026-12-10 (`eon-ciwn.9`): the `attention`
   event a close sends carries `closed`. EON-C39 `eon pane wait` experimental
   tier approved by the owner, 2026-12-10 (`eon-ciwn.9`).
+  Amended by `eon-tlam2` (direction approved by Lucca on 2026-12-06,
+  Rex API comparison, exact text approved under the owner's delegation on
+  2026-12-11): Event filters reuse typed session targeting.
+  Estimated shared Rust LOC: Child B, +362 production / +288 test.
+  Typed filter proof remains open.
 - **Consumer:** An agent or script running as the person's user, in an Eon
   terminal or outside one, that must notice session and attention changes
   without polling: an overseer answering its tab's questions (`eon-ciwn.4`),
@@ -8213,9 +8341,13 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
   - **Filters.** The Runtime applies them. Different flags combine with
     AND; repeats of one flag combine with OR. Without filters the stream
     covers the whole window.
-    - `--session SESSION` resolves once, when subscribing, as EON-C33
-      resolves SESSION: an exact `sN` first, then an exact name.
-    - `--target ID` follows the terminal that ID names when subscribing,
+    - `--session SESSION` resolves once, when subscribing, using EON-C33's
+      local ID, persistent ID or explicit name grammar. IDs do not fall
+      through to names. The stream uses the EON-C23 and EON-C38 forms for
+      window and persistent IDs.
+    - `--tab TAB` requires a canonical `tN` ID.
+    - `--target ID` requires a canonical `pN` or `uN` ID and follows the terminal
+      that ID names when subscribing,
       so an Agent popup parked into a pane (EON-C10) stays admitted as that
       pane. A followed target is gone when its terminal ends or its pane or
       popup closes, whichever comes first.
@@ -8355,7 +8487,9 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
     input crosses;
   - action discovery (`eon-cli-action-discovery-ogzi`), whose later `wait`
     consumes this subscription.
-- **Proof:** `eon-ciwn.8` source checks on tree
+- **Proof:** Historical evidence for the prior interfaces follows. Typed-ID
+  proof is pending below.
+  `eon-ciwn.8` source checks on tree
   `1f65e1be9459f147b60ec9fc45e165eae877b167`, x86_64 Linux: fmt and
   all-target clippy for Eon Runtime and Eon passed; isolated `eon-test` passed
   116 CLI integration tests and 297 Runtime tests (one pre-existing ignored).
@@ -8374,6 +8508,11 @@ A missing or nonexecutable agy is `start`; an invalid reset timestamp is
 - **Open proof:** `eon-ciwn.9` implements and proves `eon pane wait` with a
   real agent pane. Installed Darwin subscription/slow-reader proof remains
   open; this contract is Candidate.
+  Typed IDs (`eon-tlam2`): run
+  `typed_request_targets_reject_wrong_kinds_on_both_sides` and
+  `c38_typed_ids_round_trip_through_workspace_and_events`
+  for tagged filters, stale versus named matches and typed subscription
+  snapshots.
 
 ## EON-C40 — Managed agent admission and execution
 

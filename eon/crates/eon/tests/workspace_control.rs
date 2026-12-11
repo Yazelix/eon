@@ -1,5 +1,5 @@
 use eon_test_support::{poll_until, wait_unix_connect};
-use eon_workspace_protocol::v51::{
+use eon_workspace_protocol::v52::{
     Action as ProtocolAction, Availability, CTRL, Change, Direction, End, Ended,
     Failure as ProtocolFailure, Filter, HEADER_BYTES, InvokeIntent, LifecycleResponse,
     MAX_SESSIONS, Popup, PopupTarget, Request, Response, Runtime, SHIFT, Screen, SendTarget, Sent,
@@ -26,7 +26,7 @@ use std::io::BufRead;
 use std::{
     ffi::OsStr,
     fs,
-    io::{ErrorKind, Read, Write},
+    io::{ErrorKind, Read, Seek, Write},
     net::Shutdown,
     os::fd::AsFd,
     os::unix::{
@@ -843,10 +843,14 @@ fn help_skill_and_usage_name_sessions_and_old_commands_are_invalid() {
 fn json_errors_follow_the_commands_option_slots() {
     let root = temporary_directory();
     let binary = Path::new(env!("CARGO_BIN_EXE_eon"));
+    let oversized = format!(
+        "/{}",
+        "x".repeat(eon_workspace_protocol::v52::MAX_DIRECTORY_BYTES)
+    );
     for (arguments, error) in [
         (
             &["events", "--tab", "--", "--json"][..],
-            Some(("unknown-caller", 3)),
+            Some(("invalid-arguments", 2)),
         ),
         (
             &["events", "--tab", "--", "--json", "--bogus"],
@@ -888,6 +892,15 @@ fn json_errors_follow_the_commands_option_slots() {
                 assert!(output.stdout.is_empty(), "{arguments:?}: {output:?}");
             }
         }
+    }
+    for (tab, code) in [("t1", "malformed-action"), ("p1", "invalid-arguments")] {
+        let output = invoke(
+            binary,
+            &root.join("runtime"),
+            &root.join("config"),
+            &["tab", "directory", tab, "--json", "--", &oversized],
+        );
+        json_error(&output, code, 2);
     }
     // A closed reader is an output failure for `config defaults` in both formats (EON-C9).
     for arguments in [
@@ -1178,7 +1191,10 @@ fn removed_commands_are_invalid() {
             usage_error(&run(&args, marker), args.contains(&"--json"));
         }
     }
-    let stopped = run(&["window", "stop", &generation[3..], "--json"], None);
+    let stopped = run(
+        &["window", "stop", &format!("w-{}", generation), "--json"],
+        None,
+    );
     assert!(stopped.status.success(), "{stopped:?}");
     let stopped = collection(&stopped, "windows");
     assert_eq!(
@@ -1195,7 +1211,7 @@ fn removed_commands_are_invalid() {
 /// nothing, and a window that runs two generations is stopped whole
 /// (EON-C11, EON-C10).
 #[test]
-fn delegated_window_attach_reaches_only_the_marked_generation() {
+fn typed_window_ids_round_trip_and_stop_across_versions() {
     for parent in ["generations", "g"] {
         delegated_window_attach_in(parent);
     }
@@ -1245,6 +1261,7 @@ fn delegated_window_attach_in(parent: &str) {
             .as_array()
             .unwrap()
             .iter()
+            .inspect(|window| assert!(window["id"].as_str().unwrap().starts_with("w-"), "{window}"))
             .map(|window| window["generation"].as_str().unwrap().to_owned())
             .collect();
         generations.sort();
@@ -1254,29 +1271,33 @@ fn delegated_window_attach_in(parent: &str) {
     all.sort();
     assert_eq!(listed(), all);
 
-    // An ambiguous prefix sends nothing.
-    let ambiguous = run(&["session", "--window", "abcd", "--json"], None);
-    assert_eq!(ambiguous.status.code(), Some(3), "{ambiguous:?}");
+    // Multiple generations in the selected window fail with ambiguous-window before any action.
+    let ambiguous = run(&["session", "--window", "w-abcd", "--json"], None);
+    assert_eq!(ambiguous.status.code(), Some(1), "{ambiguous:?}");
     let failure: serde_json::Value = serde_json::from_slice(&ambiguous.stdout).unwrap();
-    assert_eq!(failure["error"]["code"], "ambiguous-window-id", "{failure}");
+    assert_eq!(failure["error"]["code"], "ambiguous-window", "{failure}");
     // A marker that is not this build's generation, or a window that does not
     // run it, is refused: each server would stop on its own Stop and fail on
     // a Present, so the listing below and the joins prove nothing was sent.
-    let other_hex = &other[3..];
+    let other_hex = &format!("w-{}", other);
     for (args, marker, value) in [
         (
-            ["window", "attach", "abcd3000"],
+            ["window", "attach", "w-abcd3000"],
             "EON_ATTACH_DELEGATED",
             "not-a-generation",
         ),
-        (["window", "attach", "abcd3000"], "EON_ATTACH_DELEGATED", ""),
         (
-            ["window", "attach", "abcd3000"],
+            ["window", "attach", "w-abcd3000"],
+            "EON_ATTACH_DELEGATED",
+            "",
+        ),
+        (
+            ["window", "attach", "w-abcd3000"],
             "EON_ATTACH_DELEGATED",
             "g1-bad",
         ),
         (
-            ["window", "attach", "abcd3000"],
+            ["window", "attach", "w-abcd3000"],
             "EON_ATTACH_DELEGATED",
             first.as_str(),
         ),
@@ -1306,7 +1327,7 @@ fn delegated_window_attach_in(parent: &str) {
     assert_eq!(listed(), all);
 
     // The window's Stop covers every generation it runs.
-    let stopped = run(&["window", "stop", "abcd3000", "--json"], None);
+    let stopped = run(&["window", "stop", "w-abcd3000", "--json"], None);
     assert!(stopped.status.success(), "{stopped:?}");
     let stopped = collection(&stopped, "windows");
     let mut generations: Vec<_> = stopped[0]["results"]
@@ -1319,7 +1340,7 @@ fn delegated_window_attach_in(parent: &str) {
     let mut both = vec![first.clone(), current.clone()];
     both.sort();
     assert_eq!(generations, both, "{stopped}");
-    let stopped = run(&["window", "stop", other_hex, "--json"], None);
+    let stopped = run(&["window", "stop", "w-g1-abcd", "--json"], None);
     assert!(stopped.status.success(), "{stopped:?}");
     let stopped = collection(&stopped, "windows");
     assert_eq!(
@@ -1358,14 +1379,14 @@ fn window_stop_default_reports_an_unsafe_namespace_as_json() {
         &binary,
         &runtime,
         &config,
-        &["window", "stop", "default", "--json"],
+        &["window", "stop", "w-default", "--json"],
     );
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let reply = collection(&output, "windows");
     let results = reply[0]["results"].as_array().unwrap();
     assert_eq!(results.len(), 1, "{reply}");
     assert_eq!(results[0]["error"]["code"], "stop-failed", "{reply}");
-    assert_eq!(reply[0]["window"], "default", "{reply}");
+    assert_eq!(reply[0]["window"], "w-default", "{reply}");
     assert_eq!(
         listener.accept().map(|_| ()).unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
@@ -3141,7 +3162,7 @@ fn launch_flags_skip_the_startup_anima_and_the_pair() {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         let id = stdout(&output).trim().to_owned();
-        let control = generation_runtime(&root.join("r").join("w").join(&id)).join("eon.sock");
+        let control = generation_runtime(&root.join("r").join("w").join(&id[2..])).join("eon.sock");
         (id, control)
     };
     let (quick, quick_control) = window("b", &[OsStr::new("--no-anima")]);
@@ -5231,7 +5252,7 @@ fn initial_command_survives_only_a_retryable_start_on_its_own_tab() {
                 !sessions.iter().any(|id| id == "terminal-1")
             });
         }
-        run(&["window", "stop", "default", "--json"]);
+        run(&["window", "stop", "w-default", "--json"]);
         let expected = if row == "post-spawn" { 7 } else { 0 };
         let code = wait_for_exit(&mut supervisor.child).code();
         assert_eq!(code, Some(expected), "{row}");
@@ -7925,7 +7946,7 @@ fn without_helix_an_unset_editor_is_visual_and_a_configured_one_overrides_it() {
         "{full}"
     );
     let attached = eon_command(binary)
-        .args(["window", "attach", "default"])
+        .args(["window", "attach", "w-default"])
         .env("EON_RUNTIME_DIR", &window.runtime)
         .env("EON_CONFIG_HOME", &window.config)
         .output()
@@ -8162,7 +8183,7 @@ fn stop_accounts_for_late_ready_pair_and_retains_partial_cleanup_owner() {
     // The late pair keeps terminal-2, so the next terminal never reuses it.
     let second = live_identity(&generation.join("terminal-3.sock"));
     fs::write(&fail, "terminal-3").unwrap();
-    let stop = ["window", "stop", "default", "--json"];
+    let stop = ["window", "stop", "w-default", "--json"];
     let failed = invoke(binary, &runtime, &config, &stop);
     assert_eq!(failed.status.code(), Some(1), "{}", stdout(&failed));
     assert!(stdout(&failed).contains("injected stop failure"));
@@ -8232,7 +8253,7 @@ fn stop_result_covers_queued_operation_and_managed_cleanup() {
     fs::write(&stop_gate, "").unwrap();
     let mut stopping = TestProcess::spawn(
         window_command(&root)
-            .args(["window", "stop", "default"])
+            .args(["window", "stop", "w-default"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),
@@ -8344,7 +8365,10 @@ fn events_cli_streams_resumes_interrupts_and_exits_on_closed_stdout() {
     let first: serde_json::Value = serde_json::from_str(&wait_for_lines(&log, 1)[0]).unwrap();
     assert_eq!(first["type"], "snapshot");
     assert_eq!(first["schema_version"], 1);
-    assert_eq!(first["window"], first["generation"].as_str().unwrap()[3..]);
+    assert_eq!(
+        first["window"],
+        format!("w-{}", first["generation"].as_str().unwrap())
+    );
     let versions = invoke(binary, &runtime, &config, &["versions"]);
     let build = stdout(&versions).split_whitespace().nth(2).unwrap();
     assert_eq!(first["created_build"], build);
@@ -8523,7 +8547,7 @@ fn events_cli_streams_resumes_interrupts_and_exits_on_closed_stdout() {
         binary,
         &runtime,
         &config,
-        &["window", "stop", "default", "--json"],
+        &["window", "stop", "w-default", "--json"],
     );
     assert!(stopped.status.success(), "{}", stdout(&stopped));
     wait_for_successful_exit(&mut reader.child);
@@ -8746,7 +8770,7 @@ fn a_stalled_subscriber_never_delays_requests_another_subscriber_or_stop() {
         binary,
         &runtime,
         &config,
-        &["window", "stop", "default", "--json"],
+        &["window", "stop", "w-default", "--json"],
     );
     let stop_took = stopping.elapsed();
     assert!(stopped.status.success(), "{}", stdout(&stopped));
@@ -8951,7 +8975,7 @@ fn failure_kinds_exit_with_distinct_statuses_with_and_without_json() {
     };
     for (arguments, status, code) in [
         (&["tab", "close"][..], 2, None),
-        (&["window", "stop", "ffff"], 3, Some("unknown-window")),
+        (&["window", "stop", "w-ffff"], 3, Some("unknown-window")),
         (&["session"], 4, Some("missing-supervisor")),
     ] {
         let human = run(arguments);
@@ -9012,7 +9036,7 @@ fn failure_kinds_exit_with_distinct_statuses_with_and_without_json() {
     let detail: serde_json::Value = serde_json::from_str(stdout(&unsafe_directory)).unwrap();
     let detail = detail["error"]["detail"].as_str().unwrap();
     assert!(
-        detail.starts_with("Eon window default: ") && detail.contains("owned private directory"),
+        detail.starts_with("Eon window w-default: ") && detail.contains("owned private directory"),
         "{detail}"
     );
     fs::set_permissions(&generations, fs::Permissions::from_mode(0o700)).unwrap();
@@ -9026,8 +9050,8 @@ fn failure_kinds_exit_with_distinct_statuses_with_and_without_json() {
             }
         }
         for (arguments, status) in [
-            (&["window", "attach", "0000abcd"][..], 3),
-            (&["window", "stop", "0000abcd"], 3),
+            (&["window", "attach", "w-0000abcd"][..], 3),
+            (&["window", "stop", "w-0000abcd"], 3),
             (&["window", "attach", "bad/id"], 2),
         ] {
             let output = run(arguments);
@@ -9038,7 +9062,7 @@ fn failure_kinds_exit_with_distinct_statuses_with_and_without_json() {
             );
             assert!(output.stdout.is_empty(), "{windows_exist} {arguments:?}");
         }
-        let output = run(&["window", "stop", "0000abcd", "--json"]);
+        let output = run(&["window", "stop", "w-0000abcd", "--json"]);
         assert_eq!(output.status.code(), Some(3), "{windows_exist}");
         let failure: serde_json::Value = serde_json::from_str(stdout(&output)).unwrap();
         assert_eq!(
@@ -9062,7 +9086,7 @@ fn invalid_focus_is_rejected_before_supervisor_connection() {
     let assert_invalid = |id| {
         let output = invoke(binary, &runtime, &config, &["focus", id, "--json"]);
         assert_eq!(output.status.code(), Some(2));
-        assert!(stdout(&output).contains("\"code\":\"malformed-action\""));
+        assert!(stdout(&output).contains("\"code\":\"invalid-arguments\""));
         assert!(!stdout(&output).contains("run `eon` first"));
         assert!(output.stderr.is_empty());
     };
@@ -9506,7 +9530,7 @@ fn bare_eon_attaches_only_to_the_live_current_generation() {
     assert!(output.status.success());
     overfill_generation_directory(&runtime);
     let exact = eon_command(&binary)
-        .args(["window", "attach", "default"])
+        .args(["window", "attach", "w-default"])
         .env("EON_RUNTIME_DIR", &runtime)
         .env("EON_CONFIG_HOME", &config)
         .env("EON_VENUS", &venus)
@@ -10299,7 +10323,7 @@ fn workspace_requests_project_callers_and_close_only_the_target_workspace() {
         &control,
         "switch",
         Action::SwitchWorkspace {
-            workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("original".into()),
+            workspace: eon_workspace_protocol::v52::WorkspaceTarget::Name("original".into()),
         },
     ));
     assert_eq!(switched.workspace, "s1");
@@ -10309,7 +10333,7 @@ fn workspace_requests_project_callers_and_close_only_the_target_workspace() {
                 &control,
                 "same",
                 Action::SwitchWorkspace {
-                    workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s1".into())
+                    workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId("s1".into())
                 }
             ))
             .tabs
@@ -10320,7 +10344,7 @@ fn workspace_requests_project_callers_and_close_only_the_target_workspace() {
         &control,
         "back",
         Action::SwitchWorkspace {
-            workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s2".into()),
+            workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId("s2".into()),
         },
     ));
     let inspected = snapshot(protocol_action_from(
@@ -10335,7 +10359,7 @@ fn workspace_requests_project_callers_and_close_only_the_target_workspace() {
     // The first confirmed stop is pruned; the failing terminal and workspace remain.
     fs::write(&fail, "terminal-2").unwrap();
     assert!(
-        matches!(workspace_action(&control, "close-fails", Action::CloseWorkspace { workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s1".into()) }), Response::Failure(error) if error.code == "session-close-failed" && error.detail.contains("injected stop failure"))
+        matches!(workspace_action(&control, "close-fails", Action::CloseWorkspace { workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId("s1".into()) }), Response::Failure(error) if error.code == "session-close-failed" && error.detail.contains("injected stop failure"))
     );
     let remaining = snapshot(protocol_action_from(
         &control,
@@ -10353,14 +10377,14 @@ fn workspace_requests_project_callers_and_close_only_the_target_workspace() {
     );
     assert_eq!(remaining.active_workspace, "s2");
     assert!(
-        matches!(workspace_action(&control, "close-fails", Action::CloseWorkspace { workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s1".into()) }), Response::Failure(error) if error.code == "duplicate-request")
+        matches!(workspace_action(&control, "close-fails", Action::CloseWorkspace { workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId("s1".into()) }), Response::Failure(error) if error.code == "duplicate-request")
     );
     let closed = snapshot(protocol_action_from(
         &control,
         "retry-close",
         Some(&second),
         ProtocolAction::Workspace(Action::CloseWorkspace {
-            workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s1".into()),
+            workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId("s1".into()),
         }),
     ));
     assert_eq!(
@@ -10382,7 +10406,7 @@ fn workspace_requests_project_callers_and_close_only_the_target_workspace() {
             &control,
             "last",
             Action::CloseWorkspace {
-                workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s2".into())
+                workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId("s2".into())
             }
         ),
         Response::Ended(_)
@@ -10447,13 +10471,14 @@ fn c38_registry_queries_are_read_only_and_independent_of_windows() {
             .unwrap();
     }
     let expected = serde_json::json!([
-        {"persistent_id":first,"name":"a\"b"},
-        {"persistent_id":second,"name":null},
+        {"persistent_id":format!("ps-{first}"),"name":"a\"b"},
+        {"persistent_id":format!("ps-{second}"),"name":null},
     ]);
     let listed = run(&["session", "registry", "--json"]);
     assert_eq!(listed.status.code(), Some(0), "{listed:?}");
     assert_eq!(collection(&listed, "registrations"), expected);
-    let read = run(&["session", "registry", first, "--json"]);
+    let typed = format!("ps-{first}");
+    let read = run(&["session", "registry", &typed, "--json"]);
     assert_eq!(read.status.code(), Some(0), "{read:?}");
     let mut one = expected[0].clone();
     one["schema_version"] = 1.into();
@@ -10461,21 +10486,26 @@ fn c38_registry_queries_are_read_only_and_independent_of_windows() {
         serde_json::from_slice::<serde_json::Value>(&read.stdout).unwrap(),
         one
     );
-    let human = run(&["session", "registry", first]);
+    let human = run(&["session", "registry", &typed]);
     assert_eq!(human.status.code(), Some(0), "{human:?}");
     assert!(stdout(&human).contains(first) && stdout(&human).contains("a\\\"b"));
     for json in [false, true] {
-        let mut args = vec!["session", "registry", missing];
+        let missing = format!("ps-{missing}");
+        let mut args = vec!["session", "registry", &missing];
         if json {
             args.push("--json");
         }
         let output = run(&args);
         assert_eq!(output.status.code(), Some(3), "{output:?}");
     }
+    assert_eq!(
+        run(&["session", "registry", first, "--json"]).status.code(),
+        Some(2)
+    );
     for arguments in [
-        vec!["session", "registry", "--window", "default"],
-        vec!["--window", "default", "session", "registry"],
-        vec!["session", "--window", "default", "registry"],
+        vec!["session", "registry", "--window", "w-default"],
+        vec!["--window", "w-default", "session", "registry"],
+        vec!["session", "--window", "w-default", "registry"],
         vec!["session", "registry", "--generation", "g1"],
         vec!["session", "registry", "--json", "--json"],
         vec!["session", "registry", first, second],
@@ -10604,7 +10634,7 @@ fn c38_set_aside_cli_reports_json_text_and_exit_statuses() {
     assert!(record.exists());
     for arguments in [
         vec!["set-aside", "extra"],
-        vec!["set-aside", "--window", "default"],
+        vec!["set-aside", "--window", "w-default"],
         vec!["set-aside", "--generation", "g1"],
     ] {
         assert_eq!(run(&arguments).status.code(), Some(2), "{arguments:?}");
@@ -10685,19 +10715,16 @@ fn c38_set_aside_keeps_live_terminals_and_their_ids() {
     let listing = read(&["session", "ls", "--json"]);
     assert_eq!(listing["sessions"][0]["persistent_id"], first.as_str());
     assert_eq!(window.inspect("after-set-aside").tabs, initial.tabs);
-    assert_eq!(
-        read(&["session", "--id", &first, "--json"])["session"],
-        "s1"
-    );
+    assert_eq!(read(&["session", &first, "--json"])["session"], "s1");
     for arguments in [
         vec!["session", "registry", first.as_str()],
-        vec!["session", "rename", "--id", first.as_str(), "renamed"],
+        vec!["session", "rename", first.as_str(), "renamed"],
     ] {
         assert_eq!(run(&arguments).status.code(), Some(3), "{arguments:?}");
     }
     let created = read(&["session", "new", "--no-focus", "--json"]);
     let fresh = created["created_persistent_id"].as_str().unwrap();
-    assert_ne!(fresh[..32], first[..32]);
+    assert_ne!(fresh[3..35], first[3..35]);
     assert_eq!(
         window.inspect("after-create").workspaces[0].name,
         initial.workspaces[0].name
@@ -10706,7 +10733,7 @@ fn c38_set_aside_keeps_live_terminals_and_their_ids() {
 }
 
 #[test]
-fn c38_cli_identity_targets_and_creation_results_keep_exact_membership() {
+fn c38_typed_ids_round_trip_through_workspace_and_events() {
     let window = PairWindow::new();
     let state = window.root.join("state");
     let mut launch = window.command(&[]);
@@ -10729,6 +10756,7 @@ fn c38_cli_identity_targets_and_creation_results_keep_exact_membership() {
     };
     let initial = window.inspect("initial");
     let first = initial.workspaces[0].persistent_id.as_deref().unwrap();
+    assert!(first.starts_with("ps-"), "{first}");
     assert_eq!(read(&["session", "--json"])["persistent_id"], first);
     let a = read(&["session", "new", "--name", "same", "--no-focus", "--json"]);
     let b = read(&["session", "new", "--name", "same", "--no-focus", "--json"]);
@@ -10748,15 +10776,25 @@ fn c38_cli_identity_targets_and_creation_results_keep_exact_membership() {
                 .any(|item| item["id"] == handle && item["persistent_id"] == id)
         );
     }
-    let inspected = read(&["session", "--id", second, "--json"]);
+    let path = window.root.join("typed-events");
+    let mut events = command(&["events", "--json", "--session", second])
+        .stdout(fs::File::create(&path).unwrap())
+        .spawn()
+        .unwrap();
+    let stream: serde_json::Value = serde_json::from_str(&wait_for_lines(&path, 1)[0]).unwrap();
+    let inspected = read(&["session", second, "--json"]);
+    assert_eq!(stream["window"], inspected["window"]);
+    assert_eq!(stream["sessions"][0]["persistent_id"], second);
+    events.kill().unwrap();
+    events.wait().unwrap();
     assert_eq!(inspected["session"], "s2");
     assert_eq!(inspected["persistent_id"], second);
     assert_eq!(window.inspect("after-id-inspect").active_workspace, "s1");
     assert_eq!(
         inspected["tabs"][0]["directory"],
-        read(&["session", "--id", third, "--json"])["tabs"][0]["directory"]
+        read(&["session", third, "--json"])["tabs"][0]["directory"]
     );
-    let human = command(&["session", "--id", second]).output().unwrap();
+    let human = command(&["session", second]).output().unwrap();
     assert!(stdout(&human).contains(&format!("persistent_id {second}\n")));
     let caller = quit_terminal_caller(Path::new(OsStr::from_bytes(
         &initial.tabs[0].popups[0].endpoint,
@@ -10776,34 +10814,33 @@ fn c38_cli_identity_targets_and_creation_results_keep_exact_membership() {
         serde_json::json!({"terminal":"terminal-2","tab":"t1","pane":null,"popup":"u1"})
     );
     let targeted: serde_json::Value =
-        serde_json::from_slice(&from_caller(&["session", "--id", second, "--json"]).stdout)
-            .unwrap();
+        serde_json::from_slice(&from_caller(&["session", second, "--json"]).stdout).unwrap();
     assert_eq!(targeted["caller"], ordinary["caller"]);
     assert_eq!(targeted["session"], "s2");
     assert_eq!(targeted["persistent_id"], second);
     assert_eq!(targeted["tabs"], inspected["tabs"]);
-    let human = from_caller(&["session", "--id", second]);
+    let human = from_caller(&["session", second]);
     assert!(stdout(&human).contains("caller terminal=terminal-2 tab=t1 pane=none popup=u1\n"));
     let after = window.inspect("after-caller-inspect");
     assert_eq!(after.active_workspace, "s1");
     assert_eq!(after.active_tab, initial.active_tab);
     assert_eq!(after.tabs, initial.tabs);
-    let ambiguous = command(&["session", "switch", "same", "--json"])
+    let ambiguous = command(&["session", "switch", "name:same", "--json"])
         .output()
         .unwrap();
     assert_eq!(ambiguous.status.code(), Some(1), "{ambiguous:?}");
-    read(&["session", "rename", "--id", second, "renamed", "--json"]);
+    read(&["session", "rename", second, "renamed", "--json"]);
     assert_eq!(
         read(&["session", "registry", second, "--json"]),
         serde_json::json!({"schema_version":1,"persistent_id":second,"name":"renamed"})
     );
-    read(&["session", "rename", "--id", second, "", "--json"]);
+    read(&["session", "rename", second, "", "--json"]);
     assert!(read(&["session", "registry", second, "--json"])["name"].is_null());
-    let switched = read(&["session", "switch", "--id", second, "--json"]);
+    let switched = read(&["session", "switch", second, "--json"]);
     assert_eq!(switched["session"], "s2");
     for arguments in [
         vec!["session", "--id", "0123", "--json"],
-        vec!["session", "--id", second, "--id", third],
+        vec!["session", "--id", second, "--json"],
         vec!["session", "switch", "s1", "--id", second],
         vec!["session", "rename", "s1", "x", "--id", second],
         vec!["session", "close", "s1", "--id", second],
@@ -10814,23 +10851,24 @@ fn c38_cli_identity_targets_and_creation_results_keep_exact_membership() {
         assert_eq!(output.status.code(), Some(2), "{arguments:?}: {output:?}");
     }
     // A registration without membership never resolves through another member's name.
-    read(&["session", "close", "--id", third, "--json"]);
-    read(&["session", "rename", "--id", second, third, "--json"]);
+    read(&["session", "close", third, "--json"]);
+    read(&["session", "rename", second, third, "--json"]);
     for arguments in [
-        vec!["session", "--id", third, "--json"],
-        vec!["session", "switch", "--id", third, "--json"],
-        vec!["session", "rename", "--id", third, "wrong", "--json"],
-        vec!["session", "close", "--id", third, "--json"],
+        vec!["session", third, "--json"],
+        vec!["session", "switch", third, "--json"],
+        vec!["session", "rename", third, "wrong", "--json"],
+        vec!["session", "close", third, "--json"],
+        vec!["events", "--session", third, "--json"],
     ] {
         let output = command(&arguments).output().unwrap();
         assert_eq!(output.status.code(), Some(3), "{arguments:?}: {output:?}");
     }
     let vanished = at_terminal(
-        &mut command(&["session", "close", "--id", second]),
+        &mut command(&["session", "close", second]),
         Some(b"y\n"),
         || {
-            read(&["session", "close", "--id", second, "--json"]);
-            read(&["session", "rename", "--id", first, "s2", "--json"]);
+            read(&["session", "close", second, "--json"]);
+            read(&["session", "rename", first, "s2", "--json"]);
         },
     );
     assert_eq!(vanished.status.code(), Some(3), "{vanished:?}");
@@ -10877,9 +10915,7 @@ fn c38_cli_identity_targets_and_creation_results_keep_exact_membership() {
         .len();
     assert_eq!(count, 4);
     window.stop_generation(&mut supervisor);
-    let unavailable = command(&["session", "--id", first, "--json"])
-        .output()
-        .unwrap();
+    let unavailable = command(&["session", first, "--json"]).output().unwrap();
     assert_eq!(unavailable.status.code(), Some(4), "{unavailable:?}");
     assert_eq!(
         read(&["session", "registry", "--json"])["registrations"]
@@ -10987,7 +11023,7 @@ fn workspace_cli_lists_creates_switches_renames_and_closes() {
         &binary,
         &runtime,
         &config,
-        &["session", "switch", "alpha", "--json"],
+        &["session", "switch", "name:alpha", "--json"],
     );
     assert_eq!(ambiguous.status.code(), Some(1));
     assert_names_no_workspace(stdout(&ambiguous), "an ambiguous switch");
@@ -10999,7 +11035,12 @@ fn workspace_cli_lists_creates_switches_renames_and_closes() {
             .unwrap()
             .contains("s2, s3")
     );
-    let unasked = invoke(&binary, &runtime, &config, &["session", "close", "alpha"]);
+    let unasked = invoke(
+        &binary,
+        &runtime,
+        &config,
+        &["session", "close", "name:alpha"],
+    );
     assert_eq!(unasked.status.code(), Some(1));
     assert!(!String::from_utf8_lossy(&unasked.stderr).contains("Close session"));
     let renamed = [
@@ -11040,7 +11081,7 @@ fn workspace_cli_lists_creates_switches_renames_and_closes() {
             entry("s3", Some("alpha"), true),
         ]
     );
-    read(&["session", "switch", "main", "--json"]);
+    read(&["session", "switch", "name:main", "--json"]);
     read(&["session", "rename", "s3", "", "--json"]);
     let shown_main = [
         entry("s1", Some("main"), true),
@@ -11050,7 +11091,12 @@ fn workspace_cli_lists_creates_switches_renames_and_closes() {
     assert_eq!(list(), shown_main);
 
     // Without --json, close asks about the one workspace WS names; anything but yes keeps it.
-    let cancelled = invoke(&binary, &runtime, &config, &["session", "close", "alpha"]);
+    let cancelled = invoke(
+        &binary,
+        &runtime,
+        &config,
+        &["session", "close", "name:alpha"],
+    );
     assert_eq!(cancelled.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&cancelled.stderr)
@@ -11067,7 +11113,7 @@ fn workspace_cli_lists_creates_switches_renames_and_closes() {
     assert_eq!(list(), shown_main);
     let mut confirmed = TestProcess {
         child: eon_command(&binary)
-            .args(["session", "close", "alpha"])
+            .args(["session", "close", "name:alpha"])
             .env("EON_RUNTIME_DIR", &runtime)
             .env("EON_CONFIG_HOME", &config)
             .stdin(Stdio::piped())
@@ -11103,7 +11149,7 @@ fn workspace_cli_lists_creates_switches_renames_and_closes() {
         "Close session s1 (main)? This quits the window and stops every terminal in it."
     ));
     assert_eq!(list(), [entry("s1", Some("main"), true)]);
-    assert!(read(&["session", "close", "main", "--json"])["ended"].is_object());
+    assert!(read(&["session", "close", "name:main", "--json"])["ended"].is_object());
     wait_for_successful_exit(&mut supervisor.child);
     fs::remove_dir_all(root).unwrap();
 }
@@ -11434,15 +11480,18 @@ fn workspace_target_failures_are_explicit_and_bounded() {
     let runtime = root.join("runtime");
     let id = "g1-00000000000000000000000000000001";
     for (arguments, status) in [
-        (vec!["session", "--window", &id[3..], "--json"], 3),
-        (vec!["session", "--window", "0000abcd", "--json"], 3),
-        (vec!["session", "--window", "0000", "--json"], 3),
+        (
+            vec!["session", "--window", &format!("w-{}", id), "--json"],
+            3,
+        ),
+        (vec!["session", "--window", "w-0000abcd", "--json"], 3),
+        (vec!["session", "--window", "w-0000", "--json"], 3),
         (vec!["session", "--generation", id, "--json"], 2),
         (vec!["--generation", id, "session"], 2),
         (vec!["session", "--window", "ABCDEFGH"], 2),
         (vec!["session", "--window", "abc"], 2),
         (vec!["session", "--window"], 2),
-        (vec!["versions", "--window", "0000abcd"], 2),
+        (vec!["versions", "--window", "w-0000abcd"], 2),
     ] {
         assert_eq!(
             invoke(binary, &runtime, &config, &arguments).status.code(),
@@ -11462,16 +11511,22 @@ fn workspace_target_failures_are_explicit_and_bounded() {
             command.env("EON_TERMINAL", caller);
         }
         let output = command
-            .args(["session", "--window", &id[3..9], "--json"])
+            .args(["session", "--window", &format!("w-{}", &id[..9]), "--json"])
             .env("EON_RUNTIME_DIR", &runtime)
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(4), "{}", stdout(&output));
         let failure: serde_json::Value = serde_json::from_str(stdout(&output)).unwrap();
         let detail = failure["error"]["detail"].as_str().unwrap();
-        assert!(detail.starts_with("Eon window default: "), "{detail}");
+        assert!(
+            detail.starts_with(&format!("Eon window w-{id} (generation {id}): ")),
+            "{detail}"
+        );
         assert!(detail.contains("EONW"), "{detail}");
-        assert!(detail.contains("open a new Eon window"), "{detail}");
+        assert!(
+            detail.contains("restart that window with the installed build"),
+            "{detail}"
+        );
         assert!(!detail.contains("the terminal's own `eon`"), "{detail}");
     }
     end_older_supervisors(
@@ -11605,7 +11660,7 @@ fn workspace_control_follows_the_exact_caller_across_generations() {
     );
     let previous_id = previous_runtime.file_name().unwrap().to_str().unwrap();
     assert_eq!(described["generation"], previous_id);
-    assert_eq!(described["window"], previous_id[3..]);
+    assert_eq!(described["window"], format!("w-{}", previous_id));
     assert_eq!(described["session"], "s1");
     let older = generation_listener(&runtime, "g1-00000000000000000000000000000002");
     let older = thread::spawn(move || {
@@ -11629,8 +11684,18 @@ fn workspace_control_follows_the_exact_caller_across_generations() {
     // Another build's default-namespace window answers to its generation's
     // hex digits and their prefixes.
     for arguments in [
-        vec!["session", "--window", &previous_id[3..], "--json"],
-        vec!["--window", &previous_id[3..9], "session", "--json"],
+        vec![
+            "session",
+            "--window",
+            &format!("w-{}", previous_id),
+            "--json",
+        ],
+        vec![
+            "--window",
+            &format!("w-{}", &previous_id[..9]),
+            "session",
+            "--json",
+        ],
     ] {
         let outside = invoke(binary, &runtime, &config, &arguments);
         assert!(outside.status.success(), "{}", stdout(&outside));
@@ -11646,7 +11711,7 @@ fn workspace_control_follows_the_exact_caller_across_generations() {
         "pane",
         "create",
         "--window",
-        "default",
+        "w-default",
         "--no-focus",
         "--json",
     ]);
@@ -11669,7 +11734,7 @@ fn workspace_control_follows_the_exact_caller_across_generations() {
         .nth(2)
         .unwrap();
     assert!(stdout(&human).starts_with(&format!(
-        "generation {previous_id}\ncreated_build {previous_build}\nactive_build {previous_build}\nwindow default\nsession s1\n"
+        "generation {previous_id}\ncreated_build {previous_build}\nactive_build {previous_build}\nwindow w-{previous_id}\nsession s1\n"
     )));
     for token in [
         String::from_utf8(caller.to_vec()).unwrap() + "0",
@@ -11679,7 +11744,7 @@ fn workspace_control_follows_the_exact_caller_across_generations() {
     ] {
         for arguments in [
             vec!["session", "--json"],
-            vec!["pane", "create", "--window", "default", "--json"],
+            vec!["pane", "create", "--window", "w-default", "--json"],
         ] {
             let stale = eon_command(binary)
                 .args(arguments)
@@ -11713,8 +11778,8 @@ fn workspace_control_follows_the_exact_caller_across_generations() {
     fs::write(&current.stop, "").unwrap();
     wait_for_successful_exit(&mut current.child);
     assert!(from(&["session", "--json"]).status.success());
-    let window_id = "0000abcd";
-    let window_root = runtime.join("w").join(window_id);
+    let window_id = "w-0000abcd";
+    let window_root = runtime.join("w").join(&window_id[2..]);
     fs::create_dir(runtime.join("w")).unwrap();
     fs::set_permissions(runtime.join("w"), fs::Permissions::from_mode(0o700)).unwrap();
     let mut window = launch(&previous_binary, "window-stop", &window_root);
@@ -11773,7 +11838,7 @@ fn workspace_control_follows_the_exact_caller_across_generations() {
             binary,
             &window_root,
             &config,
-            &["window", "stop", &other_id[3..], "--json"]
+            &["window", "stop", &format!("w-{}", other_id), "--json"]
         )
         .status
         .success()
@@ -11858,7 +11923,7 @@ fn commands_from_a_terminal_target_its_column_and_stale_callers_change_nothing()
     });
     for arguments in [
         vec!["session", "--json"],
-        vec!["session", "--window", "default", "--json"],
+        vec!["session", "--window", "w-default", "--json"],
     ] {
         let output = from(&caller, &arguments);
         assert!(output.status.success(), "{}", stdout(&output));
@@ -12029,7 +12094,7 @@ fn commands_from_a_terminal_target_its_column_and_stale_callers_change_nothing()
         "{other}"
     );
     let attached = without_helix()
-        .args(["window", "attach", "default"])
+        .args(["window", "attach", "w-default"])
         .env("EON_RUNTIME_DIR", &runtime)
         .env("EON_CONFIG_HOME", &config)
         .output()
@@ -13101,11 +13166,12 @@ fn closing_the_final_tab_ends_the_window_and_its_terminals() {
         &["tab", "close", "t1", "--yes", "--json"],
     );
     assert!(closed.status.success(), "{}", stdout(&closed));
-    let window = &generation.file_name().unwrap().to_str().unwrap()[3..];
+    let lifetime = generation.file_name().unwrap().to_str().unwrap();
+    let window = &format!("w-{lifetime}");
     assert_eq!(
         stdout(&closed),
         format!(
-            "{{\"schema_version\":1,\"generation\":\"g1-{window}\",\"window\":\"{window}\",\"ended\":{{\"generation\":\"g1-{window}\"}}}}\n"
+            "{{\"schema_version\":1,\"generation\":\"{lifetime}\",\"window\":\"{window}\",\"ended\":{{\"generation\":\"{lifetime}\"}}}}\n"
         )
     );
     wait_for_successful_exit(&mut supervisor.child);
@@ -13225,7 +13291,7 @@ fn a_workspace_final_close_shows_the_recent_one_and_attach_keeps_it() {
         &control,
         "back",
         Action::SwitchWorkspace {
-            workspace: eon_workspace_protocol::v51::WorkspaceTarget::Selector("s1".into()),
+            workspace: eon_workspace_protocol::v52::WorkspaceTarget::LocalId("s1".into()),
         },
     ));
     assert_eq!(first.tabs.len(), 1);
@@ -13248,7 +13314,7 @@ fn a_workspace_final_close_shows_the_recent_one_and_attach_keeps_it() {
     fs::write(root.join(format!("venus-input.{first_venus}.detach")), "").unwrap();
     wait_for_process_removal(first_venus, "Venus did not detach");
     assert!(
-        eon(&["window", "attach", "default"])
+        eon(&["window", "attach", "w-default"])
             .status()
             .unwrap()
             .success()
@@ -13440,7 +13506,7 @@ fn launch_overlapping_last_session_exit_starts_a_fresh_session() {
         &binary,
         &runtime,
         &config,
-        &["window", "stop", "default", "--json"],
+        &["window", "stop", "w-default", "--json"],
     );
     assert!(stopped.status.success(), "{}", stdout(&stopped));
     wait_for_successful_exit(&mut second.child);
@@ -13578,7 +13644,7 @@ fn replacement_reconciles_exact_tombstone_endpoints_without_deleting_replacement
         &binary,
         &runtime,
         &config,
-        &["window", "stop", "default", "--json"],
+        &["window", "stop", "w-default", "--json"],
     );
     assert!(stopped.status.success(), "{}", stdout(&stopped));
     wait_for_successful_exit(&mut recovered.child);
@@ -13842,7 +13908,7 @@ fn replacement_eon_adopts_exact_runs_and_projects_numeric_workspace() {
         &binary,
         &runtime,
         &config,
-        &["window", "stop", "default", "--json"],
+        &["window", "stop", "w-default", "--json"],
     );
     assert!(stopped.status.success(), "{}", stdout(&stopped));
     assert!(
@@ -13961,7 +14027,7 @@ fn identity_record_retains_build_derived_launch_facts() {
     fs::write(&identity, b"corrupt").unwrap();
     fs::set_permissions(&identity, fs::Permissions::from_mode(0o600)).unwrap();
     let lifetime = runtime.file_name().unwrap().to_str().unwrap();
-    let stopped = window.eon(&["window", "stop", &lifetime[3..], "--json"]);
+    let stopped = window.eon(&["window", "stop", &format!("w-{}", lifetime), "--json"]);
     assert!(stopped.status.success(), "{stopped:?}");
     wait_for_successful_exit(&mut recovered.child);
     assert!(!runtime.exists(), "hostless shutdown leaked identity");
@@ -13972,7 +14038,7 @@ fn active_lifetime_launch_keeps_old_eonw_windows_selectable() {
     let window = PairWindow::new();
     let old = "g1-86440000000000000000000000000000";
     let done = window.root.join("old-done");
-    let old_server = other_eonw_supervisor(&window.runtime, old, &done, VERSION - 1);
+    let old_server = other_eonw_supervisor(&window.runtime, old, &done, VERSION + 1);
     let launcher = window.root.join("old-eon");
     let log = window.root.join("old-launcher.log");
     executable(
@@ -13988,9 +14054,9 @@ fn active_lifetime_launch_keeps_old_eonw_windows_selectable() {
     let listed = window.eon(&["window", "ls", "--json"]);
     assert!(listed.status.success(), "{listed:?}");
     let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
-    assert_eq!(listed["windows"][0]["id"], old[3..]);
+    assert_eq!(listed["windows"][0]["id"], format!("w-{}", old));
     assert_eq!(listed["windows"][0]["generation"], old);
-    for target in ["default", &old[3..]] {
+    for target in ["w-default", &format!("w-{}", old)] {
         let session = window.eon(&["--window", target, "session", "--json"]);
         assert!(session.status.success(), "{session:?}");
         assert_eq!(
@@ -14009,7 +14075,11 @@ fn active_lifetime_launch_keeps_old_eonw_windows_selectable() {
     let listed = window.eon(&["window", "ls", "--json"]);
     let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
     assert_eq!(listed["windows"].as_array().unwrap().len(), 2, "{listed}");
-    assert_eq!(listed["windows"][0]["id"], lifetime[3..], "{listed}");
+    assert_eq!(
+        listed["windows"][0]["id"],
+        format!("w-{}", lifetime),
+        "{listed}"
+    );
     assert_eq!(listed["windows"][0]["generation"], lifetime);
     assert_eq!(listed["windows"][0]["active_build"], build);
     let session = window.eon(&["session", "--json"]);
@@ -14030,8 +14100,8 @@ fn active_lifetime_launch_keeps_old_eonw_windows_selectable() {
     let before = fs::read(&log).unwrap();
     fs::write(old_runtime.join("identity"), b"corrupt").unwrap();
     for args in [
-        vec!["--window", &old[3..], "session", "--json"],
-        vec!["window", "attach", &old[3..]],
+        vec!["--window", &format!("w-{}", old), "session", "--json"],
+        vec!["window", "attach", &format!("w-{}", old)],
     ] {
         let refused = window.eon(&args);
         assert!(!refused.status.success(), "{refused:?}");
@@ -14043,8 +14113,8 @@ fn active_lifetime_launch_keeps_old_eonw_windows_selectable() {
     }
     fs::write(old_runtime.join("identity"), identity).unwrap();
     for args in [
-        vec!["--window", &old[3..], "session", "--json"],
-        vec!["window", "attach", &old[3..]],
+        vec!["--window", &format!("w-{}", old), "session", "--json"],
+        vec!["window", "attach", &format!("w-{}", old)],
     ] {
         let result = window.eon(&args);
         assert!(result.status.success(), "{result:?}");
@@ -14052,22 +14122,28 @@ fn active_lifetime_launch_keeps_old_eonw_windows_selectable() {
     let hops = fs::read_to_string(&log).unwrap();
     assert!(hops.contains(&format!("|{old}|unset")), "{hops}");
     assert!(hops.contains(&format!("|unset|{old}")), "{hops}");
-    let stopped = window.eon(&["window", "stop", &lifetime[3..], "--json"]);
+    let stopped = window.eon(&["window", "stop", &format!("w-{}", lifetime), "--json"]);
     assert!(stopped.status.success(), "{stopped:?}");
     wait_for_successful_exit(&mut current.child);
-    let stopped = window.eon(&["window", "stop", &old[3..], "--json"]);
+    let stopped = window.eon(&["window", "stop", &format!("w-{}", old), "--json"]);
     assert!(stopped.status.success(), "{stopped:?}");
     old_server.join().unwrap();
 }
 
 #[test]
 fn retained_lifetime_attach_recovers_exact_hosts_with_distinct_build_roles() {
-    for (independent, parent) in [(false, "generations"), (true, "generations"), (true, "g")] {
-        recover_retained_lifetime(independent, parent);
+    for (independent, parent, delegated) in [
+        (false, "generations", false),
+        (false, "generations", true),
+        (true, "generations", false),
+        (true, "g", false),
+        (true, "g", true),
+    ] {
+        recover_retained_lifetime(independent, parent, delegated);
     }
 }
 
-fn recover_retained_lifetime(independent: bool, parent: &str) {
+fn recover_retained_lifetime(independent: bool, parent: &str, delegated: bool) {
     let window = PairWindow::new();
     let window = if independent {
         window.independent("abcd1000")
@@ -14077,11 +14153,8 @@ fn recover_retained_lifetime(independent: bool, parent: &str) {
     let root = window.window_runtime();
     fs::create_dir_all(root.join(parent)).unwrap();
     let lifetime = "g1-11111111111111111111111111111111";
-    let selector = if independent {
-        "abcd1000"
-    } else {
-        &lifetime[3..]
-    };
+    let full = format!("w-{lifetime}");
+    let selector = if independent { "w-abcd1000" } else { &full };
     let creation = "g1-22222222222222222222222222222222";
     let versions = window.eon(&["versions"]);
     let build = stdout(&versions).split_whitespace().nth(2).unwrap();
@@ -14151,6 +14224,22 @@ fn recover_retained_lifetime(independent: bool, parent: &str) {
         );
         fs::remove_dir(alternate).unwrap();
     }
+    if delegated {
+        // The same test binary plays both builds. Restore its own identity on the hop.
+        let identity = window.generation().join("identity");
+        let saved = identity.with_extension("receiver");
+        fs::copy(&identity, &saved).unwrap();
+        executable(
+            &decoy,
+            format!(
+                "#!/bin/sh\n[ \"$#\" = 3 ] && [ \"$*|$EON_ATTACH_DELEGATED\" = 'window attach {selector}|{lifetime}' ] || exit 65\nmv '{}' '{}' || exit 66\n'{}' \"$@\" && echo recovered\n",
+                saved.display(),
+                identity.display(),
+                launcher.display()
+            ),
+        );
+        record_window_identity(root, lifetime, creation, OTHER_BUILD, Some(&decoy));
+    }
     let recovered = window
         .command_with_arguments(&["window", "attach", selector])
         .stdout(Stdio::piped())
@@ -14158,6 +14247,10 @@ fn recover_retained_lifetime(independent: bool, parent: &str) {
         .output()
         .unwrap();
     assert!(recovered.status.success(), "{recovered:?}");
+    assert_eq!(
+        stdout(&recovered),
+        if delegated { "recovered\n" } else { "" }
+    );
     assert_eq!(window.generation().file_name().unwrap(), lifetime);
     assert_eq!(live_identity(&window.generation().join("orbit.sock")), host);
     let recovered = window.inspect("after-exact-attach");
@@ -14199,24 +14292,29 @@ fn launch_sweeps_257_dead_lifetimes_and_exact_stop_survives_retained_overflow() 
             fs::write(path.join("orbit.sock.record"), b"retained host residue").unwrap();
         }
     }
-    let refused = window.eon(&["window", "stop", "default", "--json"]);
+    let refused = window.eon(&["window", "stop", "w-default", "--json"]);
     assert!(!refused.status.success());
     assert!(
         stdout(&refused).contains("256-entry inspection limit"),
         "{refused:?}"
     );
-    let prefix = window.eon(&["window", "stop", &lifetime[3..11], "--json"]);
+    let prefix = window.eon(&[
+        "window",
+        "stop",
+        &format!("w-{}", &lifetime[..11]),
+        "--json",
+    ]);
     assert!(
         !prefix.status.success(),
         "short IDs cannot bypass inventory"
     );
     fs::set_permissions(&runtime, fs::Permissions::from_mode(0o755)).unwrap();
-    let unsafe_target = window.eon(&["window", "stop", &lifetime[3..], "--json"]);
+    let unsafe_target = window.eon(&["window", "stop", &format!("w-{}", lifetime), "--json"]);
     assert!(!unsafe_target.status.success());
     assert!(supervisor.child.try_wait().unwrap().is_none());
     fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(runtime.join("identity"), b"corrupt").unwrap();
-    let stopped = window.eon(&["window", "stop", &lifetime[3..], "--json"]);
+    let stopped = window.eon(&["window", "stop", &format!("w-{}", lifetime), "--json"]);
     assert!(stopped.status.success(), "{stopped:?}");
     wait_for_successful_exit(&mut supervisor.child);
     assert!(!runtime.exists());
@@ -14491,7 +14589,7 @@ fn stop_confirmation_refuses_a_replacement_supervisor() {
 
     let mut confirmation = TestProcess {
         child: eon_command(&binary)
-            .args(["window", "stop", "default"])
+            .args(["window", "stop", "w-default"])
             .env("EON_RUNTIME_DIR", &runtime)
             .env("EON_CONFIG_HOME", &config)
             .stdin(Stdio::piped())
@@ -14507,7 +14605,7 @@ fn stop_confirmation_refuses_a_replacement_supervisor() {
         &binary,
         &runtime,
         &config,
-        &["window", "stop", "default", "--json"],
+        &["window", "stop", "w-default", "--json"],
     );
     assert!(stopped_first.status.success(), "{}", stdout(&stopped_first));
     wait_for_successful_exit(&mut first.child);
@@ -14542,7 +14640,7 @@ fn stop_confirmation_refuses_a_replacement_supervisor() {
         &binary,
         &runtime,
         &config,
-        &["window", "stop", "default", "--json"],
+        &["window", "stop", "w-default", "--json"],
     );
     wait_for_successful_exit(&mut second.child);
     fs::remove_dir_all(root).unwrap();
@@ -14681,7 +14779,7 @@ fn run_launch_convergence(prefix: &str, hold_probe: bool) {
     assert_eq!(window["stop"]["available"], true, "{listed}");
 
     hold_probe.then(|| overfill_generation_directory(&runtime));
-    let stopped = cli(&["window", "stop", "default", "--json"]);
+    let stopped = cli(&["window", "stop", "w-default", "--json"]);
     assert!(
         stopped.status.success(),
         "stdout={} stderr={}",
@@ -14961,8 +15059,8 @@ fn quit_from_a_terminal_stops_only_the_callers_window() {
     let runtime = root.join("r");
     let first = open_quit_window(&root);
     let second = open_quit_window(&root);
-    let first_root = runtime.join("w").join(&first);
-    let second_root = runtime.join("w").join(&second);
+    let first_root = runtime.join("w").join(&first[2..]);
+    let second_root = runtime.join("w").join(&second[2..]);
     let first_generation = generation_runtime(&first_root);
     let second_generation = generation_runtime(&second_root);
     let caller = quit_caller(&second_root);
@@ -15007,7 +15105,7 @@ fn quit_from_a_terminal_stops_only_the_callers_window() {
     wait_for_generation_removal(&first_generation);
     assert!(default.child.try_wait().unwrap().is_none());
     let stopped = quit_command(&root)
-        .args(["window", "stop", "default", "--json"])
+        .args(["window", "stop", "w-default", "--json"])
         .output()
         .unwrap();
     assert!(stopped.status.success(), "{stopped:?}");
@@ -15032,9 +15130,9 @@ fn quit_from_default_and_commands_popup_callers_stops_only_their_windows() {
     .unwrap();
     let first = open_quit_window(&root);
     let second = open_quit_window(&root);
-    let first_root = runtime.join("w").join(&first);
+    let first_root = runtime.join("w").join(&first[2..]);
     let first_generation = generation_runtime(&first_root);
-    let second_generation = generation_runtime(&runtime.join("w").join(&second));
+    let second_generation = generation_runtime(&runtime.join("w").join(&second[2..]));
     let stopped = quit_command(&root)
         .env("EON_TERMINAL", OsStr::from_bytes(&quit_caller(&runtime)))
         .args(["quit", "--json"])
@@ -15355,7 +15453,7 @@ fn popup_show_cli_creates_in_background_and_focuses_the_exact_instance() {
     );
     assert!(
         window
-            .eon(&["window", "stop", "default", "--json"])
+            .eon(&["window", "stop", "w-default", "--json"])
             .status
             .success()
     );
@@ -15548,7 +15646,7 @@ fn pane_create_tab_adds_a_pane_to_another_tab_without_moving_the_view() {
     );
     assert!(
         window
-            .eon(&["window", "stop", "default", "--json"])
+            .eon(&["window", "stop", "w-default", "--json"])
             .status
             .success()
     );
@@ -15914,7 +16012,7 @@ fn popup_show_cli_scrollback_access_off_and_focus_refuse_with_or_without_caller(
     );
     assert!(
         window
-            .eon(&["window", "stop", "default", "--json"])
+            .eon(&["window", "stop", "w-default", "--json"])
             .status
             .success()
     );
@@ -15942,7 +16040,7 @@ fn popup_hide_hides_a_popup_and_refuses_unknown_ones() {
     )
     .unwrap();
     let window = open_quit_window(&root);
-    let window_root = runtime.join("w").join(&window);
+    let window_root = runtime.join("w").join(&window[2..]);
     let generation = generation_runtime(&window_root);
     let control = generation.join("eon.sock");
     let Response::Snapshot(opened) = protocol_action(
@@ -16020,7 +16118,7 @@ fn popup_hide_hides_a_popup_and_refuses_unknown_ones() {
     assert!(stopped.status.success(), "{stopped:?}");
     wait_for_generation_removal(&generation);
     let stopped = quit_command(&root)
-        .args(["window", "stop", "default", "--json"])
+        .args(["window", "stop", "w-default", "--json"])
         .output()
         .unwrap();
     assert!(stopped.status.success(), "{stopped:?}");
@@ -16084,7 +16182,7 @@ fn sidebar_commands_show_hide_and_toggle() {
     )
     .unwrap();
     let window = open_quit_window(&root);
-    let window_root = root.join("r").join("w").join(&window);
+    let window_root = root.join("r").join("w").join(&window[2..]);
     let hidden = sidebar(Some(&window_root), "hide");
     assert_eq!(hidden.status.code(), Some(0), "{hidden:?}");
     assert!(
@@ -16108,7 +16206,7 @@ fn sidebar_commands_show_hide_and_toggle() {
     assert!(stopped.status.success(), "{stopped:?}");
     wait_for_generation_removal(&generation);
     let stopped = quit_command(&root)
-        .args(["window", "stop", "default", "--json"])
+        .args(["window", "stop", "w-default", "--json"])
         .output()
         .unwrap();
     assert!(stopped.status.success(), "{stopped:?}");
@@ -16122,7 +16220,7 @@ fn quit_outside_eon_stops_the_only_window_and_refuses_several() {
     let runtime = root.join("r");
     let generation = generation_runtime(&runtime);
     let first = open_quit_window(&root);
-    let first_generation = generation_runtime(&runtime.join("w").join(&first));
+    let first_generation = generation_runtime(&runtime.join("w").join(&first[2..]));
     let output = quit_command(&root)
         .args(["quit", "--json"])
         .output()
@@ -16131,10 +16229,10 @@ fn quit_outside_eon_stops_the_only_window_and_refuses_several() {
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result["error"]["code"], "ambiguous-window");
     for detail in [
-        "window default name=",
+        "window w-default name=",
         "state=live",
         "terminals=1",
-        "; eon window stop default\n",
+        "; eon window stop w-default\n",
         "eon quit --all",
     ] {
         assert!(
@@ -16148,7 +16246,7 @@ fn quit_outside_eon_stops_the_only_window_and_refuses_several() {
         .as_str()
         .unwrap()
         .lines()
-        .find(|line| line.starts_with("window ") && !line.starts_with("window default "))
+        .find(|line| line.starts_with("window ") && !line.starts_with("window w-default "))
         .unwrap()
         .to_owned();
     let shown = row["window ".len()..].split(' ').next().unwrap();
@@ -16164,7 +16262,10 @@ fn quit_outside_eon_stops_the_only_window_and_refuses_several() {
     assert!(default.child.try_wait().unwrap().is_none());
     assert!(first_generation.exists());
     let human = quit_command(&root)
-        .env("EON_WINDOW_RUNTIME_DIR", runtime.join("w").join(&first))
+        .env(
+            "EON_WINDOW_RUNTIME_DIR",
+            runtime.join("w").join(&first[2..]),
+        )
         .arg("quit")
         .output()
         .unwrap();
@@ -16173,7 +16274,7 @@ fn quit_outside_eon_stops_the_only_window_and_refuses_several() {
     assert!(detail.contains("error ambiguous-window:"), "{detail}");
     assert!(detail.contains("\nwindow "), "{detail}");
     assert!(!detail.contains(r"\n"), "{detail}");
-    assert!(detail.contains("; eon window stop default\n"), "{detail}");
+    assert!(detail.contains("; eon window stop w-default\n"), "{detail}");
     assert!(
         !detail.contains(generation.file_name().unwrap().to_str().unwrap()),
         "{detail}"
@@ -16240,7 +16341,7 @@ fn quit_outside_eon_stops_the_only_window_and_refuses_several() {
             }),
             "{id}: {detail}"
         );
-        assert!(generation_runtime(&runtime.join("w").join(id)).exists());
+        assert!(generation_runtime(&runtime.join("w").join(&id[2..])).exists());
     }
     assert!(detail.contains("eon quit --all"), "{detail}");
     assert!(
@@ -16248,7 +16349,7 @@ fn quit_outside_eon_stops_the_only_window_and_refuses_several() {
         "this inventory exercises the EONW detail limit"
     );
     for id in &others {
-        let generation = generation_runtime(&runtime.join("w").join(id));
+        let generation = generation_runtime(&runtime.join("w").join(&id[2..]));
         let output = quit_command(&root)
             .args(["window", "stop", id, "--json"])
             .output()
@@ -16275,7 +16376,10 @@ fn quit_outside_eon_stops_the_only_window_and_refuses_several() {
     assert!(default.child.try_wait().unwrap().is_none());
     let output = quit_with_answers(
         quit_command(&root)
-            .env("EON_WINDOW_RUNTIME_DIR", runtime.join("w").join(&first))
+            .env(
+                "EON_WINDOW_RUNTIME_DIR",
+                runtime.join("w").join(&first[2..]),
+            )
             .arg("quit"),
         b"yes\n",
     );
@@ -16288,7 +16392,7 @@ fn quit_outside_eon_stops_the_only_window_and_refuses_several() {
     assert_eq!(missing.status.code(), Some(4), "{missing:?}");
     assert!(stdout(&missing).contains("missing-supervisor"));
     let lone = open_quit_window(&root);
-    let lone_generation = generation_runtime(&runtime.join("w").join(&lone));
+    let lone_generation = generation_runtime(&runtime.join("w").join(&lone[2..]));
     let output = quit_command(&root)
         .args(["quit", "--json"])
         .output()
@@ -16376,7 +16480,7 @@ fn quit_reports_unknown_counts_and_preserves_unavailable_discovery() {
     assert!(default.child.try_wait().unwrap().is_none());
     server.join().unwrap();
     let stopped = quit_command(&root)
-        .args(["window", "stop", "default", "--json"])
+        .args(["window", "stop", "w-default", "--json"])
         .output()
         .unwrap();
     assert!(stopped.status.success(), "{stopped:?}");
@@ -16390,11 +16494,11 @@ fn quit_all_stops_the_default_namespace_and_every_window_caller_last() {
     let runtime = root.join("r");
     let first = open_quit_window(&root);
     let second = open_quit_window(&root);
-    let first_root = runtime.join("w").join(&first);
+    let first_root = runtime.join("w").join(&first[2..]);
     let generations = [
         generation_runtime(&runtime),
         generation_runtime(&first_root),
-        generation_runtime(&runtime.join("w").join(&second)),
+        generation_runtime(&runtime.join("w").join(&second[2..])),
     ];
     let output = quit_command(&root)
         .env("EON_WINDOW_RUNTIME_DIR", &first_root)
@@ -16407,7 +16511,7 @@ fn quit_all_stops_the_default_namespace_and_every_window_caller_last() {
     let results = collection(&output, "windows");
     let results = results.as_array().unwrap();
     assert_eq!(results.len(), 3);
-    assert_eq!(results[0]["window"], "default");
+    assert_eq!(results[0]["window"], "w-default");
     assert_eq!(results[1]["window"], second);
     assert_eq!(results[2]["window"], first);
     for result in results {
@@ -16432,9 +16536,9 @@ fn quit_all_stops_the_default_namespace_and_every_window_caller_last() {
     wait_for_ready(&generation_runtime(&runtime).join("eon.sock"));
     let caller = open_quit_window(&root);
     let other = open_quit_window(&root);
-    let caller_root = runtime.join("w").join(&caller);
+    let caller_root = runtime.join("w").join(&caller[2..]);
     let caller_generation = generation_runtime(&caller_root);
-    let other_generation = generation_runtime(&runtime.join("w").join(&other));
+    let other_generation = generation_runtime(&runtime.join("w").join(&other[2..]));
     // The caller's window asks only for a terminal besides the caller.
     let created = quit_command(&root)
         .env("EON_WINDOW_RUNTIME_DIR", &caller_root)
@@ -16469,7 +16573,7 @@ fn quit_all_stops_the_default_namespace_and_every_window_caller_last() {
         })
         .collect();
     assert_eq!(stopped.len(), 2, "{output:?}");
-    assert_eq!(stopped[0], "default");
+    assert_eq!(stopped[0], "w-default");
     assert!(other.starts_with(stopped[1]) && stopped[1].len() >= 4);
     let prompts = String::from_utf8_lossy(&output.stderr);
     assert!(!prompts.contains("generation"), "{prompts}");
@@ -16507,11 +16611,11 @@ fn quit_all_stops_the_default_namespace_and_every_window_caller_last() {
     let default_generation = generation_runtime(&runtime);
     wait_for_ready(&default_generation.join("eon.sock"));
     let independent = open_quit_window(&root);
-    let independent_generation = generation_runtime(&runtime.join("w").join(&independent));
+    let independent_generation = generation_runtime(&runtime.join("w").join(&independent[2..]));
     let output = quit_command(&root)
         .env(
             "EON_WINDOW_RUNTIME_DIR",
-            runtime.join("w").join(&independent),
+            runtime.join("w").join(&independent[2..]),
         )
         .args(["quit", "--all", "--json"])
         .output()
@@ -16519,7 +16623,7 @@ fn quit_all_stops_the_default_namespace_and_every_window_caller_last() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let results = collection(&output, "windows");
     let results = results.as_array().unwrap();
-    assert_eq!(results.last().unwrap()["window"], "default");
+    assert_eq!(results.last().unwrap()["window"], "w-default");
     assert!(results.last().unwrap()["results"][0]["stopped"].is_object());
     let independent_result = results
         .iter()
@@ -16670,7 +16774,7 @@ while [ ! -e "$EON_TEST_STOP" ]; do sleep 0.01; done
     assert!(!wait_for_pairs(&dismissed_logs, 1)[0].contains(TUTOR_HINT));
     assert!(!state.join(marker).exists());
     let stopped = dismissed_command()
-        .args(["window", "stop", "default", "--json"])
+        .args(["window", "stop", "w-default", "--json"])
         .output()
         .unwrap();
     assert!(stopped.status.success(), "{stopped:?}");
@@ -16741,7 +16845,7 @@ while [ ! -e "$EON_TEST_STOP" ]; do sleep 0.01; done
     );
     for args in [
         vec!["window", "attach", &windows[0]],
-        vec!["window", "attach", "default"],
+        vec!["window", "attach", "w-default"],
     ] {
         let output = command().args(args).output().unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -16755,7 +16859,7 @@ while [ ! -e "$EON_TEST_STOP" ]; do sleep 0.01; done
         assert!(output.status.success(), "{output:?}");
     }
     let output = command()
-        .args(["window", "stop", "default", "--json"])
+        .args(["window", "stop", "w-default", "--json"])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -16775,7 +16879,7 @@ fn quit_without_a_busy_terminal_stops_without_asking() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(stdout(&output), "stopped window default: terminal-1\n");
+    assert_eq!(stdout(&output), "stopped window w-default: terminal-1\n");
     assert!(!String::from_utf8_lossy(&output.stderr).contains("[y/N]"));
     wait_for_successful_exit(&mut default.child);
     wait_for_generation_removal(&generation);
@@ -16828,7 +16932,7 @@ fn quit_asks_in_window_language_and_names_busy_terminals() {
     assert!(default.child.try_wait().unwrap().is_none());
     let confirmed = quit_with_answers(&mut quit(), b"y\n");
     assert_eq!(confirmed.status.code(), Some(0), "{confirmed:?}");
-    assert!(stdout(&confirmed).starts_with("stopped window default: "));
+    assert!(stdout(&confirmed).starts_with("stopped window w-default: "));
     wait_for_successful_exit(&mut default.child);
     wait_for_generation_removal(&generation);
     fs::remove_dir_all(root).unwrap();
@@ -16856,7 +16960,7 @@ fn quit_counts_a_silent_terminal_busy_after_3_s() {
     assert!(prompt.contains("error not-confirmed:"), "{prompt}");
     assert!(default.child.try_wait().unwrap().is_none());
     let stopped = quit_command(&root)
-        .args(["window", "stop", "default", "--json"])
+        .args(["window", "stop", "w-default", "--json"])
         .output()
         .unwrap();
     assert!(stopped.status.success(), "{stopped:?}");
@@ -16870,23 +16974,23 @@ fn stop_keeps_its_always_ask_question() {
     fs::write(root.join("foreground"), "child").unwrap();
     wait_for_busy_panes(&root, None, &[]);
     let declined = quit_command(&root)
-        .args(["window", "stop", "default"])
+        .args(["window", "stop", "w-default"])
         .stdin(Stdio::null())
         .output()
         .unwrap();
     assert_eq!(declined.status.code(), Some(1), "{declined:?}");
     let prompt = String::from_utf8_lossy(&declined.stderr);
     assert!(
-        prompt.starts_with("Stop window default and 1 live terminal [terminal-1]? [y/N] "),
+        prompt.starts_with("Stop window w-default and 1 live terminal [terminal-1]? [y/N] "),
         "{prompt}"
     );
     assert!(
-        prompt.contains("error not-confirmed: no Stop sent for window default;"),
+        prompt.contains("error not-confirmed: no Stop sent for window w-default;"),
         "{prompt}"
     );
     assert!(default.child.try_wait().unwrap().is_none());
     let stopped = quit_command(&root)
-        .args(["window", "stop", "default", "--json"])
+        .args(["window", "stop", "w-default", "--json"])
         .output()
         .unwrap();
     assert!(stopped.status.success(), "{stopped:?}");
@@ -16900,7 +17004,7 @@ fn quit_all_asks_only_busy_windows() {
     let runtime = root.join("r");
     fs::write(root.join("foreground"), "child").unwrap();
     let window = open_quit_window(&root);
-    let window_root = runtime.join("w").join(&window);
+    let window_root = runtime.join("w").join(&window[2..]);
     let generations = [
         generation_runtime(&runtime),
         generation_runtime(&window_root),
@@ -16943,7 +17047,7 @@ fn quit_all_asks_only_busy_windows() {
         results
             .next()
             .unwrap()
-            .starts_with("stopped window default: ")
+            .starts_with("stopped window w-default: ")
     );
     assert_eq!(results.next(), None);
     let prompts = String::from_utf8_lossy(&output.stderr);
@@ -16965,7 +17069,13 @@ fn only_inspected_peer(others: &serde_json::Value, window: Option<&str>) -> bool
     };
     let expected_window = match window {
         Some(id) => peer["window"] == id,
-        None => peer["window"].as_str() == peer["generation"].as_str().and_then(|g| g.get(3..)),
+        None => {
+            peer["window"].as_str()
+                == peer["generation"]
+                    .as_str()
+                    .map(|g| format!("w-{g}"))
+                    .as_deref()
+        }
     };
     expected_window
         && peer["state"] == "live"
@@ -16979,7 +17089,7 @@ fn only_inspected_peer(others: &serde_json::Value, window: Option<&str>) -> bool
 fn running_window_peer_readiness_requires_inspected_metadata() {
     use serde_json::{Value, json};
 
-    let window = Some("0a1b2c3d");
+    let window = Some("w-0a1b2c3d");
     let mut others = json!([{
         "window": window,
         "generation": "g1-0123456789abcdef0123456789abcdef",
@@ -17014,7 +17124,7 @@ fn running_window_peer_readiness_requires_inspected_metadata() {
         assert!(!only_inspected_peer(&invalid, window), "accepted {field}");
     }
 
-    others[0]["window"] = json!("0123456789abcdef0123456789abcdef");
+    others[0]["window"] = json!("w-g1-0123456789abcdef0123456789abcdef");
     assert!(!only_inspected_peer(&others, window));
     assert!(only_inspected_peer(&others, None));
     others[0].as_object_mut().unwrap().remove("window");
@@ -17023,7 +17133,7 @@ fn running_window_peer_readiness_requires_inspected_metadata() {
 
 #[test]
 fn running_windows_name_each_other_and_refresh_on_start_and_end() {
-    use eon_workspace_protocol::v51::{WindowEntry, WindowState};
+    use eon_workspace_protocol::v52::{WindowEntry, WindowState};
 
     let root = short_window("er");
     let runtime = root.join("r");
@@ -17086,7 +17196,10 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
     };
     let single = count(&control, None, 0);
     let this = &single["this"];
-    assert_eq!(this["window"], this["generation"].as_str().unwrap()[3..]);
+    assert_eq!(
+        this["window"],
+        format!("w-{}", this["generation"].as_str().unwrap())
+    );
     assert_eq!(this["live_terminals"], 1);
     assert_eq!(
         single["this"]["name"],
@@ -17119,7 +17232,7 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
         eon_process::socket::bound_io(&stream, stream.set_read_timeout(Some(remaining))).unwrap();
         let response = read_request(&mut stream);
         assert!(matches!(
-            eon_workspace_protocol::v51::decode_lifecycle_response(&response).unwrap(),
+            eon_workspace_protocol::v52::decode_lifecycle_response(&response).unwrap(),
             LifecycleResponse::Runtime(_)
         ));
     }
@@ -17128,7 +17241,7 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
         "queued inspections exceeded one second"
     );
     let second = open_window(&mut command());
-    let second_root = runtime.join("w").join(&second);
+    let second_root = runtime.join("w").join(&second[2..]);
     let second_control = generation_runtime(&second_root).join("eon.sock");
     wait_for_ready(&second_control);
     let a = inspected(&control, None, Some(&second));
@@ -17187,7 +17300,7 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
         Ok(())
     );
     let third = open_window(&mut command());
-    let third_control = generation_runtime(&runtime.join("w").join(&third)).join("eon.sock");
+    let third_control = generation_runtime(&runtime.join("w").join(&third[2..])).join("eon.sock");
     wait_for_ready(&third_control);
     for observer in [&second_control, &third_control] {
         wait(observer, "two peers with default unreachable", &|others| {
@@ -17241,7 +17354,10 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
     let default_state = |running: &serde_json::Value, state| {
         assert!(
             running["others"].as_array().unwrap().iter().any(|entry| {
-                entry["window"].as_str().is_some_and(|id| id.len() == 32) && entry["state"] == state
+                entry["window"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("w-g1-"))
+                    && entry["state"] == state
             }),
             "{running}"
         );
@@ -17286,7 +17402,7 @@ fn running_windows_name_each_other_and_refresh_on_start_and_end() {
     );
     stop(&second);
     count(&control, None, 0);
-    stop("default");
+    stop("w-default");
     wait_for_successful_exit(&mut first.child);
     fs::remove_dir_all(root).unwrap();
 }
@@ -17404,11 +17520,11 @@ fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
     let first = open();
     let second = open();
     assert_ne!(first, second);
-    let first_control = generation_runtime(&runtime.join("w").join(&first)).join("eon.sock");
-    let second_control = generation_runtime(&runtime.join("w").join(&second)).join("eon.sock");
+    let first_control = generation_runtime(&runtime.join("w").join(&first[2..])).join("eon.sock");
+    let second_control = generation_runtime(&runtime.join("w").join(&second[2..])).join("eon.sock");
     assert_ne!(first_control, second_control);
-    assert!(first_control.starts_with(runtime.join("w").join(&first).join("g")));
-    assert!(second_control.starts_with(runtime.join("w").join(&second).join("g")));
+    assert!(first_control.starts_with(runtime.join("w").join(&first[2..]).join("g")));
+    assert!(second_control.starts_with(runtime.join("w").join(&second[2..]).join("g")));
     wait_for_ready(&first_control);
     wait_for_ready(&second_control);
     let endpoint = second_control.parent().unwrap().join("orbit.sock");
@@ -17417,7 +17533,7 @@ fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
         .split(|byte| *byte == 0)
         .find_map(|entry| entry.strip_prefix(b"EON_TERMINAL="))
         .unwrap();
-    let window_root = runtime.join("w").join(&second);
+    let window_root = runtime.join("w").join(&second[2..]);
     let drifted_base = root.join("drift");
     for (inherited, drifted) in [(false, false), (true, false), (true, true)] {
         let mut selected = command();
@@ -17526,7 +17642,7 @@ fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
         Response::Snapshot(_)
     ));
     let bad = ["0000", "1000", "2000"]
-        .map(|tail| runtime.join("w").join(format!("{}{tail}", &second[..4])))
+        .map(|tail| runtime.join("w").join(format!("{}{tail}", &second[2..6])))
         .into_iter()
         .find(|path| !path.exists())
         .unwrap();
@@ -17546,7 +17662,7 @@ fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
         &binary,
         &runtime,
         &config,
-        &["window", "stop", &second[..4], "--json"],
+        &["window", "stop", &second[..6], "--json"],
     );
     assert!(
         stdout(&selected).contains("ambiguous-window-id"),
@@ -17569,7 +17685,10 @@ fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
     };
     // `window stop all` covers the default window too; every window asks.
     let declined = command()
-        .env("EON_WINDOW_RUNTIME_DIR", runtime.join("w").join(caller))
+        .env(
+            "EON_WINDOW_RUNTIME_DIR",
+            runtime.join("w").join(&caller[2..]),
+        )
         .args(["window", "stop", "all"])
         .output()
         .unwrap();
@@ -17585,7 +17704,10 @@ fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
     // caller's window and goes last; one answer per prompt.
     let mut batch = TestProcess {
         child: command()
-            .env("EON_WINDOW_RUNTIME_DIR", runtime.join("w").join(caller))
+            .env(
+                "EON_WINDOW_RUNTIME_DIR",
+                runtime.join("w").join(&caller[2..]),
+            )
             .args(["window", "stop", "all"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -17619,9 +17741,9 @@ fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
         other.starts_with(asked[1]) && asked[1].len() >= 4,
         "{prompts}"
     );
-    assert_eq!(asked[2], "default", "{prompts}");
+    assert_eq!(asked[2], "w-default", "{prompts}");
     assert!(!prompts.contains("generation"), "{prompts}");
-    assert!(prompts.contains("error not-confirmed: no Stop sent for window default"));
+    assert!(prompts.contains("error not-confirmed: no Stop sent for window w-default"));
 
     // JSON lists the running windows only, ended ones left out, in stop
     // order with `default` last.
@@ -17652,7 +17774,7 @@ fn new_windows_keep_independent_supervisors_and_stop_by_window_id() {
         [
             fourth.as_str().min(fifth.as_str()),
             fourth.as_str().max(fifth.as_str()),
-            "default"
+            "w-default"
         ]
     );
     for result in results {
@@ -17747,7 +17869,7 @@ fn window_ls_lists_the_default_and_an_independent_window_and_one_stop_form_stops
     let default_control = generation_runtime(&runtime).join("eon.sock");
     wait_for_ready(&default_control);
     let first = open_window(&mut command());
-    let first_control = generation_runtime(&runtime.join("w").join(&first)).join("eon.sock");
+    let first_control = generation_runtime(&runtime.join("w").join(&first[2..])).join("eon.sock");
     wait_for_ready(&first_control);
     let file_name = |path: &Path| path.file_name().unwrap().to_str().unwrap().to_owned();
     let default_generation = file_name(&generation_runtime(&runtime));
@@ -17765,8 +17887,12 @@ fn window_ls_lists_the_default_and_an_independent_window_and_one_stop_form_stops
     let windows = listed();
     assert_eq!(windows.len(), 2, "{windows:?}");
     let window = &windows[0];
-    assert_eq!(window["id"], default_generation[3..], "{window}");
-    assert_eq!(window["short_id"], "default", "{window}");
+    assert_eq!(
+        window["id"],
+        format!("w-{}", default_generation),
+        "{window}"
+    );
+    assert_eq!(window["short_id"], "w-default", "{window}");
     assert_eq!([&window["default"], &window["current"]], [true, true]);
     assert_eq!(window["compatible"], true, "{window}");
     assert_eq!(window["state"], "live", "{window}");
@@ -17835,13 +17961,13 @@ fn window_ls_lists_the_default_and_an_independent_window_and_one_stop_form_stops
     ));
     let windows = listed();
     assert_eq!(windows.len(), 1, "{windows:?}");
-    assert_eq!(windows[0]["id"], default_generation[3..]);
+    assert_eq!(windows[0]["id"], format!("w-{}", default_generation));
 
     // The same form stops the default window.
-    let stopped = run(&["window", "stop", "default", "--json"]);
+    let stopped = run(&["window", "stop", "w-default", "--json"]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     let stopped = collection(&stopped, "windows");
-    assert_eq!(stopped[0]["window"], "default", "{stopped}");
+    assert_eq!(stopped[0]["window"], "w-default", "{stopped}");
     assert_eq!(
         stopped[0]["results"][0]["stopped"]["generation"],
         default_generation.as_str(),
@@ -17860,13 +17986,13 @@ fn window_ls_lists_the_default_and_an_independent_window_and_one_stop_form_stops
         String::from_utf8_lossy(&attached.stderr).contains("the default Eon window is not running"),
         "{attached:?}"
     );
-    let stopped = run(&["window", "stop", "default", "--json"]);
+    let stopped = run(&["window", "stop", "w-default", "--json"]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     assert_eq!(
         collection(&stopped, "windows"),
-        serde_json::json!([{"window": "default", "results": []}])
+        serde_json::json!([{"window": "w-default", "results": []}])
     );
-    let silent = generation_listener(&runtime.join("w").join(&first), &first_generation);
+    let silent = generation_listener(&runtime.join("w").join(&first[2..]), &first_generation);
     let attached = bounded_window_command(command().args(["window", "attach"]), &root)
         .expect("missing-default window inventory");
     assert_eq!(attached.status.code(), Some(4), "{attached:?}");
@@ -17935,7 +18061,7 @@ fn default_venus_admits_and_reattaches_with_or_without_anima() {
         let output = run(args);
         assert!(output.status.success(), "{output:?}");
         let id = stdout(&output).trim().to_owned();
-        wait_for_ready(&generation_runtime(&runtime.join("w").join(&id)).join("eon.sock"));
+        wait_for_ready(&generation_runtime(&runtime.join("w").join(&id[2..])).join("eon.sock"));
         id
     };
     let launched = || fs::read_to_string(&launches).unwrap_or_default();
@@ -17951,13 +18077,16 @@ fn default_venus_admits_and_reattaches_with_or_without_anima() {
     wait_for_launches(2);
     let independent = open(&["window", "new", "--no-anima"]);
     wait_for_launches(3);
-    let marker = runtime.join("w").join(&independent).join("rune-preview");
+    let marker = runtime
+        .join("w")
+        .join(&independent[2..])
+        .join("rune-preview");
     assert!(!marker.exists());
     fs::write(marker, "").unwrap();
 
     // A fixture exits after admission, as on detach. Poll until each supervisor
     // has reaped its first client and admitted the replacement.
-    for (window, count) in [("default", 4), (&independent, 5)] {
+    for (window, count) in [("w-default", 4), (&independent, 5)] {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let attached = run(&["window", "attach", window]);
@@ -17976,7 +18105,7 @@ fn default_venus_admits_and_reattaches_with_or_without_anima() {
             .all(|line| line == "stdin-ready-focus-v2")
     );
 
-    for window in ["default", &plain, &independent] {
+    for window in ["w-default", &plain, &independent] {
         let output = run(&["session", "--window", window, "--json"]);
         assert!(output.status.success(), "{output:?}");
         let session: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -18039,8 +18168,14 @@ fn window_id_prefixes_select_one_window_and_refuse_ambiguous_unknown_or_short_on
     };
 
     let windows = listed();
-    assert_eq!(field(&windows, "id"), [&a[3..], &b[3..], "abcd3000"]);
-    assert_eq!(field(&windows, "short_id"), ["abcd1", "abcd2", "abcd3"]);
+    assert_eq!(
+        field(&windows, "id"),
+        [&format!("w-{}", a), &format!("w-{}", b), "w-abcd3000"]
+    );
+    assert_eq!(
+        field(&windows, "short_id"),
+        ["w-g1-abcd1", "w-g1-abcd2", "w-abcd"]
+    );
     for window in &windows {
         assert_eq!(window["current"], false, "{window}");
         assert_eq!([&window["compatible"], &window["default"]], [false; 2]);
@@ -18054,27 +18189,30 @@ fn window_id_prefixes_select_one_window_and_refuse_ambiguous_unknown_or_short_on
     }
 
     // An ambiguous prefix names each match and stops nothing.
-    let ambiguous = run(&["window", "stop", "abcd", "--json"]);
+    let ambiguous = run(&["window", "stop", "w-g1-abcd", "--json"]);
     assert_eq!(ambiguous.status.code(), Some(3), "{ambiguous:?}");
     let failure: serde_json::Value = serde_json::from_slice(&ambiguous.stdout).unwrap();
     assert_eq!(failure["error"]["code"], "ambiguous-window-id", "{failure}");
     let detail = failure["error"]["detail"].as_str().unwrap();
-    for short in ["abcd1", "abcd2", "abcd3"] {
+    for short in ["w-g1-abcd1", "w-g1-abcd2"] {
         assert!(detail.contains(short), "{detail}");
     }
     assert_eq!(listed().len(), 3);
-    let ambiguous = run(&["window", "stop", "abcd"]);
+    let ambiguous = run(&["window", "stop", "w-g1-abcd"]);
     assert_eq!(ambiguous.status.code(), Some(3), "{ambiguous:?}");
     assert!(ambiguous.stdout.is_empty(), "{ambiguous:?}");
     assert!(
         String::from_utf8_lossy(&ambiguous.stderr).starts_with("error ambiguous-window-id:"),
         "{ambiguous:?}"
     );
-    assert_eq!(run(&["window", "attach", "abcd"]).status.code(), Some(3));
-    let unknown = run(&["window", "attach", "ffff"]);
+    assert_eq!(
+        run(&["window", "attach", "w-g1-abcd"]).status.code(),
+        Some(3)
+    );
+    let unknown = run(&["window", "attach", "w-ffff"]);
     assert_eq!(unknown.status.code(), Some(3), "{unknown:?}");
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("unknown-window"));
-    let unknown = run(&["window", "stop", "ffff", "--json"]);
+    let unknown = run(&["window", "stop", "w-ffff", "--json"]);
     assert_eq!(unknown.status.code(), Some(3), "{unknown:?}");
     let failure: serde_json::Value = serde_json::from_slice(&unknown.stdout).unwrap();
     assert_eq!(failure["error"]["code"], "unknown-window", "{failure}");
@@ -18090,53 +18228,30 @@ fn window_id_prefixes_select_one_window_and_refuse_ambiguous_unknown_or_short_on
     }
     assert_eq!(listed().len(), 3);
 
-    // A silent window still shares its exact ID with the start of generation a.
-    let silent_window = "abcd1000";
-    let silent_root = runtime.join("w").join(silent_window);
-    let silent = generation_listener(&silent_root, &format!("g1-{:032x}", 6));
-    let collision = bounded_window_command(
-        eon_command(&binary)
-            .env("EON_RUNTIME_DIR", &runtime)
-            .env("EON_CONFIG_HOME", &config)
-            .args(["session", "--json", "--window", silent_window]),
-        &root,
-    )
-    .expect("ambiguous window selection");
-    assert_eq!(collision.status.code(), Some(3), "{collision:?}");
-    let failure: serde_json::Value = serde_json::from_slice(&collision.stdout).unwrap();
-    assert_eq!(failure["error"]["code"], "ambiguous-window-id", "{failure}");
-    let detail = failure["error"]["detail"].as_str().unwrap();
-    for name in ["abcd1000 (", "abcd10000 ("] {
-        assert!(detail.contains(name), "{detail}");
-    }
-    assert!(silent.local_addr().unwrap().as_pathname().unwrap().exists());
-    drop(silent);
-    fs::remove_dir_all(silent_root).unwrap();
-
     // A unique prefix, a full ID and an independent window's prefix each stop one window.
-    let stopped = run(&["window", "stop", "abcd2", "--json"]);
+    let stopped = run(&["window", "stop", "w-g1-abcd2", "--json"]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     let stopped = collection(&stopped, "windows");
-    assert_eq!(stopped[0]["window"], &b[3..], "{stopped}");
+    assert_eq!(stopped[0]["window"], format!("w-{b}"), "{stopped}");
     assert_eq!(
         stopped[0]["results"][0]["stopped"]["generation"],
         b.as_str()
     );
     let windows = listed();
-    assert_eq!(field(&windows, "id"), [&a[3..], "abcd3000"]);
-    assert_eq!(field(&windows, "short_id"), ["default", "abcd3"]);
+    assert_eq!(field(&windows, "id"), [&format!("w-{}", a), "w-abcd3000"]);
+    assert_eq!(field(&windows, "short_id"), ["w-default", "w-abcd"]);
     assert_eq!(windows[0]["default"], true, "{windows:?}");
-    let stopped = run(&["window", "stop", &a[3..], "--json"]);
+    let stopped = run(&["window", "stop", &format!("w-{}", a), "--json"]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     let stopped = collection(&stopped, "windows");
     assert_eq!(
         stopped[0]["results"][0]["stopped"]["generation"],
         a.as_str()
     );
-    let stopped = run(&["window", "stop", "abcd3", "--json"]);
+    let stopped = run(&["window", "stop", "w-abcd", "--json"]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     let stopped = collection(&stopped, "windows");
-    assert_eq!(stopped[0]["window"], "abcd3000", "{stopped}");
+    assert_eq!(stopped[0]["window"], "w-abcd3000", "{stopped}");
     assert_eq!(
         stopped[0]["results"],
         serde_json::json!([{"stopped": {"generation": c, "terminals": ["terminal-1"]}}])
@@ -18154,17 +18269,17 @@ fn window_id_prefixes_select_one_window_and_refuse_ambiguous_unknown_or_short_on
     let windows = listed();
     assert_eq!(
         field(&windows, "id"),
-        ["abcd", "abce0", "abcd1234", "abce0123"]
+        ["abcd", "abce0", "w-abcd1234", "w-abce0123"]
     );
     assert_eq!(
         field(&windows, "short_id"),
-        ["abcd", "abce0", "abcd1", "abce01"]
+        ["abcd", "abce0", "w-abcd", "w-abce"]
     );
     assert_eq!(
         field(&windows, "state"),
         ["corrupt", "corrupt", "live", "live"]
     );
-    for argument in ["abcd", "abce0"] {
+    for argument in ["w-g1-abcd", "w-g1-abce0"] {
         let refused = run(&["window", "stop", argument, "--json"]);
         assert_eq!(refused.status.code(), Some(3), "{refused:?}");
         let failure: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
@@ -18177,25 +18292,19 @@ fn window_id_prefixes_select_one_window_and_refuse_ambiguous_unknown_or_short_on
             "{failure}"
         );
     }
-    let refused = run(&["window", "stop", "abcd"]);
+    let refused = run(&["window", "stop", "w-g1-abcd"]);
     assert_eq!(refused.status.code(), Some(3), "{refused:?}");
     assert!(refused.stdout.is_empty(), "{refused:?}");
-    assert_eq!(run(&["window", "attach", "abcd"]).status.code(), Some(3));
-    let ambiguous = run(&["window", "stop", "abce", "--json"]);
-    assert_eq!(ambiguous.status.code(), Some(3), "{ambiguous:?}");
-    let failure: serde_json::Value = serde_json::from_slice(&ambiguous.stdout).unwrap();
-    assert_eq!(failure["error"]["code"], "ambiguous-window-id", "{failure}");
-    let detail = failure["error"]["detail"].as_str().unwrap();
-    assert!(
-        detail.contains("abce0 (") && detail.contains("abce01 ("),
-        "{detail}"
+    assert_eq!(
+        run(&["window", "attach", "w-g1-abcd"]).status.code(),
+        Some(3)
     );
     // An exact ID that a damaged entry shares selects nothing either, even
     // when it also names an independent window or the default one.
-    for name in ["abcd1234", "default"] {
+    for (name, target) in [("abcd1234", "w-g1-abcd1234"), ("default", "w-default")] {
         let damaged = runtime.join("generations").join(name);
         fs::create_dir(&damaged).unwrap();
-        let refused = run(&["window", "stop", name, "--json"]);
+        let refused = run(&["window", "stop", target, "--json"]);
         assert_eq!(refused.status.code(), Some(3), "{name}: {refused:?}");
         let failure: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
         assert_eq!(failure["error"]["code"], "unknown-window", "{failure}");
@@ -18206,7 +18315,7 @@ fn window_id_prefixes_select_one_window_and_refuse_ambiguous_unknown_or_short_on
                 .contains("damaged"),
             "{failure}"
         );
-        assert_eq!(run(&["window", "attach", name]).status.code(), Some(3));
+        assert_eq!(run(&["window", "attach", target]).status.code(), Some(3));
         fs::remove_dir(&damaged).unwrap();
     }
     // Both windows still answer: no Stop reached either supervisor.
@@ -18214,7 +18323,7 @@ fn window_id_prefixes_select_one_window_and_refuse_ambiguous_unknown_or_short_on
         field(&listed(), "state"),
         ["corrupt", "corrupt", "live", "live"]
     );
-    for (id, generation) in [("abcd1234", &d), ("abce0123", &e)] {
+    for (id, generation) in [("w-abcd1234", &d), ("w-abce0123", &e)] {
         let stopped = run(&["window", "stop", id, "--json"]);
         assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
         let stopped = collection(&stopped, "windows");
@@ -18282,7 +18391,7 @@ fn window_stop_previous_and_all_reach_every_window_and_never_a_damaged_entry() {
         assert_eq!(declined.status.code(), Some(1), "{declined:?}");
         assert!(declined.stdout.is_empty(), "{declined:?}");
         let prompts = String::from_utf8_lossy(&declined.stderr);
-        for id in ["abcd1", "abcd3"] {
+        for id in ["w-g1-abcd", "w-abcd"] {
             assert!(
                 prompts.contains(&format!(
                     "Stop window {id} and 1 live terminal [terminal-1]? [y/N] "
@@ -18301,7 +18410,7 @@ fn window_stop_previous_and_all_reach_every_window_and_never_a_damaged_entry() {
             "{prompts}"
         );
         assert!(!prompts.contains('\u{1b}'), "{prompts:?}");
-        assert!(!prompts.contains("g1-"), "{prompts}");
+        assert!(!prompts.contains(&a), "{prompts}");
         assert_eq!(states(), ["corrupt", "live", "live"]);
     }
 
@@ -18316,7 +18425,7 @@ fn window_stop_previous_and_all_reach_every_window_and_never_a_damaged_entry() {
         .iter()
         .map(|window| window["window"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, [damaged, &a[3..], "abcd3000"]);
+    assert_eq!(ids, [damaged, &format!("w-{}", a), "w-abcd3000"]);
     assert_eq!(
         stopped[1]["results"][0]["stopped"]["generation"],
         a.as_str()
@@ -18463,8 +18572,17 @@ fn bulk_stops_report_each_uninspectable_namespace_and_never_reach_it() {
             .iter()
             .map(|window| window["window"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, ["default", &live, "abcd4000", "abcd5000"], "{args:?}");
-        for (index, id) in [(0, "default"), (2, "abcd4000"), (3, "abcd5000")] {
+        assert_eq!(
+            ids,
+            [
+                "w-default",
+                &format!("w-{live}"),
+                "w-abcd4000",
+                "w-abcd5000"
+            ],
+            "{args:?}"
+        );
+        for (index, id) in [(0, "w-default"), (2, "w-abcd4000"), (3, "w-abcd5000")] {
             let refused = results[index]["results"].as_array().unwrap();
             assert_eq!(refused.len(), 1, "{results}");
             assert_eq!(refused[0]["error"]["code"], "stop-failed", "{results}");
@@ -18491,7 +18609,7 @@ fn bulk_stops_report_each_uninspectable_namespace_and_never_reach_it() {
     let declined = run(&["window", "stop", "all"]);
     assert_eq!(declined.status.code(), Some(1), "{declined:?}");
     let prompts = String::from_utf8_lossy(&declined.stderr);
-    for id in ["default", "abcd4000", "abcd5000"] {
+    for id in ["w-default", "w-abcd4000", "w-abcd5000"] {
         assert!(
             prompts.contains(&format!(
                 "error stop-failed: cannot inspect Eon window {id}: "
@@ -18500,7 +18618,7 @@ fn bulk_stops_report_each_uninspectable_namespace_and_never_reach_it() {
         );
     }
     assert!(
-        prompts.contains("Stop window abcd3 and 1 live terminal [terminal-1]? [y/N] "),
+        prompts.contains("Stop window w-abcd3 and 1 live terminal [terminal-1]? [y/N] "),
         "{prompts}"
     );
     for reached in reached {
@@ -18565,9 +18683,17 @@ fn bulk_stops_end_the_callers_window_last_when_an_older_build_owns_it() {
             .collect();
         // This build's `default` runs until `all` stops it, before the
         // caller's window; the damaged entry is refused in listing order.
-        let mut expected = vec!["bad", &other[3..], live.as_str(), &own[3..]];
+        let other_window = format!("w-{other}");
+        let own_window = format!("w-{own}");
+        let live_window = format!("w-{live}");
+        let mut expected = vec![
+            "bad",
+            other_window.as_str(),
+            live_window.as_str(),
+            own_window.as_str(),
+        ];
         if round == 1 {
-            expected.insert(0, "default");
+            expected.insert(0, "w-default");
         }
         assert_eq!(ids, expected, "{args:?}");
         let bad = &results[usize::from(round == 1)]["results"][0]["error"]["code"];
@@ -18620,7 +18746,7 @@ fn inspected_snapshot() -> Snapshot {
 }
 
 #[test]
-fn an_id_that_two_builds_windows_share_selects_neither() {
+fn window_prefixes_only_match_their_namespace_kind() {
     // An older build's default-namespace window whose generation starts
     // 1a2b3c4d, as its notice prints, and an independent window 1a2b3c4d,
     // seen by a newer `eon` whose own generation differs.
@@ -18646,28 +18772,14 @@ fn an_id_that_two_builds_windows_share_selects_neither() {
             .output()
             .unwrap()
     };
-    for args in [
-        &["window", "stop", "1a2b3c4d", "--json"][..],
-        &["window", "stop", "1a2b3c4d"],
-        &["window", "stop", "1a2b"],
-        &["window", "attach", "1a2b3c4d"],
-    ] {
-        let output = run(args);
-        assert_eq!(output.status.code(), Some(3), "{args:?}: {output:?}");
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(text.contains("ambiguous-window-id"), "{args:?}: {text}");
-        assert!(text.contains("1a2b3c4d ("), "{args:?}: {text}");
-        assert!(text.contains("default ("), "{args:?}: {text}");
-        assert!(stops.lock().unwrap().is_empty(), "{args:?}");
+    for bare in ["1a2b3c4d", "1a2b", "default"] {
+        let output = run(&["window", "stop", bare, "--json"]);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(stops.lock().unwrap().is_empty());
     }
-    // Each still answers to an ID only it starts.
-    let output = run(&["window", "stop", &older[3..], "--json"]);
+    let output = run(&["window", "stop", "w-g1-1a2b", "--json"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let output = run(&["window", "stop", "1a2b3c4d", "--json"]);
+    let output = run(&["window", "stop", "w-1a2b3c4d", "--json"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(*stops.lock().unwrap(), [older, independent]);
     for server in servers {
@@ -18712,17 +18824,17 @@ fn people_read_window_ids_as_the_listing_shows_them() {
         command
     };
     let listed = command().args(["window", "ls"]).output().unwrap();
-    assert!(stdout(&listed).contains("\nabcd1 "), "{listed:?}");
-    assert!(stdout(&listed).contains("\nabcd2 "), "{listed:?}");
+    assert!(stdout(&listed).contains("\nw-abcd1 "), "{listed:?}");
+    assert!(stdout(&listed).contains("\nw-abcd2 "), "{listed:?}");
     // A whole typed ID is shown as the listing shows it.
     let declined = command()
-        .args(["window", "stop", "abcd1000"])
+        .args(["window", "stop", "w-abcd1000"])
         .output()
         .unwrap();
     assert_eq!(declined.status.code(), Some(1), "{declined:?}");
     assert!(
         String::from_utf8_lossy(&declined.stderr)
-            .starts_with("Stop window abcd1 and 1 live terminal [terminal-1]? [y/N] "),
+            .starts_with("Stop window w-abcd1 and 1 live terminal [terminal-1]? [y/N] "),
         "{declined:?}"
     );
     // So is the window `eon quit` ends from one of its terminals, even when an
@@ -18750,7 +18862,7 @@ fn people_read_window_ids_as_the_listing_shows_them() {
     let quit = bounded_window_output(&mut in_terminal_quit(), &root, Some(b"y\n"))
         .expect("bounded confirmed in-terminal quit");
     assert_eq!(quit.status.code(), Some(0), "{quit:?}");
-    assert_eq!(stdout(&quit), "stopped window abcd1: terminal-1\n");
+    assert_eq!(stdout(&quit), "stopped window w-abcd1: terminal-1\n");
     assert_eq!(*stops.lock().unwrap(), [first]);
     drop(silent);
     drop(servers);
@@ -18764,13 +18876,13 @@ fn the_default_window_also_answers_to_its_generation_hex() {
     let id = generation.file_name().unwrap().to_str().unwrap().to_owned();
     // The ID notices and logs print, which `default` names only in this build.
     let output = quit_command(&root)
-        .args(["window", "stop", &id[3..11], "--json"])
+        .args(["window", "stop", &format!("w-{}", &id[..11]), "--json"])
         .stdin(Stdio::null())
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let results = collection(&output, "windows");
-    assert_eq!(results[0]["window"], "default", "{results}");
+    assert_eq!(results[0]["window"], "w-default", "{results}");
     assert_eq!(
         results[0]["results"][0]["stopped"]["generation"],
         id.as_str()
@@ -18816,12 +18928,12 @@ fn a_window_that_ends_before_its_stop_is_named_as_a_window() {
     server.join().unwrap();
     assert_eq!(output.status.code(), Some(3), "{output:?}");
     let results = collection(&output, "windows");
-    assert_eq!(results[0]["window"], "abcd3000", "{results}");
+    assert_eq!(results[0]["window"], "w-abcd3000", "{results}");
     assert_eq!(
         results[0]["results"][0]["error"],
         serde_json::json!({
             "code": "unknown-generation",
-            "detail": "window abcd3000 was not found"
+            "detail": "window w-abcd3000 was not found"
         })
     );
     fs::remove_dir_all(root).unwrap();
@@ -18919,16 +19031,16 @@ fn read_request(stream: &mut UnixStream) -> Vec<u8> {
 #[test]
 fn window_reload_reports_acceptance_with_unconfirmed_effects_or_refusal() {
     // `default`, a prefix and the whole lifetime ID reload the same default-namespace window.
-    let lifetime = format!("{:032x}", 17);
+    let lifetime = format!("w-g1-{:032x}", 17);
     for (prefix, json, refuse, old_marker) in [
-        ("default", true, false, false),
+        ("w-default", true, false, false),
         (&lifetime[..], true, false, false),
-        ("0000", false, false, false),
-        ("abcd", false, false, false),
-        ("abcd", true, false, false),
-        ("abcd", true, false, true),
-        ("default", true, true, false),
-        ("0000", false, true, false),
+        ("w-g1-0000", false, false, false),
+        ("w-abcd", false, false, false),
+        ("w-abcd", true, false, false),
+        ("w-abcd", true, false, true),
+        ("w-default", true, true, false),
+        ("w-g1-0000", false, true, false),
     ] {
         let root = temporary_directory();
         let runtime = root.join("r");
@@ -18937,9 +19049,9 @@ fn window_reload_reports_acceptance_with_unconfirmed_effects_or_refusal() {
         for directory in [&runtime, &windows] {
             fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let id = format!("g1-{lifetime}");
-        let (owner, full_id) = if prefix == "abcd" {
-            (windows.join("abcd3000"), "abcd3000")
+        let id = lifetime[2..].to_owned();
+        let (owner, full_id) = if prefix == "w-abcd" {
+            (windows.join("abcd3000"), "w-abcd3000")
         } else {
             (runtime.clone(), &lifetime[..])
         };
@@ -19114,7 +19226,7 @@ fn window_reload_reports_an_ended_independent_target_as_json() {
         fs::remove_dir_all(o.join("generations").join(&g)).unwrap();
         reply_runtime(stream, previous_runtime(&g));
     });
-    let args = ["window", "reload", "abcd", "--json"];
+    let args = ["window", "reload", "w-abcd", "--json"];
     let run = || quit_command(&root).args(args).output().unwrap();
     let output = run();
     server.join().unwrap();
@@ -19144,7 +19256,7 @@ fn previous_runtime(id: &str) -> Runtime {
     Runtime {
         created_build: OTHER_BUILD.into(),
         active_build: OTHER_BUILD.into(),
-        terminal_inventory: vec![eon_workspace_protocol::v51::TerminalInventory {
+        terminal_inventory: vec![eon_workspace_protocol::v52::TerminalInventory {
             terminal: "terminal-1".into(),
             run: "fixture-run".into(),
             origin_build: None,
@@ -19281,7 +19393,7 @@ fn default_alias_fixture(
             snapshot.active_build = record.active_build.clone();
             snapshot.running = None;
             if current && id == ids.last().unwrap() {
-                use eon_workspace_protocol::v51::{RunningWindows, WindowEntry, WindowState};
+                use eon_workspace_protocol::v52::{RunningWindows, WindowEntry, WindowState};
                 snapshot.running = Some(RunningWindows {
                     this: WindowEntry {
                         window: None,
@@ -19397,7 +19509,7 @@ fn events_report_a_connection_lost_after_the_snapshot_on_stderr_alone() {
         assert_eq!(lost.status.code(), Some(4), "{lost:?}");
         let snapshot: serde_json::Value = serde_json::from_str(stdout(&lost)).unwrap();
         assert_eq!(snapshot["type"], "snapshot");
-        assert_eq!(snapshot["window"], ids[0][3..]);
+        assert_eq!(snapshot["window"], format!("w-{}", ids[0]));
         assert!(!lost.stderr.is_empty(), "{lost:?}");
     });
 }
@@ -19414,10 +19526,10 @@ fn default_alias_lists_the_sole_older_generation() {
         assert_eq!(window["generation"], ids[0], "{windows}");
         assert_eq!([&window["compatible"], &window["default"]], [true; 2]);
         assert_eq!(window["current"], false, "{windows}");
-        assert_eq!(window["id"], ids[0][3..], "{windows}");
-        assert_eq!(window["short_id"], "default", "{windows}");
+        assert_eq!(window["id"], format!("w-{}", ids[0]), "{windows}");
+        assert_eq!(window["short_id"], "w-default", "{windows}");
         let listed = quit_command(root).args(["window", "ls"]).output().unwrap();
-        assert_eq!(window_rows(&listed)[0][0], "default");
+        assert_eq!(window_rows(&listed)[0][0], "w-default");
     });
 }
 
@@ -19425,16 +19537,21 @@ fn default_alias_lists_the_sole_older_generation() {
 fn default_alias_controls_the_sole_older_generation() {
     default_alias_fixture(false, 1, |root, ids, _| {
         for args in [
-            vec!["--window", "default", "session", "--json"],
+            vec!["--window", "w-default", "session", "--json"],
             vec!["session", "--json"],
-            vec!["--window", &ids[0][3..], "session", "--json"],
-            vec!["--window", &ids[0][3..11], "session", "--json"],
+            vec!["--window", &format!("w-{}", ids[0]), "session", "--json"],
+            vec![
+                "--window",
+                &format!("w-{}", &ids[0][..11]),
+                "session",
+                "--json",
+            ],
         ] {
             let output = quit_command(root).args(&args).output().unwrap();
             assert!(output.status.success(), "{args:?}: {output:?}");
             let session: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(session["generation"], ids[0], "{session}");
-            assert_eq!(session["window"], ids[0][3..], "{session}");
+            assert_eq!(session["window"], format!("w-{}", ids[0]), "{session}");
         }
         assert_eq!(fs::read_dir(root.join("r/generations")).unwrap().count(), 1);
     });
@@ -19445,7 +19562,7 @@ fn default_alias_attaches_the_sole_older_generation() {
     default_alias_fixture(false, 1, |root, ids, presented| {
         for args in [
             vec!["window", "attach"],
-            vec!["window", "attach", "default"],
+            vec!["window", "attach", "w-default"],
         ] {
             let output = quit_command(root).args(&args).output().unwrap();
             assert!(output.status.success(), "{args:?}: {output:?}");
@@ -19458,11 +19575,11 @@ fn default_alias_attaches_the_sole_older_generation() {
 fn default_alias_refuses_multiple_older_generations() {
     default_alias_fixture(false, 2, |root, ids, presented| {
         for args in [
-            vec!["--window", "default", "session", "--json"],
+            vec!["--window", "w-default", "session", "--json"],
             vec!["session", "--json"],
-            vec!["--window", "default", "events", "--json"],
+            vec!["--window", "w-default", "events", "--json"],
             vec!["events", "--json"],
-            vec!["window", "attach", "default"],
+            vec!["window", "attach", "w-default"],
             vec!["window", "attach"],
         ] {
             let output = quit_command(root).args(&args).output().unwrap();
@@ -19474,7 +19591,7 @@ fn default_alias_refuses_multiple_older_generations() {
             assert_eq!(output.status.code(), Some(1), "{args:?}: {text}");
             assert!(text.contains("ambiguous-window"), "{text}");
             for id in ids {
-                assert!(text.contains(&id[3..]), "{text}");
+                assert!(text.contains(&format!("w-{}", id)), "{text}");
             }
             assert!(!text.contains("run `eon`"), "{text}");
         }
@@ -19486,7 +19603,7 @@ fn default_alias_refuses_multiple_older_generations() {
 fn default_alias_prefers_current_over_an_older_generation() {
     default_alias_fixture(true, 1, |root, ids, _| {
         let output = quit_command(root)
-            .args(["--window", "default", "session", "--json"])
+            .args(["--window", "w-default", "session", "--json"])
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -19508,7 +19625,11 @@ fn default_alias_prefers_current_over_an_older_generation() {
             .output()
             .unwrap();
         let windows: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
-        assert_eq!(windows["windows"][0]["id"], ids[1][3..], "{windows}");
+        assert_eq!(
+            windows["windows"][0]["id"],
+            format!("w-{}", ids[1]),
+            "{windows}"
+        );
         assert_eq!(windows["windows"][0]["generation"], ids[1], "{windows}");
         assert_eq!(
             windows["windows"][0]["created_build"],
@@ -19518,7 +19639,11 @@ fn default_alias_prefers_current_over_an_older_generation() {
             windows["windows"][0]["active_build"],
             session["active_build"]
         );
-        assert_eq!(windows["windows"][1]["id"], &ids[0][3..], "{windows}");
+        assert_eq!(
+            windows["windows"][1]["id"],
+            format!("w-{}", ids[0]),
+            "{windows}"
+        );
         assert_eq!(windows["windows"][1]["default"], false, "{windows}");
     });
 }
@@ -19527,12 +19652,12 @@ fn default_alias_prefers_current_over_an_older_generation() {
 fn default_alias_stop_keeps_the_selected_older_generation() {
     default_alias_fixture(false, 1, |root, ids, _| {
         let output = quit_command(root)
-            .args(["window", "stop", "default", "--json"])
+            .args(["window", "stop", "w-default", "--json"])
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         let stopped = collection(&output, "windows");
-        assert_eq!(stopped[0]["window"], "default", "{stopped}");
+        assert_eq!(stopped[0]["window"], "w-default", "{stopped}");
         assert_eq!(
             stopped[0]["results"][0]["stopped"]["generation"], ids[0],
             "{stopped}"
@@ -19590,7 +19715,7 @@ fn default_alias_missing_reports_other_independent_windows() {
         assert_eq!(output.status.code(), Some(4), "{output:?}");
         let failure: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         let detail = failure["error"]["detail"].as_str().unwrap();
-        assert!(detail.contains("window abcd1000"), "{detail}");
+        assert!(detail.contains("window w-abcd1000"), "{detail}");
         assert!(detail.contains("other running windows: 1"), "{detail}");
         assert!(!detail.contains("run `eon`"), "{detail}");
     });
@@ -19613,7 +19738,7 @@ fn default_alias_fallback_requires_an_inspectable_listing() {
             .unwrap();
         assert!(!listed.status.success(), "{listed:?}");
         let output = quit_command(root)
-            .args(["--window", "default", "session", "--json"])
+            .args(["--window", "w-default", "session", "--json"])
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(4), "{output:?}");
@@ -19657,8 +19782,8 @@ fn default_alias_older_window_is_previous_and_stops_last_outside_eon() {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         let stopped = collection(&output, "windows");
-        assert_eq!(stopped[0]["window"], "abcd1000", "{stopped}");
-        assert_eq!(stopped[1]["window"], "default", "{stopped}");
+        assert_eq!(stopped[0]["window"], "w-abcd1000", "{stopped}");
+        assert_eq!(stopped[1]["window"], "w-default", "{stopped}");
         assert_eq!(
             stopped[1]["results"][0]["stopped"]["generation"], ids[0],
             "{stopped}"
@@ -19679,7 +19804,7 @@ fn routed_default_control_refuses_an_ended_generation_without_contacting_another
         let ended = "g1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         for args in [
             vec!["session", "--json"],
-            vec!["--window", "default", "session", "--json"],
+            vec!["--window", "w-default", "session", "--json"],
             vec!["events", "--json"],
             vec!["quit", "--json"],
         ] {
@@ -19720,7 +19845,7 @@ fn routed_default_reload_refuses_an_ended_generation_without_contacting_another(
         let ended = "g1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let output = quit_command(root)
             .env("EON_ROUTED", ended)
-            .args(["window", "reload", "default", "--json"])
+            .args(["window", "reload", "w-default", "--json"])
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(4), "{output:?}");
@@ -19745,7 +19870,7 @@ fn routed_default_keeps_its_live_generation_when_current_is_different() {
     default_alias_fixture(true, 1, |root, ids, _| {
         for args in [
             vec!["session", "--json"],
-            vec!["window", "reload", "default", "--json"],
+            vec!["window", "reload", "w-default", "--json"],
         ] {
             let output = quit_command(root)
                 .env("EON_ROUTED", &ids[0])
@@ -19849,12 +19974,12 @@ fn a_peer_predating_the_reserved_stop_is_offered_it_and_never_idly_probed() {
         &binary,
         &runtime,
         &config,
-        &["window", "stop", &id[3..], "--json"],
+        &["window", "stop", &format!("w-{}", id), "--json"],
     );
     assert_eq!(stopped.status.code(), Some(1), "{}", stdout(&stopped));
     assert_eq!(stops.load(Ordering::SeqCst), 1);
     let stopped = collection(&stopped, "windows");
-    assert_eq!(stopped[0]["window"], "default", "{stopped}");
+    assert_eq!(stopped[0]["window"], "w-default", "{stopped}");
     assert_eq!(
         stopped[0]["results"][0]["error"],
         serde_json::json!({
@@ -20008,7 +20133,7 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
     let done = root.join("done");
     let newer = format!("g1-{:032x}", 31);
     let windowed = format!("g1-{:032x}", 32);
-    let hex = &newer[3..];
+    let hex = &format!("w-{}", newer);
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
     let eon = |arguments: &[&str], input: &[u8]| {
         let mut child = eon_command(&binary)
@@ -20042,7 +20167,10 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
         .split('`')
         .nth(1)
         .unwrap();
-    assert_eq!(command, format!("eon window stop {}", &unknown[3..]));
+    assert_eq!(
+        command,
+        format!("eon window stop {}", &format!("w-{}", unknown))
+    );
     record_window_identity(
         &runtime,
         &unknown,
@@ -20050,7 +20178,7 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
         &unknown,
         Some(&root.join("stale-eon")),
     );
-    for selector in ["default", "previous", "all"] {
+    for selector in ["w-default", "previous", "all"] {
         let stopped = eon(&["window", "stop", selector, "--json"], b"");
         assert_eq!(stopped.status.code(), Some(1), "{selector}: {stopped:?}");
         let result = collection(&stopped, "windows");
@@ -20117,29 +20245,26 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
         assert_eq!(window["stop"]["available"], true, "{window}");
     }
 
-    // Attach runs the recorded `eon` as `window attach ID`.
-    let attached = eon(&["window", "attach", "0000beef"], b"");
-    assert_eq!(attached.status.code(), Some(7), "{attached:?}");
-    assert_eq!(
-        take_log(),
-        format!("window attach 0000beef|{}|{windowed}\n", window.display())
-    );
+    // A live old peer cannot attach through this build.
+    let attached = eon(&["window", "attach", "w-0000beef"], b"");
+    assert_eq!(attached.status.code(), Some(4), "{attached:?}");
+    assert_eq!(take_log(), "");
 
     // A human Stop asks first, naming the window as `eon window ls` shows
     // it; a refusal sends nothing.
-    let refused = eon(&["window", "stop", "0000beef"], b"n\n");
+    let refused = eon(&["window", "stop", "w-0000beef"], b"n\n");
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     let error = String::from_utf8_lossy(&refused.stderr);
     assert!(
         error.contains(
-            "Stop window 0000b? It runs another Eon build, so its terminals are unknown. [y/N] "
+            "Stop window w-0000? It runs another Eon build, so its terminals are unknown. [y/N] "
         ),
         "{error}"
     );
     assert!(error.contains("error not-confirmed:"), "{error}");
-    let human = eon(&["window", "stop", "0000beef"], b"y\n");
+    let human = eon(&["window", "stop", "w-0000beef"], b"y\n");
     assert_eq!(human.status.code(), Some(0), "{human:?}");
-    assert_eq!(stdout(&human), "stopped window 0000b: terminal-1\n");
+    assert_eq!(stdout(&human), "stopped window w-0000: terminal-1\n");
 
     let quit = eon(&["quit", "--json"], b"");
     assert_eq!(quit.status.code(), Some(1), "{quit:?}");
@@ -20147,11 +20272,11 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
     assert_eq!(mixed_refusal["error"]["code"], "stop-unavailable");
     assert_eq!(
         mixed_refusal["error"]["detail"],
-        format!("Cannot establish the product of window defa. Run `{command}`.")
+        format!("Cannot establish the product of window w-g1-defa. Run `{command}`.")
     );
 
     // This hex prefix names the unknown peer even though it also starts `default`.
-    let prefix = eon(&["window", "stop", "defa"], b"n\n");
+    let prefix = eon(&["window", "stop", "w-g1-defa"], b"n\n");
     assert!(
         String::from_utf8_lossy(&prefix.stderr).contains("error not-confirmed:"),
         "{prefix:?}"
@@ -20173,7 +20298,10 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
         result(hex),
         serde_json::json!({"stopped": {"generation": newer, "terminals": ["terminal-1"]}})
     );
-    assert_eq!(&result(&unknown[3..])["error"]["code"], "stop-unavailable");
+    assert_eq!(
+        &result(&format!("w-{}", unknown))["error"]["code"],
+        "stop-unavailable"
+    );
 
     let arguments = command.split_ascii_whitespace().skip(1).collect::<Vec<_>>();
     let stopped = eon(&arguments, b"y\n");
@@ -20198,7 +20326,7 @@ fn other_eonw_windows_stop_with_the_reserved_stop() {
     let previous = collection(&previous, "windows");
     assert!(
         previous.as_array().unwrap().iter().any(|row| {
-            row["window"] == "default" && row["results"][0]["error"]["code"] == "stop-unavailable"
+            row["window"] == "w-default" && row["results"][0]["error"]["code"] == "stop-unavailable"
         }),
         "{previous}"
     );
@@ -20253,14 +20381,13 @@ fn quit_listing_names_the_stop_of_every_window() {
     for id in [&recorded, &unrecorded] {
         let row = detail
             .lines()
-            .find(|line| line.starts_with(&format!("window {} ", &id[3..])))
+            .find(|line| line.starts_with(&format!("window {} ", &format!("w-{}", id))))
             .unwrap_or_else(|| panic!("no row for {id}: {detail}"));
         assert!(
-            row.ends_with(&format!("; eon window stop {}", &id[3..])),
+            row.ends_with(&format!("; eon window stop {}", &format!("w-{}", id))),
             "{detail}"
         );
     }
-    assert!(!detail.contains("g1-"), "{detail}");
     assert!(!detail.contains("cannot stop"), "{detail}");
 
     end_older_supervisors(&done, &sockets, servers);
@@ -20303,11 +20430,14 @@ fn incompatible_generations_never_report_zero_terminals_in_window_or_eonbase_lis
     let id_path = dir.join("identity");
     fs::write(&id_path, b"corrupt").unwrap();
     fs::set_permissions(&id_path, fs::Permissions::from_mode(0o600)).unwrap();
-    let declined = eon(&["window", "stop", &older[3..]], b"n\n");
+    let declined = eon(&["window", "stop", &format!("w-{}", older)], b"n\n");
     let err = String::from_utf8_lossy(&declined.stderr);
     assert_eq!(declined.status.code(), Some(1));
     assert!(err.contains("Its terminals are unknown. [y/N] ") && !err.contains("0 live"));
-    let stop = json(eon(&["window", "stop", &older[3..], "--json"], b""));
+    let stop = json(eon(
+        &["window", "stop", &format!("w-{}", older), "--json"],
+        b"",
+    ));
     let ts = &stop["windows"][0]["results"][0]["stopped"]["terminals"];
     assert_eq!(ts, &serde_json::json!(["terminal-1"]));
     end_older_supervisors(&done, &[dir.join("eon.sock")], vec![server]);
@@ -20388,7 +20518,7 @@ fn session_commands_run_the_build_of_a_window_of_another_eonw() {
     let state = root.join("state");
     let done = root.join("done");
     let id = format!("g1-{:032x}", 21);
-    let server = other_eonw_supervisor(&runtime, &id, &done, VERSION - 1);
+    let server = other_eonw_supervisor(&runtime, &id, &done, VERSION + 1);
     // Inspect rejects the immediately preceding wire without sending Stop.
     // The same server must remain alive for the routing checks below.
     let mut stream =
@@ -20410,8 +20540,8 @@ fn session_commands_run_the_build_of_a_window_of_another_eonw() {
     stream.read_to_end(&mut reply).unwrap();
     assert_eq!(
         decode_response(&reply),
-        Err(eon_workspace_protocol::v51::Error::UnsupportedVersion {
-            version: VERSION - 1
+        Err(eon_workspace_protocol::v52::Error::UnsupportedVersion {
+            version: VERSION + 1
         })
     );
     assert!(
@@ -20433,7 +20563,7 @@ fn session_commands_run_the_build_of_a_window_of_another_eonw() {
         String::from_utf8_lossy(&lines).into_owned()
     };
     let caller = Some("terminal-3.r1");
-    let window = &id[3..11];
+    let window = &format!("w-{}", &id[..11]);
 
     // Its build runs the same arguments, environment and stdin, and its output
     // and status are the command's.
@@ -20614,7 +20744,7 @@ fn route_in_namespace(parent: &str) {
     let done = root.join("done");
     let id = format!("g1-{:032x}", 21);
     fs::create_dir_all(namespace.join(parent)).unwrap();
-    let server = other_eonw_supervisor(&namespace, &id, &done, VERSION - 1);
+    let server = other_eonw_supervisor(&namespace, &id, &done, VERSION + 1);
     for path in [&runtime, &runtime.join("w")] {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
@@ -20644,7 +20774,7 @@ fn route_in_namespace(parent: &str) {
         !log.exists(),
         "an unsafe generation ran its recorded executable"
     );
-    let r = run(&["window", "reload", "abcd1000", "--json"]);
+    let r = run(&["window", "reload", "w-abcd1000", "--json"]);
     assert_eq!((r.status.code(), log.exists()), (Some(4), false), "{r:?}");
     fs::set_permissions(&generation, fs::Permissions::from_mode(0o700)).unwrap();
     let alternate = namespace.join(if parent == "g" { "generations" } else { "g" });
@@ -20661,7 +20791,7 @@ fn route_in_namespace(parent: &str) {
         let refused = run(&["session", "--json"]);
         assert_eq!(refused.status.code(), Some(4), "{refused:?}");
         assert!(!log.exists());
-        let refused = run(&["window", "stop", "abcd1000", "--json"]);
+        let refused = run(&["window", "stop", "w-abcd1000", "--json"]);
         assert!(!refused.status.success(), "{refused:?}");
         assert!(stdout(&refused).contains("both"), "{refused:?}");
         if abandoned.exists() {
@@ -20670,7 +20800,7 @@ fn route_in_namespace(parent: &str) {
     }
     fs::remove_dir(alternate).unwrap();
     let other = format!("g1-{:032x}", 22);
-    let other_server = other_eonw_supervisor(&namespace, &other, &done, VERSION - 2);
+    let other_server = other_eonw_supervisor(&namespace, &other, &done, VERSION + 2);
     let other_generation = namespace.join(parent).join(&other);
     record_window_identity(
         &namespace,
@@ -20740,7 +20870,10 @@ fn a_stale_eon_terminal_names_its_terminal_and_window() {
     };
 
     // Its log places the terminal in an ended window: no version error, no route.
-    let ended_window = format!(" of Eon window {}, which has ended", &ended[3..]);
+    let ended_window = format!(
+        " of Eon window {}, which has ended",
+        &format!("w-{}", ended)
+    );
     stale(&eon(&["session", "--json"], "terminal-3.r1"), &ended_window);
     // The stops of every window say the same of the caller.
     let all = eon(&["quit", "--all", "--json"], "terminal-3.r1");
@@ -20752,7 +20885,7 @@ fn a_stale_eon_terminal_names_its_terminal_and_window() {
         &eon(&["session", "--json"], "terminal-3.r5"),
         &format!(
             " of Eon window {}, which no longer runs it",
-            &compatible[3..]
+            &format!("w-{}", compatible)
         ),
     );
     let q = eon(&["quit", "--all", "--json"], "terminal-4.r2");
@@ -20790,7 +20923,7 @@ fn a_stale_eon_terminal_names_its_terminal_and_window() {
     let stopped = routed_eon(
         &runtime,
         &state,
-        &["window", "stop", &compatible[3..], "--json"],
+        &["window", "stop", &format!("w-{}", compatible), "--json"],
         None,
         None,
         b"",
@@ -20807,7 +20940,7 @@ fn a_stale_eon_terminal_names_its_terminal_and_window() {
 }
 
 #[test]
-fn window_attach_runs_the_build_that_started_its_generation() {
+fn typed_id_cutover_refuses_live_legacy_and_delegates_dead_attach() {
     let root = temporary_directory();
     let runtime = root.join("r");
     let config = root.join("config");
@@ -20819,29 +20952,12 @@ fn window_attach_runs_the_build_that_started_its_generation() {
     }
     let window = windows.join("0000abcd");
     let id = format!("g1-{:032x}", 12);
-    let listener = generation_listener(&window, &id);
     let done = root.join("done");
-    // An older build's supervisor rejects each request in its own framing.
-    let server_done = done.clone();
-    let server = thread::spawn(move || {
-        loop {
-            let (mut stream, _) = listener.accept().unwrap();
-            if server_done.exists() {
-                return;
-            }
-            read_request(&mut stream);
-            let mut failure = encode_response(&Response::Failure(ProtocolFailure {
-                code: "unsupported-version".into(),
-                detail: format!("unsupported EONW version {VERSION}"),
-            }))
-            .unwrap();
-            failure[4..6].copy_from_slice(&11u16.to_le_bytes());
-            stream.write_all(&failure).unwrap();
-        }
-    });
+    let server = other_eonw_supervisor(&window, &id, &done, 50);
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
+    let run = |args: &[&str]| invoke(&binary, &runtime, &config, args);
     let find = |window: &str| {
-        let output = invoke(&binary, &runtime, &config, &["window", "ls", "--json"]);
+        let output = run(&["window", "ls", "--json"]);
         assert!(output.status.success(), "{}", stdout(&output));
         let listed: serde_json::Value = serde_json::from_str(stdout(&output)).unwrap();
         listed["windows"]
@@ -20854,10 +20970,10 @@ fn window_attach_runs_the_build_that_started_its_generation() {
     let listed = |window: &str| find(window).unwrap_or_else(|| panic!("{window} is not listed"));
 
     // A window with no supervisor is left out, never listed as the current generation.
-    assert_eq!(find("0000dcba"), None);
-    let older = listed("0000abcd");
+    assert_eq!(find("w-0000dcba"), None);
+    let older = listed("w-0000abcd");
     let short = older["short_id"].as_str().unwrap();
-    let human = invoke(&binary, &runtime, &config, &["window", "ls"]);
+    let human = run(&["window", "ls"]);
     assert!(
         !stdout(&human).contains("0000dcba") && !stdout(&human).contains(&id),
         "{}",
@@ -20870,12 +20986,7 @@ fn window_attach_runs_the_build_that_started_its_generation() {
         "{}",
         stdout(&human)
     );
-    let attach_ended = invoke(
-        &binary,
-        &runtime,
-        &config,
-        &["window", "attach", "0000dcba"],
-    );
+    let attach_ended = run(&["window", "attach", "w-0000dcba"]);
     assert_eq!(attach_ended.status.code(), Some(4));
     assert!(String::from_utf8_lossy(&attach_ended.stderr).contains("has ended"));
 
@@ -20883,56 +20994,122 @@ fn window_attach_runs_the_build_that_started_its_generation() {
     assert_eq!(older["state"], "incompatible", "{older}");
     assert_eq!(older["generation"], id.as_str());
     assert_eq!(older["attach"]["available"], false);
-    let unrecorded = invoke(
-        &binary,
-        &runtime,
-        &config,
-        &["window", "attach", "0000abcd"],
-    );
-    assert_eq!(unrecorded.status.code(), Some(1));
+    let unrecorded = run(&["window", "attach", "w-0000abcd"]);
+    assert_eq!(unrecorded.status.code(), Some(4));
     let error = String::from_utf8_lossy(&unrecorded.stderr);
     assert!(
-        error.starts_with(&format!("eon: Eon window {short} ")),
-        "{error}"
-    );
-    assert!(!error.contains(&id), "{error}");
-    assert!(error.contains("EONW 11"), "{error}");
-    assert!(
-        error.contains("the Eon build that started it can attach it"),
+        error.contains("EONW 50") && error.contains("launcher not recorded"),
         "{error}"
     );
 
-    // With the record, attach runs that build's `eon` in the window.
     let attached = root.join("attached");
     let older_eon = root.join("older-eon");
     executable(
         &older_eon,
         format!(
-            "#!/bin/sh\nprintf '%s|%s|%s' \"$*\" \"$EON_WINDOW_RUNTIME_DIR\" \"$EON_ATTACH_DELEGATED\" > '{}'\nexit 7\n",
+            "#!/bin/sh
+printf '%s|%s|%s' \"$*\" \"$EON_WINDOW_RUNTIME_DIR\" \"$EON_ATTACH_DELEGATED\" > '{}'
+printf 'invalid Eon window ID \"%s\"\\n' \"$3\" >&2
+exit 2
+",
             attached.display()
         ),
     );
     record_window_identity(&window, &id, OTHER_BUILD, OTHER_BUILD, Some(&older_eon));
-    let recorded = &listed("0000abcd");
-    assert_eq!(recorded["attach"]["available"], true, "{recorded}");
-    assert_eq!(recorded["compatible"], false, "{recorded}");
-    assert_eq!(recorded["executable"], older_eon.to_str().unwrap());
-    let delegated = invoke(
-        &binary,
-        &runtime,
-        &config,
-        &["window", "attach", "0000abcd"],
-    );
+    let recorded = &listed("w-0000abcd");
+    assert_eq!(recorded["attach"]["available"], false, "{recorded}");
+    let reason = recorded["attach"]["reason"].as_str().unwrap();
+    for text in [
+        OTHER_BUILD,
+        &id,
+        older_eon.to_str().unwrap(),
+        "restart that window",
+    ] {
+        assert!(reason.contains(text), "{reason}");
+    }
+    for args in [
+        &["window", "attach", "w-0000abcd"][..],
+        &["window", "reload", "w-0000abcd", "--json"],
+        &["--window", "w-0000abcd", "events", "--json"],
+        &[
+            "--window",
+            "w-0000abcd",
+            "session",
+            "switch",
+            "name:ship",
+            "--json",
+        ],
+    ] {
+        let refused = run(args);
+        assert_eq!(refused.status.code(), Some(4), "{args:?}: {refused:?}");
+        assert!(!attached.exists());
+    }
+    let sent = run(&[
+        "--window",
+        "w-0000abcd",
+        "pane",
+        "send",
+        "p1",
+        "--key",
+        "escape",
+        "--json",
+    ]);
+    assert_eq!(sent.status.code(), Some(4), "{sent:?}");
+    assert!(sent.stderr.is_empty(), "{sent:?}");
+    let failure: serde_json::Value = serde_json::from_slice(&sent.stdout).unwrap();
+    assert_eq!(failure["delivery_uncertain"], false);
+    assert!(!attached.exists());
+
+    let mut input = fs::File::open(&older_eon).unwrap();
+    for args in [
+        &["quit", "--json"][..],
+        &["pane", "send", "p1", "--stdin", "--json"],
+    ] {
+        let refused = eon_command(&binary)
+            .args(args)
+            .env("EON_RUNTIME_DIR", &runtime)
+            .env("EON_WINDOW_RUNTIME_DIR", &window)
+            .env("EON_TERMINAL", "terminal-1.run-fixture")
+            .stdin(input.try_clone().unwrap())
+            .output()
+            .unwrap();
+        json_error(&refused, "supervisor-unavailable", 4);
+    }
+    assert_eq!(input.stream_position().unwrap(), 0);
+    assert!(!attached.exists());
+
+    let stopped = run(&["window", "stop", "w-0000abcd", "--json"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    server.join().unwrap();
+
+    // A dead foreign default lifetime reaches the recorded executable with the exact marker.
+    let dead = format!("g1-{:032x}", 16);
+    let listener = generation_listener(&runtime, &dead);
+    let socket = listener.local_addr().unwrap();
+    drop(listener);
+    fs::remove_file(socket.as_pathname().unwrap()).unwrap();
+    record_window_identity(&runtime, &dead, OTHER_BUILD, OTHER_BUILD, Some(&older_eon));
+    let full = format!("w-{dead}");
+    let delegated = run(&["window", "attach", &full]);
+    assert_eq!(delegated.status.code(), Some(2), "{delegated:?}");
+    assert!(delegated.stdout.is_empty());
     assert_eq!(
-        delegated.status.code(),
-        Some(7),
-        "{}",
-        String::from_utf8_lossy(&delegated.stderr)
+        delegated.stderr,
+        format!("invalid Eon window ID {full:?}\n").as_bytes()
     );
-    // Every build is run as `window attach ID`, whatever its EONW.
     assert_eq!(
         fs::read_to_string(&attached).unwrap(),
-        format!("window attach 0000abcd|{}|{id}", window.display())
+        format!("window attach {full}||{dead}")
+    );
+    executable(
+        &older_eon,
+        format!(
+            "#!/bin/sh
+printf '%s|%s|%s' \"$*\" \"$EON_WINDOW_RUNTIME_DIR\" \"$EON_ATTACH_DELEGATED\" > '{}'
+exit 7
+",
+            attached.display()
+        ),
     );
 
     // A generation with the current EONW and another component graph is
@@ -20949,12 +21126,8 @@ fn window_attach_runs_the_build_that_started_its_generation() {
     // `window attach` reaches another build's default-namespace window by its
     // ID, in the default namespace. Its first 4 digits also start 0000abcd's ID.
     fs::remove_file(&attached).unwrap();
-    let delegated = invoke(
-        &binary,
-        &runtime,
-        &config,
-        &["window", "attach", &previous[3..]],
-    );
+    let target = format!("w-{previous}");
+    let delegated = run(&["window", "attach", &target]);
     assert_eq!(
         delegated.status.code(),
         Some(7),
@@ -20963,7 +21136,7 @@ fn window_attach_runs_the_build_that_started_its_generation() {
     );
     assert_eq!(
         fs::read_to_string(&attached).unwrap(),
-        format!("window attach {}||{previous}", &previous[3..])
+        format!("window attach {target}||{previous}")
     );
     let again = eon_command(&binary)
         .args(["window", "attach", "default"])
@@ -20973,13 +21146,8 @@ fn window_attach_runs_the_build_that_started_its_generation() {
         .output()
         .unwrap();
     assert_eq!(again.status.code(), Some(2), "{again:?}");
-    assert!(String::from_utf8_lossy(&again.stderr).contains("nothing was sent"));
-    let stopped = invoke(
-        &binary,
-        &runtime,
-        &config,
-        &["window", "stop", &previous[3..], "--json"],
-    );
+    assert!(String::from_utf8_lossy(&again.stderr).contains("invalid window target"));
+    let stopped = run(&["window", "stop", &target, "--json"]);
     assert!(stopped.status.success(), "{}", stdout(&stopped));
     previous_server.join().unwrap();
 
@@ -20991,12 +21159,7 @@ fn window_attach_runs_the_build_that_started_its_generation() {
         previous_supervisor(&shared, &second),
     ];
     record_window_identity(&shared, &first, OTHER_BUILD, OTHER_BUILD, Some(&older_eon));
-    let several = invoke(
-        &binary,
-        &runtime,
-        &config,
-        &["window", "attach", "0000beef"],
-    );
+    let several = run(&["window", "attach", "w-0000beef"]);
     assert_eq!(several.status.code(), Some(1));
     let error = String::from_utf8_lossy(&several.stderr);
     assert!(
@@ -21011,20 +21174,12 @@ fn window_attach_runs_the_build_that_started_its_generation() {
         !error.contains(&first) && !error.contains(&second),
         "{error}"
     );
-    let stopped = invoke(
-        &binary,
-        &runtime,
-        &config,
-        &["window", "stop", "0000beef", "--json"],
-    );
+    let stopped = run(&["window", "stop", "w-0000beef", "--json"]);
     assert!(stopped.status.success(), "{}", stdout(&stopped));
     for server in servers {
         server.join().unwrap();
     }
 
-    fs::write(&done, "").unwrap();
-    drop(UnixStream::connect(window.join("generations").join(&id).join("eon.sock")).unwrap());
-    server.join().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -21038,11 +21193,11 @@ fn stop_without_terminal_requires_yes() {
     let generation = generation_runtime(&runtime);
     wait_for_ready(&generation.join("eon.sock"));
 
-    let declined = invoke(&binary, &runtime, &config, &["window", "stop", "default"]);
+    let declined = invoke(&binary, &runtime, &config, &["window", "stop", "w-default"]);
     assert_eq!(declined.status.code(), Some(1), "{declined:?}");
     assert_eq!(stdout(&declined), "");
     assert!(String::from_utf8_lossy(&declined.stderr).contains(
-        "error not-confirmed: no Stop sent for window default; no yes was read and stdin is not a terminal"
+        "error not-confirmed: no Stop sent for window w-default; no yes was read and stdin is not a terminal"
     ));
     assert!(supervisor.child.try_wait().unwrap().is_none());
     assert!(
@@ -21055,7 +21210,7 @@ fn stop_without_terminal_requires_yes() {
         &binary,
         &runtime,
         &config,
-        &["window", "stop", "default", "--json"],
+        &["window", "stop", "w-default", "--json"],
     );
     assert!(stopped.status.success(), "{}", stdout(&stopped));
     wait_for_successful_exit(&mut supervisor.child);
@@ -21084,7 +21239,7 @@ fn previous_and_all_stop_older_generations_when_current_is_unstarted() {
 
     let result = window("previous");
     assert_eq!(result.as_array().unwrap().len(), 1);
-    assert_eq!(result[0]["window"], "default");
+    assert_eq!(result[0]["window"], "w-default");
     assert_eq!(result[0]["results"][0]["stopped"]["generation"], first_id);
     first.join().unwrap();
 
@@ -21168,7 +21323,12 @@ fn batch_stop_preserves_current_until_all_and_reports_unavailable_generations() 
             &binary,
             &runtime,
             &config,
-            &["--window", &current_id[3..], "session", "--json"]
+            &[
+                "--window",
+                &format!("w-{}", current_id),
+                "session",
+                "--json"
+            ]
         )
         .status
         .success()
@@ -21207,12 +21367,12 @@ fn batch_stop_preserves_current_until_all_and_reports_unavailable_generations() 
         .map(|(shown, _)| shown.to_owned())
         .unwrap_or_else(|| panic!("{}", stdout(&human)));
     assert!(
-        shown.len() >= 4 && third_id[3..].starts_with(&shown),
+        shown.len() >= 4 && format!("w-{}", third_id).starts_with(&shown),
         "{shown}"
     );
     assert!(!stdout(&human).contains("cancelled;"));
     assert!(String::from_utf8_lossy(&human.stderr).contains(
-        "error not-confirmed: no Stop sent for window default; no yes was read and stdin is not a terminal"
+        "error not-confirmed: no Stop sent for window w-default; no yes was read and stdin is not a terminal"
     ));
     assert!(current.child.try_wait().unwrap().is_none());
     third.join().unwrap();
@@ -21466,7 +21626,7 @@ fn terminal_reads_and_sends_reach_a_hidden_workspace_and_change_nothing() {
             &control,
             id,
             ProtocolAction::SendTerminal {
-                target: eon_workspace_protocol::v51::SendTarget::Id(pane.id.clone()),
+                target: eon_workspace_protocol::v52::SendTarget::Id(pane.id.clone()),
                 force: false,
                 input,
             },
@@ -23853,7 +24013,7 @@ fn popup_show_scrollback_access_precedes_stale_and_replay_checks() {
         protocol_action(
             &window.control(),
             "hide",
-            ProtocolAction::DismissPopup(eon_workspace_protocol::v51::PopupTarget {
+            ProtocolAction::DismissPopup(eon_workspace_protocol::v52::PopupTarget {
                 tab: "t1".into(),
                 instance: popup.id
             })
@@ -23994,7 +24154,7 @@ fn popup_show_refusals_precede_history_pair_and_input_effects() {
     protocol_action(
         &window.control(),
         "hide-scrollback",
-        ProtocolAction::DismissPopup(eon_workspace_protocol::v51::PopupTarget {
+        ProtocolAction::DismissPopup(eon_workspace_protocol::v52::PopupTarget {
             tab: "t1".into(),
             instance: popup.id,
         }),
@@ -24118,7 +24278,7 @@ fn popup_show_background_scrollback_uses_target_terminal_and_preserves_selection
     protocol_action(
         &window.control(),
         "hide-background",
-        ProtocolAction::DismissPopup(eon_workspace_protocol::v51::PopupTarget {
+        ProtocolAction::DismissPopup(eon_workspace_protocol::v52::PopupTarget {
             tab: target.id.clone(),
             instance: popup.id.clone(),
         }),
@@ -24186,7 +24346,7 @@ fn popup_show_background_scrollback_uses_target_terminal_and_preserves_selection
         &window.control(),
         "hide-hidden",
         Some(&caller),
-        ProtocolAction::DismissPopup(eon_workspace_protocol::v51::PopupTarget {
+        ProtocolAction::DismissPopup(eon_workspace_protocol::v52::PopupTarget {
             tab: target.id.clone(),
             instance: hidden_popup.id.clone(),
         }),
@@ -24280,7 +24440,7 @@ fn pane_history_edit_opens_its_target_in_scrollback_in_the_active_tab_only() {
         serde_json::json!({
             "schema_version": 1,
             "generation": value["generation"],
-            "window": value["generation"].as_str().unwrap()[3..],
+            "window": format!("w-{}", value["generation"].as_str().unwrap()),
             "session": "s1",
             "tab": "t1",
             "pane": "p1",
@@ -24647,7 +24807,7 @@ fn pane_read_prints_the_text_or_json_and_exits_by_failure() {
         serde_json::json!({
             "schema_version": 1,
             "generation": id,
-            "window": id[3..],
+            "window": format!("w-{}", id),
             "session": "s1",
             "tab": "t1",
             "pane": "p1",
@@ -24695,7 +24855,7 @@ fn pane_read_prints_the_text_or_json_and_exits_by_failure() {
     );
     for (arguments, status, code) in [
         (&["pane", "read", "p99"][..], 3, Some("unknown-target")),
-        (&["pane", "read", "bad/id"], 2, Some("malformed-action")),
+        (&["pane", "read", "bad/id"], 2, Some("invalid-arguments")),
         (&["pane", "read"], 2, None),
         (&["pane", "read", "p1", "p2"], 2, None),
     ] {
@@ -24705,7 +24865,11 @@ fn pane_read_prints_the_text_or_json_and_exits_by_failure() {
         let json = run(&[arguments, &["--json"]].concat());
         assert_eq!(json.status.code(), Some(status), "{arguments:?}");
         if let Some(code) = code {
-            assert!(String::from_utf8_lossy(&human.stderr).starts_with(&format!("error {code}: ")));
+            if code != "invalid-arguments" {
+                assert!(
+                    String::from_utf8_lossy(&human.stderr).starts_with(&format!("error {code}: "))
+                );
+            }
             assert!(
                 stdout(&json).contains(&format!("\"code\":\"{code}\"")),
                 "{arguments:?}"
@@ -24793,7 +24957,7 @@ fn pane_history_prints_the_text_or_json_and_names_what_the_bound_left_out() {
         serde_json::json!({
             "schema_version": 1,
             "generation": id,
-            "window": id[3..],
+            "window": format!("w-{}", id),
             "session": "s1",
             "tab": "t1",
             "pane": "p1",
@@ -24844,7 +25008,7 @@ fn pane_history_prints_the_text_or_json_and_names_what_the_bound_left_out() {
     assert!(empty.stderr.is_empty());
     for (arguments, status, code) in [
         (&["pane", "history", "p99"][..], 3, Some("unknown-target")),
-        (&["pane", "history", "bad/id"], 2, Some("malformed-action")),
+        (&["pane", "history", "bad/id"], 2, Some("invalid-arguments")),
         (&["pane", "history"], 2, None),
         (&["pane", "history", "p1", "p2"], 2, None),
     ] {
@@ -24854,7 +25018,11 @@ fn pane_history_prints_the_text_or_json_and_names_what_the_bound_left_out() {
         let json = run(&[arguments, &["--json"]].concat());
         assert_eq!(json.status.code(), Some(status), "{arguments:?}");
         if let Some(code) = code {
-            assert!(String::from_utf8_lossy(&human.stderr).starts_with(&format!("error {code}: ")));
+            if code != "invalid-arguments" {
+                assert!(
+                    String::from_utf8_lossy(&human.stderr).starts_with(&format!("error {code}: "))
+                );
+            }
             assert!(
                 stdout(&json).contains(&format!("\"code\":\"{code}\"")),
                 "{arguments:?}"
@@ -24946,7 +25114,7 @@ fn pane_history_prints_the_text_or_json_and_names_what_the_bound_left_out() {
 
 #[test]
 fn focused_send_reports_the_persons_terminal_and_guards_enter() {
-    use eon_workspace_protocol::v51::{FocusReport, encode_focus_report};
+    use eon_workspace_protocol::v52::{FocusReport, encode_focus_report};
     let root = temporary_directory();
     let fifo = root.join("focus-reports");
     assert!(
@@ -25149,7 +25317,7 @@ fn focused_send_reports_the_persons_terminal_and_guards_enter() {
     let before = sent();
     assert!(
         matches!(protocol_action(&control, "guarded-old-pane", ProtocolAction::SendTerminal {
-        target: eon_workspace_protocol::v51::SendTarget::Focused { expected_terminal: Some("terminal-1".into()) },
+        target: eon_workspace_protocol::v52::SendTarget::Focused { expected_terminal: Some("terminal-1".into()) },
         force: true, input: TerminalInput::Enter,
     }), Response::Failure(failure) if failure.code == "focus-changed")
     );
@@ -25337,7 +25505,7 @@ fn pane_send_keys_deliver_in_order_and_say_what_was_sent() {
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_eon"));
     let send = |replies: &[Reply], arguments: &[&str]| {
         *script.lock().unwrap() = replies.iter().copied().collect();
-        let window = ["--window", &id[3..]];
+        let window = ["--window", &format!("w-{}", id)];
         let arguments = [
             &["pane", "send", arguments[0]][..],
             &window,
@@ -25444,7 +25612,7 @@ fn pane_send_keys_deliver_in_order_and_say_what_was_sent() {
             "--key",
             "a",
             "--window",
-            &id[3..],
+            &format!("w-{}", id),
         ])
         .env("EON_RUNTIME_DIR", &runtime)
         .env("EON_CONFIG_HOME", &config)
@@ -25611,7 +25779,7 @@ fn pane_send_pastes_then_waits_for_enter_and_exits_by_failure() {
         serde_json::json!({
             "schema_version": 1,
             "generation": id,
-            "window": id[3..],
+            "window": format!("w-{}", id),
             "session": "s1",
             "tab": "t1",
             "pane": "p1",
@@ -26652,7 +26820,7 @@ fn cli_closes_background_ids_and_preserves_the_presented_workspace() {
     assert_eq!(presented(&inspect()), state);
     assert_only_ended(&endpoints, &[]);
 
-    let stopped = run(None, &["window", "stop", "default", "--json"]);
+    let stopped = run(None, &["window", "stop", "w-default", "--json"]);
     assert!(stopped.status.success(), "{stopped:?}");
     wait_for_successful_exit(&mut default.child);
     fs::remove_dir_all(root).unwrap();
@@ -26678,7 +26846,7 @@ fn cli_column_close_needs_yes_and_binds_consent_to_runtimes_answer() {
     let directory = root.to_str().unwrap();
     let malformed = run(&["column", "close", "", "--json"]).output().unwrap();
     assert_eq!(malformed.status.code(), Some(2), "{malformed:?}");
-    assert_eq!(parsed(&malformed)["error"]["code"], "malformed-action");
+    assert_eq!(parsed(&malformed)["error"]["code"], "invalid-arguments");
     // An idle background one-pane Stack still needs --yes. Its refusal preserves focus.
     let background = run(&["tab", "create", "--no-focus", "--dir", directory, "--json"])
         .output()
@@ -26766,7 +26934,7 @@ fn cli_column_close_needs_yes_and_binds_consent_to_runtimes_answer() {
         .output()
         .unwrap();
     assert!(closed.status.success(), "{closed:?}");
-    let stopped = run(&["window", "stop", "default", "--json"])
+    let stopped = run(&["window", "stop", "w-default", "--json"])
         .output()
         .unwrap();
     assert!(stopped.status.success(), "{stopped:?}");
@@ -27064,7 +27232,7 @@ fn cli_busy_background_close_confirms_refuses_and_cancels_without_focus() {
         "{idle_final_pipe:?}"
     );
     assert!(idle_final_pipe.stderr.is_empty(), "{idle_final_pipe:?}");
-    assert_eq!(stdout(&idle_final_pipe), "Eon window default closed\n");
+    assert_eq!(stdout(&idle_final_pipe), "Eon window w-default closed\n");
     wait_for_successful_exit(&mut default.child);
     fs::remove_dir_all(root).unwrap();
 }
@@ -27150,7 +27318,7 @@ fn cli_idle_background_close_ignores_other_busy_tabs() {
     }
 
     let stopped = quit_command(&root)
-        .args(["window", "stop", "default", "--json"])
+        .args(["window", "stop", "w-default", "--json"])
         .output()
         .unwrap();
     assert!(stopped.status.success(), "{stopped:?}");
@@ -27310,11 +27478,12 @@ fn cli_close_preserves_workspace_scope_and_final_close_results() {
         &["pane", "close", "p1", "--yes", "--json"],
     );
     assert_eq!(ended.status.code(), Some(0), "{ended:?}");
-    let window = &generation.file_name().unwrap().to_str().unwrap()[3..];
+    let lifetime = generation.file_name().unwrap().to_str().unwrap();
+    let window = &format!("w-{lifetime}");
     assert_eq!(
         stdout(&ended),
         format!(
-            "{{\"schema_version\":1,\"generation\":\"g1-{window}\",\"window\":\"{window}\",\"ended\":{{\"generation\":\"g1-{window}\"}}}}\n"
+            "{{\"schema_version\":1,\"generation\":\"{lifetime}\",\"window\":\"{window}\",\"ended\":{{\"generation\":\"{lifetime}\"}}}}\n"
         )
     );
     wait_for_successful_exit(&mut default.child);
@@ -27362,7 +27531,7 @@ fn a_confirmed_close_inspects_first_and_a_failed_inspection_closes_nothing() {
                     encode_lifecycle_response(&LifecycleResponse::Runtime(Runtime {
                         created_build: "g1-00000000000000000000000000000001".into(),
                         active_build: "g1-00000000000000000000000000000001".into(),
-                        terminal_inventory: vec![eon_workspace_protocol::v51::TerminalInventory {
+                        terminal_inventory: vec![eon_workspace_protocol::v52::TerminalInventory {
                             terminal: "terminal-1".into(),
                             run: "fixture-run".into(),
                             origin_build: None,
@@ -27421,7 +27590,11 @@ fn a_confirmed_close_inspects_first_and_a_failed_inspection_closes_nothing() {
             &binary,
             &runtime,
             &config,
-            &[&arguments[..], &["--window", &id[3..], "--yes", "--json"]].concat(),
+            &[
+                &arguments[..],
+                &["--window", &format!("w-{}", id), "--yes", "--json"],
+            ]
+            .concat(),
         );
         assert_eq!(closed.status.code(), Some(1), "{closed:?}");
         assert_eq!(
@@ -28025,7 +28198,7 @@ fn keys_cli_errors_and_live_projection() {
     let stale_json: serde_json::Value = serde_json::from_slice(&stale_caller.stdout).unwrap();
     assert_eq!(stale_json["error"]["code"], "unknown-caller");
 
-    let unknown_window = run(&["keys", "--window", "ffff", "--json"], None);
+    let unknown_window = run(&["keys", "--window", "w-ffff", "--json"], None);
     assert_eq!(unknown_window.status.code(), Some(3), "{unknown_window:?}");
     let unknown_json: serde_json::Value = serde_json::from_slice(&unknown_window.stdout).unwrap();
     assert_eq!(unknown_json["error"]["code"], "unknown-window");
@@ -28243,7 +28416,7 @@ fn keys_cli_errors_and_live_projection() {
     assert_eq!(disk_json["number_keys_source"], "config");
     assert_eq!(released(&disk_json), released(&keymap));
     assert_eq!(toggle(&disk_json), lock_binding);
-    let attached = run(&["window", "attach", "default"], None);
+    let attached = run(&["window", "attach", "w-default"], None);
     assert!(attached.status.success(), "{attached:?}");
     let caller = quit_caller(&root.join("r"));
     let after_attach = run(&["keys", "--json"], Some(&caller));
@@ -28290,11 +28463,11 @@ fn keys_cli_errors_and_live_projection() {
     assert_eq!(unreadable_err["error"]["code"], "unreadable-configuration");
     fs::write(&config_path, valid_config).unwrap();
 
-    let win_generation = generation_runtime(&root.join("r/w").join(&window_id));
+    let win_generation = generation_runtime(&root.join("r/w").join(&window_id[2..]));
     let stopped_win = run(&["window", "stop", &window_id, "--json"], None);
     assert!(stopped_win.status.success(), "{stopped_win:?}");
     wait_for_generation_removal(&win_generation);
-    let stopped_default = run(&["window", "stop", "default", "--json"], None);
+    let stopped_default = run(&["window", "stop", "w-default", "--json"], None);
     assert!(stopped_default.status.success(), "{stopped_default:?}");
     wait_for_successful_exit(&mut default.child);
     fs::remove_dir_all(root).unwrap();
@@ -28351,7 +28524,7 @@ fn google_collection_never_executes_agy_planted_in_the_supervisor_start_director
     );
     assert_eq!(
         failure.reason,
-        eon_workspace_protocol::v51::QuotaFailureReason::Start
+        eon_workspace_protocol::v52::QuotaFailureReason::Start
     );
     window.stop_generation(&mut supervisor);
     assert!(
@@ -28732,10 +28905,10 @@ fn native_quota_deadline_bounds_the_window_and_leaves_time_for_the_store() {
         let id = format!("g1-{:032x}", 151);
         write_native_quota_config(&root);
         let mut snapshot = inspected_snapshot();
-        snapshot.codex_quota = Some(eon_workspace_protocol::v51::CodexQuota {
-            state: eon_workspace_protocol::v51::CodexQuotaState::Fresh,
+        snapshot.codex_quota = Some(eon_workspace_protocol::v52::CodexQuota {
+            state: eon_workspace_protocol::v52::CodexQuotaState::Fresh,
             observed_at: 1,
-            windows: vec![eon_workspace_protocol::v51::QuotaWindow {
+            windows: vec![eon_workspace_protocol::v52::QuotaWindow {
                 duration_minutes: 300,
                 remaining_percent: 80,
                 resets_at: None,
@@ -29149,10 +29322,10 @@ fn native_quota_fills_only_the_providers_the_window_lacks_from_the_store() {
     let id = format!("g1-{:032x}", 156);
     let now = unix_seconds();
     let mut snapshot = inspected_snapshot();
-    snapshot.codex_quota = Some(eon_workspace_protocol::v51::CodexQuota {
-        state: eon_workspace_protocol::v51::CodexQuotaState::Fresh,
+    snapshot.codex_quota = Some(eon_workspace_protocol::v52::CodexQuota {
+        state: eon_workspace_protocol::v52::CodexQuotaState::Fresh,
         observed_at: now - 5,
-        windows: vec![eon_workspace_protocol::v51::QuotaWindow {
+        windows: vec![eon_workspace_protocol::v52::QuotaWindow {
             duration_minutes: 300,
             remaining_percent: 90,
             resets_at: None,
@@ -29174,7 +29347,7 @@ fn native_quota_fills_only_the_providers_the_window_lacks_from_the_store() {
     assert_eq!(actual[0]["implement"], "available", "{actual}");
     assert_eq!(
         actual[0]["reading"]["source"],
-        serde_json::json!({"account": "codex", "observed_at": (now - 5) * 1000, "via": "window default"}),
+        serde_json::json!({"account": "codex", "observed_at": (now - 5) * 1000, "via": "window w-default"}),
     );
     assert_eq!(actual[0]["reading"]["remaining"]["300m/0"], 90.0);
     assert_eq!(actual[1]["implement"], "available", "{actual}");

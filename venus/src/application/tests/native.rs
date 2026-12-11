@@ -6,7 +6,7 @@ fn focus_report(window_focused: bool) -> FocusReport {
 }
 
 fn focus_frame(window_focused: bool) -> Vec<u8> {
-    eon_workspace_protocol::v51::encode_focus_report(&focus_report(window_focused)).unwrap()
+    eon_workspace_protocol::v52::encode_focus_report(&focus_report(window_focused)).unwrap()
 }
 
 use super::*;
@@ -93,7 +93,7 @@ impl Write for GatedWriter {
 fn keyboard_focus_projection_tracks_ownership_attachments_and_coalesces() {
     let mut snapshot = super::chrome::stack_snapshot(&[&["p1", "p2"]]);
     let mut workspace = WorkspaceModel::default();
-    workspace.apply(eon_workspace_protocol::v51::Response::Snapshot(
+    workspace.apply(eon_workspace_protocol::v52::Response::Snapshot(
         snapshot.clone(),
     ));
     let mut view = TerminalView::new(None);
@@ -143,7 +143,7 @@ fn keyboard_focus_projection_tracks_ownership_attachments_and_coalesces() {
     );
     view.active_endpoint = Some(b"/tmp/p1.sock".to_vec());
     snapshot.tabs[0].columns[0].panes[0].live = false;
-    workspace.apply(eon_workspace_protocol::v51::Response::Snapshot(
+    workspace.apply(eon_workspace_protocol::v52::Response::Snapshot(
         snapshot.clone(),
     ));
     assert!(
@@ -151,7 +151,7 @@ fn keyboard_focus_projection_tracks_ownership_attachments_and_coalesces() {
         "offline pane"
     );
     snapshot.tabs[0].columns[0].panes[0].live = true;
-    workspace.apply(eon_workspace_protocol::v51::Response::Snapshot(
+    workspace.apply(eon_workspace_protocol::v52::Response::Snapshot(
         snapshot.clone(),
     ));
     workspace.mark_unavailable("supervisor unavailable", false);
@@ -159,13 +159,13 @@ fn keyboard_focus_projection_tracks_ownership_attachments_and_coalesces() {
         project(&workspace, &view).terminal.is_none(),
         "unavailable workspace"
     );
-    workspace.apply(eon_workspace_protocol::v51::Response::Snapshot(
+    workspace.apply(eon_workspace_protocol::v52::Response::Snapshot(
         snapshot.clone(),
     ));
 
     snapshot.tabs[0].selected_pane = Some("p2".into());
     snapshot.tabs[0].columns[0].expanded = "p2".into();
-    workspace.apply(eon_workspace_protocol::v51::Response::Snapshot(
+    workspace.apply(eon_workspace_protocol::v52::Response::Snapshot(
         snapshot.clone(),
     ));
     assert!(
@@ -178,7 +178,7 @@ fn keyboard_focus_projection_tracks_ownership_attachments_and_coalesces() {
     reporter.report(pane);
 
     super::show_test_popup(&mut snapshot);
-    workspace.apply(eon_workspace_protocol::v51::Response::Snapshot(
+    workspace.apply(eon_workspace_protocol::v52::Response::Snapshot(
         snapshot.clone(),
     ));
     assert!(
@@ -190,7 +190,7 @@ fn keyboard_focus_projection_tracks_ownership_attachments_and_coalesces() {
     assert_eq!(popup.terminal.as_deref(), Some("popup-session"));
     reporter.report(popup);
     snapshot.tabs[0].selected_popup = None;
-    workspace.apply(eon_workspace_protocol::v51::Response::Snapshot(
+    workspace.apply(eon_workspace_protocol::v52::Response::Snapshot(
         snapshot.clone(),
     ));
     assert!(
@@ -207,7 +207,7 @@ fn keyboard_focus_projection_tracks_ownership_attachments_and_coalesces() {
     second.id = "t2".into();
     snapshot.tabs.push(second);
     snapshot.active_tab = "t2".into();
-    workspace.apply(eon_workspace_protocol::v51::Response::Snapshot(snapshot));
+    workspace.apply(eon_workspace_protocol::v52::Response::Snapshot(snapshot));
     assert!(
         project(&workspace, &view).terminal.is_none(),
         "stale tab attachment"
@@ -231,7 +231,7 @@ fn keyboard_focus_projection_tracks_ownership_attachments_and_coalesces() {
     });
     let bytes = frames.recv_timeout(Duration::from_secs(10)).unwrap();
     assert_eq!(
-        eon_workspace_protocol::v51::decode_focus_report(&bytes).unwrap(),
+        eon_workspace_protocol::v52::decode_focus_report(&bytes).unwrap(),
         latest
     );
     drop(reporter);
@@ -298,7 +298,7 @@ fn focus_writer_keeps_latest_without_blocking_native_reporting() {
     };
     reporter.report(terminal_focus.clone());
     assert_eq!(
-        eon_workspace_protocol::v51::decode_focus_report(&frame()).unwrap(),
+        eon_workspace_protocol::v52::decode_focus_report(&frame()).unwrap(),
         terminal_focus
     );
     release.send(()).unwrap();
@@ -632,7 +632,7 @@ fn orbit_focus_requires_window_and_terminal_focus() {
 #[test]
 fn orbit_focus_follows_column_and_popup_switches() {
     use super::chrome::JumpRig;
-    use eon_workspace_protocol::v51::Response;
+    use eon_workspace_protocol::v52::Response;
     use session::FocusEvent::{Gained, Lost};
 
     // Helix reloads files changed on disk when its terminal regains focus (eon-laoe4), so the

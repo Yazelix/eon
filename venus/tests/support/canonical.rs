@@ -1,4 +1,4 @@
-use eon_workspace_protocol::v51::{self as wire, ALT, SHIFT, Shortcut};
+use eon_workspace_protocol::v52::{self as wire, ALT, SHIFT, Shortcut};
 use orbit_protocol::{
     Capabilities, Cell, CellStyle, CellWidth, Colors, Cursor, CursorShape, CursorViewport,
     Dimensions, Frame, ImageLayer, Placement, PlacementState, Rgb, Row, Screen, SourceRect,
@@ -40,9 +40,9 @@ pub(crate) fn workspace_snapshot(tabs: Vec<wire::Tab>) -> wire::Snapshot {
         active_build: "g1-00000000000000000000000000000001".into(),
         workspace: "s1".into(),
         active_workspace: "s1".into(),
-        workspaces: vec![eon_workspace_protocol::v51::WorkspaceInfo {
+        workspaces: vec![eon_workspace_protocol::v52::WorkspaceInfo {
             id: "s1".into(),
-            persistent_id: Some("s1".into()),
+            persistent_id: Some(format!("ps-{:048x}", 1)),
             registration_error: None,
             name: None,
             tab_count: tabs.len(),
@@ -64,7 +64,7 @@ pub(crate) fn workspace_snapshot(tabs: Vec<wire::Tab>) -> wire::Snapshot {
         claude_quota_failure: None,
         running: None,
         busy: None,
-        sidebar: eon_workspace_protocol::v51::Sidebar::Open,
+        sidebar: eon_workspace_protocol::v52::Sidebar::Open,
         attention_queue: Vec::new(),
     }
 }

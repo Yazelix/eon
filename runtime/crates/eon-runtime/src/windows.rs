@@ -2,13 +2,13 @@ use super::{
     cli::{Inputs, calling_terminal},
     control::{Error, Format, failure, report_failure, stdout_intact, write_stdout},
     generation::{
-        Ask, DELEGATION_MARKER, GenerationRecord, InventoryInspection, Namespace, ROUTE_MARKER,
-        ResolutionPolicy, SHORT_PARENT, WorkspaceTarget, attach_generation, caller_generation,
-        current_generation, delegated_elsewhere, delegated_generation, generation_running,
-        preferred_window_generation, private_directory_exists, resolve_or_route_window_generation,
-        resolve_workspace, routed_generation, running_generations, running_generations_until,
-        stop_generation, stop_generations, valid_generation, window_cells, window_generation,
-        window_json, workspace_runtime_exists,
+        Ask, DELEGATION_MARKER, GenerationRecord, InventoryInspection, LEGACY_PARENT, Namespace,
+        ROUTE_MARKER, ResolutionPolicy, SHORT_PARENT, WorkspaceTarget, attach_generation,
+        caller_generation, current_generation, delegated_elsewhere, delegated_generation,
+        generation_running, preferred_window_generation, private_directory_exists,
+        resolve_or_route_window_generation, resolve_workspace, routed_generation,
+        running_generations, running_generations_until, stop_generation, stop_generations,
+        valid_generation, window_cells, window_generation, window_json, workspace_runtime_exists,
     },
     platform::socket_path_fits,
     supervisor::{
@@ -20,7 +20,7 @@ use super::{
         failure_object, json_line, json_text, object, terminal_text, validate_initial_directory,
     },
 };
-use eon_workspace_protocol::v51::Failure;
+use eon_workspace_protocol::v52::Failure;
 use std::{
     collections::hash_map::RandomState,
     env,
@@ -34,10 +34,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use eon_workspace_protocol::ids;
+
 pub(super) const WINDOW_RUNTIME: &str = "EON_WINDOW_RUNTIME_DIR";
 
 /// The preferred window in the default namespace (EON-C23).
-pub(super) const DEFAULT_WINDOW: &str = "default";
+pub(super) const DEFAULT_WINDOW: &str = "w-default";
 /// What `eon window ls --json` and `eon window stop --json` open (EON-C10, EON-C23).
 pub(super) const WINDOWS_ROOT: &str = "{\"schema_version\":1,\"windows\":[";
 
@@ -51,10 +53,7 @@ pub(super) const DEFAULT_NOT_RUNNING: &str =
     "the default Eon window is not running; run `eon` to open it";
 
 pub(super) fn valid_window_id(id: &str) -> bool {
-    id.len() == 8
-        && id
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    ids::hex(id, 8)
 }
 
 fn windows_root(base: &Path) -> PathBuf {
@@ -138,16 +137,24 @@ impl Listed {
     /// Its `eon window ls --json` row: `default` marks the row that `default` selects.
     fn json(&self, labels: bool) -> String {
         let default = self.id == DEFAULT_WINDOW && valid_generation(&self.record.id);
-        let id = canonical_window_id((!default).then_some(self.id.as_str()), &self.record.id);
+        let lifetime = canonical_window_id(None, &self.record.id);
+        let id = if default { &lifetime } else { &self.id };
         window_json(&self.record, id, &self.short_id, default, labels)
     }
 }
 
-/// The window ID this build's CLI JSON gives `generation` (EON-C23): independent `window`'s
-/// ID, else the default namespace's 32 lifetime hex digits; a damaged entry keeps its name.
-pub(super) fn canonical_window_id<'a>(window: Option<&'a str>, generation: &'a str) -> &'a str {
-    let lifetime = || generation.get(3..).filter(|_| valid_generation(generation));
-    window.or_else(lifetime).unwrap_or(generation)
+/// The full public ID for a typed independent namespace or a default lifetime.
+pub(super) fn canonical_window_id(window: Option<&str>, generation: &str) -> String {
+    window.map_or_else(
+        || {
+            if valid_generation(generation) {
+                format!("w-{generation}")
+            } else {
+                generation.to_owned()
+            }
+        },
+        str::to_owned,
+    )
 }
 
 /// The ID that selects default-namespace `generation` (EON-C23): `default` for the
@@ -156,7 +163,7 @@ pub(super) fn default_namespace_id(generation: &str, preferred: &str) -> String 
     if generation == preferred {
         DEFAULT_WINDOW.into()
     } else {
-        canonical_window_id(None, generation).to_owned()
+        canonical_window_id(None, generation)
     }
 }
 
@@ -203,6 +210,11 @@ fn window_listing(
         )),
     }
     for (id, root) in window_entries(base)? {
+        let listed = if valid_window_id(&id) {
+            format!("w-{id}")
+        } else {
+            id.clone()
+        };
         let records = root
             .and_then(|root| {
                 running_generations_until(
@@ -213,24 +225,24 @@ fn window_listing(
                 )
                 .map(|records| (root, records))
             })
-            .map_err(|error| format!("cannot inspect Eon window {id}: {error}"));
+            .map_err(|error| format!("cannot inspect Eon window {listed}: {error}"));
         match records {
             Ok((root, records)) => windows.extend(
                 records
                     .into_iter()
-                    .map(|record| (id.clone(), root.clone(), Ok(record))),
+                    .map(|record| (listed.clone(), root.clone(), Ok(record))),
             ),
-            Err(error) => windows.push((id.clone(), windows_root(base).join(&id), Err(error))),
+            Err(error) => windows.push((listed, windows_root(base).join(&id), Err(error))),
         }
     }
-    // Short IDs stay unique among the windows that cannot be inspected too,
-    // and never start the hex digits `default` answers to.
+    // Short IDs include uninspectable windows and the lifetime behind `w-default`.
+    let preferred = preferred.as_deref().map(|id| canonical_window_id(None, id));
     let mut short = short_ids(
         &windows
             .iter()
             .map(|(id, ..)| id.as_str())
             .collect::<Vec<_>>(),
-        preferred.as_deref().and_then(|id| id.get(3..)),
+        preferred.as_deref(),
     )
     .into_iter();
     Ok(windows
@@ -268,16 +280,16 @@ fn running_windows(
         .collect()
 }
 
-/// Each ID's shortest prefix of at least 4 characters that no other distinct
-/// ID, and not `alias` (the hex digits `default` also answers to), starts
-/// with, else the whole ID; `default` stays whole.
+/// The shortest unique prefix with at least four hex digits after its kind prefix.
+/// Include the lifetime behind `w-default` in uniqueness checks and keep `w-default` whole.
 fn short_ids(ids: &[&str], alias: Option<&str>) -> Vec<String> {
     ids.iter()
         .map(|id| {
             if *id == DEFAULT_WINDOW {
                 return (*id).to_owned();
             }
-            (4..=id.len())
+            let min = if id.starts_with("w-g1-") { 9 } else { 6 };
+            (min..=id.len())
                 .filter_map(|length| id.get(..length))
                 .find(|prefix| {
                     ids.iter()
@@ -290,24 +302,24 @@ fn short_ids(ids: &[&str], alias: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// A window ID or prefix as typed: 4 to 32 lowercase hex digits, or a
-/// prefix of `default` with at least 4 characters (EON-C23).
+/// A typed window ID or a prefix with at least four hex digits (EON-C23).
 pub(super) fn window_id_argument(value: &OsStr) -> Result<&str, Error> {
-    let invalid = || Error::usage(format!("invalid Eon window ID {value:?}"));
+    let invalid = || {
+        Error::usage(format!(
+            "invalid window target {value:?}; expected w-HEX, w-g1-HEX, or w-default"
+        ))
+    };
     let value = value.to_str().ok_or_else(invalid)?;
-    if value.is_empty()
-        || value.len() > 32
-        || !(value
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-            || DEFAULT_WINDOW.starts_with(value))
-    {
-        return Err(invalid());
+    if value == DEFAULT_WINDOW {
+        return Ok(value);
     }
-    if value.len() < 4 {
-        return Err(Error::usage(format!(
-            "Eon window ID {value:?} is too short; type at least 4 characters"
-        )));
+    let (hex, max) = if let Some(body) = value.strip_prefix("w-g1-") {
+        (body, 32)
+    } else {
+        (value.strip_prefix("w-").ok_or_else(invalid)?, 8)
+    };
+    if !(4..=max).contains(&hex.len()) || !ids::hex(hex, hex.len()) {
+        return Err(invalid());
     }
     Ok(value)
 }
@@ -321,8 +333,7 @@ enum Match {
 
 /// The listed windows `argument` selects: the one distinct ID it starts,
 /// whole or in part. A window also answers to its `alias`, if any. No exact
-/// ID wins over another window that `argument` also starts: an independent
-/// window's ID and a default-namespace generation's digits share one space.
+/// ID wins over another window that `argument` also starts in the same kind.
 fn match_id(argument: &str, ids: &[&str], aliases: &[Option<&str>]) -> Match {
     let matches: Vec<usize> = (0..ids.len())
         .filter(|index| {
@@ -355,9 +366,11 @@ fn select_window(
     // and never another window. Only an entry named `default` could be
     // `default`, so it needs no listing.
     let unavailable = |error| failure("supervisor-unavailable", error);
-    if argument.len() == 32 {
-        let generation = format!("g1-{argument}");
-        let parent = base.join("generations");
+    if let Some(generation) = argument
+        .strip_prefix("w-")
+        .filter(|id| valid_generation(id))
+    {
+        let parent = base.join(LEGACY_PARENT);
         for (path, description) in [
             (base, "runtime directory"),
             (parent.as_path(), "generation directory"),
@@ -366,12 +379,14 @@ fn select_window(
                 return Err(unknown_window(argument));
             }
         }
-        match fs::symlink_metadata(parent.join(argument)) {
-            Ok(_) => return Err(damaged_window(argument, argument)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(unavailable(error.to_string())),
+        for name in [argument, &generation[3..]] {
+            match fs::symlink_metadata(parent.join(name)) {
+                Ok(_) => return Err(damaged_window(argument, name)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(unavailable(error.to_string())),
+            }
         }
-        if !private_directory_exists(&parent.join(&generation), "generation runtime directory")
+        if !private_directory_exists(&parent.join(generation), "generation runtime directory")
             .map_err(unavailable)?
         {
             return Err(unknown_window(argument));
@@ -389,76 +404,114 @@ fn select_window(
             .as_ref()
             .is_some_and(|window| window.id == DEFAULT_WINDOW)
         {
-            Window::Default(generation)
+            Window::Default(generation.to_owned())
         } else {
-            Window::Other(generation)
+            Window::Other(generation.to_owned())
         };
         let shown = listed.map_or_else(|| argument.to_owned(), |window| window.short_id);
         return Ok((selected, shown));
     }
-    let damaged = if argument == DEFAULT_WINDOW {
-        let entry = base.join("generations").join(DEFAULT_WINDOW);
-        match fs::symlink_metadata(&entry) {
-            Ok(_) => true,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => {
-                return Err(unavailable(format!(
-                    "cannot inspect {}: {error}",
-                    entry.display()
-                )));
-            }
-        }
-    } else {
-        let inventory = super::generation::generation_inventory_until(
-            Namespace::standalone(base),
-            inspection.deadline,
-        )
-        .map_err(unavailable)?;
-        inventory
-            .bounded()
+    if let Some(id) = ids::independent_window(argument) {
+        let root = window_root(base, id)
             .map_err(unavailable)?
-            .iter()
-            .any(|(name, _)| {
-                name.to_str()
-                    .is_some_and(|name| !valid_generation(name) && name == argument)
+            .ok_or_else(|| unknown_window(argument))?;
+        let shown = window_listing(inputs, base, false, inspection)
+            .ok()
+            .and_then(|entries| {
+                entries
+                    .into_iter()
+                    .flatten()
+                    .find(|window| window.root == root)
             })
-    };
-    if damaged {
-        return Err(damaged_window(argument, argument));
+            .map_or_else(|| argument.to_owned(), |window| window.short_id);
+        return Ok((
+            Window::Independent {
+                id: id.to_owned(),
+                root,
+            },
+            shown,
+        ));
     }
     if argument == DEFAULT_WINDOW {
+        let parent = base.join(LEGACY_PARENT);
+        for name in ["default", DEFAULT_WINDOW] {
+            let entry = parent.join(name);
+            match fs::symlink_metadata(&entry) {
+                Ok(_) => return Err(damaged_window(argument, name)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(unavailable(format!(
+                        "cannot inspect {}: {error}",
+                        entry.display()
+                    )));
+                }
+            }
+        }
         return Ok((
             Window::Default(default_generation(inputs, base, inspection)?),
             DEFAULT_WINDOW.into(),
         ));
     }
-    // Every other argument is matched against every running window, so one
-    // that two windows answer to is refused, never picked.
-    let listed = window_listing(inputs, base, true, inspection)
-        .map_err(|error| unavailable(format!("cannot list Eon windows: {error}")))?;
-    if let Some(window) = listed
-        .iter()
-        .filter_map(|entry| entry.as_ref().err())
-        .find(|window| window.root == base)
+    let lifetime = argument.strip_prefix("w-g1-");
+    if let Some(body) = lifetime {
+        let inventory = super::generation::generation_inventory_until(
+            Namespace::standalone(base),
+            inspection.deadline,
+        )
+        .map_err(unavailable)?;
+        if let Some(name) = inventory
+            .bounded()
+            .map_err(unavailable)?
+            .iter()
+            .filter_map(|(name, _)| name.to_str())
+            .find(|name| !valid_generation(name) && (*name == argument || *name == body))
+        {
+            return Err(damaged_window(argument, name));
+        }
+    }
+    // Prefix selection takes a read-only inventory so attach can still inspect retained identities.
+    let listed: Vec<_> = window_listing(inputs, base, false, inspection)
+        .map_err(unavailable)?
+        .into_iter()
+        .filter(|entry| {
+            (entry
+                .as_ref()
+                .map_or_else(|bad| &bad.root, |good| &good.root)
+                == base)
+                == lifetime.is_some()
+        })
+        .collect();
+    if lifetime.is_some()
+        && let Some(bad) = listed.iter().find_map(|entry| entry.as_ref().err())
     {
-        return Err(unavailable(window.error.clone()));
+        return Err(unavailable(bad.error.clone()));
     }
     let damaged = |window: &Listed| window.root == base && !valid_generation(&window.record.id);
     let ids: Vec<&str> = listed
         .iter()
         .map(|entry| match entry {
             Ok(window) => window.id.as_str(),
-            Err(window) if valid_window_id(&window.id) => window.id.as_str(),
+            Err(window)
+                if window
+                    .root
+                    .file_name()
+                    .and_then(OsStr::to_str)
+                    .is_some_and(valid_window_id) =>
+            {
+                window.id.as_str()
+            }
             Err(_) => "",
         })
         .collect();
-    let aliases: Vec<Option<&str>> = listed
+    let aliases: Vec<_> = listed
         .iter()
         .map(|entry| {
             let window = entry.as_ref().ok()?;
-            (window.root == base && window.id == DEFAULT_WINDOW).then(|| &window.record.id[3..])
+            (window.root == base && window.id == DEFAULT_WINDOW)
+                .then(|| canonical_window_id(None, &window.record.id))
         })
         .collect();
+    let aliases = aliases.iter().map(|id| id.as_deref()).collect::<Vec<_>>();
     match match_id(argument, &ids, &aliases) {
         Match::One(index) => {
             let window = listed[index]
@@ -473,7 +526,7 @@ fn select_window(
             }
             let selected = if window.root != base {
                 Window::Independent {
-                    id: window.id.clone(),
+                    id: window.id[2..].to_owned(),
                     root: window.root.clone(),
                 }
             } else if window.id == DEFAULT_WINDOW {
@@ -497,20 +550,6 @@ fn select_window(
                 }
             }
             Err(ambiguous_window(argument, &windows))
-        }
-        // An independent window that is not running is still selected by its
-        // whole ID.
-        Match::None if valid_window_id(argument) => {
-            match window_root(base, argument).map_err(unavailable)? {
-                Some(root) => Ok((
-                    Window::Independent {
-                        id: argument.to_owned(),
-                        root,
-                    },
-                    argument.to_owned(),
-                )),
-                None => Err(unknown_window(argument)),
-            }
         }
         Match::None => Err(unknown_window(argument)),
     }
@@ -540,7 +579,7 @@ fn default_generation(
     let unavailable = |detail| {
         failure(
             "supervisor-unavailable",
-            format!("Eon window default: {detail}"),
+            format!("Eon window {DEFAULT_WINDOW}: {detail}"),
         )
     };
     let current = current_generation(inputs).map_err(unavailable)?;
@@ -669,18 +708,6 @@ fn damaged_entry(record: &GenerationRecord) -> Option<Failure> {
     })
 }
 
-/// The ID that durable text, such as a notice or a log, names window
-/// `window` (an independent window's ID) or, in the default namespace,
-/// `generation` by: the first 8 hex digits of its generation, which every
-/// build's `eon window` commands select even if another generation becomes
-/// `default` (EON-C8).
-pub(super) fn durable_window_id(window: Option<&str>, generation: &str) -> String {
-    window.map_or_else(
-        || generation.get(3..11).unwrap_or(generation).to_owned(),
-        str::to_owned,
-    )
-}
-
 /// `eon quit` as `arguments`, which another EONW's build runs when it owns
 /// the calling terminal (EON-C11, Routing).
 pub(super) fn quit(inputs: &Inputs, json: bool, arguments: &[OsString]) -> Result<i32, Error> {
@@ -703,10 +730,7 @@ pub(super) fn quit(inputs: &Inputs, json: bool, arguments: &[OsString]) -> Resul
             base: &base,
             root: &root,
         };
-        let id = namespace
-            .window()
-            .unwrap_or(&resolved.generation[3..])
-            .to_owned();
+        let id = canonical_window_id(namespace.window_id().as_deref(), &resolved.generation);
         // As `eon window ls` shows it, else in full.
         let window = window_listing(inputs, &base, true, InventoryInspection::workspace(None))
             .ok()
@@ -878,7 +902,7 @@ pub(super) fn new_window(inputs: &Inputs, options: &LaunchOptions) -> Result<i32
             )
         });
         if ready {
-            write_stdout(format!("{id}\n"))?;
+            write_stdout(format!("w-{id}\n"))?;
             return Ok(0);
         }
         if let Some(status) = child
@@ -960,7 +984,7 @@ pub(super) fn attach_window(inputs: &Inputs, argument: Option<&OsStr>) -> Result
                 base: &base,
                 root: &root,
             };
-            let generation = window_generation(inputs, &id, namespace)?;
+            let generation = window_generation(inputs, &format!("w-{id}"), namespace)?;
             attach_generation(inputs, namespace, Some(&generation), Some(&shown))
         }
     }
@@ -974,7 +998,7 @@ pub(super) fn reload_window(
     arguments: &[OsString],
 ) -> Result<i32, Error> {
     use super::control::{ControlResponse, EndpointFailureKind, send_action};
-    use eon_workspace_protocol::v51::{Action, LifecycleResponse, WorkspaceAction};
+    use eon_workspace_protocol::v52::{Action, LifecycleResponse, WorkspaceAction};
     let target = WorkspaceTarget {
         window: Some(window_id_argument(argument)?.into()),
         command: arguments.to_vec(),
@@ -1063,13 +1087,17 @@ pub(super) fn stop_window(inputs: &Inputs, argument: &OsStr, json: bool) -> Resu
     // is stopped without listing its namespace.
     let (id, root, exact) = match window {
         Window::Default(generation) => (DEFAULT_WINDOW.to_owned(), base.clone(), Some(generation)),
-        Window::Other(generation) => (generation[3..].to_owned(), base.clone(), Some(generation)),
-        Window::Independent { id, root } => (id, root, None),
+        Window::Other(generation) => (
+            canonical_window_id(None, &generation),
+            base.clone(),
+            Some(generation),
+        ),
+        Window::Independent { id, root } => (format!("w-{id}"), root, None),
     };
     // Scripts keep full IDs; people read the IDs `eon window ls` shows.
     let label: &str = if json { &id } else { &shown };
     let ask = Ask::StopWindow(label);
-    let implicit = id == DEFAULT_WINDOW && DEFAULT_WINDOW.starts_with(argument);
+    let implicit = argument == DEFAULT_WINDOW;
     let stop = || -> Result<i32, String> {
         let namespace = Namespace {
             base: &base,
@@ -1437,9 +1465,7 @@ pub(super) fn list_windows(inputs: &Inputs, json: bool) -> Result<i32, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Match, ambiguous_window, durable_window_id, match_id, short_ids, window_id_argument,
-    };
+    use super::{Match, ambiguous_window, match_id, short_ids, window_id_argument};
     use std::ffi::OsStr;
 
     #[test]
@@ -1503,20 +1529,21 @@ mod tests {
                 let inspection = super::InventoryInspection::workspace(Some(Instant::now()));
                 super::select_window(&inputs, &base, id, inspection)
             };
-            let (window, shown) = select(&G[3..]).unwrap();
+            let full = format!("w-{G}");
+            let (window, shown) = select(&full).unwrap();
             assert!(matches!(window, super::Window::Other(id) if id == G));
-            assert_eq!(shown, &G[3..]);
-            assert!(select(&G[3..11]).is_err());
+            assert_eq!(shown, full);
+            assert!(select("w-g1-1111").is_err());
             let generations = base.join("generations");
             let target = generations.join(G);
             fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
-            assert!(select(&G[3..]).is_err());
+            assert!(select(&full).is_err());
             fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
             fs::create_dir(generations.join(&G[3..])).unwrap();
-            assert_eq!(select(&G[3..]).err().unwrap().code, "unknown-window");
+            assert_eq!(select(&full).err().unwrap().code, "unknown-window");
             fs::remove_dir(generations.join(&G[3..])).unwrap();
             fs::set_permissions(&generations, fs::Permissions::from_mode(0o755)).unwrap();
-            assert!(select(&G[3..]).is_err());
+            assert!(select(&full).is_err());
             return;
         }
         let root = crate::test_support::TempDir::private();
@@ -1542,32 +1569,23 @@ mod tests {
 
     #[test]
     fn short_ids_are_the_shortest_unique_prefixes_of_at_least_four() {
-        let long = format!("abcd1234{}", "f".repeat(24));
-        for (ids, short) in [
-            (
-                vec!["default", "0a1b2c3d", "0a1b9999"],
-                vec!["default", "0a1b2", "0a1b9"],
-            ),
-            (vec!["abcd1234", &long], vec!["abcd1234", "abcd1234f"]),
-            (vec!["defa1234", "default"], vec!["defa1", "default"]),
-            (vec!["0a1b2c3d"], vec!["0a1b"]),
-            (vec!["0a1b2c3d", "0a1b2c3d"], vec!["0a1b", "0a1b"]),
-        ] {
-            assert_eq!(short_ids(&ids, None), short, "{ids:?}");
-        }
-        // Nor the generation hex `default` answers to.
-        let own = format!("0a1b2c{}", "0".repeat(26));
+        let lifetime = format!("w-g1-abcd1234{}", "f".repeat(24));
+        let ids = ["w-default", "w-abcd1234", "w-abcd9999", lifetime.as_str()];
         assert_eq!(
-            short_ids(&["default", "0a1b9999"], Some(&own)),
-            ["default", "0a1b9"]
+            short_ids(&ids, None),
+            ["w-default", "w-abcd1", "w-abcd9", "w-g1-abcd"]
         );
-        assert_eq!(short_ids(&["0a1b2c3d"], Some(&own)), ["0a1b2c3"]);
+        let alias = format!("w-g1-abcd0000{}", "0".repeat(24));
+        assert_eq!(
+            short_ids(&ids, Some(&alias)),
+            ["w-default", "w-abcd1", "w-abcd9", "w-g1-abcd1"]
+        );
     }
 
     #[test]
-    fn window_id_arguments_take_ids_and_prefixes_of_at_least_four() {
-        let full = "0123456789abcdef0123456789abcdef";
-        for valid in ["default", "defa", "0a1b", "0a1b2c3d", full] {
+    fn typed_window_selectors_disambiguate_namespace_and_lifetime() {
+        let full = "w-g1-0123456789abcdef0123456789abcdef";
+        for valid in ["w-default", "w-0a1b", "w-0a1b2c3d", "w-g1-0a1b", full] {
             assert_eq!(
                 window_id_argument(OsStr::new(valid)).map_err(|error| error.message),
                 Ok(valid)
@@ -1580,7 +1598,10 @@ mod tests {
             "def",
             "ABCD",
             "bad/id",
-            "defaults",
+            "default",
+            "0a1b2c3d",
+            "w-defau",
+            "w-012345678",
             "g1-0123456789abcdef0123456789abcdef",
             &long,
         ] {
@@ -1594,13 +1615,13 @@ mod tests {
             window_id_argument(OsStr::new("abc"))
                 .unwrap_err()
                 .message
-                .contains("too short")
+                .contains("expected w-HEX")
         );
         assert!(
             window_id_argument(OsStr::new("bad/id"))
                 .unwrap_err()
                 .message
-                .contains("invalid Eon window ID")
+                .contains("invalid window target")
         );
     }
 
@@ -1622,44 +1643,18 @@ mod tests {
 
     #[test]
     fn ids_and_prefixes_must_select_exactly_one_window() {
-        let long = format!("abcd1234{}", "0".repeat(24));
-        let ids = ["default", "abcd1234", &long, "abce0000", "abce0000"];
-        let none = [None; 5];
-        // A whole ID that also starts another window's selects neither.
-        assert_eq!(
-            match_id("abcd1234", &ids, &none),
-            Match::Several(vec![1, 2])
-        );
-        assert_eq!(match_id("abcd12340", &ids, &none), Match::One(2));
-        assert_eq!(match_id("abcd", &ids, &none), Match::Several(vec![1, 2]));
-        assert_eq!(match_id("abce", &ids, &none), Match::One(3));
-        assert_eq!(match_id("defa", &ids, &none), Match::One(0));
-        assert_eq!(match_id("ffff", &ids, &none), Match::None);
-    }
-
-    #[test]
-    fn the_default_window_answers_to_its_generation_hex() {
-        let own = format!("1a2b3c4d{}", "0".repeat(24));
-        let ids = ["default", "1a2b9999", "abcd1234"];
-        let aliases = [Some(own.as_str()), None, None];
-        assert_eq!(match_id("1a2b3c4d", &ids, &aliases), Match::One(0));
+        let own = format!("w-g1-1a2b3c4d{}", "0".repeat(24));
+        let ids = ["w-default", "w-1a2b3c4d", "w-1a2b9999", "w-1a2b9999"];
+        let aliases = [Some(own.as_str()), None, None, None];
+        assert_eq!(match_id("w-default", &ids, &aliases), Match::One(0));
+        assert_eq!(match_id("w-g1-1a2b", &ids, &aliases), Match::One(0));
         assert_eq!(match_id(&own, &ids, &aliases), Match::One(0));
-        assert_eq!(match_id("1a2b3", &ids, &aliases), Match::One(0));
-        // A prefix shared with an independent window's ID stays ambiguous.
-        assert_eq!(match_id("1a2b", &ids, &aliases), Match::Several(vec![0, 1]));
-        // An independent window whose ID the hex also is: neither wins.
-        let ids = ["default", "1a2b3c4d"];
+        assert_eq!(match_id("w-1a2b3c4d", &ids, &aliases), Match::One(1));
         assert_eq!(
-            match_id("1a2b3c4d", &ids, &aliases[..2]),
-            Match::Several(vec![0, 1])
+            match_id("w-1a2b", &ids, &aliases),
+            Match::Several(vec![1, 2, 3])
         );
-        assert_eq!(match_id("default", &ids, &aliases[..2]), Match::One(0));
-    }
-
-    #[test]
-    fn durable_text_names_the_default_namespace_by_generation_hex() {
-        let generation = format!("g1-1a2b3c4d{}", "0".repeat(24));
-        assert_eq!(durable_window_id(None, &generation), "1a2b3c4d");
-        assert_eq!(durable_window_id(Some("abcd1234"), &generation), "abcd1234");
+        assert_eq!(match_id("w-1a2b9", &ids, &aliases), Match::One(2));
+        assert_eq!(match_id("w-ffff", &ids, &aliases), Match::None);
     }
 }

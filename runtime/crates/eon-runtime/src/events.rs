@@ -3,8 +3,8 @@
 //! counter and retained events, and subscription filters. The supervisor
 //! publishes and serves subscribers; nothing here touches a connection.
 
-use super::{supervisor::request_id, workspace::resolve_selector};
-use eon_workspace_protocol::v51::{
+use super::{supervisor::request_id, workspace::resolve_target};
+use eon_workspace_protocol::v52::{
     self as eonw, AttentionState as State, Failure, Snapshot, TargetId, TerminalTarget,
 };
 use std::{
@@ -854,7 +854,7 @@ impl<'a> Terminal<'a> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct FilterSpec {
     /// Workspace selectors, resolved once as EON-C33 resolves them.
-    pub(super) workspaces: Vec<String>,
+    pub(super) workspaces: Vec<eonw::WorkspaceTarget>,
     pub(super) tabs: Vec<String>,
     /// Pane or popup IDs; each follows the terminal it names.
     pub(super) targets: Vec<String>,
@@ -915,9 +915,17 @@ impl Filter {
             .workspaces
             .iter()
             .map(|selector| {
-                let index = resolve_selector(
+                let index = resolve_target(
                     projection.workspaces.iter().map(|workspace| {
-                        (workspace.item.id.as_str(), workspace.item.name.as_deref())
+                        (
+                            workspace.item.id.as_str(),
+                            workspace.item.name.as_deref(),
+                            workspace
+                                .item
+                                .persistent_id
+                                .as_deref()
+                                .and_then(eon_workspace_protocol::ids::persistent_session),
+                        )
                     }),
                     selector,
                 )?;
@@ -1182,7 +1190,7 @@ impl Events {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use eon_workspace_protocol::v51::{
+    use eon_workspace_protocol::v52::{
         AttentionRecord, BusyTerminal, Column, PopupGeometry, QueueEntry, Sidebar, WorkspaceInfo,
     };
     use std::collections::BTreeMap;
@@ -1264,7 +1272,7 @@ pub(super) mod tests {
             .enumerate()
             .map(|(index, (id, name, tabs))| WorkspaceInfo {
                 id: (*id).into(),
-                persistent_id: Some((*id).into()),
+                persistent_id: Some(format!("ps-{:048x}", id[1..].parse::<u64>().unwrap())),
                 registration_error: None,
                 name: name.map(Into::into),
                 tab_count: tabs.len(),
@@ -1735,7 +1743,7 @@ pub(super) mod tests {
         after.workspaces.push(WorkspaceState {
             item: WorkspaceItem {
                 id: "s3".into(),
-                persistent_id: Some("s3".into()),
+                persistent_id: Some(format!("ps-{:048x}", 3)),
                 registration_error: None,
                 name: Some("new".into()),
                 shown: true,
@@ -1785,7 +1793,7 @@ pub(super) mod tests {
             [
                 &WorkspaceItem {
                     id: "s1".into(),
-                    persistent_id: Some("s1".into()),
+                    persistent_id: Some(format!("ps-{:048x}", 1)),
                     registration_error: None,
                     name: None,
                     shown: false,
@@ -1796,7 +1804,7 @@ pub(super) mod tests {
                 },
                 &WorkspaceItem {
                     id: "s2".into(),
-                    persistent_id: Some("s2".into()),
+                    persistent_id: Some(format!("ps-{:048x}", 2)),
                     registration_error: None,
                     name: Some("side".into()),
                     shown: true,
@@ -2189,7 +2197,7 @@ pub(super) mod tests {
         // hidden.
         let s1 = resolve(
             FilterSpec {
-                workspaces: vec!["s1".into()],
+                workspaces: vec![eonw::WorkspaceTarget::LocalId("s1".into())],
                 ..FilterSpec::default()
             },
             &before,
@@ -2352,7 +2360,12 @@ pub(super) mod tests {
         );
         // p5 is in s3, which did not exist when subscribing. Showing s3 hid
         // s1, and the queue is about s1, where p1 entered it.
-        let s1 = spec(|s| s.workspaces = vec!["main".into(), "s2".into()]);
+        let s1 = spec(|s| {
+            s.workspaces = vec![
+                eonw::WorkspaceTarget::Name("main".into()),
+                eonw::WorkspaceTarget::LocalId("s2".into()),
+            ]
+        });
         assert_eq!(
             admitted(&s1, &events),
             [
@@ -2369,12 +2382,12 @@ pub(super) mod tests {
             ]
         );
         let queue = spec(|s| {
-            s.workspaces = vec!["s1".into()];
+            s.workspaces = vec![eonw::WorkspaceTarget::LocalId("s1".into())];
             s.kinds = vec![Kind::Queue];
         });
         assert_eq!(admitted(&queue, &events), ["queue"]);
         let other_queue = spec(|s| {
-            s.workspaces = vec!["s2".into()];
+            s.workspaces = vec![eonw::WorkspaceTarget::LocalId("s2".into())];
             s.kinds = vec![Kind::Queue];
         });
         assert!(admitted(&other_queue, &events).is_empty());
@@ -2432,7 +2445,7 @@ pub(super) mod tests {
         let resolved = |projection: &Projection, selector: &str| {
             Filter::resolve(
                 &FilterSpec {
-                    workspaces: vec![selector.into()],
+                    workspaces: vec![super::super::cli::parse_session_target(selector).unwrap()],
                     ..FilterSpec::default()
                 },
                 None,
@@ -2440,9 +2453,12 @@ pub(super) mod tests {
             )
             .map(|filter| filter.workspaces)
         };
-        // An exact sN first, then an exact name.
+        // Local IDs and names resolve in their own namespaces.
         assert_eq!(resolved(&projection, "s1"), Ok(vec!["s1".to_owned()]));
-        assert_eq!(resolved(&projection, "main"), Ok(vec!["s1".to_owned()]));
+        assert_eq!(
+            resolved(&projection, "name:main"),
+            Ok(vec!["s1".to_owned()])
+        );
         assert_eq!(
             resolved(&projection, "s9").unwrap_err().code,
             "unknown-session"
@@ -2450,7 +2466,7 @@ pub(super) mod tests {
         workspace_mut(&mut projection, "s1").item.name = Some("twin".into());
         workspace_mut(&mut projection, "s2").item.name = Some("twin".into());
         assert_eq!(
-            resolved(&projection, "twin").unwrap_err().code,
+            resolved(&projection, "name:twin").unwrap_err().code,
             "ambiguous-session"
         );
         let missing =
@@ -2474,7 +2490,7 @@ pub(super) mod tests {
         let before = base();
         let main = resolve(
             FilterSpec {
-                workspaces: vec!["main".into()],
+                workspaces: vec![eonw::WorkspaceTarget::Name("main".into())],
                 ..FilterSpec::default()
             },
             &before,
@@ -2522,7 +2538,7 @@ pub(super) mod tests {
         let before = base();
         let named = resolve(
             FilterSpec {
-                workspaces: vec!["side".into()],
+                workspaces: vec![eonw::WorkspaceTarget::Name("side".into())],
                 tabs: vec!["t1".into()],
                 ..FilterSpec::default()
             },
@@ -2575,7 +2591,7 @@ pub(super) mod tests {
         ];
         let filter = Filter::resolve(
             &FilterSpec {
-                workspaces: vec!["s1".into()],
+                workspaces: vec![eonw::WorkspaceTarget::LocalId("s1".into())],
                 ..FilterSpec::default()
             },
             Some("s1"),
@@ -2869,7 +2885,10 @@ pub(super) mod tests {
                     let tab_id = self.id("t");
                     projection.workspaces.push(WorkspaceState {
                         item: WorkspaceItem {
-                            persistent_id: Some(id.clone()),
+                            persistent_id: Some(format!(
+                                "ps-{:048x}",
+                                id[1..].parse::<u64>().unwrap()
+                            )),
                             registration_error: None,
                             id,
                             name: None,
@@ -3013,7 +3032,7 @@ pub(super) mod tests {
         projection.queue = queue;
     }
 
-    /// What the v51 codec checks of a pane or popup event: but for a close,
+    /// What the v52 codec checks of a pane or popup event: but for a close,
     /// its `column` and `expanded` and its `chosen` agree with the order it
     /// carries, and only a close may carry the empty order of a gone tab.
     fn assert_placed(event: &Event) {
@@ -3344,7 +3363,7 @@ pub(super) mod tests {
             ),
             (
                 FilterSpec {
-                    workspaces: vec!["s1".into()],
+                    workspaces: vec![eonw::WorkspaceTarget::LocalId("s1".into())],
                     ..FilterSpec::default()
                 },
                 None,

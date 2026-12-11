@@ -520,6 +520,7 @@ fn identity_record_cleanup_preserves_every_residue() {
             super::inspect_generation(
                 G,
                 "previous",
+                None,
                 runtime.clone(),
                 &supervisor_lock_path(&root, G),
                 "test",
@@ -555,6 +556,7 @@ fn identity_record_cleanup_removes_hostless_identity_with_or_without_link() {
             super::inspect_generation(
                 G,
                 "previous",
+                None,
                 runtime.clone(),
                 &supervisor_lock_path(&root, G),
                 "test",
@@ -613,6 +615,7 @@ fn identity_record_cleanup_trust_lock_and_read_only_guards() {
         super::inspect_generation(
             G,
             "previous",
+            None,
             runtime.clone(),
             &lock_path,
             "test",

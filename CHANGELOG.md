@@ -24,6 +24,20 @@ names the old key and its replacement.
   and with Linux UIDs of 10000 or higher under `/run/user/<uid>/eon`. Existing
   independent windows stay reachable after upgrading. Older builds cannot find
   independent windows created by this build (`eon-mac-launch-kz4p.73`, EON-C23).
+
+- Action needed: EONW v52 uses typed IDs. Replace `session --id ID` with
+  `session ps-ID`. For switch, rename, close and event filters use `sN`,
+  a full `ps-` ID, or `name:NAME`. Window operands use `w-HEX`,
+  `w-g1-HEX` or the exact selector `w-default`. Replace old bare-hex Stop hints with the
+  typed ID from `eon window ls --json` to send the same Reserved Stop.
+  Session commands, events, Quit with a caller, reload and attach exit 4
+  for a live pre-v52 owner. Restart the window with the installed build
+  when ready. If its supervisor is dead, an old recorded launcher rejects
+  the delegated typed attach with exit 2 and `invalid Eon window ID "w-g1-..."`. Use
+  `"$old_eon" window attach "$bare_id"` with its old bare-hex ID.
+  A v52 or later owner can still take a single hop. Old bare selectors and
+  `--id` also exit 2 when routed to this CLI (`eon-tlam2.2`).
+
 - If Eon Desktop cannot start while recovering a window, its existing
   terminals and Scrollback snapshots survive. Reopening the window after
   fixing the launch failure recovers the same terminals (`eon-15jvy`).
