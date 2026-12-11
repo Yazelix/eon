@@ -333,7 +333,8 @@ fn an_imported_window_exports_the_checkpoint_it_was_imported_from() {
             OsString::from("-c"),
             OsString::from_vec(b"printf '\xff'".to_vec()),
         ];
-        window.state.initial_child = initial_child.clone();
+        window.state.initial_child =
+            crate::supervisor::InitialPane::restored(initial_child.clone(), false, true);
         let (mut exported, lifetime) = exported_window(window, Some(registry));
         let registry = registry_tree(&lifetime);
 
@@ -342,7 +343,7 @@ fn an_imported_window_exports_the_checkpoint_it_was_imported_from() {
         assert!(state.registry_worker.as_ref().unwrap().is_idle());
         assert!(state.registry_pending.is_none());
         assert_eq!(state.started_at, 1_763_590_000_000);
-        assert_eq!(state.initial_child, initial_child);
+        assert_eq!(state.initial_child.command, initial_child);
         assert_eq!(state.initial_status, Some(130));
         let (original, update) = decode(&exported.bytes, &exported.scope).unwrap();
         assert_eq!(state.created_build, original.header.created_build);
@@ -952,6 +953,107 @@ fn a_failing_real_terminal_test_leaves_no_host() {
     drop(row);
 }
 
+/// On every platform, an imported picker window with no command keeps its first pane pending.
+#[test]
+fn an_imported_picker_window_keeps_its_first_pane_pending() {
+    use crate::supervisor::InitialPane;
+    let (mut window, registry) = source_window(source_b());
+    window.state.initial_child = InitialPane::pending(Vec::new());
+    window.state.initial_status = None;
+    let (mut exported, lifetime) = exported_window(window, Some(registry));
+    let state = exported.imported(&lifetime);
+    assert!(state.workspaces.as_ref().unwrap().initial_tab_pending());
+    assert_eq!(state.initial_child, InitialPane::pending(Vec::new()));
+}
+
+#[cfg(target_os = "linux")]
+fn pending_picker_export(
+    source: Source,
+    initial_child: crate::supervisor::InitialPane,
+    shell: &str,
+) -> (
+    Hosts,
+    PathBuf,
+    eon_workspace_protocol::v51::PopupTarget,
+    Exported,
+    Lifetime,
+) {
+    use crate::sessions::{mark_pending_pair, tests::leased_orbit_at};
+
+    let registry = source.registry.clone();
+    let number: usize = source.set.pairs().next().unwrap().0[9..].parse().unwrap();
+    let pair = leased_orbit_at(&source.runtime, number, "exec cat", Duration::from_secs(15));
+    let mut hosts = Hosts::default();
+    hosts.track(std::slice::from_ref(&pair));
+    mark_pending_pair(&pair.endpoint).unwrap();
+    let pair_endpoint = pair.endpoint.clone();
+    let (root, runtime) = (source.root.clone(), source.runtime.clone());
+    let mut window = windowed(source.set, vec![pair], Vec::new(), root, runtime.clone());
+    window.state.scrollback = Snapshots::new(&runtime);
+    (window.state.initial_child, window.state.initial_status) = (initial_child, None);
+    let tab = snapshot(&window.state)
+        .tabs
+        .into_iter()
+        .find(|t| t.pending)
+        .unwrap();
+    let pick = eon_workspace_protocol::v51::PopupTarget {
+        tab: tab.id,
+        instance: tab.popups[0].id.clone(),
+    };
+    let (exported, mut lifetime) = exported_window(window, Some(registry));
+    lifetime.inputs.orbit = std::env::var_os("ORBIT_BIN").unwrap().into();
+    lifetime.inputs.defaults.shell.command = ["sh".into(), "-c".into(), shell.into()].into();
+    (hosts, pair_endpoint, pick, exported, lifetime)
+}
+
+/// A window imported while its picker is pending, with no command, keeps its
+/// first pane pending: picked past a held terminal-1, that pane refuses an
+/// Update while it runs and its exit status is the window's (EON-C15).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_picker_completed_after_import_past_a_held_terminal_1_owns_the_exit_status() {
+    let source = source_b();
+    let (go, runtime) = (source.root.join("go"), source.runtime.clone());
+    let script = format!("until [ -e {go:?} ]; do sleep 0.02; done; exit 7");
+    let (mut hosts, _, pick, mut exported, lifetime) = pending_picker_export(
+        source,
+        crate::supervisor::InitialPane::pending(Vec::new()),
+        &script,
+    );
+    let mut state = exported.imported(&lifetime);
+    fs::write(
+        terminal_endpoint(&runtime, 1).with_extension("sock.record"),
+        b"",
+    )
+    .unwrap();
+    dispatch(&mut state, &lifetime, "pick", Action::DismissPopup(pick));
+    hosts.track(&state.sessions);
+    assert!(!state.workspaces.as_ref().unwrap().initial_tab_pending());
+    let first = state.sessions.last().unwrap().id.clone();
+    assert!(
+        first != "terminal-1" && state.initial_child.is(&first),
+        "{first}"
+    );
+    let what = "the initial pane is running past terminal-1, which the checkpoint does not carry; close it or retry after it exits";
+    assert_eq!(
+        state
+            .export(&lifetime.root, Instant::now(), BOOT)
+            .map(|_| ()),
+        Err(Error::Unsettled(what))
+    );
+    fs::write(&go, b"").unwrap();
+    wait_until(
+        &format!("{first} never ended"),
+        Duration::from_secs(30),
+        || {
+            crate::supervisor::reap_finished_sessions(&mut state, &lifetime.inputs, &lifetime.root);
+            state.initial_status.is_some()
+        },
+    );
+    assert!(state.initial_status == Some(7) && !state.initial_child.is(&first));
+    crate::sessions::stop_managed_sessions(&mut state.sessions, Duration::from_secs(10)).unwrap();
+}
+
 /// A pending window imported in place completes its picker exactly once
 /// (C04): the dismissal starts the reserved `terminal-1` with the saved
 /// initial command in the next saved pane, settles the pair once, and later
@@ -962,44 +1064,22 @@ fn a_failing_real_terminal_test_leaves_no_host() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_pending_picker_completes_once_after_import_and_requests_stay_deduplicated() {
-    use crate::sessions::{
-        mark_pending_pair, pending_pair_marker, stop_managed_sessions, tests::leased_orbit_at,
-    };
-    use eon_workspace_protocol::v51::PopupTarget;
+    use crate::sessions::{pending_pair_marker, stop_managed_sessions};
 
     let mut source = source_b();
     source.advance_ids(10);
-    let registry = source.registry.clone();
-    let number: usize = source.set.pairs().next().unwrap().0["terminal-".len()..]
-        .parse()
-        .unwrap();
-    let pair = leased_orbit_at(&source.runtime, number, "exec cat", Duration::from_secs(15));
-    let mut hosts = Hosts::default();
-    hosts.track(std::slice::from_ref(&pair));
-    mark_pending_pair(&pair.endpoint).unwrap();
-    let marker = pending_pair_marker(&pair.endpoint);
-    let sentinel = source.root.join("picked");
+    let pair_id = source.set.pairs().next().unwrap().0.to_owned();
+    let (sentinel, runtime) = (source.root.join("picked"), source.runtime.clone());
     let command = format!(
         "printf picked > {0}.tmp && mv {0}.tmp {0}; exec cat",
         sentinel.display()
     );
-    let (root, runtime) = (source.root.clone(), source.runtime.clone());
-    let mut window = windowed(source.set, vec![pair], Vec::new(), root, runtime.clone());
-    window.state.scrollback = Snapshots::new(&runtime);
-    window.state.initial_child = ["sh", "-c", &command].map(OsString::from).to_vec();
-    window.state.initial_status = None;
-    let pending = snapshot(&window.state)
-        .tabs
-        .into_iter()
-        .find(|tab| tab.pending)
-        .unwrap();
-    let pick = PopupTarget {
-        tab: pending.id.clone(),
-        instance: pending.popups[0].id.clone(),
-    };
-    let (mut exported, mut lifetime) = exported_window(window, Some(registry));
-    lifetime.inputs.orbit = std::env::var_os("ORBIT_BIN").unwrap().into();
-    lifetime.inputs.defaults.shell.command = ["sh", "-c", "exec cat"].map(String::from).into();
+    let initial = crate::supervisor::InitialPane::pending(
+        ["sh", "-c", &command].map(OsString::from).to_vec(),
+    );
+    let (mut hosts, pair_endpoint, pick, mut exported, lifetime) =
+        pending_picker_export(source, initial, "exec cat");
+    let marker = pending_pair_marker(&pair_endpoint);
     let saved = decode(&exported.bytes, &exported.scope)
         .unwrap()
         .1
@@ -1007,6 +1087,7 @@ fn a_pending_picker_completes_once_after_import_and_requests_stay_deduplicated()
     let mut state = exported.imported(&lifetime);
 
     let settled = crate::supervisor::tests::SETTLED_PAIRS.with(std::cell::Cell::get);
+    let pending_tab = pick.tab.clone();
     dispatch(&mut state, &lifetime, "pick", Action::DismissPopup(pick));
     hosts.track(&state.sessions);
     let what = "terminal-1 never ran the initial command";
@@ -1015,15 +1096,16 @@ fn a_pending_picker_completes_once_after_import_and_requests_stay_deduplicated()
     let settled = crate::supervisor::tests::SETTLED_PAIRS.with(std::cell::Cell::get) - settled;
     assert_eq!(settled, 1);
     assert!(!marker.exists());
-    assert!(state.initial_child.is_empty());
+    assert!(state.initial_child.command.is_empty());
     let terminals: Vec<_> = state.sessions.iter().map(|row| row.id.as_str()).collect();
-    assert_eq!(
-        terminals,
-        [format!("terminal-{number}"), "terminal-1".into()]
-    );
+    assert_eq!(terminals, [pair_id.as_str(), "terminal-1"]);
     assert_eq!(state.sessions[1].endpoint, terminal_endpoint(&runtime, 1));
     let picked = snapshot(&state);
-    let tab = picked.tabs.iter().find(|tab| tab.id == pending.id).unwrap();
+    let tab = picked
+        .tabs
+        .iter()
+        .find(|tab| tab.id == pending_tab)
+        .unwrap();
     assert!(!tab.pending);
     assert_eq!(tab.popups.len(), 1);
     assert_eq!(tab.columns[0].panes[0].session, "terminal-1");

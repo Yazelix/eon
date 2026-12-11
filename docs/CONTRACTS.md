@@ -3511,6 +3511,10 @@ popup or automatic tutorial launch.
     cleanup. A live detach notice or an accepted action from it also refuses
     Commit. A detached Linux window with a resident notice can be updated after
     the notice is dismissed or otherwise settled and its actions are handled.
+    Commit also refuses while the window's initial pane runs past `terminal-1`
+    because the checkpoint does not carry its terminal ID; the refusal explains
+    why and tells the user to close that pane or retry after it exits
+    (carrying it in the checkpoint is tracked under `eon-w189p`).
     The current Runtime retains outstanding work on refusal. Connections still
     in the listener's backlog stay queued for its owner, which checks their
     EONW before dispatch. Existing Orbit hosts and their programs continue
@@ -4309,9 +4313,22 @@ popup or automatic tutorial launch.
     cleanup cannot be confirmed after marking, Eon retains the exact Child
     handle and claim outside workspace topology, sends no fallback signal,
     and reaps the child when it exits even if its record has disappeared.
-    Retained children keep their supervisor, control endpoint and lifecycle
-    lock alive, including an initial startup failure and an empty tracked
-    topology. After a bootstrap failure, the supervisor exits with its initial
+    After the exact child is reaped, each supervisor turn retries removing
+    that launch's own residue: its claim inode, or a record that still names
+    that terminal, run, generation and endpoint and whose recorded process is
+    absent, or ended with the recorded start time, together with that
+    record's dead endpoints. A record naming anything else is never removed.
+    While a terminal number's launch record, endpoint or management endpoint
+    remains, new panes and popups take the next number without them; while
+    any of terminal-1's remains, the first pane takes that next number too.
+    Only unreaped retained children keep the supervisor alive and hold Stop;
+    a reaped start whose cleanup has not succeeded does neither, and its
+    residue follows the dead-residue rule below, except that an unreadable or
+    still-locked launch claim left on disk still fails Stop's bounded
+    generation discovery until it is unlocked or removed.
+    Unreaped retained children keep their supervisor, control endpoint and
+    lifecycle lock alive, including an initial startup failure and an empty
+    tracked topology. After a bootstrap failure, the supervisor exits with its initial
     failure status once its children finish and retained children are reaped.
     A failed Stop still requires explicit retry. Stop cannot succeed while a
     retained child remains unreaped; a missing record never grants fallback
@@ -4412,7 +4429,17 @@ popup or automatic tutorial launch.
     `discovery_reaps_untracked_ended_children_before_removing_records`);
     self-stop and lease anomalies, `eon-wt6l`
     (`an_orbit_stopped_by_a_signal_ends_only_its_terminal`,
-    `an_undecodable_or_unsolicited_result_ends_only_its_request`).
+    `an_undecodable_or_unsolicited_result_ends_only_its_request`); retained
+    failed starts, `eon-4bban`
+    (`a_terminal_number_its_launch_holds_is_skipped`,
+    `a_reaped_retained_start_retires_only_its_own_residue`,
+    `a_failed_retained_cleanup_is_retried_without_waiting_again`,
+    `retained_starts_keep_an_empty_owner_alive_and_make_stop_retryable`,
+    `the_initial_command_follows_the_first_pane_past_a_held_terminal_1`,
+    `closing_the_initial_pane_ends_it_without_a_status`,
+    `a_pending_first_pane_past_a_held_terminal_1_owns_the_exit_status`,
+    `an_imported_picker_window_keeps_its_first_pane_pending`,
+    `a_picker_completed_after_import_past_a_held_terminal_1_owns_the_exit_status`).
     Current Files-pair checks cover pending and committed recovery,
     recovery after failed rollback, and Stop for a late-ready pair.
     Installed checklist items 2 and 12. Installed upgrade between two

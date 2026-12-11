@@ -5138,20 +5138,23 @@ fn initial_command_survives_only_a_retryable_start_on_its_own_tab() {
                 fs::remove_file(&gate).unwrap();
             }
             "pick" | "failed-dismiss" => {
-                let record = artifact_path(&initial, ".record");
+                let orbit = window.root.join("orbit");
                 if row == "failed-dismiss" {
                     fs::write(&window.fail_stop_once, "terminal-2").unwrap();
                 }
-                fs::write(&record, "").unwrap();
+                fs::set_permissions(&orbit, fs::Permissions::from_mode(0o600)).unwrap();
                 let failed = window.eon(if row == "pick" { &first_pick } else { &hide });
-                fs::remove_file(&record).unwrap();
+                fs::set_permissions(&orbit, fs::Permissions::from_mode(0o700)).unwrap();
                 let error = String::from_utf8_lossy(&failed.stderr);
+                assert!(!failed.status.success(), "{row}: {failed:?}");
                 assert!(
-                    error.contains(&format!(
-                        "terminal Ready claim: cannot create {}",
-                        record.display()
-                    )),
+                    error.contains("cannot launch terminal:")
+                        && error.contains("command was not started; safe to retry"),
                     "{row}: {error}"
+                );
+                assert!(
+                    !artifact_path(&initial, ".record").exists(),
+                    "{row}: claim left behind"
                 );
             }
             "close" => run(&["tab", "close", "t1", "--yes"]),

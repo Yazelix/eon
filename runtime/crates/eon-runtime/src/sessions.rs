@@ -553,6 +553,23 @@ pub(super) fn launch_record_remains(endpoint: &Path) -> bool {
     fs::symlink_metadata(artifact_path(endpoint, ".record")).is_ok()
 }
 
+/// Whether a launch at `endpoint` still holds its terminal number: its
+/// management record, presentation endpoint or management endpoint remains.
+/// A retained start's Orbit keeps its sockets even without a record.
+pub(super) fn launch_holds_number(endpoint: &Path) -> io::Result<bool> {
+    for path in [
+        artifact_path(endpoint, ".record"),
+        endpoint.to_path_buf(),
+        artifact_path(endpoint, ".management"),
+    ] {
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            result => return result.map(|_| true),
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn settle_pending_pair(endpoint: &Path) -> Result<(), String> {
     let marker = pending_pair_marker(endpoint);
     match fs::remove_file(&marker) {
@@ -2141,25 +2158,62 @@ pub(crate) fn terminal_session(identity: &str) -> Option<&str> {
         .filter(|session| !session.is_empty())
 }
 
+/// One failed start retained outside workspace topology with its exact child
+/// and claim until its launch's own residue is gone (EON-C15).
+pub(super) struct FailedStart {
+    child: Child,
+    claim: ReadyClaim,
+    terminal: String,
+    run_id: String,
+    generation: String,
+    socket: PathBuf,
+    /// Set once the child was reaped, here or elsewhere (`ECHILD`). `try_wait`
+    /// is never called again: a reused PID could name another child.
+    exited: bool,
+}
+
 /// Failed starts stay outside workspace topology but retain their exact child and claim.
 #[derive(Default)]
-pub(super) struct FailedStarts(Vec<(Child, ReadyClaim)>);
+pub(super) struct FailedStarts(Vec<FailedStart>);
 
 impl FailedStarts {
     /// Retains `child` as a failed start whose Ready claim is `record`.
     #[cfg(test)]
     pub(super) fn retained(child: Child, record: &Path) -> Self {
-        Self(vec![(child, ReadyClaim::create(record).unwrap())])
+        Self(vec![FailedStart {
+            child,
+            claim: ReadyClaim::create(record).unwrap(),
+            terminal: "terminal-1".into(),
+            run_id: "retained".into(),
+            generation: "g1-00000000000000000000000000000001".into(),
+            socket: record.with_extension(""),
+            exited: false,
+        }])
     }
 
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    /// Refuses a start once the window's `tracked` terminals and its retained
+    /// starts reach its terminal limit, so Stop's discovery reads every record.
+    pub(super) fn admit(&self, tracked: usize) -> Result<(), String> {
+        let retained = self.0.len();
+        (tracked + retained < MAX_SESSIONS).then_some(()).ok_or_else(|| {
+            format!("capacity: the window holds {tracked} terminals and {retained} retained failed starts, its {MAX_SESSIONS}-terminal limit; command was not started")
+        })
+    }
+
+    /// Whether a retained child is still unreaped; only those keep the
+    /// supervisor alive and hold Stop (EON-C15).
+    pub(super) fn running(&self) -> bool {
+        self.0.iter().any(|start| !start.exited)
+    }
+
     pub(super) fn finish(&mut self, deadline: Instant, log: &DiagnosticLog) -> Result<(), String> {
         loop {
             self.reap(log);
-            if self.is_empty() {
+            if !self.running() {
                 return Ok(());
             }
             if Instant::now() >= deadline {
@@ -2169,18 +2223,35 @@ impl FailedStarts {
         }
     }
 
+    /// Reaps exited children, then retries removing each reaped launch's own
+    /// residue, keeping the start (and so its terminal number) until it is gone.
     pub(super) fn reap(&mut self, log: &DiagnosticLog) {
-        self.0.retain_mut(|(child, _claim)| match child.try_wait() {
-            Ok(Some(_)) => false,
-            Ok(None) => true,
-            // Canonical Stop/discovery may already have reaped this child.
-            Err(error) if error.raw_os_error() == Some(libc::ECHILD) => false,
-            Err(error) => {
-                log.note_once(&format!(
-                    "cannot reap failed terminal start {}: {error}",
-                    child.id()
-                ));
-                true
+        self.0.retain_mut(|start| {
+            if !start.exited {
+                match start.child.try_wait() {
+                    Ok(Some(_)) => start.exited = true,
+                    // Canonical Stop/discovery may already have reaped this child.
+                    Err(e) if e.raw_os_error() == Some(libc::ECHILD) => start.exited = true,
+                    Ok(None) => return true,
+                    Err(e) => {
+                        log.note_once(&format!(
+                            "cannot reap failed terminal start {}: {e}",
+                            start.child.id()
+                        ));
+                        return true;
+                    }
+                }
+            }
+            let launch = (&*start.run_id, &*start.generation, &*start.socket);
+            match retire_exited_start(&start.claim, launch, start.child.id()) {
+                Ok(()) => false,
+                Err(error) => {
+                    log.note_once(&format!(
+                        "retained failed start {} (run {}) keeps its terminal number; Eon retries its cleanup each turn: {error}",
+                        start.terminal, start.run_id
+                    ));
+                    true
+                }
             }
         });
     }
@@ -2258,9 +2329,14 @@ pub(super) fn start_orbit(
             (Stdio::null(), None)
         });
     orbit_command.stderr(orbit_stderr);
-    let claim = ReadyClaim::create(&record_path).map_err(|error| format!(
-        "{error}; command was not started by this request; resolve the launch record before retrying"
-    ))?;
+    let claim = ReadyClaim::create(&record_path).map_err(|error| {
+        let tail = if launch_record_remains(socket) {
+            "; a new terminal takes another number while this launch record remains"
+        } else {
+            ""
+        };
+        format!("{error}; command was not started by this request{tail}")
+    })?;
     let spawned = orbit_command.spawn();
     // Only Orbit should retain the log's open file description and liveness lock.
     drop(orbit_command);
@@ -2272,7 +2348,7 @@ pub(super) fn start_orbit(
                     "cannot launch terminal: {error}; command was not started; safe to retry after correcting the launch failure"
                 ),
                 Err(cleanup_error) => format!(
-                    "cannot launch terminal: {error}; cannot roll back terminal: {cleanup_error}; command was not started; resolve the launch record before retrying"
+                    "cannot launch terminal: {error}; cannot roll back terminal: {cleanup_error}; command was not started; a new terminal takes another number while this launch record remains"
                 ),
             }.into());
         }
@@ -2416,9 +2492,17 @@ pub(super) fn start_orbit(
                     "{error}; startup rolled back; command may have run; retry only if replaying it is safe"
                 ),
                 Err(stop_error) => {
-                    failed_starts.0.push((orbit, claim));
+                    failed_starts.0.push(FailedStart {
+                        child: orbit,
+                        claim,
+                        terminal: session_id.into(),
+                        run_id,
+                        generation: component_generation.into(),
+                        socket: socket.into(),
+                        exited: false,
+                    });
                     format!(
-                        "{error}; cannot roll back terminal: {stop_error}; cleanup unconfirmed; do not retry until the retained run ends; command may have run"
+                        "{error}; cannot roll back terminal: {stop_error}; cleanup unconfirmed; Eon keeps {session_id}'s launch and retries its cleanup after it exits, and a new terminal takes another number; command may have run"
                     )
                 }
             };
@@ -2460,7 +2544,7 @@ fn rollback_unleased_orbit(
     // won, no other publisher holds it either, so a claim that still holds
     // the path, marked or not, is this launch's own dead residue.
     if exited && claim_error.is_none() && claim.retains_path()? {
-        return cleanup_record(&claim.path, claim.object);
+        return retire_exited_start(claim, launch, orbit.id());
     }
     let RecordSnapshot { object, record } =
         read_management_record(&claim.path)?.ok_or_else(|| {
@@ -2494,8 +2578,7 @@ fn rollback_unleased_orbit(
             operation_timeout(deadline, "terminal exit after its final record")?;
             wait(poll_step(deadline));
         }
-        remove_dead_endpoints(&identity)?;
-        return cleanup_record(&claim.path, object);
+        return retire_exited_start(claim, launch, orbit.id());
     }
     let mut session = acquire_management(
         ManagedCandidate {
@@ -2511,6 +2594,50 @@ fn rollback_unleased_orbit(
     // Keep the Child in the caller on every failure; managed cleanup reaps its exact PID.
     let timeout = operation_timeout(deadline, "terminal rollback")?;
     stop_managed_sessions(std::slice::from_mut(&mut session), timeout).map(|_| ())
+}
+
+/// Removes an exited launch's own residue (EON-C15): its claim inode, or a
+/// record that still names this launch and an ended `pid`, with that record's
+/// dead endpoints. A record naming anything else stays.
+fn retire_exited_start(
+    claim: &ReadyClaim,
+    (run_id, component_generation, socket): (&str, &str, &Path),
+    pid: u32,
+) -> Result<(), String> {
+    if claim.retains_path()? {
+        claim.lock_for_rollback(Instant::now(), &mut |_| {})?;
+        return cleanup_record(&claim.path, claim.object);
+    }
+    let Some(RecordSnapshot { object, record }) = read_management_record(&claim.path)? else {
+        return Ok(());
+    };
+    let identity = match record {
+        ManagementRecord::Live(identity) => identity,
+        ManagementRecord::Tombstone(tombstone) => tombstone.identity,
+    };
+    let (_, endpoint) =
+        validate_management_identity(&identity, component_generation, Some(run_id), false)?;
+    if endpoint != socket || identity.process_id != pid {
+        return Err("terminal final record does not match its launch".into());
+    }
+    // This exact child was reaped, so its recorded process is gone even when
+    // the PID now names another one; only that same start still alive refutes it.
+    if platform::process(pid)?
+        .is_some_and(|process| process.start == identity.process_start && !process.ended)
+    {
+        return Err("terminal final record names a running process".into());
+    }
+    // An endpoint path now holding another inode is not this launch's: it
+    // stays, and keeps holding the number. Any other inspection error fails
+    // here and keeps the record for the next turn.
+    for endpoint in [&identity.presentation, &identity.management] {
+        let path = Path::new(OsStr::from_bytes(&endpoint.path));
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if object_identity(&metadata) != endpoint.object => {}
+            _ => remove_dead_endpoint(endpoint)?,
+        }
+    }
+    cleanup_record(&claim.path, object)
 }
 
 #[expect(clippy::too_many_arguments, reason = "launch and endpoint inputs")]
@@ -4153,73 +4280,33 @@ pub(crate) mod tests {
         let root = TempDir::private();
         let record = root.join("terminal-5.sock.record");
         for tombstone in [true, false] {
-            let claim = super::ReadyClaim::create(&record).unwrap();
             let mut orbit = Command::new("true").spawn().unwrap();
-            let pid = orbit.id();
-            // Orbit's endpoints, left behind as if it ended before removing them.
-            let endpoint = |name: &str| {
-                let path = root.join(name);
-                drop(UnixListener::bind(&path).unwrap());
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-                let object = super::object_identity(&fs::symlink_metadata(&path).unwrap());
-                (path, object)
-            };
-            let (presentation, presentation_object) = endpoint("terminal-5.sock");
-            let (management_path, management_object) = endpoint("terminal-5.sock.management");
-            let identity = LiveIdentity {
-                session_id: "terminal-5".into(),
-                run_id: format!("run-{pid}"),
-                component_generation: "g1-00000000000000000000000000000001".into(),
-                record_generation: management::RECORD_GENERATION,
-                management_generation: management::VERSION,
-                process_id: pid,
-                process_start: 1,
-                uid: super::effective_uid(),
-                presentation: EndpointIdentity {
-                    path: presentation.as_os_str().as_bytes().to_vec(),
-                    object: presentation_object,
-                },
-                management: EndpointIdentity {
-                    path: management_path.as_os_str().as_bytes().to_vec(),
-                    object: management_object,
-                },
-            };
             if !tombstone {
                 // Orbit itself ended after Ready; Eon has already observed it.
                 orbit.wait().unwrap();
             }
-            let value = if tombstone {
-                ManagementRecord::Tombstone(Tombstone {
-                    identity,
-                    reason: TerminationReason::NaturalExit,
-                    outcome: ProcessOutcome::ExitCode(7),
-                })
-            } else {
-                ManagementRecord::Live(identity)
-            };
-            // Orbit atomically replaces the empty claim with its record.
-            let published = root.join("published");
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&published)
-                .unwrap()
-                .write_all(&management::encode_record(&value).unwrap())
-                .unwrap();
-            fs::rename(&published, &record).unwrap();
-
-            let launch = (format!("run-{pid}"), presentation.clone());
+            let super::FailedStart {
+                child: mut orbit,
+                claim,
+                ..
+            } = published_start(&root, orbit, tombstone, |_| {});
+            let pid = orbit.id();
             super::rollback_unleased_orbit(
                 &mut orbit,
                 &claim,
-                (&launch.0, "g1-00000000000000000000000000000001", &launch.1),
+                (
+                    "run-5",
+                    "g1-00000000000000000000000000000001",
+                    &root.join("terminal-5.sock"),
+                ),
                 Duration::from_secs(2),
                 &mut super::sleep_until,
             )
             .unwrap();
             assert!(
-                !record.exists() && !presentation.exists() && !management_path.exists(),
+                !record.exists()
+                    && !root.join("terminal-5.sock").exists()
+                    && !root.join("terminal-5.sock.management").exists(),
                 "rollback left residue (tombstone: {tombstone})"
             );
             assert!(
@@ -4979,54 +5066,339 @@ pub(crate) mod tests {
 
     pub(crate) fn retained_start(
         root: &Path,
-    ) -> (super::FailedStarts, std::process::ChildStdin, u32) {
+        locked: bool,
+    ) -> (
+        super::FailedStarts,
+        std::process::ChildStdin,
+        u32,
+        Option<fs::File>,
+    ) {
         fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
         let record = root.join("orbit.sock.record");
         let claim = super::ReadyClaim::create(&record).unwrap();
         (&claim.file).write_all(b"1").unwrap();
+        let hold = locked.then(|| fs::File::open(&record).unwrap());
+        if let Some(lock) = &hold {
+            lock.try_lock().unwrap();
+        }
         let mut child = Command::new("sh")
             .args(["-c", "read line"])
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
-        let input = child.stdin.take().unwrap();
-        let pid = child.id();
+        let (input, pid) = (child.stdin.take().unwrap(), child.id());
+        let launch = (
+            "marked",
+            "g1-00000000000000000000000000000001",
+            root.join("orbit.sock"),
+        );
         let failure = super::rollback_unleased_orbit(
             &mut child,
             &claim,
-            (
-                "marked",
-                "g1-00000000000000000000000000000001",
-                &root.join("orbit.sock"),
-            ),
+            (launch.0, launch.1, &launch.2),
             Duration::from_millis(10),
             &mut super::sleep_until,
         )
         .unwrap_err();
-        assert!(failure.contains("invalid terminal record"), "{failure}");
+        let expected = "invalid terminal record";
+        assert!(failure.contains(expected), "{failure}");
         assert!(
             child.try_wait().unwrap().is_none(),
             "rollback signalled a marked child"
         );
-        let failed = super::FailedStarts(vec![(child, claim)]);
-        fs::remove_file(&record).unwrap();
-        (failed, input, pid)
+        let mut start = failed_start(child, claim, root, "marked");
+        (start.terminal, start.socket) = ("terminal-1".into(), launch.2);
+        if !locked {
+            fs::remove_file(&record).unwrap();
+        }
+        (super::FailedStarts(vec![start]), input, pid, hold)
+    }
+
+    fn wait_reaped(failed: &mut super::FailedStarts, log: &DiagnosticLog) {
+        wait_until(
+            "retained child was not reaped",
+            SESSION_CLEANUP_TIMEOUT,
+            || {
+                failed.reap(log);
+                !failed.running()
+            },
+        );
+    }
+
+    fn untracked_count(root: &Path) -> Result<usize, String> {
+        let g = "g1-00000000000000000000000000000001";
+        let t = Instant::now() + SESSION_CLEANUP_TIMEOUT;
+        super::discover_untracked_runs(root, super::LaunchMode::Workspace, g, &[], t, |_| {
+            panic!("unpublished start reached endpoint check")
+        })
+        .map(|runs| runs.len())
+    }
+
+    fn failed_start(
+        child: Child,
+        claim: super::ReadyClaim,
+        root: &Path,
+        run: &str,
+    ) -> super::FailedStart {
+        super::FailedStart {
+            child,
+            claim,
+            terminal: "terminal-5".into(),
+            run_id: run.into(),
+            generation: "g1-00000000000000000000000000000001".into(),
+            socket: root.join("terminal-5.sock"),
+            exited: false,
+        }
+    }
+
+    /// A retained start of terminal-5 by `orbit`, whose record `edit` may
+    /// make name another launch or process, with its endpoints bound.
+    fn published_start(
+        root: &Path,
+        orbit: Child,
+        tombstone: bool,
+        edit: impl FnOnce(&mut LiveIdentity),
+    ) -> super::FailedStart {
+        let record = root.join("terminal-5.sock.record");
+        let claim = super::ReadyClaim::create(&record).unwrap();
+        let endpoint = |name: &str| {
+            let path = root.join(name);
+            drop(UnixListener::bind(&path).unwrap());
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            EndpointIdentity {
+                object: super::object_identity(&fs::symlink_metadata(&path).unwrap()),
+                path: path.as_os_str().as_bytes().to_vec(),
+            }
+        };
+        let mut identity = LiveIdentity {
+            session_id: "terminal-5".into(),
+            run_id: "run-5".into(),
+            component_generation: "g1-00000000000000000000000000000001".into(),
+            record_generation: management::RECORD_GENERATION,
+            management_generation: management::VERSION,
+            process_id: orbit.id(),
+            process_start: 1,
+            uid: super::effective_uid(),
+            presentation: endpoint("terminal-5.sock"),
+            management: endpoint("terminal-5.sock.management"),
+        };
+        edit(&mut identity);
+        let value = if tombstone {
+            ManagementRecord::Tombstone(Tombstone {
+                identity,
+                reason: TerminationReason::NaturalExit,
+                outcome: ProcessOutcome::ExitCode(0),
+            })
+        } else {
+            ManagementRecord::Live(identity)
+        };
+        let published = root.join("published");
+        super::private_file::create(&published)
+            .unwrap()
+            .write_all(&management::encode_record(&value).unwrap())
+            .unwrap();
+        fs::rename(&published, &record).unwrap();
+        failed_start(orbit, claim, root, "run-5")
+    }
+
+    /// Once a retained start's exact child is reaped, its own record and
+    /// endpoints go and its number is creatable again, also when its PID now
+    /// names another process; a record naming another run or the same running
+    /// process stays, keeping the start (EON-C15, eon-4bban).
+    #[test]
+    fn a_reaped_retained_start_retires_only_its_own_residue() {
+        let start_of = |pid| crate::platform::process(pid).unwrap().unwrap().start;
+        type Edit = fn(&mut LiveIdentity, u64);
+        let rows: [(&str, bool, Edit, bool); 4] = [
+            ("live record", false, |_, _| {}, true),
+            ("other run", false, |id, _| id.run_id = "x".into(), false),
+            // The PID now names another process: a different start time.
+            ("reused pid", true, |id, _| id.process_start = 1, true),
+            ("running", true, |id, at| id.process_start = at, false),
+        ];
+        for (row, running, edit, retired) in rows {
+            let root = TempDir::private();
+            let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
+            let sibling = [
+                root.join("terminal-6.sock"),
+                root.join("terminal-6.sock.record"),
+            ];
+            for path in &sibling {
+                fs::write(path, b"").unwrap();
+            }
+            let orbit = Command::new(if running { "sleep" } else { "true" })
+                .args(running.then_some("300"))
+                .spawn()
+                .unwrap();
+            let (pid, began) = (orbit.id(), if running { start_of(orbit.id()) } else { 0 });
+            let mut start = published_start(&root, orbit, false, |id| edit(id, began));
+            // A running process is treated as reaped elsewhere (`ECHILD`).
+            start.exited = running;
+            let mut failed = super::FailedStarts(vec![start]);
+            let record = root.join("terminal-5.sock.record");
+            wait_reaped(&mut failed, &log);
+            failed.reap(&log);
+            assert_eq!(
+                (
+                    failed.is_empty(),
+                    !record.exists(),
+                    !root.join("terminal-5.sock").exists()
+                ),
+                (retired, retired, retired),
+                "{row}"
+            );
+            assert!(
+                sibling.iter().all(|p| p.exists()) && !failed.running(),
+                "{row}"
+            );
+            if retired {
+                drop(super::ReadyClaim::create(&record).unwrap());
+            }
+            if running {
+                let pid = Pid::from_raw(pid.cast_signed()).unwrap();
+                kill_process(pid, Signal::KILL).unwrap();
+                let w = rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty());
+                assert!(w.unwrap().is_some(), "{row}");
+            }
+        }
+        // Real ECHILD: reap_untracked_child reaps the exact child before FailedStarts::reap.
+        let root = TempDir::private();
+        let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
+        let mut orbit = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let (input, began) = (orbit.stdin.take().unwrap(), start_of(orbit.id()));
+        let start = published_start(&root, orbit, false, |id| id.process_start = began);
+        drop(input);
+        let record = root.join("terminal-5.sock.record");
+        let ManagementRecord::Live(id) = super::read_management_record(&record)
+            .unwrap()
+            .unwrap()
+            .record
+        else {
+            panic!();
+        };
+        let reaped = super::reap_untracked_child(&id, Instant::now() + SESSION_CLEANUP_TIMEOUT);
+        assert!(matches!(reaped, Ok(Some(ProcessOutcome::ExitCode(0)))));
+        let mut failed = super::FailedStarts(vec![start]);
+        failed.reap(&log);
+        assert!(failed.is_empty() && !failed.running() && !record.exists());
+    }
+
+    /// A foreign inode at a reaped start's endpoint stays and keeps the number
+    /// while the start's own record goes; a cleanup that fails is retried each
+    /// turn until it succeeds; a reaped marked claim retires once its lock is
+    /// free (eon-8303b); and a reaped child is never waited for again.
+    #[test]
+    fn a_failed_retained_cleanup_is_retried_without_waiting_again() {
+        const GENERATION: &str = "g1-00000000000000000000000000000001";
+        let root = TempDir::private();
+        let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
+        let reaped = |start: &mut super::FailedStart| {
+            start.child.wait().unwrap();
+            start.exited = true;
+        };
+        let (presentation, record) = (
+            root.join("terminal-5.sock"),
+            root.join("terminal-5.sock.record"),
+        );
+        let mut start =
+            published_start(&root, Command::new("true").spawn().unwrap(), false, |_| {});
+        reaped(&mut start);
+        // An endpoint Orbit already removed is simply gone.
+        fs::remove_file(root.join("terminal-5.sock.management")).unwrap();
+        // Keep the original linked while binding, so its inode is not reused.
+        fs::rename(&presentation, root.join("original.sock")).unwrap();
+        drop(UnixListener::bind(&presentation).unwrap());
+        fs::remove_file(root.join("original.sock")).unwrap();
+        let mut failed = super::FailedStarts(vec![start]);
+        failed.reap(&log);
+        assert!(failed.is_empty() && !record.exists() && presentation.exists());
+        assert!(super::launch_holds_number(&presentation).unwrap());
+        fs::remove_file(&presentation).unwrap();
+
+        let mut start =
+            published_start(&root, Command::new("true").spawn().unwrap(), false, |_| {});
+        reaped(&mut start);
+        // An unreadable record keeps the start until it is readable again.
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o644)).unwrap();
+        let mut failed = super::FailedStarts(vec![start]);
+        assert!(failed.admit(super::MAX_SESSIONS - 2).is_ok());
+        let capacity = failed.admit(super::MAX_SESSIONS - 1).unwrap_err();
+        assert!(capacity.starts_with("capacity:"), "{capacity}");
+        for _ in 0..2 {
+            failed.reap(&log);
+            assert_eq!(failed.0.len(), 1);
+        }
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+        failed.reap(&log);
+        assert!(failed.is_empty() && !record.exists());
+
+        // Carried from eon-8303b: Orbit marks its claim, stalls past the start
+        // deadline and dies afterwards, or rollback cannot win the lock.
+        for locked in [false, true] {
+            let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+            let input = child.stdin.take().unwrap();
+            let claim = super::ReadyClaim::create(&record).unwrap();
+            (&claim.file).write_all(b"1").unwrap();
+            let other = locked.then(|| fs::File::open(&record).unwrap());
+            if let Some(lock) = &other {
+                lock.try_lock().unwrap();
+            }
+            let launch = ("marked", GENERATION, presentation.as_path());
+            let rb = super::rollback_unleased_orbit(
+                &mut child,
+                &claim,
+                launch,
+                Duration::ZERO,
+                &mut |_| {},
+            );
+            assert!(rb.is_err());
+            let mut failed = super::FailedStarts(vec![failed_start(child, claim, &root, "marked")]);
+            failed.reap(&log);
+            assert!(failed.running() && record.exists());
+            drop(input);
+            wait_reaped(&mut failed, &log);
+            if let Some(lock) = other {
+                assert!(!failed.is_empty() && record.exists());
+                drop(lock);
+                failed.reap(&log);
+            }
+            assert!(
+                failed.is_empty() && !record.exists() && untracked_count(&root) == Ok(0),
+                "locked={locked}"
+            );
+            drop(super::ReadyClaim::create(&record).unwrap());
+        }
+
+        // A child marked reaped is never waited for again: its zombie stays.
+        let zombie = Command::new("true").spawn().unwrap();
+        let pid = zombie.id();
+        let ended = || {
+            crate::platform::process(pid)
+                .unwrap()
+                .is_some_and(|p| p.ended)
+        };
+        wait_until("not a zombie", SESSION_CLEANUP_TIMEOUT, ended);
+        let mut start = published_start(&root, zombie, false, |id| id.run_id = "other".into());
+        start.exited = true;
+        let mut failed = super::FailedStarts(vec![start]);
+        failed.reap(&log);
+        assert!(
+            ended(),
+            "reap waited for a child it had already seen reaped"
+        );
+        failed.0.pop().unwrap().child.wait().unwrap();
     }
 
     #[test]
     fn a_marked_failed_start_keeps_its_child_until_reaped_even_without_a_record() {
         let root = TempDir::new();
-        let (mut failed, input, pid) = retained_start(&root);
+        let (mut failed, input, pid, _) = retained_start(&root, false);
         let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
         failed.reap(&log);
         assert_eq!(failed.0.len(), 1);
         drop(input);
-        let wait = Instant::now() + SESSION_CLEANUP_TIMEOUT;
-        while !failed.0.is_empty() {
-            assert!(Instant::now() < wait, "failed start was not reaped");
-            failed.reap(&log);
-            thread::sleep(Duration::from_millis(1));
-        }
+        wait_reaped(&mut failed, &log);
+        assert!(failed.is_empty());
         assert!(crate::platform::process(pid).unwrap().is_none());
     }
 
@@ -5057,19 +5429,11 @@ pub(crate) mod tests {
                 assert!(rollback.is_err() && record.exists(), "{rollback:?}");
                 continue;
             }
-            let mut failed = super::FailedStarts(vec![(orbit, claim)]);
+            let mut failed = super::FailedStarts(vec![failed_start(orbit, claim, &root, "marked")]);
             let log = DiagnosticLog::open_in(Ok(root.join("logs")), "g1-test", "eon");
             failed.reap(&log);
             assert!(failed.is_empty(), "an exited start stayed retained");
-            let discovered = super::discover_untracked_runs(
-                &root,
-                super::LaunchMode::Workspace,
-                GENERATION,
-                &[],
-                Instant::now() + SESSION_CLEANUP_TIMEOUT,
-                |_| panic!("an unpublished start reached its endpoint check"),
-            )
-            .map(|runs| runs.len());
+            let discovered = untracked_count(&root);
             let reused = super::ReadyClaim::create(&record).map(drop);
             assert_eq!((rollback, discovered, reused), (Ok(()), Ok(0), Ok(())));
         }
@@ -5345,7 +5709,7 @@ pub(crate) mod tests {
 
     /// Answers each next request on `peer` with one of `replies`, in order,
     /// from another thread, and returns the requests it read.
-    fn answer(
+    pub(crate) fn answer(
         peer: &UnixStream,
         replies: Vec<ManagementServerMessage>,
     ) -> thread::JoinHandle<Vec<ManagementClientMessage>> {

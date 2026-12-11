@@ -38,6 +38,8 @@ pub(crate) struct Session {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LaunchCommand {
     Pane,
+    /// A pane in the allocator's initial tab, eligible to run `eon run -- COMMAND`.
+    InitialPane,
     /// The tab's Files pair (EON-C18): `quick` starts it on quick search, and
     /// `pending` marks the pair of a pending tab until that tab commits.
     Files {
@@ -231,36 +233,56 @@ impl IdAllocator {
         tab_number(tab) == Some(self.limit - IDS_PER_SUPERVISOR)
     }
 
-    fn pane_session(&self, tab: &str) -> (usize, Session) {
-        let number = if self.first_reserved && self.is_initial_tab(tab) {
-            1
-        } else {
-            self.next_session
-        };
-        let session = Session {
-            id: format!("terminal-{number}"),
-            endpoint: terminal_endpoint(&self.runtime, number),
-        };
-        (number, session)
+    /// The next pane's terminal, past any number a launch still holds.
+    fn pane_session(&mut self, tab: &str) -> Result<(usize, Session), Failure> {
+        self.skip_held(self.is_initial_tab(tab))
     }
 
-    fn commit_pane_session(&mut self, number: usize) {
+    fn commit_pane_session(&mut self, number: usize, initial: bool) {
         if number == self.next_session {
             self.next_session += 1;
-        } else {
+        }
+        if initial {
             self.first_reserved = false;
         }
     }
 
     /// Skip terminal-1 so it stays available to the initial tab's first pane.
-    fn popup_session(&mut self) -> Session {
+    fn popup_session(&mut self) -> Result<Session, Failure> {
         if self.next_session == 1 {
             self.next_session = 2;
             self.first_reserved = true;
         }
-        Session {
-            id: format!("terminal-{}", self.next_session),
-            endpoint: terminal_endpoint(&self.runtime, self.next_session),
+        self.skip_held(false).map(|(_, session)| session)
+    }
+
+    /// Advances past every terminal number whose launch still holds it (EON-C15).
+    fn skip_held(&mut self, initial: bool) -> Result<(usize, Session), Failure> {
+        let mut first = initial && self.first_reserved;
+        loop {
+            let held = if first { 1 } else { self.next_session };
+            let endpoint = terminal_endpoint(&self.runtime, held);
+            // A launch that cannot be inspected fails this start, never the scan.
+            let inspect = |e| {
+                action_error(
+                    "terminal-start",
+                    format!("cannot inspect terminal-{held}'s launch: {e}"),
+                )
+            };
+            if !super::sessions::launch_holds_number(&endpoint).map_err(inspect)? {
+                let id = format!("terminal-{held}");
+                return Ok((held, Session { id, endpoint }));
+            }
+            if first {
+                first = false;
+            } else {
+                let full = || action_error("capacity", "session exhausted terminal identities");
+                self.next_session = self
+                    .next_session
+                    .checked_add(1)
+                    .filter(|&next| next != usize::MAX)
+                    .ok_or_else(full)?;
+            }
         }
     }
 }
@@ -291,15 +313,19 @@ pub(crate) struct WorkspaceSet {
 }
 
 impl WorkspaceSet {
-    pub(super) fn settle_initial_reservation(&mut self) -> bool {
-        let ids = &mut self.ids;
-        ids.first_reserved = ids.first_reserved
+    /// Whether the allocator's initial tab is still pending its first pane.
+    pub(crate) fn initial_tab_pending(&self) -> bool {
+        self.ids.first_reserved
             && self
                 .workspaces
                 .iter()
                 .flat_map(|workspace| &workspace.tabs)
-                .any(|tab| tab.pending && ids.is_initial_tab(&tab.id));
-        ids.first_reserved
+                .any(|tab| tab.pending && self.ids.is_initial_tab(&tab.id))
+    }
+
+    pub(super) fn settle_initial_reservation(&mut self) -> bool {
+        self.ids.first_reserved = self.initial_tab_pending();
+        self.ids.first_reserved
     }
 
     #[cfg(test)]
@@ -2588,7 +2614,7 @@ impl Workspace {
         Ok(Popup {
             id: format!("u{}", ids.next_popup),
             entry: definition.id.clone(),
-            session: ids.popup_session(),
+            session: ids.popup_session()?,
             launch_directory: self.tabs[tab_index].directory.clone(),
         })
     }
@@ -2984,7 +3010,14 @@ impl Workspace {
         if ids.next_session == usize::MAX {
             return Err("session exhausted pane or terminal identities".into());
         }
-        let (terminal_number, session) = ids.pane_session(&self.tabs[tab_index].id);
+        let tab = &self.tabs[tab_index].id;
+        let initial = ids.is_initial_tab(tab);
+        let command = if matches!(command, LaunchCommand::Pane) && initial {
+            LaunchCommand::InitialPane
+        } else {
+            command
+        };
+        let (terminal_number, session) = ids.pane_session(tab).map_err(|error| error.detail)?;
         let pane = Pane {
             pinned_name: None,
             tag: None,
@@ -2998,7 +3031,7 @@ impl Workspace {
             tab: None,
         })?;
         ids.next_pane += 1;
-        ids.commit_pane_session(terminal_number);
+        ids.commit_pane_session(terminal_number, initial);
         let tab = &mut self.tabs[tab_index];
         match tab.selected_column {
             Some(selected) if !new_column => {
@@ -4870,6 +4903,60 @@ pub(crate) mod tests {
     fn inspect() -> Action {
         Action::Workspace(WorkspaceAction::Inspect)
     }
+
+    /// A terminal number whose launch still holds it, by its record or its
+    /// sockets, is never handed out again (EON-C15, eon-4bban).
+    #[test]
+    fn a_terminal_number_its_launch_holds_is_skipped() {
+        let root = crate::test_support::TempDir::new();
+        const LAST: usize = usize::MAX - 1;
+        let rows = [
+            (true, 1, false, &[(1, ".record")][..], Some(2)),
+            (true, 3, true, &[(1, ".record")][..], Some(3)),
+            (true, 4, false, &[(4, "")][..], Some(5)),
+            (
+                true,
+                4,
+                false,
+                &[(4, ".management"), (5, ".record")][..],
+                Some(6),
+            ),
+            (true, 4, false, &[][..], Some(4)),
+            (false, 1, false, &[(2, ".record")][..], Some(3)),
+            (true, LAST, false, &[(LAST, ".record")][..], None),
+        ];
+        for (row, (pane, next, first_reserved, held, expected)) in rows.into_iter().enumerate() {
+            let runtime = root.join(row.to_string());
+            fs::create_dir(&runtime).unwrap();
+            for (n, s) in held {
+                let mut p = terminal_endpoint(&runtime, *n).into_os_string();
+                p.push(s);
+                fs::write(p, b"").unwrap();
+            }
+            let mut ids = IdAllocator::new(runtime, 0).unwrap();
+            (ids.next_session, ids.first_reserved) = (next, first_reserved);
+            let res = if pane {
+                ids.pane_session("t1").map(|(_, s)| s)
+            } else {
+                ids.popup_session()
+            };
+            match (res, expected) {
+                (Ok(s), Some(n)) => {
+                    assert_eq!(s.id, format!("terminal-{n}"), "row {row}");
+                    assert!(!(pane && first_reserved) || ids.first_reserved, "row {row}");
+                }
+                (Err(f), None) => assert_eq!(f.code, "capacity", "row {row}"),
+                (s, _) => panic!("row {row}: {s:?}"),
+            }
+        }
+        let file = root.join("file");
+        fs::write(&file, b"").unwrap();
+        let f = IdAllocator::new(file, 0)
+            .unwrap()
+            .pane_session("t1")
+            .unwrap_err();
+        assert!(f.code == "terminal-start" && f.detail.contains("cannot inspect"));
+    }
     use eon_workspace_protocol::v51::{ALT, PopupGeometry, QuotaFailureReason, Shortcut};
 
     fn c38_set(root: &Path) -> (Registry, WorkspaceSet) {
@@ -5317,7 +5404,7 @@ pub(crate) mod tests {
                 [(
                     "terminal-1".to_owned(),
                     PathBuf::from("/launch"),
-                    LaunchCommand::Pane,
+                    LaunchCommand::InitialPane,
                     None
                 )]
             );
@@ -11284,7 +11371,7 @@ pub(crate) mod tests {
                 endpoint: root.join("orbit.sock"),
             },
             directory: selected.clone(),
-            command: LaunchCommand::Pane,
+            command: LaunchCommand::InitialPane,
             tab: None,
         };
         // Fails when a pick commits although the pair's pending mark stays,
@@ -11424,7 +11511,7 @@ pub(crate) mod tests {
                     endpoint: "/runtime/orbit.sock".into(),
                 },
                 directory: "/start".into(),
-                command: LaunchCommand::Pane,
+                command: LaunchCommand::InitialPane,
                 tab: None,
             };
             let tab = &workspace.snapshot().tabs[0];

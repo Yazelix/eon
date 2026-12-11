@@ -10,9 +10,9 @@
 )]
 
 use super::{
-    Carried, ControlListener, DiagnosticLog, Inputs, LaunchMode, Registry, RunningSession,
-    SupervisorState, WORKSPACE_APPLICATION_ID, WORKSPACE_DECORATIONS, WindowSettings,
-    current_generation, generation_directory,
+    Carried, ControlListener, DiagnosticLog, InitialPane, Inputs, LaunchMode, Registry,
+    RunningSession, SupervisorState, WORKSPACE_APPLICATION_ID, WORKSPACE_DECORATIONS,
+    WindowSettings, current_generation, generation_directory,
 };
 use crate::{
     attention::Attention,
@@ -251,6 +251,12 @@ pub(super) fn import(
         initial_command,
         initial_status,
     } = update.supervisor;
+    let initial_command = initial_command.into_iter().map(OsString::from_vec);
+    let initial_child = InitialPane::restored(
+        initial_command.collect(),
+        workspaces.initial_tab_pending(),
+        initial_status.is_some(),
+    );
     Ok(SupervisorState::assemble(
         Carried {
             registry_worker,
@@ -267,10 +273,7 @@ pub(super) fn import(
             sessions,
             failed_starts: FailedStarts::default(),
             start_pump,
-            initial_child: initial_command
-                .into_iter()
-                .map(OsString::from_vec)
-                .collect(),
+            initial_child,
             initial_status: initial_status.map(i32::from),
             stopping: None,
             attention: Some(attention),
@@ -390,11 +393,12 @@ impl SupervisorState {
                 started_at_ms: self.started_at,
                 initial_command: self
                     .initial_child
+                    .command
                     .iter()
                     .map(|argument| argument.as_bytes().to_vec())
                     .collect(),
                 initial_status: self.initial_status.map(u8::try_from).transpose().map_err(
-                    |_| Error::Unsettled("terminal-1's exit status does not fit the checkpoint"),
+                    |_| Error::Unsettled("the initial exit status does not fit the checkpoint"),
                 )?,
             };
         update.supervisor.validate().map_err(|_| {
@@ -447,6 +451,13 @@ impl SupervisorState {
             (
                 !self.failed_starts.is_empty(),
                 "a failed terminal start is still being cleaned up",
+            ),
+            (
+                self.initial_status.is_none()
+                    && self
+                        .initial_child
+                        .unrestorable(workspaces.initial_tab_pending(), &self.sessions),
+                "the initial pane is running past terminal-1, which the checkpoint does not carry; close it or retry after it exits",
             ),
             (
                 !self.pair_dispatches.is_empty(),

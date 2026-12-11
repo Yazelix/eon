@@ -1624,9 +1624,9 @@ fn supervise(
         }
     };
     let mut initial_child = if sessions.is_empty() {
-        child.to_vec()
+        InitialPane::pending(child.to_vec())
     } else {
-        Vec::new()
+        InitialPane::default()
     };
     let initialized = (|| {
         if sessions.is_empty() && (mode == LaunchMode::Terminal || recovered_pair) {
@@ -1638,7 +1638,7 @@ fn supervise(
                     initial_session_id,
                     generation,
                     &launch_directory,
-                    &initial_child,
+                    &initial_child.command,
                     None,
                     log,
                     // Starts after admission, which may have used most of its own deadline.
@@ -1648,7 +1648,7 @@ fn supervise(
                 )
                 .map_err(|error| startup_error(error.detail))?,
             );
-            initial_child.clear();
+            initial_child.started(initial_session_id);
         }
         let mut workspaces = if mode == LaunchMode::Workspace {
             Some(if sessions.is_empty() {
@@ -1760,7 +1760,7 @@ fn supervise(
         Ok(workspaces) => (workspaces, false),
         Err(error) => {
             failed_starts.reap(log);
-            if failed_starts.is_empty() {
+            if !failed_starts.running() {
                 return Err(error);
             }
             log.note(&error);
@@ -1958,7 +1958,7 @@ fn service(
             }
         })();
         state.failed_starts.reap(log);
-        if state.failed_starts.is_empty() {
+        if !state.failed_starts.running() {
             break result;
         }
         if let Err(error) = result {
@@ -2087,6 +2087,95 @@ enum StopReason {
     StopRequired,
 }
 
+/// `eon run -- COMMAND`'s command and the terminal that runs it (EON-C18):
+/// terminal-1, or the first pane's number past a held terminal-1 (EON-C15).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct InitialPane {
+    pub(super) command: Vec<OsString>,
+    target: InitialTarget,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum InitialTarget {
+    /// A fresh window's first pane has not started.
+    Pending,
+    Running(String),
+    /// The initial pane ended, with or without a status.
+    Done,
+}
+
+impl Default for InitialPane {
+    fn default() -> Self {
+        Self {
+            command: Vec::new(),
+            target: InitialTarget::Running("terminal-1".into()),
+        }
+    }
+}
+
+impl InitialPane {
+    pub(super) fn pending(command: Vec<OsString>) -> Self {
+        Self {
+            command,
+            target: InitialTarget::Pending,
+        }
+    }
+
+    /// What a checkpoint restores: ended once a status is recorded, pending while
+    /// a command or the initial tab's first pane has not started, else terminal-1's.
+    pub(super) fn restored(command: Vec<OsString>, initial_pending: bool, ended: bool) -> Self {
+        let target = match (ended, !command.is_empty() || initial_pending) {
+            (true, _) => InitialTarget::Done,
+            (false, true) => InitialTarget::Pending,
+            (false, false) => InitialTarget::Running("terminal-1".into()),
+        };
+        Self { command, target }
+    }
+
+    /// Whether restoring this pane, with no status recorded, could start the
+    /// command again or record another terminal's status: export refuses then.
+    pub(super) fn unrestorable(&self, initial_pending: bool, live: &[RunningSession]) -> bool {
+        let tracked = |id: &str| live.iter().any(|session| session.id == id);
+        let pending = !self.command.is_empty() || initial_pending;
+        match &self.target {
+            InitialTarget::Pending => !pending,
+            InitialTarget::Running(id) if id == "terminal-1" => false,
+            InitialTarget::Running(id) => pending || tracked(id) || tracked("terminal-1"),
+            InitialTarget::Done => !self.command.is_empty() || tracked("terminal-1"),
+        }
+    }
+
+    /// Whether a pane starting as `terminal` runs the initial command.
+    fn starts(&self, terminal: &str) -> bool {
+        self.target == InitialTarget::Pending || self.is(terminal)
+    }
+
+    fn started(&mut self, terminal: &str) {
+        self.command.clear();
+        self.target = InitialTarget::Running(terminal.into());
+    }
+
+    /// Whether `terminal` runs the initial command.
+    pub(super) fn is(&self, terminal: &str) -> bool {
+        matches!(&self.target, InitialTarget::Running(id) if id == terminal)
+    }
+
+    /// Ends the initial pane if `terminal` runs it, and says whether it did.
+    fn finish(&mut self, terminal: &str) -> bool {
+        self.is(terminal)
+            .then(|| self.target = InitialTarget::Done)
+            .is_some()
+    }
+
+    /// Retires a command whose initial-tab reservation has ended.
+    fn retire_pending(&mut self) {
+        self.command.clear();
+        if self.target == InitialTarget::Pending {
+            self.target = InitialTarget::Done;
+        }
+    }
+}
+
 struct SupervisorState {
     registry_worker: Option<session_registry::Worker>,
     registry_pending: Option<RegistryPending>,
@@ -2106,7 +2195,7 @@ struct SupervisorState {
     venus: Option<PresentationProcess>,
     /// Last accepted presentation, retained across detach and failed reload.
     venus_path: Option<PathBuf>,
-    initial_child: Vec<OsString>,
+    initial_child: InitialPane,
     initial_status: Option<i32>,
     stopping: Option<StopReason>,
     quotas: Option<quota::Quotas>,
@@ -2147,7 +2236,7 @@ struct Carried {
     sessions: Vec<RunningSession>,
     failed_starts: sessions::FailedStarts,
     start_pump: StartPump,
-    initial_child: Vec<OsString>,
+    initial_child: InitialPane,
     initial_status: Option<i32>,
     stopping: Option<StopReason>,
     attention: Option<Attention>,
@@ -2330,7 +2419,7 @@ impl SupervisorState {
 
     fn terminals_finished(&mut self) -> bool {
         self.failed_starts.reap(&self.log);
-        self.sessions.iter().all(RunningSession::is_finished) && self.failed_starts.is_empty()
+        self.sessions.iter().all(RunningSession::is_finished) && !self.failed_starts.running()
     }
 
     fn poll_registry(&mut self, inputs: &Inputs, config: &Path, runtime: &Path, generation: &str) {
@@ -2652,7 +2741,7 @@ impl SupervisorState {
         if let Some(set) = &mut self.workspaces
             && !set.settle_initial_reservation()
         {
-            self.initial_child.clear();
+            self.initial_child.retire_pending();
         }
     }
 
@@ -2876,7 +2965,7 @@ fn reap_finished_sessions_at(
                     &state.log,
                 );
             }
-            if session.id == "terminal-1" {
+            if state.initial_child.finish(&session.id) {
                 state.initial_status = Some(code);
             }
         } else {
@@ -3271,7 +3360,7 @@ fn stop_closed_sessions(
         workspace.session_ended(&id, SessionEnd::Closed, |_| {
             Err("a close cannot start a replacement terminal".into())
         })?;
-        if id == "terminal-1" && natural_status.is_some() {
+        if state.initial_child.finish(&id) && natural_status.is_some() {
             state.initial_status = natural_status;
         }
     }
@@ -3383,6 +3472,7 @@ fn stop_generation_sessions_until(
     deadline: Instant,
 ) -> Result<Vec<String>, String> {
     state.stopping = Some(StopReason::StopRequired);
+    state.failed_starts.reap(&state.log);
     let untracked = acquire_generation_sessions(
         runtime,
         mode,
@@ -3656,7 +3746,7 @@ fn apply_session_operation(
     sessions: &mut Vec<RunningSession>,
     failed_starts: &mut sessions::FailedStarts,
     start_pump: &mut StartPump,
-    initial_child: &mut Vec<OsString>,
+    initial_child: &mut InitialPane,
     editor_sockets: &mut Sockets,
     operation: SessionOperation,
     pair_start: PairStart<'_>,
@@ -3733,9 +3823,11 @@ fn apply_session_operation(
             });
         }
     };
+    failed_starts.admit(sessions.len())?;
     let mut pending = false;
     let mut quick_start = None;
-    let initial_pane = matches!(command, LaunchCommand::Pane) && session.id == "terminal-1";
+    let initial_pane =
+        matches!(command, LaunchCommand::InitialPane) && initial_child.starts(&session.id);
     let child = match command {
         LaunchCommand::Files {
             argv,
@@ -3758,7 +3850,7 @@ fn apply_session_operation(
             }
             command.argv
         }
-        LaunchCommand::Pane => Vec::new(),
+        LaunchCommand::Pane | LaunchCommand::InitialPane => Vec::new(),
     };
     if let Some(marker) = &quick_start {
         pair::quick_search_requested(marker, pair::INITIAL_REQUEST, None)?;
@@ -3771,6 +3863,11 @@ fn apply_session_operation(
         }
         return Err(error);
     }
+    let argv = if initial_pane {
+        &initial_child.command
+    } else {
+        &child
+    };
     let started = start_orbit(
         inputs,
         config,
@@ -3778,7 +3875,7 @@ fn apply_session_operation(
         &session.id,
         component_generation,
         &directory,
-        if initial_pane { initial_child } else { &child },
+        argv,
         tab.as_deref(),
         log,
         Instant::now() + TERMINAL_START_TIMEOUT,
@@ -3791,7 +3888,7 @@ fn apply_session_operation(
             .err()
             .is_none_or(|error| error.orbit_spawned)
     {
-        initial_child.clear();
+        initial_child.command.clear();
     }
     let mut running = match started {
         Ok(running) => running,
@@ -3818,6 +3915,9 @@ fn apply_session_operation(
     // Before the reply that shows Venus the terminal (EON-C11).
     name_presentation(std::slice::from_mut(&mut running), venus, true, log);
     sessions.push(running);
+    if initial_pane {
+        initial_child.started(&session.id);
+    }
     Ok(())
 }
 
@@ -4642,7 +4742,7 @@ fn dispatch_registered_request(
                         "generation-ending",
                         "the last terminal exited while Eon Desktop was reopening",
                     ))),
-                    state.failed_starts.is_empty(),
+                    !state.failed_starts.running(),
                 );
             }
             let result = reap_presentation(state, inputs, config).and_then(|_| {
@@ -5838,51 +5938,56 @@ mod tests {
     #[test]
     fn retained_starts_keep_an_empty_owner_alive_and_make_stop_retryable() {
         let root = TempDir::new();
-        let (failed_starts, input, pid) = sessions::tests::retained_start(&root);
+        let (failed_starts, input, pid, _) = sessions::tests::retained_start(&root, false);
         let mut state = admission_state(&root, None, Vec::new());
         state.failed_starts = failed_starts;
-        assert!(
-            !state.terminals_finished(),
-            "empty topology abandoned its retained child"
-        );
-        let stopped = super::stop_generation_sessions_until(
-            &mut state,
-            &root,
-            LaunchMode::Terminal,
-            Instant::now() + Duration::from_millis(20),
-        );
+        assert!(!state.terminals_finished());
+        let short = Instant::now() + Duration::from_millis(20);
+        let stopped =
+            super::stop_generation_sessions_until(&mut state, &root, LaunchMode::Terminal, short);
         assert!(
             stopped
                 .unwrap_err()
                 .contains("retained children are still running")
         );
         assert!(state.stopping.is_some() && !state.terminals_finished());
-        assert!(
-            crate::platform::process(pid).unwrap().is_some(),
-            "Stop signalled an unleased child"
-        );
+        assert!(crate::platform::process(pid).unwrap().is_some());
         drop(input);
-        let deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT;
-        while !state.terminals_finished() {
-            assert!(Instant::now() < deadline, "retained child did not exit");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert!(
-            !state.may_exit(),
-            "failed Stop exited without its explicit retry"
-        );
-        assert!(
-            super::stop_generation_sessions_until(
-                &mut state,
-                &root,
-                LaunchMode::Terminal,
-                Instant::now() + SESSION_CLEANUP_TIMEOUT,
-            )
-            .unwrap()
-            .is_empty()
-        );
-        assert!(state.terminals_finished());
+        wait_until("child exited", SESSION_CLEANUP_TIMEOUT, || {
+            state.terminals_finished()
+        });
+        assert!(!state.may_exit());
+        let long = Instant::now() + SESSION_CLEANUP_TIMEOUT;
+        let ok =
+            super::stop_generation_sessions_until(&mut state, &root, LaunchMode::Terminal, long);
+        assert!(ok.unwrap().is_empty() && state.terminals_finished());
         assert!(crate::platform::process(pid).unwrap().is_none());
+
+        // EON-C15: a reaped start whose marked claim stays locked still fails
+        // Reserved Stop's discovery until the claim is unlocked.
+        let (locked_starts, input, _, claim_lock) = sessions::tests::retained_start(&root, true);
+        let record = root.join("orbit.sock.record");
+        (state.failed_starts, state.stopping) = (locked_starts, None);
+        drop(input);
+        wait_until("child exited", SESSION_CLEANUP_TIMEOUT, || {
+            state.terminals_finished()
+        });
+        assert!(!state.failed_starts.is_empty() && record.exists());
+        let stop = |s: &mut SupervisorState| {
+            super::stop_window(ADMISSION_GENERATION, s, &root, ADMISSION_GENERATION)
+        };
+        assert!(matches!(
+            stop(&mut state),
+            Dispatched::Stop(eon_workspace_protocol::stop::Reply::Failure { code, detail }, false)
+                if code == "stop-failed" && detail.contains("invalid terminal record")
+        ));
+        drop(claim_lock);
+        assert!(matches!(
+            stop(&mut state),
+            Dispatched::Stop(eon_workspace_protocol::stop::Reply::Stopped { terminals, .. }, true)
+                if terminals.is_empty()
+        ));
+        assert!(state.failed_starts.is_empty() && !record.exists());
     }
 
     #[test]
@@ -9733,7 +9838,7 @@ mod tests {
             sessions,
             venus: None,
             venus_path: None,
-            initial_child: Vec::new(),
+            initial_child: Default::default(),
             initial_status: None,
             stopping: None,
             quotas: None,
@@ -9754,17 +9859,29 @@ mod tests {
     /// A window whose one pane is the live `terminal-1`, and the Orbit end of
     /// that terminal's lease, through which every read and send passes.
     fn leased_window(root: &Path) -> (SupervisorState, UnixStream, String) {
-        let (session, peer, _) = sessions::tests::tombstoned_session(
-            root,
-            1,
-            orbit_protocol::management::TerminationReason::NaturalExit,
-        );
+        use orbit_protocol::management::TerminationReason::NaturalExit;
+        let (state, peer, pane, _) = leased_window_at(root, 1, NaturalExit);
+        (state, peer, pane)
+    }
+
+    /// A window whose one pane is `terminal-<number>`, ending with `reason`.
+    fn leased_window_at(
+        root: &Path,
+        number: usize,
+        reason: orbit_protocol::management::TerminationReason,
+    ) -> (
+        SupervisorState,
+        UnixStream,
+        String,
+        orbit_protocol::management::Tombstone,
+    ) {
+        let (session, peer, tombstone) = sessions::tests::tombstoned_session(root, number, reason);
         let workspace = WorkspaceSet::with_recovered_sessions(
             root.to_owned(),
             root.to_owned(),
             Some(root.to_owned()),
             vec![(
-                1,
+                number,
                 Session {
                     id: session.id.clone(),
                     endpoint: session.endpoint.clone(),
@@ -9774,11 +9891,8 @@ mod tests {
         )
         .unwrap();
         let pane = workspace.snapshot().tabs[0].columns[0].panes[0].id.clone();
-        (
-            admission_state(root, Some(workspace), vec![session]),
-            peer,
-            pane,
-        )
+        let state = admission_state(root, Some(workspace), vec![session]);
+        (state, peer, pane, tombstone)
     }
 
     fn lease_test_popup(state: &mut SupervisorState, root: &Path, entry: &str) -> UnixStream {
@@ -10031,7 +10145,7 @@ mod tests {
             &mut Vec::new(),
             &mut sessions::FailedStarts::default(),
             &mut state.start_pump,
-            &mut Vec::new(),
+            &mut Default::default(),
             &mut Sockets::default(),
             crate::workspace::SessionOperation::Stop("terminal-9".into()),
             PairStart::Later,
@@ -10316,10 +10430,11 @@ mod tests {
             );
             drop(peer);
             let mut state = admission_state(root, Some(workspace), vec![pair]);
-            state.initial_child = ["/bin/sh", "-c", "exec sleep 30"]
-                .into_iter()
-                .map(OsString::from)
-                .collect();
+            state.initial_child = super::InitialPane::pending(
+                ["/bin/sh", "-c", "exec sleep 30"]
+                    .map(OsString::from)
+                    .to_vec(),
+            );
             (state, inputs)
         };
         let shape = |state: &SupervisorState| {
@@ -10410,12 +10525,12 @@ mod tests {
         let (pair, peer, _) = sessions::tests::tombstoned_session(&source.runtime, 2, reason);
         drop(peer);
         let mut state = admission_state(&source.runtime, Some(source.set), vec![pair]);
-        state.initial_child.push("initial-command".into());
+        state.initial_child.command.push("initial-command".into());
         let mut inputs = crate::fixtures::inputs();
         inputs.presentation_protocols = Err("injected pre-spawn failure".into());
         super::reconcile(&mut state, &inputs, &source.root);
         assert!(state.sessions.is_empty());
-        assert!(state.initial_child.is_empty());
+        assert!(state.initial_child.command.is_empty());
         fs::remove_dir_all(source.root).unwrap();
     }
 
@@ -10767,10 +10882,11 @@ mod tests {
         let (notices, take_show) = crate::notification::Notices::record_shows();
         let mut state = admission_state(&root, Some(workspace), vec![pair]);
         state.venus = Some(exited_venus(&state.log));
-        state.initial_child = ["/bin/sh", "-c", "exec sleep 30"]
-            .into_iter()
-            .map(OsString::from)
-            .collect();
+        state.initial_child = super::InitialPane::pending(
+            ["/bin/sh", "-c", "exec sleep 30"]
+                .map(OsString::from)
+                .to_vec(),
+        );
         state.notices = notices;
         // The pending pair is a popup and not counted (EON-C18).
         assert_eq!(state.this_window().unwrap().live_terminals, Some(0));
@@ -10937,24 +11053,11 @@ mod tests {
 
     #[test]
     fn hiding_files_cancels_startup_and_leave_in_the_action_reply() {
-        use eon_workspace_protocol::v51::{PopupTarget, Response};
+        use eon_workspace_protocol::v51::Response;
 
-        let root = TempDir::private();
-        let pair_root = TempDir::new();
-        let mut inputs = crate::fixtures::inputs();
-        inputs.orbit = std::env::var_os("ORBIT_BIN").unwrap().into();
-        let workspace = WorkspaceSet::pending(
-            root.clone(),
-            root.clone(),
-            Some(root.clone()),
-            inputs.defaults.popups.clone(),
-            |_, _| Ok(Default::default()),
-            |_| Ok(()),
-        )
-        .unwrap();
-        let mut files = leased_orbit(&pair_root, "exec sleep 30");
-        files.id = workspace.pairs().next().unwrap().0.to_owned();
-        let marker = crate::pair::marker(&files.endpoint);
+        let (root, pair_root) = (TempDir::private(), TempDir::new());
+        let (mut state, inputs) = pending_window(&root, &pair_root);
+        let marker = crate::pair::marker(&state.sessions[0].endpoint);
         crate::pair::quick_search_requested(
             &marker,
             crate::pair::INITIAL_REQUEST,
@@ -10962,14 +11065,11 @@ mod tests {
         )
         .unwrap();
         let pending = marker.with_extension("quick.initial.pending");
-        let action = Action::DismissPopup(PopupTarget {
-            tab: "t1".into(),
-            instance: "u1".into(),
-        });
-        let mut state = admission_state(&root, Some(workspace), vec![files]);
-        state.initial_child = ["/bin/sh", "-c", "exec sleep 30"]
-            .map(OsString::from)
-            .into();
+        state.initial_child = super::InitialPane::pending(
+            ["/bin/sh", "-c", "exec sleep 30"]
+                .map(OsString::from)
+                .to_vec(),
+        );
         state.pair_dispatches.run(
             crate::pair::Switch::LeaveQuickSearch,
             None,
@@ -10977,18 +11077,7 @@ mod tests {
             marker.clone(),
             &state.log,
         );
-        let (reply, _) = super::dispatch_control_request(
-            super::Request {
-                id: "dismiss-files".into(),
-                caller: None,
-                action,
-            },
-            &mut state,
-            &inputs,
-            &root,
-            &root,
-            ADMISSION_GENERATION,
-        );
+        let reply = dismiss_picker(&mut state, &inputs, &root);
         let pending_at_reply = pending.exists();
         let leave_at_reply =
             crate::pair::drive_leave(&mut state.sessions[0], true, Instant::now(), &state.log);
@@ -11005,6 +11094,106 @@ mod tests {
             "the hide reply left the startup ticket live"
         );
         assert_eq!(leave_at_reply, None);
+    }
+
+    /// A pending first pane, as an Update restores a picker window with no
+    /// command or after a retryable pre-spawn failure on t1 past a held
+    /// terminal-1, runs as another terminal and owns the window's exit status (EON-C15).
+    #[test]
+    fn a_pending_first_pane_past_a_held_terminal_1_owns_the_exit_status() {
+        for retry_with_command in [false, true] {
+            let (root, pair_root) = (TempDir::private(), TempDir::new());
+            let (mut state, mut inputs) = pending_window(&root, &pair_root);
+            let go = root.join("go");
+            let script =
+                format!("for i in $(seq 1500); do [ -e {go:?} ] && exit 7; sleep 0.02; done");
+            let held = root.join("orbit.sock.record");
+            fs::write(&held, b"").unwrap();
+            if retry_with_command {
+                inputs.defaults.shell.command = ["sh", "-c", "exit 99"].map(String::from).into();
+                state.initial_child =
+                    super::InitialPane::pending(["sh", "-c", &script].map(OsString::from).to_vec());
+                let real_orbit = std::mem::replace(&mut inputs.orbit, root.join("missing-orbit"));
+                let pick = super::Request {
+                    id: "pick-fail".into(),
+                    caller: None,
+                    action: Action::Workspace(WorkspaceAction::SetTabDirectory {
+                        tab: "t1".into(),
+                        directory: root.as_os_str().as_encoded_bytes().to_vec(),
+                    }),
+                };
+                let _ = super::dispatch_control_request(
+                    pick,
+                    &mut state,
+                    &inputs,
+                    &root,
+                    &root,
+                    ADMISSION_GENERATION,
+                );
+                state.settle_initial_reservation();
+                inputs.orbit = real_orbit;
+            } else {
+                inputs.defaults.shell.command = ["sh".into(), "-c".into(), script].into();
+                state.initial_child = super::InitialPane::restored(Vec::new(), true, false);
+            }
+            let reply = dismiss_picker(&mut state, &inputs, &root);
+            let first = state.sessions.last().unwrap().id.clone();
+            let ours = state.initial_child.is(&first);
+            fs::write(&go, b"").unwrap();
+            let _ = eon_test_support::poll_until(
+                "initial pane exited",
+                Duration::from_secs(30),
+                |_| {
+                    reap_finished_sessions(&mut state, &inputs, &root);
+                    state.initial_status.ok_or("pending")
+                },
+            );
+            fs::remove_file(held).unwrap();
+            stop_generation_sessions(&mut state, &root, LaunchMode::Workspace).unwrap();
+            drop((root, pair_root));
+            assert!(
+                ours && first != "terminal-1",
+                "retry={retry_with_command}: {reply:?}"
+            );
+            assert_eq!(state.initial_status, Some(7), "retry={retry_with_command}");
+        }
+    }
+
+    /// A fresh window whose pending tab's Files picker is a real Orbit run,
+    /// and inputs that start real Orbit runs.
+    fn pending_window(root: &Path, pair_root: &Path) -> (SupervisorState, crate::Inputs) {
+        let mut inputs = crate::fixtures::inputs();
+        inputs.orbit = std::env::var_os("ORBIT_BIN").unwrap().into();
+        let workspace = WorkspaceSet::pending(
+            root.to_owned(),
+            root.to_owned(),
+            Some(root.to_owned()),
+            inputs.defaults.popups.clone(),
+            |_, _| Ok(Default::default()),
+            |_| Ok(()),
+        )
+        .unwrap();
+        let mut files = leased_orbit(pair_root, "exec sleep 30");
+        files.id = workspace.pairs().next().unwrap().0.to_owned();
+        (admission_state(root, Some(workspace), vec![files]), inputs)
+    }
+
+    /// Dismisses the pending tab's picker through the supervisor.
+    fn dismiss_picker(
+        state: &mut SupervisorState,
+        inputs: &crate::Inputs,
+        root: &Path,
+    ) -> super::ControlResponse {
+        let target = eon_workspace_protocol::v51::PopupTarget {
+            tab: "t1".into(),
+            instance: "u1".into(),
+        };
+        let request = super::Request {
+            id: "dismiss-files".into(),
+            caller: None,
+            action: Action::DismissPopup(target),
+        };
+        super::dispatch_control_request(request, state, inputs, root, root, ADMISSION_GENERATION).0
     }
 
     /// Kills a test-owned Orbit's worker, which sends Orbit down its failure
@@ -11569,7 +11758,7 @@ mod tests {
                     owned,
                     &mut sessions::FailedStarts::default(),
                     &mut Default::default(),
-                    &mut Vec::new(),
+                    &mut Default::default(),
                     &mut Sockets::default(),
                     crate::workspace::SessionOperation::MarkPair {
                         session: "terminal-1".into(),
@@ -12916,57 +13105,119 @@ rows = 30
             .collect()
     }
 
+    /// The first pane runs `eon run -- COMMAND` and owns its exit status
+    /// whatever number it takes past a held terminal-1, and no later pane runs
+    /// it; a recovered or restored window keeps terminal-1 (EON-C15, EON-C18).
+    #[test]
+    fn the_initial_command_follows_the_first_pane_past_a_held_terminal_1() {
+        let mut initial = super::InitialPane::pending(vec!["command".into()]);
+        assert!(initial.starts("terminal-2") && !initial.is("terminal-2"));
+        initial.started("terminal-2");
+        assert!(initial.is("terminal-2") && !initial.is("terminal-1"));
+        assert!(!initial.starts("terminal-3") && initial.command.is_empty());
+        let restored = super::InitialPane::default();
+        assert!(restored.starts("terminal-1") && restored.is("terminal-1"));
+        assert!(!restored.starts("terminal-2"));
+        // An Update keeps a command not yet started, or a window whose first
+        // pane has not started, pending; a recorded status ends it.
+        let command = || vec![std::ffi::OsString::from("command")];
+        assert!(super::InitialPane::restored(command(), false, false).starts("terminal-2"));
+        assert_eq!(
+            super::InitialPane::restored(Vec::new(), false, false),
+            restored
+        );
+        let mut ended = super::InitialPane::restored(Vec::new(), false, true);
+        assert!(!ended.starts("terminal-1") && !ended.finish("terminal-1"));
+        assert!(!initial.finish("terminal-3") && initial.finish("terminal-2"));
+        assert!(!initial.is("terminal-2") && !initial.unrestorable(false, &[]));
+        assert!(!initial.unrestorable(true, &[]));
+        assert!(super::InitialPane::pending(Vec::new()).unrestorable(false, &[]));
+    }
+
+    /// Only the terminal that ran the initial command sets its status:
+    /// terminal-1, or terminal-2 when the first pane ran past a held terminal-1.
     #[test]
     fn a_signalled_initial_command_sets_initial_status_and_logs_signal() {
+        for (number, initial) in [(1, "terminal-1"), (1, "terminal-2"), (2, "terminal-2")] {
+            let root = TempDir::new();
+            let go = root.join("go");
+            let session = sessions::tests::leased_orbit_at(
+                &root,
+                number,
+                &format!(
+                    "while [ ! -e '{}' ]; do sleep 0.02; done; kill -TERM $$",
+                    go.display()
+                ),
+                Duration::from_secs(5),
+            );
+            let orbit = orbit_pid(&session).cast_unsigned();
+            fs::write(&go, "").unwrap();
+            wait_until("Orbit never exited", Duration::from_secs(5), || {
+                crate::platform::process(orbit)
+                    .unwrap()
+                    .is_some_and(|process| process.ended)
+            });
+
+            let record_bytes = fs::read(sessions::tests::record(&session)).unwrap();
+            let record = orbit_protocol::management::decode_record(&record_bytes).unwrap();
+            assert!(
+                matches!(
+                    record,
+                    orbit_protocol::management::Record::Tombstone(
+                        orbit_protocol::management::Tombstone {
+                            reason: orbit_protocol::management::TerminationReason::NaturalExit,
+                            outcome: orbit_protocol::management::ProcessOutcome::Signal(
+                                libc::SIGTERM
+                            ),
+                            ..
+                        }
+                    )
+                ),
+                "{record:?}"
+            );
+
+            let mut state = admission_state(&root, None, vec![session]);
+            state.initial_child = super::InitialPane::pending(Vec::new());
+            state.initial_child.started(initial);
+            let inputs = crate::fixtures::inputs();
+            reap_finished_sessions(&mut state, &inputs, &root);
+            assert!(state.sessions.is_empty());
+            let records = initial == format!("terminal-{number}");
+            let status = records.then_some(128 + libc::SIGTERM);
+            assert_eq!(state.initial_status, status, "{initial}");
+            assert_eq!(state.initial_child.is(initial), !records, "{initial}");
+            let log = read_logs(&root.join("logs"));
+            assert!(
+                log.lines().any(|line| {
+                    line.contains(&format!(
+                        "terminal terminal-{number} ended with status {} (signal {})",
+                        128 + libc::SIGTERM,
+                        libc::SIGTERM
+                    ))
+                }),
+                "{log}"
+            );
+        }
+    }
+
+    /// A confirmed close of the initial pane run past a held terminal-1 ends
+    /// its tracking without a status, so it no longer refuses an Update.
+    #[test]
+    fn closing_the_initial_pane_ends_it_without_a_status() {
+        use orbit_protocol::management::{ServerMessage, TerminationReason};
         let root = TempDir::new();
-        let go = root.join("go");
-        let session = leased_orbit(
-            &root,
-            &format!(
-                "while [ ! -e '{}' ]; do sleep 0.02; done; kill -TERM $$",
-                go.display()
-            ),
-        );
-        let orbit = orbit_pid(&session).cast_unsigned();
-        fs::write(&go, "").unwrap();
-        wait_until("Orbit never exited", Duration::from_secs(5), || {
-            crate::platform::process(orbit)
-                .unwrap()
-                .is_some_and(|process| process.ended)
-        });
-
-        let record_bytes = fs::read(sessions::tests::record(&session)).unwrap();
-        let record = orbit_protocol::management::decode_record(&record_bytes).unwrap();
-        assert!(
-            matches!(
-                record,
-                orbit_protocol::management::Record::Tombstone(
-                    orbit_protocol::management::Tombstone {
-                        reason: orbit_protocol::management::TerminationReason::NaturalExit,
-                        outcome: orbit_protocol::management::ProcessOutcome::Signal(libc::SIGTERM),
-                        ..
-                    }
-                )
-            ),
-            "{record:?}"
-        );
-
-        let mut state = admission_state(&root, None, vec![session]);
-        let inputs = crate::fixtures::inputs();
-        reap_finished_sessions(&mut state, &inputs, &root);
-        assert!(state.sessions.is_empty());
-        assert_eq!(state.initial_status, Some(128 + libc::SIGTERM));
-        let log = read_logs(&root.join("logs"));
-        assert!(
-            log.lines().any(|line| {
-                line.contains(&format!(
-                    "terminal terminal-1 ended with status {} (signal {})",
-                    128 + libc::SIGTERM,
-                    libc::SIGTERM
-                ))
-            }),
-            "{log}"
-        );
+        let (mut state, peer, _, tombstone) =
+            leased_window_at(&root, 2, TerminationReason::ExplicitStop);
+        state.initial_child = super::InitialPane::pending(Vec::new());
+        state.initial_child.started("terminal-2");
+        assert!(state.initial_child.unrestorable(false, &state.sessions));
+        let orbit = sessions::tests::answer(&peer, vec![ServerMessage::Stopped(tombstone)]);
+        let closed = vec!["terminal-2".to_owned()];
+        super::stop_closed_sessions(&mut state, closed, "pane-close-failed", &[], None).unwrap();
+        orbit.join().unwrap();
+        assert!(!state.initial_child.is("terminal-2") && state.initial_status.is_none());
+        assert!(!state.initial_child.unrestorable(false, &state.sessions));
+        drop((state, peer));
     }
 
     #[test]

@@ -116,7 +116,8 @@ fn windowed(
     let mut state = admission_state(&root, Some(set), sessions);
     state.attention = Some(Attention::new(true));
     state.started_at = 1_763_590_000_000;
-    state.initial_child = ["sh", "-c", ""].map(OsString::from).to_vec();
+    state.initial_child =
+        InitialPane::restored(["sh", "-c", ""].map(OsString::from).to_vec(), false, true);
     state.initial_status = Some(130);
     Window {
         state,
@@ -410,7 +411,7 @@ fn export_refuses_unsettled_snapshots_and_editor_sockets() {
 fn export_refuses_supervisor_facts_the_checkpoint_cannot_carry() {
     for status in [328, -1] {
         refuses(
-            "terminal-1's exit status does not fit the checkpoint",
+            "the initial exit status does not fit the checkpoint",
             |window| window.state.initial_status = Some(status),
             |window, ()| window.state.initial_status = Some(130),
         );
@@ -419,9 +420,52 @@ fn export_refuses_supervisor_facts_the_checkpoint_cannot_carry() {
         "the window's initial command exceeds the checkpoint bounds",
         |window| {
             let command = vec![OsString::from("a"); 257];
-            std::mem::replace(&mut window.state.initial_child, command)
+            std::mem::replace(&mut window.state.initial_child.command, command)
         },
-        |window, command| window.state.initial_child = command,
+        |window, command| window.state.initial_child.command = command,
+    );
+    // `eon run -- COMMAND` running as terminal-3 while a terminal-1 is tracked.
+    refuses(
+        "the initial pane is running past terminal-1, which the checkpoint does not carry; close it or retry after it exits",
+        |window| {
+            let pane = window.state.initial_child.clone();
+            window.state.initial_child.started("terminal-3");
+            (window.state.initial_status.take(), pane)
+        },
+        |window, (status, pane)| {
+            window.state.initial_status = status;
+            window.state.initial_child = pane;
+        },
+    );
+    // Closing pending t1 before any pane starts retires initial_child to Done
+    // with no command; an unrelated pending tab does not block Update export.
+    let mut source = source_b();
+    source
+        .set
+        .dispatch(
+            "new-tab",
+            None,
+            Action::Workspace(WorkspaceAction::CreateTab),
+            |_, _| Ok(Default::default()),
+            |_| Ok(()),
+        )
+        .unwrap();
+    for id in source
+        .set
+        .prepare_close_tab("close-t1", None, "t1")
+        .unwrap()
+    {
+        source
+            .set
+            .session_ended(&id, crate::workspace::SessionEnd::Closed, |_| Ok(()))
+            .unwrap();
+    }
+    let mut w = window(source);
+    (w.state.initial_child, w.state.initial_status) = (InitialPane::pending(Vec::new()), None);
+    w.state.settle_initial_reservation();
+    assert!(
+        !w.state.workspaces.as_ref().unwrap().initial_tab_pending()
+            && w.export(Instant::now()).is_ok()
     );
 }
 

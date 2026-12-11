@@ -19,6 +19,12 @@ names the old key and its replacement.
   `editor.auto-reload.focus-gained = false` in `$(eon config dir)/helix/config.toml`
   to turn reloading off; builds before nova-helix `fd4b0ec8` reject that key
   (`eon-laoe4`).
+- A terminal start whose cleanup Eon could not confirm no longer blocks
+  later terminals: new panes and popups take the next free number, and once
+  its Orbit exits Eon retries each turn to remove what that start left that
+  is still its own. `eon run -- COMMAND` still runs in the first pane when
+  terminal-1 is held. The start error no longer says to resolve the launch
+  record by hand (`eon-4bban`, EON-C15).
 - Eon Bar quota and system chips use the same gap between their icon and value
   (`eon-t9ka2`).
 - Experimental: `eon pane wait PANE|POPUP --until settled|needs-input|attention|ended
@@ -440,7 +446,6 @@ names the old key and its replacement.
   the most recently shown busy popup. A validated caller can close a named
   last pane under a keep-alive popup. Quit, close prompts, and session JSON
   omit idle Agent popups from their busy lists (`eon-puvjb`).
-
 - Claude quota keeps updating when CodexBar reports a Sonnet or Opus weekly
   lane, and a model-only weekly lane is no longer shown as the all-models
   Claude week (`eon-kgmlz`, EON-C27).
