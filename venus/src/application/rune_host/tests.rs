@@ -3959,26 +3959,33 @@ impl HeadingRig {
         }
     }
 
+    fn settle(&mut self) {
+        for _ in 0..8 {
+            let (polled, drawn) = (self.poll(), self.draw(None, false));
+            if !polled && !drawn {
+                return;
+            }
+        }
+        panic!("heading rig did not settle in 8 frames");
+    }
+
     /// As Rune polls: the view rebuilds only when the poll or a frame asks for it.
-    fn poll(&mut self) {
-        self.rt.update_if(|host, tx| poll(host, 0.0, tx));
+    fn poll(&mut self) -> bool {
+        self.rt.update_if(|host, tx| poll(host, 0.0, tx))
     }
 
     /// Rune's view and the host compositor. `skip` reports the frame skipped instead of drawn;
     /// `shift` binds a one-pixel-shifted capture after the view drew the real one, as a capture
     /// the view never drew.
-    fn draw(&mut self, skip: Option<FrameSkip>, shift: bool) {
+    fn draw(&mut self, skip: Option<FrameSkip>, shift: bool) -> bool {
         self.render(shift);
-        let host = &mut self.rt.state;
         let outcome = if skip.is_some() {
             FrameOutcome::Skipped
         } else {
             FrameOutcome::Drawn
         };
-        if host.frames.report(outcome, skip) {
-            // As Rune's post-present hook does: inside an update, whose requests apply.
-            self.rt.update_if(Host::receive_frame);
-        }
+        // As Rune's post-present hook does: inside an update, whose requests apply.
+        self.rt.state.frames.report(outcome, skip) && self.rt.update_if(Host::receive_frame)
     }
 
     /// The view and compositor of one frame, whose receipt stays staged.
@@ -4268,6 +4275,7 @@ fn rune_heading_accessibility_matches_winit_and_routes_only_admitted_actions() {
     let close = HeadingTarget::PaneAction("p1".into(), PaneHeaderAction::Close);
     // Rune's focus follows Venus's to a heading only once a frame attests it.
     let mut waiting = HeadingRig::new(busy_host(|| {}));
+    waiting.rt.state.app.bar_items.clear();
     waiting.rt.state.window_event(WindowEvent::Focused(true));
     waiting.frame();
     waiting
@@ -4331,9 +4339,7 @@ fn rune_heading_accessibility_matches_winit_and_routes_only_admitted_actions() {
     assert_eq!(ax_focus(&waiting.rt), Some(close.key()));
     let (ws, queued) = WorkspaceTransport::capture();
     waiting.rt.state.app.workspace_transport = Some(ws);
-    let mut link = rune::AccessibilityLink::new();
-    link.activate();
-    let _ = link.service(&mut waiting.rt, "Venus");
+    let _link = activate_a11y(&mut waiting.rt);
     let heading = WorkspaceFocus::PaneAction(PaneHeaderAction::Close);
     let has_ring = |w: &HeadingRig| {
         w.rt.instances
@@ -4345,7 +4351,25 @@ fn rune_heading_accessibility_matches_winit_and_routes_only_admitted_actions() {
         let win = w.rt.state.app.window.as_ref().unwrap();
         win.renderer.test_painted_focus()
     };
-    for start in [WorkspaceFocus::Tabs, heading] {
+    let clock = |w: &HeadingRig| {
+        let scene = w.rt.state.app.workspace_scene().unwrap();
+        scene.clock.as_ref().unwrap().label.clone()
+    };
+    let minute = |secs| {
+        jiff::Timestamp::from_second(secs)
+            .unwrap()
+            .to_zoned(jiff::tz::TimeZone::fixed(jiff::tz::offset(0)))
+    };
+    for (start, clock_tick) in [
+        (WorkspaceFocus::Tabs, false),
+        (heading, false),
+        (heading, true),
+    ] {
+        if clock_tick {
+            waiting.rt.state.app.bar_items = vec![BarItem::Clock];
+            TEST_LOCAL_TIME.with(|time| time.replace(Some(minute(1_800_014_400))));
+            waiting.settle();
+        }
         waiting.rt.state.app.set_workspace_focus(start);
         waiting.frames(4);
         let before = ax_focus(&waiting.rt).unwrap();
@@ -4354,7 +4378,17 @@ fn rune_heading_accessibility_matches_winit_and_routes_only_admitted_actions() {
         let app = &mut waiting.rt.state.app;
         app.activate_inbox_row("t1".into(), "p1".into());
         let ticket = queued.try_recv().unwrap().1.unwrap();
-        waiting.frames(2);
+        if clock_tick {
+            // A bar-timer workspace rebuild before Frame 2 must still settle with tabs.
+            waiting.frame();
+            let before_clock = clock(&waiting);
+            TEST_LOCAL_TIME.with(|time| time.replace(Some(minute(1_800_014_460))));
+            waiting.rt.state.app.next_clock = None;
+            waiting.poll();
+            assert_ne!(clock(&waiting), before_clock);
+            waiting.draw(None, false);
+        }
+        waiting.settle();
         let tree = waiting.rt.accessibility_tree();
         assert!(has_tabs(&tree));
         assert_eq!(tree.focus, tree.tree.unwrap().root);
@@ -4371,6 +4405,7 @@ fn rune_heading_accessibility_matches_winit_and_routes_only_admitted_actions() {
         assert_eq!(painted(&waiting), Some(start));
         assert_eq!(ax_focus(&waiting.rt).as_deref(), Some(&*before));
     }
+    TEST_LOCAL_TIME.with(|time| time.replace(None));
     let tree = rig.rt.accessibility_tree();
     let node = |key: &str| {
         tree.nodes
