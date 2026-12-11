@@ -1782,8 +1782,10 @@ kind = "neovim"
 The wrapper must stay in the foreground and forward Eon's appended Neovim
 arguments unchanged. With `open_in = "popup"` (default), Files and `eon edit`
 start that tab's Editor or reuse its owned listener, including in the package
-without Helix. Reopening a file selects its existing buffer without reloading;
-different files open as separate buffers. Unsaved work stays in memory even
+without Helix. Reopening a file selects its existing buffer, and the request
+never reloads it; the editor's own focus reload may refresh an unmodified buffer
+whose file changed on disk, and unsaved buffers are never touched. Different
+files open as separate buffers. Unsaved work stays in memory even
 with Neovim's `hidden` disabled. A modified current buffer whose `bufhidden`
 would unload, delete or wipe it refuses the switch; an unmodified dashboard
 may follow its native wipe lifecycle. `open_in = "pane"` retains the configured
@@ -1957,6 +1959,7 @@ Helix config:
 | `editor.color-modes` | `true` | `false` |
 | `editor.cursor-shape.insert` | `"bar"` | `"block"` |
 | `editor.indent-guides.render` | `true` | `false` |
+| `editor.auto-reload.focus-gained` | `true` | `false` |
 
 For example, `theme = "default"` restores the upstream theme, and
 `editor.soft-wrap.enable = false` turns wrapping off. Omitted settings keep the
@@ -1968,9 +1971,21 @@ through `:set` or `:toggle` apply last. Helix leaves your config files intact;
 
 Carbonfox needs true color; Helix falls back to its default theme without it.
 `editor.true-color = true` overrides detection when your terminal supports it.
-Auto-save is disabled unless your configuration enables it. Eon's Helix is built
-without Steel, so it never runs `helix.scm` or `init.scm`, whether they are in
-your config directory or in a repository's `.helix` directory.
+Auto-save is disabled unless your configuration enables it.
+
+When Helix's terminal regains focus, for example when you show the Editor popup,
+return to its pane, or bring the Eon window back to the front, Helix reloads every
+buffer without unsaved changes whose file's modification time changed since Helix
+last read or saved it. The cursor stays on the same text when that text still
+exists. A buffer with unsaved changes stays
+as it is, and a warning names it; a plain `:w` then refuses to overwrite the
+changed file, and `:w!` overwrites it. Nothing reloads while Helix keeps focus: a
+file that an agent changes while you stay in the Editor updates the next time Helix
+regains focus. `editor.auto-reload.focus-gained = false` turns reloading off.
+
+Eon's Helix is built without Steel, so it never runs `helix.scm` or `init.scm`,
+whether they are in your config directory or in a repository's `.helix`
+directory.
 
 #### Reveal the current file in Files
 

@@ -1363,7 +1363,8 @@ line points agents to `eon --skill`.
 For Neovim, an existing literal filename wins over `FILE:LINE[:COL]`; positions
 are one-based lines and byte columns, with zero and positions beyond the
 buffer clamped to its bounds. Popup paths require UTF-8. Reopening a loaded
-buffer selects it without reloading. A modified buffer whose `bufhidden`
+buffer selects it, and the request never reloads it; the editor's own focus
+reload may refresh an unmodified buffer whose file changed on disk. A modified buffer whose `bufhidden`
 would unload, delete or wipe it refuses a switch, while an unmodified wipe
 dashboard may close normally. See [Editor settings](CONFIGURATION.md#editor).
 A timeout or lost reply leaves an unknown open outcome: do not resend the

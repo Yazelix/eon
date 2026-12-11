@@ -21,7 +21,7 @@
       inputs.kinestra.follows = "kinestra";
     };
     helix = {
-      url = "github:Yazelix/nova-helix/77e6f3ff8c72d147418e1fc28a3f8cf8b28a4761";
+      url = "github:Yazelix/nova-helix/fd4b0ec8bac395c387611af0d30f26f733865abd";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     yazi = {

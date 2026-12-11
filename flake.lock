@@ -124,17 +124,17 @@
         "rust-overlay": "rust-overlay_2"
       },
       "locked": {
-        "lastModified": 1794488020,
-        "narHash": "sha256-bBTFtlNedbpKE+sa2HGHQS88sM7ed9MHCsb8+Tfv2eI=",
+        "lastModified": 1796957220,
+        "narHash": "sha256-aq3Do8k4hEVjX7WgVHTqWP5Iv4eebSZczZDJCT9o67A=",
         "owner": "Yazelix",
         "repo": "nova-helix",
-        "rev": "77e6f3ff8c72d147418e1fc28a3f8cf8b28a4761",
+        "rev": "fd4b0ec8bac395c387611af0d30f26f733865abd",
         "type": "github"
       },
       "original": {
         "owner": "Yazelix",
         "repo": "nova-helix",
-        "rev": "77e6f3ff8c72d147418e1fc28a3f8cf8b28a4761",
+        "rev": "fd4b0ec8bac395c387611af0d30f26f733865abd",
         "type": "github"
       }
     },

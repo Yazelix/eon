@@ -1620,6 +1620,11 @@ names its socket. CLI JSON names a session `session` and a terminal
 
 ## EON-C10 — Typed workspace control
 
+- **Amendment (2026-12-11):** `eon-laoe4`, approved by eon-desk (recorded on
+  the bead): an `eon edit` request never reloads a buffer itself, and the
+  editor's own focus reload may refresh an unmodified buffer whose file changed
+  on disk. Unsaved buffers are never touched.
+
 - **Amendment (2026-12-07):** `eon-bilf4` (owner: Lucca, 2026-12-06,
   breaking-change audit `eon-g2x6p` MUST #3; approved by Lucca on
   2026-12-07). User value: gives scripts and coding agents consistent,
@@ -2214,9 +2219,11 @@ names its socket. CLI JSON names a session `session` and a terminal
     an invalid marker fails with editor-unavailable rather than permitting fallback.
 
     On the popup route, Editor shows: when its editor is live, FILE opens there
-    through its private socket, preserving unsaved buffers and without reloading
-    an already-loaded target buffer; otherwise a fresh Editor popup starts with
-    FILE. Reopening the same file selects its existing buffer. Different files
+    through its private socket, preserving unsaved buffers, and the request never
+    reloads an already-loaded target buffer itself; otherwise a fresh Editor
+    popup starts with FILE. The editor's own focus reload may refresh an
+    unmodified buffer whose file changed on disk; it never touches unsaved
+    buffers. Reopening the same file selects its existing buffer. Different files
     open as separate buffers. Unmodified buffers follow the editor's native
     lifecycle, including scratch/dashboard buffers with bufhidden=wipe. Neovim
     refuses a switch only when the current buffer is modified and the switch

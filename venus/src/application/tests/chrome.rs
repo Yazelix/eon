@@ -1175,7 +1175,7 @@ fn sidebar_rows_take_f6_focus_step_by_arrow_and_follow_their_jump() {
 
 type MsgRx = std::sync::mpsc::Receiver<ClientMessage>;
 
-struct JumpRig {
+pub(super) struct JumpRig {
     app: Application,
     queued: std::sync::mpsc::Receiver<(Outgoing, Option<u64>)>,
     old: MsgRx,
@@ -1215,7 +1215,7 @@ impl JumpRig {
         }
     }
 
-    fn attach_to(app: &mut Application, snap: Snapshot) -> MsgRx {
+    pub(super) fn attach_to(app: &mut Application, snap: Snapshot) -> MsgRx {
         let rx = Transport::capture_next();
         app.handle_workspace(WorkspaceEvent::Response(Response::Snapshot(snap)));
         app.handle_transport(TransportEvent::Server(ServerMessage::Attached));

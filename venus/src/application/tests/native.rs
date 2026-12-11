@@ -629,6 +629,62 @@ fn orbit_focus_requires_window_and_terminal_focus() {
     assert!(!terminal_focused(true, WorkspaceFocus::Panes));
 }
 
+#[test]
+fn orbit_focus_follows_column_and_popup_switches() {
+    use super::chrome::JumpRig;
+    use eon_workspace_protocol::v51::Response;
+    use session::FocusEvent::{Gained, Lost};
+
+    // Helix reloads files changed on disk when its terminal regains focus (eon-laoe4), so the
+    // terminal that loses the selection sees Lost and the one that gains it sees Gained.
+    let [gained, lost] = [Gained, Lost].map(|event| vec![ClientMessage::Focus(event)]);
+    let switched = (lost.clone(), gained.clone());
+    let args = launch::launch_arguments(["orbit.sock".into()], None).unwrap();
+    let mut app = Application::new(args, EventSink(Arc::new(|_| true)));
+    super::install_noop_window(&mut app);
+    let (workspace, _queued) = WorkspaceTransport::capture();
+    app.workspace_transport = Some(workspace);
+    let focus = |orbit: &std::sync::mpsc::Receiver<ClientMessage>| {
+        let sent = orbit.try_iter();
+        sent.filter(|message| matches!(message, ClientMessage::Focus(_)))
+            .collect::<Vec<_>>()
+    };
+    let mut snapshot = super::chrome::stack_snapshot(&[&["p1"]]);
+    let mut current = JumpRig::attach_to(&mut app, snapshot.clone());
+    app.route_window_event(WindowEvent::Focused(true));
+    assert_eq!(focus(&current), gained);
+
+    // Another visible column keeps its view, so switching columns swaps views without reattaching.
+    let mut columns = super::chrome::stack_snapshot(&[&["p1"], &["p2"]]);
+    let mut other = Transport::capture_next();
+    let show = |app: &mut Application, snapshot: &Snapshot| {
+        app.handle_workspace(WorkspaceEvent::Response(Response::Snapshot(
+            snapshot.clone(),
+        )));
+    };
+    show(&mut app, &columns);
+    app.handle_column_transport(0, TransportEvent::Server(ServerMessage::Attached));
+    assert_eq!(focus(&other), lost, "an unselected column lacks focus");
+    for pane in ["p2", "p1"] {
+        columns.tabs[0].selected_pane = Some(pane.into());
+        show(&mut app, &columns);
+        assert_eq!((focus(&current), focus(&other)), switched, "{pane}");
+        std::mem::swap(&mut current, &mut other);
+    }
+
+    // No column view is kept under a popup, so showing, hiding and reshowing it each attach anew.
+    super::show_test_popup(&mut snapshot);
+    for popup in [Some("u1"), None, Some("u1")] {
+        snapshot.tabs[0].selected_popup = popup.map(Into::into);
+        let incoming = JumpRig::attach_to(&mut app, snapshot.clone());
+        assert_eq!((focus(&current), focus(&incoming)), switched, "{popup:?}");
+        current = incoming;
+    }
+    app.route_window_event(WindowEvent::Focused(false));
+    app.route_window_event(WindowEvent::Focused(true));
+    assert_eq!(focus(&current), [lost, gained].concat());
+}
+
 pub(crate) fn frame(revision: u64, screen: orbit_protocol::Screen) -> TransportEvent {
     use orbit_protocol::{Capabilities, Colors, Cursor, CursorShape, Dimensions, Frame, Rgb};
 

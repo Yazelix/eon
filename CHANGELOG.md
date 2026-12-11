@@ -10,6 +10,15 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Eon's Helix reloads buffers without unsaved changes when their files changed
+  on disk and Helix regains focus, such as when you show the Editor popup again
+  after an agent edits a file. Buffers with unsaved changes stay as they are and a
+  warning names them; nothing reloads while Helix keeps focus. `eon edit` itself
+  still never reloads a buffer. A plain `:w` is stricter: it now also refuses to
+  overwrite a file replaced by an older version, and `:w!` forces the write. Set
+  `editor.auto-reload.focus-gained = false` in `$(eon config dir)/helix/config.toml`
+  to turn reloading off; builds before nova-helix `fd4b0ec8` reject that key
+  (`eon-laoe4`).
 - Eon Bar quota and system chips use the same gap between their icon and value
   (`eon-t9ka2`).
 - Experimental: `eon pane wait PANE|POPUP --until settled|needs-input|attention|ended
