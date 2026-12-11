@@ -307,14 +307,16 @@ enum MessageClass {
     Preview,
     ProtectedPreview,
     Frame,
+    DragFrame,
     ScrollOutcome,
     Metadata,
 }
 
 impl MessageClass {
-    fn of(message: &ServerMessage) -> Self {
+    fn of(message: &ServerMessage, selection_held: bool) -> Self {
         match message {
             ServerMessage::VerticalPreview(_) => Self::Preview,
+            ServerMessage::Frame(_) if selection_held => Self::DragFrame,
             ServerMessage::Frame(_)
             | ServerMessage::WheelOutcome(WheelOutcome::Viewport { .. }) => Self::Frame,
             ServerMessage::ScrollOutcome(ScrollOutcome::Viewport { .. }) => Self::ScrollOutcome,
@@ -402,7 +404,7 @@ impl OutputQueue {
     }
 
     fn replaceable_suffix(&self, class: MessageClass, needed: usize) -> (usize, usize, bool) {
-        use MessageClass::{Frame, Metadata, Preview, ScrollOutcome};
+        use MessageClass::{DragFrame, Frame, Metadata, Preview, ScrollOutcome};
         let mut remove = 0;
         let mut removed_bytes = 0;
         let mut evicted = false;
@@ -411,8 +413,8 @@ impl OutputQueue {
                 break;
             }
             match (class, *back) {
-                (Frame | ScrollOutcome, Frame) | (Metadata, Metadata) => {}
-                (Frame | ScrollOutcome, Preview)
+                (Frame | DragFrame | ScrollOutcome, Frame | DragFrame) | (Metadata, Metadata) => {}
+                (Frame | DragFrame | ScrollOutcome, Preview)
                     if removed_bytes < needed && !self.preview_protected() =>
                 {
                     evicted = true;
@@ -470,10 +472,14 @@ impl OutputQueue {
         } else {
             MAX_FRAME_BYTES + 2 * session::HEADER_BYTES
         };
-        self.bytes
-            .saturating_sub(self.replaceable_suffix(MessageClass::Frame, 0).1)
-            .saturating_add(required)
-            <= bound
+        let mut superseded = self.selection_replacements();
+        let reclaimed: usize = self
+            .messages
+            .iter()
+            .filter(|(_, class, _)| superseded(*class))
+            .map(|(bytes, ..)| bytes.len())
+            .sum();
+        (self.bytes - reclaimed).saturating_add(required) <= bound
     }
 
     /// Whether an answer and a frame of any size fit under `bound`, replacing
@@ -484,12 +490,31 @@ impl OutputQueue {
             <= bound
     }
 
-    /// Drops the unstarted frames at the end of the queue, so a
-    /// selection phase's answer and frame replace an obsolete drag backlog.
+    /// Drops an obsolete drag backlog while preserving ordered messages and
+    /// any message whose write has started.
     pub(crate) fn supersede_frames(&mut self) {
-        let (remove, removed_bytes, _) = self.replaceable_suffix(MessageClass::Frame, 0);
-        self.messages.truncate(self.messages.len() - remove);
-        self.bytes -= removed_bytes;
+        let mut superseded = self.selection_replacements();
+        self.messages.retain(|(bytes, class, _)| {
+            if superseded(*class) {
+                self.bytes -= bytes.len();
+                return false;
+            }
+            true
+        });
+    }
+
+    /// Selection supersedes drag snapshots anywhere and ordinary frames at
+    /// the tail. Admission and removal visit the same entries in queue order.
+    fn selection_replacements(&self) -> impl FnMut(MessageClass) -> bool + use<> {
+        let tail = self.messages.len() - self.replaceable_suffix(MessageClass::Frame, 0).0;
+        let started = self.offset != 0;
+        let mut index = 0;
+        move |class| {
+            let remove =
+                (index != 0 || !started) && (index >= tail || class == MessageClass::DragFrame);
+            index += 1;
+            remove
+        }
     }
 
     /// Writes until the queue empties or the peer would block; false when the
@@ -880,6 +905,19 @@ impl Peer {
         peer
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_drain_output(&mut self) -> Vec<ServerMessage> {
+        let mut messages = Vec::new();
+        assert_eq!(self.output.offset, 0);
+        self.output
+            .flush(|bytes| {
+                messages.push(session::decode_server_message(bytes).unwrap());
+                Ok(bytes.len())
+            })
+            .unwrap();
+        messages
+    }
+
     fn flush(&mut self) -> io::Result<Step> {
         let Self {
             stream, pending, ..
@@ -998,7 +1036,7 @@ impl Peer {
         &mut self,
         message: impl FnOnce() -> io::Result<ServerMessage>,
     ) -> io::Result<()> {
-        self.send_serial(|| Ok((message()?, 0))).map(drop)
+        self.send_serial(false, || Ok((message()?, 0))).map(drop)
     }
 
     /// Queues one message like `send_server`, with the serial of the frame
@@ -1007,6 +1045,7 @@ impl Peer {
     /// queued.
     pub(crate) fn send_serial(
         &mut self,
+        selection_held: bool,
         message: impl FnOnce() -> io::Result<(ServerMessage, u64)>,
     ) -> io::Result<bool> {
         // Let the current Bend effect finish; wake reports the lost or pressured peer.
@@ -1020,8 +1059,11 @@ impl Peer {
             return Err(errno(libc::EPROTO));
         }
         let (message, serial) = message()?;
-        let class = MessageClass::of(&message);
-        let frame = matches!(class, MessageClass::Frame | MessageClass::ScrollOutcome);
+        let class = MessageClass::of(&message, selection_held);
+        let frame = matches!(
+            class,
+            MessageClass::Frame | MessageClass::DragFrame | MessageClass::ScrollOutcome
+        );
         let encoded = session::encode_server_message(&message).map_err(|_| errno(libc::EPROTO))?;
         let serial = if frame { serial } else { 0 };
         if !self
@@ -1636,6 +1678,76 @@ mod tests {
         // A started frame stays; the newer one queues behind it.
         assert!(queue.push(vec![7; 6], MessageClass::Frame, 18));
         assert_eq!(queue.messages.len(), 2);
+    }
+
+    #[test]
+    fn host_selection_discards_unsent_drag_frames_across_ordered_messages() {
+        use MessageClass::{Frame, Ordered, Preview, ScrollOutcome};
+
+        let drag = MessageClass::DragFrame;
+        let required = MAX_FRAME_BYTES + session::MAX_COPY_BYTES + 9 + 3 * session::HEADER_BYTES;
+        let mut queue = OutputQueue::default();
+        assert!(queue.push(vec![1, 2], drag, usize::MAX));
+        let mut writes = [Ok(1), Err(io::ErrorKind::WouldBlock.into())].into_iter();
+        assert!(queue.flush(|_| writes.next().unwrap()).unwrap());
+        for (byte, class) in [
+            (3, Ordered),
+            (4, drag),
+            (5, Ordered),
+            (6, drag),
+            (7, Ordered),
+            (8, Frame),
+            (9, Preview),
+            (10, ScrollOutcome),
+            (11, Frame),
+        ] {
+            assert!(queue.push(vec![byte], class, usize::MAX));
+        }
+        let fits = queue.can_push_host_selection(required + 7, true);
+        assert!(!queue.can_push_host_selection(required + 6, true));
+        queue.supersede_frames();
+        assert!(queue.push(vec![12], Ordered, usize::MAX));
+        assert!(queue.push(vec![13], Frame, usize::MAX));
+        let drain = |queue: &mut OutputQueue| {
+            let mut sent = Vec::new();
+            queue
+                .flush(|bytes| {
+                    sent.extend_from_slice(bytes);
+                    Ok(bytes.len())
+                })
+                .unwrap();
+            assert_eq!(queue.bytes, 0);
+            sent
+        };
+        assert_eq!(drain(&mut queue), [2, 3, 5, 7, 8, 9, 10, 12, 13]);
+        assert!(fits);
+
+        assert!(queue.push(vec![1], drag, usize::MAX));
+        assert!(queue.push(vec![2, 3], Frame, usize::MAX));
+        assert_eq!(queue.bytes, 2);
+        assert!(queue.can_push_host_selection(required, true));
+        queue.supersede_frames();
+        assert!(drain(&mut queue).is_empty());
+
+        let bound = crate::host::built_worker_output_bound();
+        let largest = MAX_FRAME_BYTES + session::HEADER_BYTES;
+        assert!(queue.push(vec![0; largest], Frame, bound));
+        let mut writes = [Ok(1), Err(io::ErrorKind::WouldBlock.into())].into_iter();
+        assert!(queue.flush(|_| writes.next().unwrap()).unwrap());
+        assert!(queue.push(vec![1; largest], Frame, bound));
+        assert!(queue.can_push_host_selection(bound, true));
+        assert!(queue.can_push_host_selection(required + largest - 1, true));
+        assert!(!queue.can_push_host_selection(required + largest - 2, true));
+        queue.supersede_frames();
+        assert_eq!((queue.offset, queue.bytes), (1, largest - 1));
+        assert!(queue.flush(|bytes| Ok(bytes.len())).unwrap());
+
+        assert!(queue.push(vec![1], drag, usize::MAX));
+        assert!(queue.push(vec![2], Ordered, usize::MAX));
+        assert!(queue.can_push_host_selection(required + 1, true));
+        queue.supersede_frames();
+        assert_eq!(queue.offset, 0);
+        assert_eq!(drain(&mut queue), [2]);
     }
 
     #[test]

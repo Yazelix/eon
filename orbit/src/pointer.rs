@@ -75,6 +75,7 @@ impl Gestures {
 #[derive(Default)]
 pub(crate) struct Pointer {
     gestures: Option<Gestures>,
+    pub(crate) held: bool,
     pub(crate) copied: String,
     pub(crate) unanchored: bool,
 }
@@ -158,11 +159,13 @@ impl Pointer {
                 self.copied = format_selection(terminal).ok_or(PhaseFailed)?;
             }
         }
+        self.held = !matches!(action, SelectionAction::Finish { .. });
         Ok(presented)
     }
 
     /// Clears the host selection and resets the gesture.
     pub(crate) fn clear(&mut self, terminal: &Terminal<'static, 'static>) -> io::Result<()> {
+        self.held = false;
         terminal.set_selection(None).map_err(|_| errno(libc::EIO))?;
         if let Some(gestures) = &mut self.gestures {
             gestures.gesture.reset(terminal);

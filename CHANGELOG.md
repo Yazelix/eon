@@ -10,6 +10,8 @@ names the old key and its replacement.
 
 ## Unreleased
 
+- Releasing a terminal selection under output backpressure discards obsolete
+  drag frames while delivering queued clipboard replies in order (`eon-ogsae`).
 - Eon's Helix reloads buffers without unsaved changes when their files changed
   on disk and Helix regains focus, such as when you show the Editor popup again
   after an agent edits a file. Buffers with unsaved changes stay as they are and a

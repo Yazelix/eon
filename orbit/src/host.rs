@@ -1474,7 +1474,7 @@ impl Host {
         let client = self.client.as_mut().ok_or_else(protocol)?;
         let orbit = &mut self.orbit;
         let mut history_read = false;
-        let frame = client.send_serial(|| {
+        let frame = client.send_serial(orbit.pointer.held, || {
             let message = message(orbit)?;
             history_read = matches!(
                 &message,
@@ -2266,26 +2266,14 @@ mod tests {
     use crate::boundary::{
         FirstMessage, Foreground, ManagementEvent, Selected, SelectionKind, TickState,
     };
+    use crate::test_support::{FORK_AND_SOCKET_TEST, TestDir};
 
-    enum PreviewReplay {
-        Wake,
-        Exit,
-        ReleasePressure,
-        ReleaseFits,
-        Retry,
-        BlockedRetry,
-        SyncResource,
-    }
-
-    fn protected_preview_replay(case: PreviewReplay) -> bool {
-        use crate::test_support::{FORK_AND_SOCKET_TEST, TestDir};
-        let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
-        let directory = TestDir::new();
+    fn open_test_host(directory: &TestDir, output_bytes: u32) -> Host {
         let bounds = Bounds {
             finish_ms: 1000,
             peer_ms: 1000,
             sync_ms: 1000,
-            output_bytes: 0,
+            output_bytes,
             resource_bytes: 0,
         };
         let serve = Serve {
@@ -2298,6 +2286,130 @@ mod tests {
         };
         let mut host = Host::open(bounds, serve).unwrap();
         assert!(host.orbit.child.take().unwrap().wait().unwrap().success());
+        host
+    }
+
+    #[test]
+    fn host_selection_marks_queued_drag_snapshots() {
+        let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
+        let directory = TestDir::new();
+        let mut host = open_test_host(&directory, 1 << 24);
+        host.orbit.terminal.vt_write(b"hello world");
+        let (stream, mut reader) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let mut peer = Peer::new(stream);
+        reader
+            .write_all(&session::encode_client_message(&ClientMessage::Hello).unwrap())
+            .unwrap();
+        assert_eq!(peer.recv_role().unwrap(), Some(FirstMessage::Hello));
+        host.peer = Some(peer);
+        host.attach().unwrap();
+        let mut writer = &host.client.as_ref().unwrap().stream;
+        while let Ok(written) = writer.write(&[0; 4096]) {
+            assert_ne!(written, 0);
+        }
+
+        let modifiers = Modifiers::empty();
+        let at = |x| SelectionPosition { x, y: 8.0 };
+        let begin = SelectionAction::Begin {
+            frame_revision: 0,
+            time_ns: 1,
+            modifiers,
+            position: at(4.0),
+        };
+        let phase = |host: &mut Host, action, revision| {
+            host.selection_fact(action).unwrap().unwrap();
+            host.select_host().unwrap();
+            let fact = host.queued.pop_front().unwrap();
+            host.carry_out(fact, &[Decision::Frame { revision }])
+                .unwrap();
+        };
+        let supersede = |host: &mut Host| {
+            let client = host.client.as_mut().unwrap();
+            client.send_server(|| Ok(ServerMessage::Accepted)).unwrap();
+            client.output.supersede_frames();
+            let mut messages = client.test_drain_output();
+            assert_eq!(messages.pop(), Some(ServerMessage::Accepted));
+            messages
+        };
+        phase(&mut host, begin, 1);
+        assert!(supersede(&mut host).is_empty(), "Begin frame survived");
+        phase(
+            &mut host,
+            SelectionAction::Update {
+                modifiers,
+                position: at(24.0),
+            },
+            2,
+        );
+        assert!(supersede(&mut host).is_empty(), "Update frame survived");
+
+        let output = Fact::Output {
+            foreground: Foreground::Other,
+            marks: false,
+        };
+        let clipboard = |text| ServerMessage::ClipboardWrite {
+            location: ClipboardLocation::Standard,
+            text,
+        };
+        for (revision, text) in [(3, "one"), (4, "two")] {
+            host.orbit
+                .clipboard
+                .borrow_mut()
+                .writes
+                .push_back((ClipboardLocation::Standard, text.into()));
+            host.carry_out(output, &[Decision::Clipboard, Decision::Frame { revision }])
+                .unwrap();
+        }
+        assert_eq!(
+            supersede(&mut host),
+            [clipboard("one".into()), clipboard("two".into())]
+        );
+
+        let expect_frame = |host: &mut Host, revision| {
+            assert!(
+                matches!(supersede(host).as_slice(), [ServerMessage::Frame(frame)] if frame.revision == revision),
+                "ordinary frame {revision} was dropped"
+            );
+        };
+        phase(
+            &mut host,
+            SelectionAction::Finish {
+                modifiers,
+                position: at(32.0),
+            },
+            5,
+        );
+        expect_frame(&mut host, 5);
+        host.carry_out(output, &[Decision::Frame { revision: 6 }])
+            .unwrap();
+        expect_frame(&mut host, 6);
+        phase(&mut host, begin, 7);
+        host.carry_out(
+            output,
+            &[
+                Decision::Unselect { advance: true },
+                Decision::Frame { revision: 8 },
+            ],
+        )
+        .unwrap();
+        expect_frame(&mut host, 8);
+    }
+
+    enum PreviewReplay {
+        Wake,
+        Exit,
+        ReleasePressure,
+        ReleaseFits,
+        Retry,
+        BlockedRetry,
+        SyncResource,
+    }
+
+    fn protected_preview_replay(case: PreviewReplay) -> bool {
+        let _guard = FORK_AND_SOCKET_TEST.lock().unwrap();
+        let directory = TestDir::new();
+        let mut host = open_test_host(&directory, 0);
         host.pty_open = matches!(
             case,
             PreviewReplay::Exit | PreviewReplay::Retry | PreviewReplay::BlockedRetry

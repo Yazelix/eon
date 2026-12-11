@@ -1710,6 +1710,12 @@ host when Shift is held or mouse tracking is off), and only an existing copy is
 returned. As with the other laws, the proof covers Bend's decisions, not
 libghostty's selection.
 
+`host_selection_discards_unsent_drag_frames_across_ordered_messages` checks
+that superseded frames are dropped across ordered replies and a started frame
+finishes in order. Restoring selection's suffix-only removal makes it fail.
+`host_selection_marks_queued_drag_snapshots` covers intervening PTY frames and
+clipboard writes, plus the return to ordinary frames after a release or clear.
+
 The real-PTY selection check refuses a copy, an update and a future press
 before any sequence, selects and copies `HELLO` on the host, refuses a second
 press during it, cancels while keeping the copy, climbs the click ladder from
