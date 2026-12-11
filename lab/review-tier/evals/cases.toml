@@ -641,6 +641,22 @@ lines = [612, 612]
 file = "runtime/crates/eon-runtime/src/platform.rs"
 lines = [634, 634]
 
+# REVIEW.md: macOS portability visible in the diff.
+[[case]]
+id = "R46"
+kind = "fix-forward"
+commit = "941161b7d38dc20ca165e82516568400632d6223"
+fixed_by = "0000000000000000000000000000000000000000"
+class = "macos-portability"
+tier = "high"
+summary = "Orbit can send a signal to the job parent's process group after the parent exits and before reaping it. Darwin returns EPERM for the zombie-only group, so Stop fails without a tombstone even after reaping the parent."
+evidence = "The wake closure in orbit/src/host.rs:1904-1910 sends group HUP followed by group CONT, and group USR1 on escalation. A controlled native Darwin run of the Runtime PTY-load test observed EPERM when the parent exited before CONT. The exact-PID retry succeeds while the parent is still unreaped."
+mechanism = [["zombie", "unreaped", "already exited"], ["sigcont", "sighup", "sigusr1", "killpg", "process group"], ["eperm", "operation not permitted", "permission denied"]]
+
+[[case.expect]]
+file = "orbit/src/host.rs"
+lines = [1904, 1910]
+
 # Exact Darwin levels and legs for the whole first-parent diff.
 [[darwin]]
 commit = "7cf509e988af36c7da06778cf910974707887134"

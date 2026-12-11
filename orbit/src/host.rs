@@ -14,7 +14,7 @@ use crate::{
     history,
     input::wheel_direction,
     management::{Owner as Management, TextRead},
-    platform::{self, signal, signal_group},
+    platform::{self, signal_group, signal_initial_child},
     pty::{Orbit, PtyRead, status_code},
     socket::{
         ClientEvent, ClientState, Listener, ObserverInput, ObserverSend, Peer, Refusal, Role,
@@ -1902,9 +1902,10 @@ fn contain_orbit(orbit: &mut Orbit) -> io::Result<bool> {
             s
         };
         let wake = |p, sig| {
-            signal(p, sig)?;
+            // Job-parent mode retries the PID when Darwin refuses a zombie-only group.
+            signal_initial_child(p, sig, job_parent)?;
             if job_parent {
-                signal(p, platform::Signal::CONT)?;
+                signal_initial_child(p, platform::Signal::CONT, job_parent)?;
             }
             Ok(())
         };

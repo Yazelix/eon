@@ -643,16 +643,21 @@ pub(crate) fn run_job_parent(arguments: &[OsString]) -> io::Result<u32> {
     }
 }
 
-/// Signals the child's process group, or the child itself before its setsid
-/// completes; a child already gone is no error.
-pub(crate) fn signal(pid: pid_t, signal: Signal) -> io::Result<()> {
+/// Signals the initial child group, with a PID retry before setsid or when
+/// Darwin refuses the zombie job parent's group.
+pub(crate) fn signal_initial_child(pid: pid_t, sig: Signal, job_parent: bool) -> io::Result<()> {
     use rustix::{io::Errno, process};
     let raw = positive_pid(pid).ok_or_else(|| errno(libc::EINVAL))?;
-    match process::kill_process_group(raw, signal) {
+    match process::kill_process_group(raw, sig) {
         Ok(()) => Ok(()),
-        Err(Errno::SRCH) => signal_group_with(pid, signal, process::kill_process),
+        Err(Errno::SRCH) => signal_process(pid, sig),
+        Err(Errno::PERM) if job_parent => signal_process(pid, sig),
         Err(error) => Err(error.into()),
     }
+}
+
+fn signal_process(pid: pid_t, sig: Signal) -> io::Result<()> {
+    signal_group_with(pid, sig, rustix::process::kill_process)
 }
 
 /// Signals a process group; an already-gone group is benign.
@@ -876,23 +881,42 @@ mod descriptor_tests {
 
     #[test]
     fn signals_validate_ids_and_fall_back_to_the_direct_child() {
+        use rustix::process::{WaitId, WaitIdOptions as Wio, waitid};
         use std::{os::unix::process::ExitStatusExt, process::Command};
 
         let _guard = crate::test_support::FORK_AND_SOCKET_TEST.lock().unwrap();
         for pid in [0, -1, i32::MIN] {
             assert!(positive_pid(pid).is_none());
-            for result in [signal(pid, Signal::CONT), signal_group(pid, Signal::CONT)] {
+            for result in [
+                signal_initial_child(pid, Signal::CONT, false),
+                signal_group(pid, Signal::CONT),
+                signal_process(pid, Signal::CONT),
+            ] {
                 assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EINVAL));
             }
         }
         let mut child = Command::new("sleep").arg("30").spawn().unwrap();
-        let result = signal(child.id().try_into().unwrap(), Signal::KILL);
+        let result = signal_initial_child(child.id().try_into().unwrap(), Signal::KILL, false);
         if result.is_err() {
             child.kill().unwrap();
         }
         let status = child.wait().unwrap();
         result.unwrap();
         assert_eq!(status.signal(), Some(libc::SIGKILL));
+
+        let mut child = Command::new("true").process_group(0).spawn().unwrap();
+        let pid = positive_pid(child.id().try_into().unwrap()).unwrap();
+        let exited = loop {
+            match waitid(WaitId::Pid(pid), Wio::EXITED | Wio::NOWAIT) {
+                Err(rustix::io::Errno::INTR) => continue,
+                result => break result,
+            }
+        };
+        let signals = [Signal::HUP, Signal::USR1, Signal::CONT]
+            .map(|sig| signal_initial_child(pid.as_raw_pid(), sig, true));
+        assert!(child.wait().unwrap().success());
+        assert!(exited.unwrap().unwrap().exited());
+        signals.into_iter().for_each(Result::unwrap);
     }
 
     #[test]

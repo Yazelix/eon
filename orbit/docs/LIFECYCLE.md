@@ -103,7 +103,9 @@ with `SIGCONT` whenever the command stops on `SIGTSTP`, `SIGTTIN`, or `SIGTTOU`
 signal (with core dumps disabled before re-raising). During shutdown Orbit sends
 `SIGCONT` with every signal to the job parent (`SIGHUP` and escalation
 `SIGUSR1`) so a stopped job parent wakes to relay it, and never sends `SIGKILL`
-to the job parent directly. Eon Runtime passes
+to the job parent directly.
+If Darwin returns `EPERM` for the zombie-only group, Orbit retries the still-owned PID.
+Eon Runtime passes
 `--resume-stops` for explicit commands (agent panes, popups, `eon pane new --
 <cmd>`, `eonbase -- <cmd>`) while leaving default shells direct.
 
